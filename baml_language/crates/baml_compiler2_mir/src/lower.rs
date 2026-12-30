@@ -1441,24 +1441,145 @@ impl SyntheticOrdinals {
     }
 }
 
-/// The parent body's state a closure body is lowered without, restored by
-/// [`LoweringContext::exit_closure`].
-struct ParentBody {
-    builder: MirBuilder,
+/// Everything lowering keeps about one MIR body besides its builder. Locals
+/// and blocks are numbered per body, so none of this means anything in another
+/// one: a closure body starts from [`BodyState::new`], and its parent's state
+/// is put back whole when it ends.
+struct BodyState {
+    /// The local holding each HIR binding the body being lowered declares.
+    /// Written only by `record_binding`; `verify_bindings_recorded` checks
+    /// at build time that no binding was left out.
     binding_locals: HashMap<BindingId, Local>,
-    catch_rethrow_locals: Vec<(Local, Local)>,
-    match_scrutinee: Option<MatchScrutinee>,
-    exit_block: BlockId,
     loop_context: Option<LoopContext>,
-    /// `Some` when the closure body has a cleanup region of its own.
-    defer_stack: Option<Vec<ArmedDefer>>,
-    keep_alive_stack: Vec<Local>,
-    temp_keep_alives: Vec<Local>,
+    /// The locals of the handler arms being lowered that hold a caught error
+    /// (the landing's error local, or a captured binding's own copy), each
+    /// with its landing's context local: `throw` of one is a rethrow that
+    /// carries that context. A lambda body starts with none, since its locals
+    /// are its own.
+    catch_rethrow_locals: Vec<(Local, Local)>,
+    exit_block: BlockId,
+    /// The value the enclosing `match` is scrutinizing, set for the duration of
+    /// its arm lowering (save/restored across nested matches). A container
+    /// arm's runtime type test consults this — guarded on the tested local
+    /// holding the scrutinee — to decide whether a coarse `LIST`/`MAP` tag
+    /// suffices in place of a structural element check (see
+    /// [`parametric_arm_tag_sufficient`]). `None` outside a match, and the local
+    /// guard keeps `is` / standalone tests element-precise even inside one. A
+    /// closure body starts with `None`, since its locals are its own.
+    match_scrutinee: Option<MatchScrutinee>,
+    /// Stable values read while testing patterns, keyed by pattern identity.
+    /// Binding lowering reuses these exact values instead of rereading mutable
+    /// captured cells or object fields after a successful test.
+    tested_pattern_values: HashMap<PatMetadataKey, Local>,
+    /// Expressions already evaluated, with the local that holds each value:
+    /// the receiver or callee a `?.` tested for null, while the call past the
+    /// test is lowered. Lowering one again reads the tested value.
+    evaluated: HashMap<ExprMetadataKey, Local>,
+    atomic_pattern_test: bool,
+    /// Whether the value under test is the one a `catch` caught. It may be a
+    /// panic its declared type does not name, so that type proves nothing.
+    testing_caught_error: bool,
+    /// The `FileScopeId` of the expression body currently being lowered.
+    /// Updated when descending into lambda bodies (Phase 3+).
     current_scope: FileScopeId,
-    metadata_scope: MetadataScope,
+    /// Metadata namespace for the expression arena currently being lowered.
+    current_metadata_scope: MetadataScope,
+    /// Stack of armed `defer` bodies (BEP-042), parallel to lexical scopes.
+    /// Pushed by `lower_scoped_block` as each `defer` statement is reached;
+    /// replayed (LIFO, re-lowered inline) at every non-throwing scope exit by
+    /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
+    /// never replays the parent's defers.
+    defer_stack: Vec<ArmedDefer>,
+    /// Stack of definitely-initialized locals in the current lexical scopes
+    /// whose type may hold a `baml.Cleanup` finalizer. Emitted via
+    /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
+    /// local rooted until its lexical scope ends rather than dropping it at
+    /// its last SSA field read.
+    keep_alive_stack: Vec<Local>,
+    /// Stack of anonymous expression temporaries whose type may hold a
+    /// `baml.Cleanup` finalizer (e.g. `TempFile.open()` in
+    /// `fs.read(TempFile.open().path)`). Kept alive until the enclosing
+    /// statement or conditional sub-expression branch ends.
+    temp_keep_alives: Vec<Local>,
+    /// Lambda functions lowered during body traversal.
+    /// Collected here and moved into `MirFunction.lambdas` at the end of lowering.
+    /// Each entry is a fully-lowered `MirFunction` for one lambda expression.
     pending_lambdas: Vec<MirFunction>,
+    /// Capture map for the current lambda body.
+    /// `Some(map)` when lowering inside a lambda body; `None` for top-level functions.
+    /// Maps captured binding identity -> index into the closure's captures array.
+    /// Used by `lower_path_expr` to resolve references to captured variables as
+    /// `Place::Capture(idx)` instead of `Place::Local(_)`.
     capture_indices: Option<HashMap<BindingId, usize>>,
+    /// Bindings that were added to the current lambda's capture list transitively
+    /// because an inner lambda needed them but they were not in the HIR capture
+    /// list for this lambda. Collected by the parent `lower_lambda` call after
+    /// the body is lowered so it can extend the outer `MakeClosure` with extra captures.
     transitive_captures_needed: Vec<BindingId>,
+    /// Stack of `(null_exit, first_branch_temp_depth)` for active
+    /// `OptionalChain` scopes. Temps pushed before the first `?.` branch
+    /// (e.g. the chain's root receiver) are initialized on both paths and stay
+    /// on `temp_keep_alives` until the enclosing statement ends; temps pushed
+    /// after the first `?.` branch are drained before joining with `bb_null`.
+    chain_null_exits: Vec<(BlockId, Option<usize>)>,
+}
+
+impl BodyState {
+    fn new(current_scope: FileScopeId, current_metadata_scope: MetadataScope) -> Self {
+        BodyState {
+            binding_locals: HashMap::new(),
+            loop_context: None,
+            catch_rethrow_locals: Vec::new(),
+            exit_block: BlockId(0), // placeholder; overwritten by `open_body`
+            match_scrutinee: None,
+            tested_pattern_values: HashMap::new(),
+            evaluated: HashMap::new(),
+            atomic_pattern_test: false,
+            testing_caught_error: false,
+            current_scope,
+            current_metadata_scope,
+            defer_stack: Vec::new(),
+            keep_alive_stack: Vec::new(),
+            temp_keep_alives: Vec::new(),
+            pending_lambdas: Vec::new(),
+            capture_indices: None,
+            transitive_captures_needed: Vec::new(),
+            chain_null_exits: Vec::new(),
+        }
+    }
+}
+
+/// The type facts of the owner being lowered, with the expression types
+/// converted under them. Only [`BodyFacts::add_bounds`] changes the facts, and
+/// it drops those types.
+struct BodyFacts<'db> {
+    facts: baml_compiler2_hir_ty::facts::Facts<'db>,
+    /// Keyed by the inference result that types the expression, since each
+    /// arena numbers its own.
+    expr_tys: std::cell::RefCell<
+        FxHashMap<
+            (
+                *const crate::inference_provider::InferenceResult<'db>,
+                AstExprId,
+            ),
+            RuntimeTy,
+        >,
+    >,
+}
+
+impl BodyFacts<'_> {
+    fn add_bounds(&mut self, param: ParamTy, bounds: Vec<baml_type::Interface>) {
+        self.facts.add_bounds(param, bounds);
+        self.expr_tys.get_mut().clear();
+    }
+}
+
+impl<'db> std::ops::Deref for BodyFacts<'db> {
+    type Target = baml_compiler2_hir_ty::facts::Facts<'db>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.facts
+    }
 }
 
 /// A closure body being lowered: what [`LoweringContext::enter_closure`]
@@ -1469,7 +1590,11 @@ struct ClosureBody {
     /// The HIR captures of `scope`, in capture-slot order.
     captures: Vec<(Name, BindingId)>,
     arity: usize,
-    parent: ParentBody,
+    parent_builder: MirBuilder,
+    parent: BodyState,
+    /// Whether the body has a cleanup region of its own, rather than
+    /// continuing its parent's.
+    own_defers: bool,
 }
 
 /// How [`LoweringContext::bind_pattern_parts`] binds a name.
@@ -1495,10 +1620,8 @@ struct LoweringContext<'a, 'db> {
     db: &'db dyn crate::Db,
     interner: &'a mut ModuleInterner<'db>,
     builder: MirBuilder,
-    /// The local holding each HIR binding the body being lowered declares.
-    /// Written only by `record_binding`; `verify_bindings_recorded` checks
-    /// at build time that no binding was left out.
-    binding_locals: HashMap<BindingId, Local>,
+    /// The rest of what belongs to the body `builder` builds.
+    state: BodyState,
     /// The declared type of each binding given a local so far, kept across
     /// lambda bodies (unlike `binding_locals`): the type of the value behind
     /// a capture of the binding.
@@ -1506,15 +1629,6 @@ struct LoweringContext<'a, 'db> {
     /// The `self` parameter of the method being lowered, for `default.<member>`
     /// roots, which HIR does not resolve.
     self_binding: Option<BindingId>,
-    loop_context: Option<LoopContext>,
-    /// The locals of the handler arms being lowered that hold a caught error
-    /// (the landing's error local, or a captured binding's own copy), each
-    /// with its landing's context local: `throw` of one is a rethrow that
-    /// carries that context. A lambda body starts with none, since its locals
-    /// are its own.
-    catch_rethrow_locals: Vec<(Local, Local)>,
-    exit_block: BlockId,
-
     // `hir_ty`'s results for this owner's arenas, borrowed from the tracked
     // queries.
     tables: crate::inference_provider::InferenceTables<'db>,
@@ -1529,45 +1643,15 @@ struct LoweringContext<'a, 'db> {
     // declaration and never reaches here. One entry per parameter holding its
     // full `extends A & B` conjunction: a member may be provided by any
     // conjunct, so dispatch searches them in declaration order.
-    facts: baml_compiler2_hir_ty::facts::Facts<'db>,
+    facts: BodyFacts<'db>,
 
     // Package-shared memo for interface-dispatch candidate resolution. Shared
     // across every function the emit driver lowers in one package (fresh and
     // private when constructed via the uncached entry points).
-    /// The value the enclosing `match` is scrutinizing, set for the duration of
-    /// its arm lowering (save/restored across nested matches). A container
-    /// arm's runtime type test consults this — guarded on the tested local
-    /// holding the scrutinee — to decide whether a coarse `LIST`/`MAP` tag
-    /// suffices in place of a structural element check (see
-    /// [`parametric_arm_tag_sufficient`]). `None` outside a match, and the local
-    /// guard keeps `is` / standalone tests element-precise even inside one. A
-    /// closure body starts with `None`, since its locals are its own.
-    match_scrutinee: Option<MatchScrutinee>,
 
-    /// Stable values read while testing patterns, keyed by pattern identity.
-    /// Binding lowering reuses these exact values instead of rereading mutable
-    /// captured cells or object fields after a successful test.
-    tested_pattern_values: HashMap<PatMetadataKey, Local>,
-    /// Expressions already evaluated, with the local that holds each value:
-    /// the receiver or callee a `?.` tested for null, while the call past the
-    /// test is lowered. Lowering one again reads the tested value.
-    evaluated: HashMap<ExprMetadataKey, Local>,
-    atomic_pattern_test: bool,
-    /// Whether the value under test is the one a `catch` caught. It may be a
-    /// panic its declared type does not name, so that type proves nothing.
-    testing_caught_error: bool,
-
-    // The FileScopeId of the expression body currently being lowered.
-    // Updated when descending into lambda bodies (Phase 3+).
-    current_scope: FileScopeId,
-    // Metadata namespace for the expression arena currently being lowered.
-    current_metadata_scope: MetadataScope,
-    // The inference result of that arena: it types the expressions being
+    // The inference result of the arena `body` holds: it types the expressions being
     // lowered, lambdas within it included.
     inference: &'db crate::inference_provider::InferenceResult<'db>,
-    /// What [`Self::expr_ty`] answered so far for the expressions `inference`
-    /// types, under the bounds `facts` has now.
-    expr_tys: std::cell::RefCell<FxHashMap<AstExprId, RuntimeTy>>,
 
     // AST expression body and source map
     body: Cow<'a, AstExprBody>,
@@ -1597,52 +1681,15 @@ struct LoweringContext<'a, 'db> {
     // the package) rather than cloned per context.
     resolved_aliases: &'db ResolvedAliases,
 
-    /// Stack of armed `defer` bodies (BEP-042), parallel to lexical scopes.
-    /// Pushed by `lower_scoped_block` as each `defer` statement is reached;
-    /// replayed (LIFO, re-lowered inline) at every non-throwing scope exit by
-    /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
-    /// never replays the parent's defers.
-    defer_stack: Vec<ArmedDefer>,
-
-    /// Stack of definitely-initialized locals in the current lexical scopes
-    /// whose type may hold a `baml.Cleanup` finalizer. Emitted via
-    /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
-    /// local rooted until its lexical scope ends rather than dropping it at
-    /// its last SSA field read.
-    keep_alive_stack: Vec<Local>,
-
-    /// Stack of anonymous expression temporaries whose type may hold a
-    /// `baml.Cleanup` finalizer (e.g. `TempFile.open()` in
-    /// `fs.read(TempFile.open().path)`). Kept alive until the enclosing
-    /// statement or conditional sub-expression branch ends.
-    temp_keep_alives: Vec<Local>,
 
     /// Ordinals of the synthetic functions lowered so far under the
     /// top-level body — see [`SyntheticOrdinals`].
     synthetic_ordinals: SyntheticOrdinals,
 
-    // Lambda functions lowered during body traversal.
-    // Collected here and moved into MirFunction.lambdas at the end of lowering.
-    // Each entry is a fully-lowered MirFunction for one lambda expression.
-    pending_lambdas: Vec<MirFunction>,
-
     /// The lexical `let type T = …` parameters currently visible, innermost last.
     /// Pushed at the binding statement and truncated at the closing brace, so
     /// the frame layout this builds mirrors what inference had in scope.
     scoped_type_binding_params: Vec<ParamTy>,
-
-    // Capture map for the current lambda body.
-    // `Some(map)` when lowering inside a lambda body; `None` for top-level functions.
-    // Maps captured binding identity -> index into the closure's captures array.
-    // Used by `lower_path_expr` to resolve references to captured variables as
-    // `Place::Capture(idx)` instead of `Place::Local(_)`.
-    capture_indices: Option<HashMap<BindingId, usize>>,
-
-    // Bindings that were added to the current lambda's capture list transitively
-    // because an inner lambda needed them but they were not in the HIR capture
-    // list for this lambda. Collected by the parent `lower_lambda` call after
-    // the body is lowered so it can extend the outer MakeClosure with extra captures.
-    transitive_captures_needed: Vec<BindingId>,
 
     /// The tagged-template body-lambda parameters currently in scope (BEP-049
     /// §10 / M4e.1), mapped to the synthetic `BindingId::parameter` that
@@ -1656,13 +1703,6 @@ struct LoweringContext<'a, 'db> {
     /// misses it). Saved/restored around each closure body so it stays scoped to
     /// the right template.
     tagged_body_param_bindings: HashMap<Name, BindingId>,
-
-    /// Stack of `(null_exit, first_branch_temp_depth)` for active
-    /// `OptionalChain` scopes. Temps pushed before the first `?.` branch
-    /// (e.g. the chain's root receiver) are initialized on both paths and stay
-    /// on `temp_keep_alives` until the enclosing statement ends; temps pushed
-    /// after the first `?.` branch are drained before joining with `bb_null`.
-    chain_null_exits: Vec<(BlockId, Option<usize>)>,
 
     /// Optimization level controlling MIR-level transforms.
     /// At `OptLevel::Two`, constant folding and advanced transforms are applied.
@@ -2030,7 +2070,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             Box::new([error, item]),
         ));
         let iter_local = self.temp(iter_ty);
-        let for_keep_alive_depth = self.keep_alive_stack.len();
+        let for_keep_alive_depth = self.state.keep_alive_stack.len();
         // `collection.iter()` on the collection's `Iterable` view, lowered as a
         // dispatch; the dispatch rewrite at the end of optimization
         // (`crate::dispatch`) makes it a direct call when the collection's
@@ -2049,13 +2089,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let bb_body = self.builder.create_block();
         let bb_exit = self.builder.create_block();
 
-        let prev_loop = self.loop_context.take();
-        self.loop_context = Some(LoopContext {
+        let prev_loop = self.state.loop_context.take();
+        self.state.loop_context = Some(LoopContext {
             break_target: bb_exit,
             continue_target: bb_header,
-            defer_depth: self.defer_stack.len(),
-            keep_alive_depth: self.keep_alive_stack.len(),
-            temp_keep_alive_depth: self.temp_keep_alives.len(),
+            defer_depth: self.state.defer_stack.len(),
+            keep_alive_depth: self.state.keep_alive_stack.len(),
+            temp_keep_alive_depth: self.state.temp_keep_alives.len(),
         });
 
         if !self.builder.is_current_terminated() {
@@ -2082,8 +2122,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.emit_is_type_branch(next_local, self.baml_iter_done_ty(), bb_exit, bb_body)?;
 
         self.builder.set_current_block(bb_body);
-        let body_keep_alive_depth = self.keep_alive_stack.len();
-        let body_temp_depth = self.temp_keep_alives.len();
+        let body_keep_alive_depth = self.state.keep_alive_stack.len();
+        let body_temp_depth = self.state.temp_keep_alives.len();
         // The element: `next`'s result past its `Done` test.
         let Place::Local(elem_local) = self.value_at(Place::local(next_local), elem_ty) else {
             unreachable!("a local's value at a type is a local");
@@ -2100,9 +2140,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.emit_keep_alives_to_depth(body_keep_alive_depth);
             self.builder.goto(bb_header);
         }
-        self.keep_alive_stack.truncate(body_keep_alive_depth);
+        self.state.keep_alive_stack.truncate(body_keep_alive_depth);
 
-        self.loop_context = prev_loop;
+        self.state.loop_context = prev_loop;
         self.builder.set_current_block(bb_exit);
         self.pop_keep_alives_to_depth(for_keep_alive_depth);
         Ok(())
@@ -2132,13 +2172,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         let bb_body = self.builder.create_block();
         let bb_exit = self.builder.create_block();
-        let prev_loop = self.loop_context.take();
-        self.loop_context = Some(LoopContext {
+        let prev_loop = self.state.loop_context.take();
+        self.state.loop_context = Some(LoopContext {
             break_target: bb_exit,
             continue_target: bb_body,
-            defer_depth: self.defer_stack.len(),
-            keep_alive_depth: self.keep_alive_stack.len(),
-            temp_keep_alive_depth: self.temp_keep_alives.len(),
+            defer_depth: self.state.defer_stack.len(),
+            keep_alive_depth: self.state.keep_alive_stack.len(),
+            temp_keep_alive_depth: self.state.temp_keep_alives.len(),
         });
 
         self.builder.set_current_block(bb_body);
@@ -2150,7 +2190,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.unreachable();
         }
 
-        self.loop_context = prev_loop;
+        self.state.loop_context = prev_loop;
         self.builder.set_current_block(bb_exit);
         Ok(())
     }
@@ -2284,31 +2324,26 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             db,
             interner,
             builder: MirBuilder::new(InlineCallee::Func(func_id), arity),
-            binding_locals: HashMap::new(),
+            state: BodyState::new(
+                scope,
+                if owner.is_tags() {
+                    MetadataScope::TagArg(scope)
+                } else {
+                    MetadataScope::Body(scope)
+                },
+            ),
             binding_types: HashMap::new(),
             self_binding: None,
-            loop_context: None,
-            catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten by `open_body`
             tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
-                db,
-                pkg_id,
-                generic_param_bounds,
-            ),
-            match_scrutinee: None,
-            tested_pattern_values: HashMap::new(),
-            evaluated: HashMap::new(),
-            atomic_pattern_test: false,
-            testing_caught_error: false,
-            current_scope: scope,
-            current_metadata_scope: if owner.is_tags() {
-                MetadataScope::TagArg(scope)
-            } else {
-                MetadataScope::Body(scope)
+            facts: BodyFacts {
+                facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
+                    db,
+                    pkg_id,
+                    generic_param_bounds,
+                ),
+                expr_tys: std::cell::RefCell::default(),
             },
             inference,
-            expr_tys: std::cell::RefCell::default(),
             body: with_bare_value_bases(Cow::Borrowed(body), inference),
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
@@ -2317,16 +2352,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             scope_func_name: Some(name.clone()),
             is_inline_lowering,
             resolved_aliases: &pkg_data.resolved_aliases,
-            defer_stack: Vec::new(),
-            keep_alive_stack: Vec::new(),
-            temp_keep_alives: Vec::new(),
             synthetic_ordinals: SyntheticOrdinals::default(),
-            pending_lambdas: Vec::new(),
             scoped_type_binding_params: Vec::new(),
-            capture_indices: None,
-            transitive_captures_needed: Vec::new(),
             tagged_body_param_bindings: HashMap::new(),
-            chain_null_exits: Vec::new(),
             opt,
         }
     }
@@ -2360,7 +2388,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         for (scope_idx, bindings) in index.scope_bindings.iter().enumerate() {
             let scope_id = FileScopeId::new(u32::try_from(scope_idx).expect("scope id overflow"));
-            if !Self::scope_is_descendant_or_self(index, scope_id, self.current_scope) {
+            if !Self::scope_is_descendant_or_self(index, scope_id, self.state.current_scope) {
                 continue;
             }
             for (binding_idx, binding) in bindings.bindings.iter().enumerate() {
@@ -2409,7 +2437,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     // `self`, so `default.<method>` there - called or as a value - is an
     // internal error.
     fn self_local(&self) -> Option<Local> {
-        self.binding_locals.get(&self.self_binding?).copied()
+        self.state.binding_locals.get(&self.self_binding?).copied()
     }
 
     /// [`Self::binding_is_captured`] for the binding `name` introduces in
@@ -2443,7 +2471,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .bound_names(&self.body.patterns)
             .into_iter()
             .filter_map(|name| self.binding_id_for_statement_name(stmt, pattern, name))
-            .filter_map(|binding_id| self.binding_locals.get(&binding_id).copied())
+            .filter_map(|binding_id| self.state.binding_locals.get(&binding_id).copied())
             .filter(|&local| self.builder.local_decl(local).is_captured)
             .collect()
     }
@@ -2481,7 +2509,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .ok_or_else(|| {
                 self.internal_error_here(&format!(
                     "no HIR binding for `{name}` at {site:?} within scope {:?}",
-                    self.current_scope
+                    self.state.current_scope
                 ))
             })?;
         let local = if self.binding_is_captured(binding_id) {
@@ -2498,7 +2526,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// rather than here: the caller has already written its value into the
     /// slot.
     fn declare_parameter(&mut self, param_idx: usize, name: &Name, ty: RuntimeTy) -> Local {
-        let binding_id = BindingId::parameter(self.current_scope, param_idx);
+        let binding_id = BindingId::parameter(self.state.current_scope, param_idx);
         let local = if self.binding_is_captured(binding_id) {
             self.declare_captured_local(Some(name.clone()), ty)
         } else {
@@ -2589,8 +2617,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn push_keep_alive(&mut self, local: Local) {
         let ty = self.local_decl_ty(local);
-        if self.may_contain_cleanup(&ty) && !self.keep_alive_stack.contains(&local) {
-            self.keep_alive_stack.push(local);
+        if self.may_contain_cleanup(&ty) && !self.state.keep_alive_stack.contains(&local) {
+            self.state.keep_alive_stack.push(local);
         }
     }
 
@@ -2602,7 +2630,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .collect();
         for name in &names {
             if let Some(binding_id) = self.binding_id_for_pattern_site_name(pattern, site, name)
-                && let Some(&local) = self.binding_locals.get(&binding_id)
+                && let Some(&local) = self.state.binding_locals.get(&binding_id)
             {
                 self.push_keep_alive(local);
             }
@@ -2624,10 +2652,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn emit_keep_alives_to_depth(&mut self, depth: usize) {
-        if self.builder.is_current_terminated() || depth >= self.keep_alive_stack.len() {
+        if self.builder.is_current_terminated() || depth >= self.state.keep_alive_stack.len() {
             return;
         }
-        let locals: Vec<Local> = self.keep_alive_stack[depth..].to_vec();
+        let locals: Vec<Local> = self.state.keep_alive_stack[depth..].to_vec();
         for local in locals.into_iter().rev() {
             self.emit_keep_alive(local);
         }
@@ -2635,7 +2663,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn pop_keep_alives_to_depth(&mut self, depth: usize) {
         self.emit_keep_alives_to_depth(depth);
-        self.keep_alive_stack.truncate(depth);
+        self.state.keep_alive_stack.truncate(depth);
     }
 
     fn push_temp_keep_alive(&mut self, local: Local) {
@@ -2643,16 +2671,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return;
         }
         let ty = self.local_decl_ty(local);
-        if self.may_contain_cleanup(&ty) && !self.temp_keep_alives.contains(&local) {
-            self.temp_keep_alives.push(local);
+        if self.may_contain_cleanup(&ty) && !self.state.temp_keep_alives.contains(&local) {
+            self.state.temp_keep_alives.push(local);
         }
     }
 
     fn emit_temp_keep_alives_to_depth(&mut self, depth: usize) {
-        if self.builder.is_current_terminated() || depth >= self.temp_keep_alives.len() {
+        if self.builder.is_current_terminated() || depth >= self.state.temp_keep_alives.len() {
             return;
         }
-        let locals: Vec<Local> = self.temp_keep_alives[depth..].to_vec();
+        let locals: Vec<Local> = self.state.temp_keep_alives[depth..].to_vec();
         for local in locals.into_iter().rev() {
             self.emit_keep_alive(local);
         }
@@ -2660,7 +2688,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn pop_temp_keep_alives_to_depth(&mut self, depth: usize) {
         self.emit_temp_keep_alives_to_depth(depth);
-        self.temp_keep_alives.truncate(depth);
+        self.state.temp_keep_alives.truncate(depth);
     }
 
     /// Lower `f` inside a scoped temporary keep-alive frame, draining any
@@ -2668,7 +2696,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// returning (mirroring `self.shielded(...)` so conditional branches cannot
     /// leak branch-local temporaries across join points).
     fn with_temp_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> Lowered<T>) -> Lowered<T> {
-        let depth = self.temp_keep_alives.len();
+        let depth = self.state.temp_keep_alives.len();
         let res = f(self);
         self.pop_temp_keep_alives_to_depth(depth);
         res
@@ -2690,7 +2718,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .ok_or_else(|| {
                 self.internal_error_here(&format!(
                     "no HIR binding for `{name}` at {site:?} within scope {:?}",
-                    self.current_scope
+                    self.state.current_scope
                 ))
             })?;
         if self.binding_is_captured(binding_id) {
@@ -2746,7 +2774,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn local_for_path(&self, expr_id: AstExprId, name: &Name) -> Option<Local> {
         let binding_id = self.binding_id_for_path(expr_id, name)?;
-        self.binding_locals.get(&binding_id).copied()
+        self.state.binding_locals.get(&binding_id).copied()
     }
 
     /// `root`, the place a path's root binding is held in, as the read at
@@ -2775,10 +2803,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// or a capture.
     fn place_for_path(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
         let binding_id = self.binding_id_for_path(expr_id, name)?;
-        if let Some(&local) = self.binding_locals.get(&binding_id) {
+        if let Some(&local) = self.state.binding_locals.get(&binding_id) {
             return Some(self.value_place(local));
         }
         if let Some(capture) = self
+            .state
             .capture_indices
             .as_ref()
             .and_then(|captures| captures.get(&binding_id).copied())
@@ -2794,7 +2823,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// Record that `local` holds `binding`.
     fn record_binding(&mut self, binding: BindingId, local: Local) {
-        self.binding_locals.insert(binding, local);
+        self.state.binding_locals.insert(binding, local);
         self.binding_types
             .insert(binding, self.local_decl_ty(local));
     }
@@ -2817,6 +2846,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// lambda).
     fn ensure_transitive_capture(&mut self, binding_id: BindingId) -> usize {
         if let Some(idx) = self
+            .state
             .capture_indices
             .as_ref()
             .and_then(|m| m.get(&binding_id).copied())
@@ -2824,13 +2854,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return idx;
         }
         let idx = {
-            let ci = self.capture_indices.get_or_insert_with(HashMap::new);
+            let ci = self.state.capture_indices.get_or_insert_with(HashMap::new);
             let idx = ci.len();
             ci.insert(binding_id, idx);
             idx
         };
         self.declare_capture(idx, binding_id);
-        self.transitive_captures_needed.push(binding_id);
+        self.state.transitive_captures_needed.push(binding_id);
         idx
     }
 
@@ -2853,7 +2883,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// body runs the remaining (earlier-armed) defers once each, through
     /// their pads, and never re-runs the body itself.
     fn replay_defers_to_depth(&mut self, defer_depth: usize) -> Lowered<()> {
-        let defers: Vec<ArmedDefer> = self.defer_stack[defer_depth..].to_vec();
+        let defers: Vec<ArmedDefer> = self.state.defer_stack[defer_depth..].to_vec();
         if defers.is_empty() {
             return Ok(());
         }
@@ -2932,7 +2962,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     continue;
                 }
                 assert!(
-                    self.binding_locals
+                    self.state
+                        .binding_locals
                         .contains_key(&BindingId::local(scope_id, binding_idx)),
                     "lowering {} gave no local to `{}` (registered by {:?} in scope {scope_id:?})",
                     self.interner
@@ -2944,7 +2975,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             if scope_id == root_scope {
                 for (name, param_idx) in &scope.params {
                     assert!(
-                        self.binding_locals
+                        self.state
+                            .binding_locals
                             .contains_key(&BindingId::parameter(scope_id, *param_idx)),
                         "lowering {} gave no local to parameter `{name}`",
                         self.interner
@@ -2958,11 +2990,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// Get the `baml_type::RuntimeTy` for an expression by looking up in the aggregated map
     /// and converting from TIR `Ty`. Uses `current_metadata_scope` as the arena namespace.
     fn expr_metadata_key(&self, expr_id: AstExprId) -> ExprMetadataKey {
-        ExprMetadataKey::new(self.current_metadata_scope, expr_id)
+        ExprMetadataKey::new(self.state.current_metadata_scope, expr_id)
     }
 
     fn pat_metadata_key(&self, pat_id: AstPatId) -> PatMetadataKey {
-        (self.current_metadata_scope, pat_id)
+        (self.state.current_metadata_scope, pat_id)
     }
 
     // --- Inference views ---
@@ -3758,11 +3790,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// [`Self::tir_expr_type`] as a runtime type.
     fn expr_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
-        if let Some(ty) = self.expr_tys.borrow().get(&expr_id) {
+        let key = (std::ptr::from_ref(self.inference), expr_id);
+        if let Some(ty) = self.facts.expr_tys.borrow().get(&key) {
             return Ok(ty.clone());
         }
         let ty = self.convert_tir_ty_for_runtime(self.tir_expr_type(expr_id)?);
-        self.expr_tys.borrow_mut().insert(expr_id, ty.clone());
+        self.facts.expr_tys.borrow_mut().insert(key, ty.clone());
         Ok(ty)
     }
 
@@ -3985,13 +4018,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 // The caller may pass nothing here: the prologue binds the
                 // parameter's name to a local of its own.
                 let local = self.declare_maybe_omitted(param_ty);
-                self.binding_locals
-                    .insert(BindingId::parameter(self.current_scope, param_idx), local);
+                self.state.binding_locals.insert(
+                    BindingId::parameter(self.state.current_scope, param_idx),
+                    local,
+                );
             } else {
                 self.declare_parameter(param_idx, &param.name, param_ty);
             }
             if param.name.as_str() == "self" {
-                self.self_binding = Some(BindingId::parameter(self.current_scope, param_idx));
+                self.self_binding = Some(BindingId::parameter(self.state.current_scope, param_idx));
             }
         }
 
@@ -4057,7 +4092,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
 
-        self.close_body(self.current_scope, None);
+        self.close_body(self.state.current_scope, None);
         let callee = self.builder.callee().clone();
         let mut mir = self
             .take_builder()
@@ -4067,7 +4102,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Drain any lambda functions lowered during this function's body into the
         // MirFunction's lambdas list.  The lambda_idx values in MakeClosure rvalues
         // index into this vec.
-        mir.lambdas = std::mem::take(&mut self.pending_lambdas);
+        mir.lambdas = std::mem::take(&mut self.state.pending_lambdas);
 
         Ok(mir)
     }
@@ -4075,7 +4110,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// Open a body's entry and exit blocks and continue in the entry.
     fn open_body(&mut self) {
         let entry = self.builder.create_block();
-        self.exit_block = self.builder.create_block();
+        self.state.exit_block = self.builder.create_block();
         self.builder.set_current_block(entry);
     }
 
@@ -4084,16 +4119,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// (except under `skipped`).
     fn close_body(&mut self, scope: FileScopeId, skipped: Option<AstExprId>) {
         if !self.builder.is_current_terminated() {
-            self.builder.goto(self.exit_block);
+            self.builder.goto(self.state.exit_block);
         }
-        self.builder.set_current_block(self.exit_block);
+        self.builder.set_current_block(self.state.exit_block);
         self.emit_temp_keep_alives_to_depth(0);
-        self.temp_keep_alives.clear();
+        self.state.temp_keep_alives.clear();
         self.emit_keep_alives_to_depth(0);
-        self.keep_alive_stack.clear();
+        self.state.keep_alive_stack.clear();
         self.builder.return_();
         if cfg!(debug_assertions)
-            && !matches!(self.current_metadata_scope, MetadataScope::TagArg(_))
+            && !matches!(self.state.current_metadata_scope, MetadataScope::TagArg(_))
         {
             self.verify_bindings_recorded(scope, skipped);
         }
@@ -4157,7 +4192,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .branch(Operand::copy_local(first_call), body_block, bail_block);
         self.builder.set_current_block(bail_block);
         self.assign_constant(Place::local(ret), Constant::Null);
-        self.builder.goto(self.exit_block);
+        self.builder.goto(self.state.exit_block);
         self.builder.set_current_block(body_block);
     }
 
@@ -4236,8 +4271,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 HookArgument::Default => Operand::Constant(Constant::OmittedArg),
                 HookArgument::Settings => Operand::copy_local(settings),
                 HookArgument::Target(index) => {
-                    let local =
-                        self.binding_locals[&BindingId::parameter(self.current_scope, *index)];
+                    let local = self.state.binding_locals
+                        [&BindingId::parameter(self.state.current_scope, *index)];
                     Operand::Copy(self.value_place(local))
                 }
             });
@@ -4336,19 +4371,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         );
         let saved_source_map = self.source_map.replace(defaults.source_map.clone());
         let saved_metadata_scope = std::mem::replace(
-            &mut self.current_metadata_scope,
-            MetadataScope::ParameterDefault(self.current_scope),
+            &mut self.state.current_metadata_scope,
+            MetadataScope::ParameterDefault(self.state.current_scope),
         );
         let saved_inference = std::mem::replace(&mut self.inference, inference);
-        let saved_expr_tys = self.expr_tys.take();
 
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
                 continue;
             };
 
-            let binding = BindingId::parameter(self.current_scope, index);
-            let Some(&param_local) = self.binding_locals.get(&binding) else {
+            let binding = BindingId::parameter(self.state.current_scope, index);
+            let Some(&param_local) = self.state.binding_locals.get(&binding) else {
                 unreachable!("every parameter is declared before the prologue")
             };
             let ty = self.local_decl_ty(param_local);
@@ -4395,8 +4429,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
 
         self.inference = saved_inference;
-        self.expr_tys = saved_expr_tys.into();
-        self.current_metadata_scope = saved_metadata_scope;
+        self.state.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
         self.body = saved_body;
         Ok(())
@@ -4428,7 +4461,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         } else {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
-        self.close_body(self.current_scope, None);
+        self.close_body(self.state.current_scope, None);
         let mut body = self.take_builder().build_body();
         optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
         Ok(body)
@@ -4507,7 +4540,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.set_current_block(done_block);
         }
 
-        self.close_body(self.current_scope, None);
+        self.close_body(self.state.current_scope, None);
         let mut body = self.take_builder().build_body();
         optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
         Ok(body)
@@ -4515,7 +4548,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// Lower a lambda expression into a nested `MirFunction` and emit a
     /// `Rvalue::MakeClosure` assignment into `dest`. The completed
-    /// `MirFunction` is pushed into `self.pending_lambdas`; its index becomes
+    /// `MirFunction` is pushed into `self.state.pending_lambdas`; its index becomes
     /// the `lambda_idx` in the emitted `MakeClosure` rvalue.
     fn lower_lambda(
         &mut self,
@@ -4529,7 +4562,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Lambda),
         };
         let lambda_definition_span = self.span_for_expr(expr_id);
-        let lambda_scope_id = self.closure_scope(expr_id).unwrap_or(self.current_scope);
+        let lambda_scope_id = self
+            .closure_scope(expr_id)
+            .unwrap_or(self.state.current_scope);
 
         // The body is an expression in the arena already installed — a lambda
         // owns no `ExprBody`, so there is nothing to swap in.
@@ -4653,12 +4688,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// A scope nested within the function being lowered is preferred.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
         let Some(sm) = &self.source_map else {
-            return Some(self.current_scope);
+            return Some(self.state.current_scope);
         };
         let span = sm.expr_span(expr_id);
         let index = file_semantic_index(self.db, self.file);
         index
-            .lambda_scope_for_within(self.current_scope, span)
+            .lambda_scope_for_within(self.state.current_scope, span)
             .or_else(|| index.lambda_scope_for(span))
     }
 
@@ -4687,27 +4722,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .enumerate()
             .map(|(i, (_, binding_id))| (*binding_id, i))
             .collect();
-        let parent = ParentBody {
-            builder: std::mem::replace(&mut self.builder, MirBuilder::new(callee.clone(), arity)),
-            binding_locals: std::mem::take(&mut self.binding_locals),
-            catch_rethrow_locals: std::mem::take(&mut self.catch_rethrow_locals),
-            match_scrutinee: self.match_scrutinee.take(),
-            exit_block: self.exit_block,
-            loop_context: self.loop_context.take(),
-            defer_stack: own_defers.then(|| std::mem::take(&mut self.defer_stack)),
-            keep_alive_stack: std::mem::take(&mut self.keep_alive_stack),
-            temp_keep_alives: std::mem::take(&mut self.temp_keep_alives),
-            current_scope: std::mem::replace(&mut self.current_scope, scope),
-            metadata_scope: std::mem::replace(
-                &mut self.current_metadata_scope,
-                MetadataScope::Body(scope),
-            ),
-            // Each closure collects only its own direct children; the
-            // synthetic ordinals keep counting across the whole function.
-            pending_lambdas: std::mem::take(&mut self.pending_lambdas),
-            capture_indices: self.capture_indices.replace(capture_indices),
-            transitive_captures_needed: std::mem::take(&mut self.transitive_captures_needed),
-        };
+        let parent_builder =
+            std::mem::replace(&mut self.builder, MirBuilder::new(callee.clone(), arity));
+        let mut parent = std::mem::replace(
+            &mut self.state,
+            BodyState::new(scope, MetadataScope::Body(scope)),
+        );
+        self.state.capture_indices = Some(capture_indices);
+        if !own_defers {
+            self.state.defer_stack = std::mem::take(&mut parent.defer_stack);
+        }
         for (index, (_, binding)) in captures.iter().enumerate() {
             self.declare_capture(index, *binding);
         }
@@ -4716,7 +4740,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             scope,
             captures,
             arity,
+            parent_builder,
             parent,
+            own_defers,
         }
     }
 
@@ -4736,10 +4762,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             scope,
             captures,
             arity,
-            parent,
+            parent_builder,
+            mut parent,
+            own_defers,
         } = closure;
         self.close_body(scope, skipped);
-        let nested_lambdas = std::mem::take(&mut self.pending_lambdas);
+        let nested_lambdas = std::mem::take(&mut self.state.pending_lambdas);
         // A lambda cannot declare a default.
         let mut lambda_mir = self
             .take_builder()
@@ -4751,24 +4779,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         // Bindings inner closures needed that are not among this closure's
         // HIR captures (an inner lambda reading a grandparent's variable).
-        let newly_needed_transitive = std::mem::take(&mut self.transitive_captures_needed);
+        let newly_needed_transitive = std::mem::take(&mut self.state.transitive_captures_needed);
 
-        self.builder = parent.builder;
-        self.binding_locals = parent.binding_locals;
-        self.catch_rethrow_locals = parent.catch_rethrow_locals;
-        self.match_scrutinee = parent.match_scrutinee;
-        self.exit_block = parent.exit_block;
-        self.loop_context = parent.loop_context;
-        if let Some(defer_stack) = parent.defer_stack {
-            self.defer_stack = defer_stack;
+        if !own_defers {
+            parent.defer_stack = std::mem::take(&mut self.state.defer_stack);
         }
-        self.keep_alive_stack = parent.keep_alive_stack;
-        self.temp_keep_alives = parent.temp_keep_alives;
-        self.current_scope = parent.current_scope;
-        self.current_metadata_scope = parent.metadata_scope;
-        self.capture_indices = parent.capture_indices;
-        self.pending_lambdas = parent.pending_lambdas;
-        self.transitive_captures_needed = parent.transitive_captures_needed;
+        self.builder = parent_builder;
+        self.state = parent;
 
         let mut extended_captures = captures;
         for binding_id in newly_needed_transitive {
@@ -4786,7 +4803,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // parent passes through.
         let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_captures.len());
         for (_, binding_id) in &extended_captures {
-            if let Some(&local) = self.binding_locals.get(binding_id) {
+            if let Some(&local) = self.state.binding_locals.get(binding_id) {
                 // The local holds the cell pointer only because HIR's capture
                 // analysis marked the binding when it was declared. A miss
                 // here is a HIR/MIR disagreement.
@@ -4798,6 +4815,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 }
                 capture_operands.push(Operand::Copy(Place::Local(local)));
             } else if let Some(cap_idx) = self
+                .state
                 .capture_indices
                 .as_ref()
                 .and_then(|m| m.get(binding_id))
@@ -4810,8 +4828,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             }
         }
 
-        let lambda_idx = self.pending_lambdas.len();
-        self.pending_lambdas.push(lambda_mir);
+        let lambda_idx = self.state.pending_lambdas.len();
+        self.state.pending_lambdas.push(lambda_mir);
 
         // The enclosing frame's type parameters, materialised by the closure
         // at runtime; they resolve in the **outer** frame.
@@ -5034,17 +5052,22 @@ impl<'db> LoweringContext<'_, 'db> {
         // NOTE: body/source_map are not swapped — the interpolation exprs live
         // in the current (enclosing) ExprBody.
         let closure = self.enter_closure(lambda_callee, lambda_scope_id, body_params.len(), false);
-        let saved_metadata_scope = closure.parent.metadata_scope;
+        let saved_metadata_scope = closure.parent.current_metadata_scope;
         let saved_tagged_body_params = std::mem::take(&mut self.tagged_body_param_bindings);
         // Body params have no HIR binding — record each
         // name with the synthetic `BindingId::parameter` it is given below (same
-        // `self.current_scope` and index order as the declare loop), so
+        // `self.state.current_scope` and index order as the declare loop), so
         // `lower_path_expr` resolves `${param}` interps to the locals and a nested
         // lambda referencing one can capture it transitively by that BindingId.
         self.tagged_body_param_bindings = body_params
             .iter()
             .enumerate()
-            .map(|(idx, (n, _))| (n.clone(), BindingId::parameter(self.current_scope, idx)))
+            .map(|(idx, (n, _))| {
+                (
+                    n.clone(),
+                    BindingId::parameter(self.state.current_scope, idx),
+                )
+            })
             .collect();
 
         // Return place _0: the body builds a `baml.TaggedString`.
@@ -5063,7 +5086,10 @@ impl<'db> LoweringContext<'_, 'db> {
         // (one cell per param per template evaluation, a cold path).
         for (param_idx, (name, ty)) in body_params.iter().enumerate() {
             let local = self.declare_captured_local(Some(name.clone()), ty.clone());
-            self.record_binding(BindingId::parameter(self.current_scope, param_idx), local);
+            self.record_binding(
+                BindingId::parameter(self.state.current_scope, param_idx),
+                local,
+            );
         }
 
         self.open_body();
@@ -5100,13 +5126,13 @@ impl<'db> LoweringContext<'_, 'db> {
                 // method call `${ctx.m()}` misses its resolution and falls back
                 // to a map-element access → runtime `expected Map, got Instance`).
                 // Mirrors the `None` (dynamic-layout) arm below.
-                let prev_metadata_scope = self.current_metadata_scope;
-                self.current_metadata_scope = saved_metadata_scope;
+                let prev_metadata_scope = self.state.current_metadata_scope;
+                self.state.current_metadata_scope = saved_metadata_scope;
                 let value_ops: Vec<Operand> = value_exprs
                     .iter()
                     .map(|&e| self.lower_to_operand(e))
                     .collect::<Lowered<Vec<_>>>()?;
-                self.current_metadata_scope = prev_metadata_scope;
+                self.state.current_metadata_scope = prev_metadata_scope;
                 let values_local = self.declare_local(
                     Some(Name::new("__tt_values")),
                     RuntimeTy::List(Box::new(RuntimeTy::Unknown)),
@@ -5151,10 +5177,10 @@ impl<'db> LoweringContext<'_, 'db> {
                 // Temporarily restore it so `expr_ty`/resolution lookups (e.g.
                 // resolving `parts.push(...)` to `Array.push` rather than a
                 // map-element access) hit the recorded entries.
-                let prev_metadata_scope = self.current_metadata_scope;
-                self.current_metadata_scope = saved_metadata_scope;
+                let prev_metadata_scope = self.state.current_metadata_scope;
+                self.state.current_metadata_scope = saved_metadata_scope;
                 self.lower_expr(body, Place::local(ret))?;
-                self.current_metadata_scope = prev_metadata_scope;
+                self.state.current_metadata_scope = prev_metadata_scope;
             }
         }
 
@@ -5179,8 +5205,8 @@ impl LoweringContext<'_, '_> {
         dest: Place,
     ) -> Lowered<()> {
         let type_binding_scope_start = self.scoped_type_binding_params.len();
-        let defer_depth = self.defer_stack.len();
-        let keep_alive_depth = self.keep_alive_stack.len();
+        let defer_depth = self.state.defer_stack.len();
+        let keep_alive_depth = self.state.keep_alive_stack.len();
         let incoming_unwind = self.builder.unwind();
 
         // BEP-042 Stage 2: a defer must also run when an exception propagates
@@ -5236,8 +5262,8 @@ impl LoweringContext<'_, '_> {
                     // throw before it must not run it.
                     self.builder.transition_unwind(Some(pad));
                     // Registered for inline replay on the non-throwing exits.
-                    self.defer_stack.push(armed);
-                    defer_pads.push((pad, armed, self.keep_alive_stack.len()));
+                    self.state.defer_stack.push(armed);
+                    defer_pads.push((pad, armed, self.state.keep_alive_stack.len()));
                 }
                 None => {
                     self.lower_stmt(stmt_id)?;
@@ -5254,7 +5280,7 @@ impl LoweringContext<'_, '_> {
         if !self.builder.is_current_terminated() {
             match tail_expr {
                 Some(tail) => {
-                    let tail_temp_depth = self.temp_keep_alives.len();
+                    let tail_temp_depth = self.state.temp_keep_alives.len();
                     self.lower_expr(tail, dest)?;
                     self.pop_temp_keep_alives_to_depth(tail_temp_depth);
                 }
@@ -5293,9 +5319,9 @@ impl LoweringContext<'_, '_> {
         // after the `defer`. Expression temporaries from before the block do
         // not belong to the pad's unwind context, so swap `temp_keep_alives`
         // out while lowering pads.
-        let saved_temps = std::mem::take(&mut self.temp_keep_alives);
+        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
         for (pad_idx, &(pad, armed, pad_keep_alive_depth)) in defer_pads.iter().enumerate().rev() {
-            self.keep_alive_stack.truncate(pad_keep_alive_depth);
+            self.state.keep_alive_stack.truncate(pad_keep_alive_depth);
             let next_depth = if pad_idx == 0 {
                 keep_alive_depth
             } else {
@@ -5333,10 +5359,10 @@ impl LoweringContext<'_, '_> {
             }
             self.builder.end_out_of_line(out_of_line);
         }
-        self.temp_keep_alives = saved_temps;
+        self.state.temp_keep_alives = saved_temps;
 
-        self.defer_stack.truncate(defer_depth);
-        self.keep_alive_stack.truncate(keep_alive_depth);
+        self.state.defer_stack.truncate(defer_depth);
+        self.state.keep_alive_stack.truncate(keep_alive_depth);
         self.scoped_type_binding_params
             .truncate(type_binding_scope_start);
         Ok(())
@@ -5350,7 +5376,7 @@ impl LoweringContext<'_, '_> {
     /// primitive (or enum) is declared, is written straight into `dest`:
     /// what writes it (a constant, an operator, a read) states its type.
     fn lower_expr(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
-        if let Some(&value) = self.evaluated.get(&self.expr_metadata_key(expr_id)) {
+        if let Some(&value) = self.state.evaluated.get(&self.expr_metadata_key(expr_id)) {
             self.assign_operand(dest, Operand::Copy(Place::local(value)));
             return Ok(());
         }
@@ -5892,7 +5918,7 @@ impl LoweringContext<'_, '_> {
                 self.emit_temp_keep_alives_to_depth(0);
                 self.replay_defers_to_depth(0)?;
                 self.emit_keep_alives_to_depth(0);
-                self.builder.goto(self.exit_block);
+                self.builder.goto(self.state.exit_block);
                 // Subsequent code is unreachable; lower it into a dead block.
                 self.enter_dead_block();
             }
@@ -5953,7 +5979,8 @@ impl LoweringContext<'_, '_> {
             },
             Operand::Constant(_) => return None,
         };
-        self.catch_rethrow_locals
+        self.state
+            .catch_rethrow_locals
             .iter()
             .find(|(caught, _)| *caught == local)
             .map(|&(_, context)| context)
@@ -7313,8 +7340,8 @@ impl LoweringContext<'_, '_> {
     }
 
     fn active_chain_null_exit(&mut self) -> Option<BlockId> {
-        let (bb_null, first_branch_depth) = self.chain_null_exits.last_mut()?;
-        first_branch_depth.get_or_insert(self.temp_keep_alives.len());
+        let (bb_null, first_branch_depth) = self.state.chain_null_exits.last_mut()?;
+        first_branch_depth.get_or_insert(self.state.temp_keep_alives.len());
         Some(*bb_null)
     }
 
@@ -7329,12 +7356,13 @@ impl LoweringContext<'_, '_> {
         let bb_join = self.builder.create_block();
 
         // Push shared null exit
-        self.chain_null_exits.push((bb_null, None));
+        self.state.chain_null_exits.push((bb_null, None));
 
         // Lower inner expression — Optional* nodes will jump to bb_null on null
         self.lower_expr(inner, dest.clone())?;
 
         let (_, first_branch_depth) = self
+            .state
             .chain_null_exits
             .pop()
             .expect("optional chain null exit pushed above");
@@ -7369,7 +7397,7 @@ impl LoweringContext<'_, '_> {
         let bb_join = self.builder.create_block();
 
         // Push shared null exit — Optional* nodes inside will jump here on null
-        self.chain_null_exits.push((bb_null, None));
+        self.state.chain_null_exits.push((bb_null, None));
 
         // Lower the target (this will trigger null checks at each ?. node),
         // then the value, and assign. An interface field has no `Place`; see
@@ -7380,6 +7408,7 @@ impl LoweringContext<'_, '_> {
         }
 
         let (_, first_branch_depth) = self
+            .state
             .chain_null_exits
             .pop()
             .expect("optional chain null exit pushed above");
@@ -7410,7 +7439,7 @@ impl LoweringContext<'_, '_> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
-        self.chain_null_exits.push((bb_null, None));
+        self.state.chain_null_exits.push((bb_null, None));
 
         if !self.try_lower_virtual_field_assign_op(inner_target, op, value)? {
             let place = self.lower_lvalue(inner_target)?;
@@ -7418,6 +7447,7 @@ impl LoweringContext<'_, '_> {
         }
 
         let (_, first_branch_depth) = self
+            .state
             .chain_null_exits
             .pop()
             .expect("optional chain null exit pushed above");
@@ -7833,11 +7863,11 @@ impl<'db> LoweringContext<'_, 'db> {
 
         self.builder.set_current_block(bb_present);
         let key = self.expr_metadata_key(tested);
-        let outer = self.evaluated.insert(key, value);
+        let outer = self.state.evaluated.insert(key, value);
         let lowered = present(self, dest.clone());
         match outer {
-            Some(outer) => self.evaluated.insert(key, outer),
-            None => self.evaluated.remove(&key),
+            Some(outer) => self.state.evaluated.insert(key, outer),
+            None => self.state.evaluated.remove(&key),
         };
         lowered?;
 
@@ -8909,8 +8939,8 @@ impl<'db> LoweringContext<'_, 'db> {
             throws_type: baml_bcu::mir::TyTemplate::Never,
         });
 
-        let lambda_idx = self.pending_lambdas.len();
-        self.pending_lambdas.push(lambda_mir);
+        let lambda_idx = self.state.pending_lambdas.len();
+        self.state.pending_lambdas.push(lambda_mir);
 
         let type_arg_templates = self
             .enclosing_runtime_type_arg_templates()
@@ -9368,7 +9398,7 @@ impl<'db> LoweringContext<'_, 'db> {
         test(self, bb_then, bb_else)?;
 
         self.builder.set_current_block(bb_then);
-        let then_keep_alive_depth = self.keep_alive_stack.len();
+        let then_keep_alive_depth = self.state.keep_alive_stack.len();
         self.with_temp_scope(|this| {
             bind(this)?;
             this.lower_expr(then_branch, dest.clone())
@@ -10013,10 +10043,10 @@ impl<'db> LoweringContext<'_, 'db> {
                                 Place::local(snapshot),
                                 Operand::Copy(Place::Local(key)),
                             );
-                            let saved = self.atomic_pattern_test;
-                            self.atomic_pattern_test = true;
+                            let saved = self.state.atomic_pattern_test;
+                            self.state.atomic_pattern_test = true;
                             let tested = self.emit_type_pattern_test(snapshot, &idx, arm, next);
-                            self.atomic_pattern_test = saved;
+                            self.state.atomic_pattern_test = saved;
                             tested?;
                             self.builder.set_current_block(arm);
                             let narrowed = self.temp(self.runtime().convert(&idx));
@@ -11288,7 +11318,7 @@ impl LoweringContext<'_, '_> {
         }
 
         let stmt = self.body.stmts[stmt_id].clone();
-        let stmt_temp_depth = self.temp_keep_alives.len();
+        let stmt_temp_depth = self.state.temp_keep_alives.len();
         match stmt {
             AstStmt::Expr(expr_id) => {
                 let ty = self.expr_ty(expr_id)?;
@@ -11323,7 +11353,6 @@ impl LoweringContext<'_, '_> {
                 if !binding.bounds.is_empty() {
                     self.facts
                         .add_bounds(binding.parameter.clone(), binding.bounds.clone());
-                    self.expr_tys.get_mut().clear();
                 }
                 self.emit_scoped_type_binding(&binding, else_branch)?;
             }
@@ -11365,7 +11394,7 @@ impl LoweringContext<'_, '_> {
                 // we don't emit a join edge. Use a throwaway temp as dest
                 // because diverging expressions don't write through it.
                 self.builder.set_current_block(bb_fail);
-                let else_temp_depth = self.temp_keep_alives.len();
+                let else_temp_depth = self.state.temp_keep_alives.len();
                 let else_ty = self.expr_ty(else_expr)?;
                 let else_dest = self.checked_temp(else_ty);
                 self.lower_expr(else_expr, Place::local(else_dest))?;
@@ -11483,13 +11512,13 @@ impl LoweringContext<'_, '_> {
                     LoopOrigin::While => Vec::new(),
                 };
 
-                let prev_loop = self.loop_context.take();
-                self.loop_context = Some(LoopContext {
+                let prev_loop = self.state.loop_context.take();
+                self.state.loop_context = Some(LoopContext {
                     break_target: bb_exit,
                     continue_target: bb_after,
-                    defer_depth: self.defer_stack.len(),
-                    keep_alive_depth: self.keep_alive_stack.len(),
-                    temp_keep_alive_depth: self.temp_keep_alives.len(),
+                    defer_depth: self.state.defer_stack.len(),
+                    keep_alive_depth: self.state.keep_alive_stack.len(),
+                    temp_keep_alive_depth: self.state.temp_keep_alives.len(),
                 });
 
                 if !self.builder.is_current_terminated() {
@@ -11505,7 +11534,7 @@ impl LoweringContext<'_, '_> {
                 self.lower_condition(condition, bb_body, bb_exit)?;
 
                 self.builder.set_current_block(bb_body);
-                let body_temp_depth = self.temp_keep_alives.len();
+                let body_temp_depth = self.state.temp_keep_alives.len();
                 let body_ty = self.expr_ty(body)?;
                 let body_temp = self.checked_temp(body_ty);
                 self.lower_expr(body, Place::local(body_temp))?;
@@ -11525,7 +11554,7 @@ impl LoweringContext<'_, '_> {
                     self.builder.goto(bb_cond);
                 }
 
-                self.loop_context = prev_loop;
+                self.state.loop_context = prev_loop;
                 self.builder.set_current_block(bb_exit);
             }
 
@@ -11547,13 +11576,13 @@ impl LoweringContext<'_, '_> {
                 // `continue` re-enters the header (re-evaluates scrutinee +
                 // re-tests the pattern); `break` jumps to the exit. Save/swap/
                 // restore loop_context so nested loops work — mirrors While.
-                let prev_loop = self.loop_context.take();
-                self.loop_context = Some(LoopContext {
+                let prev_loop = self.state.loop_context.take();
+                self.state.loop_context = Some(LoopContext {
                     break_target: bb_exit,
                     continue_target: bb_header,
-                    defer_depth: self.defer_stack.len(),
-                    keep_alive_depth: self.keep_alive_stack.len(),
-                    temp_keep_alive_depth: self.temp_keep_alives.len(),
+                    defer_depth: self.state.defer_stack.len(),
+                    keep_alive_depth: self.state.keep_alive_stack.len(),
+                    temp_keep_alive_depth: self.state.temp_keep_alives.len(),
                 });
 
                 if !self.builder.is_current_terminated() {
@@ -11568,7 +11597,7 @@ impl LoweringContext<'_, '_> {
                 // are re-lowered into a fresh local each pass. Mirrors
                 // `lower_if_let`'s scrutinee handling exactly.
                 self.builder.set_current_block(bb_header);
-                let header_temp_depth = self.temp_keep_alives.len();
+                let header_temp_depth = self.state.temp_keep_alives.len();
                 let scrutinee_local = self.scrutinee_local(scrutinee)?;
                 self.pop_temp_keep_alives_to_depth(header_temp_depth);
                 self.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_exit)?;
@@ -11577,8 +11606,8 @@ impl LoweringContext<'_, '_> {
                 // binding gives each pass's closures their own cell), lower
                 // the body (result discarded), then jump back to the header.
                 self.builder.set_current_block(bb_body);
-                let body_keep_alive_depth = self.keep_alive_stack.len();
-                let body_temp_depth = self.temp_keep_alives.len();
+                let body_keep_alive_depth = self.state.keep_alive_stack.len();
+                let body_temp_depth = self.state.temp_keep_alives.len();
                 self.bind_pattern(scrutinee_local, pattern, DefinitionSite::Statement(stmt_id))?;
                 self.push_keep_alive(scrutinee_local);
                 self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
@@ -11589,10 +11618,10 @@ impl LoweringContext<'_, '_> {
                     self.emit_keep_alives_to_depth(body_keep_alive_depth);
                     self.builder.goto(bb_header);
                 }
-                self.keep_alive_stack.truncate(body_keep_alive_depth);
+                self.state.keep_alive_stack.truncate(body_keep_alive_depth);
 
                 // Exit.
-                self.loop_context = prev_loop;
+                self.state.loop_context = prev_loop;
                 self.builder.set_current_block(bb_exit);
             }
 
@@ -11622,7 +11651,7 @@ impl LoweringContext<'_, '_> {
                 self.emit_temp_keep_alives_to_depth(0);
                 self.replay_defers_to_depth(0)?;
                 self.emit_keep_alives_to_depth(0);
-                self.builder.goto(self.exit_block);
+                self.builder.goto(self.state.exit_block);
                 // Create a dead successor block for the builder cursor
                 // (subsequent statements in the same block-list are dead code)
                 self.enter_dead_block();
@@ -11642,7 +11671,7 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::Break | AstStmt::Continue => {
-                if let Some(ref loop_ctx) = self.loop_context {
+                if let Some(ref loop_ctx) = self.state.loop_context {
                     let target = if matches!(stmt, AstStmt::Break) {
                         loop_ctx.break_target
                     } else {
@@ -11687,7 +11716,7 @@ impl LoweringContext<'_, '_> {
                         _ => None,
                     };
                     if let Some(local) = target_local
-                        && self.keep_alive_stack.contains(&local)
+                        && self.state.keep_alive_stack.contains(&local)
                     {
                         let rhs_ty = self.expr_ty(value)?;
                         let rhs_tmp = self.checked_temp(rhs_ty);
@@ -12001,6 +12030,7 @@ impl LoweringContext<'_, '_> {
         // enclosing match's scrutinee (if any) once the arms are lowered.
         let scrutinee_ty = self.expr_ty(scrutinee)?;
         let saved_scrutinee = self
+            .state
             .match_scrutinee
             .replace(MatchScrutinee::new(scrutinee_local, scrutinee_ty));
 
@@ -12043,7 +12073,7 @@ impl LoweringContext<'_, '_> {
             )?;
         }
 
-        self.match_scrutinee = saved_scrutinee;
+        self.state.match_scrutinee = saved_scrutinee;
         self.builder.set_current_block(bb_join);
         Ok(())
     }
@@ -12080,6 +12110,7 @@ impl LoweringContext<'_, '_> {
         // catch path — whose error local is never the registered match
         // scrutinee — stays conservative (`None`).
         let scrutinee_static_ty: Option<RuntimeTy> = self
+            .state
             .match_scrutinee
             .as_ref()
             .and_then(|match_scrutinee| match_scrutinee.ty_held_by(scrutinee))
@@ -12437,8 +12468,8 @@ impl LoweringContext<'_, '_> {
         dest: &Place,
         join: BlockId,
     ) -> Lowered<()> {
-        let keep_alive_depth = self.keep_alive_stack.len();
-        let arm_temp_depth = self.temp_keep_alives.len();
+        let keep_alive_depth = self.state.keep_alive_stack.len();
+        let arm_temp_depth = self.state.temp_keep_alives.len();
         self.bind_pattern_inner(
             scrutinee,
             pattern,
@@ -12517,8 +12548,8 @@ impl LoweringContext<'_, '_> {
                 self.throw_no_arm_matched();
                 self.builder.set_current_block(bb_body);
             }
-            let keep_alive_depth = self.keep_alive_stack.len();
-            let arm_temp_depth = self.temp_keep_alives.len();
+            let keep_alive_depth = self.state.keep_alive_stack.len();
+            let arm_temp_depth = self.state.temp_keep_alives.len();
             self.bind_pattern(
                 scrutinee,
                 arm.pattern,
@@ -12720,6 +12751,7 @@ impl LoweringContext<'_, '_> {
             // the scrutinee (itself, or a narrowing arm's snapshot of it) so an
             // `is` / nested test against a different value stays arg-precise.
             if self
+                .state
                 .match_scrutinee
                 .as_ref()
                 .and_then(|match_scrutinee| match_scrutinee.ty_held_by(scrutinee))
@@ -12822,7 +12854,7 @@ impl LoweringContext<'_, '_> {
         failure: BlockId,
     ) -> Lowered<()> {
         let test = self.type_test(ty_template)?;
-        if self.atomic_pattern_test {
+        if self.state.atomic_pattern_test {
             self.builder.narrow_bind(
                 Operand::Copy(Place::Local(scrutinee)),
                 test,
@@ -13328,10 +13360,10 @@ impl LoweringContext<'_, '_> {
         success: BlockId,
         failure: BlockId,
     ) -> Lowered<()> {
-        let saved = std::mem::replace(&mut self.testing_caught_error, false);
+        let saved = std::mem::replace(&mut self.state.testing_caught_error, false);
         let tested =
             self.lower_pattern_test_with_catch_policy(scrutinee, pat_id, success, failure, false);
-        self.testing_caught_error = saved;
+        self.state.testing_caught_error = saved;
         tested
     }
 
@@ -13352,6 +13384,7 @@ impl LoweringContext<'_, '_> {
         let ty = self.runtime().convert(&tested);
         let declared = self.local_decl_ty(scrutinee);
         let by_tag = self
+            .state
             .match_scrutinee
             .as_ref()
             .and_then(|matched| matched.ty_held_by(scrutinee))
@@ -13383,7 +13416,7 @@ impl LoweringContext<'_, '_> {
     fn declared_proves(&self, scrutinee: Local, ty: &RuntimeTy) -> bool {
         use baml_type::normalize::TypeContext;
         let declared = self.local_decl_ty(scrutinee);
-        if self.testing_caught_error || matches!(declared, RuntimeTy::Never) {
+        if self.state.testing_caught_error || matches!(declared, RuntimeTy::Never) {
             return false;
         }
         let (declared, ty) = (Tir2Ty::from(&declared), Tir2Ty::from(ty));
@@ -13403,7 +13436,8 @@ impl LoweringContext<'_, '_> {
         success: BlockId,
         failure: BlockId,
     ) -> Lowered<()> {
-        self.tested_pattern_values
+        self.state
+            .tested_pattern_values
             .insert(self.pat_metadata_key(pat_id), part);
         self.lower_pattern_test(part, pat_id, success, failure)
     }
@@ -13416,6 +13450,7 @@ impl LoweringContext<'_, '_> {
         read: impl FnOnce(&mut Self) -> Lowered<Local>,
     ) -> Lowered<Local> {
         match self
+            .state
             .tested_pattern_values
             .get(&self.pat_metadata_key(pat_id))
         {
@@ -13436,16 +13471,17 @@ impl LoweringContext<'_, '_> {
         failure: BlockId,
         wildcard_skips_panics: bool,
     ) -> Lowered<()> {
-        let scrutinee = if self.atomic_pattern_test {
+        let scrutinee = if self.state.atomic_pattern_test {
             let snapshot = self.checked_temp(self.local_decl_ty(scrutinee));
             self.assign_operand(
                 Place::local(snapshot),
                 Operand::Copy(Place::Local(scrutinee)),
             );
-            if let Some(match_scrutinee) = self.match_scrutinee.as_mut() {
+            if let Some(match_scrutinee) = self.state.match_scrutinee.as_mut() {
                 match_scrutinee.record_copy(scrutinee, snapshot);
             }
-            self.tested_pattern_values
+            self.state
+                .tested_pattern_values
                 .insert(self.pat_metadata_key(pat_id), snapshot);
             snapshot
         } else {
@@ -13465,7 +13501,8 @@ impl LoweringContext<'_, '_> {
             if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp)? {
                 let test = self.type_test(template)?;
                 let bound = self.checked_temp(ty);
-                self.tested_pattern_values
+                self.state
+                    .tested_pattern_values
                     .insert(self.pat_metadata_key(*sp), bound);
                 self.builder.narrow_bind(
                     Operand::Copy(Place::Local(scrutinee)),
@@ -13476,8 +13513,8 @@ impl LoweringContext<'_, '_> {
                 );
                 return Ok(());
             }
-            let saved = self.atomic_pattern_test;
-            self.atomic_pattern_test = true;
+            let saved = self.state.atomic_pattern_test;
+            self.state.atomic_pattern_test = true;
             self.lower_pattern_test_with_catch_policy(
                 scrutinee,
                 *sp,
@@ -13485,7 +13522,7 @@ impl LoweringContext<'_, '_> {
                 failure,
                 wildcard_skips_panics,
             )?;
-            self.atomic_pattern_test = saved;
+            self.state.atomic_pattern_test = saved;
             return Ok(());
         }
         // Array `: T` ascription emits an `is_type` test before the
@@ -13694,7 +13731,8 @@ impl LoweringContext<'_, '_> {
                         else {
                             unreachable!("a local in is a local out")
                         };
-                        self.tested_pattern_values
+                        self.state
+                            .tested_pattern_values
                             .insert(self.pat_metadata_key(pat_id), list);
                         list
                     }
@@ -13848,6 +13886,7 @@ impl LoweringContext<'_, '_> {
         site: DefinitionSite,
     ) -> Lowered<()> {
         let scrutinee = self
+            .state
             .tested_pattern_values
             .get(&self.pat_metadata_key(pat_id))
             .copied()
@@ -13877,7 +13916,8 @@ impl LoweringContext<'_, '_> {
                 PatternBindMode::Declare => {
                     let bound_scrutinee = subpat
                         .and_then(|subpat| {
-                            self.tested_pattern_values
+                            self.state
+                                .tested_pattern_values
                                 .get(&self.pat_metadata_key(subpat))
                                 .copied()
                         })
@@ -13903,7 +13943,7 @@ impl LoweringContext<'_, '_> {
                 PatternBindMode::Assign => {
                     let local = self
                         .binding_id_for_pattern_site_name(root, site, &name)
-                        .and_then(|binding_id| self.binding_locals.get(&binding_id).copied());
+                        .and_then(|binding_id| self.state.binding_locals.get(&binding_id).copied());
                     let Some(local) = local else {
                         unreachable!(
                             "or-pattern binding `{name}` was not declared ahead of its alternatives"
@@ -14429,7 +14469,7 @@ impl LoweringContext<'_, '_> {
             // Try remaining arms in this handler. An unmatched value rethrows
             // through this clause's own exception region to an outer catch.
             let bb_arm_next = self.builder.create_block();
-            let saved = std::mem::replace(&mut self.testing_caught_error, true);
+            let saved = std::mem::replace(&mut self.state.testing_caught_error, true);
             let tested = self.lower_pattern_test_with_catch_policy(
                 error_local,
                 arm.pattern,
@@ -14437,7 +14477,7 @@ impl LoweringContext<'_, '_> {
                 bb_arm_next,
                 skips_panics,
             );
-            self.testing_caught_error = saved;
+            self.state.testing_caught_error = saved;
             tested?;
             self.builder.set_current_block(bb_arm_next);
         }
@@ -14496,7 +14536,7 @@ impl LoweringContext<'_, '_> {
         bindings: CatchBindings,
         pattern: AstPatId,
     ) -> Lowered<usize> {
-        let mark = self.catch_rethrow_locals.len();
+        let mark = self.state.catch_rethrow_locals.len();
         let arm_ty = Some(self.pat_ty(pattern)?)
             .filter(|ty| !matches!(ty, RuntimeTy::Unknown | RuntimeTy::Never))
             .map(|ty| {
@@ -14508,8 +14548,11 @@ impl LoweringContext<'_, '_> {
             self.push_keep_alive(error_copy.unwrap_or(error_local));
         }
         self.install_catch_binding(bindings.stack_trace, context_local, None)?;
-        self.catch_rethrow_locals.push((error_local, context_local));
-        self.catch_rethrow_locals
+        self.state
+            .catch_rethrow_locals
+            .push((error_local, context_local));
+        self.state
+            .catch_rethrow_locals
             .extend(error_copy.map(|copy| (copy, context_local)));
         Ok(mark)
     }
@@ -14526,15 +14569,15 @@ impl LoweringContext<'_, '_> {
         dest: Place,
         join: BlockId,
     ) -> Lowered<()> {
-        let keep_alive_depth = self.keep_alive_stack.len();
-        let arm_temp_depth = self.temp_keep_alives.len();
+        let keep_alive_depth = self.state.keep_alive_stack.len();
+        let arm_temp_depth = self.state.temp_keep_alives.len();
         let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
         self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
         self.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
         self.lower_expr(body, dest)?;
         self.pop_temp_keep_alives_to_depth(arm_temp_depth);
         self.pop_keep_alives_to_depth(keep_alive_depth);
-        self.catch_rethrow_locals.truncate(rethrow_mark);
+        self.state.catch_rethrow_locals.truncate(rethrow_mark);
         if !self.builder.is_current_terminated() {
             self.builder.goto(join);
         }
@@ -14556,7 +14599,7 @@ impl LoweringContext<'_, '_> {
                 bindings,
                 ..
             } => self.enter_catch_arm(error_local, context_local, bindings, pattern),
-            SwitchOtherwise::Match { .. } => Ok(self.catch_rethrow_locals.len()),
+            SwitchOtherwise::Match { .. } => Ok(self.state.catch_rethrow_locals.len()),
         }
     }
 
@@ -14808,7 +14851,7 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
     let mut ctx = LoweringContext::new(db, interner, func_id, tag.owner, tables, expr_body, opt);
     let body = ctx.lower_tag_thunk_inner(tag)?;
-    let lambdas = std::mem::take(&mut ctx.pending_lambdas);
+    let lambdas = std::mem::take(&mut ctx.state.pending_lambdas);
 
     let function = MirFunction {
         origin: baml_bcu::mir::FunctionOrigin::Internal,
@@ -14926,7 +14969,7 @@ fn lower_let_body_impl<'db>(
         opt,
     );
     let mir_body = ctx.lower_let_body_inner()?;
-    let lambdas = std::mem::take(&mut ctx.pending_lambdas);
+    let lambdas = std::mem::take(&mut ctx.state.pending_lambdas);
     Ok((mir_body, lambdas))
 }
 
