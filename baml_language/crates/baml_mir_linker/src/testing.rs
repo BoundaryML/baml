@@ -291,6 +291,7 @@ pub fn func(key: FuncKey, body: MirFunction) -> LocalFunc {
         key,
         file: Some(BcuFileId(0)),
         body,
+        tags: Vec::new(),
     }
 }
 
@@ -541,6 +542,7 @@ pub fn empty_init() -> LocalFunc {
         key: FuncKey::PackageInit,
         file: None,
         body: bytecode(0, body(vec![tmp(RuntimeTy::Null)], vec![ret(0)])),
+        tags: Vec::new(),
     }
 }
 

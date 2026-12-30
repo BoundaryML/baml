@@ -44,6 +44,10 @@ pub struct Function {
     /// omitted (inherits from enclosing `rust class`, or defaults to `"default"`).
     pub rust_crate: Option<Name>,
     pub trace_hook: Option<ast::TraceHookDirective>,
+    /// Raw `@` tags written on the function.
+    pub tags: Vec<ast::TagAttr>,
+    /// Lowered argument expressions of `tags`.
+    pub tag_exprs: ast::TagExprs,
     /// Full source span of the function.
     pub span: TextRange,
 }

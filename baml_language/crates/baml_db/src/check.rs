@@ -677,6 +677,9 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
             owners.push(BodyOwnerId::EnumTags(enm));
         }
+        for &function in baml_compiler2_hir::item_data::file_tagged_functions(db, file) {
+            owners.push(BodyOwnerId::FunctionTags(function));
+        }
         for owner in owners {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
@@ -684,9 +687,8 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 Some(scope) => {
                     let idx = scope.file_scope_id(db).index() as usize;
                     idx < index.scopes.len()
-                        && if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_))
-                        {
-                            // Class/enum tags live on the declaration header/fields,
+                        && if owner.is_tags() {
+                            // Tags live on the declaration header/fields,
                             // not inside descendant method bodies.
                             tainted.contains(&idx)
                         } else {
@@ -918,6 +920,14 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                     },
                 ));
             }
+        }
+        for &func_loc in baml_compiler2_hir::item_data::file_tagged_functions(db, file) {
+            errors.extend(
+                baml_compiler2_hir_ty::tags::checked_function_tags(db, func_loc)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
         }
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
             let signature = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);

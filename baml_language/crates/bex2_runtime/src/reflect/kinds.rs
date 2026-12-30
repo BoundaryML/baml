@@ -10,12 +10,13 @@ use baml_type::{
     normalize::TypeContext, type_kind::TypeKind,
 };
 use bex2_abi::{
-    OSWorker, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr,
-    value_layout, write_out,
+    OSWorker, TAG_OBJ_FUNCTION, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr,
+    value_as_raw_ptr, value_layout, write_out,
 };
 use bex2_heap_types::{
-    ClassKind, ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, TagEntry,
-    ThinPtr, TupleObject, TypeHead, TypeObject, Value,
+    BoundMethodObject, ClassKind, ClassObject, ClosureObject, EnumVariantObject, InstanceObject,
+    Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, TagEntry, ThinPtr,
+    TupleObject, TypeHead, TypeObject, Value,
 };
 
 use crate::{
@@ -1141,6 +1142,8 @@ pub unsafe extern "C" fn reflect_enum_variant_variant_value(
 // ============================================================================
 
 const FIELD_SLOT_OWNER_TY: usize = 3;
+/// `reflect.Signature._func`.
+const SIGNATURE_SLOT_FUNC: usize = 6;
 const FIELD_SLOT_INDEX: usize = 4;
 const VALUE_SLOT_OWNER_TY: usize = 1;
 const VALUE_SLOT_INDEX: usize = 2;
@@ -1323,6 +1326,114 @@ pub unsafe extern "C" fn reflect_class_tag_builders(
     let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
     let tags = unsafe { cls_ptr.as_ref().tags().as_slice_unchecked() };
     let res = alloc_tag_builders_array(w, tags, "ClassTag");
+    unsafe { write_out(out, res) };
+}
+
+/// The tagged declaration a `reflect.Signature` was read from; `None` for an
+/// untagged function's signature, or one built by hand.
+fn read_signature_function(sig_val: Value) -> Option<ThinPtr<RawFunctionObject>> {
+    function_declaration(read_instance_slot(sig_val, SIGNATURE_SLOT_FUNC)?)
+}
+
+/// What `reflect.signature` keeps of `func_val` for tag lookup: its declaration
+/// if that has tags, else null. Not the value itself, whose receiver or
+/// captures would stay alive and make equal signatures differ.
+pub(super) fn signature_tag_source(func_val: Value) -> Value {
+    match function_declaration(func_val) {
+        Some(func) if !unsafe { func_tags(func) }.is_empty() => unsafe {
+            Value::object(TAG_OBJ_FUNCTION, func.cast::<Object>())
+        },
+        _ => Value::NULL,
+    }
+}
+
+/// The declaration behind a function value; `None` for what has none.
+fn function_declaration(func_val: Value) -> Option<ThinPtr<RawFunctionObject>> {
+    let layout = unsafe { value_layout(func_val) }?;
+    let raw = NonNull::new(value_as_raw_ptr(func_val).cast())?;
+    // SAFETY: each arm casts to the object its layout names.
+    unsafe {
+        match layout {
+            ObjectLayout::RawFunction => Some(ThinPtr::<RawFunctionObject>::from_addr(raw)),
+            ObjectLayout::RealizedFunction => Some(
+                *ThinPtr::<RealizedFunctionObject>::from_addr(raw)
+                    .as_ref()
+                    .function(),
+            ),
+            ObjectLayout::BoundMethod => Some(
+                *ThinPtr::<BoundMethodObject>::from_addr(raw)
+                    .as_ref()
+                    .function(),
+            ),
+            ObjectLayout::Closure => {
+                Some(*ThinPtr::<ClosureObject>::from_addr(raw).as_ref().function())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The tags baked on `func`.
+///
+/// # Safety
+///
+/// `func` must stay allocated for `'a`. Declarations live in their package's
+/// arena, and the caller's signature keeps that reachable.
+unsafe fn func_tags<'a>(func: ThinPtr<RawFunctionObject>) -> &'a [TagEntry] {
+    unsafe {
+        func.addr()
+            .cast::<RawFunctionObject>()
+            .as_ref()
+            .tags
+            .as_slice_unchecked()
+    }
+}
+
+/// `reflect.Signature.has_tag<T extends reflect.FunctionTag>(self) -> bool throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Signature_8_has_utag")]
+pub unsafe extern "C" fn reflect_signature_has_tag(
+    _worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let found = read_signature_function(unsafe { arg_at(argv, 0) }).is_some_and(|func| {
+        let tags = unsafe { func_tags(func) };
+        find_tag_entry(tags, unsafe { arg_at(argv, 1) }).is_some()
+    });
+    unsafe { write_out(out, Value::boolean(found)) };
+}
+
+/// `reflect.Signature._tag_builder<T extends reflect.FunctionTag>(self) -> (() -> T throws never)? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Signature_14__utag_ubuilder")]
+pub unsafe extern "C" fn reflect_signature_tag_builder(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    unsafe { write_out(out, Value::NULL) };
+    let w = unsafe { &mut *worker };
+    let Some(func) = read_signature_function(unsafe { arg_at(argv, 0) }) else {
+        return;
+    };
+    let tags = unsafe { func_tags(func) };
+    if let Some(entry) = find_tag_entry(tags, unsafe { arg_at(argv, 1) }) {
+        let res = alloc_tag_builder(w, entry);
+        unsafe { write_out(out, res) };
+    }
+}
+
+/// `reflect.Signature._tag_builders(self) -> (() -> reflect.FunctionTag throws never)[] throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Signature_15__utag_ubuilders")]
+pub unsafe extern "C" fn reflect_signature_tag_builders(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    unsafe { write_out(out, Value::NULL) };
+    let w = unsafe { &mut *worker };
+    let func = read_signature_function(unsafe { arg_at(argv, 0) });
+    let tags = func.map_or(&[][..], |func| unsafe { func_tags(func) });
+    let res = alloc_tag_builders_array(w, tags, "FunctionTag");
     unsafe { write_out(out, res) };
 }
 

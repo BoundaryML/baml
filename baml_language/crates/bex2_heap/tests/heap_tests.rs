@@ -151,6 +151,7 @@ fn build_test_function_in_arena(
         type_params,
         ArenaList::empty(),
         None,
+        ArenaList::empty(),
         capture_count,
         0,
         false,

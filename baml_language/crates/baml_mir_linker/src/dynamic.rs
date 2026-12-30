@@ -650,6 +650,7 @@ fn stub_local_func_private(key: FuncKey, arity: usize) -> LocalFunc {
             has_trace_hook: false,
             inline_scopes: Vec::new(),
         },
+        tags: Vec::new(),
     }
 }
 
@@ -689,6 +690,7 @@ fn stub_local_func(key: FuncKey, func: &ExportedFunction<WireName>) -> LocalFunc
             has_trace_hook: false,
             inline_scopes: Vec::new(),
         },
+        tags: Vec::new(),
     }
 }
 
