@@ -16,14 +16,12 @@
 //!   This is what type checking reads.
 //! - `*_source_map` — spans only. This is what diagnostics and the IDE read.
 //!
-//! The `ItemTree` itself may keep its spans: it lives behind the `no_eq` index,
-//! which is overwritten wholesale on every revision, so its spans are always
-//! fresh. It is memoized *results* that must be span-free.
+//! The index itself may keep spans: it is `no_eq` and overwritten wholesale on
+//! every edit, so they are always fresh. It is memoized *results* that must be
+//! span-free.
 //!
 //! Each query takes a `*Loc` and nothing else — the file is inside the `Loc`, so
 //! callers never thread a `SourceFile` through to reach an item.
-//!
-//! One submodule per item kind, mirroring `item_tree`.
 
 /// Declares one item kind's firewall pair: `$data_fn` keeps the semantic half
 /// of the module's `lower(db, item)` and `$map_fn` keeps the spans.

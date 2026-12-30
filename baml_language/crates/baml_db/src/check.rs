@@ -453,20 +453,17 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
 
     // ── 2. HIR2 diagnostics ───────────────────────────────────────────────────
     //
-    // `file_semantic_index` is Salsa-tracked with `no_eq` (re-runs on every
-    // file change). HIR2 diagnostics live in the optional `extra` box — we only
-    // pay for iteration when there are diagnostics.
+    // First the errors of lowering the syntax tree, then those of indexing the
+    // result (duplicate definitions, etc.).
+    let lowering = &baml_compiler2_hir::file_ast(db, file).diagnostics;
+    diagnostics.extend(lowering.iter().map(|found| found.to_diagnostic(file_id)));
     let index = file_semantic_index(db, file);
-    if let Some(extra) = &index.extra {
-        // 2a. Lowering diagnostics (CST → AST structural errors)
-        for ld in &extra.lowering_diagnostics {
-            diagnostics.push(ld.to_diagnostic(file_id));
-        }
-        // 2b. HIR2 semantic diagnostics (duplicate definitions, etc.)
-        for hir_diag in &extra.diagnostics {
-            diagnostics.push(hir_diag.to_diagnostic(file_id));
-        }
-    }
+    diagnostics.extend(
+        index
+            .diagnostics
+            .iter()
+            .map(|found| found.to_diagnostic(file_id)),
+    );
 
     // A misnamed folder is a package-level diagnostic. Until it is renamed, an
     // unresolved name, and any type error that follows, may only be its

@@ -5,8 +5,7 @@ use crate::{
     item_data::{
         ScopeOwner,
         common::{
-            FunctionParamData, GenericParamData, InterfaceFieldData, lower_generic_params,
-            lower_params,
+            FieldData, FunctionParamData, GenericParamData, lower_generic_params, lower_params,
         },
     },
     loc::{FunctionLoc, InterfaceLoc},
@@ -26,7 +25,7 @@ pub struct InterfaceData<'db> {
     /// Targets of `requires I1, I2, …`.
     pub requires: Vec<TypeRefId>,
     /// Field signatures. Interface fields cannot have default values.
-    pub fields: Vec<InterfaceFieldData>,
+    pub fields: Vec<FieldData>,
     pub associated_types: Vec<AssociatedTypeData>,
     /// Every method as a function item, default and required alike. A
     /// required one has no body, which is the only difference.
@@ -117,7 +116,7 @@ fn lower<'db>(
     let fields = data
         .fields
         .iter()
-        .map(|field| InterfaceFieldData {
+        .map(|field| FieldData {
             name: field.name.clone(),
             type_ref: type_refs.lower(&field.type_expr),
             docstring: field.docstring.clone(),

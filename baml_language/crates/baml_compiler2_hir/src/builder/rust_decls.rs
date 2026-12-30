@@ -10,14 +10,6 @@ impl SemanticIndexBuilder<'_> {
         self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib
     }
 
-    fn report_rust_decl(&mut self, diagnostic_id: DiagnosticId, message: String, span: TextRange) {
-        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-            diagnostic_id,
-            message,
-            span,
-        });
-    }
-
     /// A crate name is an ASCII `[a-z][a-z0-9_]*`, and `baml_runtime` is the
     /// standard library's.
     pub(super) fn validate_rust_crate_name(&mut self, crate_name: &Name, span: TextRange) {
@@ -25,11 +17,25 @@ impl SemanticIndexBuilder<'_> {
             && crate_name
                 .bytes()
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
-        if !is_valid || (crate_name == "baml_runtime" && !self.is_stdlib()) {
-            self.diagnostics.push(Hir2Diagnostic::InvalidRustCrateName {
-                crate_name: crate_name.clone(),
+        if crate_name == "baml_runtime" {
+            if !self.is_stdlib() {
+                self.report(
+                    DiagnosticId::InvalidRustCrateName,
+                    "rust crate name `baml_runtime` is reserved for the BAML standard library",
+                    span,
+                    "reserved rust crate name",
+                );
+            }
+        } else if !is_valid {
+            self.report(
+                DiagnosticId::InvalidRustCrateName,
+                format!(
+                    "invalid rust crate name `{crate_name}`: must be a non-empty ASCII \
+                     identifier matching `[a-z][a-z0-9_]*`"
+                ),
                 span,
-            });
+                "invalid rust crate name",
+            );
         }
     }
 
@@ -43,10 +49,15 @@ impl SemanticIndexBuilder<'_> {
             self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
         }
         if let Some(first) = c.fields.first() {
-            self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
-                class_name: c.name.clone(),
-                span: first.name_span,
-            });
+            self.report(
+                DiagnosticId::RustClassHasFields,
+                format!(
+                    "`{}` is a rust class and cannot declare fields: its state is a Rust value",
+                    c.name
+                ),
+                first.name_span,
+                "field on a rust class",
+            );
         }
         let root = file_package(self.db, self.file).root;
         let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
@@ -65,14 +76,16 @@ impl SemanticIndexBuilder<'_> {
                 && let Some(ref method_crate) = method.rust_crate
                 && method_crate.as_str() != class_crate
             {
-                self.diagnostics
-                    .push(Hir2Diagnostic::RustMethodCrateMismatch {
-                        class_name: c.name.clone(),
-                        method_name: method.name.clone(),
-                        class_crate: Name::new(class_crate),
-                        method_crate: method_crate.clone(),
-                        span: method.rust_crate_span.unwrap_or(method.name_span),
-                    });
+                self.report(
+                    DiagnosticId::RustMethodCrateMismatch,
+                    format!(
+                        "`self` method `{0}.{1}` specifies rust crate `{method_crate}`, but \
+                         enclosing `rust class` `{0}` uses `{class_crate}`",
+                        c.name, method.name
+                    ),
+                    method.rust_crate_span.unwrap_or(method.name_span),
+                    format!("conflicts with enclosing class crate `{class_crate}`"),
+                );
             }
         }
     }
@@ -100,13 +113,14 @@ impl SemanticIndexBuilder<'_> {
             if let Some((kind, name)) = reserved
                 && let Some(function) = functions.iter().find(|f| is_rust_function(f))
             {
-                self.report_rust_decl(
+                self.report(
                     DiagnosticId::RustNameReserved,
                     format!(
                         "a {kind} that declares a rust function cannot be named `{name}`: the \
                          name is reserved for generated Rust code"
                     ),
                     function.name_span,
+                    "invalid builtin declaration",
                 );
             }
         }
@@ -114,10 +128,12 @@ impl SemanticIndexBuilder<'_> {
 
     fn validate_rust_decl(&mut self, function: &ast::FunctionDef, is_stdlib: bool) {
         if function.metadata.explicit_trace_passthrough && !is_stdlib {
-            self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                feature: "//baml:trace_passthrough".to_owned(),
-                span: function.span,
-            });
+            self.index
+                .diagnostics
+                .push(Hir2Diagnostic::BuiltinOnlySyntax {
+                    feature: "//baml:trace_passthrough".to_owned(),
+                    span: function.span,
+                });
         }
         if !matches!(function.body, Some(ast::FunctionBodyDef::Builtin(_))) {
             return;
@@ -127,7 +143,7 @@ impl SemanticIndexBuilder<'_> {
             // call through a value does not know which function it reaches,
             // so it cannot compute it either.
             for param in function.params.iter().filter(|p| p.default.is_some()) {
-                self.report_rust_decl(
+                self.report(
                     DiagnosticId::RustFunctionDefault,
                     format!(
                         "`{}` is written in Rust and cannot give `{}` a default: declare \
@@ -135,28 +151,27 @@ impl SemanticIndexBuilder<'_> {
                         function.name, param.name
                     ),
                     param.span,
+                    "invalid builtin declaration",
                 );
             }
         } else if !is_stdlib {
-            self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                feature: "builtin function".to_owned(),
-                span: function.span,
-            });
+            self.index
+                .diagnostics
+                .push(Hir2Diagnostic::BuiltinOnlySyntax {
+                    feature: "builtin function".to_owned(),
+                    span: function.span,
+                });
         }
 
         if is_stdlib && let Some(throws) = &function.throws {
             let mut invalid = Vec::new();
             collect_invalid_throws(throws, &function.generic_params, &mut invalid);
             if !invalid.is_empty() {
-                self.report_rust_decl(
-                    DiagnosticId::ThrowsContractViolation,
-                    format!(
+                self.report(DiagnosticId::ThrowsContractViolation, format!(
                         "Host-bound builtin `{}` may only declare `throws` using builtin error types and function generic vars; invalid entries: {}",
                         function.name,
                         invalid.join(", ")
-                    ),
-                    throws.span,
-                );
+                    ), throws.span, "invalid builtin declaration");
             }
         }
     }

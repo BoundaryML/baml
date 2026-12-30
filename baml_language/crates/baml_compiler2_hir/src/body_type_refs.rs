@@ -15,7 +15,6 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     body::{BodyOwnerId, body},
-    loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc},
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
 
@@ -204,48 +203,17 @@ fn collect_body_type_refs(body: &ExprBody) -> (BodyTypeRefs, BodyTypeRefSourceMa
 /// The type references of any body owner. Memoized per owner, so downstream
 /// type queries depend on structure only.
 pub fn body_type_refs<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> Arc<BodyTypeRefs> {
-    match owner {
-        BodyOwnerId::Function(function) => function_type_refs(db, function),
-        BodyOwnerId::Let(let_binding) => let_type_refs(db, let_binding),
-        BodyOwnerId::ParameterDefaults(function) => parameter_defaults_type_refs(db, function),
-        BodyOwnerId::ClassTags(class) => class_tags_type_refs(db, class),
-        BodyOwnerId::EnumTags(enm) => enum_tags_type_refs(db, enm),
-    }
+    owner_type_refs(db, owner, ())
 }
 
-// One query per kind of owner: a tracked function is keyed by one salsa struct,
-// and `salsa::Supertype` cannot make `BodyOwnerId` one, because two of its
-// variants hold a `FunctionLoc`.
-
+/// The unit argument makes salsa intern the key: a tracked function of one
+/// argument needs a salsa struct, which `BodyOwnerId` is not.
 #[salsa::tracked(returns(clone))]
-fn function_type_refs<'db>(db: &'db dyn crate::Db, loc: FunctionLoc<'db>) -> Arc<BodyTypeRefs> {
-    owner_type_refs(db, BodyOwnerId::Function(loc))
-}
-
-#[salsa::tracked(returns(clone))]
-fn let_type_refs<'db>(db: &'db dyn crate::Db, loc: LetLoc<'db>) -> Arc<BodyTypeRefs> {
-    owner_type_refs(db, BodyOwnerId::Let(loc))
-}
-
-#[salsa::tracked(returns(clone))]
-fn parameter_defaults_type_refs<'db>(
+fn owner_type_refs<'db>(
     db: &'db dyn crate::Db,
-    loc: FunctionLoc<'db>,
+    owner: BodyOwnerId<'db>,
+    _unit: (),
 ) -> Arc<BodyTypeRefs> {
-    owner_type_refs(db, BodyOwnerId::ParameterDefaults(loc))
-}
-
-#[salsa::tracked(returns(clone))]
-fn class_tags_type_refs<'db>(db: &'db dyn crate::Db, loc: ClassLoc<'db>) -> Arc<BodyTypeRefs> {
-    owner_type_refs(db, BodyOwnerId::ClassTags(loc))
-}
-
-#[salsa::tracked(returns(clone))]
-fn enum_tags_type_refs<'db>(db: &'db dyn crate::Db, loc: EnumLoc<'db>) -> Arc<BodyTypeRefs> {
-    owner_type_refs(db, BodyOwnerId::EnumTags(loc))
-}
-
-fn owner_type_refs(db: &dyn crate::Db, owner: BodyOwnerId<'_>) -> Arc<BodyTypeRefs> {
     let body = body(db, owner);
     Arc::new(
         body.expr_body()

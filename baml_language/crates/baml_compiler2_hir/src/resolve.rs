@@ -27,7 +27,8 @@ pub enum ResolvedName<'db> {
     },
     /// A top-level item from the file's own `package_items`.
     Item(Definition<'db>),
-    /// An item from a dependency package (e.g. `baml`).
+    /// An item written qualified: a dependency's (`baml.iter.Range`), or
+    /// `root.X`.
     Builtin(Definition<'db>),
     /// Could not resolve.
     Unknown,
@@ -324,8 +325,7 @@ pub enum NamespaceMemberKind<'db> {
 /// The enumeration counterpart of [`resolve_path_at`]'s qualifier half,
 /// sharing `accessible_path_package` with it — so the packages a qualifier
 /// can name are the same ones a written path can reach, including the `root`
-/// spelling for the file's own package and the `json` namespace shorthand
-/// (`reflect` and `type` are real root packages, not shorthands).
+/// spelling for the file's own package.
 ///
 /// `None` when the prefix names no reachable package or namespace, which is
 /// what distinguishes `baml.` (a qualifier) from `some_local.` (a value).

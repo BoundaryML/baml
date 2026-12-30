@@ -4,13 +4,11 @@
 //! each one up with a `*_data` query; they never touch the `ItemTree`.
 //!
 //! Each list is sorted by the item's source position, so iteration order is
-//! deterministic. Sorting by
-//! position is safe *here* — the result is a set of `Loc`s, which are
+//! deterministic. Sorting by position is safe *here* — `Loc`s are
 //! position-independent, so moving an item around in the file does not change
-//! this query's value unless it actually reorders declarations.
+//! a list unless it actually reorders declarations.
 
 use baml_base::SourceFile;
-use baml_compiler2_ast::ImplOrigin;
 
 use crate::{
     item_data::ScopeOwner,
@@ -97,34 +95,35 @@ pub fn file_impls(db: &dyn crate::Db, file: SourceFile) -> Vec<ImplLoc<'_>> {
         .collect()
 }
 
-/// The `implements` blocks that are for `class` itself (see [`impl_class`]),
-/// in source order.
+/// The `implements` blocks that are for `class` itself (see
+/// [`impl_enclosing_class`]), in source order.
 #[salsa::tracked(returns(ref))]
 pub fn class_impls<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> Vec<ImplLoc<'db>> {
-    file_impls(db, class.file(db))
-        .iter()
-        .copied()
+    let blocks = file_impls(db, class.file(db)).iter().copied();
+    blocks
         .filter(|&block| is_for_class(db, block, class))
         .collect()
 }
 
 /// The class `block` is for, when it is for a class of its own file: the one
 /// whose body it is written in, or out-of-body the one it names bare (the
-/// AST's rule, `impl_is_for_class`). `None` for a free block, which has a
-/// for-type of its own and is found through it.
-pub fn impl_class<'db>(db: &'db dyn crate::Db, block: ImplLoc<'db>) -> Option<ClassLoc<'db>> {
-    file_classes(db, block.file(db))
-        .iter()
-        .copied()
-        .find(|&class| is_for_class(db, block, class))
+/// AST's rule, `impl_is_for_class`). Its declared fields satisfy the
+/// interface's field obligations (E0126 keeps out-of-body impls field-less)
+/// and its generics form the block's frame.
+///
+/// `None` for a free block, which has a for-type of its own and is found
+/// through it.
+pub fn impl_enclosing_class<'db>(
+    db: &'db dyn crate::Db,
+    block: ImplLoc<'db>,
+) -> Option<ClassLoc<'db>> {
+    let mut classes = file_classes(db, block.file(db)).iter().copied();
+    classes.find(|&class| is_for_class(db, block, class))
 }
 
 fn is_for_class<'db>(db: &'db dyn crate::Db, block: ImplLoc<'db>, class: ClassLoc<'db>) -> bool {
-    let def = block.def(db);
-    match def.origin {
-        ImplOrigin::InBody => {
-            ScopeOwner::from(block).entry(db).owner == Some(ScopeOwner::Class(class))
-        }
-        ImplOrigin::OutOfBody => def.is_for_class(class.def(db)),
+    match ScopeOwner::from(block).entry(db).owner {
+        Some(owner) => owner == ScopeOwner::Class(class),
+        None => block.def(db).is_for_class(class.def(db)),
     }
 }

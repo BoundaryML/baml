@@ -2,7 +2,6 @@
 //!
 //! Scopes are allocated in DFS pre-order during `SemanticIndexBuilder::build`.
 //! Each `Scope` carries a `TextRange` for `scope_at_offset()`.
-//! `ScopeId<'db>` is a Salsa tracked struct enabling per-scope queries.
 
 use std::ops::Range;
 
@@ -33,8 +32,7 @@ impl FileScopeId {
     }
 }
 
-/// Cross-file scope identity — used as a Salsa query key for per-scope
-/// queries like `infer_scope_types(db, scope_id)`.
+/// Cross-file scope identity.
 #[salsa::tracked]
 pub struct ScopeId<'db> {
     #[returns(clone)]
@@ -64,7 +62,7 @@ pub enum ScopeKind {
     TypeAlias,
     /// Block expression with let bindings.
     Block,
-    /// Lambda expression body — own scope for per-scope incremental inference.
+    /// Lambda expression body.
     Lambda,
     /// Match arm body — holds pattern bindings visible to the arm body and guard.
     MatchArm,

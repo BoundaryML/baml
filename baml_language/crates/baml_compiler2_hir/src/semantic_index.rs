@@ -1,13 +1,13 @@
 //! Per-file semantic index — the central data structure of `compiler2_hir`.
 //!
 //! Built by `SemanticIndexBuilder`, stored as a Salsa tracked query result
-//! with `no_eq` (always re-runs on file change). Projection queries extract
-//! individual fields with `Arc` equality for Salsa early-cutoff.
+//! with `no_eq`: it re-runs on every edit of the file, and so does whatever
+//! reads it directly.
 
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range};
 
 use baml_base::Name;
-use baml_compiler2_ast::{ExprId, LoweringDiagnostic, PatId, StmtId};
+use baml_compiler2_ast::{ExprId, PatId, StmtId};
 use text_size::{TextRange, TextSize};
 
 use crate::{
@@ -23,8 +23,8 @@ use crate::{
 /// Namespace for arena-local expression IDs.
 ///
 /// A function or lambda body and its parameter-default expressions use
-/// separate `ExprBody` arenas, and every nested lambda starts another pair of
-/// arenas. Pairing the arena owner with `ExprId` makes expression identity
+/// separate `ExprBody` arenas, and so do a nested lambda's defaults; its body
+/// shares the arena it is written in. Pairing the arena owner with `ExprId` makes expression identity
 /// unique within a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ExprMetadataScope {
@@ -133,10 +133,6 @@ pub struct LocalBinding {
 }
 
 /// Per-scope local bindings — what names are introduced in this scope.
-///
-/// Lightweight version of Ty's `PlaceTable` + `UseDefMap`. BAML's simpler
-/// scoping (no reassignment, no conditional definitions) means a flat list
-/// suffices — no flow-sensitive bitsets needed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeBindings {
     /// Let-bindings in this scope, in source order.
@@ -144,42 +140,12 @@ pub struct ScopeBindings {
     /// Parameters (for Function/Lambda scopes).
     pub params: Vec<(Name, usize)>, // (name, param_index)
     /// Variables captured from ancestor scopes (for Lambda scopes only).
-    /// Each entry is `(name, definition_site)` to uniquely identify the
-    /// captured declaration, even in the presence of shadowing.
-    /// In order of first reference.
+    /// The binding tells apart declarations that shadow each other. In order
+    /// of first reference.
     pub captures: Vec<(Name, BindingId)>,
     /// Bindings in this scope that are captured by a descendant lambda.
     /// Used by MIR lowering to decide which locals need cell wrapping.
     pub captured_bindings: HashSet<BindingId>,
-}
-
-fn ancestors(scopes: &[Scope], scope: FileScopeId) -> impl Iterator<Item = FileScopeId> {
-    std::iter::successors(Some(scope), |id| scopes[id.index() as usize].parent)
-}
-
-/// Every local name in scope at `at_offset`, innermost first: the first entry
-/// spelled `x` is what `x` means there.
-///
-/// The single source for lexical visibility, used while building and after.
-/// A class scope's own names are visible only from directly inside it, not
-/// from its methods, and a parameter is hidden by a local of the same scope.
-pub(crate) fn visible_bindings<'a>(
-    scopes: &'a [Scope],
-    scope_bindings: &'a [ScopeBindings],
-    scope_id: FileScopeId,
-    at_offset: TextSize,
-) -> impl Iterator<Item = (&'a Name, BindingId)> {
-    ancestors(scopes, scope_id)
-        .filter(move |&id| id == scope_id || scopes[id.index() as usize].kind != ScopeKind::Class)
-        .flat_map(move |id| {
-            let scope = &scope_bindings[id.index() as usize];
-            let locals = scope.bindings.iter().enumerate().rev();
-            let locals = locals
-                .filter(move |(_, binding)| binding.visible_from <= at_offset)
-                .map(move |(idx, binding)| (&binding.name, BindingId::local(id, idx)));
-            let params = scope.params.iter();
-            locals.chain(params.map(move |(name, idx)| (name, BindingId::parameter(id, *idx))))
-        })
 }
 
 /// The value recorded for `key` in a table sorted by key.
@@ -188,23 +154,14 @@ fn lookup<T: Copy>(table: &[(ExprMetadataKey, T)], key: ExprMetadataKey) -> Opti
     at.ok().map(|at| table[at].1)
 }
 
-// ── SemanticIndexExtra ───────────────────────────────────────────────────────
-
-/// Rare/optional data for `FileSemanticIndex`. Heap-allocated only when
-/// at least one field is non-empty. Avoids bloating the common case.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SemanticIndexExtra {
-    pub diagnostics: Vec<Hir2Diagnostic>,
-    pub lowering_diagnostics: Vec<LoweringDiagnostic>,
-}
-
 // ── FileSemanticIndex ────────────────────────────────────────────────────────
 
 /// Per-file semantic index.
 ///
 /// Built by `SemanticIndexBuilder`, stored as a Salsa tracked query result
-/// with `no_eq` (always re-runs on file change). Projection queries extract
-/// individual fields with `Arc` equality for Salsa early-cutoff.
+/// with `no_eq`: it re-runs on every edit of the file, and so does whatever
+/// reads it directly.
+#[derive(Default)]
 pub struct FileSemanticIndex<'db> {
     /// Scope tree — arena of `Scope` nodes indexed by `FileScopeId`.
     pub scopes: Vec<Scope<'db>>,
@@ -231,11 +188,11 @@ pub struct FileSemanticIndex<'db> {
     pub(crate) item_tree: ItemTree<'db>,
 
     /// Names this file contributes to its package namespace.
-    pub symbol_contributions: Arc<FileSymbolContributions<'db>>,
+    pub symbol_contributions: FileSymbolContributions<'db>,
 
-    /// Diagnostics and other rare data. Heap-allocated only when non-empty,
-    /// following Ty's `Option<Box<Extra>>` pattern.
-    pub extra: Option<Box<SemanticIndexExtra>>,
+    /// What indexing found wrong. Errors of lowering the file to an AST are
+    /// [`crate::FileAst::diagnostics`].
+    pub diagnostics: Vec<Hir2Diagnostic>,
 
     /// Root resolution for every value `Path` expression, sorted by its
     /// arena-safe expression key for binary-search lookup.
@@ -315,18 +272,40 @@ impl FileSemanticIndex<'_> {
         lookup(&self.path_resolutions, key)
     }
 
-    /// `scope_id` and its ancestors, up to the root.
-    pub fn ancestor_scopes(&self, scope_id: FileScopeId) -> Vec<FileScopeId> {
-        ancestors(&self.scopes, scope_id).collect()
+    fn ancestors(&self, scope_id: FileScopeId) -> impl Iterator<Item = FileScopeId> {
+        std::iter::successors(Some(scope_id), |id| self.scopes[id.index() as usize].parent)
     }
 
-    /// Every local name in scope at `at_offset`, innermost first.
+    /// `scope_id` and its ancestors, up to the root.
+    pub fn ancestor_scopes(&self, scope_id: FileScopeId) -> Vec<FileScopeId> {
+        self.ancestors(scope_id).collect()
+    }
+
+    /// Every local name in scope at `at_offset`, innermost first: the first
+    /// entry spelled `x` is what `x` means there.
+    ///
+    /// The single source for lexical visibility, used while building and
+    /// after. A class scope's own names are visible only from directly inside
+    /// it, not from its methods, and a parameter is hidden by a local of the
+    /// same scope.
     pub(crate) fn visible_bindings(
         &self,
         scope_id: FileScopeId,
         at_offset: TextSize,
     ) -> impl Iterator<Item = (&Name, BindingId)> {
-        visible_bindings(&self.scopes, &self.scope_bindings, scope_id, at_offset)
+        self.ancestors(scope_id)
+            .filter(move |&id| {
+                id == scope_id || self.scopes[id.index() as usize].kind != ScopeKind::Class
+            })
+            .flat_map(move |id| {
+                let scope = &self.scope_bindings[id.index() as usize];
+                let locals = scope.bindings.iter().enumerate().rev();
+                let locals = locals
+                    .filter(move |(_, binding)| binding.visible_from <= at_offset)
+                    .map(move |(idx, binding)| (&binding.name, BindingId::local(id, idx)));
+                let params = scope.params.iter();
+                locals.chain(params.map(move |(name, idx)| (name, BindingId::parameter(id, *idx))))
+            })
     }
 
     pub fn visible_binding_at(
@@ -356,6 +335,6 @@ impl FileSemanticIndex<'_> {
     }
 
     pub fn diagnostics(&self) -> &[Hir2Diagnostic] {
-        self.extra.as_ref().map_or(&[], |extra| &extra.diagnostics)
+        &self.diagnostics
     }
 }

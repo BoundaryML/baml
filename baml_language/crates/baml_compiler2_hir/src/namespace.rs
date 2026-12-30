@@ -11,7 +11,10 @@ use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, Diagnostic
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
-use crate::contributions::{Contribution, Definition};
+use crate::{
+    contributions::{Contribution, Definition},
+    diagnostic::duplicate_definition,
+};
 
 /// Interned namespace identity — the package (its root) + path within it.
 #[salsa::interned]
@@ -106,43 +109,29 @@ pub struct NameConflict<'db> {
 impl<'db> NameConflict<'db> {
     /// Convert to a `Diagnostic` with cross-file span annotations.
     pub fn to_diagnostic(&self, db: &'db dyn crate::Db) -> Diagnostic {
-        let (first, rest) = (&self.entries[0], &self.entries[1..]);
-        let first_kind = first.definition.kind();
-        let message = if rest.iter().all(|e| e.definition.kind() == first_kind) {
-            format!("duplicate {} `{}`", first_kind, self.name)
-        } else {
-            let kinds: Vec<&str> = (self.entries.iter())
-                .map(|e| e.definition.kind_name())
-                .collect();
-            format!(
-                "name `{}` defined {} times as: {}",
-                self.name,
-                kinds.len(),
-                kinds.join(", ")
-            )
-        };
-        let span = |entry: &Contribution<'db>| Span {
-            file_id: entry.definition.file(db).file_id(db),
-            range: entry.name_span,
-        };
-        let diag = Diagnostic::error(DiagnosticId::DuplicateName, message)
-            .with_secondary(span(first), format!("first defined as {first_kind} here"));
-        rest.iter()
-            .fold(diag, |diag, entry| {
-                let kind = entry.definition.kind_name();
-                diag.with_primary(span(entry), format!("duplicate {kind} definition"))
+        let sites: Vec<_> = (self.entries.iter())
+            .map(|entry| {
+                let file_id = entry.definition.file(db).file_id(db);
+                let range = entry.name_span;
+                (entry.definition.kind(), Span { file_id, range })
             })
-            .with_phase(DiagnosticPhase::Validation)
+            .collect();
+        duplicate_definition(
+            DiagnosticId::DuplicateName,
+            &format!("`{}`", self.name),
+            &sites,
+        )
+        .with_phase(DiagnosticPhase::Validation)
     }
 }
 
 /// Merged symbol contributions for all files within a namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceItems<'db> {
-    /// Type-namespace items (classes, enums, type aliases).
+    /// Type-namespace items (classes, enums, interfaces, type aliases).
     /// First definition (alphabetically by file path) wins.
     pub types: IndexMap<Name, Definition<'db>>,
-    /// Value-namespace items (functions, clients, etc.).
+    /// Value-namespace items (functions and top-level lets).
     /// First definition (alphabetically by file path) wins.
     pub values: IndexMap<Name, Definition<'db>>,
     conflicts: Vec<NameConflict<'db>>,

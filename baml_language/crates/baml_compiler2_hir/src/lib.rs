@@ -9,7 +9,6 @@
 //! - [`body`]: one item's body;
 //! - [`namespace`] and [`package`]: names, merged across files.
 
-mod attrs;
 pub mod body;
 pub mod body_type_refs;
 mod builder;
@@ -30,15 +29,11 @@ pub mod semantic_index;
 pub mod signature;
 pub mod type_ref;
 
-use std::sync::Arc;
-
 use baml_base::SourceFile;
-pub use builder::SemanticIndexBuilder;
-pub use semantic_index::{ExprMetadataKey, ExprMetadataScope, PathResolution};
 
 use crate::{
-    contributions::FileSymbolContributions,
-    semantic_index::{FileSemanticIndex, ScopeBindings},
+    builder::SemanticIndexBuilder, contributions::FileSymbolContributions,
+    semantic_index::FileSemanticIndex,
 };
 
 // ── Db trait ─────────────────────────────────────────────────────────────────
@@ -101,10 +96,9 @@ pub trait Db: salsa::Database {
 /// Returns all files visible to compiler2 queries, in source-root table order.
 ///
 /// `Stdlib` roots come FIRST and `Dynamic` roots LAST (the table's order
-/// invariant): everything
-/// assigned by whole-program iteration order downstream (emit's
-/// `GlobalIndex`/`ObjectIndex` slots) then gives the
-/// stdlib a stable prefix of every index space, independent of user code.
+/// invariant): everything assigned by whole-program iteration order downstream
+/// (emit's `GlobalIndex`/`ObjectIndex` slots) then gives the stdlib a stable
+/// prefix of every index space, independent of user code.
 /// That stability is what lets a precompiled stdlib `Program` slice (keyed
 /// only by compiler build) be spliced into any project's compile. User edits
 /// only ever shift *user* indices.
@@ -127,21 +121,17 @@ pub fn compiler2_all_files(db: &dyn Db) -> Vec<baml_base::SourceFile> {
 // ── file_ast ──────────────────────────────────────────────────────────────────
 
 /// The syntax-tree → AST lowering output for one file: top-level items plus
-/// the lowering diagnostics and `env.*` references produced along the way.
+/// the lowering diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileAst {
     pub items: Vec<baml_compiler2_ast::Item>,
     pub diagnostics: Vec<baml_compiler2_ast::LoweringDiagnostic>,
-    pub env_var_refs: Vec<baml_compiler2_ast::EnvVarRef>,
 }
 
 /// Syntax-tree → AST lowering for one file, computed once and shared.
 ///
 /// Salsa-tracked because several different consumers need a file's AST items:
-/// `file_semantic_index` and the LSP check pass.
-/// Before this query existed each of them re-lowered the syntax tree from
-/// scratch; the repeated tree traversal was ~31% of cold-compile CPU on the
-/// test corpus (see `crates/tools_compile_profile/README.md`, July 2026 audit).
+/// `file_semantic_index`, the item queries and the check pass.
 #[salsa::tracked(returns(ref))]
 pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
     let tree = baml_parser::typed_tree(db, file);
@@ -163,17 +153,15 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
         )
     };
     let is_stdlib = package.root.kind(db) == baml_base::SourceRootKind::Stdlib;
-    let (mut items, diagnostics, env_var_refs) =
-        baml_compiler2_ast::lower_tree::lower_file_with_stdlib(
-            &tree,
-            Some(path.as_path()),
-            Some(&test_owner),
-            is_stdlib,
-        );
+    let (mut items, diagnostics, _) = baml_compiler2_ast::lower_tree::lower_file_with_stdlib(
+        &tree,
+        Some(path.as_path()),
+        Some(&test_owner),
+        is_stdlib,
+    );
     if package.root.exclude_tests(db) {
         // Both test forms lower into a per-file registrar and the global that
-        // holds it. Remove them before
-        // building HIR so their entire subtree (including nested/catch
+        // holds it. Remove them before building HIR so their entire subtree (including nested/catch
         // lambdas) is absent from code, constants, and package interfaces.
         items.retain(|item| match item {
             baml_compiler2_ast::Item::Function(function) => {
@@ -207,18 +195,14 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
             baml_compiler2_ast::synthesize_test_list_let(&listed),
         ));
     }
-    FileAst {
-        items,
-        diagnostics,
-        env_var_refs,
-    }
+    FileAst { items, diagnostics }
 }
 
 /// The files of package `root` that declare top-level tests, ordered by
 /// root-relative path: the order the package's `$tests` lists them in, and so
 /// the order their tests are discovered in.
 #[salsa::tracked(returns(ref))]
-pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
+fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
     let mut files: Vec<SourceFile> = root
         .files(db)
         .iter()
@@ -235,49 +219,18 @@ pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<Sourc
 
 // ── file_semantic_index ───────────────────────────────────────────────────────
 
-/// Coarse per-file query — always re-runs on file change (`no_eq`).
-///
-/// Projection queries (`file_symbol_contributions`, `file_item_tree`,
-/// `scope_bindings`) provide Salsa early-cutoff via `Arc` equality.
+/// The scope tree, items and bindings of one file. Re-runs on every edit of
+/// it (`no_eq`).
 #[salsa::tracked(returns(ref), no_eq)]
 pub fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'_> {
+    // Reading the text here, not only its AST, makes every edit re-run this
+    // query, so that a span taken from it is never stale.
     let file_range = text_size::TextRange::up_to(text_size::TextSize::of(file.text(db)));
-    // Syntax-tree → AST lowering is shared via `file_ast` instead of being redone here.
-    let ast = file_ast(db, file);
-
-    let builder = SemanticIndexBuilder::new(db, file);
-    builder
-        .with_lowering_diagnostics(ast.diagnostics.clone())
-        .build(&ast.items, file_range)
+    SemanticIndexBuilder::new(db, file).build(&file_ast(db, file).items, file_range)
 }
 
-// ── Projection helpers ────────────────────────────────────────────────────────
-//
-// These are plain functions (not Salsa-tracked) that extract fields from the
-// `FileSemanticIndex`. The early-cutoff is achieved at the level of
-// `namespace_items` / `package_items` which use `PartialEq` on their results.
-
-/// Returns the symbol contributions for a file (clones the Arc — O(1)).
-///
-/// Not tracked — callers that need Salsa cut-off should use the
-/// `namespace_items` query which re-reads this and uses `PartialEq`.
-pub fn file_symbol_contributions(
-    db: &dyn Db,
-    file: SourceFile,
-) -> Arc<FileSymbolContributions<'_>> {
-    let index = file_semantic_index(db, file);
-    Arc::clone(&index.symbol_contributions)
-}
-
-/// Returns the `ScopeBindings` for a given scope.
-///
-/// Not tracked — callers use the pre-interned `ScopeId` to look up bindings.
-pub fn scope_bindings_query<'db>(
-    db: &'db dyn Db,
-    scope_id: crate::scope::ScopeId<'db>,
-) -> ScopeBindings {
-    let file = scope_id.file(db);
-    let index = file_semantic_index(db, file);
-    let local_id = scope_id.file_scope_id(db);
-    index.scope_bindings[local_id.index() as usize].clone()
+/// The names a file adds to its namespace, with the spans they are declared
+/// at. Not a query of its own: `namespace_items` compares what it reads here.
+pub fn file_symbol_contributions(db: &dyn Db, file: SourceFile) -> &FileSymbolContributions<'_> {
+    &file_semantic_index(db, file).symbol_contributions
 }

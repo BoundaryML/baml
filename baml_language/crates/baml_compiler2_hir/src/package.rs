@@ -299,7 +299,7 @@ pub fn path_head(
 /// identity from where the stdlib is installed (not installed, it is a plain
 /// name that resolves to nothing); any other first segment is an item of the
 /// writer's own namespace ([`baml_base::Path::compiler_item`]).
-pub fn compiler_path_head(db: &dyn crate::Db, segments: &[Name]) -> PathHead {
+fn compiler_path_head(db: &dyn crate::Db, segments: &[Name]) -> PathHead {
     match segments {
         [first, _, ..] => baml_base::LangPackage::from_manifest_name(first)
             .and_then(|package| lang_roots(db).get(package))

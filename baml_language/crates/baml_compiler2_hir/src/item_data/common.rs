@@ -63,7 +63,7 @@ pub(crate) fn lower_params(
         .collect()
 }
 
-/// A class field.
+/// A field of a class or an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldData {
     pub name: Name,
@@ -72,16 +72,6 @@ pub struct FieldData {
     /// which suppresses follow-on diagnostics while the rest of the declaration still
     /// type-checks. "No type" is not a kind of type, so it is not representable here —
     /// otherwise every consumer has to invent its own stand-in, and they disagree.
-    pub type_ref: TypeRefId,
-    pub docstring: Option<String>,
-}
-
-/// An interface field: a signature only — an interface is a contract, not a
-/// data type, so its fields carry no attributes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceFieldData {
-    pub name: Name,
-    /// Always present, as for [`FieldData::type_ref`].
     pub type_ref: TypeRefId,
     pub docstring: Option<String>,
 }

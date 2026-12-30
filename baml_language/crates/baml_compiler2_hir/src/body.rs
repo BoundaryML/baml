@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use baml_compiler2_ast::{AstSourceMap, BuiltinKind, Expr, ExprBody, FunctionBodyDef};
 
-use crate::loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc};
+use crate::{
+    item_data::ScopeOwner,
+    loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc},
+};
 
 /// Semantic function body — either an expression body, a builtin, or missing.
 ///
@@ -138,14 +141,20 @@ pub enum BodyOwnerId<'db> {
 }
 
 impl<'db> BodyOwnerId<'db> {
-    pub fn file(self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+    /// The item the body is part of.
+    fn item(self) -> ScopeOwner<'db> {
         match self {
-            BodyOwnerId::Function(function) => function.file(db),
-            BodyOwnerId::Let(let_binding) => let_binding.file(db),
-            BodyOwnerId::ParameterDefaults(function) => function.file(db),
-            BodyOwnerId::ClassTags(class) => class.file(db),
-            BodyOwnerId::EnumTags(enm) => enm.file(db),
+            BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
+                function.into()
+            }
+            BodyOwnerId::Let(let_binding) => let_binding.into(),
+            BodyOwnerId::ClassTags(class) => class.into(),
+            BodyOwnerId::EnumTags(enm) => enm.into(),
         }
+    }
+
+    pub fn file(self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+        self.item().file(db)
     }
 }
 
@@ -226,22 +235,13 @@ pub fn body_source_map<'db>(
     }
 }
 
-/// The scope opened for a body owner's body.
+/// The scope a body is walked in: its item's, also for parameter defaults and
+/// tag arguments.
 pub fn body_scope<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,
 ) -> Option<crate::scope::ScopeId<'db>> {
-    // Parameter defaults are walked in the function's scope, tag arguments in
-    // the class's or enum's.
-    let item = match owner {
-        BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
-            function.into()
-        }
-        BodyOwnerId::Let(let_binding) => let_binding.into(),
-        BodyOwnerId::ClassTags(class) => class.into(),
-        BodyOwnerId::EnumTags(enm) => enm.into(),
-    };
-    crate::item_data::item_scope(db, item)
+    crate::item_data::item_scope(db, owner.item())
 }
 
 /// Every body owner in `file`: functions (methods included), then top-level

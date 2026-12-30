@@ -33,8 +33,7 @@ pub enum Hir2Diagnostic {
         scope: Option<Name>,
         sites: Vec<MemberSite>,
     },
-    /// A `@` tag written on a declaration position that admits no tags
-    /// (interface, interface field, or function).
+    /// A `@` tag written on an interface or one of its fields.
     UnknownAttribute {
         attr_name: Name,
         position: AttributePosition,
@@ -42,27 +41,13 @@ pub enum Hir2Diagnostic {
     },
     /// Builtin-only syntax used outside builtin stdlib files.
     BuiltinOnlySyntax { feature: String, span: TextRange },
-    /// A rust class declared a field; `span` is the first one's name.
-    RustClassHasFields { class_name: Name, span: TextRange },
-    /// A `rust "<crate>"` declaration used an invalid Rust crate identifier.
-    InvalidRustCrateName { crate_name: Name, span: TextRange },
-    /// A `self` method on a `rust class` explicitly named a different rust
-    /// crate than the enclosing `rust class`.
-    RustMethodCrateMismatch {
-        class_name: Name,
-        method_name: Name,
-        class_crate: Name,
-        method_crate: Name,
-        span: TextRange,
-    },
-    /// A binding, item, or type parameter named `root`, the path to the
-    /// package itself.
-    RootIsReserved { span: TextRange },
-    /// Generic single-span diagnostic for builtin contract validation.
+    /// Any other error at one place.
     DiagnosticMessage {
         diagnostic_id: DiagnosticId,
         message: String,
         span: TextRange,
+        /// What the underlined source is called.
+        label: String,
     },
     /// A pattern introduces the same name more than once (e.g.
     /// `Foo { a, a }`, `let Foo { x }: let x = ...`). Each binding inside a
@@ -79,18 +64,6 @@ pub enum Hir2Diagnostic {
     /// `Pair { a: null, a: 1 }`). `sites` lists every field-name span for
     /// `name` in source order; the first is the original.
     DuplicateObjectField { name: Name, sites: Vec<TextRange> },
-    /// An `Or` pattern's alternatives don't all bind the same name set.
-    /// A name introduced in some alternatives but not others would only
-    /// sometimes be in scope in the arm body — semantically incoherent.
-    ///
-    /// Example: `(Foo { a } | Bar { a, b })` — `b` is bound by the `Bar`
-    /// alternative but not by `Foo`.
-    OrPatternBindingMismatch {
-        /// Span of the `Or` pattern itself.
-        or_span: TextRange,
-        /// Names that appear in some alternatives but not all.
-        mismatched_names: Vec<Name>,
-    },
 }
 
 impl Hir2Diagnostic {
@@ -111,37 +84,14 @@ impl Hir2Diagnostic {
         };
         let diag = match self {
             Self::DuplicateDefinition { name, scope, sites } => {
-                let first = &sites[0];
-                let rest = &sites[1..];
-
                 // A member is named `Scope.member`; a local, `local` in `Scope`.
                 let subject = match scope {
-                    Some(scope) if first.kind.is_member() => format!("`{scope}.{name}`"),
+                    Some(scope) if sites[0].kind.is_member() => format!("`{scope}.{name}`"),
                     Some(scope) => format!("`{name}` in `{scope}`"),
                     None => format!("`{name}`"),
                 };
-                let message = if rest.iter().all(|site| site.kind == first.kind) {
-                    format!("duplicate {} {subject}", first.kind)
-                } else {
-                    let kinds: Vec<&str> = sites.iter().map(|site| site.kind.as_str()).collect();
-                    format!(
-                        "name {subject} defined {} times as: {}",
-                        sites.len(),
-                        kinds.join(", ")
-                    )
-                };
-                let mut diag = Diagnostic::error(DiagnosticId::DuplicateField, message)
-                    .with_secondary(
-                        at(first.range),
-                        format!("first defined as {} here", first.kind),
-                    );
-                for site in rest {
-                    diag = diag.with_primary(
-                        at(site.range),
-                        format!("duplicate {} definition", site.kind),
-                    );
-                }
-                diag
+                let sites: Vec<_> = sites.iter().map(|s| (s.kind, at(s.range))).collect();
+                duplicate_definition(DiagnosticId::DuplicateField, &subject, &sites)
             }
             Self::UnknownAttribute {
                 attr_name,
@@ -162,67 +112,12 @@ impl Hir2Diagnostic {
                 *span,
                 "builtin-only syntax",
             ),
-            Self::RustClassHasFields { class_name, span } => error(
-                DiagnosticId::RustClassHasFields,
-                format!(
-                    "`{class_name}` is a rust class and cannot declare fields: its state is a \
-                     Rust value"
-                ),
-                *span,
-                "field on a rust class",
-            ),
-            Self::InvalidRustCrateName { crate_name, span } if crate_name == "baml_runtime" => {
-                error(
-                    DiagnosticId::InvalidRustCrateName,
-                    "rust crate name `baml_runtime` is reserved for the BAML standard library"
-                        .to_owned(),
-                    *span,
-                    "reserved rust crate name",
-                )
-            }
-            Self::InvalidRustCrateName { crate_name, span } => error(
-                DiagnosticId::InvalidRustCrateName,
-                format!(
-                    "invalid rust crate name `{crate_name}`: must be a non-empty ASCII \
-                     identifier matching `[a-z][a-z0-9_]*`"
-                ),
-                *span,
-                "invalid rust crate name",
-            ),
-            Self::RustMethodCrateMismatch {
-                class_name,
-                method_name,
-                class_crate,
-                method_crate,
-                span,
-            } => error(
-                DiagnosticId::RustMethodCrateMismatch,
-                format!(
-                    "`self` method `{class_name}.{method_name}` specifies rust crate \
-                     `{method_crate}`, but enclosing `rust class` `{class_name}` uses \
-                     `{class_crate}`"
-                ),
-                *span,
-                &format!("conflicts with enclosing class crate `{class_crate}`"),
-            ),
-            Self::RootIsReserved { span } => error(
-                DiagnosticId::RootIsReserved,
-                "`root` is the path to this package and cannot name a binding, an item, or a \
-                 type parameter"
-                    .to_owned(),
-                *span,
-                "`root` is this package",
-            ),
             Self::DiagnosticMessage {
                 diagnostic_id,
                 message,
                 span,
-            } => error(
-                *diagnostic_id,
-                message.clone(),
-                *span,
-                "invalid builtin declaration",
-            ),
+                label,
+            } => error(*diagnostic_id, message.clone(), *span, label),
             Self::DuplicatePatternBinding { name, sites } => repeated(
                 DiagnosticId::DuplicateBinding,
                 format!("duplicate binding `{name}` in pattern"),
@@ -244,23 +139,31 @@ impl Hir2Diagnostic {
                 format!("field `{name}` first set here"),
                 format!("field `{name}` set again here"),
             ),
-            Self::OrPatternBindingMismatch {
-                or_span,
-                mismatched_names,
-            } => {
-                let names: Vec<&str> = mismatched_names.iter().map(Name::as_str).collect();
-                error(
-                    DiagnosticId::DuplicateBinding,
-                    format!(
-                        "or-pattern alternatives must bind the same names. \
-                         Inconsistent across branches: {}",
-                        names.join(", ")
-                    ),
-                    *or_span,
-                    "alternatives bind different names",
-                )
-            }
         };
         diag.with_phase(DiagnosticPhase::Hir)
     }
+}
+
+/// `subject` is declared at each of `sites`, two or more, the first one first.
+pub(crate) fn duplicate_definition(
+    id: DiagnosticId,
+    subject: &str,
+    sites: &[(DefinitionKind, Span)],
+) -> Diagnostic {
+    let ((first, first_span), rest) = (sites[0], &sites[1..]);
+    let message = if rest.iter().all(|(kind, _)| *kind == first) {
+        format!("duplicate {first} {subject}")
+    } else {
+        let kinds: Vec<&str> = sites.iter().map(|(kind, _)| kind.as_str()).collect();
+        format!(
+            "name {subject} defined {} times as: {}",
+            sites.len(),
+            kinds.join(", ")
+        )
+    };
+    let diag = Diagnostic::error(id, message)
+        .with_secondary(first_span, format!("first defined as {first} here"));
+    rest.iter().fold(diag, |diag, (kind, span)| {
+        diag.with_primary(*span, format!("duplicate {kind} definition"))
+    })
 }

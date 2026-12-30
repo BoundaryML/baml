@@ -51,17 +51,6 @@ pub struct ImplBlockSourceMap {
     pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
 }
 
-/// The class an `implements` block is written for, when it is for a class of
-/// its own file: the class whose declared fields satisfy the interface's
-/// field obligations (E0126 keeps out-of-body impls field-less) and whose
-/// generics form the block's frame. `None` for a free block.
-pub fn impl_enclosing_class<'db>(
-    db: &'db dyn crate::Db,
-    block: ImplLoc<'db>,
-) -> Option<crate::loc::ClassLoc<'db>> {
-    super::enumeration::impl_class(db, block)
-}
-
 /// The declared generic parameters scoping an impl block's methods, with the
 /// `TypeRefStore` their bound refs live in.
 pub fn impl_declared_generics<'db>(

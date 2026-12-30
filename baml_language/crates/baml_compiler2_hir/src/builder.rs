@@ -9,171 +9,103 @@
 mod bodies;
 mod rust_decls;
 
-use std::{hash::Hash, sync::Arc};
+use std::hash::Hash;
 
 use baml_base::{AttributePosition, Name, SourceFile};
 use baml_compiler_diagnostics::diagnostic::DiagnosticId;
-use baml_compiler2_ast::{self as ast, LoweringDiagnostic};
-use rustc_hash::FxHashMap;
+use baml_compiler2_ast as ast;
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use text_size::{TextRange, TextSize};
 
 use crate::{
-    contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
+    contributions::{Contribution, Definition, DefinitionKind},
     diagnostic::{Hir2Diagnostic, MemberSite},
     file_package::file_package,
     ids::LocalItemId,
     item_data::ScopeOwner,
-    item_tree::{ItemEntry, ItemSource, ItemTree, impl_head_name, required_method},
+    item_tree::{ItemEntry, ItemSource, impl_head_name, required_method},
     loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     scope::{FileScopeId, Scope, ScopeId, ScopeKind},
     semantic_index::{
         BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
-        LocalBinding, PathResolution, ScopeBindings, SemanticIndexExtra,
+        LocalBinding, PathResolution, ScopeBindings,
     },
 };
 
-pub struct SemanticIndexBuilder<'db> {
+pub(crate) struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
     file: SourceFile,
     /// The namespace the file's items belong to, whose own items claim a
     /// written path's first segment before any package does.
     namespace_path: Vec<Name>,
-
-    scopes: Vec<Scope<'db>>,
-    scope_bindings: Vec<ScopeBindings>,
     /// Stack of currently-open scope IDs.
     scope_stack: Vec<FileScopeId>,
     /// The class most recently lowered: the owner of the in-body
     /// `implements` blocks that follow it in the item list.
     last_class: Option<ClassLoc<'db>>,
-
-    /// Expression to lexical scope mappings, sorted by arena-safe key at the end.
-    expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
-    /// Lambda expression -> the `Lambda` scope it opened (span-free join).
-    lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
-
-    /// Path root resolutions, sorted by arena-safe expression key at the end.
-    path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
-
-    item_tree: ItemTree<'db>,
-    type_contributions: Vec<(Name, Contribution<'db>)>,
-    value_contributions: Vec<(Name, Contribution<'db>)>,
-    diagnostics: Vec<Hir2Diagnostic>,
-    lowering_diagnostics: Vec<LoweringDiagnostic>,
+    /// How many items have taken each hash, under the first one's `Loc`: the
+    /// collision number of the next (see [`LocalItemId::new`]).
+    same_hash: FxHashMap<ScopeOwner<'db>, u16>,
+    index: FileSemanticIndex<'db>,
 }
 
 impl<'db> SemanticIndexBuilder<'db> {
-    pub fn new(db: &'db dyn crate::Db, file: SourceFile) -> Self {
+    pub(crate) fn new(db: &'db dyn crate::Db, file: SourceFile) -> Self {
         Self {
             db,
             file,
-            namespace_path: Vec::new(),
-            scopes: Vec::new(),
-            scope_bindings: Vec::new(),
+            namespace_path: file_package(db, file).namespace_path,
             scope_stack: Vec::new(),
             last_class: None,
-            expr_scopes: Vec::new(),
-            lambda_scopes: Vec::new(),
-            path_resolutions: Vec::new(),
-            item_tree: ItemTree::default(),
-            type_contributions: Vec::new(),
-            value_contributions: Vec::new(),
-            diagnostics: Vec::new(),
-            lowering_diagnostics: Vec::new(),
+            same_hash: FxHashMap::default(),
+            index: FileSemanticIndex::default(),
         }
-    }
-
-    /// Set lowering diagnostics produced during CST → AST lowering.
-    #[must_use]
-    pub fn with_lowering_diagnostics(mut self, diags: Vec<LoweringDiagnostic>) -> Self {
-        self.lowering_diagnostics = diags;
-        self
     }
 
     /// Build the `FileSemanticIndex` from a list of AST items.
     ///
     /// `file_range` is the full text range of the file (used for
     /// Project/Package/Namespace/File scopes).
-    pub fn build(mut self, items: &[ast::Item], file_range: TextRange) -> FileSemanticIndex<'db> {
-        let pkg_info = file_package(self.db, self.file);
-        self.namespace_path.clone_from(&pkg_info.namespace_path);
-
-        // Build scope chain: Project → Package → Namespace* → File
+    pub(crate) fn build(
+        mut self,
+        items: &[ast::Item],
+        file_range: TextRange,
+    ) -> FileSemanticIndex<'db> {
+        // The structural scopes: Project → Package → Namespace* → File. The
+        // package's name, if it declares one, is only there for dumps.
         self.push_scope(ScopeKind::Project, None, file_range);
-        // A structural scope: its name is never consulted for resolution; it
-        // carries the package's own name, when it declares one, for dumps.
-        self.push_scope(
-            ScopeKind::Package,
-            pkg_info.root.self_name(self.db),
-            file_range,
-        );
-        for ns in &pkg_info.namespace_path {
-            self.push_scope(ScopeKind::Namespace, Some(ns.clone()), file_range);
+        let package_name = self.file.source_root(self.db).self_name(self.db);
+        self.push_scope(ScopeKind::Package, package_name, file_range);
+        for name in self.namespace_path.clone() {
+            self.push_scope(ScopeKind::Namespace, Some(name), file_range);
         }
         let file_name = Name::new(self.file.path(self.db).file_name());
         self.push_scope(ScopeKind::File, Some(file_name), file_range);
 
-        // Walk AST items
         for (index, item) in items.iter().enumerate() {
             self.lower_item(item, index);
         }
         self.validate_phase1_builtin_contracts(items);
 
-        // Pop: File, Namespace*, Package, Project
-        self.pop_scope(); // File
-        for _ in &pkg_info.namespace_path {
-            self.pop_scope(); // Namespace*
+        while !self.scope_stack.is_empty() {
+            self.pop_scope();
         }
-        self.pop_scope(); // Package
-        self.pop_scope(); // Project
 
-        // Sort expr_scopes for binary search
-        self.expr_scopes.sort_by_key(|(key, _)| *key);
-        self.lambda_scopes.sort_by_key(|(key, _)| *key);
-
-        // Sort path_resolutions for binary search
-        self.path_resolutions.sort_by_key(|(key, _)| *key);
-
-        // Pre-intern ScopeIds for each FileScopeId
-        let scope_ids: Vec<ScopeId<'db>> = (0..self.scopes.len())
-            .map(|i| {
-                #[allow(clippy::cast_possible_truncation)]
-                ScopeId::new(self.db, self.file, FileScopeId::new(i as u32))
-            })
-            .collect();
-
-        let extra = if self.diagnostics.is_empty() && self.lowering_diagnostics.is_empty() {
-            None
-        } else {
-            Some(Box::new(SemanticIndexExtra {
-                diagnostics: self.diagnostics,
-                lowering_diagnostics: self.lowering_diagnostics,
-            }))
-        };
-
-        FileSemanticIndex {
-            scopes: self.scopes,
-            expr_scopes: self.expr_scopes,
-            lambda_scopes: self.lambda_scopes,
-            scope_bindings: self.scope_bindings,
-            scope_ids,
-            item_tree: self.item_tree,
-            symbol_contributions: Arc::new(FileSymbolContributions {
-                types: self.type_contributions,
-                values: self.value_contributions,
-            }),
-            extra,
-            path_resolutions: self.path_resolutions,
-        }
+        // The tables are searched by key.
+        self.index.expr_scopes.sort_by_key(|(key, _)| *key);
+        self.index.lambda_scopes.sort_by_key(|(key, _)| *key);
+        self.index.path_resolutions.sort_by_key(|(key, _)| *key);
+        self.index
     }
 
     // ── Scope management ────────────────────────────────────────────────────
 
     fn push_scope(&mut self, kind: ScopeKind, name: Option<Name>, range: TextRange) {
         #[allow(clippy::cast_possible_truncation)]
-        let id = FileScopeId::new(self.scopes.len() as u32);
+        let id = FileScopeId::new(self.index.scopes.len() as u32);
         let parent = self.scope_stack.last().copied();
-        self.scopes.push(Scope {
+        self.index.scopes.push(Scope {
             parent,
             kind,
             name,
@@ -182,7 +114,10 @@ impl<'db> SemanticIndexBuilder<'db> {
             descendants: id.next()..id.next(), // empty initially; filled on pop
             is_template_body: false,
         });
-        self.scope_bindings.push(ScopeBindings::default());
+        self.index.scope_bindings.push(ScopeBindings::default());
+        self.index
+            .scope_ids
+            .push(ScopeId::new(self.db, self.file, id));
         self.scope_stack.push(id);
     }
 
@@ -197,43 +132,48 @@ impl<'db> SemanticIndexBuilder<'db> {
         let item = item.into();
         self.push_scope(kind, name, range);
         let scope = self.current_scope_id();
-        self.scopes[scope.index() as usize].owner = Some(item);
-        self.item_tree[&item].scope = Some(scope);
+        self.index.scopes[scope.index() as usize].owner = Some(item);
+        self.index.item_tree[&item].scope = Some(scope);
     }
 
     fn pop_scope(&mut self) {
         let popped = self.scope_stack.pop().expect("scope stack underflow");
         #[allow(clippy::cast_possible_truncation)]
-        let children_end = FileScopeId::new(self.scopes.len() as u32);
-        self.scopes[popped.index() as usize].descendants.end = children_end;
+        let children_end = FileScopeId::new(self.index.scopes.len() as u32);
+        self.index.scopes[popped.index() as usize].descendants.end = children_end;
     }
 
     fn current_scope_id(&self) -> FileScopeId {
         *self.scope_stack.last().expect("no current scope")
     }
 
-    /// Build a dotted scope path from the current scope stack, e.g. `Foo.Bar`.
-    /// Skips structural scopes (Project, Package, Namespace, File).
+    /// The dotted path of the open items, e.g. `Foo.bar`.
     fn current_scope_path(&self) -> Option<Name> {
-        let parts: Vec<&str> = self
-            .scope_stack
-            .iter()
-            .filter_map(|id| {
-                let scope = &self.scopes[id.index() as usize];
-                match scope.kind {
-                    ScopeKind::Project
-                    | ScopeKind::Package
-                    | ScopeKind::Namespace
-                    | ScopeKind::File => None,
-                    _ => scope.name.as_ref().map(Name::as_str),
-                }
-            })
+        let open = self.scope_stack.iter();
+        let items = open
+            .map(|id| &self.index.scopes[id.index() as usize])
+            .filter(|scope| scope.owner.is_some());
+        let parts: Vec<&str> = items
+            .filter_map(|scope| scope.name.as_ref().map(Name::as_str))
             .collect();
-        if parts.is_empty() {
-            None
-        } else {
-            Some(Name::new(parts.join(".")))
-        }
+        (!parts.is_empty()).then(|| Name::new(parts.join(".")))
+    }
+
+    fn report(
+        &mut self,
+        id: DiagnosticId,
+        message: impl Into<String>,
+        span: TextRange,
+        label: impl Into<String>,
+    ) {
+        self.index
+            .diagnostics
+            .push(Hir2Diagnostic::DiagnosticMessage {
+                diagnostic_id: id,
+                message: message.into(),
+                span,
+                label: label.into(),
+            });
     }
 
     /// Emit a `DuplicateDefinition` diagnostic for any parameter name that
@@ -255,8 +195,13 @@ impl<'db> SemanticIndexBuilder<'db> {
     /// package's `X`.
     fn reject_root_name(&mut self, name: &Name, span: TextRange) {
         if name.as_str() == crate::package::ROOT_SEGMENT {
-            self.diagnostics
-                .push(Hir2Diagnostic::RootIsReserved { span });
+            self.report(
+                DiagnosticId::RootIsReserved,
+                "`root` is the path to this package and cannot name a binding, an item, or a \
+                 type parameter",
+                span,
+                "`root` is this package",
+            );
         }
     }
 
@@ -273,28 +218,24 @@ impl<'db> SemanticIndexBuilder<'db> {
         &mut self,
         sites: impl IntoIterator<Item = (&'a Name, TextRange, DefinitionKind)>,
     ) {
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for (name, range, kind) in sites {
-            seen.entry(name.clone())
-                .or_default()
-                .push(MemberSite { range, kind });
-        }
         let scope = self.current_scope_path();
-        for (name, sites) in seen {
-            if sites.len() > 1 {
-                self.diagnostics.push(Hir2Diagnostic::DuplicateDefinition {
+        let sites = sites
+            .into_iter()
+            .map(|(name, range, kind)| (name, MemberSite { range, kind }));
+        for (name, sites) in repeated_names(sites) {
+            self.index
+                .diagnostics
+                .push(Hir2Diagnostic::DuplicateDefinition {
                     name,
                     scope: scope.clone(),
                     sites,
                 });
-            }
         }
     }
 
     // ── Item lowering ────────────────────────────────────────────────────────
 
-    /// Record an item under the `Loc` that `new` makes of its id: the first
-    /// one of its `key` (see [`LocalItemId::new`]) no earlier item took.
+    /// Record an item under the `Loc` that `new` makes of its id.
     fn alloc<L: Copy + Into<ScopeOwner<'db>>>(
         &mut self,
         key: impl Hash,
@@ -302,9 +243,12 @@ impl<'db> SemanticIndexBuilder<'db> {
         source: ItemSource,
         owner: Option<ScopeOwner<'db>>,
     ) -> L {
-        let loc = (0..=u16::MAX)
-            .map(|collision| new(self.db, self.file, LocalItemId::new(&key, collision)))
-            .find(|&loc| !self.item_tree.contains_key(&loc.into()))
+        let loc = |collision| new(self.db, self.file, LocalItemId::new(&key, collision));
+        let first = loc(0);
+        let taken = self.same_hash.entry(first.into()).or_default();
+        let loc = if *taken == 0 { first } else { loc(*taken) };
+        *taken = taken
+            .checked_add(1)
             .expect("fewer than 65536 items share a hash");
         let entry = ItemEntry {
             source,
@@ -312,16 +256,17 @@ impl<'db> SemanticIndexBuilder<'db> {
             methods: Vec::new(),
             scope: None,
         };
-        self.item_tree.insert(loc.into(), entry);
+        self.index.item_tree.insert(loc.into(), entry);
         loc
     }
 
     /// Contribute a top-level item's name to the package namespace.
     fn contribute(&mut self, name: &Name, name_span: TextRange, definition: Definition<'db>) {
         self.reject_root_name(name, name_span);
+        let contributions = &mut self.index.symbol_contributions;
         let namespace = match definition {
-            Definition::Function(_) | Definition::Let(_) => &mut self.value_contributions,
-            _ => &mut self.type_contributions,
+            Definition::Function(_) | Definition::Let(_) => &mut contributions.values,
+            _ => &mut contributions.types,
         };
         namespace.push((
             name.clone(),
@@ -368,7 +313,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         let scope_id = self.current_scope_id();
         for (idx, param) in f.params.iter().enumerate() {
             self.reject_root_name(&param.name, param.name_span);
-            self.scope_bindings[scope_id.index() as usize]
+            self.index.scope_bindings[scope_id.index() as usize]
                 .params
                 .push((param.name.clone(), idx));
         }
@@ -394,7 +339,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         let owner = owner.into();
         for (method, f) in methods.iter().enumerate() {
             let loc = self.lower_function(f, ItemSource::Method(index, method), Some(owner));
-            self.item_tree[&owner].methods.push(loc);
+            self.index.item_tree[&owner].methods.push(loc);
         }
     }
 
@@ -464,24 +409,16 @@ impl<'db> SemanticIndexBuilder<'db> {
             }
             let source = ItemSource::Required(Box::new(required_method(m)));
             let method = self.alloc(&m.name, FunctionLoc::new, source, Some(loc.into()));
-            self.item_tree[&ScopeOwner::Interface(loc)]
+            self.index.item_tree[&ScopeOwner::Interface(loc)]
                 .methods
                 .push(method);
         }
 
         // An interface is a contract, not a data type: neither it nor its
         // fields take attributes.
-        crate::attrs::reject_attributes(
-            &i.attributes,
-            AttributePosition::Interface,
-            &mut self.diagnostics,
-        );
+        self.reject_tags(&i.attributes, AttributePosition::Interface);
         for field in &i.fields {
-            crate::attrs::reject_attributes(
-                &field.attributes,
-                AttributePosition::InterfaceField,
-                &mut self.diagnostics,
-            );
+            self.reject_tags(&field.attributes, AttributePosition::InterfaceField);
         }
 
         self.contribute(&i.name, i.name_span, Definition::Interface(loc));
@@ -508,6 +445,16 @@ impl<'db> SemanticIndexBuilder<'db> {
         );
 
         self.pop_scope();
+    }
+
+    /// Report every tag on a declaration that takes none.
+    fn reject_tags(&mut self, tags: &[ast::TagAttr], position: AttributePosition) {
+        let rejected = tags.iter().map(|tag| Hir2Diagnostic::UnknownAttribute {
+            attr_name: Name::new(tag.dotted_name()),
+            position,
+            span: tag.span,
+        });
+        self.index.diagnostics.extend(rejected);
     }
 
     fn lower_enum(&mut self, e: &ast::EnumDef, index: usize) {
@@ -553,4 +500,18 @@ fn method_names(
     methods
         .iter()
         .map(|m| (&m.name, m.name_span, DefinitionKind::Method))
+}
+
+/// The names that occur more than once, each with all its sites.
+fn repeated_names<'a, S>(
+    sites: impl Iterator<Item = (&'a Name, S)>,
+) -> impl Iterator<Item = (Name, Vec<S>)> {
+    let mut by_name: IndexMap<&Name, Vec<S>, FxBuildHasher> = IndexMap::default();
+    for (name, site) in sites {
+        by_name.entry(name).or_default().push(site);
+    }
+    by_name
+        .into_iter()
+        .filter(|(_, sites)| sites.len() > 1)
+        .map(|(name, sites)| (name.clone(), sites))
 }

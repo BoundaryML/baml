@@ -4,10 +4,8 @@
 use std::collections::BTreeSet;
 
 use baml_base::PathOrigin;
-use indexmap::IndexMap;
 
 use super::*;
-use crate::semantic_index::visible_bindings;
 
 impl<'db> SemanticIndexBuilder<'db> {
     /// Walk the body of the item whose scope is open.
@@ -54,23 +52,13 @@ impl<'db> SemanticIndexBuilder<'db> {
         lambda: Option<FileScopeId>,
     ) -> BodyWalker<'a, 'db> {
         BodyWalker {
-            index: self,
+            builder: self,
             body,
             source_map,
             namespace,
             lambda,
             children: Vec::new(),
         }
-    }
-
-    fn visible_binding_at(
-        &self,
-        scope: FileScopeId,
-        at: TextSize,
-        name: &Name,
-    ) -> Option<BindingId> {
-        visible_bindings(&self.scopes, &self.scope_bindings, scope, at)
-            .find_map(|(visible, binding)| (visible == name).then_some(binding))
     }
 
     /// Record that code of `lambda` reads `binding`, which that code can see:
@@ -81,10 +69,10 @@ impl<'db> SemanticIndexBuilder<'db> {
         if binding.scope >= lambda {
             return;
         }
-        let captures = &mut self.scope_bindings[lambda.index() as usize].captures;
+        let captures = &mut self.index.scope_bindings[lambda.index() as usize].captures;
         if captures.iter().all(|(_, captured)| *captured != binding) {
             captures.push((name.clone(), binding));
-            self.scope_bindings[binding.scope.index() as usize]
+            self.index.scope_bindings[binding.scope.index() as usize]
                 .captured_bindings
                 .insert(binding);
         }
@@ -93,7 +81,7 @@ impl<'db> SemanticIndexBuilder<'db> {
 
 /// Walks the expressions of one arena.
 struct BodyWalker<'a, 'db> {
-    index: &'a mut SemanticIndexBuilder<'db>,
+    builder: &'a mut SemanticIndexBuilder<'db>,
     body: &'a ast::ExprBody,
     source_map: &'a ast::AstSourceMap,
     /// What the walked `ExprId`s are keyed under.
@@ -111,17 +99,17 @@ impl BodyWalker<'_, '_> {
     }
 
     fn with_scope(&mut self, kind: ScopeKind, range: TextRange, walk: impl FnOnce(&mut Self)) {
-        self.index.push_scope(kind, None, range);
+        self.builder.push_scope(kind, None, range);
         walk(self);
-        self.index.pop_scope();
+        self.builder.pop_scope();
     }
 
     /// Open the scope of the lambda `expr` creates and walk its code there.
     fn with_lambda_scope(&mut self, expr: ast::ExprId, walk: impl FnOnce(&mut Self, FileScopeId)) {
         let key = self.key(expr);
         self.with_scope(ScopeKind::Lambda, self.source_map.expr_span(expr), |this| {
-            let scope = this.index.current_scope_id();
-            this.index.lambda_scopes.push((key, scope));
+            let scope = this.builder.current_scope_id();
+            this.builder.index.lambda_scopes.push((key, scope));
             walk(this, scope);
         });
     }
@@ -148,8 +136,8 @@ impl BodyWalker<'_, '_> {
     /// function or lambda body shares the scope of its parameters.
     fn walk_in_current_scope(&mut self, expr: ast::ExprId) {
         let (body, source_map) = (self.body, self.source_map);
-        let owner = (self.key(expr), self.index.current_scope_id());
-        self.index.expr_scopes.push(owner);
+        let owner = (self.key(expr), self.builder.current_scope_id());
+        self.builder.index.expr_scopes.push(owner);
         match &body.exprs[expr] {
             ast::Expr::Path(path) => self.resolve_path(expr, path),
             ast::Expr::Lambda(lambda) => self.walk_lambda(expr, lambda),
@@ -213,7 +201,8 @@ impl BodyWalker<'_, '_> {
                     (&field.name, site)
                 });
                 for (name, sites) in repeated_names(sites) {
-                    self.index
+                    self.builder
+                        .index
                         .diagnostics
                         .push(Hir2Diagnostic::DuplicateObjectField { name, sites });
                 }
@@ -245,7 +234,7 @@ impl BodyWalker<'_, '_> {
         match &body.stmts[stmt] {
             ast::Stmt::TypeBinding { name, .. } => {
                 if let Some(span) = self.source_map.type_binding_name_span(stmt) {
-                    self.index.reject_root_name(name, span);
+                    self.builder.reject_root_name(name, span);
                 }
                 self.walk_children(ast::BodyNode::Stmt(stmt));
             }
@@ -348,18 +337,19 @@ impl BodyWalker<'_, '_> {
         let (body, source_map) = (self.body, self.source_map);
         self.with_lambda_scope(expr, |this, scope| {
             for (idx, param) in lambda.params.iter().enumerate() {
-                this.index.reject_root_name(&param.name, param.name_span);
-                this.index.scope_bindings[scope.index() as usize]
+                this.builder.reject_root_name(&param.name, param.name_span);
+                this.builder.index.scope_bindings[scope.index() as usize]
                     .params
                     .push((param.name.clone(), idx));
             }
-            this.index.emit_duplicate_param_diagnostics(&lambda.params);
+            this.builder
+                .emit_duplicate_param_diagnostics(&lambda.params);
 
             // A lambda without a body did not parse, and captures nothing.
             let captures = lambda.body.map(|_| scope);
             let defaults = &lambda.defaults;
             let namespace = ExprMetadataScope::ParameterDefault(scope);
-            this.index
+            this.builder
                 .body_walker(&defaults.exprs, &defaults.source_map, namespace, captures)
                 .walk_defaults(&lambda.params);
 
@@ -368,7 +358,7 @@ impl BodyWalker<'_, '_> {
                 // scope, which is what inference and MIR look it up under. A
                 // mismatch fails silently: `path_resolution` just misses.
                 let namespace = ExprMetadataScope::Body(scope);
-                this.index
+                this.builder
                     .body_walker(body, source_map, namespace, captures)
                     .walk_in_current_scope(root);
             }
@@ -386,7 +376,7 @@ impl BodyWalker<'_, '_> {
         self.with_lambda_scope(expr, |this, scope| {
             // Inference types the body inline in the enclosing scope, so
             // `inference_owner_scope` must climb past this one.
-            this.index.scopes[scope.index() as usize].is_template_body = true;
+            this.builder.index.scopes[scope.index() as usize].is_template_body = true;
             let enclosing = this.lambda.replace(scope);
             this.walk_in_current_scope(template_body);
             this.lambda = enclosing;
@@ -395,12 +385,14 @@ impl BodyWalker<'_, '_> {
             // capture whatever the template reads from beyond that lambda.
             if let Some(enclosing) = enclosing {
                 let at = this.source_map.expr_span(expr).start();
-                let captures = this.index.scope_bindings[scope.index() as usize]
+                let captures = this.builder.index.scope_bindings[scope.index() as usize]
                     .captures
                     .clone();
                 for (name, _) in captures {
-                    if let Some(binding) = this.index.visible_binding_at(enclosing, at, &name) {
-                        this.index.record_capture(enclosing, &name, binding);
+                    if let Some(binding) =
+                        this.builder.index.visible_binding_at(enclosing, at, &name)
+                    {
+                        this.builder.record_capture(enclosing, &name, binding);
                     }
                 }
             }
@@ -413,13 +405,15 @@ impl BodyWalker<'_, '_> {
     /// an item of this namespace, whatever the scope binds.
     fn resolve_path(&mut self, expr: ast::ExprId, path: &baml_base::Path) {
         let key = self.key(expr);
-        let index = &mut *self.index;
+        let builder = &mut *self.builder;
         let local = if path.origin() == PathOrigin::Written {
             let root = path.first().expect("paths are never empty");
             let at = self.source_map.expr_span(expr).start();
-            let binding = index.visible_binding_at(index.current_scope_id(), at, root);
+            let binding = builder
+                .index
+                .visible_binding_at(builder.current_scope_id(), at, root);
             if let (Some(binding), Some(lambda)) = (binding, self.lambda) {
-                index.record_capture(lambda, root, binding);
+                builder.record_capture(lambda, root, binding);
             }
             binding
         } else {
@@ -428,24 +422,24 @@ impl BodyWalker<'_, '_> {
         let resolution = match local {
             Some(binding) => PathResolution::Local(binding),
             None => PathResolution::Item(crate::package::path_head_for(
-                index.db,
-                index.file.source_root(index.db),
-                &index.namespace_path,
+                builder.db,
+                builder.file.source_root(builder.db),
+                &builder.namespace_path,
                 path.origin(),
                 path,
             )),
         };
-        index.path_resolutions.push((key, resolution));
+        builder.index.path_resolutions.push((key, resolution));
     }
 
     /// Bind the names `pattern` introduces in the current scope.
     fn bind_pattern(&mut self, pattern: ast::PatId, site: DefinitionSite, visible_from: TextSize) {
         let names = self.pattern_names(pattern);
-        let scope = self.index.current_scope_id().index() as usize;
+        let scope = self.builder.current_scope_id().index() as usize;
         for (name, bind_pattern) in names {
             let name_range = self.source_map.pattern_span(bind_pattern);
-            self.index.reject_root_name(name, name_range);
-            self.index.scope_bindings[scope]
+            self.builder.reject_root_name(name, name_range);
+            self.builder.index.scope_bindings[scope]
                 .bindings
                 .push(LocalBinding {
                     name: name.clone(),
@@ -495,12 +489,12 @@ impl<'a> BodyWalker<'a, '_> {
                 match names.iter().find(|(seen, _)| *seen == name) {
                     Some((_, first)) => {
                         let sites = [*first, bind].map(|bind| self.source_map.pattern_span(bind));
-                        self.index
-                            .diagnostics
-                            .push(Hir2Diagnostic::DuplicatePatternBinding {
+                        self.builder.index.diagnostics.push(
+                            Hir2Diagnostic::DuplicatePatternBinding {
                                 name: name.clone(),
                                 sites: sites.to_vec(),
-                            });
+                            },
+                        );
                     }
                     None => names.push((name, bind)),
                 }
@@ -509,7 +503,8 @@ impl<'a> BodyWalker<'a, '_> {
         if let ast::Pattern::Class { fields, .. } = &body.patterns[pattern] {
             let sites = fields.iter().map(|field| (&field.field, field.field_span));
             for (name, sites) in repeated_names(sites) {
-                self.index
+                self.builder
+                    .index
                     .diagnostics
                     .push(Hir2Diagnostic::DuplicatePatternField { name, sites });
             }
@@ -539,29 +534,19 @@ impl<'a> BodyWalker<'a, '_> {
             .source_map
             .pattern_span(alternatives[alternatives.len() - 1]);
         let or_span = TextRange::new(first.start(), last.end());
-        self.index
-            .diagnostics
-            .push(Hir2Diagnostic::OrPatternBindingMismatch {
-                or_span,
-                mismatched_names: mismatched.into_iter().cloned().collect(),
-            });
+        let names: Vec<&str> = mismatched.into_iter().map(Name::as_str).collect();
+        self.builder.report(
+            DiagnosticId::DuplicateBinding,
+            format!(
+                "or-pattern alternatives must bind the same names. \
+                 Inconsistent across branches: {}",
+                names.join(", ")
+            ),
+            or_span,
+            "alternatives bind different names",
+        );
         // Bind nothing, so that what later code sees does not depend on the
         // order of the alternatives.
         PatternNames::new()
     }
-}
-
-/// The names that occur more than once, each with all its sites.
-fn repeated_names<'a>(
-    sites: impl Iterator<Item = (&'a Name, TextRange)>,
-) -> impl Iterator<Item = (Name, Vec<TextRange>)> {
-    let mut by_name: IndexMap<&Name, Vec<TextRange>, rustc_hash::FxBuildHasher> =
-        IndexMap::default();
-    for (name, site) in sites {
-        by_name.entry(name).or_default().push(site);
-    }
-    by_name
-        .into_iter()
-        .filter(|(_, sites)| sites.len() > 1)
-        .map(|(name, sites)| (name.clone(), sites))
 }
