@@ -1221,7 +1221,9 @@ impl<'db> LowerCtx<'db> {
                     });
                 LoweringTy::Interface(qtn, args.into(), bindings.into())
             }
-            Definition::Enum(_) => LoweringTy::Enum(self.qualify(def, short)),
+            Definition::Enum(_) => {
+                self.lower_enum_use(self.qualify(def, short), short, &args, bindings)
+            }
             // Aliases stay nominal at lowering (unfolding interface aliases so
             // `implements`, `extends`, and `Iter<Item = int>` forward cleanly).
             Definition::TypeAlias(alias_loc) => {
@@ -1258,11 +1260,7 @@ impl<'db> LowerCtx<'db> {
                 // one.
                 class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
             }
-            ExportedType::Enum { qtn, .. } => {
-                self.record_arity(short, args.len(), 0);
-                self.reject_non_interface_bindings(bindings);
-                LoweringTy::Enum(qtn)
-            }
+            ExportedType::Enum { qtn, .. } => self.lower_enum_use(qtn, short, &args, bindings),
             ExportedType::TypeAlias {
                 qtn,
                 generic_params,
@@ -1292,6 +1290,21 @@ impl<'db> LowerCtx<'db> {
                 LoweringTy::Interface(qtn, args.into_boxed_slice(), checked.into_boxed_slice())
             }
         }
+    }
+
+    /// Lowers a use of an enum, from source or a mounted package. An enum
+    /// declares no type parameters and no associated types, so any written
+    /// argument or pin is an error.
+    fn lower_enum_use(
+        &self,
+        qtn: DeclName,
+        short: &Name,
+        args: &[LoweringTy],
+        bindings: Vec<(Name, LoweringTy)>,
+    ) -> LoweringTy {
+        self.record_arity(short, args.len(), 0);
+        self.reject_non_interface_bindings(bindings);
+        LoweringTy::Enum(qtn)
     }
 
     /// Validates written associated-type pins and, in existential position,
