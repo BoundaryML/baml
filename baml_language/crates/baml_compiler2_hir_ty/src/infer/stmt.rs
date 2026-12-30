@@ -127,6 +127,15 @@ impl InferenceContext<'_> {
         (self.diverges() == Diverges::Maybe).then(|| self.flow.clone())
     }
 
+    /// Goes on from where paths out of a loop's body meet. A jump records the
+    /// flow it is taken in, inside the blocks it leaves, so what their `let
+    /// type` bindings narrowed ends here, as at a closing brace.
+    fn continue_outside_body(&mut self, flows: Vec<flow::Flow>) -> bool {
+        let reached = self.continue_from(flows);
+        self.drop_closed_narrowings();
+        reached
+    }
+
     /// Drops the facts about every binding that `roots` assign: the parts of
     /// a loop are typed once each, and every evaluation after the first
     /// follows the earlier writes.
@@ -187,7 +196,7 @@ impl InferenceContext<'_> {
             .collect();
         // Only a diverging collection leaves no exit; the code after the loop
         // is as unreachable as after it.
-        self.continue_from(exits);
+        self.continue_outside_body(exits);
     }
 
     /// A `while` loop, or a `while let` with its `pattern`; `tested` is the
@@ -236,7 +245,7 @@ impl InferenceContext<'_> {
             let mut reaching = self.take_continues();
             reaching.extend(self.reaching_flow());
             // Nothing reaching the update slot leaves it dead code.
-            self.continue_from(reaching);
+            self.continue_outside_body(reaching);
             self.set_loop_header(Some(LoopHeaderSlot::ForUpdate));
             self.infer_stmt(body, after);
             self.set_loop_header(None);
@@ -251,7 +260,7 @@ impl InferenceContext<'_> {
         // An exit is reached exactly when the loop is entered (the header is
         // typed under the entry divergence, and a dead body records no edge),
         // so some exit means the entry point was live.
-        if !self.continue_from(exits) {
+        if !self.continue_outside_body(exits) {
             // No exit edge at all: the loop never completes, and everything
             // after it is unreachable - unless the exit the author wrote was
             // rejected, which is report enough.
@@ -432,9 +441,7 @@ impl InferenceContext<'_> {
                 self.journals.anchorless_escapes.push((param, value));
             }
         }
-        let mut flow = std::mem::take(&mut self.flow);
-        flow.retain(|_, ty| self.escaping_scoped_param(ty).is_none());
-        self.flow = flow;
+        self.drop_closed_narrowings();
         let Some(escaped) = self.escaping_scoped_param(&block_ty) else {
             return block_ty;
         };
@@ -485,6 +492,14 @@ impl InferenceContext<'_> {
             return context;
         }
         self.report_scoped_type_escape(at, escaped, value, ScopedTypeEscapeKind::Value)
+    }
+
+    /// Drops the narrowings typed by a binding that is no longer in scope:
+    /// each local they are about reverts to its declared type.
+    fn drop_closed_narrowings(&mut self) {
+        let mut flow = std::mem::take(&mut self.flow);
+        flow.retain(|_, ty| self.escaping_scoped_param(ty).is_none());
+        self.flow = flow;
     }
 
     /// The first block-scoped parameter `ty` mentions (through solved
