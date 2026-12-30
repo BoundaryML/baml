@@ -22,8 +22,8 @@ own k = Mutex.new(Base { a: [1], b: [], n: 0 });
 own r: Channel<int[]> = Channel.new();
 own tx = r.sender();
 '''
-GLOBALS = '''const g = Base { a: [5], b: [6], n: 7 };
-const gm = Mutex.new(0);
+GLOBALS = '''global g = Base { a: [5], b: [6], n: 7 };
+global gm = Mutex.new(0);
 function peek() -> int[] lends { } { lend g.a }
 '''
 A = ('arr', ('int',))

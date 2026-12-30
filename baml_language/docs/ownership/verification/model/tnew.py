@@ -1,4 +1,4 @@
-"""Corner cases of the newer rules: await, copies, unnamed values, const, defer. (program, accepted?)"""
+"""Corner cases of the newer rules: await, copies, unnamed values, global, defer. (program, accepted?)"""
 import sys
 from fuzz import *
 P={
@@ -21,13 +21,13 @@ P={
 'array owns, own mark':('borrow z = [own xs];\nprint(z);',1),
 'array owns, view':('borrow z = Zip { first: [cars[0]], second: ys, curr: 0 };',0),
 'array of ints':('borrow z = [n, n];',1),
-'const with a lock inside':('const K = [Mutex.new(1)];',1),
-'const array changed':('const K = [1];\nK.push(1);',0),
-'const mut captured':('const K = [1];\nscope { spawn |mut K| { K.push(1); }; }',0),
-'const owned capture':('const K = [1];\nprocess_spawn |own K| { print(K); };',0),
-'const copied into an owned value':('const K = [1];\nown a = K.copy();\na.push(1);',1),
-'const passed as mut':('const K = [1];\nreset(mut K);',0),
-'const in a function':('function f() -> void { const K = [1]; }',0),
+'global with a lock inside':('global K = [Mutex.new(1)];',1),
+'global array changed':('global K = [1];\nK.push(1);',0),
+'global mut captured':('global K = [1];\nscope { spawn |mut K| { K.push(1); }; }',0),
+'global owned capture':('global K = [1];\nglobal_spawn |own K| { print(K); };',0),
+'global copied into an owned value':('global K = [1];\nown a = K.copy();\na.push(1);',1),
+'global passed as mut':('global K = [1];\nreset(mut K);',0),
+'global in a function':('function f() -> void { global K = [1]; }',0),
 'lends without mut, changed':('function f(mut p: int[]) -> int[] lends { mut p } { lend p }\nborrow mut a = f(mut xs);',0),
 'lends without mut, other look':('function f(mut p: int[]) -> int[] lends { mut p } { lend p }\nborrow a = f(mut xs);\nprint(xs);\nprint(a);',0),
 'lends mut of a look':('function f(p: int[]) -> int[] lends mut { p } { lend p }',0),
@@ -44,9 +44,9 @@ P={
 'fill a dead name':('own t = [1];\narchive(own t);\nt = [2];',0),
 'hide a dead name':('own t = [1];\narchive(own t);\nown t = [2];\nprint(t);',1),
 'hide a live name with a defer':('own t = [1];\ndefer { print(t); }\nown t = [2];\narchive(own t);',1),
-'background task spawns bare':('process_spawn { spawn { print(1); }; };',0),
-'background from a closure':('own f = () -> { process_spawn { print(1); }; };\nf();',1),
-'background needs own closure':('borrow f = () -> { print(xs); };\nprocess_spawn |own f| { f(); };',0),
+'background task spawns bare':('global_spawn { spawn { print(1); }; };',0),
+'background from a closure':('own f = () -> { global_spawn { print(1); }; };\nf();',1),
+'background needs own closure':('borrow f = () -> { print(xs); };\nglobal_spawn |own f| { f(); };',0),
 'borrow a loan out of a scope':('borrow a = { borrow z = zip(xs, ys); z };',0),
 }
 bad_=0

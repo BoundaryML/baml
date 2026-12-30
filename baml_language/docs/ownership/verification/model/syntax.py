@@ -197,9 +197,9 @@ class P:
             if self.acc(':'): ty = self.type()
             self.exp('='); e = self.expr(); self.acc(';')
             return N('own', line, x=n, ty=ty, e=e)
-        if t == 'const':
+        if t == 'global':
             self.adv(); n = self.adv(); self.exp('='); e = self.expr(); self.acc(';')
-            return N('const', line, x=n, e=e)
+            return N('global', line, x=n, e=e)
         if t == 'borrow':
             self.adv(); m = self.acc('mut'); pt = self.pat()
             self.exp('='); e = self.expr(); self.acc(';')
@@ -319,8 +319,8 @@ class P:
             return N('array', line, es=es)
         if v == '{':
             return self.block()
-        if v in ('spawn', 'process_spawn'):
-            self.adv(); d = v == 'process_spawn'; cs = self.caps()
+        if v in ('spawn', 'global_spawn'):
+            self.adv(); d = v == 'global_spawn'; cs = self.caps()
             return N('spawn', line, detached=d, caps=cs, b=self.block())
         if k == 'id':
             self.adv()

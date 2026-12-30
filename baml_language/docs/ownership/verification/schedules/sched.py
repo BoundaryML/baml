@@ -820,7 +820,7 @@ class World:
         elif k == 'for': yield from w.for_(T, s, f)
         elif k == 'blockstmt': yield from w.block(T, s.b, f)
         elif k == 'scope': yield from w.scope(T, s, f)
-        elif k == 'const':
+        elif k == 'global':
             sl = w.slot(T, (yield from w.val(T, s.e, True)), s.x); w.share(sl); w.imm[s.x] = B(sl, True)
         elif k == 'defer':
             d = Defer(s.b, line); w.defers.append((T, d)); w.bind(T, '', d)

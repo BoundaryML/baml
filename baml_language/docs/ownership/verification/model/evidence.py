@@ -8,7 +8,7 @@ from fuzz import ok, bad, PP, GT
 # found by hand where random search is slow; each is accepted only with the rule off
 WITNESS = {
  'once': 'own f = () -> |own xs| { archive(own xs); };\nf();\nf();',
- 'detached-borrow': '{ own t = [1];\nprocess_spawn { print(t); };\n}',
+ 'detached-borrow': '{ own t = [1];\nglobal_spawn { print(t); };\n}',
  'escape-block': 'borrow x = {\n  own t = [1, 2];\n  borrow y = t;\n  y\n};\nprint(x);',
  'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] lends { a } { defer { print(b); } lend a }\nborrow x = f(xs, ys);\ndrop ys;\nprint(x);',
  'result-mut': 'function f(mut p: int[]) -> Two lends mut { mut p } { borrow t = Two { l: p, r: p }; lend t }\nclass Two { mut l: int[] mut r: int[] }\nborrow mut t = f(mut xs);\nborrow a = t.l;\nt.r.push(1);\nprint(a);',

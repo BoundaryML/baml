@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 0826f826 const table = [[1]];
+// doc: b051b8be global table = [[1]];
 static TABLE: [[i32; 1]; 1] = [[1]];
 fn reset() {
     let t = &mut TABLE; //~ ERR E0596

@@ -5,11 +5,11 @@ import random, sys, time
 from base import *
 import small as sm
 
-EXTRA = {'guard': ['spawn { borrow mut c = k.lock().a; c.push(1); };'], 'detached-borrow': ['process_spawn { print(xs); };'],
+EXTRA = {'guard': ['spawn { borrow mut c = k.lock().a; c.push(1); };'], 'detached-borrow': ['global_spawn { print(xs); };'],
  'capture-mut': ['spawn { n += 1; };', 'spawn { xs.push(1); };'], 'escape-block': ['spawn { print(xs); };'],
  'need-mut': ['borrow b = xs;', 'spawn |mut b| { b.push(5); };'], 'store-borrow': ['tx.send(lent(xs));', 'own t = lent(xs);', 'spawn |mut t| { t.push(5); };'],
  'give-borrowed': ['spawn { tx.send(own xs); };', 'tx.send(own b);', 'spawn |own b| { b.push(5); };'], 'take-part': ['spawn { tx.send(s.a); };', 'own t = s.a;', 'spawn |mut s| { s.a.push(1); };', 'spawn |mut t| { t.push(1); };'],
- 'const-look': ['spawn { g.a.push(1); };', 'process_spawn { borrow mut v = g.a; v.push(1); };', 'print(g);']}
+ 'global-look': ['spawn { g.a.push(1); };', 'global_spawn { borrow mut v = g.a; v.push(1); };', 'print(g);']}
 WITNESS = {
  'closure-kind': 'function both(say: () -> void) -> void { scope { spawn { say(); }; spawn { say(); }; } }\nboth(() -> |mut xs| { xs.push(1); });',
  'no-copy': 'scope { own f = spawn { [1] }; own h = f.copy(); own a = await f; own b = await h; a.push(1); print(b); }',
@@ -17,7 +17,7 @@ WITNESS = {
  'loans-clause': 'function f(a: int[], mut b: int[]) -> int[] lends { a } { lend b }\nborrow x = f(xs, mut ys);\nscope { spawn |mut ys| { ys.push(1); }; print(x); }',
  'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] lends { a } { defer { print(b); } lend a }\nborrow x = f(xs, ys);\nscope { spawn |mut ys| { ys.push(1); }; drop x; }',
  'result-mut': 'function f(a: int[]) -> int[] lends mut { a } { lend a }\nscope { spawn { borrow mut v = f(xs); v.push(1); }; spawn { print(xs); }; }',
- 'own-view': 'own f = () -> { print(xs); };\nprocess_spawn |own f| { f(); };',
+ 'own-view': 'own f = () -> { print(xs); };\nglobal_spawn |own f| { f(); };',
  'view-mut-from-look': 'class V { mut l: int[] }\nfunction f(a: int[]) -> void { borrow mut v = V { l: a }; v.l.push(1); }\nscope { spawn { f(xs); }; spawn { f(xs); }; }',
  'frozen-field': 'class Z { items: int[] }\nscope { spawn { print(xs); }; borrow mut v = Z { items: xs }; v.items.push(1); }',
  'defer-needs': 'scope { spawn { own t = [1, 2]; defer { print(t); } if (n < 1) { eat(own t); throw "e"; } }; }',

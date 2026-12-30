@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 01f8c69a const table = [1, 2];
+// doc: 630c2263 global table = [1, 2];
 static TABLE: Vec<i32> = Vec::new();
 fn f() {
     let mine = TABLE; //~ ERR E0507

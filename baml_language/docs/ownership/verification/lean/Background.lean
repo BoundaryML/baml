@@ -29,7 +29,7 @@
     * `scope { spawn |mut y| {..} }` is `borrow mut h y; spawn (some s) .. [h] ..; wait s; drop h`.
     * A detached task is attached to one process-wide scope: the program exits only when every task is
       over (`Step.exit`). Task 0 stands for the process. It runs nothing and its variables are the
-      globals: `immortal g = x` is `load x; leak g`, done once, and `glob m x g` is `borrow x = g` in
+      globals: `global g = x` is `load x; leak g`, done once, and `glob m x g` is `borrow x = g` in
       any body of any task, with nothing in a capture list or signature to show for it.
     * ASSUMED of the runtime: every capture gets a slot of its own in the new task's frame. If the task
       shared the spawner's slot, reusing the name in the spawner would change the task's value.
@@ -97,7 +97,7 @@ inductive Stmt
   | spawn (d : Option Nat) (f : Var) (ys hs : List Var) (r : Var) (body : Stmt)
   /-- end of `scope s`: wait for its tasks -/
   | wait (s : Nat)
-  /-- `immortal g = <the value on the wire>` -/
+  /-- `global g = <the value on the wire>` -/
   | leak (g : Var)
   /-- `borrow x = g...`, `g` a global; waits until `g` has been initialised -/
   | glob (m : Mode) (x g : Var)
@@ -3414,7 +3414,7 @@ example : accepts strict 4 (.new 0 ;; .spawn none 1 [0] [] 0 .skip ;; .spawn non
 /-- so is using what was sent -/
 example : accepts strict 4 (.new 0 ;; .chan 1 ;; send 1 0 ;; look_ 0 ;; .drop 1 ;; .new 2) 2 = false := by decide +kernel
 
-/-- `immortal cfg = [1];  spawn detached { print(cfg); };  print(cfg);`  `cfg` appears in no capture list. -/
+/-- `global cfg = [1];  spawn detached { print(cfg); };  print(cfg);`  `cfg` appears in no capture list. -/
 def config : Stmt := .new 0 ;; .load 0 ;; .leak 0 ;;
   .spawn none 1 [] [] 2 (.glob .shr 3 0 ;; look_ 3 ;; .drop 3 ;; .new 2) ;; .glob .shr 3 0 ;; look_ 3 ;; .drop 3 ;; await 2 1
 example : accepts strict 4 config 2 = true := by decide +kernel
@@ -3454,7 +3454,7 @@ theorem race_at {σ : State} (t₁ y₁ : Nat) (p₁ : List Nat) (t₂ y₂ : Na
   exact ⟨t₁, t₂, _, k₁, _, k₂, .mut, m, _, h1, h2, h3, h4, h5, .acc (walk_inside _ p₁ _),
     .acc (h6 ▸ walk_inside _ p₂ _), .inl rfl⟩
 
-/-- what can change in a global sits in a Mutex: `immortal hits = Mutex.new([1]);`, then two tasks do
+/-- what can change in a global sits in a Mutex: `global hits = Mutex.new([1]);`, then two tasks do
     `borrow mut h = hits.lock(); h.push(2);`, neither naming `hits` in a capture list -/
 def globalMutex : Stmt := .new 0 ;; .load 0 ;; .mutex 1 ;; .load 1 ;; .leak 0 ;;
   .spawn none 2 [] [] 5 (.glob .shr 3 0 ;; lockM 4 3 ;; change 4 ;; .drop 4 ;; .drop 3 ;; .new 5) ;;
@@ -3621,7 +3621,7 @@ theorem borrow_in_mutex_dangles : Goes borrowPayload 3 boxBorrow 0 fun σ =>
 def mutableGlobal : Rules := { strict with globMut := true }
 
 /-
-    immortal table = [[1]];
+    global table = [[1]];
     function reset() -> void { borrow mut t = table; t = []; }   // signature: nothing
     borrow mut t = table;
     borrow mut row = t[0];

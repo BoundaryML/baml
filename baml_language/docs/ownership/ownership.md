@@ -12,7 +12,7 @@ Each part leans on the one before it. Each ends with what you **can't** do, and 
 2. **Closures.** A closure uses values from around it. So it either borrows them or owns them.
 3. **Structured concurrency.** A task is a closure that runs alongside you. A `scope` promises it finishes before you move on, so it may borrow.
 4. **The process scope.** Some work should outlive the function that started it. It belongs to the program itself, so it can't borrow from you.
-5. **`const`.** Some values live as long as the program. Those are the ones everyone may share, background work included.
+5. **`global`.** Some values live as long as the program. Those are the ones everyone may share, background work included.
 
 | You write | It means | Others, meanwhile |
 | --- | --- | --- |
@@ -24,8 +24,8 @@ Each part leans on the one before it. Each ends with what you **can't** do, and 
 | `defer { ... }` | run this at the end, whatever happens | |
 | `scope { ... }` | wait here for every task started inside | |
 | `spawn { ... }` | start a task in this scope | |
-| `process_spawn { ... }` | start a task in the background | |
-| `const X = ...` | lives as long as the program, and is only looked at | may look |
+| `global_spawn { ... }` | start a task in the background | |
+| `global X = ...` | lives as long as the program, and is only looked at | may look |
 
 Six rules carry everything below.
 
@@ -1247,10 +1247,10 @@ scope {
 
 **The idea.** Sometimes work should outlive the function that starts it, like emailing a receipt after the customer has their answer. It can't live in your `scope`, because your scope would wait.
 
-So there is one scope around the whole program. It opens before `main` and closes after it. `process_spawn` starts a task there.
+So there is one scope around the whole program. It opens before `main` and closes after it. `global_spawn` starts a task there.
 
 ```baml
-process_spawn |own prices| { print("saved", prices); };
+global_spawn |own prices| { print("saved", prices); };
 print("this doesn't wait");
 ```
 
@@ -1276,14 +1276,14 @@ Still waiting for 2 background tasks (10s):
 ```baml
 own inbox = Channel.new();
 own tx = inbox.sender();
-process_spawn |own prices, own tx| { tx.send(own prices); };
+global_spawn |own prices, own tx| { tx.send(own prices); };
 own reply = await inbox.receive();
 ```
 
 **You want tasks inside a background task.** Open a `scope` in it. Those tasks may borrow from it, like anywhere else.
 
 ```baml
-process_spawn |own prices| {
+global_spawn |own prices| {
   scope {
     spawn { print(prices); };
     spawn { print(prices); };
@@ -1296,8 +1296,8 @@ process_spawn |own prices| {
 **Borrow from the function that started it.** Nothing would keep the value alive.
 
 ```baml
-process_spawn { print(cart); };   // error: a background task cannot borrow
-process_spawn |mut prices| { prices.push(1); };  // error: a background task cannot borrow
+global_spawn { print(cart); };   // error: a background task cannot borrow
+global_spawn |mut prices| { prices.push(1); };  // error: a background task cannot borrow
 ```
 
 **Take a closure that borrows.** Same reason. Write the closure so it owns what it uses.
@@ -1310,39 +1310,39 @@ process_spawn |mut prices| { prices.push(1); };  // error: a background task can
 
 ---
 
-## Part 5. `const`
+## Part 5. `global`
 
 **The idea.** A background task can't borrow from a function, because the function ends first. But something that lives as long as the program never ends first. So **anyone may borrow it, from anywhere, background tasks included.**
 
-The word for that is `const`. It lives as long as the program, and everyone may only look.
+The word for that is `global`. It lives as long as the program, and everyone may only look.
 
 **Simplest form.** Put it at the top of a file.
 
 ```baml
-const MAX_ITEMS = 7;
-const CURRENCIES = ["USD", "EUR"];
+global MAX_ITEMS = 7;
+global CURRENCIES = ["USD", "EUR"];
 
-process_spawn { print(MAX_ITEMS, CURRENCIES); };  // ok
+global_spawn { print(MAX_ITEMS, CURRENCIES); };  // ok
 ```
 
-**You want something shared that changes.** Put it in a `Mutex`. The `const` itself never changes. The lock is what lets you change what's inside.
+**You want something shared that changes.** Put it in a `Mutex`. The `global` itself never changes. The lock is what lets you change what's inside.
 
 ```baml
-const sold = Mutex.new(0);
+global sold = Mutex.new(0);
 
 function sell() -> void {
   borrow mut count = sold.lock();
   count += 1;
 }
 
-process_spawn { sell(); };
+global_spawn { sell(); };
 sell();                           // ok: they take turns
 ```
 
 **You want to lend from one.** The braces stay empty. A global is never locked for the caller, so there's nothing to list.
 
 ```baml
-const CURRENCIES = ["USD", "EUR"];
+global CURRENCIES = ["USD", "EUR"];
 
 function currencies() -> string[] lends { } {
   lend CURRENCIES
@@ -1356,14 +1356,14 @@ function currencies() -> string[] lends { } {
 **Change one.** Not even from a single task. A function you call could be changing it too, and its signature wouldn't tell you.
 
 ```baml
-const table = [[1]];
+global table = [[1]];
 borrow mut t = table;             // error: `table` is only a look
 ```
 
 If that were allowed, this would go wrong:
 
 ```baml
-const table = [[1]];
+global table = [[1]];
 
 function reset() -> void {
   borrow mut t = table;           // error: `table` is only a look
@@ -1378,14 +1378,14 @@ print(row);
 **Give one away, or drop it.** Everyone else still counts on it.
 
 ```baml
-const table = [1, 2];
+global table = [1, 2];
 own mine = table;                 // error: `table` is borrowed, not owned
 own copy = table.copy();          // ok
 ```
 
 **Make one inside a function.** It has to be there before anything runs. It goes at the top of a file. A plain `own` can't go there, because no block would ever end it.
 
-**Expect its `drop` to run.** Nothing drops a `const`, even when the program ends. If it holds something that must be flushed, do that in `main`.
+**Expect its `drop` to run.** Nothing drops a `global`, even when the program ends. If it holds something that must be flushed, do that in `main`.
 
 ---
 
@@ -1438,12 +1438,12 @@ own copy = table.copy();          // ok
 | pass a changing closure where a looking one is asked for | ask for `mut` in the type, or use a `Mutex` |
 | copy a closure or a future | write a second closure, or copy the result |
 | `await` one future twice | own the result, then borrow it |
-| `spawn` with no `scope` in the function | add one, or `process_spawn` |
+| `spawn` with no `scope` in the function | add one, or `global_spawn` |
 | touch what a task is using | wait for the scope to end |
 | change one thing from two tasks | use a `Mutex` |
 | borrow a scope's local in a task | give it with `own` |
-| borrow in a background task | give it `own` values, or use a `const` |
-| change, give away or drop a `const` | copy it, or put a `Mutex` in it |
+| borrow in a background task | give it `own` values, or use a `global` |
+| change, give away or drop a `global` | copy it, or put a `Mutex` in it |
 
 ## What the runtime has to do
 
@@ -1455,7 +1455,7 @@ The compiler can't deliver these promises alone. This list is what the parts abo
 4. **Waiting pauses the task, never its worker.** Otherwise a program that runs fine on many workers can freeze on one.
 5. **A `Mutex` belongs to one task at a time,** and an error or a cancel opens it.
 6. **A cancel never interrupts a `defer`.** Every `defer` runs exactly once.
-7. **The program waits for background tasks,** and only then lets go of any `const`.
+7. **The program waits for background tasks,** and only then lets go of any `global`.
 8. **The runtime knows what every task is waiting for,** so it can tell stuck from slow.
 9. **An error nobody awaited is reported,** never dropped.
 
@@ -1499,8 +1499,8 @@ Everything is in `verification/`, next to this file in the repo.
 - **`mut` on the clause,** not on the return type.
 - **A dead name stays dead,** and a `defer` holds the names it uses.
 - **`await` uses up the future.**
-- **`spawn` needs a `scope`.** Background work belongs to the process scope, through `process_spawn`.
-- **One word for globals: `const`.** It never goes away, and it may hold a `Mutex`.
+- **`spawn` needs a `scope`.** Background work belongs to the process scope, through `global_spawn`.
+- **One word for what the program owns: `global`.** It never goes away, and it may hold a `Mutex`.
 - **Stuck tasks are cancelled,** but only when we can prove they're stuck.
 - **Ending borrows early.** No. Every borrow lasts to `drop` or the end of the block, whether it is direct or lent by a function. Ending all of them after the last use would run cleanup early, so a lock you take but never mention again would open straight away. Direct borrows have no cleanup, so ending only those early can be added later without changing what any working program does.
 - **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default. To catch it, put the borrow in a block and catch on the block: `{ borrow x = f(); … } catch (e) { … }`.
@@ -1513,7 +1513,7 @@ These came up while writing the rules down. Each has an answer in this doc so th
 1. **Closures can't be copied.** The alternative is for the type to say what a closure holds.
 2. **Keeping a piece needs a name.** `zip(a, b).first` could keep the whole loan open by itself. Naming it is stricter, and can be relaxed later.
 3. **A failing task doesn't cancel the others right away.** They stop when the error leaves the scope. Cancelling at once would finish sooner.
-4. **What a `const` does at the start and the end.** Here they're made before `main`, and their `drop` never runs. The order they're made in isn't settled.
+4. **What a `global` does at the start and the end.** Here they're made before `main`, and their `drop` never runs. The order they're made in isn't settled.
 5. **Whether a host app embedding BAML** should get the exit messages and the wait, or handle both itself.
 6. **`own` inside literals.** `Cart { items: [item] }` takes `item` without a mark, while a call needs one. Requiring `[own item]` would be consistent, and noisier.
 7. **Working out the `lends` clause.** Possible for private functions. Public ones should keep it, or editing a body could break callers.

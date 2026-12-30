@@ -37,7 +37,7 @@ RULES = {
     'mark': '`own` / `mut` must be written at the call',
     'capture-mut': 'a closure lists what it changes',
     'catch-dead': 'what may have been given away before a throw is dead in the `catch`',
-    'const-look': 'a global lives for the whole program and is only looked at',
+    'global-look': 'a global lives for the whole program and is only looked at',
     'defer-any-exit': 'second opinion on `defer-needs`: run every pending `defer` at every place an error or a cancel can leave',  # off by default
 }
 DOC = ('defer-any-exit',)           # off by default; `second=True` turns it on
@@ -101,7 +101,7 @@ class Checker:
     def check(self, globals_=None):
         self.start()  # globals are known everywhere
         for s in self.main:
-            if s.k == 'const':
+            if s.k == 'global':
                 t = self.owned(s.e, f'`{s.x}`'); self.imm[s.x] = t
         for f in self.new: self.check_fn(f)
         self.start()
@@ -141,7 +141,7 @@ class Checker:
                 self.seen.add(d[n]); return self.vars[d[n]]
         if n in self.imm:  # each body looks at a global by itself
             if n not in self.immv:
-                self.uid += 1; v = Var(self.uid, n, 'look' if self.on('const-look') else 'mut', self.imm[n], 0); v.imm = True
+                self.uid += 1; v = Var(self.uid, n, 'look' if self.on('global-look') else 'mut', self.imm[n], 0); v.imm = True
                 self.vars[v.uid] = v; self.immv[n] = v
             return self.immv[n]
 
@@ -736,7 +736,7 @@ class Checker:
         elif k == 'drop':
             v = self.look(s.x); p = self.place(N('var', line, x=s.x))
             if not p: self.value(N('var', line, x=s.x)); return
-            if v.imm: self.err(line, 'const-look', f'`{s.x}` is never dropped'); return
+            if v.imm: self.err(line, 'global-look', f'`{s.x}` is never dropped'); return
             self.access(p, 'drop', line)
             if self.keep_for_defer(v, line): return
             self.end_var(v, line, 'write-lent'); v.status, v.why = 'dropped', 'was dropped'
@@ -781,7 +781,7 @@ class Checker:
             self.loans = [l for l in self.loans if l.holder != sid]
             self.exitpoint(line)
         elif k == 'blockstmt': self.body(s.b, want)
-        elif k == 'const':
+        elif k == 'global':
             if self.fn or self.depth: self.errs.append((line, 'type', f'`{s.x}` belongs at the top of the file'))  # done in check()
         elif k == 'defer':
             names = [dict(d) for d in self.names]; s0 = self.snap(); last = self.uid; keep, self.seen = self.seen, set()

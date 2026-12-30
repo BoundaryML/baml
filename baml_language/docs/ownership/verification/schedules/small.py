@@ -13,8 +13,8 @@ spawn |own t| { print(t); };
 spawn { print(t); };
 spawn |mut b| { b.push(5); };
 spawn |mut xs| { scope { spawn |mut xs| { xs.push(6); }; print(n); } xs.push(7); };
-process_spawn |own xs, own tx| { tx.send(own xs); };
-process_spawn |own m| { m.lock() += 1; };
+global_spawn |own xs, own tx| { tx.send(own xs); };
+global_spawn |own m| { m.lock() += 1; };
 own f = spawn { log("io"); [n] };
 own f = spawn |own xs| { xs.push(4); xs };'''.split('\n')
 REST = '''scope {
@@ -46,7 +46,7 @@ throw "e";'''.split('\n')
 ALPHA = SPAWN + REST
 CORE = [a for a in ALPHA if a in ('spawn { print(xs); };', 'spawn |mut xs| { xs.push(3); };', 'spawn { borrow mut g = m.lock(); g += 1; log("io"); g += 1; };',
         'spawn { borrow mut c = part(k); c.push(1); };', 'spawn |mut xs| { defer { xs.push(9); } log("io"); xs.push(8); };', 'spawn |own t| { print(t); };', 'spawn |mut b| { b.push(5); };',
-        'process_spawn |own xs, own tx| { tx.send(own xs); };', 'own f = spawn |own xs| { xs.push(4); xs };', 'scope {', '}', '{', '} catch { print(xs); }', 'print(await f);', 'own t = await r.receive();',
+        'global_spawn |own xs, own tx| { tx.send(own xs); };', 'own f = spawn |own xs| { xs.push(4); xs };', 'scope {', '}', '{', '} catch { print(xs); }', 'print(await f);', 'own t = await r.receive();',
         'xs.push(1);', 'own t = [1, 2];', 'own t = risky(own t);', 'borrow mut g = m.lock();', 'drop g;', 'borrow mut b = open(mut s);', 'drop b;', 'defer { print(t); }', 'throw "e";')]
 
 # errors and cancels arriving at an `await` (or lock, or IO) while a `defer` is pending
