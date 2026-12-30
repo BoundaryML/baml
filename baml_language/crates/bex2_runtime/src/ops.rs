@@ -12,7 +12,10 @@ use std::{
     ffi::c_void,
     hash::{DefaultHasher, Hasher},
     ptr::{self, NonNull},
-    sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence},
+    },
 };
 
 use baml_type::{RealizedTy, TyTemplate, normalize::TypeContext as _, template::SubstituteError};
@@ -531,12 +534,58 @@ pub(crate) fn substitute_template_ty(
     try_substitute(w, tt, type_args).unwrap_or(RealizedTy::Unknown)
 }
 
-pub(crate) fn try_substitute(
+fn try_substitute(
     w: &OSWorker,
     tt: &TyTemplate<TypeHead>,
     type_args: &[RealizedTy<TypeHead>],
 ) -> Result<RealizedTy<TypeHead>, SubstituteError> {
     tt.substitute(type_args, &RuntimeTypeContext::from_worker(w))
+}
+
+type SubstituteFn = fn(
+    &OSWorker,
+    &TyTemplate<TypeHead>,
+    &[RealizedTy<TypeHead>],
+) -> Result<RealizedTy<TypeHead>, SubstituteError>;
+
+/// How [`substitute_field_ty`] reduces an associated type.
+///
+/// Reducing one looks up impls, which links most of the type algebra. The
+/// JSON decoder is in every wasm program, so there this starts empty and
+/// `program.o` installs it when a reachable class has such a field.
+static REDUCE_FIELD_PROJECTION: Mutex<Option<SubstituteFn>> =
+    Mutex::new(if cfg!(target_family = "wasm") {
+        None
+    } else {
+        Some(try_substitute)
+    });
+
+/// Lets the decoder reduce associated types in class fields.
+pub fn install_field_projections() {
+    *REDUCE_FIELD_PROJECTION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(try_substitute);
+}
+
+/// [`substitute_template_ty`] for a class field the JSON decoder reads.
+///
+/// # Panics
+///
+/// If the field names an associated type and the compiler did not link the
+/// part that reduces one.
+pub(crate) fn substitute_field_ty(
+    w: &OSWorker,
+    tt: &TyTemplate<TypeHead>,
+    type_args: &[RealizedTy<TypeHead>],
+) -> RealizedTy<TypeHead> {
+    tt.substitute_via(type_args, &|projection| {
+        let reduce = REDUCE_FIELD_PROJECTION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .expect("compiler bug: a decoded field has an associated type, but its reduction is not linked");
+        reduce(w, projection, type_args)
+    })
+    .unwrap_or(RealizedTy::Unknown)
 }
 
 /// Hashes the same bytes on 32-bit and 64-bit targets. Derived `Hash` writes
@@ -3749,12 +3798,8 @@ pub(crate) unsafe fn map_insert_new_locked(
     Ok(())
 }
 
-/// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
-/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
-/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
-/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
-#[cfg(stackless)]
-fn hash_lean_host_key(val: Value) -> u32 {
+/// The hash [`hash_value_fast`] gives a key that JSON can spell.
+fn hash_json_key(val: Value) -> u32 {
     if val.is_null() {
         return fold_hash_u32(0x517c_c1b7_2722_0a95);
     }
@@ -3811,25 +3856,34 @@ fn hash_lean_host_key(val: Value) -> u32 {
     }
 }
 
-#[cfg(stackless)]
-fn eq_lean_host_key(a: Value, b: Value) -> bool {
+/// Whether two keys that JSON can spell are the same key.
+pub(crate) fn eq_json_key(a: Value, b: Value) -> bool {
     if a.to_words() == b.to_words() {
         return true;
     }
     if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
         return sa == sb;
     }
-    false
+    let is_bigint = |v| unsafe { value_layout(v) } == Some(ObjectLayout::BigInt);
+    is_bigint(a)
+        && is_bigint(b)
+        && unsafe { bigint_canonical_limbs(a, &mut [0]) == bigint_canonical_limbs(b, &mut [0]) }
 }
 
-/// Inserts `(key, val)` into a map rooted at `r_map` for the lean host-boundary
-/// JSON decoder without pulling `hash_value_depth_fast` / `value_eq_core`.
-#[cfg(stackless)]
-pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Value, val: Value) {
+/// Sets a key that JSON can spell (a scalar or an enum variant) in the map in
+/// root `r_map`, and returns whether the map had it. Links neither
+/// `hash_value_depth_fast` nor `value_eq_core`.
+pub(crate) unsafe fn map_set_decoded(
+    w: &mut OSWorker,
+    r_map: usize,
+    key: Value,
+    val: Value,
+) -> bool {
     let mark = w.root_mark();
     let r_k = w.push_root(key);
     let r_v = w.push_root(val);
-    let hash = hash_lean_host_key(key);
+    let hash = hash_json_key(key);
+    let mut replaced = false;
     loop {
         let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
         let cur_k = w.get_root(r_k);
@@ -3862,7 +3916,7 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
                     #[allow(clippy::cast_possible_truncation)]
                     let rec_idx = ((slot >> 32) - 1) as usize;
                     let rec_key = unsafe { (*records.add(rec_idx)).key.get_relaxed() };
-                    if eq_lean_host_key(rec_key, cur_k) {
+                    if eq_json_key(rec_key, cur_k) {
                         found = Some((rec_idx, Some(bucket)));
                         break;
                     }
@@ -3879,7 +3933,7 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
                 let h = unsafe { *hashes.add(i) };
                 if h == hash {
                     let rec_key = unsafe { (*records.add(i)).key.get_relaxed() };
-                    if eq_lean_host_key(rec_key, cur_k) {
+                    if eq_json_key(rec_key, cur_k) {
                         found = Some((i, None));
                         break;
                     }
@@ -3892,7 +3946,10 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
         };
 
         match unsafe { map_finish_set_locked(w, obj, cur_k, cur_v, hash, probe_res) } {
-            Ok(_) => break,
+            Ok(_) => {
+                replaced = probe_res.is_ok();
+                break;
+            }
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     break;
@@ -3905,6 +3962,7 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
         }
     }
     w.pop_roots_to(mark);
+    replaced
 }
 
 /// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
@@ -6892,6 +6950,12 @@ unsafe fn bigint_canonical_limbs(val: Value, scratch: &mut [u64; 1]) -> &[u64] {
     }
     scratch[0] = 0;
     &scratch[..]
+}
+
+/// The canonical limbs of a `BigInt` (or `int`) [`Value`].
+pub(crate) unsafe fn bigint_limbs(val: Value) -> Vec<u64> {
+    let mut scratch = [0];
+    unsafe { bigint_canonical_limbs(val, &mut scratch) }.to_vec()
 }
 
 /// Returns `Some(i64)` if `val` is an `int` or a 1-limb `BigIntObject`.

@@ -1,7 +1,7 @@
 //! Results whose classes write their own JSON. A program like this always gets
 //! the full codec, so both wasm builds run the same code.
 
-use crate::{Program, WASM_FULL, json, prints, throws};
+use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -24,22 +24,10 @@ function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
 "#,
     rows: &[
         json!("one", "{}", prints(r#""id-1""#)),
-        json!("two", "{}", prints(r#"["id-1","id-2"]"#)).known(
-            WASM_FULL,
-            throws("deadlock"),
-            "waits for a hook that nobody runs",
-        ),
+        json!("two", "{}", prints(r#"["id-1","id-2"]"#)),
         json!("nested", "{}", prints(r#"{"id":"id-3","n":4}"#)),
-        json!("dates", r#"{}"#, prints(r#"["2024-02-29","2024-03-01"]"#)).known(
-            WASM_FULL,
-            throws("deadlock"),
-            "waits for a hook that nobody runs",
-        ),
+        json!("dates", r#"{}"#, prints(r#"["2024-02-29","2024-03-01"]"#)),
         json!("throw_one", r#"{}"#, throws("shown-1")),
-        json!("throw_two", r#"{}"#, throws("shown-2")).known(
-            WASM_FULL,
-            throws("deadlock"),
-            "waits for a hook that nobody runs",
-        ),
+        json!("throw_two", r#"{}"#, throws("shown-2")),
     ],
 };

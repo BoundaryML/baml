@@ -30,7 +30,9 @@ pub mod embed;
 pub mod embed_json;
 pub mod graft;
 pub mod json;
-pub(crate) mod json_stream;
+pub(crate) mod json_decode;
+pub(crate) mod json_decode_extras;
+pub mod json_text;
 #[cfg(not(target_family = "wasm"))]
 mod macro_pipe;
 pub mod native_abi;
