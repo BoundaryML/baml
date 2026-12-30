@@ -104,12 +104,18 @@ impl<'db> InferenceContext<'db> {
                 traps_every_panic = true;
             } else {
                 let (panics, _) = self.partition_panics(&claim);
+                // A written `unknown` names no panic type and takes every
+                // panic; a wildcard here takes errors alone, and a list
+                // pattern, whose claim is `unknown` too, only lists.
                 if claim_is_total
-                    && !panics.is_empty()
+                    && !takes_everything
                     && let Some(every_panic) = self.panic_interface_ty()
+                    && self.provable_subtype(&every_panic, &claim)
                 {
-                    let trapped = self.union_of(&panics);
-                    traps_every_panic |= self.provable_subtype(&every_panic, &trapped);
+                    if panics.is_empty() && !traps_every_panic {
+                        may.push(every_panic);
+                    }
+                    traps_every_panic = true;
                 }
                 may.extend(panics);
             }
