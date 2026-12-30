@@ -3212,7 +3212,6 @@ fn own_alias_values(
     root: baml_base::SourceRoot,
 ) -> HashMap<DeclName, baml_type::Ty> {
     crate::layout::package_aliases(db, root)
-        .into_iter()
         .filter(|&alias| crate::layout::alias_generic_params(db, alias).is_empty())
         .map(|alias| {
             (
