@@ -658,7 +658,7 @@ impl<'db> InferenceContext<'db> {
                 .find(|(name, _)| name.as_str() == "Output")?;
             return Some(pinned.clone());
         }
-        crate::ops::operator_output(self.db, interface, lhs, rhs)
+        crate::ops::operator_output(self.db, &self.facts, interface, lhs, rhs)
     }
 
     /// The non-null part of a type: `Null` drops from unions (an all-null

@@ -1339,7 +1339,7 @@ impl<'db> InferenceContext<'db> {
                 let existential = interface.existential();
                 self.sub(ty, &existential)
             }
-            _ => crate::impls::implements_interface(self.db, ty, &target),
+            _ => crate::impls::implements_interface(self.db, &self.facts, ty, &target),
         }
     }
 

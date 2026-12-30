@@ -2210,7 +2210,7 @@ fn determine_interface<'db>(
         | Ty::PromptAst
         | Ty::EnumVariant(..) => match explicit {
             None => determine_concrete(db, viewer, facts, &base, member, ns),
-            Some(qualifier) => match concrete_realized_interface(db, &base, &qualifier) {
+            Some(qualifier) => match concrete_realized_interface(db, facts, &base, &qualifier) {
                 Some(realized) => Determination::Determined(realized),
                 None => Determination::SubjectDoesNotImplementQualifier {
                     subject: base.clone(),
@@ -2696,14 +2696,20 @@ fn determine_concrete<'db>(
 /// and resolve per realized argument at runtime, exactly as a typevar `Self`
 /// does — plus the impl's realization of the associated types the qualifier
 /// left unwritten.
-fn concrete_realized_interface(
-    db: &dyn baml_compiler2_hir::Db,
+fn concrete_realized_interface<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'db>,
     base: &Ty,
     qualifier: &baml_type::Interface,
 ) -> Option<baml_type::Interface> {
     let interned = crate::impls::try_interned_ty(base)?;
     let goal = baml_type::interned::InferInterface::from_constraint(qualifier);
-    let resolved = match crate::impls::resolve_implementation(db, &interned, &goal)? {
+    let resolved = match crate::impls::resolve_implementation(
+        db,
+        crate::impls::RigidBounds::Judge(facts),
+        &interned,
+        &goal,
+    )? {
         crate::impls::ResolvedImplementation::Explicit(resolved) => resolved,
         crate::impls::ResolvedImplementation::DefaultImpl(_)
         | crate::impls::ResolvedImplementation::DerivedTupleCompare => {

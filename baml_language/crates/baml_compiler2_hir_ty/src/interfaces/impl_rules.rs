@@ -1164,7 +1164,8 @@ pub fn validate_impl_signatures<'db>(
                     let concrete = crate::impls::interned_ty(&for_ty);
                     let required_interned =
                         baml_type::interned::InferInterface::from_constraint(&required);
-                    if !crate::impls::implements_interface(db, &concrete, &required_interned) {
+                    if !crate::impls::implements_interface(db, &ctx, &concrete, &required_interned)
+                    {
                         diags.push((
                             TirTypeError::MissingRequiredInterface {
                                 interface: interface.name.clone(),

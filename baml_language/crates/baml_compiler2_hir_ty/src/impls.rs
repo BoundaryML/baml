@@ -1318,6 +1318,7 @@ fn impls_for_type_cached<'db>(
             }
             if bounds_hold(
                 db,
+                RigidBounds::Assume,
                 &facts,
                 &bindings,
                 BLANKET_IMPL_BOUND_DEPTH,
@@ -2194,15 +2195,30 @@ pub(crate) fn derived_tuple_compare(
         .then(|| slot(db, facts, &ty, compare, BLANKET_IMPL_BOUND_DEPTH))
 }
 
-/// Whether `concrete` implements `interface`. Searches the root packages
-/// derivable from qualified names on both sides, including orphan-legal
-/// placements like `implement dep.I for LocalEnum`.
-pub fn implements_interface(
-    db: &dyn baml_compiler2_hir::Db,
+/// What to make of a bound on an `implements` block's own parameter when the
+/// match put a type parameter of the scope there: the `T` of `Box<T>` inside
+/// `function f<T>(x: Box<T>)`.
+#[derive(Clone, Copy)]
+pub enum RigidBounds<'a, 'db> {
+    /// Decide it by the bounds in scope. Whether a type implements an
+    /// interface needs this.
+    Judge(&'a crate::facts::Facts<'db>),
+    /// Take it to hold. Only for finding WHICH block applies to a type
+    /// already known to implement the interface.
+    Assume,
+}
+
+/// Whether `concrete` implements `interface` for every value the type
+/// parameters in scope can take, whose bounds are `scope`'s. Searches the
+/// root packages derivable from qualified names on both sides, including
+/// orphan-legal placements like `implement dep.I for LocalEnum`.
+pub fn implements_interface<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    scope: &crate::facts::Facts<'db>,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> bool {
-    resolve_implementation(db, concrete, interface).is_some()
+    resolve_implementation(db, RigidBounds::Judge(scope), concrete, interface).is_some()
 }
 
 /// An implementation witness: an explicit `implements` block, an interface's
@@ -2218,10 +2234,11 @@ pub enum ResolvedImplementation<'db> {
 /// overrides can be bypassed.
 pub fn resolve_implementation<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImplementation<'db>> {
-    match resolve_impl_checked(db, concrete, interface) {
+    match resolve_impl_checked(db, rigid, concrete, interface) {
         ImplResolution::Resolved(implementation) => {
             return Some(ResolvedImplementation::Explicit(implementation));
         }
@@ -2238,17 +2255,16 @@ pub fn resolve_implementation<'db>(
     if let Some(default_impl) = interface_default_impl(db, &interface.name) {
         return Some(ResolvedImplementation::DefaultImpl(default_impl));
     }
-    if is_compare_interface(db, &interface.name)
-        && tuple_compare_verdict(
+    let compares = match rigid {
+        RigidBounds::Judge(scope) => derived_tuple_compare(db, scope, concrete, interface),
+        RigidBounds::Assume => derived_tuple_compare(
             db,
-            &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
+            &crate::facts::Facts::judging(db, FxHashMap::default()),
             concrete,
             interface,
-        ) == Some(true)
-    {
-        return Some(ResolvedImplementation::DerivedTupleCompare);
-    }
-    None
+        ),
+    };
+    (compares == Some(true)).then_some(ResolvedImplementation::DerivedTupleCompare)
 }
 
 /// Three-valued impl resolution outcome distinguishing a proved absence of any
@@ -2264,6 +2280,7 @@ pub(crate) enum ImplResolution<'db> {
 /// alias-expansion exhaustion.
 pub(crate) fn resolve_impl_checked<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> ImplResolution<'db> {
@@ -2293,10 +2310,11 @@ pub(crate) fn resolve_impl_checked<'db>(
     // `GrptChild<int>` through `implements GrptChild<int> for int`. An enum
     // variant implements what its enum does.
     if let Some(widened) = concrete.literal_base() {
-        return resolve_impl_checked(db, &widened, interface);
+        return resolve_impl_checked(db, rigid, &widened, interface);
     }
     resolve_within_depth(
         db,
+        rigid,
         &concrete,
         interface,
         BLANKET_IMPL_BOUND_DEPTH,
@@ -2304,14 +2322,14 @@ pub(crate) fn resolve_impl_checked<'db>(
     )
 }
 
-/// The unique explicit impl by which realized `concrete` implements realized
-/// `interface`, with bindings.
+/// The unique explicit impl by which `concrete`, already known to implement
+/// `interface`, does so ([`RigidBounds::Assume`]), with bindings.
 pub fn resolve_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImpl<'db>> {
-    match resolve_impl_checked(db, concrete, interface) {
+    match resolve_impl_checked(db, RigidBounds::Assume, concrete, interface) {
         ImplResolution::Resolved(resolved) => Some(resolved),
         ImplResolution::NotFound | ImplResolution::Exhausted => None,
     }
@@ -2428,6 +2446,7 @@ fn is_realized(ty: &Ty) -> bool {
 
 fn resolve_within_depth<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
     depth: u32,
@@ -2475,7 +2494,7 @@ fn resolve_within_depth<'db>(
                     continue;
                 }
             };
-            match bounds_hold(db, &facts, &bindings, depth, in_progress) {
+            match bounds_hold(db, rigid, &facts, &bindings, depth, in_progress) {
                 BoundCheck::Holds => {
                     resolved = Some(ResolvedImpl { facts, bindings });
                     break 'search;
@@ -3162,11 +3181,12 @@ enum BoundCheck {
     Exhausted,
 }
 
-/// Verifies a matched impl's declared bounds at the realized bindings.
-/// Unbound or still-symbolic bounds are vacuous (the caller's
-/// obligation); realized ones recurse with the budget.
-fn bounds_hold(
-    db: &dyn baml_compiler2_hir::Db,
+/// Whether a matched impl's declared bounds hold at the match's bindings. A
+/// bound that falls on a type parameter in scope is judged or assumed as
+/// `rigid` says; the others recurse with the budget.
+fn bounds_hold<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     facts: &ResolvedImplFacts<'_>,
     bindings: &FxHashMap<ParamTy, Ty>,
     depth: u32,
@@ -3179,32 +3199,10 @@ fn bounds_hold(
         };
         for bound in bounds {
             let bound = bound.as_reference().substitute_bindings(bindings);
-            if !is_realized(actual) || !bound.generics.iter().all(is_realized) {
-                continue;
-            }
-            if let Some(eligible) = derived_tuple_compare(
-                db,
-                &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
-                actual,
-                &bound,
-            ) {
-                if !eligible {
-                    return BoundCheck::Failed;
-                }
-                continue;
-            }
-            if !has_unconditional_default(db, &bound) {
-                if depth == 0 {
-                    saw_exhausted = true;
-                    continue;
-                }
-                match resolve_within_depth(db, actual, &bound, depth - 1, in_progress) {
-                    ImplResolution::Resolved(_) => {}
-                    ImplResolution::NotFound => return BoundCheck::Failed,
-                    ImplResolution::Exhausted => {
-                        saw_exhausted = true;
-                    }
-                }
+            match bound_holds(db, rigid, actual, &bound, depth, in_progress) {
+                BoundCheck::Holds => {}
+                BoundCheck::Failed => return BoundCheck::Failed,
+                BoundCheck::Exhausted => saw_exhausted = true,
             }
         }
     }
@@ -3213,6 +3211,86 @@ fn bounds_hold(
     } else {
         BoundCheck::Holds
     }
+}
+
+/// Whether `actual` meets one instantiated `bound`.
+fn bound_holds<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
+    actual: &Ty,
+    bound: &InferInterface,
+    depth: u32,
+    in_progress: &mut Vec<(Ty, InferInterface)>,
+) -> BoundCheck {
+    let verdict = |holds| {
+        if holds {
+            BoundCheck::Holds
+        } else {
+            BoundCheck::Failed
+        }
+    };
+    let ground;
+    let scope = match rigid {
+        RigidBounds::Judge(scope) => scope,
+        RigidBounds::Assume => {
+            if !is_realized(actual) || !bound.generics.iter().all(is_realized) {
+                return BoundCheck::Holds;
+            }
+            ground = crate::facts::Facts::judging(db, FxHashMap::default());
+            &ground
+        }
+    };
+    if let Some(eligible) = derived_tuple_compare(db, scope, actual, bound) {
+        return verdict(eligible);
+    }
+    if has_unconditional_default(db, bound) {
+        return BoundCheck::Holds;
+    }
+    // A type parameter, or a projection from one, implements what the bounds
+    // in scope say, which is the subtype relation's to read.
+    if actual.has_typevar()
+        && let (Ok(rigid_actual), Ok(bound)) = (
+            ClosedTy::try_from(&expand_alias_head(actual, &AliasOnlyFacts::new(db))),
+            ClosedTy::try_from(&bound.existential()),
+        )
+        && matches!(
+            rigid_actual.kind(),
+            InferTy::TypeVar(_) | InferTy::AssociatedTypeProjection { .. }
+        )
+    {
+        return verdict(baml_type::normalize::is_subtype_interned(
+            &rigid_actual,
+            &bound,
+            scope,
+        ));
+    }
+    if depth == 0 {
+        return BoundCheck::Exhausted;
+    }
+    match resolve_within_depth(db, rigid, actual, bound, depth - 1, in_progress) {
+        ImplResolution::Resolved(_) => BoundCheck::Holds,
+        ImplResolution::NotFound => BoundCheck::Failed,
+        ImplResolution::Exhausted => BoundCheck::Exhausted,
+    }
+}
+
+/// Whether the bounds of an enumerated impl hold in `scope`. Enumeration
+/// ([`impls_for_type`]) reads no scope, so it leaves the bounds that fall on
+/// type parameters to this.
+pub(crate) fn impl_bounds_hold<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    scope: &crate::facts::Facts<'db>,
+    resolved: &ResolvedImpl<'db>,
+) -> bool {
+    !resolved.bindings.values().any(|ty| ty.has_typevar())
+        || bounds_hold(
+            db,
+            RigidBounds::Judge(scope),
+            &resolved.facts,
+            &resolved.bindings,
+            BLANKET_IMPL_BOUND_DEPTH,
+            &mut Vec::new(),
+        ) == BoundCheck::Holds
 }
 
 /// The root PLUS its transitive `requires` closure - the candidate

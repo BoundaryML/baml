@@ -419,7 +419,7 @@ impl TypeContext for Facts<'_> {
         {
             return eligible;
         }
-        crate::impls::implements_interface(self.db, &concrete, &target)
+        crate::impls::implements_interface(self.db, self, &concrete, &target)
     }
 
     fn interface_has_unconditional_default(&self, interface: &Interface) -> bool {

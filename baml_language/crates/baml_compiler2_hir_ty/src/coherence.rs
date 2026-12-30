@@ -399,6 +399,7 @@ pub fn source_mounted_impl_conflict(
             }
             match crate::impls::resolve_impl_checked(
                 db,
+                crate::impls::RigidBounds::Judge(&facts),
                 &crate::impls::interned_ty(witness),
                 &InferInterface::from_constraint(&bound),
             ) {
