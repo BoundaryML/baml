@@ -2867,7 +2867,7 @@ function main_test() -> int throws never {
 /// when no such type is in the way.
 #[test]
 fn e2e_devirtualize_agrees_with_runtime_on_unions_and_recursive_aliases() {
-    use baml_bcu::mir::{MirFunctionKind, Terminator};
+    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
 
     let src = r#"
 interface Describe {
@@ -2929,16 +2929,23 @@ function main_test() -> string throws never {
     }
 
     let program = link_single_package(src, OptLevel::Two);
+    let show = find_root_func(&program, "show");
     for name in ["plain", "other_plain", "not_a_union"] {
         let (_, func) = program.func(find_root_func(&program, name));
         let MirFunctionKind::Bytecode(body) = &func.body.kind else {
             panic!("`{name}` should be a bytecode MIR function");
         };
         assert!(
-            !body
-                .blocks
-                .iter()
-                .any(|block| matches!(block.terminator, Some(Terminator::VirtualCall { .. }))),
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                // `show` makes the call through the interface: one left
+                // here would hide it.
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
             "`{name}` should call its impl directly:\n{body:?}"
         );
     }
