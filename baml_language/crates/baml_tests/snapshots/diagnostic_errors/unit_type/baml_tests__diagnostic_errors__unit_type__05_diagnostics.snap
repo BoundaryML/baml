@@ -752,6 +752,72 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
+     ╭─[spelling.baml:138:10]
+ 138 │ ╭─▶ ) -> int {
+ 139 │ │       let joined: int = [(), 1];
+ 140 │ │       let x: int = a;
+ 141 │ │       let y: int = b;
+ 142 │ │       c
+ 143 │ ├─▶ }
+     · ╰──── expected `int`, found `map<string, void>`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:139:23]
+ 139 │     let joined: int = [(), 1];
+     ·                       ───┬───
+     ·                          ╰── expected `int`, found `(int | ())[]`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:140:18]
+ 140 │     let x: int = a;
+     ·                  ┬
+     ·                  ╰── expected `int`, found `void[]?`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:141:18]
+ 141 │     let y: int = b;
+     ·                  ┬
+     ·                  ╰── expected `int`, found `void[]`
+     ╰────
+
+  [type] E0170
+
+  × interface method `close` on `Closes` must declare an explicit `throws` clause
+     ╭─[spelling.baml:146:14]
+ 146 │     function close(self, reason: ()) -> int {
+     ·              ─────
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:159:15]
+ 159 │     one.close(1);
+     ·               ┬
+     ·               ╰── expected `()`, found `1`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:160:18]
+ 160 │     either.close(1)
+     ·                  ┬
+     ·                  ╰── expected `()`, found `1`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
     ╭─[unit_expected.baml:10:3]
  10 │   produce()
     ·   ────┬────

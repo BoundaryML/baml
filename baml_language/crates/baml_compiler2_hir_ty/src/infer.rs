@@ -329,6 +329,34 @@ fn format_float(value: f64) -> Option<String> {
     }
 }
 
+/// The canonical union of `members`. The algebra works on canonical types: a
+/// member that survives it reads as it was written.
+fn join_as_written(members: &[ClosedTy], facts: &crate::facts::Facts<'_>) -> Ty {
+    let joined = canonical_union_interned(members, facts).into_ty();
+    if !members.iter().any(|member| member.as_ty().is_sugared()) {
+        return joined;
+    }
+    let as_written = |kept: &Ty| {
+        let member = members.iter().map(ClosedTy::as_ty).find(|m| *m == kept);
+        member.or_else(|| {
+            let nested = members.iter().filter_map(|m| match m.as_ty().kind() {
+                InferTy::Union(nested) => Some(nested.iter()),
+                _ => None,
+            });
+            nested.flatten().find(|m| *m == kept)
+        })
+    };
+    match (as_written(&joined), joined.kind()) {
+        (Some(member), _) => member.clone(),
+        (None, InferTy::Union(kept)) => Ty::intern(InferTy::Union(
+            kept.iter()
+                .map(|kept| as_written(kept).unwrap_or(kept).clone())
+                .collect(),
+        )),
+        (None, _) => joined,
+    }
+}
+
 /// A union of members that may still contain inference variables: canonical
 /// when every member is closed, structural until then.
 pub(crate) fn union_of_tys(facts: &crate::facts::Facts<'_>, members: &[Ty]) -> Ty {
@@ -337,15 +365,7 @@ pub(crate) fn union_of_tys(facts: &crate::facts::Facts<'_>, members: &[Ty]) -> T
         .map(baml_type::interned::ClosedTy::try_from)
         .collect();
     match closed {
-        Ok(closed) => {
-            let joined = canonical_union_interned(&closed, facts).into_ty();
-            // A join that is one of its members keeps that member's spelling.
-            members
-                .iter()
-                .find(|member| **member == joined)
-                .cloned()
-                .unwrap_or(joined)
-        }
+        Ok(closed) => join_as_written(&closed, facts),
         Err(baml_type::interned::OpenTy) => syntactic_union(members),
     }
 }
@@ -16458,25 +16478,17 @@ impl<'db> InferenceContext<'db> {
                             unreachable!("a syntactic union of closed members is closed")
                         });
                 }
-                // The algebra works on canonical members: one it kept reads as
-                // it was written.
-                let as_written = |kept: &Ty| {
-                    members
-                        .iter()
-                        .find(|member| member.as_ty() == kept)
-                        .map_or_else(|| kept.clone(), |member| member.as_ty().clone())
-                };
-                let joined = canonical_union_interned(&members, &self.facts);
+                let joined = join_as_written(&members, &self.facts);
                 let written = match joined.kind() {
                     InferTy::Union(members) => {
                         let (mut ordered, nulls): (Vec<Ty>, Vec<Ty>) = members
                             .iter()
-                            .map(as_written)
+                            .cloned()
                             .partition(|member| !matches!(member.kind(), InferTy::Null));
                         ordered.extend(nulls);
                         Ty::intern(InferTy::Union(ordered.into())).spelled_like(ty)
                     }
-                    _ => as_written(&joined),
+                    _ => joined,
                 };
                 ClosedTy::try_from(written)
                     .unwrap_or_else(|_| unreachable!("a closed union's members are closed"))

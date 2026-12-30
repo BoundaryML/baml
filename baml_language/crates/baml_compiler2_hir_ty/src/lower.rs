@@ -2482,6 +2482,9 @@ pub fn respell(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
         {
             optional = true;
             match &store[*inner].kind {
+                // `T` had a `null` of its own: the union is all `T`'s.
+                TypeRefKind::Optional { .. } => return respell(store, *inner, ty),
+                TypeRefKind::Union { variants } if variants.len() == members.len() => all(variants),
                 TypeRefKind::Union { variants } if variants.len() + 1 == members.len() => {
                     all(variants)
                 }
@@ -2491,6 +2494,19 @@ pub fn respell(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
             }
         }
         (TypeRefKind::List { inner }, InferTy::List(_)) => all(&[*inner]),
+        // `baml.Array<T>` and `baml.Map<K, V>`.
+        (
+            TypeRefKind::Path {
+                path, generic_args, ..
+            },
+            InferTy::List(_),
+        ) if path.leaf() == "Array" && generic_args.len() == 1 => all(generic_args),
+        (
+            TypeRefKind::Path {
+                path, generic_args, ..
+            },
+            InferTy::Map { .. },
+        ) if path.leaf() == "Map" && generic_args.len() == 2 => all(generic_args),
         (TypeRefKind::Map { key, value }, InferTy::Map { .. }) => all(&[*key, *value]),
         (TypeRefKind::Union { variants: ids }, InferTy::Union(tys))
         | (TypeRefKind::Tuple { elements: ids }, InferTy::Tuple(tys))

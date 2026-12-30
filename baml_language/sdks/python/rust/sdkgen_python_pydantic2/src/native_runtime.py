@@ -587,6 +587,12 @@ def _is_unit(v):
     return v is None or (type(v) is tuple and not v)
 
 
+def _is_absent(of, v):
+    """Whether `v` is the null of a `T?`, `of` describing `T`. `()` is the empty
+    list where `T` is a list, and the library's to judge where `T` is a union."""
+    return v is None or (_is_unit(v) and of.get("kind") not in ("list", "union"))
+
+
 def _desc_of_value(st, v):
     """The type a host value has, as a `describe` type (for inference), or
     None when the value says nothing (an empty container)."""
@@ -649,7 +655,7 @@ def _infer(st, tmpl, v, obs, invariant):
             obs[i].append((t, invariant))
         return
     if k == "optional":
-        if v is None:
+        if _is_absent(tmpl["of"], v):
             # A null under `T | ... | null`: the parameters only that union
             # names bind `never` unless something else binds them.
             inner = tmpl["of"]
@@ -973,12 +979,10 @@ def _build_enc(st, t):
         return enc
     if k == "optional":
         inner = _enc_of(st, t["of"])
-        # `()` is the empty list where a list is declared, and the library's
-        # to judge in a union.
-        empty_is_unit = t["of"].get("kind") not in ("list", "union")
+        of = t["of"]
 
         def enc(x, w):
-            if x is None or (empty_is_unit and _is_unit(x)):
+            if _is_absent(of, x):
                 w.append(0)
             else:
                 w.append(1)
@@ -3562,7 +3566,7 @@ class _State:
                 v = as_int(v)
             e_bigint(v, w)
         elif k in ("null", "never"):
-            if v is not None:
+            if not _is_unit(v):
                 bad_value("None", v)
         elif k == "literal" and t.get("bigint"):
             if type(v) is not int or str(v) != t["value"]:
@@ -3573,7 +3577,7 @@ class _State:
             if type(v) is not type(want) or v != want:
                 raise ArgError(f"expected {want!r}, got {v!r}")
         elif k == "optional":
-            if v is None:
+            if _is_absent(t["of"], v):
                 w.append(0)
             else:
                 w.append(1)

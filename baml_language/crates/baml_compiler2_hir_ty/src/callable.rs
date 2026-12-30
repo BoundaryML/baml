@@ -14,7 +14,10 @@ use baml_compiler2_hir::{
     loc::{DeclRef, FunctionLoc},
     type_ref::TypeRefId,
 };
-use baml_type::{DeclName, ParamTy};
+use baml_type::{
+    DeclName, ParamTy,
+    interned::{InferFunctionParamTy, InferTy, Ty},
+};
 
 use crate::extern_loc::{
     ExternFunctionLoc, ExternRowAddr, FunctionRef, extern_function_row, extern_owner_generics,
@@ -388,15 +391,12 @@ fn concat_frame<'db, T: Clone>(owner: Cow<'db, [T]>, own: &'db [T]) -> Cow<'db, 
     }
 }
 
-/// The callable as a value of function type, instantiated at `instantiation`
-/// (one type per frame slot): parameters, return type, and effective throws
-/// with every frame variable substituted.
-pub fn instantiate_callable_signature<'db>(
+/// The callable as a value of function type over its own frame's variables:
+/// parameters, return type, and effective throws, as its source spelled them.
+pub(crate) fn callable_type_as_written<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
-    instantiation: &[baml_type::interned::Ty],
-) -> baml_type::interned::Ty {
-    use baml_type::interned::{InferFunctionParamTy, InferTy, Ty};
+) -> Ty {
     let signature = callable_signature(db, callable);
     // An exported row keeps types, not how its source spelled them.
     let source = match callable {
@@ -405,35 +405,41 @@ pub fn instantiate_callable_signature<'db>(
         )),
         DeclRef::External(_) => None,
     };
-    let instantiate = |written: Option<TypeRefId>, ty: &baml_type::Ty| {
-        let ty = match (source, written) {
-            (Some(source), Some(id)) => crate::lower::as_written(&source.type_refs, id, ty),
-            _ => Ty::from_plain(ty),
-        };
-        crate::lower::substitute_params(&ty, instantiation)
+    let as_written = |written: Option<TypeRefId>, ty: &baml_type::Ty| match (source, written) {
+        (Some(source), Some(id)) => crate::lower::as_written(&source.type_refs, id, ty),
+        _ => Ty::from_plain(ty),
     };
-    let params: Box<[InferFunctionParamTy]> = signature
+    let params = signature
         .params
         .iter()
         .enumerate()
         .map(|(index, param)| InferFunctionParamTy {
             name: param.name.clone(),
-            ty: instantiate(
+            ty: as_written(
                 source.and_then(|source| Some(source.params.get(index)?.type_ref)),
                 &param.ty,
             ),
             mode: param.mode,
         })
         .collect();
-    let ret = instantiate(
-        source.and_then(|source| source.return_type),
-        &signature.return_type,
-    );
     Ty::intern(InferTy::Function {
         params,
-        ret,
-        throws: instantiate(None, callable_throws_of(db, callable)),
+        ret: as_written(
+            source.and_then(|source| source.return_type),
+            &signature.return_type,
+        ),
+        throws: Ty::from_plain(callable_throws_of(db, callable)),
     })
+}
+
+/// [`callable_type_as_written`] instantiated at `instantiation`, one type per
+/// frame slot.
+pub fn instantiate_callable_signature<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'db>,
+    instantiation: &[Ty],
+) -> Ty {
+    crate::lower::substitute_params(&callable_type_as_written(db, callable), instantiation)
 }
 
 /// Where an erased `Self` (an interface-existential or a union) is

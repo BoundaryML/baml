@@ -38,3 +38,12 @@ function take_any<T extends Source>(source: T) -> T.Item {
 function same<T>(x: T) -> T throws never {
   x
 }
+
+// Which of its arguments arrived as `null`.
+function absent(unit: (), optional: int?, list: int[]?) -> bool[] throws never {
+  [unit == null, optional == null, list == null]
+}
+
+function first_or<T>(fallback: T?, xs: T[]) -> T? throws never {
+  xs.at(0) ?? fallback
+}

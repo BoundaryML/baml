@@ -139,3 +139,33 @@ interface Source {
 function pinned(source: Source<Item = void>) -> int {
     source
 }
+
+// A list's element type keeps the spelling of each member it joins, and a
+// written type keeps it under a repeated `?` and in the long names of `T[]`
+// and `map<K, V>`.
+function nested(a: (void[]?)?, b: baml.Array<void>, c: baml.Map<string, void>) -> int {
+    let joined: int = [(), 1];
+    let x: int = a;
+    let y: int = b;
+    c
+}
+
+interface Closes {
+    function close(self, reason: ()) -> int {
+        0
+    }
+}
+
+class Door {}
+
+implement Closes for Door {}
+
+class Gate {}
+
+implement Closes for Gate {}
+
+// A method reads the same through an interface and through a union.
+function closes(one: Closes, either: Door | Gate) -> int {
+    one.close(1);
+    either.close(1)
+}

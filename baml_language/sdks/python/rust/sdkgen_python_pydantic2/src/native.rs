@@ -1540,6 +1540,12 @@ fn py_tuple_items(items: impl Iterator<Item = String>) -> String {
     out
 }
 
+/// The host-side test that `v` is the unit value, which Python writes `None`
+/// or `()`.
+fn is_unit(v: &str) -> String {
+    format!("{v} is None or type({v}) is tuple and not {v}")
+}
+
 fn py_literal(lit: &Literal) -> String {
     match lit {
         Literal::Int(v) => v.to_string(),
@@ -1856,7 +1862,8 @@ impl Gen<'_> {
             NTy::Null => self.line(
                 ind,
                 &format!(
-                    "if {expr} is not None: raise ArgError(f\"expected None, got {{{expr}!r}}\")"
+                    "if not ({}): raise ArgError(f\"expected None, got {{{expr}!r}}\")",
+                    is_unit(expr)
                 ),
             ),
             NTy::Literal(lit) => {
@@ -1942,7 +1949,8 @@ impl Gen<'_> {
             }
             NTy::Optional(inner) => {
                 let x = self.own(expr, hint, ind);
-                self.line(ind, &format!("if {x} is None:"));
+                let absent = self.is_absent(inner, &x);
+                self.line(ind, &format!("if {absent}:"));
                 self.line(ind + 1, "w.append(0)");
                 self.line(ind, "else:");
                 self.line(ind + 1, "w.append(1)");
@@ -2173,7 +2181,8 @@ impl Gen<'_> {
             }
             NTy::Optional(inner) => {
                 let x = self.own(expr, hint, ind);
-                self.line(ind, &format!("if {x} is None:"));
+                let absent = self.is_absent(inner, &x);
+                self.line(ind, &format!("if {absent}:"));
                 self.line(ind + 1, "w.append(0)");
                 self.line(ind, "else:");
                 self.sd(inner, &x, &x, ind + 1);
@@ -2234,6 +2243,28 @@ impl Gen<'_> {
             NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
                 self.line(ind, "raise ArgError(\"unsupported native value shape\")");
             }
+        }
+    }
+
+    /// The host-side test that `v` is the null of a `T?`, `inner` being `T`.
+    fn is_absent(&self, inner: &NTy, v: &str) -> String {
+        if self.takes_empty_tuple(inner) {
+            format!("{v} is None")
+        } else {
+            is_unit(v)
+        }
+    }
+
+    /// Whether `()` is a value of `t` itself: the empty list of a list type.
+    fn takes_empty_tuple(&self, t: &NTy) -> bool {
+        match t {
+            NTy::List(_) | NTy::Any => true,
+            NTy::Optional(inner) => self.takes_empty_tuple(inner),
+            NTy::Union(i) => self.ctx.plan.unions[*i]
+                .members
+                .iter()
+                .any(|m| self.takes_empty_tuple(m)),
+            _ => false,
         }
     }
 

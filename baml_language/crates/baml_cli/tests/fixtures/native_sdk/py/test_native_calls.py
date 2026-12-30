@@ -931,6 +931,11 @@ def test_an_empty_tuple_is_the_unit_value():
         assert await s.same((1, ())) == (1, None)
         # A tuple with a slot is still a tuple.
         assert await s.same((1,)) == (1,)
+        # A declared type reads it the same way, and a list takes it as empty.
+        assert await s.absent((), (), ()) == [True, True, False]
+        assert await s.absent(None, 1, None) == [True, False, True]
+        # It says no more about `T` than `None` does.
+        assert await s.first_or((), [1]) == 1
 
     asyncio.run(main())
 

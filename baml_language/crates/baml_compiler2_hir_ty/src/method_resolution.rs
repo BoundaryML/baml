@@ -1922,32 +1922,33 @@ pub(crate) fn instantiate_member_signature<'db>(
     match arms {
         None => instantiate_callable_signature(db, callable, instantiation),
         Some(arms) => {
-            let signature = callable_signature(db, callable);
-            let outward = |declared: &baml_type::Ty| {
-                let per_arm =
-                    instantiate_per_arm(facts, &Ty::from_plain(declared), instantiation, arms);
+            let written = crate::callable::callable_type_as_written(db, callable);
+            let InferTy::Function {
+                params,
+                ret,
+                throws,
+            } = written.kind()
+            else {
+                unreachable!("a callable's type is a function type")
+            };
+            let outward = |declared: &Ty| {
+                let per_arm = instantiate_per_arm(facts, declared, instantiation, arms);
                 agreed(facts, &per_arm)
                     .unwrap_or_else(|| crate::infer::union_of_tys(facts, &per_arm))
             };
             let first_arm = &arms[..1];
             Ty::intern(InferTy::Function {
-                params: signature
-                    .params
+                params: params
                     .iter()
                     .map(|param| baml_type::interned::InferFunctionParamTy {
                         name: param.name.clone(),
-                        ty: instantiate_per_arm(
-                            facts,
-                            &Ty::from_plain(&param.ty),
-                            instantiation,
-                            first_arm,
-                        )
-                        .remove(0),
+                        ty: instantiate_per_arm(facts, &param.ty, instantiation, first_arm)
+                            .remove(0),
                         mode: param.mode,
                     })
                     .collect(),
-                ret: outward(&signature.return_type),
-                throws: outward(crate::callable::callable_throws_of(db, callable)),
+                ret: outward(ret),
+                throws: outward(throws),
             })
         }
     }
