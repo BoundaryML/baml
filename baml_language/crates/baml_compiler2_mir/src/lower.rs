@@ -9189,11 +9189,12 @@ impl LoweringContext<'_, '_> {
         // Push shared null exit — Optional* nodes inside will jump here on null
         self.chain_null_exits.push((bb_null, None));
 
-        // Lower target as lvalue (this will trigger null checks at each ?. node)
-        let place = self.lower_lvalue(inner_target)?;
-
-        // Lower value and assign.
-        self.lower_expr(value, place)?;
+        // Lowering the target triggers the null check at each `?.` node, so
+        // the value runs only when the chain reaches the place.
+        if !self.try_lower_virtual_field_assign(inner_target, value)? {
+            let place = self.lower_lvalue(inner_target)?;
+            self.lower_expr(value, place)?;
+        }
 
         let (_, first_branch_depth) = self
             .chain_null_exits
@@ -9228,8 +9229,10 @@ impl LoweringContext<'_, '_> {
 
         self.chain_null_exits.push((bb_null, None));
 
-        let place = self.lower_lvalue(inner_target)?;
-        self.emit_assign_op(place, inner_target, op, value)?;
+        if !self.try_lower_virtual_field_assign_op(inner_target, op, value)? {
+            let place = self.lower_lvalue(inner_target)?;
+            self.emit_assign_op(place, inner_target, op, value)?;
+        }
 
         let (_, first_branch_depth) = self
             .chain_null_exits
@@ -13473,9 +13476,10 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     /// The [`VirtualFieldTarget`] an assignment target denotes when it is an
-    /// interface-field access, for either spelling: `a.b` reaches MIR as a
+    /// interface-field access, for every spelling: `a.b` reaches MIR as a
     /// multi-segment `Path` when its root is a local, and as a `MemberAccess` when the
-    /// base is a general expression. `None` for an ordinary place.
+    /// base is a general expression; `a?.b` is an `OptionalMemberAccess`, whose null
+    /// test exits to the enclosing chain. `None` for an ordinary place.
     ///
     /// Every fallible step runs *before* any operand is lowered, so a `None` leaves no
     /// emitted code behind. That ordering is load-bearing: the caller falls through to
@@ -13498,6 +13502,29 @@ impl<'db> LoweringContext<'_, 'db> {
                 };
                 let recv_op = self.lower_to_operand(base)?;
                 let receiver = self.operand_to_local(recv_op, self.expr_ty(base)?);
+                Ok(Some(VirtualFieldTarget {
+                    receiver,
+                    field,
+                    iface,
+                    field_index,
+                }))
+            }
+            AstExpr::OptionalMemberAccess { base, member } => {
+                let (base, field) = (*base, member.clone());
+                let Some(view) = self.virtual_field_assign_view(target, base, &field)? else {
+                    return Ok(None);
+                };
+                let Some((iface, field_index)) = self.virtual_field_wire_target(&view, &field)
+                else {
+                    return Ok(None);
+                };
+                let (present, present_ty) = self.lvalue_present_base(
+                    target,
+                    base,
+                    "an optional member access in assignment position outside an optional \
+                     chain",
+                )?;
+                let receiver = self.copied_out(present, present_ty);
                 Ok(Some(VirtualFieldTarget {
                     receiver,
                     field,
