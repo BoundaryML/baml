@@ -247,23 +247,16 @@ fn project() -> &'static Project {
             let entry = entry.unwrap();
             fs::copy(entry.path(), module.join(entry.file_name())).unwrap();
         }
-        let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
-        let sdk = sdk.to_str().unwrap();
         fs::write(
             module.join("go.mod"),
-            format!(
-                "module baml.local/sdk\n\ngo 1.25.0\n\nrequire (\n\
-                 \tgithub.com/boundaryml/baml-go v0.0.0\n\
-                 \tgithub.com/boundaryml/baml-go/bamllib v0.0.0\n\
-                 \tgithub.com/ebitengine/purego v0.11.3 // indirect\n\
-                 \tgoogle.golang.org/protobuf v1.36.6 // indirect\n)\n\n\
-                 replace github.com/boundaryml/baml-go => {sdk}\n\n\
-                 replace github.com/boundaryml/baml-go/bamllib => {sdk}/bamllib\n"
-            ),
+            "module baml.local/sdk\n\ngo 1.25.0\n\nrequire (\n\
+             \tgithub.com/ebitengine/purego v0.11.3\n\
+             \tgoogle.golang.org/protobuf v1.36.6\n)\n",
         )
         .unwrap();
-        let mut sum = fs::read_to_string(Path::new(sdk).join("go.sum")).unwrap();
-        sum.push_str(&fs::read_to_string(Path::new(sdk).join("bamllib/go.sum")).unwrap());
+        let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
+        let mut sum = fs::read_to_string(sdk.join("go.sum")).unwrap();
+        sum.push_str(&fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap());
         fs::write(module.join("go.sum"), sum).unwrap();
         Project { module, lib }
     })
@@ -361,29 +354,16 @@ fn go_native_sysop_overrides() {
 
     let module = dir.join("module");
     copy_dir(&dir.join("gen/baml_sdk"), &module.join("baml_sdk"));
-    let lib_name = if cfg!(target_os = "macos") {
-        "libgo_sysops.dylib"
-    } else {
-        "libgo_sysops.so"
-    };
-    let lib_path = dir.join("gen/baml_sdk").join(lib_name);
     let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
-    let sdk = sdk.to_str().unwrap();
     fs::write(
         module.join("go.mod"),
-        format!(
-            "module baml.local/sysops\n\ngo 1.25.0\n\nrequire (\n\
-             \tgithub.com/boundaryml/baml-go v0.0.0\n\
-             \tgithub.com/boundaryml/baml-go/bamllib v0.0.0\n\
-             \tgithub.com/ebitengine/purego v0.11.3 // indirect\n\
-             \tgoogle.golang.org/protobuf v1.36.6 // indirect\n)\n\n\
-             replace github.com/boundaryml/baml-go => {sdk}\n\n\
-             replace github.com/boundaryml/baml-go/bamllib => {sdk}/bamllib\n"
-        ),
+        "module baml.local/sysops\n\ngo 1.25.0\n\nrequire (\n\
+         \tgithub.com/ebitengine/purego v0.11.3\n\
+         \tgoogle.golang.org/protobuf v1.36.6\n)\n",
     )
     .unwrap();
-    let mut sum = fs::read_to_string(Path::new(sdk).join("go.sum")).unwrap();
-    sum.push_str(&fs::read_to_string(Path::new(sdk).join("bamllib/go.sum")).unwrap());
+    let mut sum = fs::read_to_string(sdk.join("go.sum")).unwrap();
+    sum.push_str(&fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap());
     fs::write(module.join("go.sum"), sum).unwrap();
     fs::write(
         module.join("sysops_test.go"),
@@ -393,13 +373,12 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
 	"baml.local/sysops/baml_sdk"
+	"baml.local/sysops/baml_sdk/baml_go/bamllib"
 	"baml.local/sysops/baml_sdk/native"
-	"github.com/boundaryml/baml-go/bamllib"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -424,9 +403,8 @@ func TestGoSysopOverrides(t *testing.T) {
 			},
 		},
 	})
-	if err := native.Load(os.Getenv("BAML_LIBRARY")); err != nil {
-		t.Fatal(err)
-	}
+	// Do NOT call native.Load or set BAML_LIBRARY: verify DefaultPath discovers
+	// the compiled shared library emitted inside baml_sdk/ automatically.
 	ctx := context.Background()
 	gotEnv, err := baml_sdk.ReadEnv(ctx, "MY_SECRET")
 	if err != nil || gotEnv == nil || *gotEnv != "from-go-map" {
@@ -454,7 +432,7 @@ func TestGoSysopOverrides(t *testing.T) {
             .args(&tags)
             .args(["-v", "-count=1", "."])
             .current_dir(&module)
-            .env("BAML_LIBRARY", &lib_path)
+            .env_remove("BAML_LIBRARY")
             .env("GOFLAGS", "-mod=mod")
             .env("GOTOOLCHAIN", "local")
             .output()
