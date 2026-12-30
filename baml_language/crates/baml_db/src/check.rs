@@ -492,9 +492,13 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
         }
         if is_made {
             // The place shown is only the `#[...]`.
+            // Before what explains the error, and its full stop.
+            let line = diagnostic.message.find('\n');
+            let end = line.unwrap_or(diagnostic.message.len());
+            let end = diagnostic.message[..end].trim_end_matches('.').len();
             diagnostic
                 .message
-                .push_str(" in the code that this macro made");
+                .insert_str(end, " in the code that this macro made");
         }
         let spans = diagnostic
             .annotations
@@ -511,6 +515,15 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
                 span.range = file.written_range(db, span.range);
             }
         }
+        // Copies of one declaration are all in its place.
+        let mut places = Vec::new();
+        diagnostic.annotations.retain(|annotation| {
+            let is_new = !places.contains(annotation);
+            if is_new {
+                places.push(annotation.clone());
+            }
+            is_new
+        });
         // The styled ranges are of the text with the marks.
         if diagnostic.message.contains(baml_base::VARIABLE_MARK) {
             diagnostic.message = baml_base::without_variable_marks(&diagnostic.message);

@@ -2,22 +2,28 @@
 // returned.
 
 /// (internal) What a `$name` in a `quote` can stand for.
-type _Splice = string | int | float | bool | Name | Type | Expr | Expr[] | Block | Node;
+type Splice = string | int | float | bool | Name | Type | Expr | Expr[] | Block | Node;
 
 /// (internal) The value of a `quote`. `texts` are the pieces around its splices,
 /// so there is one more of them. The first starts with the `{`.
-function _quote(file: string, hash: string, texts: string[], splices: _Splice[]) -> Block
+function _quote(file: string, hash: string, texts: string[], splices: Splice[]) -> Block
     throws never
 {
     let out: _Piece[] = [];
     for (let i = 0; i < texts.length(); i += 1) {
+        let text = texts[i];
         if (i > 0) {
-            for (let piece in _spliced(splices[i - 1], texts[i])) {
+            let code = _spliced(splices[i - 1], text);
+            for (let piece in code) {
                 out.push(piece);
+            }
+            // The comma after a list of nothing: `f($args, 1)`.
+            if (code.is_empty() && text.trim().starts_with(",")) {
+                text = text.replace(",", " ");
             }
         }
         out.push(_Piece {
-            text: texts[i],
+            text: text,
             file: file,
             hash: hash,
             at: -1,
@@ -27,12 +33,13 @@ function _quote(file: string, hash: string, texts: string[], splices: _Splice[])
 }
 
 /// (internal) The code that stands where a splice was, before `next`.
-function _spliced(splice: _Splice, next: string) -> _Piece[] throws never {
+function _spliced(splice: Splice, next: string) -> _Piece[] throws never {
     match (splice) {
         let text: string => [_made_up(_string_literal(text))],
         let value: bool => [_made_up(`${value}`)],
         let number: int | float => {
-            let text = `${number}`.replace_all("Infinity", "1e999");
+            let text = `${number}`.replace_all("Infinity", "1e999")
+                .replace("NaN", "(0.0 / 0.0)");
             // `-1.abs()` is `-(1.abs())`.
             [
                 _made_up(if (text.starts_with("-")) {
@@ -114,17 +121,26 @@ class _Err {
     Err: string,
 }
 
-/// (internal) Runs the macros that the compiler asks for on the standard input.
-/// The answer to each is an `_Ok` or an `_Err`.
-function _answers(run: (call: int, item: string) -> _Output[] throws unknown) -> string {
-    let requests = root.json.decode<_Request[]>(root.io.input(null));
-    let answers = requests.map((request) -> {
+/// (internal) `main` for the standard input, as the `baml` command reads it.
+function _serve(main: (requests: string) -> string throws unknown) -> string throws unknown {
+    `\n@@baml-macro-answer@@\n${main(root.io.input(null))}`
+}
+
+/// (internal) Runs the macros that the compiler asks for. The answer to each is an
+/// `_Ok` or an `_Err`.
+function _answers(
+    requests: string,
+    run: (call: int, item: string) -> _Output[] throws unknown,
+) -> string {
+    let answers = root.json.decode<_Request[]>(requests).map((request) -> {
         {
             let answer: _Ok | _Err = _Ok {
                 Ok: run(request.call, request.item),
             };
             answer
         } catch_all_panics (e) {
+            // The program that this runs in was told to stop.
+            let end: root.panics.Cancelled => throw end,
             let panic: root.panics.UserPanic => _Err { Err: panic.message },
             _ => _Err { Err: `${e}` },
         }
@@ -315,7 +331,15 @@ function _function(f: Function) -> _Piece[] throws never {
         _made_up("("),
         ..._separated(params, ", "),
         _made_up(")"),
-        ..._after(" -> ", f.returns._pieces),
+        ..._after(
+            " -> ",
+            // The `throws` of `-> () -> int throws E` is that of the function returned.
+            if (f.throws != null && _is_open(f.returns)) {
+                [_made_up("("), ...f.returns._pieces, _made_up(")")]
+            } else {
+                f.returns._pieces
+            },
+        ),
         ..._after(" throws ", f.throws?._pieces),
         _made_up(" "),
         ...f.body._pieces,

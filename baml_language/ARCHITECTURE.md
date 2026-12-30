@@ -131,17 +131,25 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 
 **Crate:** `baml_macros`
 
-Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles the macros and what they call to a native executable, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. Later layers see a macro only as a function that nobody can export.
+Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles a program from the macros and what they call, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. Later layers see a macro only as a function that nobody can export.
 
-A macro can do what any program can, files and the network included. It runs in the folder of the package that uses it, for as long as it needs: one that never ends hangs the check, as in Rust. The executable is cached, but its answers are not, so a macro runs again on every check. It is built as a package of its own, in the cache of baml, that depends on the package of the macros: so the Rust that a macro needs is compiled there, and not in the folder of the user.
+**The same expansion runs everywhere; only a `Host` differs.** The host makes the program and gives it its requests:
 
-A macro that needs the Rust of its own package runs after all other macros of that package, since the Rust can use what those make.
+| | The `baml` command and the editor (`baml_cli::macros`) | `reflect.Package.compile` (`baml_macros::dynamic`) |
+|---|---|---|
+| The program is | a native executable, as a package of its own in the cache of baml that depends on the package of the macros | a package like the one being compiled, loaded into the program that runs |
+| It runs | in a process, in the folder of the package that uses the macro | in the program itself, native or WebAssembly |
+| Macros of a package without source | do not exist | are in the compiled package, as functions that reflection does not list |
 
-Code is text in `baml.ast` until a macro looks into it. The program then prints a question with that text, and the compiler parses it and answers with its tree on the standard input (`baml_macros::tree`). So the standard input is not for the macro itself.
+The compiler of a running program keeps nothing between two requests. So when a macro has to run, `expand` stops, and the answer to the request is that program (`MacroStep`). `Package.compile`, which is BAML, runs it and asks again with what it returned, until no macro is left. Each answer is stored under its program and its input, never by its position.
+
+A macro can do what any program can, files and the network included, for as long as it needs: one that never ends hangs the check, as in Rust. The executable is cached, but its answers are not, so a macro runs again on every check. A macro that needs the Rust of its own package runs after all other macros of that package, since the Rust can use what those make.
+
+Code is text in `baml.ast` until a macro looks into it. Then the parser of the compiler answers with its tree (`baml_macros::tree`): directly in a running program (`baml.ast._code_tree`), and otherwise over the standard streams. So the standard input of the `baml` command's macros is not for the macros themselves.
 
 The input `SourceFile::text` is then not what the user wrote. `SourceFile::expansion` leads back: **whatever shows a place in a file to a person must use `SourceFile::written_text` and `SourceFile::written_range`.** `check_file` does that for diagnostics.
 
-A database whose macros were not run (`reflect.Package.compile`, the editor's queries other than diagnostics) reports each `#[...]` as an error in the AST layer.
+A database whose macros were not run (the editor's queries other than diagnostics) reports each `#[...]` as an error in the AST layer.
 
 ---
 

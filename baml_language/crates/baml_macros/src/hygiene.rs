@@ -13,13 +13,8 @@ use std::collections::{HashMap, HashSet};
 use baml_db::{
     Name, ProjectDatabase, SourceFile, SourceRoot,
     baml_compiler2_hir::{
-        contributions::Definition,
-        file_package::file_package,
-        item_data::function_data,
-        namespace::namespace_declares,
-        package::{package_items, path_package},
-        resolve::{ResolvedName, resolve_name_at, resolve_path_at},
-        type_ref::TypeRefKind,
+        package::path_package,
+        resolve::{ResolvedName, resolve_name_at},
     },
     marked_variable,
 };
@@ -33,6 +28,7 @@ use baml_syntax::{
 use text_size::TextRange;
 
 use crate::{
+    place::Place,
     read::{Reader, nodes_under},
     slice::path_of,
     text::{FileText, Fragment, Quoted},
@@ -102,7 +98,7 @@ pub(crate) fn mark_variables(text: &mut FileText) {
             .is_some_and(|is_type| *is_type || !used.is_type);
         if is_declared {
             let new = marked_variable(name, used.quoted.run);
-            edits.push((used.range, used.spelled(&new), Some(used.quoted)));
+            edits.push((used.range, used.spelled(&new), Some(used.quoted.clone())));
         }
     }
     edits.extend(self_types(text, &tree).map(|(range, class)| (range, class, None)));
@@ -172,7 +168,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
             continue;
         }
         match resolve(db, text.file, &types, &used) {
-            Ok(Some(new)) => edits.push((used.range, used.spelled(&new), Some(used.quoted))),
+            Ok(Some(new)) => edits.push((used.range, used.spelled(&new), Some(used.quoted.clone()))),
             Ok(None) => {}
             Err(message) => {
                 text.fail(
@@ -192,8 +188,8 @@ fn resolve(
     types: &[TypeVariable],
     used: &Use,
 ) -> Result<Option<String>, String> {
-    let here = file_package(db, file);
-    let there = file_package(db, used.quoted.file);
+    let here = Place::of(db, file);
+    let there = &*used.quoted.place;
     let is_variable = |name: &Name| {
         !used.is_type
             && matches!(
@@ -208,19 +204,11 @@ fn resolve(
             .filter(|ty| ty.name == name && ty.scope.contains(used.range.start()))
             .min_by_key(|ty| ty.scope.len())
     };
-    let is_declared = |root: SourceRoot, namespace: &[Name], name: &Name| {
-        if used.is_type {
-            package_items(db, root)
-                .lookup_type(namespace, name)
-                .is_some()
-        } else {
-            namespace_declares(db, root, namespace, name)
-        }
-    };
+    let is_here = |name: &Name| here.declares(db, name, used.is_type);
     let is_captured = |name: &Name| is_variable(name) || type_named(name.as_str()).is_some();
     let edge_to = |to: SourceRoot| {
         edge_to(db, here.root, to, |edge| {
-            is_captured(edge) || is_declared(here.root, &here.namespace_path, edge)
+            is_captured(edge) || is_here(edge)
         })
     };
 
@@ -256,30 +244,38 @@ fn resolve(
             edge_to(there.root).map(|edge| Some(edge.to_string()))
         };
     }
-    if is_declared(there.root, &there.namespace_path, &first) {
+    let whole = |package: &Name| {
+        let path: Vec<&str> = std::iter::once(package)
+            .chain(&there.namespace)
+            .chain([&first])
+            .map(Name::as_str)
+            .collect();
+        path.join(".")
+    };
+    if there.declares(db, &first, used.is_type) {
         // Whole, so that nothing that another macro adds later can hide it.
         let package = if same_package {
             Name::new("root")
         } else {
             edge_to(there.root)?
         };
-        let path: Vec<&str> = std::iter::once(&package)
-            .chain(&there.namespace_path)
-            .chain([&first])
-            .map(Name::as_str)
-            .collect();
-        return Ok(Some(path.join(".")));
+        return Ok(Some(whole(&package)));
     }
     if let Some(package) = there_named() {
         // `baml` and the like are in every package without an edge.
         let is_same = path_package(db, here.root, &first) == Some(package)
             && !is_captured(&first)
-            && !is_declared(here.root, &here.namespace_path, &first);
+            && !is_here(&first);
         return if is_same {
             Ok(None)
         } else {
             edge_to(package).map(|edge| Some(edge.to_string()))
         };
+    }
+    if first != *written {
+        return Err(format!(
+            "its variable `{first}` outside of the block that declares it"
+        ));
     }
     if is_captured(&first) {
         return Err(format!(
@@ -287,19 +283,23 @@ fn resolve(
              code around it by name: splice a `baml.ast.Name` or a `baml.ast.Expr`"
         ));
     }
-    let same_namespace = same_package && here.namespace_path == there.namespace_path;
-    if !same_namespace && is_declared(here.root, &here.namespace_path, &first) {
+    if same_package {
+        // Another macro can still make it. If none does, this is the unknown name.
+        let is_special = first.as_str().starts_with("__") || first.as_str() == "Self";
+        return Ok((is_alone && here != *there && !is_special).then(|| whole(&Name::new("root"))));
+    }
+    if is_here(&first) {
         return Err(format!(
             "`{first}`, which is declared here but not where the macro is. To name something of \
              the code that the macro is used in, splice a `baml.ast.Name`"
         ));
     }
-    if !is_alone && !same_package && path_package(db, here.root, &first).is_some() {
+    if !is_alone && path_package(db, here.root, &first).is_some() {
         return Err(format!(
             "the package `{first}`, which the package of the macro does not depend on"
         ));
     }
-    Ok((first != *written).then(|| first.to_string()))
+    Ok(None)
 }
 
 /// The name that `from` has for the package `to`, where only names that are not
@@ -390,24 +390,14 @@ fn template_names(
         let AnyExpr::Path(tag) = tree.get(id).tag else {
             return None;
         };
-        let path: Vec<Name> = (path_of(tree, AnyId::PathExpr(tag))?.into_iter())
+        let mut path: Vec<Name> = (path_of(tree, AnyId::PathExpr(tag))?.into_iter())
             .map(|(name, _)| name)
             .collect();
-        let (ResolvedName::Item(tag) | ResolvedName::Builtin(tag)) =
-            resolve_path_at(db, quoted.file, 0.into(), &path, None)
-        else {
-            return None;
-        };
-        let Definition::Function(tag) = tag else {
-            return None;
-        };
-        let tag = function_data(db, tag);
-        let body = tag.params.first()?.type_ref?;
-        let TypeRefKind::Function { params, .. } = &tag.type_refs[body].kind else {
-            return None;
-        };
-        let names = params.iter().filter_map(|param| param.name.clone());
-        Some((range, names.collect()))
+        // Its short name.
+        if matches!(path.as_slice(), [name] if name.as_str() == "prompt") {
+            path.insert(0, Name::new("ai"));
+        }
+        Some((range, quoted.place.names_given_by(db, &path)))
     };
     (nodes_under(tree, tree.root_id()))
         .filter_map(|node| match node {
@@ -430,10 +420,19 @@ fn uses(text: &FileText, tree: &FileTree) -> Vec<Use> {
             _ => None,
         })
         .collect();
+    let tags: HashSet<AnyExpr> = (tree.arenas().ids::<syntax::TaggedTemplateExpr>())
+        .map(|id| tree.get(id).tag)
+        .collect();
     nodes_under(tree, tree.root_id())
         .filter_map(|node| {
             let path = path_of(tree, node)?;
             let range = path[0].1;
+            if let AnyId::PathExpr(id) = node
+                && tags.contains(&AnyExpr::Path(id))
+                && matches!(path.as_slice(), [(name, _)] if name.as_str() == "prompt")
+            {
+                return None;
+            }
             Some(Use {
                 range,
                 quoted: text.quoted_at(range.start())?,

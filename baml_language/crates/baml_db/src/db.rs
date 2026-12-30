@@ -2054,6 +2054,7 @@ mod tests {
                     reexports: indexmap::IndexMap::default(),
                 },
                 inline_mir: baml_bcu::InlineMirSection::default(),
+                quote_files: Vec::new(),
             },
         )
         .unwrap();

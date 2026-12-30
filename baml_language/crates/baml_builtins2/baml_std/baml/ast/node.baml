@@ -247,23 +247,26 @@ class Node {
     ///
     /// Panics when the part is not there, like the `else` of an `if` without one:
     /// write the whole of it with a `quote`.
-    function with(self, part: Part, code: Code | Code[]) -> Node throws never {
-        let codes: Code[] = match (code) {
-            let codes: Code[] => codes,
-            let code: Code => [code],
-        };
-        let copy = _with_all(self, (n) -> { n.part == part }, part, codes);
-        // Another operator does not bind as the old one did.
-        if (part == "op") {
-            Node { ...copy, _id: 0 }
-        } else {
-            copy
+    function with(self, part: Part, code: Code | Code[] | Node[]) -> Node throws never {
+        let copy = _with_all(self, (n) -> { n.part == part }, part, _codes(code));
+        if (part != "op") {
+            return copy;
         }
+        // Another operator does not bind as the old one did, on either side.
+        let sides: Part[] = ["lhs", "rhs", "operand"];
+        for (let side in sides) {
+            if let one: Node = copy.get(side) {
+                if (_parentheses(one, side) != null) {
+                    copy = copy.with(side, Node { ...one, _id: 0 });
+                }
+            }
+        }
+        Node { ...copy, _id: 0 }
     }
 
     /// A copy of a block with other lines. A quote gives all of its lines.
-    function with_lines(self, lines: Code[]) -> Node throws never {
-        _with_all(self, (n) -> { n.is_line() }, "stmts", lines)
+    function with_lines(self, lines: Code[] | Node[]) -> Node throws never {
+        _with_all(self, (n) -> { n.is_line() }, "stmts", _codes(lines))
     }
 
     /// A copy with `change` of every node, inner ones first and this one last.
@@ -299,7 +302,7 @@ class Node {
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            _text(_pieces_of(self))
+            _shown(_pieces_of(self))
         }
     }
 }
@@ -443,6 +446,15 @@ function _node_for(code: Code, old: Node) -> Node throws never {
     }
 }
 
+/// (internal) `code` as a list.
+function _codes(code: Code | Code[] | Node[]) -> Code[] throws never {
+    match (code) {
+        let codes: Code[] => codes,
+        let nodes: Node[] => nodes.map((n) -> Code throws never { n }),
+        let code: Code => [code],
+    }
+}
+
 /// (internal) What `code` is where `old` was. Only a line can become several.
 function _placed(code: Code, old: Node) -> Node[] throws never {
     if let same: Node = code {
@@ -450,7 +462,8 @@ function _placed(code: Code, old: Node) -> Node[] throws never {
             return [same];
         }
     }
-    if (old.is_line()) {
+    // A block in place of a block keeps its variables to itself.
+    if (old.is_line() && old.kind != "Block") {
         if let block: Block = code {
             let lines = block.node().lines().map((n) -> { _fitted(n, old) });
             // The comments before `old` go before the first.
@@ -484,7 +497,9 @@ function _fitted(n: Node, old: Node) -> Node throws never {
                 part: "value",
             },
         ])
-    } else if (parentheses != null && !(is_line && n.is_line())) {
+    } else if (
+        parentheses != null && old.part != "else_branch" && !(is_line && n.is_line())
+    ) {
         _around(parentheses, "(", "inner", n, ")")
     } else {
         n
@@ -546,14 +561,18 @@ function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
         }
     }
     let between = _made("Text", name, separator ?? "", []);
+    // The `.` after the head of a path.
+    let is_led = old
+        .slice(0, old.find_index((n) -> { n.kind != "Text" }) ?? 0)
+        .some((n) -> { n.part != null });
     let out: Node[] = [];
     for (let i = 0; i < new.length(); i += 1) {
         let own = before.get(new[i]._id) ?? [];
-        if (i > 0 && !own.some((n) -> { n.part != null })) {
+        if ((i > 0 || is_led) && !own.some((n) -> { n.part != null })) {
             out.push(between);
         }
         for (let n in own) {
-            if (i > 0 || n.part == null) {
+            if (i > 0 || is_led || n.part == null) {
                 out.push(n);
             }
         }
@@ -564,6 +583,9 @@ function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
         out.push(between);
     } else if (new.is_empty()) {
         out.push(_made("Text", name, "", []));
+    } else if (new.length() == 1 && ["TupleExpr", "TupleType", "TuplePattern"].includes(owner)) {
+        // `(1)` is `1`.
+        out.push(between);
     }
     out
 }
@@ -725,7 +747,7 @@ function _declares(n: Node, name: Name) -> bool throws never {
 
 /// (internal) A name in a quote is not the one of the same text around it.
 function _is_name(n: Node?, name: Name) -> bool throws never {
-    if (n == null || n.to_string() != name.to_string()) {
+    if (n == null || _text(_pieces_of(n)) != _text(name._pieces)) {
         return false;
     }
     _pieces_of(n)[0].file == name._pieces[0].file
@@ -747,6 +769,9 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
         } else {
             n
         };
+    }
+    if (n.kind == "ObjectField" && n.get("value") == null && _is_name(n.get("key"), to)) {
+        fail();
     }
     // `Order { total }` is `Order { total: total }`.
     if (n.kind == "ObjectField" && n.get("value") == null && _is_name(n.get("key"), from)) {
@@ -821,20 +846,17 @@ class _Tree {
     texts: string[],
     /// Three for each text: its node, its piece, and the bytes before it in the piece.
     places: int[],
-    /// The `_id` of the first node.
-    id: int,
 }
 
 /// (internal)
 class _Question {
-    id: int,
     wanted: "a block" | "an expression" | "a type",
     pieces: _Piece[],
 }
 
 /// (internal) The answer of the compiler to the question `id`. Two tasks can ask at
 /// once, and one that gets the answer of the other asks for it to be sent again.
-function _answer_to(id: int) -> string throws root.errors.Io {
+function _answer_to(id: int) -> string throws root.errors.Io | root.errors.ParseError {
     let start = `${id} `;
     let line = root.io.input(null);
     while (!line.starts_with(start)) {
@@ -844,36 +866,49 @@ function _answer_to(id: int) -> string throws root.errors.Io {
     line.slice(start.length(), line.length())
 }
 
+/// (internal) The answer of the compiler that this program has, or null without one.
+//rust:async
+rust function _code_tree(question: string) -> string? throws never
+
+/// (internal) The answer to `question`: from the compiler of this program, if it has
+/// one, or else from the `baml` command that runs it.
+function _answer(question: string) -> string throws root.errors.Io | root.errors.ParseError {
+    if let answer: string = _code_tree(question) {
+        return answer;
+    }
+    if (root.env.get("BAML_MACRO") == null) {
+        root.sys.panic("only a macro can look into code, while the compiler runs it");
+    }
+    let id = root.random.SystemRandom.get().random_int();
+    root.io.print(`\n@@baml-macro-parse@@${id} ${question}\n`);
+    _answer_to(id)
+}
+
 /// (internal) The tree of `pieces`. The program of a macro has no parser: it asks
-/// the compiler that runs it.
+/// a compiler.
 function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) -> Node
     throws never
 {
     let question = _Question {
-        id: root.random.SystemRandom.get().random_int(),
         wanted: wanted,
         pieces: pieces,
     };
     let tree = {
-        if (root.env.get("BAML_MACRO") == null) {
-            root.sys.panic(
-                "only a macro can look into code, while the compiler runs it",
-            );
-        }
-        root.io.print(`\n@@baml-macro-parse@@${root.json.stringify(question)}\n`);
-        root.json.decode<_Tree>(_answer_to(question.id))
+        root.json.decode<_Tree>(_answer(root.json.stringify(question)))
     } catch (e) {
         _ => root.sys.panic(`the compiler did not answer: ${e}`),
     };
     if let error: string = tree.error {
         root.sys.panic(`\`${_text(pieces)}\` is not ${wanted}: ${error}`);
     }
+    // At random, so no other tree has these numbers, and too small to overflow.
+    let first = (root.random.SystemRandom.get().random_int() >> 2 & (1 << 61) - 1) + 1;
     let nodes: Node[] = [];
     for (let i = 0; i < tree.nodes.length(); i += 3) {
         let node = Node {
             kind: tree.kinds[tree.nodes[i]],
             part: tree.parts[tree.nodes[i + 1]],
-            _id: tree.id + nodes.length(),
+            _id: first + nodes.length(),
             _is_changed: false,
             _pieces: [],
             _parts: [],

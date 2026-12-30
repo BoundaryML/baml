@@ -669,16 +669,15 @@ dependencies = [
 name = "baml_macros"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_bcu",
  "baml_db",
  "baml_parser",
  "baml_syntax",
  "baml_type",
- "dunce",
  "hex",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "text-size",
 ]
 
@@ -714,6 +713,7 @@ dependencies = [
  "baml_bcu",
  "baml_cranelift",
  "baml_db",
+ "baml_macros",
  "baml_mir_linker",
  "baml_native_plan",
  "bex2_abi",
@@ -1004,6 +1004,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_bcu",
  "baml_db",
+ "baml_macros",
  "baml_mir_linker",
  "baml_native_plan",
  "baml_wasm",

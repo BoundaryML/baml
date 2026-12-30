@@ -7182,13 +7182,14 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::SiteToken(site) => {
                 let mir_site = match site {
-                    baml_compiler2_ast::SiteToken::File => SiteToken::File,
+                    baml_compiler2_ast::SiteToken::File
+                    | baml_compiler2_ast::SiteToken::QuoteFile => SiteToken::File,
                     baml_compiler2_ast::SiteToken::Line => SiteToken::Line,
                     baml_compiler2_ast::SiteToken::Column => SiteToken::Column,
                     baml_compiler2_ast::SiteToken::Function => SiteToken::Function,
                     baml_compiler2_ast::SiteToken::PackageName => SiteToken::PackageName,
                 };
-                if self.is_inline_lowering {
+                if self.is_inline_lowering && site != baml_compiler2_ast::SiteToken::QuoteFile {
                     self.builder.assign(dest, Rvalue::Site(mir_site));
                 } else {
                     let rvalue = self.materialize_site_token(mir_site, expr_id);

@@ -84,6 +84,19 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
         }
     }
 
+    for file in &meta.quote_files {
+        let namespace: Vec<&str> = std::iter::once("root")
+            .chain(file.namespace.iter().map(Name::as_str))
+            .collect();
+        writeln!(
+            f,
+            "  quotes {:?} {} in {}",
+            file.path,
+            file.text_hash,
+            namespace.join(".")
+        )?;
+    }
+
     writeln!(f, "}}")
 }
 
@@ -410,6 +423,9 @@ fn fmt_exported_function(
     if let Some(prefix) = prefix {
         write!(f, "{prefix} ")?;
     }
+    if function.is_macro() {
+        write!(f, "macro ")?;
+    }
     write!(f, "fn {display_name}")?;
     fmt_generics(
         &function.generic_params,
@@ -509,7 +525,8 @@ mod tests {
     use crate::{
         BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
         ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-        ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
+        ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, QuoteFile,
+        ReExport,
     };
 
     fn sample_meta() -> BcuMeta {
@@ -762,6 +779,7 @@ mod tests {
                 reexports,
             },
             inline_mir: crate::InlineMirSection::default(),
+            quote_files: Vec::new(),
         }
     }
 
@@ -814,7 +832,17 @@ mod tests {
 
     #[test]
     fn text_formatter_renders_sigil_free_baml_syntax() {
-        let meta = sample_meta();
+        let mut meta = sample_meta();
+        let functions = &mut meta.rows.functions[&Vec::new()];
+        let mut expand = functions[&Name::new("parse")].clone();
+        expand.builtin_kind = None;
+        expand.origin = crate::mir::FunctionOrigin::Macro;
+        functions.insert(Name::new("expand"), expand);
+        meta.quote_files = vec![QuoteFile {
+            path: "ui/macros.baml".to_owned(),
+            text_hash: "0123456789abcdef".to_owned(),
+            namespace: vec![Name::new("ui")],
+        }];
         let rendered = meta.format_text();
         assert_eq!(rendered, meta.to_string());
 
@@ -845,11 +873,13 @@ bmeta acme/app (compiler {COMPILER_VERSION}) {{
   }}
   let root.DEFAULT_PORT: int
   fn root.parse(raw: string, strict?: bool) -> int throws string builtin(vm)
+  macro fn root.expand(raw: string, strict?: bool) -> int throws string
   implements root.Show for int {{
     type Output = string
     fn show(self: int) -> string
   }}
   reexport type root.HttpClient = http.Client
+  quotes \"ui/macros.baml\" 0123456789abcdef in root.ui
 }}
 ",
             http_digest = "ab".repeat(32),

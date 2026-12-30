@@ -7,11 +7,15 @@
 //! [`baml_db::Expansion`] leads from that text back to what the user wrote.
 //!
 //! Macros are BAML code that runs while a program is compiled. They are compiled
-//! to an executable, which gets the declarations as JSON and returns the text of
-//! the new ones. See `slice` for what is in it, and `hygiene` for what the
-//! names in the new text mean.
+//! to a program, which gets the declarations as JSON and returns the text of the
+//! new ones. See `slice` for what is in it, and `hygiene` for what the names in the
+//! new text mean. A [`Host`] compiles and runs it: the `baml` command as an
+//! executable of its own, and `reflect.Package.compile` ([`dynamic`]) in the
+//! program that called that.
 
+pub mod dynamic;
 mod hygiene;
+mod place;
 mod read;
 mod run;
 mod slice;
@@ -19,23 +23,23 @@ mod text;
 mod tree;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    path::{Path, PathBuf},
+    ops::Range,
+    path::Path,
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::Arc,
 };
 
 use baml_db::{
     CheckedWorld, Dependency, Name, ProjectDatabase, Setter as _, SourceFile, SourceRoot,
     SourceRootKind, SourceRootSpec,
+    baml_compiler_diagnostics::DiagnosticId,
     baml_compiler2_hir::{
         file_package::{artifact_source_path, file_package},
-        package::{package_items, path_package, visible_packages, world_files},
+        package::{edge_table, path_package, visible_packages, world_files},
     },
+    baml_compiler2_hir_ty::package_interface::{mounted_interface, mounted_quote_files},
     collect_compiler2_diagnostics_narrowed,
 };
 use baml_parser::ParseError;
@@ -44,13 +48,16 @@ use baml_syntax::{
     tree::{Id, NodeUnion},
 };
 use sha2::{Digest as _, Sha256};
-use tempfile::TempDir;
 use text_size::{TextRange, TextSize};
 
-pub use crate::run::{Build, Built};
+pub use crate::{
+    run::{Answer, Answers, Entry, Host, MAIN, Output},
+    tree::answer as answer_question,
+};
 use crate::{
+    place::Place,
     read::{Annotated, Reader},
-    run::{Answer, BuildError, Call, Output, Request},
+    run::{BuildError, Call, Request},
     slice::{ItemPath, Macros, Stage},
     text::{Edit, FileText, Fragment, Quoted},
 };
@@ -58,16 +65,13 @@ use crate::{
 /// How often the result of a macro can have another macro on it.
 const DEPTH_LIMIT: usize = 64;
 
-/// The folder in the cache with the packages of the programs. Only one that uses
-/// Rust has files in it.
-const PACKAGES: &str = "packages";
+/// What a program calls the package of its macros, when that is another one than
+/// that of its entry point.
+const PACKAGE: &str = "macros";
 
 /// Runs every macro of the program. What goes wrong is in the diagnostics of the
-/// files. Programs that `build` made are kept in the folder `cache`.
-///
-/// A macro can run forever. When `is_cancelled` is set, it is stopped, and the
-/// database is not fit to be used.
-pub fn expand(db: &mut ProjectDatabase, cache: &Path, build: Build<'_>, is_cancelled: &AtomicBool) {
+/// files. When `host` stops, the database is not fit to be used.
+pub fn expand<H: Host>(db: &mut ProjectDatabase, host: &mut H) {
     let uses_macros = |file: &SourceFile| {
         let text = file.text(db);
         text.contains("#[") || text.contains("macro")
@@ -77,9 +81,7 @@ pub fn expand(db: &mut ProjectDatabase, cache: &Path, build: Build<'_>, is_cance
         return;
     }
     let mut expander = Expander {
-        cache,
-        build,
-        is_cancelled,
+        host,
         macros: HashMap::new(),
         rust_macros: HashMap::new(),
         texts: HashMap::new(),
@@ -87,6 +89,14 @@ pub fn expand(db: &mut ProjectDatabase, cache: &Path, build: Build<'_>, is_cance
         programs: HashMap::new(),
         runs: 0,
     };
+    for root in db.source_roots() {
+        // The macros of the standard library would be expanded when it is built.
+        if root.kind(db) != SourceRootKind::Stdlib
+            && let Some(macros) = slice::macros_of_mounted(db, root)
+        {
+            expander.macros.insert(root, macros);
+        }
+    }
     for root in packages {
         let macros = slice::macros_of(db, root, Stage::WithoutRust);
         for file in root.files(db) {
@@ -130,10 +140,8 @@ fn in_dependency_order(db: &ProjectDatabase) -> Vec<SourceRoot> {
     out
 }
 
-struct Expander<'a> {
-    cache: &'a Path,
-    build: Build<'a>,
-    is_cancelled: &'a AtomicBool,
+struct Expander<'a, H: Host> {
+    host: &'a mut H,
     macros: HashMap<SourceRoot, Macros>,
     /// The macros that need the Rust of their package, once one is used.
     rust_macros: HashMap<SourceRoot, Macros>,
@@ -142,8 +150,8 @@ struct Expander<'a> {
     broken: HashSet<SourceRoot>,
     /// The last program of each package, without its Rust and with it, and what it
     /// can call.
-    programs: HashMap<(SourceRoot, bool), (Vec<Call>, Rc<Program>)>,
-    /// How many `#[...]` have been run.
+    programs: HashMap<(SourceRoot, bool), (Vec<Call>, Rc<H::Program>)>,
+    /// How many `#[...]` of this package have been run.
     runs: usize,
 }
 
@@ -171,7 +179,7 @@ struct Use {
 /// Why a macro has no result. `None` when that is reported somewhere else.
 type Failure = Option<String>;
 
-impl Expander<'_> {
+impl<H: Host> Expander<'_, H> {
     fn text(&mut self, file: SourceFile) -> &mut FileText {
         self.texts
             .get_mut(&file)
@@ -180,6 +188,8 @@ impl Expander<'_> {
 
     fn expand_package(&mut self, db: &mut ProjectDatabase, root: SourceRoot) {
         let files: Vec<SourceFile> = root.files(db).clone();
+        // The text that is made must not depend on what else is expanded.
+        self.runs = 0;
         for depth in 0.. {
             let mut uses = Vec::new();
             for file in &files {
@@ -197,7 +207,7 @@ impl Expander<'_> {
             for file in &files {
                 set_text(db, *file, self.texts[file].text());
             }
-            if is_done || self.is_cancelled.load(Ordering::Relaxed) {
+            if is_done || self.host.is_stopped() {
                 return;
             }
             // The Rust of this package can use what the other macros make.
@@ -237,7 +247,7 @@ impl Expander<'_> {
         for id in tree.arenas().ids::<MacroAttribute>() {
             let range = Reader::new(&tree).range_of(id);
             // A syntax error can be why it is not on a declaration.
-            if parsed.errors.is_empty() {
+            if !fail_syntax(text, &parsed.errors, range) && parsed.errors.is_empty() {
                 text.fail(range, message.as_str());
             }
             text.blank(range);
@@ -268,6 +278,7 @@ impl Expander<'_> {
                     Err(message) => {
                         let range = reader.range_of(one.attribute);
                         let text = self.text(file);
+                        fail_syntax(text, &parsed.errors, range);
                         if let Some(message) = message {
                             text.fail(range, message);
                         }
@@ -385,10 +396,11 @@ impl Expander<'_> {
         if macros.is_some_and(|macros| macros.paths.contains(&path)) {
             return Ok((package, path));
         }
-        let is_function = package_items(db, package)
-            .lookup_value(&path.0, &path.1)
-            .is_some();
-        Err(if !is_function {
+        let place = Place {
+            root: package,
+            namespace: path.0,
+        };
+        Err(if !place.declares_function(db, &path.1) {
             Some(format!("there is no macro `{written}`"))
         } else if self.broken.contains(&package) {
             None
@@ -511,8 +523,8 @@ impl Expander<'_> {
             }
             for piece in item.pieces {
                 let next = if !piece.file.is_empty() {
-                    let file = self.file_of_quote(db, one, &piece)?;
-                    made(piece.text, Some(Quoted { run, file }))
+                    let place = Rc::new(self.place_of_quote(db, one, &piece)?);
+                    made(piece.text, Some(Quoted { run, place }))
                 } else if let Some(range) = u32::try_from(piece.at)
                     .ok()
                     .and_then(|at| at.checked_add(u32::try_from(piece.text.len()).ok()?))
@@ -536,26 +548,36 @@ impl Expander<'_> {
         Ok(fragments)
     }
 
-    /// The file that has the `quote` that `piece` is of. Two packages can have a
-    /// file with the same path.
-    fn file_of_quote(
+    /// Where the `quote` is that `piece` is of. Two packages can have a file with the
+    /// same path.
+    fn place_of_quote(
         &self,
         db: &ProjectDatabase,
         one: &Use,
         piece: &run::Piece,
-    ) -> Result<SourceFile, String> {
+    ) -> Result<Place, String> {
         // The program was built with these texts.
         let texts = &self.macros_with(one).texts;
         let built_from = |file: &SourceFile| {
             let text = texts.iter().find(|(other, _)| other == file);
             text.map_or_else(|| file.text(db), |(_, text)| text)
         };
-        let mut files = (visible_packages(db, one.package).iter())
-            .flat_map(|root| root.files(db))
+        let packages = visible_packages(db, one.package);
+        let with_source = (packages.iter().flat_map(|root| root.files(db)))
             .filter(|file| artifact_source_path(db, **file) == piece.file)
-            .filter(|file| baml_db::text_hash(built_from(file)) == piece.hash);
-        match (files.next(), files.next()) {
-            (Some(file), None) => Ok(*file),
+            .filter(|file| baml_db::text_hash(built_from(file)) == piece.hash)
+            .map(|file| Place::of(db, *file));
+        let mounted = packages.iter().flat_map(|root| {
+            (mounted_quote_files(db, *root).iter())
+                .filter(|file| file.path == piece.file && file.text_hash == piece.hash)
+                .map(|file| Place {
+                    root: *root,
+                    namespace: file.namespace.clone(),
+                })
+        });
+        let mut places = with_source.chain(mounted);
+        match (places.next(), places.next()) {
+            (Some(place), None) => Ok(place),
             (None, _) => Err(format!("there is no file `{}`", piece.file)),
             (Some(_), Some(_)) => Err(format!(
                 "two packages have the same file `{}`: change or rename one of them",
@@ -571,6 +593,10 @@ impl Expander<'_> {
         package: SourceRoot,
         uses: &[&Use],
     ) -> Vec<Result<Vec<Output>, Failure>> {
+        if self.host.is_stopped() {
+            return uses.iter().map(|_| Err(None)).collect();
+        }
+        let names: BTreeSet<&str> = uses.iter().map(|one| one.call.path.as_str()).collect();
         let mut failures: HashMap<Call, String> = HashMap::new();
         let key = (package, uses[0].with_rust);
         let last = (self.programs.get(&key))
@@ -602,6 +628,24 @@ impl Expander<'_> {
                             failures.insert(calls[index].clone(), error);
                         }
                     }
+                    // The program of each macro alone can still be built.
+                    Err(BuildError::Host(_)) if names.len() > 1 => {
+                        let mut results = BTreeMap::new();
+                        for name in &names {
+                            let own: Vec<&Use> = (uses.iter().copied())
+                                .filter(|one| one.call.path == *name)
+                                .collect();
+                            results.insert(*name, self.run_macros_of(db, package, &own).into_iter());
+                        }
+                        return (uses.iter())
+                            .map(|one| results.get_mut(one.call.path.as_str()).and_then(Iterator::next))
+                            .map(|result| result.unwrap_or(Err(None)))
+                            .collect();
+                    }
+                    Err(BuildError::Host(message)) => {
+                        let mut message = Some(message);
+                        return uses.iter().map(|_| Err(message.take())).collect();
+                    }
                     Err(BuildError::Other(message)) => {
                         self.broken.insert(package);
                         let mut message = Some(message);
@@ -624,7 +668,7 @@ impl Expander<'_> {
                 // A path in a macro starts at the package that uses it, wherever the
                 // command or the editor was started.
                 let folder = db.root_directory(uses[0].file.source_root(db));
-                self.answers(&program.path, folder, &requests)
+                self.answers(&program, folder, &requests)
             })
             .unwrap_or_default()
             .into_iter();
@@ -639,13 +683,21 @@ impl Expander<'_> {
     }
 
     /// The answer of `program` to each of `requests`.
-    fn answers(&self, program: &Path, folder: &Path, requests: &[Request<'_>]) -> Vec<Answer> {
-        let error = match run::run(program, folder, requests, self.is_cancelled) {
-            Ok(answers) if answers.len() == requests.len() => return answers,
+    fn answers(
+        &mut self,
+        program: &H::Program,
+        folder: &Path,
+        requests: &[Request<'_>],
+    ) -> Vec<Answer> {
+        let input = serde_json::to_string(requests)
+            .unwrap_or_else(|_| unreachable!("it has only text and numbers"));
+        let error = match self.host.run(program, folder, &input) {
+            Ok(Answers::Each(answers)) if answers.len() == requests.len() => return answers,
+            Ok(Answers::All { error }) => return requests.iter().map(|_| Err(error.clone())).collect(),
             Ok(_) => "its answer is broken".to_string(),
             Err(error) => error,
         };
-        if requests.len() == 1 || self.is_cancelled.load(Ordering::Relaxed) {
+        if requests.len() == 1 || self.host.is_stopped() {
             return requests.iter().map(|_| Err(error.clone())).collect();
         }
         // Which one stopped the program is found by running each alone.
@@ -655,72 +707,97 @@ impl Expander<'_> {
             .collect()
     }
 
-    /// The executable for `calls` of macros of `package`.
+    /// The program for `calls` of macros of `package`.
     fn build(
-        &self,
+        &mut self,
         db: &mut ProjectDatabase,
         one: &Use,
         calls: &[Call],
-    ) -> Result<Program, BuildError> {
-        let package = one.package;
-        let texts = &self.macros_with(one).texts;
-        for (file, text) in texts {
+    ) -> Result<H::Program, BuildError> {
+        let user = one.file.source_root(db);
+        let mut texts = Cow::Borrowed(&self.macros_with(one).texts);
+        if mounted_interface(db, one.package).is_some() {
+            // It has no files, so the package that uses it gets the entry point.
+            let files = user.files(db).iter();
+            texts = Cow::Owned(files.map(|file| (*file, String::new())).collect());
+        }
+        let files: Vec<SourceFile> = texts.iter().map(|(file, _)| *file).collect();
+        for (file, text) in &*texts {
             set_text(db, *file, text);
         }
-        // The program is a package of its own, so that nothing is written into the
-        // folder of the user's.
-        let name = db.root_directory(package).as_os_str().as_encoded_bytes();
-        let name = &hex::encode(Sha256::digest(name))[..16];
-        let driver = db.add_source_root(SourceRootSpec {
-            dependencies: vec![Dependency {
-                name: Name::new(run::PACKAGE),
-                root: package,
-            }],
-            ..SourceRootSpec::new(
-                self.cache.join(PACKAGES).join(name),
-                SourceRootKind::Workspace,
-            )
-        });
-        let result = driver
-            .map_err(|error| BuildError::Other(error.to_string()))
-            .and_then(|driver| {
-                let result = self.build_from(db, package, driver, calls);
-                db.remove_source_root(driver);
-                result
-            });
-        for (file, _) in texts {
-            set_text(db, *file, self.texts[file].text());
+        let result = self.build_from(db, one.package, user, calls);
+        for file in files {
+            set_text(db, file, self.texts[&file].text());
         }
         result
     }
 
+    /// Compiles a program from the texts that `package` has now, for its use in `user`.
     fn build_from(
-        &self,
+        &mut self,
         db: &mut ProjectDatabase,
         package: SourceRoot,
-        driver: SourceRoot,
+        user: SourceRoot,
         calls: &[Call],
-    ) -> Result<Program, BuildError> {
-        let (text, ranges) = run::driver(calls);
-        let path = db.root_directory(driver).join("main.baml");
-        let driver_file = db
-            .add_or_update_file_in(driver, &path, &text)
-            .map_err(|error| BuildError::Other(error.to_string()))?;
+    ) -> Result<H::Program, BuildError> {
+        let other = |error: &dyn std::fmt::Display| BuildError::Other(error.to_string());
+        let Some(entry) = self.host.entry(db, package) else {
+            let (driver, name) = if mounted_interface(db, package).is_some() {
+                let edges = edge_table(db, user);
+                let edge = edges.into_iter().find(|(_, root)| *root == package);
+                let (name, _) = edge.unwrap_or_else(|| unreachable!("`user` names it"));
+                (user, name.clone())
+            } else {
+                (package, Name::new("root"))
+            };
+            let (text, ranges) = run::entry_point(name.as_str(), calls);
+            let mut path = db.root_directory(driver).join("_macros.baml");
+            while db.get_file(&path).is_some() {
+                path.set_extension("_.baml");
+            }
+            let file = db
+                .add_or_update_file_in(driver, &path, &text)
+                .map_err(|error| other(&error))?;
+            let result = self.compile(db, package, driver, file, &ranges);
+            db.remove_file(&path);
+            return result;
+        };
+        let (mut text, ranges) = run::entry_point(PACKAGE, calls);
+        text.push_str(&entry.code);
+        let path = entry.folder.join("main.baml");
+        let root = db
+            .add_source_root(SourceRootSpec {
+                dependencies: vec![Dependency {
+                    name: Name::new(PACKAGE),
+                    root: package,
+                }],
+                ..SourceRootSpec::new(entry.folder, SourceRootKind::Workspace)
+            })
+            .map_err(|error| other(&error))?;
+        let result = db
+            .add_or_update_file_in(root, &path, &text)
+            .map_err(|error| other(&error))
+            .and_then(|file| self.compile(db, package, root, file, &ranges));
+        db.remove_source_root(root);
+        result
+    }
+
+    /// Compiles the program for the macros of `package` with its entry point in
+    /// `driver`, where the calls are at `ranges` of `driver_file`.
+    fn compile(
+        &mut self,
+        db: &ProjectDatabase,
+        package: SourceRoot,
+        driver: SourceRoot,
+        driver_file: SourceFile,
+        ranges: &[Range<usize>],
+    ) -> Result<H::Program, BuildError> {
         let world: Vec<SourceFile> = (world_files(db, driver).iter().copied())
             .filter(|file| file.source_root(db).kind(db) != SourceRootKind::Stdlib)
             .collect();
-        let name = cache_key(db, &world);
-        let kept = (self.cache).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if kept.is_file() {
-            // Programs that nothing has used for long are removed. That this one
-            // is used matters only for that, so a failure does not. The file is
-            // not opened to write, since Linux does not run a file that is.
-            let _ = std::fs::File::open(&kept)
-                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
-            return Ok(Program {
-                path: kept,
-                _folder: None,
-            });
+        let key = key_of(db, &world);
+        if let Some(program) = self.host.kept(&key) {
+            return Ok(program);
         }
 
         let diagnostics =
@@ -737,7 +814,10 @@ impl Expander<'_> {
                 match world.iter().find(is_in) {
                     Some(file) if *file == driver_file => {
                         match ranges.iter().position(|range| range.contains(&at)) {
-                            Some(call) => messages.entry(call).or_default().push(message),
+                            Some(call) => messages
+                                .entry(call)
+                                .or_default()
+                                .push(message_at_use(error.id, message)),
                             None => return BuildError::Other(message),
                         }
                     }
@@ -762,82 +842,22 @@ impl Expander<'_> {
             )
         })?;
 
-        let mut folder = tempfile::Builder::new();
-        let folder = std::fs::create_dir_all(self.cache)
-            .and_then(|()| folder.prefix("build-").tempdir_in(self.cache))
-            .or_else(|_| tempfile::tempdir())
-            .map_err(|error| BuildError::Other(format!("cannot make a folder: {error}")))?;
-        let path = folder
-            .path()
-            .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
-        let built =
-            (self.build)(db, driver, &checked, run::MAIN, &path).map_err(BuildError::Other)?;
-        // The move is one step, so no other process sees half a program.
-        if built == Built::FromBaml && std::fs::rename(&path, &kept).is_ok() {
-            remove_unused(self.cache);
-            remove_unused(&self.cache.join(PACKAGES));
-            return Ok(Program {
-                path: kept,
-                _folder: None,
-            });
-        }
-        Ok(Program {
-            path,
-            _folder: Some(folder),
-        })
+        (self.host)
+            .build(db, driver, &checked, &key)
+            .map_err(BuildError::Host)
     }
 }
 
-struct Program {
-    path: PathBuf,
-    /// The folder of a program that is not kept, which is deleted with this.
-    _folder: Option<TempDir>,
-}
-
-/// Removes what no command has used for two weeks from the cache at `folder`.
-/// A file that cannot be removed stays.
-fn remove_unused(folder: &Path) {
-    const KEPT: Duration = Duration::from_hours(14 * 24);
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_old = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > KEPT));
-        if is_old && entry.file_name() != PACKAGES {
-            let path = entry.path();
-            let _ = if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            };
-        }
-    }
-}
-
-/// A name for the program that `files` make with this compiler.
-fn cache_key(db: &ProjectDatabase, files: &[SourceFile]) -> String {
+/// A name for the program that `files` make with the packages that are mounted. Two
+/// databases can mount other packages at the same places, so a host that keeps a
+/// program for longer has to tell those apart.
+fn key_of(db: &ProjectDatabase, files: &[SourceFile]) -> String {
     let mut hash = Sha256::new();
     let mut add = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
     add(env!("CARGO_PKG_VERSION").as_bytes());
-    // A compiler that was built again can make another program.
-    if let Ok(path) = std::env::current_exe() {
-        add(path.as_os_str().as_encoded_bytes());
-        if let Ok(meta) = path.metadata() {
-            add(&meta.len().to_le_bytes());
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .unwrap_or_default();
-            add(&modified.as_nanos().to_le_bytes());
-        }
-    }
     for file in files {
         let root = file.source_root(db);
         add(db.root_directory(root).as_os_str().as_encoded_bytes());
@@ -855,6 +875,42 @@ fn cache_key(db: &ProjectDatabase, files: &[SourceFile]) -> String {
         add(file.text(db).as_bytes());
     }
     hex::encode(hash.finalize())
+}
+
+/// The error `message` in a call that [`run::entry_point`] wrote, for the user, who
+/// wrote only the arguments.
+fn message_at_use(id: DiagnosticId, message: String) -> String {
+    match id {
+        // An unknown name has the same id.
+        DiagnosticId::ArgumentCountMismatch if message.ends_with(|c: char| c.is_ascii_digit()) => {
+            format!("{message}, where the declaration is the first")
+        }
+        DiagnosticId::InvalidSpreadOperand => {
+            "it does not return a list of declarations, like `baml.ast.Item[]`".to_string()
+        }
+        _ => message,
+    }
+}
+
+/// Reports the syntax errors of the `#[...]` at `range`, which nothing else does once
+/// it is taken away. Returns whether there are any.
+fn fail_syntax(text: &mut FileText, errors: &[ParseError], range: TextRange) -> bool {
+    let end = usize::from(range.end());
+    // Without its `]`, the error is at what comes next.
+    let end = if text.text()[..end].ends_with(']') {
+        end
+    } else {
+        text.text().len() - text.text()[end..].trim_start().len() + 1
+    };
+    let mut is_broken = false;
+    for error in errors {
+        let at = error.range();
+        if at.start() >= range.start() && usize::from(at.start()) < end {
+            text.fail(range, format!("this macro has a syntax error: {error}"));
+            is_broken = true;
+        }
+    }
+    is_broken
 }
 
 fn set_text(db: &mut ProjectDatabase, file: SourceFile, text: &str) {

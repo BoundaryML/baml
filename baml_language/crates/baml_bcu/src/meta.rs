@@ -68,6 +68,19 @@ pub struct BcuMeta {
     /// symbol tables they index into (empty for packages with no exported
     /// `inline` functions).
     pub inline_mir: InlineMirSection,
+    /// The files with a `quote`, sorted by path.
+    pub quote_files: Vec<QuoteFile>,
+}
+
+/// A source file with a `quote`. The value of a `quote` names its file by path and
+/// hash; the names in the quoted code are those of `namespace`.
+#[derive(Debug, Clone, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct QuoteFile {
+    /// As `__FILE__` spells it.
+    pub path: String,
+    /// `baml_base::expansion::text_hash` of the text that was compiled.
+    pub text_hash: String,
+    pub namespace: Vec<Name>,
 }
 
 impl borsh::BorshDeserialize for BcuMeta {
@@ -78,6 +91,7 @@ impl borsh::BorshDeserialize for BcuMeta {
             dependencies: borsh::BorshDeserialize::deserialize_reader(reader)?,
             rows: borsh::BorshDeserialize::deserialize_reader(reader)?,
             inline_mir: borsh::BorshDeserialize::deserialize_reader(reader)?,
+            quote_files: borsh::BorshDeserialize::deserialize_reader(reader)?,
         };
         match meta.dependencies.arrangement_fault() {
             None => {}
@@ -1212,6 +1226,11 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
 }
 
 impl<N: Head> ExportedFunction<N> {
+    /// Whether this is a `macro function`.
+    pub fn is_macro(&self) -> bool {
+        self.origin == FunctionOrigin::Macro
+    }
+
     pub fn try_map_heads<M: Head, E>(
         &self,
         f: &mut impl FnMut(&N) -> Result<M, E>,

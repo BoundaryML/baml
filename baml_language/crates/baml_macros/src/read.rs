@@ -4,7 +4,7 @@ use baml_syntax::{
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyId, AnyPattern,
         AnyType, ClassDef, DefaultValue, EnumDef, FileTree, FunctionDef, GenericParamList,
-        ImplementsBlock, MacroAttribute, ParamList, ReturnType, ThrowsClause,
+        ImplementsBlock, ImplementsFor, MacroAttribute, ParamList, ReturnType, ThrowsClause,
     },
     token::TokenIdx,
     tree::{AnyNodeId, Id, List, Missing, NodeKindOf, NodeUnion, TokenRange, TreeWalk, Visitor},
@@ -295,10 +295,27 @@ impl<'t> Reader<'t> {
             })
             .collect::<Read<Vec<Value>>>()?;
         let class = (tree.arenas().ids::<ClassDef>())
-            .find(|class| self.range_of(*class).contains_range(one.range));
+            .find(|class| self.range_of(*class).contains_range(one.range))
+            .map(|class| present(tree.get(class).name))
+            .transpose()?
+            .map(|name| self.code(self.range_of(name)));
+        let target = (tree.arenas().ids::<ImplementsFor>())
+            .find(|block| self.range_of(*block).contains_range(one.range))
+            .and_then(|block| tree.get(block).self_ty.ok());
+        let class = match target {
+            Some(AnyType::Path(path)) => {
+                let path = tree.get(path);
+                let name = match tree.list(path.segments).last() {
+                    Some(segment) => present(segment.name)?,
+                    None => path.head,
+                };
+                Some(self.code(self.range_of(name)))
+            }
+            _ => class,
+        };
         Ok(json!({
             "name": self.code(one.name),
-            "class_name": self.optional(class, |class| tree.get(class).name)?,
+            "class_name": class,
             "docs": self.docs(one.docs),
             "generics": self.generics(one.generics)?,
             "params": params,

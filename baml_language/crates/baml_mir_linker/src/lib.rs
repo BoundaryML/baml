@@ -35,7 +35,10 @@ mod o2_tests;
 #[cfg(test)]
 mod tests;
 
-pub use dynamic::{LinkedDynamicProgram, MountedPackageInput, link_dynamic, stub_bcu_from_meta};
+pub use dynamic::{
+    DynamicPackageOrigin, LinkedDynamicProgram, MountedPackageInput, link_dynamic,
+    stub_bcu_from_meta,
+};
 pub use optimize::{
     inline::{MAX_CALLEE_SIZE, MAX_DEPTH, MAX_GROWTH},
     optimize, optimize_with_active, optimize_with_options, prune_inactive_function_bodies,

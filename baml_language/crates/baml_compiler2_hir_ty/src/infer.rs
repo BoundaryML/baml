@@ -3568,6 +3568,7 @@ impl<'db> InferenceContext<'db> {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
             Expr::SiteToken(token) => match token {
                 baml_compiler2_ast::SiteToken::File
+                | baml_compiler2_ast::SiteToken::QuoteFile
                 | baml_compiler2_ast::SiteToken::Function
                 | baml_compiler2_ast::SiteToken::PackageName => Ty::intern(InferTy::String),
                 baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column => {

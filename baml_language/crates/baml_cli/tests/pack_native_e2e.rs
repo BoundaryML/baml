@@ -1135,11 +1135,16 @@ class HostPoint {
     y int
 }
 
+macro function plus(f: baml.ast.Function, n: int) -> baml.ast.Item[] {
+    let body = f.body;
+    [f.with_body(quote { $body + $n })]
+}
+
 function main() -> int {
     let host_pkg = reflect.Package.root();
     let dyn_pkg = reflect.Package.compile(
         {
-            "main.baml": "const OFFSET = 3;\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
+            "main.baml": "const OFFSET = 1;\nmacro function next(f: baml.ast.Function) -> baml.ast.Item[] {\n  let body = f.body;\n  [f.with_body(quote { $body + 1 })]\n}\n#[next]\n#[host.plus(1)]\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
         },
         packages = { "host": host_pkg },
     );

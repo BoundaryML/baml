@@ -112,6 +112,7 @@ fn func(pkg_idx: u32, name: &str, entry: u32, free: bool) -> StaticFuncDesc {
         name: name.to_owned(),
         entry_fn_ptr_idx: entry,
         is_free_export: free,
+        is_macro: false,
         ..Default::default()
     }
 }

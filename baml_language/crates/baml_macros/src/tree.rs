@@ -1,5 +1,5 @@
 //! The syntax tree of code that a macro looks into. The program of a macro has no
-//! parser: it asks for the tree on its standard output.
+//! parser: it asks the compiler for the tree.
 
 use std::ops::Range;
 
@@ -13,17 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::Piece;
 
-/// What a line starts with that asks for a tree.
-const PARSE: &[u8] = b"@@baml-macro-parse@@";
-
-/// What a line starts with that is an answer to send again, since another task of
-/// the program got it.
-const AGAIN: &[u8] = b"@@baml-macro-again@@";
-
 /// `_Question` of the `baml.ast` namespace.
 #[derive(Deserialize)]
 struct Question {
-    id: i64,
     wanted: Wanted,
     pieces: Vec<Piece>,
 }
@@ -47,27 +39,22 @@ struct Tree {
     nodes: Vec<usize>,
     texts: Vec<String>,
     places: Vec<usize>,
-    id: usize,
 }
 
-/// The line that answers `line` of the program, or `None` when it asks nothing.
-/// `next_id` is the first number that no node of this program has.
-pub(crate) fn answer(line: &[u8], next_id: &mut usize) -> Option<String> {
-    if let Some(answer) = line.strip_prefix(AGAIN) {
-        return Some(String::from_utf8_lossy(answer).into_owned());
-    }
-    let question: Question = serde_json::from_slice(line.strip_prefix(PARSE)?).ok()?;
-    let tree = read(&question, *next_id).unwrap_or_else(|error| Tree {
-        error: Some(error),
-        ..Tree::default()
-    });
-    *next_id += tree.nodes.len() / 3;
-    let tree = serde_json::to_string(&tree)
-        .unwrap_or_else(|_| unreachable!("it has only text and numbers"));
-    Some(format!("{} {tree}\n", question.id))
+/// The [`Tree`] for a [`Question`], both as JSON.
+#[must_use]
+pub fn answer(question: &str) -> String {
+    let tree = serde_json::from_str(question)
+        .map_err(|error| error.to_string())
+        .and_then(|question| read(&question))
+        .unwrap_or_else(|error| Tree {
+            error: Some(error),
+            ..Tree::default()
+        });
+    serde_json::to_string(&tree).unwrap_or_else(|_| unreachable!("it has only text and numbers"))
 }
 
-fn read(question: &Question, id: usize) -> Result<Tree, String> {
+fn read(question: &Question) -> Result<Tree, String> {
     let code: String = question
         .pieces
         .iter()
@@ -103,10 +90,7 @@ fn read(question: &Question, id: usize) -> Result<Tree, String> {
             .find_map(|part| part.node)
             .ok_or("it is empty")?
     };
-    let mut out = Tree {
-        id,
-        ..Tree::default()
-    };
+    let mut out = Tree::default();
     // Where each piece starts in the parsed text.
     let starts: Vec<usize> = question
         .pieces

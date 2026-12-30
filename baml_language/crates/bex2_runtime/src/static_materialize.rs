@@ -1537,6 +1537,7 @@ pub(crate) unsafe fn materialize_bound(
                 signature,
                 func.capture_count,
                 func.body_required_type_args,
+                func.is_macro,
             ));
             if const { needs_drop::<RawFunctionObject>() } {
                 builder.register_object_drop(func_ptrs[idx].cast());

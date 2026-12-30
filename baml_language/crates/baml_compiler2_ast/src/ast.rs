@@ -1025,6 +1025,9 @@ impl ArrayExprElement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SiteToken {
     File,
+    /// The file that a `quote` is written in. In an `inline function`, that is not
+    /// the file of the call.
+    QuoteFile,
     Line,
     Column,
     Function,
@@ -1035,6 +1038,7 @@ impl SiteToken {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::File => "__FILE__",
+            Self::QuoteFile => "<file of the quote>",
             Self::Line => "__LINE__",
             Self::Column => "__COLUMN__",
             Self::Function => "__FUNCTION__",

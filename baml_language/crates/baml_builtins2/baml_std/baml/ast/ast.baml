@@ -36,6 +36,21 @@ function _text(pieces: _Piece[]) -> string throws never {
     pieces.map((piece) -> { piece.text }).join("").trim()
 }
 
+/// (internal) The text of `pieces` for a person: the variables that another macro
+/// declared have a mark in their names.
+function _shown(pieces: _Piece[]) -> string throws never {
+    let parts = _text(pieces).split("__baml_macro");
+    let out = parts[0];
+    for (let part in parts.slice(1, parts.length())) {
+        let digits = 0;
+        while (digits < part.length() && "0123456789".includes(part.slice(digits, digits + 1))) {
+            digits += 1;
+        }
+        out += part.slice(digits, part.length());
+    }
+    out
+}
+
 /// (internal) `lists` in a row, with `separator` between them.
 function _separated(lists: _Piece[][], separator: string) -> _Piece[] throws never {
     let all = lists.flat_map((list) -> { [_made_up(separator), ...list] });
@@ -81,17 +96,17 @@ class Name {
     /// Whether the code is the same text, wherever it was written.
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
-            self.to_string() == other.to_string()
+            _text(self._pieces) == _text(other._pieces)
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            self.to_string().hash(state)
+            _text(self._pieces).hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            _text(self._pieces)
+            _shown(self._pieces)
         }
     }
 }
@@ -141,17 +156,17 @@ class Type {
     /// Whether the code is the same text, wherever it was written.
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
-            self.to_string() == other.to_string()
+            _text(self._pieces) == _text(other._pieces)
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            self.to_string().hash(state)
+            _text(self._pieces).hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            _text(self._pieces)
+            _shown(self._pieces)
         }
     }
 }
@@ -176,17 +191,17 @@ class Expr {
     /// Whether the code is the same text, wherever it was written.
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
-            self.to_string() == other.to_string()
+            _text(self._pieces) == _text(other._pieces)
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            self.to_string().hash(state)
+            _text(self._pieces).hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            _text(self._pieces)
+            _shown(self._pieces)
         }
     }
 }
@@ -231,7 +246,7 @@ class Block {
     }
 
     /// A copy with other lines.
-    function with_lines(self, lines: Code[]) -> Block throws never {
+    function with_lines(self, lines: Code[] | Node[]) -> Block throws never {
         self.node().with_lines(lines).to_block()
     }
 
@@ -244,17 +259,17 @@ class Block {
     /// Whether the code is the same text, wherever it was written.
     implements root.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
-            self.to_string() == other.to_string()
+            _text(self._pieces) == _text(other._pieces)
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            self.to_string().hash(state)
+            _text(self._pieces).hash(state)
         }
     }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            _text(self._pieces)
+            _shown(self._pieces)
         }
     }
 }
@@ -476,7 +491,8 @@ class Variant {
 /// `function add(a: int, b: int) -> int { a + b }`, or a method of a class.
 class Function {
     name: Name,
-    /// The class that it is a method of, or null.
+    /// The class that it is a method of, or null. In an `implements ... for B`, it
+    /// is `B`.
     class_name: Name?,
     docs: string?,
     generics: Generic[],
@@ -492,10 +508,14 @@ class Function {
     /// (internal) All from there to the name.
     _keywords: _Piece[],
 
-    /// A function with no docs, no generic parameters and no `throws`.
-    function new(name: string | Name, params: Param[], returns: Type, body: Block) -> Function
-        throws never
-    {
+    /// A function with no docs, no generic parameters and no `throws`. With null
+    /// for the body it is the signature of a function in an interface.
+    function new(
+        name: string | Name,
+        params: Param[],
+        returns: Type,
+        body: Block?,
+    ) -> Function throws never {
         Function {
             name: _name(name),
             class_name: null,
@@ -504,7 +524,7 @@ class Function {
             params: params,
             returns: returns,
             throws: null,
-            body: body,
+            body: body ?? Block { _pieces: [] },
             _head: [],
             _keywords: [_made_up("function ")],
         }
@@ -711,6 +731,17 @@ class Interface {
     /// (internal) Everything after the name.
     _rest: _Piece[],
 
+    /// An interface with no docs and no generic parameters. The body of a function
+    /// is its default.
+    function new(name: string | Name, functions: Function[]) -> Interface throws never {
+        Interface {
+            name: _name(name),
+            docs: null,
+            _head: [_made_up("interface ")],
+            _rest: [_made_up(" {\n"), ...functions.flat_map(_function), _made_up("}")],
+        }
+    }
+
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Interface throws never {
         Interface {
@@ -741,11 +772,20 @@ class Implements {
     /// (internal) Everything after the type, or after the interface.
     _rest: _Piece[],
 
-    /// `target` implementing `interface_type` with `methods`. Without a target, it
+    /// `target` implementing `interface_type` with `members`. Without a target, it
     /// is a block for the `implements` of a class.
-    function new(interface_type: Type, target: Type?, methods: Function[]) -> Implements
-        throws never
-    {
+    function new(
+        interface_type: Type,
+        target: Type?,
+        members: Function[] | AssocType[] | (Function | AssocType)[],
+    ) -> Implements throws never {
+        let printed = match (members) {
+            let functions: Function[] => functions.flat_map(_function),
+            let types: AssocType[] => types.flat_map((one) -> { _print_item(one).pieces }),
+            let both: (Function | AssocType)[] => both.flat_map((one) -> {
+                _print_item(one).pieces
+            }),
+        };
         Implements {
             interface_type: interface_type,
             target: target,
@@ -753,7 +793,7 @@ class Implements {
             _head: [_made_up("implements ")],
             _rest: [
                 _made_up(" {\n"),
-                ...methods.flat_map(_function),
+                ...printed,
                 _made_up("}"),
             ],
         }

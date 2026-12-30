@@ -499,6 +499,7 @@ fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
             },
             rows,
             inline_mir: baml_compiler2_hir_ty::package_interface::InlineMirSection::default(),
+            quote_files: Vec::new(),
         },
     )
     .expect("the view's interface serializes");

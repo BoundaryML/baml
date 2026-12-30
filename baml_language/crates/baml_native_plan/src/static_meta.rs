@@ -6,7 +6,8 @@ use std::{hash::Hash, mem::offset_of};
 
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
-    mangle_enum_symbol, mangle_package_id, mir::TyTemplate,
+    mangle_enum_symbol, mangle_package_id,
+    mir::{FunctionOrigin, TyTemplate},
 };
 use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageKind};
 use baml_type::typetag;
@@ -569,6 +570,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 capture_count: 0,
                 body_required_type_args: spec.body_required_type_args,
                 is_free_export,
+                is_macro: lf.body.origin == FunctionOrigin::Macro,
                 params,
                 ret_ty_idx,
                 throws_ty_idx,
@@ -868,6 +870,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 capture_count,
                 body_required_type_args: spec.body_required_type_args,
                 is_free_export: false,
+                is_macro: false,
                 params,
                 ret_ty_idx,
                 throws_ty_idx,

@@ -480,9 +480,11 @@ pub struct StaticFuncDesc {
     /// Minimum number of bound type arguments required by the compiled body
     /// (`RawFunctionObject::body_required_type_args`).
     pub body_required_type_args: u16,
-    /// `true` iff this is a user-visible top-level free function exported by its
-    /// owning package (inserted into `PackageObject::free_functions`).
+    /// `true` iff this is a top-level free function exported by its owning
+    /// package (inserted into `PackageObject::free_functions`).
     pub is_free_export: bool,
+    /// `true` iff this is a `macro function` (`RawFunctionObject::is_macro`).
+    pub is_macro: bool,
     /// Value parameters (`RawFunctionObject::value_args`).
     pub params: Vec<StaticParamDesc>,
     /// Optional return & throws type indices (materialized as `FunctionSignatureMeta` when both `Some`).

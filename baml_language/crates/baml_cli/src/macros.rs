@@ -1,10 +1,16 @@
-//! Builds the programs that run macros ([`baml_macros`]).
+//! Runs macros ([`baml_macros`]) in executables of their own, which are kept.
 
-use std::{path::Path, sync::atomic::AtomicBool};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Context as _;
 use baml_db::{CheckedWorld, ProjectDatabase, SourceRoot, SourceRootKind};
-use baml_macros::Built;
+use baml_macros::{Answers, Entry, Host};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
 
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
@@ -13,45 +19,200 @@ use crate::{
     rust,
 };
 
+mod process;
+
+/// The function that an executable runs.
+const MAIN: &str = "_baml_macro_process";
+
+/// The folder in the cache with the packages of the programs. Only one that uses
+/// Rust has files in it.
+const PACKAGES: &str = "packages";
+
 /// Runs the macros of every package in `db`. A macro that fails is reported with
 /// the other errors of its file.
 pub(crate) fn expand(db: &mut ProjectDatabase) {
     expand_until(db, &AtomicBool::new(false));
 }
 
-/// [`expand`], which stops when `is_cancelled`.
+/// [`expand`], which stops when `is_cancelled`, also in a macro that never ends. The
+/// database is then not fit to be used.
 pub(crate) fn expand_until(db: &mut ProjectDatabase, is_cancelled: &AtomicBool) {
     let cache = baml_release::baml_home().join("cache").join("macros");
-    let build =
-        |db: &ProjectDatabase, root, world: &CheckedWorld<'_>, main: &str, output: &Path| {
-            build(db, root, world, main, output).map_err(|error| format!("{error:#}"))
-        };
-    baml_macros::expand(db, &cache, &build, is_cancelled);
+    let mut processes = Processes {
+        cache,
+        compiler: compiler_id(),
+        is_cancelled,
+    };
+    baml_macros::expand(db, &mut processes);
 }
 
+/// Runs each program as a process.
+struct Processes<'a> {
+    cache: PathBuf,
+    compiler: String,
+    is_cancelled: &'a AtomicBool,
+}
+
+struct Program {
+    path: PathBuf,
+    /// The folder of a program that is not kept, which is deleted with this.
+    _folder: Option<TempDir>,
+}
+
+impl Processes<'_> {
+    /// Where the program for `key` is kept.
+    fn path(&self, key: &str) -> PathBuf {
+        let name = hex::encode(Sha256::digest(format!("{} {key}", self.compiler)));
+        self.cache
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+}
+
+impl Host for Processes<'_> {
+    type Program = Program;
+
+    /// The program is a package of its own, so that nothing is written into the
+    /// folder of the user's.
+    fn entry(&self, db: &ProjectDatabase, package: SourceRoot) -> Option<Entry> {
+        let folder = db.root_directory(package).as_os_str().as_encoded_bytes();
+        let name = &hex::encode(Sha256::digest(folder))[..16];
+        Some(Entry {
+            folder: self.cache.join(PACKAGES).join(name),
+            code: format!(
+                "function {MAIN}() -> string {{ baml.ast._serve(root.{}) }}\n",
+                baml_macros::MAIN
+            ),
+        })
+    }
+
+    fn kept(&mut self, key: &str) -> Option<Program> {
+        let path = self.path(key);
+        if !path.is_file() {
+            return None;
+        }
+        // Programs that nothing has used for long are removed. That this one is
+        // used matters only for that, so a failure does not. The file is not opened
+        // to write, since Linux does not run a file that is.
+        let _ = std::fs::File::open(&path).and_then(|file| file.set_modified(SystemTime::now()));
+        Some(Program {
+            path,
+            _folder: None,
+        })
+    }
+
+    fn build(
+        &mut self,
+        db: &ProjectDatabase,
+        package: SourceRoot,
+        world: &CheckedWorld<'_>,
+        key: &str,
+    ) -> Result<Program, String> {
+        let mut folder = tempfile::Builder::new();
+        let folder = std::fs::create_dir_all(&self.cache)
+            .and_then(|()| folder.prefix("build-").tempdir_in(&self.cache))
+            .or_else(|_| tempfile::tempdir())
+            .map_err(|error| format!("cannot make a folder: {error}"))?;
+        let path = folder
+            .path()
+            .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
+        let has_rust = build(db, package, world, &path).map_err(|error| format!("{error:#}"))?;
+        // The key does not cover Rust code. The move is one step, so no other
+        // process sees half a program.
+        let kept = self.path(key);
+        let is_whole = || std::fs::File::open(&path).and_then(|file| file.sync_all());
+        if !has_rust && is_whole().and_then(|()| std::fs::rename(&path, &kept)).is_ok() {
+            remove_unused(&self.cache);
+            remove_unused(&self.cache.join(PACKAGES));
+            return Ok(Program {
+                path: kept,
+                _folder: None,
+            });
+        }
+        Ok(Program {
+            path,
+            _folder: Some(folder),
+        })
+    }
+
+    fn run(
+        &mut self,
+        program: &Program,
+        folder: &Path,
+        requests: &str,
+    ) -> Result<Answers, String> {
+        let mut child = process::start(&program.path, folder).map_err(|error| {
+            // The next command builds it again.
+            let _ = std::fs::remove_file(&program.path);
+            format!("cannot start {}: {error}", program.path.display())
+        })?;
+        process::run(&mut child, requests, self.is_cancelled)
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.is_cancelled.load(Ordering::Relaxed)
+    }
+}
+
+/// What says which build of the compiler this is: another one can make another
+/// program.
+fn compiler_id() -> String {
+    let Ok(path) = std::env::current_exe() else {
+        return String::new();
+    };
+    let meta = path.metadata().ok();
+    let modified = meta
+        .as_ref()
+        .and_then(|meta| meta.modified().ok()?.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    let len = meta.map_or(0, |meta| meta.len());
+    format!("{} {len} {}", path.display(), modified.as_nanos())
+}
+
+/// Removes what no command has used for two weeks from the cache at `folder`.
+/// A file that cannot be removed stays.
+fn remove_unused(folder: &Path) {
+    const KEPT: Duration = Duration::from_hours(14 * 24);
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > KEPT));
+        if is_old && entry.file_name() != PACKAGES {
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+        }
+    }
+}
+
+/// Compiles the package at `root` to an executable at `output`. Returns whether it
+/// has Rust code of the user's.
 fn build(
     db: &ProjectDatabase,
     root: SourceRoot,
     world: &CheckedWorld<'_>,
-    main: &str,
     output: &Path,
-) -> anyhow::Result<Built> {
+) -> anyhow::Result<bool> {
     let mut linked = world.compile_linked_mir(baml_bcu::mir::OptLevel::Zero)?;
     let callables = crate::pack_command::collect_native_callables(&linked);
-    let main = crate::pack_command::find_native_callable(&callables, main)?
-        .ok_or_else(|| anyhow::anyhow!("`{main}` was not compiled"))?;
+    let main = crate::pack_command::find_native_callable(&callables, MAIN)?
+        .ok_or_else(|| anyhow::anyhow!("`{MAIN}` was not compiled"))?;
     let roots = baml_cranelift::CompileRoots {
         funcs: vec![main.func_id],
         types: Vec::new(),
         globals: Vec::new(),
     };
-    let built = if baml_cranelift::reachable_user_rust_crates(&linked, &roots).is_empty() {
-        Built::FromBaml
-    } else {
+    let has_rust = !baml_cranelift::reachable_user_rust_crates(&linked, &roots).is_empty();
+    if has_rust {
         write_manifest(db, root)?;
         start_rust(db, root)?;
-        Built::WithRust
-    };
+    }
     crate::native_build::optimize_for_roots(&mut linked, &roots, CLI_OPT_LEVEL);
     let mode = baml_cranelift::PackMode::Single {
         func: main.func_id,
@@ -76,7 +237,7 @@ fn build(
             reporter: &Reporter::quiet(),
         },
     )?;
-    Ok(built)
+    Ok(has_rust)
 }
 
 /// Makes the package at `root` one on disk. The Rust of the packages that it uses

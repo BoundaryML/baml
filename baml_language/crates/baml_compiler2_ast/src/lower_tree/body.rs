@@ -864,7 +864,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
     }
 }
 
-/// `quote { a $b c }` as `baml.ast._quote(__FILE__, hash, ["a ", " c"], [b])`:
+/// `quote { a $b c }` as `baml.ast._quote(file, hash, ["a ", " c"], [b])`:
 /// the file, the text around the splices, and the variables spliced in. The code
 /// itself is not lowered; it is compiled where the macro's result is put.
 fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> ExprId {
@@ -898,7 +898,7 @@ fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> Expr
     let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(baml.ast._quote)), span);
     let hash = Literal::String(baml_base::expansion::text_hash(v.tree.text()));
     let args = [
-        Expr::SiteToken(crate::ast::SiteToken::File),
+        Expr::SiteToken(crate::ast::SiteToken::QuoteFile),
         Expr::Literal(hash),
         Expr::Array { elements: texts },
         Expr::Array { elements: splices },

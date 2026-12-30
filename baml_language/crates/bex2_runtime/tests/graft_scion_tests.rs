@@ -221,6 +221,7 @@ fn setup_host() -> TestHost {
                 namespace: Some("sub".to_owned()),
                 entry_fn_ptr_idx: 0,
                 is_free_export: true,
+                is_macro: false,
                 ..Default::default()
             },
             StaticFuncDesc {
@@ -229,6 +230,7 @@ fn setup_host() -> TestHost {
                 namespace: Some("sub".to_owned()),
                 entry_fn_ptr_idx: 1,
                 is_free_export: false,
+                is_macro: false,
                 ..Default::default()
             },
         ],
@@ -510,6 +512,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
             signature: None,
             capture_count: 0,
             body_required_type_args: 0,
+            is_macro: false,
         },
         &mut arena,
     );

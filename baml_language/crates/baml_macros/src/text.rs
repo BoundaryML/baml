@@ -1,16 +1,20 @@
 //! The text of a file while its macros are run, and where each part of it
 //! comes from.
 
+use std::rc::Rc;
+
 use baml_db::{Expansion, ExpansionPart, MacroFailure, PartOrigin, SourceFile};
 use text_size::{TextRange, TextSize};
 
+use crate::place::Place;
+
 /// Which `quote` some text was written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Quoted {
     /// The run of a macro that used the quote: one number for each `#[...]`.
     pub(crate) run: usize,
-    /// The file that the quote is in.
-    pub(crate) file: SourceFile,
+    /// Where the quote is.
+    pub(crate) place: Rc<Place>,
 }
 
 /// What stands in the new text for a range of the old one.
@@ -84,7 +88,7 @@ impl FileText {
             .quotes
             .partition_point(|(range, _)| range.end() <= offset);
         let (range, quoted) = self.quotes.get(index)?;
-        range.contains(offset).then_some(*quoted)
+        range.contains(offset).then(|| quoted.clone())
     }
 
     pub(crate) fn has_quoted(&self) -> bool {
@@ -178,7 +182,7 @@ impl FileText {
             };
             let start = to + (shared.start() - range.start());
             self.quotes
-                .push((TextRange::at(start, shared.len()), *quoted));
+                .push((TextRange::at(start, shared.len()), quoted.clone()));
         }
     }
 }
