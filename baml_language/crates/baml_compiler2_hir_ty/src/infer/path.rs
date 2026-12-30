@@ -642,7 +642,7 @@ impl<'db> InferenceContext<'db> {
             Some(interface) => ((interface, WrittenQualifier::default()), 0),
             None => {
                 let alias = self.resolved_type_alias_info(&resolved)?;
-                self.instantiate_qualifier_alias(alias, prefix, own, anchor, |this, target| {
+                self.instantiate_qualifier_alias(&alias, prefix, own, anchor, |this, target| {
                     let InferTy::Interface(name, generics, associated_types) = target.kind() else {
                         return None;
                     };
@@ -955,7 +955,7 @@ impl<'db> InferenceContext<'db> {
                 .filter(|alias| !alias.params.is_empty())
             {
                 let ((class, args), consumed) = self.instantiate_qualifier_alias(
-                    alias,
+                    &alias,
                     prefix,
                     own,
                     anchor,
@@ -1077,7 +1077,7 @@ impl<'db> InferenceContext<'db> {
     /// declared bounds: a declined qualifier falls to the next tier.
     fn instantiate_qualifier_alias<T>(
         &mut self,
-        alias: ResolvedTypeAliasInfo,
+        alias: &ResolvedTypeAliasInfo,
         prefix: &[baml_type::Name],
         own: OwnArgs,
         anchor: ExprId,

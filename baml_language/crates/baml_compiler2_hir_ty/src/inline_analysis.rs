@@ -488,9 +488,9 @@ fn synthesize_closure_hint<'db>(
         let name = name.map_or_else(|| format!("arg{position}"), str::to_owned);
         let fresh = std::iter::once(name.clone())
             .chain(std::iter::once(format!("{name}_arg")))
-            .chain((1..).map(|attempt| format!("{name}_arg{attempt}")))
+            .chain((1..=params.len()).map(|attempt| format!("{name}_arg{attempt}")))
             .find(|candidate| used.insert(candidate.clone()))
-            .expect("one of endlessly many names is free");
+            .expect("there are more candidates than names in use");
         names.push(fresh);
     }
     let names = names.join(", ");
