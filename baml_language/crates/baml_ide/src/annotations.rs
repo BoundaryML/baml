@@ -138,6 +138,7 @@ pub fn file_annotations(
         match func_data.metadata.origin {
             FunctionOrigin::UserDefined
             | FunctionOrigin::Internal
+            | FunctionOrigin::Macro
             | FunctionOrigin::TestInitializer => {}
             FunctionOrigin::AutoDerive => continue,
         }

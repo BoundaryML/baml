@@ -8,10 +8,14 @@ use crate::{
     scope::ScopeId,
 };
 
-/// An item of any kind: whatever a scope can be opened for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::Supertype, salsa::SalsaValue)]
+/// Whatever a scope can be opened for: an item of any kind, or the arguments of
+/// a function's `@` tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub enum ScopeOwner<'db> {
     Function(FunctionLoc<'db>),
+    /// A sibling of the function's own scope, so an argument does not see the
+    /// parameters. Not an item: the item tree has no entry for it.
+    FunctionTags(FunctionLoc<'db>),
     Class(ClassLoc<'db>),
     Enum(EnumLoc<'db>),
     Interface(InterfaceLoc<'db>),
@@ -23,7 +27,7 @@ pub enum ScopeOwner<'db> {
 impl<'db> ScopeOwner<'db> {
     pub(crate) fn file(self, db: &'db dyn Db) -> baml_base::SourceFile {
         match self {
-            Self::Function(loc) => loc.file(db),
+            Self::Function(loc) | Self::FunctionTags(loc) => loc.file(db),
             Self::Class(loc) => loc.file(db),
             Self::Enum(loc) => loc.file(db),
             Self::Interface(loc) => loc.file(db),
@@ -64,12 +68,29 @@ pub fn scope_owner<'db>(db: &'db dyn Db, scope: ScopeId<'db>) -> Option<ScopeOwn
 
 /// The scope opened for `item`: a function's body, a class's or interface's
 /// members, an enum's variants, a `let`'s initializer. `None` for a required
-/// interface method, which has no body.
-#[salsa::tracked(returns(clone))]
+/// interface method, which has no body, and for the tags of an untagged
+/// function.
 pub fn item_scope<'db>(db: &'db dyn Db, item: ScopeOwner<'db>) -> Option<ScopeId<'db>> {
+    interned_item_scope(db, item, ())
+}
+
+/// The unit argument makes salsa intern the key: a tracked function of one
+/// argument needs a salsa struct, which `ScopeOwner` is not.
+#[salsa::tracked(returns(clone))]
+fn interned_item_scope<'db>(
+    db: &'db dyn Db,
+    item: ScopeOwner<'db>,
+    _unit: (),
+) -> Option<ScopeId<'db>> {
     let index = crate::file_semantic_index(db, item.file(db));
-    let scope = item.entry(db).scope?;
-    Some(index.scope_ids[scope.index() as usize])
+    let scope = match item {
+        ScopeOwner::FunctionTags(_) => index
+            .scopes
+            .iter()
+            .position(|scope| scope.owner == Some(item))?,
+        _ => item.entry(db).scope?.index() as usize,
+    };
+    Some(index.scope_ids[scope])
 }
 
 pub fn function_scope<'db>(db: &'db dyn Db, function: FunctionLoc<'db>) -> Option<ScopeId<'db>> {

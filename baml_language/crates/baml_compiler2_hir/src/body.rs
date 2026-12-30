@@ -138,6 +138,8 @@ pub enum BodyOwnerId<'db> {
     /// An enum's and its variants' typed tag argument expressions, sharing one
     /// arena (`EnumTags.exprs`).
     EnumTags(EnumLoc<'db>),
+    /// A function's typed tag argument expressions (`FunctionTags.exprs`).
+    FunctionTags(FunctionLoc<'db>),
 }
 
 impl<'db> BodyOwnerId<'db> {
@@ -150,11 +152,20 @@ impl<'db> BodyOwnerId<'db> {
             BodyOwnerId::Let(let_binding) => let_binding.into(),
             BodyOwnerId::ClassTags(class) => class.into(),
             BodyOwnerId::EnumTags(enm) => enm.into(),
+            BodyOwnerId::FunctionTags(function) => ScopeOwner::FunctionTags(function),
         }
     }
 
     pub fn file(self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
         self.item().file(db)
+    }
+
+    /// Whether this owner is the `@` tag arguments of a declaration.
+    pub fn is_tags(self) -> bool {
+        matches!(
+            self,
+            BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_)
+        )
     }
 }
 
@@ -178,6 +189,7 @@ pub enum OwnerBody<'db> {
     ParameterDefaults(&'db crate::signature::FunctionParameterDefaults),
     ClassTags(&'db crate::item_data::ClassTags),
     EnumTags(&'db crate::item_data::EnumTags),
+    FunctionTags(&'db crate::item_data::FunctionTags),
 }
 
 impl OwnerBody<'_> {
@@ -196,6 +208,7 @@ impl OwnerBody<'_> {
             OwnerBody::ParameterDefaults(defaults) => Some(&defaults.defaults.exprs),
             OwnerBody::ClassTags(tags) => Some(&tags.exprs.exprs),
             OwnerBody::EnumTags(tags) => Some(&tags.exprs.exprs),
+            OwnerBody::FunctionTags(tags) => Some(&tags.exprs.exprs),
         }
     }
 }
@@ -212,6 +225,9 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody<'
             OwnerBody::ClassTags(crate::item_data::class_tags(db, class))
         }
         BodyOwnerId::EnumTags(enm) => OwnerBody::EnumTags(crate::item_data::enum_tags(db, enm)),
+        BodyOwnerId::FunctionTags(function) => {
+            OwnerBody::FunctionTags(crate::item_data::function_tags(db, function))
+        }
     }
 }
 
@@ -232,11 +248,16 @@ pub fn body_source_map<'db>(
             Some(&crate::item_data::class_tags(db, class).exprs.source_map)
         }
         BodyOwnerId::EnumTags(enm) => Some(&crate::item_data::enum_tags(db, enm).exprs.source_map),
+        BodyOwnerId::FunctionTags(function) => Some(
+            &crate::item_data::function_tags(db, function)
+                .exprs
+                .source_map,
+        ),
     }
 }
 
 /// The scope a body is walked in: its item's, also for parameter defaults and
-/// tag arguments.
+/// the tag arguments of a class or enum. A function's have their own.
 pub fn body_scope<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,

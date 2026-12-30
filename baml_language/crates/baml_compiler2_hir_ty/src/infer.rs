@@ -593,6 +593,16 @@ fn infer_enum_tags<'db>(
     infer_tags(db, BodyOwnerId::EnumTags(enm), &checked.arg_checks)
 }
 
+/// A function's typed-tag arguments, inferred as a body of their own.
+#[salsa::tracked(returns(ref))]
+fn infer_function_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> InferenceResult<'db> {
+    let checked = crate::tags::checked_function_tags(db, function);
+    infer_tags(db, BodyOwnerId::FunctionTags(function), &checked.arg_checks)
+}
+
 /// Most declarations have no tag argument to check, and need no inference run.
 fn infer_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -614,7 +624,10 @@ fn environment_function(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             Some(function)
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => None,
     }
 }
 
@@ -641,6 +654,7 @@ pub fn infer_body<'db>(
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
         BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
+        BodyOwnerId::FunctionTags(function) => infer_function_tags(db, function),
     }
 }
 
@@ -699,6 +713,7 @@ pub fn checked_body<'db>(
         BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
         BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
+        BodyOwnerId::FunctionTags(function) => checked_function_tags_body(db, function),
     }
     .as_ref()
 }
@@ -741,6 +756,14 @@ fn checked_enum_tags_body<'db>(
     enm: baml_compiler2_hir::loc::EnumLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     checked_body_impl(db, infer_enum_tags(db, enm))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_function_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_function_tags(db, function))
 }
 
 fn checked_body_impl<'db>(
@@ -821,7 +844,8 @@ fn infer_body_impl<'db>(
         ),
         BodyOwnerId::ParameterDefaults(_)
         | BodyOwnerId::ClassTags(_)
-        | BodyOwnerId::EnumTags(_) => (None, ThrowsClause::Inferred),
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => (None, ThrowsClause::Inferred),
     };
     let mut ctx = InferenceContext::new(db, owner, lower, param_tys, return_ty, clause);
     let roots: Vec<(ExprId, Option<Ty>)> = match owner {
@@ -860,6 +884,9 @@ fn infer_body_impl<'db>(
         }
         BodyOwnerId::EnumTags(enm) => {
             tag_roots(&crate::tags::checked_enum_tags(db, enm).arg_checks)
+        }
+        BodyOwnerId::FunctionTags(function) => {
+            tag_roots(&crate::tags::checked_function_tags(db, function).arg_checks)
         }
     };
     if let Some(arena) = expr_body {
@@ -1300,9 +1327,9 @@ impl<'db> InferenceContext<'db> {
         let metadata_scope = if Some(scope) == self.owner_scope {
             match self.owner {
                 BodyOwnerId::ParameterDefaults(_) => ExprMetadataScope::ParameterDefault(scope),
-                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
-                    ExprMetadataScope::TagArg(scope)
-                }
+                BodyOwnerId::ClassTags(_)
+                | BodyOwnerId::EnumTags(_)
+                | BodyOwnerId::FunctionTags(_) => ExprMetadataScope::TagArg(scope),
                 BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
             }
         } else {

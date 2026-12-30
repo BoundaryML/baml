@@ -240,7 +240,7 @@ fn generate_acts_on_one_package() {
         dir,
         "packages/search/baml.toml",
         "[package]\nname = \"search\"\n\n[bridge.client]\nlanguage = \"python/pydantic\"\n\
-         naming_convention = \"preserve-case\"\ndestination = \"client\"\n",
+         naming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"client\"\n",
     );
     let client = dir.join("packages/search/client/baml_sdk");
     for (from, args) in [
@@ -272,7 +272,8 @@ fn files_in_no_package_stop_every_command() {
 }
 
 const PYTHON: &str = "[bridge.client]\nlanguage = \"python/pydantic\"\n\
-                      naming_convention = \"preserve-case\"\n";
+                      naming_convention = \"preserve-case\"\n\
+                      client_mode = \"async\"\n";
 
 /// Two packages that write to one folder would replace each other's client, so
 /// nothing is written, also when only one of them is generated.
@@ -1260,7 +1261,7 @@ fn new_needs_the_name_of_a_folder() {
 fn generate_add_chooses_a_free_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let python = "language = \"python/pydantic\"\nnaming_convention = \"language\"\n";
+    let python = "language = \"python/pydantic\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n";
     write(
         dir,
         "baml.toml",

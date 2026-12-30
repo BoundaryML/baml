@@ -6,7 +6,7 @@
 //! - Normal BAML wasm apps carry **0 bytes** of compiler code.
 //! - Compiler ICEs or OOMs trap only the disposable sidecar instance and
 //!   cleanly surface as `CompilationError` in the host runtime.
-//! - Uses `baml_db::dynamic::compile_dynamic_package` (precompiled stdlib +
+//! - Uses `baml_macros::dynamic::respond` (precompiled stdlib +
 //!   mounted `PackageInterface` stubs + single-package MIR lowering) and
 //!   `baml_wasm::compile_dynamic_scion` to emit a single-pass position-independent
 //!   [`bex2_abi::Scion`] (`ArenaImage` + `ScionCode::Wasm`).
@@ -16,52 +16,28 @@
 use std::alloc::{Layout, alloc, dealloc};
 
 use baml_bcu::mir::OptLevel;
-use baml_db::dynamic::{DynamicPackageOrigin, compile_dynamic_package};
-use baml_native_plan::scion_plan::{DynamicPackagePlan, ScionDepOrigin};
+use baml_native_plan::scion_plan::DynamicPackagePlan;
 use baml_wasm::{CompileOptions, RuntimeProfile};
-use bex2_abi::{DynamicCompileRequest, ScionCompileResponse, UnitDiagnostic};
+use bex2_abi::{CompilerRequest, ScionCompileResponse, UnitDiagnostic};
 
-fn err_response(code: &str, message: impl Into<String>) -> ScionCompileResponse {
-    ScionCompileResponse::Err(vec![UnitDiagnostic::error(code, message)])
-}
-
-/// Compiles a [`DynamicCompileRequest`] into a relocatable [`bex2_abi::Scion`]
+/// Compiles a [`CompilerRequest`] into a relocatable [`bex2_abi::Scion`]
 /// (`ArenaImage` + `ScionCode::Wasm`) in a single pass.
-pub fn compile_scion(req: &DynamicCompileRequest) -> ScionCompileResponse {
-    let compiled = match compile_dynamic_package(req, OptLevel::default()) {
-        Ok(compiled) => compiled,
-        Err(diagnostics) => return ScionCompileResponse::Err(diagnostics),
-    };
-
-    let origins: Vec<ScionDepOrigin> = compiled
-        .origins
-        .iter()
-        .map(|o| match o {
-            DynamicPackageOrigin::Language(lang) => ScionDepOrigin::Language(*lang),
-            DynamicPackageOrigin::Direct { edge } => ScionDepOrigin::Direct { edge: edge.clone() },
-            DynamicPackageOrigin::Transitive { parent_pkg, edge } => ScionDepOrigin::Transitive {
-                parent: parent_pkg.raw() as usize,
-                edge: edge.clone(),
-            },
-        })
-        .collect();
-
-    let plan = DynamicPackagePlan::new(&compiled.linked, &origins);
-    let opts = CompileOptions {
-        opt_level: OptLevel::default(),
-        profile: RuntimeProfile::Release,
-        emit_names: false,
-        preemption_polls: true,
-        export_functions: false,
-    };
-
-    match baml_wasm::compile_dynamic_scion(&plan, compiled.surface_bytes, &opts) {
-        Ok(mut scion) => {
-            scion.diagnostics = compiled.warnings;
-            ScionCompileResponse::Ok(Box::new(scion))
-        }
-        Err(e) => err_response("E_WASM_EMIT", e.to_string()),
-    }
+pub fn compile_scion(request: &CompilerRequest) -> ScionCompileResponse {
+    let opt_level = OptLevel::default();
+    baml_macros::dynamic::respond(request, opt_level, |compiled| {
+        let plan = DynamicPackagePlan::new(&compiled.linked, &compiled.origins);
+        let opts = CompileOptions {
+            opt_level,
+            profile: RuntimeProfile::Release,
+            emit_names: false,
+            preemption_polls: true,
+            export_functions: false,
+        };
+        let mut scion = baml_wasm::compile_dynamic_scion(&plan, compiled.surface_bytes, &opts)
+            .map_err(|error| vec![UnitDiagnostic::error("E_WASM_EMIT", error.to_string())])?;
+        scion.diagnostics = compiled.warnings;
+        Ok(Box::new(scion))
+    })
 }
 
 /// Allocates `len` bytes inside `compiler.wasm`'s linear memory.
@@ -91,7 +67,7 @@ pub unsafe extern "C" fn baml_compiler_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// Compiles a Borsh-encoded [`DynamicCompileRequest`] at `(req_ptr, req_len)` and
+/// Compiles a Borsh-encoded [`CompilerRequest`] at `(req_ptr, req_len)` and
 /// writes the Borsh-encoded [`ScionCompileResponse`] `(ptr, len)` as two `u32`s
 /// to `out_pair`. Returns `0` on success, `-1` on invalid input or OOM.
 ///
@@ -108,7 +84,7 @@ pub unsafe extern "C" fn baml_compiler_compile(
         return -1;
     }
     let slice = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
-    let req: DynamicCompileRequest = match borsh::from_slice(slice) {
+    let req: CompilerRequest = match borsh::from_slice(slice) {
         Ok(r) => r,
         Err(_) => return -1,
     };
@@ -130,21 +106,20 @@ pub unsafe extern "C" fn baml_compiler_compile(
 
 #[cfg(test)]
 mod tests {
-    use bex2_abi::{DynamicCompileRequest, ScionCode, ScionCompileResponse};
+    use baml_db::dynamic::testing::{request, request_mounting};
+    use bex2_abi::{CompilerRequest, ScionCode, ScionCompileResponse};
 
     use super::compile_scion;
 
     #[test]
     fn compiles_standalone_package_to_valid_wasm_scion() {
-        let req = DynamicCompileRequest {
-            package_name: "dyn_test".to_owned(),
-            files: vec![(
-                "main.baml".to_owned(),
-                "function add(a: int, b: int) -> int { return a + b; }".to_owned(),
+        let req = CompilerRequest::Compile(request(
+            "dyn_test",
+            &[(
+                "main.baml",
+                "function add(a: int, b: int) -> int { return a + b; }",
             )],
-            nodes: baml_db::dynamic::language_nodes(1),
-            direct_mounts: Vec::new(),
-        };
+        ));
         let resp = compile_scion(&req);
         let ScionCompileResponse::Ok(scion) = resp else {
             panic!("expected Ok(Scion), got {resp:?}");
@@ -166,16 +141,13 @@ mod tests {
 
     #[test]
     fn preserves_compiler_warnings_in_wasm_scion() {
-        let req = DynamicCompileRequest {
-            package_name: "dyn_warn_test".to_owned(),
-            files: vec![(
-                "main.baml".to_owned(),
-                r#"function main() -> string { if (true) { "taken" } else { "unreachable" } }"#
-                    .to_owned(),
+        let req = CompilerRequest::Compile(request(
+            "dyn_warn_test",
+            &[(
+                "main.baml",
+                r#"function main() -> string { if (true) { "taken" } else { "unreachable" } }"#,
             )],
-            nodes: baml_db::dynamic::language_nodes(1),
-            direct_mounts: Vec::new(),
-        };
+        ));
         let resp = compile_scion(&req);
         let ScionCompileResponse::Ok(scion) = resp else {
             panic!("expected Ok(Scion), got {resp:?}");
@@ -187,5 +159,34 @@ mod tests {
             bex2_abi::DiagnosticSeverity::Warning
         );
         assert_eq!(scion.diagnostics[0].annotations.len(), 2);
+    }
+
+    #[test]
+    fn code_links_to_the_macro_of_a_mounted_package() {
+        let tools = request(
+            "tools",
+            &[(
+                "main.baml",
+                "macro function logged(f: ast.Function) -> ast.Item[] { [f] }",
+            )],
+        );
+        let app = request_mounting(
+            "tools",
+            &tools,
+            "app",
+            &[(
+                "main.baml",
+                "function run(f: ast.Function) -> int { tools.logged(f).length() }",
+            )],
+        );
+        // The package lists its macro by name, too.
+        for request in [tools, app] {
+            let resp = compile_scion(&CompilerRequest::Compile(request));
+            let ScionCompileResponse::Ok(scion) = resp else {
+                panic!("expected Ok scion, got {resp:?}");
+            };
+            let texts = &scion.image.contents.texts;
+            assert!(texts.contains(&"logged".to_owned()), "{texts:?}");
+        }
     }
 }

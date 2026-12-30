@@ -28,6 +28,7 @@ use baml_sdkgen_types::{
 };
 use baml_type::{ParamTy, RESERVED_USER_PACKAGE};
 
+mod embedded_runtime;
 mod names;
 mod native;
 mod packages;
@@ -442,6 +443,17 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLI
         PathBuf::from("native/native.go"),
         native_renderer.render_manifest(default_library.unwrap_or(options.package_name)),
     );
+    // Rewrite every generated import of the external `baml-go` module to the
+    // embedded `<sdk_import_path>/baml_go` copy so the generated Go SDK has
+    // zero external BAML runtime dependency.
+    for content in files.values_mut() {
+        if content.contains(BAML_GO_MODULE) {
+            *content = embedded_runtime::rewrite_runtime_imports(content, options.sdk_import_path);
+        }
+    }
+    for (path, content) in embedded_runtime::files(options.sdk_import_path) {
+        files.insert(path, content);
+    }
     warnings.sort_by(|left, right| left.fqn.cmp(&right.fqn));
     Generated { files, warnings }
 }

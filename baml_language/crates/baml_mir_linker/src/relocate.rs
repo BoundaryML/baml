@@ -53,6 +53,10 @@ enum CanonicalFuncKey {
         member: Option<u32>,
         index: u32,
     },
+    FunctionTagThunk {
+        function: Box<CanonicalFuncKey>,
+        index: u32,
+    },
 }
 
 /// Prefix-sum global ID ranges for one package.
@@ -661,6 +665,12 @@ fn canonicalize_func_key(
         } => CanonicalFuncKey::TagThunk {
             owner: type_map[type_owner.as_usize()],
             member: *member,
+            index: *index,
+        },
+        FuncKey::FunctionTagThunk { function, index } => CanonicalFuncKey::FunctionTagThunk {
+            function: Box::new(canonicalize_func_key(
+                function, owner, bound, type_map, global_map,
+            )),
             index: *index,
         },
     }

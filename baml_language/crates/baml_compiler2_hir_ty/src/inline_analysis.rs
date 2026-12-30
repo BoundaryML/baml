@@ -12,7 +12,7 @@
 use baml_base::{SourceFile, SourceRoot, SourceRootKind};
 use baml_bcu::ExportedType;
 use baml_compiler2_ast::{
-    BuiltinKind, Expr, ExprBody, ExprId, Literal, TemplateSegment, TemplateTag,
+    BuiltinKind, Expr, ExprBody, ExprId, Literal, SiteToken, TemplateSegment, TemplateTag,
 };
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, body, body_source_map, function_body},
@@ -20,7 +20,8 @@ use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{
         MethodOwner, class_data, file_classes, file_enums, file_functions, file_lets,
-        function_data, function_source_map, function_trace_hook, method_owner,
+        file_tagged_functions, function_data, function_source_map, function_trace_hook,
+        method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -234,11 +235,12 @@ pub fn package_inline_analysis<'db>(
             let Some(expr_body) = owner_body.expr_body() else {
                 continue;
             };
-            // The arena holds the bodies of nested lambdas too.
+            // The arena holds the bodies of nested lambdas too. The file of a
+            // `quote` is not that of the call.
             uses_site[node] |= expr_body
                 .exprs
                 .iter()
-                .any(|(_, expr)| matches!(expr, Expr::SiteToken(_)))
+                .any(|(_, expr)| matches!(expr, Expr::SiteToken(token) if *token != SiteToken::QuoteFile))
                 || (is_trust_me_bro && trust_me_bro_uses_site_package(expr_body));
             for reference in function_references(db, infer_body(db, owner), expr_body, true) {
                 let local = match reference.function {
@@ -370,7 +372,11 @@ pub fn file_inline_diagnostics<'db>(
         .iter()
         .copied()
         .map(BodyOwnerId::EnumTags);
-    for owner in functions.chain(lets).chain(classes).chain(enums) {
+    let tagged = file_tagged_functions(db, file)
+        .iter()
+        .copied()
+        .map(BodyOwnerId::FunctionTags);
+    for owner in (functions.chain(lets).chain(classes).chain(enums)).chain(tagged) {
         let owner_body = body(db, owner);
         let Some(expr_body) = owner_body.expr_body() else {
             continue;

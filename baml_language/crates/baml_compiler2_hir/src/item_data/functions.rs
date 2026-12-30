@@ -1,4 +1,4 @@
-use baml_base::Name;
+use baml_base::{Name, SourceFile};
 use baml_compiler2_ast as ast;
 use rustc_hash::FxHashSet;
 use text_size::TextRange;
@@ -14,6 +14,37 @@ use crate::{
     loc::{ClassLoc, FunctionLoc, ImplLoc, InterfaceLoc},
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
+
+/// Raw `@` tags written on a function, plus their lowered argument
+/// expressions. Kept separate from [`FunctionData`] so tag spans and argument
+/// expressions stay out of the span-free signature firewall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionTags {
+    pub tags: Vec<ast::ast::TagAttr>,
+    pub exprs: ast::ast::TagExprs,
+}
+
+/// Raw `@` tags and argument expressions for one function.
+#[salsa::tracked(returns(ref))]
+pub fn function_tags<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> FunctionTags {
+    let data = function.def(db);
+    FunctionTags {
+        tags: data.attributes.clone(),
+        exprs: data.tag_exprs.clone(),
+    }
+}
+
+/// The functions of `file` (methods included) written with at least one `@`
+/// tag, in source order: few functions have one, so what checks or lowers
+/// tags starts here rather than asking every function.
+#[salsa::tracked(returns(ref))]
+pub fn file_tagged_functions(db: &dyn crate::Db, file: SourceFile) -> Vec<FunctionLoc<'_>> {
+    crate::item_data::file_functions(db, file)
+        .iter()
+        .copied()
+        .filter(|function| !function.def(db).attributes.is_empty())
+        .collect()
+}
 
 /// Span-free semantic data for a function's *signature*.
 ///

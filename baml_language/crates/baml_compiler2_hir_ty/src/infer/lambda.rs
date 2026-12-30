@@ -184,7 +184,8 @@ impl InferenceContext<'_> {
             .iter()
             .zip(&param_tys)
             .map(|(param, ty)| baml_type::interned::InferFunctionParamTy {
-                name: Some(param.name.clone()),
+                // A label in quoted code has no mark.
+                name: Some(baml_base::without_variable_marks(param.name.as_str()).into()),
                 ty: ty.clone(),
                 mode: if param.default.is_some() {
                     baml_type::FunctionParamMode::Optional

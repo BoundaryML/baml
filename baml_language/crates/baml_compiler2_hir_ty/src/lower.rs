@@ -2504,32 +2504,52 @@ impl DeclCheck<'_, '_> {
     /// here, so a rule added for one cannot silently miss the others.
     fn judge_constraint_head(&mut self, bound: TypeRefId) {
         let lowered = self.lower(bound, TypePosition::ConstraintHead);
-        match &lowered {
-            LoweringTy::Interface(qtn, ..)
-                if qtn.is_lang_root_type(
-                    lang_roots(self.ctx.db),
-                    LangPackage::Reflect,
-                    "AnyFunction",
-                ) =>
-            {
-                self.report(
-                    bound,
-                    TirTypeError::BuiltinInterfaceNotABound {
-                        interface: qtn.clone(),
-                    },
-                );
-            }
-            LoweringTy::Interface(..) => self.check_interface_args(bound, &lowered),
-            // The lowering above already reported why the head is an error;
-            // a shape complaint on top would name the same mistake twice.
-            _ if lowered.contains_error() => {}
-            _ => self.report(
-                bound,
-                TirTypeError::GenericBoundNotInterface {
-                    bound: reject_holes(&lowered),
-                },
-            ),
+        if matches!(lowered, LoweringTy::Interface(..)) {
+            self.check_generic_args(bound, &lowered);
         }
+        let (_, errors) = judge_lowered_constraint_head(self.ctx.db, &lowered);
+        for error in errors {
+            self.report(bound, error);
+        }
+    }
+}
+
+/// The rules a LOWERED constraint head must satisfy: it is an interface, not
+/// the reflection-only `reflect.AnyFunction`, and every associated type it
+/// pins meets the bound the interface declares on that member.
+///
+/// Returns the interface the head constrains by (`None` when it is not usable
+/// as a bound) and the violations. A head with a violating pin still
+/// constrains, so the mistake is reported once, at the bound.
+///
+/// Declared bounds and the bounds of a body's `let type T extends I = …` both
+/// judge here.
+pub(crate) fn judge_lowered_constraint_head(
+    db: &dyn baml_compiler2_hir::Db,
+    lowered: &LoweringTy,
+) -> (Option<baml_type::Interface>, Vec<TirTypeError>) {
+    let plain = reject_holes(lowered);
+    match plain.as_interface() {
+        Some(bound)
+            if bound.name.is_lang_root_type(
+                lang_roots(db),
+                LangPackage::Reflect,
+                "AnyFunction",
+            ) =>
+        {
+            let error = TirTypeError::BuiltinInterfaceNotABound {
+                interface: bound.name,
+            };
+            (None, vec![error])
+        }
+        Some(bound) => (Some(bound), bound_binding_violations(db, &plain)),
+        // The lowering already reported why the head is an error; a shape
+        // complaint on top would name the same mistake twice.
+        None if lowered.contains_error() => (None, Vec::new()),
+        None => (
+            None,
+            vec![TirTypeError::GenericBoundNotInterface { bound: plain }],
+        ),
     }
 }
 
@@ -3567,6 +3587,61 @@ type Ok = app.Wrap<Ok>
                 .iter()
                 .any(|members| members.iter().any(|n| n.name().as_str() == "Node")),
             "expected `class Node {{ next: app.Id<Node> }}` to be flagged as cyclic, got {cycles:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod reject_holes_tests {
+    use baml_type::{FunctionParamTy, Interface, Ty as PlainTy};
+
+    use super::*;
+
+    /// `$leaf` in every position of a type, beside a type that is kept. The
+    /// union repeats it: members stay as written.
+    macro_rules! everywhere {
+        ($ty:ident, $param:ident, $interface:ident, $leaf:expr) => {{
+            let head = || crate::test_heads::local(Name::new("Head"));
+            let some = || Box::new([$leaf, $ty::Int]);
+            let one = || Box::new($leaf);
+            let pin = || Box::new([(Name::new("Item"), $leaf)]);
+            $ty::Union(Box::new([
+                $leaf,
+                $leaf,
+                $ty::Tuple(some()),
+                $ty::Class(head(), some()),
+                $ty::GenericTypeAlias(head(), some()),
+                $ty::Interface(head(), some(), pin()),
+                $ty::List(one()),
+                $ty::Map {
+                    key: one(),
+                    value: one(),
+                },
+                $ty::Future(one(), one()),
+                $ty::Function {
+                    params: Box::new([$param::optional(Some(Name::new("x")), $leaf)]),
+                    ret: one(),
+                    throws: one(),
+                },
+                $ty::AssociatedTypeProjection {
+                    base: one(),
+                    interface: Box::new($interface::new(head(), some(), pin())),
+                    member: Name::new("Out"),
+                },
+            ]))
+        }};
+    }
+
+    #[test]
+    fn every_hole_becomes_an_error_and_the_rest_is_kept() {
+        assert_eq!(
+            reject_holes(&everywhere!(
+                LoweringTy,
+                LoweringFunctionParamTy,
+                LoweringInterface,
+                LoweringTy::Infer
+            )),
+            everywhere!(PlainTy, FunctionParamTy, Interface, PlainTy::Error)
         );
     }
 }

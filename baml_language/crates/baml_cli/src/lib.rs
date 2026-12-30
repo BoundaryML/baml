@@ -27,6 +27,7 @@ pub(crate) mod help_command;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
 pub(crate) mod lsp;
+pub(crate) mod macros;
 pub(crate) mod mir_command;
 pub(crate) mod native_build;
 pub mod native_link;

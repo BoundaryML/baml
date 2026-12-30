@@ -28,6 +28,7 @@ pub mod scope;
 pub mod semantic_index;
 pub mod signature;
 pub mod type_ref;
+pub mod unrun_macros;
 
 use baml_base::SourceFile;
 
@@ -215,6 +216,15 @@ fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFil
         .collect();
     files.sort_by_key(|file| file.path(db));
     files
+}
+
+/// The hash of the text of `file` that the value of a `quote` in it has, or `None`
+/// for a file without a `quote`.
+#[salsa::tracked(returns(clone))]
+pub fn quote_text_hash(db: &dyn Db, file: SourceFile) -> Option<String> {
+    let tree = baml_parser::typed_tree(db, file);
+    baml_compiler2_ast::lower_tree::has_quotes(&tree)
+        .then(|| baml_base::expansion::text_hash(tree.text()))
 }
 
 // ── file_semantic_index ───────────────────────────────────────────────────────

@@ -8,7 +8,7 @@
 //! be equal. Anything else is a mismatch: the function or type is never
 //! used, and a call or decode that reaches it fails with the reason.
 
-use crate::{library::Linked, value::DescribedTy};
+use super::{library::Linked, value::DescribedTy};
 
 /// A type as the SDK spells it in a shape string.
 #[derive(Debug, Clone, PartialEq)]
@@ -325,7 +325,7 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
                 && same(returns, sdk_returns, linked)
                 && same(throws, sdk_throws, linked)
         }
-        (L::Literal(v), S::Literal(s)) => crate::library::literal_spelling(v) == *s,
+        (L::Literal(v), S::Literal(s)) => super::library::literal_spelling(v) == *s,
         (L::BigIntLiteral(v), S::Literal(s)) => format!("{v}n") == *s,
         (L::Class(id) | L::Enum(id), S::Named(name)) => linked
             .described(*id)

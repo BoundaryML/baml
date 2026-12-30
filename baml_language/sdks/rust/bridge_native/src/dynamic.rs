@@ -12,7 +12,7 @@ use std::convert::Infallible;
 
 use num_bigint::BigInt;
 
-use crate::{
+use super::{
     DecodeError, Map, Reader, Writer,
     codec::{EncodeDynamic, FromDynamic},
     tag,

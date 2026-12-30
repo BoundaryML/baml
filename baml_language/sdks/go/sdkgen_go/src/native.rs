@@ -4630,17 +4630,34 @@ impl<'a> NativeRenderer<'a> {
         );
         let _ = writeln!(
             out,
-            "package native\n\nimport (\n\tbaml_go {BAML_GO_MODULE:?}\n\t{LIB} {BAMLLIB_MODULE:?}\n)\n"
+            "package native\n\nimport (\n\t\"path/filepath\"\n\t\"runtime\"\n\n\tbaml_go {BAML_GO_MODULE:?}\n\t{LIB} {BAMLLIB_MODULE:?}\n)\n"
+        );
+        out.push_str(
+            "// defaultLibraryDir returns the generated SDK directory next to this\n\
+             // native/ subpackage so `go run` / `go test` find the compiled shared\n\
+             // library without setting $BAML_LIBRARY. Builds compiled with `-trimpath`\n\
+             // omit absolute source paths from runtime.Caller, so they fall back to\n\
+             // the executable's directory, $BAML_LIBRARY, or an explicit native.Load.\n\
+             func defaultLibraryDir() string {\n\
+             \t_, file, _, ok := runtime.Caller(0)\n\
+             \tif !ok || !filepath.IsAbs(file) {\n\
+             \t\treturn \"\"\n\
+             \t}\n\
+             \treturn filepath.Dir(filepath.Dir(file))\n\
+             }\n\n",
         );
         out.push_str(
             "// Load loads the BAML library from path. Call it before the first BAML call;\n\
              // otherwise the first call loads $BAML_LIBRARY, or else the library named\n\
-             // after the package next to the executable (see Program.DefaultPath).\n\
+             // after the package next to the executable or generated SDK (see Program.DefaultPath;\n\
+             // `-trimpath` builds require placing the library beside the executable or passing\n\
+             // an explicit path via $BAML_LIBRARY or Load).\n\
              func Load(path string) error { return Program.Load(path) }\n\n",
         );
         out.push_str("// Program is the generated package's view of its library.\n");
         let _ = writeln!(out, "var Program = {LIB}.NewProgram({LIB}.Manifest{{");
         let _ = writeln!(out, "\tDefaultLibrary: {default_library:?},");
+        out.push_str("\tDefaultLibraryDir: defaultLibraryDir(),\n");
         out.push_str("\tFunctions: []_bamllib.FuncSpec{\n");
         for function in &self.funcs {
             let types = function
@@ -5341,7 +5358,15 @@ mod tests {
             manifest.contains(r#"{Name: "Person", Fields: []string{"name", "age"}, FieldTypes: []string{"string", "int"}}"#),
             "{manifest}"
         );
-        assert!(manifest.contains(r#"DefaultLibrary: "baml_sdk""#));
+        assert!(
+            manifest.contains(r#"DefaultLibrary:    "baml_sdk""#)
+                || manifest.contains(r#"DefaultLibrary: "baml_sdk""#),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("DefaultLibraryDir: defaultLibraryDir()"),
+            "{manifest}"
+        );
     }
 
     #[test]
@@ -5584,19 +5609,47 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Add("), "{functions}");
-        // Used through `baml_go.NativeCallOptions`, imported without an alias.
+        // Used through `baml_go.NativeCallOptions`, imported from the embedded
+        // `<sdk_import_path>/baml_go` package without an alias.
         assert!(
-            functions.contains("\"github.com/boundaryml/baml-go\""),
+            functions.contains("\"example.com/project/baml_sdk/baml_go\""),
+            "{functions}"
+        );
+        assert!(
+            !functions.contains("github.com/boundaryml/baml-go"),
             "{functions}"
         );
         assert!(!functions.contains("_bamllib \""), "{functions}");
+        for (path, content) in &generated.files {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                let is_const = trimmed.starts_with("const BridgeRuntimeName =");
+                if !is_const {
+                    assert!(
+                        !trimmed.contains("\"github.com/boundaryml/baml-go\"")
+                            && !trimmed.contains("\"github.com/boundaryml/baml-go/"),
+                        "{} still imports external baml-go module: {trimmed}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(
+            generated
+                .files
+                .contains_key(&std::path::PathBuf::from("baml_go/runtime.go"))
+        );
+        assert!(
+            generated
+                .files
+                .contains_key(&std::path::PathBuf::from("baml_go/bamllib/program.go"))
+        );
         for line in functions
             .lines()
             .filter(|line| line.starts_with('\t') && line.ends_with('"'))
         {
             let alias = line.split_whitespace().next().unwrap_or_default();
             let alias = match alias {
-                "\"github.com/boundaryml/baml-go\"" => "baml_go",
                 quoted if quoted.starts_with('"') => quoted
                     .trim_matches('"')
                     .rsplit('/')

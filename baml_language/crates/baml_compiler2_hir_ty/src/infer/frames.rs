@@ -186,7 +186,9 @@ impl<'db> InferenceContext<'db> {
             None => match self.owner {
                 BodyOwnerId::Function(_) => return None,
                 BodyOwnerId::ParameterDefaults(_) => ReturnContext::ParameterDefault,
-                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => ReturnContext::TagArgument,
+                BodyOwnerId::ClassTags(_)
+                | BodyOwnerId::EnumTags(_)
+                | BodyOwnerId::FunctionTags(_) => ReturnContext::TagArgument,
                 BodyOwnerId::Let(_) => ReturnContext::GlobalInitializer {
                     name: self.global_initializer()?,
                 },

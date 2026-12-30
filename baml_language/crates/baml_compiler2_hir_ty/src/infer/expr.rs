@@ -647,16 +647,23 @@ impl InferenceContext<'_> {
         // What is wrong, and the remedy to note at the function.
         let (func, error, remedy) = match tag_ty.kind() {
             InferTy::Function { params, ret, .. } => {
-                let func = match self.result.member_resolutions.get(&tag) {
+                let (func, is_tagged) = match self.result.member_resolutions.get(&tag) {
                     Some(MemberResolution::Free {
                         func: DeclRef::Source(func),
-                    }) => Some(*func),
-                    _ => None,
+                    }) => (
+                        Some(*func),
+                        baml_compiler2_hir::item_data::function_data(self.db, *func)
+                            .is_tagged_template_tag,
+                    ),
+                    Some(MemberResolution::Free {
+                        func: DeclRef::External(func),
+                    }) => (
+                        None,
+                        crate::extern_loc::extern_function_row(self.db, *func)
+                            .is_tagged_template_tag,
+                    ),
+                    _ => (None, false),
                 };
-                let is_tagged = func.is_some_and(|func| {
-                    baml_compiler2_hir::item_data::function_data(self.db, func)
-                        .is_tagged_template_tag
-                });
                 let body_params = params
                     .first()
                     .filter(|param| param.name.as_ref().is_some_and(|n| n.as_str() == "body"))
@@ -890,6 +897,7 @@ impl InferenceContext<'_> {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
             Expr::SiteToken(token) => match token {
                 baml_compiler2_ast::SiteToken::File
+                | baml_compiler2_ast::SiteToken::QuoteFile
                 | baml_compiler2_ast::SiteToken::Function
                 | baml_compiler2_ast::SiteToken::PackageName => Ty::intern(InferTy::String),
                 baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column => {

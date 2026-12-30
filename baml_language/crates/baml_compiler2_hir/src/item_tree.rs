@@ -64,6 +64,8 @@ pub(crate) fn required_method(sig: &ast::MethodSigDef) -> ast::FunctionDef {
         return_type: sig.return_type.clone(),
         throws: sig.throws.clone(),
         body: None,
+        attributes: Vec::new(),
+        tag_exprs: ast::TagExprs::empty(),
         metadata: ast::FunctionMetadata {
             origin: ast::FunctionOrigin::UserDefined,
             is_language_internal: false,

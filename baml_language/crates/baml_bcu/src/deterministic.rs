@@ -386,7 +386,8 @@ impl MirVisitorMut for InlineRenumber<'_> {
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
             | FuncKey::TestInit
-            | FuncKey::TagThunk { .. } => {}
+            | FuncKey::TagThunk { .. }
+            | FuncKey::FunctionTagThunk { .. } => {}
         }
         self.super_func_key(key);
     }
@@ -478,7 +479,8 @@ impl MirVisitorMut for Renumber<'_> {
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
             | FuncKey::TestInit
-            | FuncKey::TagThunk { .. } => {}
+            | FuncKey::TagThunk { .. }
+            | FuncKey::FunctionTagThunk { .. } => {}
         }
         self.super_func_key(key);
     }
@@ -693,6 +695,7 @@ mod tests {
             dependencies: diamond().dependencies,
             rows,
             inline_mir: crate::InlineMirSection::default(),
+            quote_files: Vec::new(),
         }
     }
 

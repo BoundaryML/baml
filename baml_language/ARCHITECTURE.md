@@ -12,7 +12,8 @@
 2. [The Cardinal Rule: Upstream Over Downstream](#the-cardinal-rule-upstream-over-downstream)
 3. [Layer-by-Layer Reference](#layer-by-layer-reference)
    - [Parser (Lexer + Syntax Tree)](#parser-lexer--syntax-tree)
-not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
+   - [Macros](#macros)
+   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
    - [HIR (High-level Intermediate Representation)](#hir-high-level-intermediate-representation)
    - [TIR (Typed Intermediate Representation)](#tir-typed-intermediate-representation)
    - [MIR (Mid-level Intermediate Representation)](#mir-mid-level-intermediate-representation)
@@ -123,6 +124,34 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canonical token array (trivia included, so the text is recoverable byte for byte) plus one arena per node type, indexed by `Id<T>`. Nodes hold token indices and child ids, never text; comments and whitespace are never node fields. `///` doc lines and `//baml:` directives *are* syntax, owned by the declaration they precede. In an error-free parse every token is owned by exactly one node and no `Missing`/`Bogus` exists. The formatter prints this tree directly.
 
 **Key Salsa queries:** `typed_tree(db, file) -> Arc<FileTree>`, `typed_parse_errors(db, file) -> Arc<[ParseError]>`; `tree_index(db, file)` adds parent and token-owner links for IDE navigation.
+
+---
+
+### Macros
+
+**Crate:** `baml_macros`
+
+Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles a program from the macros and what they call, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. Later layers see a macro only as a function that nobody can export.
+
+**The same expansion runs everywhere; only a `Host` differs.** The host makes the program and gives it its requests:
+
+| | The `baml` command and the editor (`baml_cli::macros`) | `reflect.Package.compile` (`baml_macros::dynamic`) |
+|---|---|---|
+| The program is | a native executable, as a package of its own in the cache of baml that depends on the package of the macros | a package like the one being compiled, loaded into the program that runs |
+| It runs | in a process, in the folder of the package that uses the macro | in the program itself, native or WebAssembly |
+| Macros of a package without source | do not exist | are in the compiled package, as functions that reflection does not list |
+
+The compiler of a running program keeps nothing between two requests. So when a macro has to run, `expand` stops, and the answer to the request is that program (`MacroStep`). `Package.compile`, which is BAML, runs it and asks again with what it returned, until no macro is left. Each answer is stored under its program and its input, never by its position.
+
+A macro can do what any program can, files and the network included, for as long as it needs: one that never ends hangs the check, as in Rust. The executable is cached, but its answers are not, so a macro runs again on every check. A macro that needs the Rust of its own package runs after all other macros of that package, since the Rust can use what those make.
+
+Code is text in `ast` until a macro looks into it. Then the parser of the compiler answers with its tree (`baml_macros::tree`): directly in a running program, and otherwise by the command that started the program (both `ast._reply`).
+
+A program that the command starts talks to it over its standard input and output. Before any BAML code runs, the runtime moves both to where only it has them (`bex2_runtime::macro_pipe`), so nothing that a macro prints or starts can get in between. A macro has an empty standard input, and what it prints goes to the standard error of the command. When the command ends, so does the program.
+
+The input `SourceFile::text` is then not what the user wrote. `SourceFile::expansion` leads back: **whatever shows a place in a file to a person must use `SourceFile::written_text` and `SourceFile::written_range`.** `check_file` does that for diagnostics.
+
+A database whose macros were not run (the editor's queries other than diagnostics) reports each `#[...]` as an error in the AST layer.
 
 ---
 

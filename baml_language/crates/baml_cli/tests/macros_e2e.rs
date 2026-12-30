@@ -1,0 +1,779 @@
+//! Macros (BEP-10010).
+//!
+//! What they do is tested in BAML, in `macros/`. This file runs those tests, and
+//! checks what baml says when a macro is wrong.
+
+mod common;
+#[path = "common/native.rs"]
+#[expect(dead_code, reason = "pack_native_e2e needs more of it")]
+mod native;
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use native::{baml_cli_cmd, ensure_native_built};
+
+fn command(folder: &Path, args: &[&str]) -> Command {
+    let mut command = baml_cli_cmd(&ensure_native_built().baml_cli, args);
+    command.current_dir(folder).stdin(Stdio::null());
+    command
+}
+
+fn run(folder: &Path, args: &[&str]) -> Output {
+    command(folder, args).output().expect("run baml")
+}
+
+fn text(output: &Output) -> String {
+    let [stdout, stderr] = [&output.stdout, &output.stderr].map(|out| String::from_utf8_lossy(out));
+    format!("{stdout}{stderr}")
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn write(folder: &Path, path: &str, text: &str) {
+    let path = folder.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A project with one file.
+fn project(source: &str) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    write(folder.path(), "baml.toml", "[package]\nname = \"macros\"\n");
+    write(folder.path(), "baml_src/main.baml", source);
+    common::install_matching_skill(folder.path());
+    folder
+}
+
+/// What `baml check` reports, each as `line: message`.
+fn errors(project: &Path) -> Vec<String> {
+    text(&run(project, &["check", "--output-preset", "agent"]))
+        .lines()
+        .filter_map(|line| {
+            let (place, message) = line.split_once(" error[")?;
+            let (_, place) = place.split_once(".baml:")?;
+            let (line, _) = place.split_once(':')?;
+            let (_, message) = message.split_once("]: ")?;
+            Some(format!("{line}: {message}"))
+        })
+        .collect()
+}
+
+/// Checks that `baml check` reports exactly `expected` for `source`.
+#[track_caller]
+fn check_reports(source: &str, expected: &[&str]) {
+    assert_eq!(errors(project(source).path()), expected);
+}
+
+#[test]
+fn macros_of_two_packages() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/macros");
+    copy(&source, folder.path());
+    common::install_matching_skill(folder.path());
+    for args in [&["check"][..], &["test"], &["fmt", "--check"]] {
+        // Compiled BAML cannot switch between tasks on Windows yet.
+        if cfg!(windows) && args == ["test"] {
+            continue;
+        }
+        let output = run(folder.path(), args);
+        assert!(output.status.success(), "{args:?}\n{}", text(&output));
+    }
+}
+
+#[test]
+fn errors_are_at_the_code_the_user_wrote() {
+    check_reports(
+        r#"macro function same(f: ast.Function) -> ast.Item[] {
+    [f, f.with_name(`${f.name}_again`)]
+}
+macro function wrong(f: ast.Function) -> ast.Item[] {
+    [f.with_body(quote { "text" })]
+}
+
+#[same]
+function a() -> int {
+    "text"
+}
+
+#[wrong]
+function b() -> int { 1 }
+
+function after() -> int {
+    "text"
+}
+"#,
+        &[
+            "9: mismatched types",
+            "13: mismatched types in the code that this macro made",
+            "16: mismatched types",
+        ],
+    );
+}
+
+#[test]
+fn a_macro_that_cannot_run_stops_only_itself() {
+    check_reports(
+        r#"macro function on_class(c: ast.Class) -> ast.Item[] { [c] }
+macro function on_function(f: ast.Function, text: string) -> ast.Item[] { [f] }
+macro function refuses(f: ast.Function) -> ast.Item[] throws string { throw "no" }
+macro function panics(f: ast.Function) -> ast.Item[] { baml.sys.panic("never") }
+function ordinary() -> int { 1 }
+
+#[on_class]
+function a() -> int { 1 }
+#[ordinary]
+function b() -> int { 1 }
+#[missing]
+function c() -> int { 1 }
+#[on_function(ordinary())]
+function d() -> int { 1 }
+#[on_function]
+function e() -> int { 1 }
+#[on_function(1 // A comment that ends the arguments.
+)]
+function f() -> int { 1 }
+#[on_function("right" // one
+)]
+function g() -> int { 1 }
+#[refuses]
+function h() -> int { 1 }
+#[panics]
+function i() -> int { 1 }
+class C {
+    #[on_class]
+    x: int,
+}
+"#,
+        &[
+            "7: `on_class` failed: mismatched types: expected `ast.Class`, found `ast.Function`",
+            "9: `ordinary` is not a macro: declare it as `macro function`",
+            "11: there is no macro `missing`",
+            "13: the arguments of `on_function` must be constants: strings, numbers, booleans, \
+             null, or lists and maps of them",
+            "15: `on_function` failed: expected 1 argument(s), got 0",
+            "17: `on_function` failed: mismatched types: expected `string`, found `1`",
+            "23: `refuses` failed: no",
+            "25: `panics` failed: never",
+            "28: a macro cannot go here",
+        ],
+    );
+}
+
+#[test]
+fn a_macro_says_what_it_takes_and_returns() {
+    check_reports(
+        r#"macro function none() -> ast.Item[] { [] }
+macro function text(f: string) -> ast.Item[] { [] }
+macro function one(f: ast.Function) -> ast.Function { f }
+macro function sized(f: ast.Function | ast.Class, n: int) -> ast.Item[] { [f] }
+
+#[sized]
+function a() -> int { 1 }
+#[sized 2]
+function b() -> int { 1 }
+"#,
+        &[
+            "1: a macro needs a parameter for the declaration that it is on, like \
+             `f: ast.Function`",
+            "2: the first parameter of a macro is the declaration that it is on, like \
+             `ast.Function`",
+            "3: a macro returns a list of declarations, like `ast.Item[]`",
+            "6: `sized` failed: its package has an error in `baml_src/main.baml`, line 1: a macro \
+             needs a parameter for the declaration that it is on, like `f: ast.Function`",
+            "8: this macro has a syntax error: expected ']', found integer",
+        ],
+    );
+}
+
+#[test]
+fn a_macro_cannot_use_what_a_macro_changes() {
+    check_reports(
+        r#"macro function logged(f: ast.Function) -> ast.Item[] {
+    let text = prefix();
+    let body = f.body;
+    [f.with_body(quote { log.info($text); $body })]
+}
+
+#[logged]
+function prefix() -> string { "call" }
+"#,
+        &["2: `logged` uses `prefix`, which is changed by `#[logged]`"],
+    );
+}
+
+#[test]
+fn a_macro_can_use_files_and_the_environment() {
+    let folder = project(
+        r#"macro function reads(f: ast.Function) -> ast.Item[] {
+    let read = baml.fs.read("answer.txt") + (baml.env.get("MACRO_ANSWER") ?? "none");
+    let text = ast.Expr.new(baml.json.stringify(read));
+    [f.with_body(quote { $text })]
+}
+
+#[reads]
+function main() -> string { "" }
+"#,
+    );
+    let run_main = |answer: &str| {
+        write(folder.path(), "answer.txt", answer);
+        // The path starts at the package, not where the command runs.
+        let output = command(&folder.path().join("baml_src"), &["run", "main"])
+            .env("MACRO_ANSWER", " set")
+            .output()
+            .expect("run baml");
+        text(&output)
+    };
+    let printed = run_main("one");
+    assert!(printed.contains("one set"), "{printed}");
+    // The program is kept, but not what it answered.
+    let printed = run_main("two");
+    assert!(printed.contains("two set"), "{printed}");
+}
+
+#[test]
+fn a_macro_can_use_the_rust_of_its_own_package() {
+    let folder = project(
+        r#"rust function secret(order: Order) -> int
+rust function named(patch: ItemPatch) -> string
+
+class Order { id: int }
+
+macro function patch(c: ast.Class) -> ast.Item[] {
+    [c, c.with_name(`${c.name}Patch`)]
+}
+
+macro function calls(f: ast.Function) -> ast.Item[] {
+    let n = secret(Order { id: 40 });
+    [f.with_body(quote { $n })]
+}
+
+#[patch]
+class Item { id: int }
+
+#[calls]
+function answer() -> int { 1 }
+
+function main() -> string {
+    `${answer()} ${named(ItemPatch { id: 7 })}`
+}
+"#,
+    );
+    // Creates the files for the Rust, which has no code yet.
+    let printed = text(&run(folder.path(), &["check", "--rust"]));
+    assert!(
+        printed.contains("`root.secret` isn't written yet"),
+        "{printed}"
+    );
+    let lib = folder.path().join("baml_src/lib.rs");
+    let source = fs::read_to_string(&lib).unwrap();
+    let written = source
+        .replace("baml_todo!(\"root.secret\")", "order.id() + 2")
+        .replace(
+            "baml_todo!(\"root.named\")",
+            "format!(\"item {}\", patch.id()).into()",
+        );
+    fs::write(&lib, &written).unwrap();
+    // `ItemPatch` is not there yet when the macros are compiled.
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.contains("42 item 7"), "{printed}\n{written}");
+    fs::write(&lib, written.replace("+ 2", "+ 3")).unwrap();
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.contains("43 item 7"), "{printed}");
+}
+
+#[test]
+fn packages_can_have_the_same_quote_at_the_same_place() {
+    let source = "function local() -> int { 1 }
+macro function calls(f: ast.Function) -> ast.Item[] {
+    let body = f.body;
+    [f.with_body(quote { local() + $body })]
+}
+";
+    // The two files are the same up to here, but for what `local` returns.
+    let folder = project(&format!(
+        "{source}
+#[calls]
+#[lib.calls]
+function main() -> int {{ 10 }}
+"
+    ));
+    write(
+        folder.path(),
+        "baml.toml",
+        "[package]\nname = \"macros\"\n[dependencies]\nlib = { path = \"lib\" }\n",
+    );
+    write(
+        folder.path(),
+        "lib/baml.toml",
+        "[package]\nname = \"lib\"\n",
+    );
+    let source = source.replace("{ 1 }", "{ 5 }");
+    write(folder.path(), "lib/baml_src/main.baml", &source);
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.lines().any(|line| line == "16"), "{printed}");
+}
+
+#[test]
+fn a_quote_does_not_see_the_variables_around_it() {
+    check_reports(
+        r#"macro function a(f: ast.Function) -> ast.Item[] {
+    [f.with_body(quote { n + 1 })]
+}
+
+#[a]
+function f(n: int) -> int { n }
+"#,
+        &[
+            "5: the code this macro makes uses `n`, which the macro does not declare. A quote \
+             cannot use a variable of the code around it by name: splice an `ast.Name` or an \
+             `ast.Expr`",
+        ],
+    );
+}
+
+#[test]
+fn a_quote_does_not_see_the_functions_around_it() {
+    // The path of a macro in another namespace starts at the package.
+    let folder = project(
+        r#"function helper() -> int { 1 }
+
+#[root.inner.calls]
+function f() -> int { 1 }
+"#,
+    );
+    write(
+        folder.path(),
+        "baml_src/inner/inner.baml",
+        "macro function calls(f: ast.Function) -> ast.Item[] {
+    [f.with_body(quote { helper() })]
+}
+",
+    );
+    let found = errors(folder.path());
+    let expected = "3: unresolved name: `root.inner.helper` in the code that this macro made";
+    assert!(found.iter().any(|error| error.starts_with(expected)));
+}
+
+#[test]
+fn a_quote_does_not_see_the_types_around_it() {
+    let folder = project(
+        r#"type T = int
+
+macro function counts(f: ast.Function) -> ast.Item[] {
+    let body = f.body;
+    [f.with_body(quote {
+        if (false) { let type T = string.type(); }
+        let n: T = 1;
+        n + $body
+    })]
+}
+
+#[counts]
+function f<T>(x: T) -> int { 1 }
+
+function main() -> int { f("a") }
+"#,
+    );
+    let printed = text(&run(folder.path(), &["run", "main"]));
+    assert!(printed.lines().any(|line| line == "2"), "{printed}");
+}
+
+#[test]
+fn a_macro_is_not_a_method() {
+    let folder = project(
+        r#"interface I {
+    macro function a(f: ast.Function) -> ast.Item[] { [f] }
+}
+class C {
+    implements I {
+        macro function a(f: ast.Function) -> ast.Item[] { [f] }
+    }
+}
+"#,
+    );
+    let found = errors(folder.path());
+    for line in [2, 6] {
+        let expected = format!("{line}: a macro cannot be a method");
+        assert!(found.iter().any(|error| error.starts_with(&expected)));
+    }
+}
+
+const TICKS: &str = r#"macro function ticks(f: ast.Function) -> ast.Item[] {
+    for (let i = 0; ; i += 1) {
+        baml.fs.write("ticks.txt", `${i}`);
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    }
+    [f]
+}
+
+#[ticks]
+function a() -> int { 1 }
+"#;
+
+/// Waits until the macro of [`TICKS`] runs.
+#[track_caller]
+fn ticks_start(ticks: &Path) {
+    let start = Instant::now();
+    while !ticks.exists() {
+        assert!(start.elapsed() < Duration::from_mins(1), "it never starts");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Checks that the macro of [`TICKS`] does not run any more.
+#[track_caller]
+fn ticks_end(ticks: &Path) {
+    // Longer than it takes to stop the program.
+    thread::sleep(Duration::from_secs(1));
+    fs::remove_file(ticks).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    assert!(!ticks.exists(), "it still runs");
+}
+
+#[test]
+fn a_macro_ends_when_the_command_is_killed() {
+    let folder = project(TICKS);
+    let ticks = folder.path().join("ticks.txt");
+    let mut command = command(folder.path(), &["check"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run baml");
+    ticks_start(&ticks);
+    command.kill().unwrap();
+    command.wait().unwrap();
+    ticks_end(&ticks);
+}
+
+/// The programs that a macro starts read and print something else than what it sends
+/// to the command, which does not wait for them.
+#[cfg(unix)]
+#[test]
+fn what_a_macro_starts_cannot_disturb_it() {
+    let folder = project(
+        r#"macro function starts(f: ast.Function) -> ast.Item[] {
+    baml.sys.subprocess("sleep", args = ["120"]);
+    baml.sys.subprocess("sh", args = ["-c", "for i in $(seq 3000); do echo .; done"]);
+    baml.sys.shell("cat; echo from the shell");
+    baml.io.println("from the macro");
+    let read = baml.io.input(null);
+    let text = "x".repeat(200000);
+    [f.with_body(quote { $text.length() + $read.length() })]
+}
+
+#[starts]
+function main() -> int { 1 }
+"#,
+    );
+    let start = Instant::now();
+    let output = run(folder.path(), &["run", "main"]);
+    assert!(start.elapsed() < Duration::from_secs(110), "it waited");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(printed.trim(), "200000", "{shown}");
+    assert!(shown.contains("from the macro\n"), "{shown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_macro_that_stops_the_program_stops_only_itself() {
+    let folder = project(
+        r#"macro function logs(f: ast.Function) -> ast.Item[] {
+    baml.sys.shell(`echo ${f.name} >> log.txt`);
+    [f]
+}
+macro function kills(f: ast.Function) -> ast.Item[] {
+    baml.sys.shell("kill -9 $PPID");
+    [f]
+}
+
+#[logs]
+function a() -> int { 1 }
+#[kills]
+function b() -> int { 1 }
+#[logs]
+function c() -> int { 1 }
+"#,
+    );
+    let found = errors(folder.path());
+    assert!(
+        matches!(&found[..], [one] if one.starts_with("12: `kills` failed: it stopped (signal: 9"))
+    );
+    // None ran twice.
+    let log = fs::read_to_string(folder.path().join("log.txt")).unwrap();
+    assert_eq!(log, "a\nc\n");
+}
+
+#[test]
+fn a_broken_program_is_made_again() {
+    let folder = project(
+        r#"macro function same(f: ast.Function) -> ast.Item[] { [f] }
+
+#[same]
+function a() -> int { 1 }
+"#,
+    );
+    let home = tempfile::tempdir().unwrap();
+    let check = || {
+        let output = command(folder.path(), &["check"])
+            .env("BAML_HOME", home.path())
+            .output()
+            .expect("run baml");
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    check();
+    let programs = fs::read_dir(home.path().join("cache/macros")).unwrap();
+    let program = programs
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file())
+        .unwrap();
+    let whole = fs::metadata(&program).unwrap().len();
+    for length in [0, whole / 2] {
+        let file = fs::OpenOptions::new().write(true).open(&program).unwrap();
+        file.set_len(length).unwrap();
+        drop(file);
+        check();
+        assert_eq!(fs::metadata(&program).unwrap().len(), whole);
+    }
+}
+
+#[test]
+fn describe_and_codequality_show_what_was_written() {
+    let folder = project(
+        r#"macro function twice(f: ast.Function) -> ast.Item[] {
+    let body = f.body;
+    [f.with_name("made"), f.with_body(quote {
+        let first = $body;
+        let second = $body;
+        first + second
+    })]
+}
+
+/// Doc.
+#[twice]
+function a() -> int {
+    // One.
+    1
+}
+"#,
+    );
+    let printed = text(&run(folder.path(), &["describe", "a"]));
+    assert!(printed.contains("main.baml:12-15"), "{printed}");
+    assert!(
+        printed.contains("/// Doc.\n#[twice]\nfunction a() -> int {\n    1\n}\n"),
+        "{printed}"
+    );
+    let printed = text(&run(folder.path(), &["describe", "made"]));
+    assert!(printed.contains("main.baml:11-11"), "{printed}");
+
+    let output = run(folder.path(), &["codequality", "--output-format", "json"]);
+    let found: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let lines = |list: &str, name: &str| {
+        let list = found[list].as_array().unwrap();
+        let mut names = list
+            .iter()
+            .map(|one| one["name"].as_str().or(one["file"].as_str()));
+        let index = names.position(|one| one.unwrap().ends_with(name)).unwrap();
+        list[index]["lines"].clone()
+    };
+    assert_eq!(lines("functions", "a"), 3);
+    assert_eq!(lines("functions", "made"), 1);
+    assert_eq!(lines("files", "main.baml"), 12);
+}
+
+/// The next message of `baml lsp`, or `None` when it has ended.
+fn read_message(output: &mut impl BufRead) -> Option<serde_json::Value> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        output.read_line(&mut line).ok().filter(|read| *read > 0)?;
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length: ") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    output.read_exact(&mut body).ok()?;
+    Some(serde_json::from_slice(&body).unwrap())
+}
+
+/// `baml lsp`, which is stopped when this is dropped.
+struct Editor {
+    server: std::process::Child,
+    /// The file that is open in it.
+    file: String,
+    version: i32,
+    messages: mpsc::Receiver<serde_json::Value>,
+}
+
+impl Editor {
+    fn open(project: &Path) -> Self {
+        let root = project.canonicalize().unwrap();
+        let mut server = command(&root, &["lsp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("run baml lsp");
+        let mut output = BufReader::new(server.stdout.take().unwrap());
+        let (sender, messages) = mpsc::channel();
+        thread::spawn(move || {
+            while let Some(message) = read_message(&mut output) {
+                if sender.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
+        let mut editor = Self {
+            server,
+            file: uri(&root.join("baml_src/main.baml")),
+            version: 0,
+            messages,
+        };
+        editor.send(serde_json::json!({
+            "id": 1, "method": "initialize",
+            "params": {
+                "processId": null,
+                "capabilities": {},
+                "workspaceFolders": [{ "uri": uri(&root), "name": "macros" }],
+            },
+        }));
+        let reply = editor.messages.recv_timeout(Duration::from_mins(1));
+        assert_eq!(reply.unwrap()["id"], 1);
+        editor.send(serde_json::json!({ "method": "initialized", "params": {} }));
+        editor
+    }
+
+    /// Opens the file with `text`, or changes it to `text`.
+    fn set_text(&mut self, text: &str) {
+        self.version += 1;
+        let method = if self.version == 1 {
+            "textDocument/didOpen"
+        } else {
+            "textDocument/didChange"
+        };
+        // Each reads its own part of this.
+        self.send(serde_json::json!({
+            "method": method,
+            "params": {
+                "textDocument": {
+                    "uri": self.file, "languageId": "baml", "version": self.version, "text": text,
+                },
+                "contentChanges": [{ "text": text }],
+            },
+        }));
+    }
+
+    fn send(&mut self, mut message: serde_json::Value) {
+        message["jsonrpc"] = "2.0".into();
+        let body = message.to_string();
+        let input = self.server.stdin.as_mut().unwrap();
+        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
+    }
+
+    /// Waits until the errors shown are `expected`, each as `line: message`.
+    #[track_caller]
+    fn shows(&self, expected: &[&str]) {
+        let mut last = Vec::new();
+        loop {
+            let message = self
+                .messages
+                .recv_timeout(Duration::from_mins(1))
+                .unwrap_or_else(|_| panic!("expected {expected:?}, and it shows {last:?}"));
+            if message["method"] != "textDocument/publishDiagnostics" {
+                continue;
+            }
+            last = message["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|diagnostic| diagnostic["severity"] == 1)
+                .map(|diagnostic| {
+                    let line = diagnostic["range"]["start"]["line"].as_u64().unwrap() + 1;
+                    let message = diagnostic["message"].as_str().unwrap();
+                    format!("{line}: {}", message.lines().next().unwrap_or_default())
+                })
+                .collect();
+            last.sort();
+            if last == expected {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+#[test]
+fn the_editor_checks_what_macros_make() {
+    let wrong = r#"macro function patch(c: ast.Class) -> ast.Item[] {
+    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
+    [c, ast.Class.new(`${c.name}Patch`, fields)]
+}
+
+#[patch]
+class Order {
+    id: int,
+}
+
+function empty() -> OrderPatch {
+    OrderPatch { id: "none" }
+}
+"#;
+    let folder = project(wrong);
+    let mut editor = Editor::open(folder.path());
+    editor.set_text(wrong);
+    editor.shows(&["12: mismatched types: expected `int | null`, found `\"none\"`"]);
+    editor.set_text(&wrong.replace("\"none\"", "null"));
+    editor.shows(&[]);
+    editor.set_text(&wrong.replace("#[patch]", "#[match_all]"));
+    // It is the reason that `OrderPatch` is missing.
+    editor.shows(&["6: there is no macro `match_all`"]);
+}
+
+#[test]
+fn the_editor_stops_macros_that_never_end() {
+    let folder = project(TICKS);
+    let ticks = folder.path().join("ticks.txt");
+    let mut editor = Editor::open(folder.path());
+    editor.set_text(TICKS);
+    ticks_start(&ticks);
+    editor.set_text(&TICKS.replace(
+        "#[ticks]\nfunction a() -> int { 1 }",
+        "function a() -> int { x }",
+    ));
+    editor.shows(&["9: unresolved name: `x`"]);
+    ticks_end(&ticks);
+    editor.set_text(TICKS);
+    ticks_start(&ticks);
+    drop(editor.server.stdin.take());
+    editor.server.wait().unwrap();
+    ticks_end(&ticks);
+}

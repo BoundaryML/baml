@@ -309,6 +309,14 @@ impl<'db> SemanticIndexBuilder<'db> {
             self.contribute(&f.name, f.name_span, Definition::Function(loc));
         }
 
+        if let (Some(first), Some(last)) = (f.attributes.first(), f.attributes.last()) {
+            self.push_scope(ScopeKind::Block, None, first.span.cover(last.span));
+            let tags_scope = self.current_scope_id().index() as usize;
+            self.index.scopes[tags_scope].owner = Some(ScopeOwner::FunctionTags(loc));
+            self.walk_tag_exprs(&f.attributes, [], &f.tag_exprs);
+            self.pop_scope();
+        }
+
         self.push_item_scope(loc, ScopeKind::Function, Some(f.name.clone()), f.span);
         let scope_id = self.current_scope_id();
         for (idx, param) in f.params.iter().enumerate() {

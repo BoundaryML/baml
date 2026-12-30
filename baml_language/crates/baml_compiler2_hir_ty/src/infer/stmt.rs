@@ -352,9 +352,10 @@ impl InferenceContext<'_> {
     }
 
     /// The written `extends` bounds of a `let type` statement as interface
-    /// constraints. Each is judged like a generic parameter's bound: an
-    /// unresolved name or a `_` reports at the bound, and a type that is not
-    /// an interface (or is `reflect.AnyFunction`) reports and is left out.
+    /// constraints. Each is judged by the rules of a generic parameter's bound:
+    /// an unresolved name, a `_`, or a pin that misses its associated type's
+    /// own bound reports at the bound, and a type that is not an interface (or
+    /// is `reflect.AnyFunction`) reports and is left out.
     pub(super) fn scoped_type_bounds(&mut self, stmt: StmtId) -> Vec<baml_type::Interface> {
         let Some(type_refs) = self.type_refs.stmt_type_binding_bounds.get(&stmt).cloned() else {
             return Vec::new();
@@ -369,32 +370,11 @@ impl InferenceContext<'_> {
                 crate::lower::HolePolicy::Forbidden,
             );
             self.queue_body_lowering_diagnostics(diagnostics);
-            let diagnosed = lowered.contains_error();
-            let lowered = crate::lower::reject_holes(&lowered);
-            match lowered.as_interface() {
-                // As for a generic parameter, the reflection-only function
-                // interface is not a bound.
-                Some(bound)
-                    if bound.name.is_lang_root_type(
-                        self.lang(),
-                        baml_base::LangPackage::Reflect,
-                        "AnyFunction",
-                    ) =>
-                {
-                    self.report_error(
-                        type_ref,
-                        TirTypeError::BuiltinInterfaceNotABound {
-                            interface: bound.name,
-                        },
-                    );
-                }
-                Some(bound) => bounds.push(bound),
-                None if diagnosed => {}
-                None => self.report_error(
-                    type_ref,
-                    TirTypeError::GenericBoundNotInterface { bound: lowered },
-                ),
+            let (bound, errors) = crate::lower::judge_lowered_constraint_head(self.db, &lowered);
+            for error in errors {
+                self.report_error(type_ref, error);
             }
+            bounds.extend(bound);
         }
         bounds
     }
@@ -857,15 +837,10 @@ impl InferenceContext<'_> {
                     self.result.present_types.insert(target, held.clone());
                     held
                 } else if place != target {
-                    // An optional-chain place (`user?.id += 1`) SKIPS on
-                    // null: the op only runs when the chain produces a value,
-                    // so it dispatches on the peeled type. Outside the
-                    // chain's own frame, so the null is removed here; MIR
-                    // reads the place at this type.
-                    let resolved = self.structurally_resolve(&target_ty);
-                    let present = self.remove_null(&resolved);
-                    self.result.present_types.insert(target, present.clone());
-                    present
+                    // An optional-chain place (`user?.id += 1`) SKIPS when a
+                    // link is null, so the op only ever sees the place's own
+                    // type; a nullable field's own null does reach it.
+                    self.result.type_of_expr[&place].clone()
                 } else {
                     target_ty.clone()
                 };
