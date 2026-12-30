@@ -504,9 +504,8 @@ pub fn concrete_member_ambiguity<'db>(
         InterfaceMemberLookup::Found(member) if member.is_method => {
             let iface = match &member.declarer {
                 MemberDeclarer::VirtualMethod { realized, .. } => Some(realized.clone()),
-                MemberDeclarer::ImplMethod { block, .. } => {
-                    crate::impls::impl_ref_interface(db, *block)
-                }
+                MemberDeclarer::ImplMethod { block, .. } => crate::impls::impl_header(db, *block)
+                    .map(|header| header.interface.as_reference().clone()),
                 _ => None,
             };
             if let Some(iface) = iface
@@ -641,7 +640,7 @@ fn lookup_impl_member<'db>(
                             arms: None,
                         });
                         member.declarer = MemberDeclarer::ImplMethod {
-                            block: resolved.block(),
+                            block: resolved.block,
                             func: callable,
                             frame_type_args,
                         };
@@ -678,7 +677,7 @@ fn lookup_impl_member<'db>(
                                         frame_type_args
                                             .extend(implemented.generics.iter().cloned());
                                         MemberDeclarer::ImplMethod {
-                                            block: resolved.block(),
+                                            block: resolved.block,
                                             func: default,
                                             frame_type_args,
                                         }
@@ -699,7 +698,7 @@ fn lookup_impl_member<'db>(
                 // field links live there); mounted rows keep the
                 // interface view.
                 member.declarer = match member.declarer {
-                    field @ MemberDeclarer::VirtualField { .. } => match resolved.block() {
+                    field @ MemberDeclarer::VirtualField { .. } => match resolved.block {
                         DeclRef::Source(block) => MemberDeclarer::ImplField {
                             block: DeclRef::Source(block),
                         },

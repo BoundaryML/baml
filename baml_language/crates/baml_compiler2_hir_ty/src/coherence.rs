@@ -25,7 +25,7 @@ use baml_type::{
 };
 
 use crate::{
-    impls::{BoundCheck, ImplFacts, ImplHeader, impl_facts, package_impl_locs},
+    impls::{BoundCheck, ImplHeader, impl_facts, package_impl_locs},
     interfaces::{impl_data_source_map, normalized_alias_map},
 };
 
@@ -199,7 +199,7 @@ fn package_impls_with_spans(
         .iter()
         .filter_map(|&loc| {
             Some(PreparedImpl {
-                header: &impl_facts(db, loc).resolved()?.header,
+                header: impl_facts(db, loc).resolved()?,
                 span: impl_data_source_map(db, loc).impl_span,
                 is_default: baml_compiler2_hir::item_data::impl_block_data(db, loc).is_default,
             })
@@ -218,7 +218,7 @@ struct PreparedImpl<'db> {
 pub fn source_mounted_impl_conflict(
     db: &dyn baml_compiler2_hir::Db,
     source_package: baml_base::SourceRoot,
-    source: &ImplFacts<'_>,
+    source: &ImplHeader,
     mounted: &crate::package_interface::ExportedImpl,
 ) -> Overlap {
     let mounted = crate::impls::exported_impl_facts(mounted);
@@ -226,7 +226,7 @@ pub fn source_mounted_impl_conflict(
         return Overlap::No;
     }
     let aliases = normalized_alias_map(db, source_package);
-    impls_conflict(db, &source.header, &mounted, aliases)
+    impls_conflict(db, source, &mounted, aliases)
 }
 
 /// Whether two impls of one interface conflict (overlap with no

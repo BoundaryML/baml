@@ -458,10 +458,7 @@ impl<'db> InferenceContext<'db> {
         for resolved in crate::impls::impls_for_type(db, pkg.root, &self_ty) {
             // Field links are source data (an interface with fields is
             // implemented in-body, so the block is in this compilation).
-            let crate::impls::ResolvedImplFacts::Source {
-                block: impl_loc, ..
-            } = resolved.facts
-            else {
+            let baml_compiler2_hir::loc::DeclRef::Source(impl_loc) = resolved.block else {
                 continue;
             };
             let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);

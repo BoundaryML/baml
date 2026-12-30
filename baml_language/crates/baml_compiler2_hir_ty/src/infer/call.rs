@@ -913,10 +913,9 @@ impl<'db> InferenceContext<'db> {
                 crate::method_resolution::InterfaceMemberLookup::NotFound => {}
             }
             // The var-carrying probe resolves through an impl candidate
-            // whose block loc `ImplFacts` does not carry yet, so its
+            // whose block it does not say, so its
             // declarer would mislabel concrete dispatch as virtual -
-            // no recorded entry rather than a wrong one (S16 follow-up:
-            // thread the block loc through `ImplFacts`).
+            // no recorded entry rather than a wrong one.
             if resolved.has_infer()
                 && let Some(interface_member) = self.probe_impl_member(&resolved, member, call)
             {

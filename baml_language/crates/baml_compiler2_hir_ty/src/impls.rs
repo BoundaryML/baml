@@ -32,7 +32,10 @@
 //! match's bindings, where an unbound impl param is unreachable, never a
 //! stand-in type.
 
-use baml_compiler2_hir::{loc::ImplLoc, package::lang_roots};
+use baml_compiler2_hir::{
+    loc::{DeclRef, ImplLoc},
+    package::lang_roots,
+};
 use baml_type::{
     DeclName, Name, ParamTy,
     interned::{
@@ -43,7 +46,8 @@ use baml_type::{
 use rustc_hash::FxHashMap;
 
 use crate::extern_loc::{
-    ExternImplLoc, exported_impl_identity, extern_impl_block, extern_impl_facts, extern_impl_method,
+    FunctionRef, ImplRef, InterfaceRef, exported_impl_identity, extern_impl_block,
+    extern_impl_facts, extern_impl_method,
 };
 
 /// Recursion budget for verifying blanket bounds: a bounded blanket can
@@ -143,28 +147,22 @@ fn subject_head_is_implementor_with(
     head.is_valid_impl_subject()
 }
 
-/// One impl's resolution-relevant facts, normalized to the free shape.
+/// What selection reads of one implementation, in the free shape every block
+/// normalizes to, wherever it is declared.
 ///
-/// Declaration-side data in the CLOSED interned vocabulary
-/// ([`ClosedTy`] / [`ClosedInterface`]): lowering
-/// rejects holes and never sees inference, so these values provably carry
-/// no inference variables — and saying so in the type serves both sides.
-/// The MATCHER, which is the hot consumer and speaks interned, reads them
-/// free through `Deref`; the cold plain consumers (coherence, export, IDE)
-/// convert with a TOTAL `to_plain()`, so no boundary re-derives the
-/// closedness with an `unreachable!`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImplFacts<'db> {
-    pub header: ImplHeader,
-    pub methods: Vec<baml_compiler2_hir::loc::FunctionLoc<'db>>,
-}
-
-impl std::ops::Deref for ImplFacts<'_> {
-    type Target = ImplHeader;
-
-    fn deref(&self) -> &ImplHeader {
-        &self.header
-    }
+/// The types are closed: lowering rejects holes and never sees inference. The
+/// matcher reads them interned; a plain consumer converts with a total
+/// `to_plain()`.
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub struct ImplHeader {
+    pub interface: ClosedInterface,
+    pub for_ty_pattern: ClosedTy,
+    /// The impl's own generic params with their CONJUNCTIVE bounds (each
+    /// bound an interface reference).
+    pub generic_params: Vec<(ParamTy, Vec<ClosedInterface>)>,
+    /// What the block binds; an omitted member takes the interface's default
+    /// ([`resolved_pin`]).
+    pub associated_types: Vec<(Name, ClosedTy)>,
 }
 
 /// Implement retention safety for query results that own their data and
@@ -178,14 +176,12 @@ macro_rules! owned_salsa_value {
     };
 }
 
-owned_salsa_value!(ImplFacts);
-
 /// One impl block's header resolution — THE single decision point for
 /// header validity. The resolution substrate reads it through
 /// [`Self::resolved`]; the E0135 diagnostic renders [`Self::Poisoned`]'s
 /// very list — so the two can never drift.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ImplHeaderResolution<'db> {
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub enum ImplHeaderResolution {
     /// Resolving the block asks for the block itself, as
     /// `type Item = (A as Source).Item` in `A`'s own `Source` block does.
     /// `impl_data` reports it.
@@ -222,19 +218,19 @@ pub enum ImplHeaderResolution<'db> {
         target: baml_type::Ty,
         /// The header's facts, with `for_ty_pattern` REPLACED by the Error
         /// sentinel. Kept so the IDE can still describe the block (its
-        /// interface, methods, bindings); withheld from selection through
+        /// interface, bindings); withheld from selection through
         /// [`Self::resolved`], which is what keeps an uninhabitable subject
         /// out of dispatch and coherence.
-        facts: ImplFacts<'db>,
+        facts: ImplHeader,
     },
-    Resolved(ImplFacts<'db>),
+    Resolved(ImplHeader),
 }
 
-impl<'db> ImplHeaderResolution<'db> {
+impl ImplHeaderResolution {
     /// The facts, when the header resolved cleanly — the SELECTION surface.
     /// A header that carries its own rejection answers `None`, so no
     /// resolver, dispatch path, or coherence check can see it.
-    pub fn resolved(&self) -> Option<&ImplFacts<'db>> {
+    pub fn resolved(&self) -> Option<&ImplHeader> {
         match self {
             Self::Resolved(facts) => Some(facts),
             Self::Cyclic
@@ -249,7 +245,7 @@ impl<'db> ImplHeaderResolution<'db> {
     /// select it. A rejected subject reads as the Error sentinel, so a
     /// consumer that does inspect the type sees a diagnosed value rather
     /// than a subject no value inhabits.
-    pub fn for_display(&self) -> Option<&ImplFacts<'db>> {
+    pub fn for_display(&self) -> Option<&ImplHeader> {
         match self {
             Self::Resolved(facts) | Self::NotImplementor { facts, .. } => Some(facts),
             Self::Cyclic | Self::Unresolved | Self::Poisoned { .. } => None,
@@ -257,13 +253,11 @@ impl<'db> ImplHeaderResolution<'db> {
     }
 }
 
-owned_salsa_value!(ImplHeaderResolution);
-
 fn impl_facts_cycle_result<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
     _block: ImplLoc<'db>,
-) -> ImplHeaderResolution<'db> {
+) -> ImplHeaderResolution {
     ImplHeaderResolution::Cyclic
 }
 
@@ -273,7 +267,7 @@ fn impl_facts_cycle_result<'db>(
 pub fn impl_facts<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
-) -> ImplHeaderResolution<'db> {
+) -> ImplHeaderResolution {
     let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
     let file = block.file(db);
 
@@ -397,22 +391,18 @@ pub fn impl_facts<'db>(
         .collect()
     };
 
-    let facts = ImplFacts {
-        header: ImplHeader {
-            interface,
-            for_ty_pattern,
-            generic_params: params
-                .into_iter()
-                .zip(param_bounds.iter().map(|bounds| {
-                    bounds
-                        .iter()
-                        .map(ClosedInterface::from_constraint)
-                        .collect::<Vec<_>>()
-                }))
-                .collect(),
-            associated_types,
-        },
-        methods: data.methods.clone(),
+    let facts = ImplHeader {
+        interface,
+        for_ty_pattern,
+        generic_params: params
+            .into_iter()
+            .zip(param_bounds)
+            .map(|(param, bounds)| {
+                let bounds = bounds.iter().map(ClosedInterface::from_constraint);
+                (param, bounds.collect())
+            })
+            .collect(),
+        associated_types,
     };
     match not_implementor {
         Some(target) => ImplHeaderResolution::NotImplementor { target, facts },
@@ -477,61 +467,34 @@ pub fn impls_naming_interface<'db>(
     out
 }
 
-/// The fact-poor equality context (TIR's `AliasEquivCtx`): aliases and
-/// enum variants only. Everything else answers the conservative default,
-/// which is both sufficient (matching is invariant equality) and the
-/// termination argument (a fact-rich context would let the matcher
-/// re-enter the resolver that called it).
-pub(crate) struct AliasOnlyFacts<'db> {
-    db: &'db dyn baml_compiler2_hir::Db,
-    memoized: Option<crate::facts::Facts<'db>>,
-}
+/// The fact-poor equality context: aliases and enum variants only. Everything
+/// else answers the conservative default, which is both sufficient (matching
+/// is invariant equality) and the termination argument (a fact-rich context
+/// would let the matcher re-enter the resolver that called it).
+///
+/// It memoizes the rows it reads, so it must not outlive one query execution:
+/// it would serve them from a stale revision and suppress the dependency reads
+/// a later execution needs.
+pub(crate) struct AliasOnlyFacts<'db>(crate::facts::Facts<'db>);
 
 impl<'db> AliasOnlyFacts<'db> {
-    /// A one-shot alias/enum context. Use [`Self::memoized`] when the same
-    /// context spans a candidate scan and will see repeated type heads.
     pub(crate) fn new(db: &'db dyn baml_compiler2_hir::Db) -> AliasOnlyFacts<'db> {
-        AliasOnlyFacts { db, memoized: None }
-    }
-
-    /// A scan-local alias/enum context. A memo must not outlive one query
-    /// execution - it would serve rows from a stale revision and suppress the
-    /// dependency reads a later execution needs.
-    fn memoized(db: &'db dyn baml_compiler2_hir::Db) -> AliasOnlyFacts<'db> {
-        AliasOnlyFacts {
-            db,
-            memoized: Some(crate::facts::Facts::judging(
-                db,
-                rustc_hash::FxHashMap::default(),
-            )),
-        }
+        AliasOnlyFacts(crate::facts::Facts::judging(db, FxHashMap::default()))
     }
 }
 
 impl TypeContext for AliasOnlyFacts<'_> {
     fn well_known(&self, head: baml_type::normalize::WellKnownHead) -> Option<DeclName> {
-        baml_type::normalize::well_known_decl(
-            baml_compiler2_hir::package::lang_roots(self.db),
-            head,
-        )
+        self.0.well_known(head)
     }
     fn alias_def(&self, name: &DeclName) -> Option<baml_type::Ty> {
-        self.memoized.as_ref().map_or_else(
-            || crate::facts::uncached_alias_def(self.db, name),
-            |facts| facts.alias_def(name),
-        )
+        self.0.alias_def(name)
     }
     fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, baml_type::Ty)> {
-        self.memoized.as_ref().map_or_else(
-            || crate::facts::uncached_generic_alias_template(self.db, name),
-            |facts| facts.generic_alias_template(name),
-        )
+        self.0.generic_alias_template(name)
     }
     fn enum_variants(&self, name: &DeclName) -> Option<Vec<Name>> {
-        self.memoized.as_ref().map_or_else(
-            || crate::facts::uncached_enum_variants(self.db, name),
-            |facts| facts.enum_variants(name),
-        )
+        self.0.enum_variants(name)
     }
     fn implements_interface(&self, _: &baml_type::Ty, _: &baml_type::Interface) -> bool {
         false
@@ -560,120 +523,43 @@ impl TypeContext for AliasOnlyFacts<'_> {
     }
 }
 
-/// Resolution-relevant impl facts in a location-free shape shared by source
-/// blocks ([`ImplFacts`]) and mounted export rows. Closed for the same
-/// reason as [`ImplFacts`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImplHeader {
-    pub interface: baml_type::interned::ClosedInterface,
-    pub for_ty_pattern: baml_type::interned::ClosedTy,
-    /// The impl's own generic params with their CONJUNCTIVE bounds (each
-    /// bound an interface reference).
-    pub generic_params: Vec<(ParamTy, Vec<baml_type::interned::ClosedInterface>)>,
-    pub associated_types: Vec<(Name, baml_type::interned::ClosedTy)>,
-}
-
-/// A resolved impl's identity WITH its facts, split once by where it is
-/// declared: the two lanes carry different fact payloads, so the block and
-/// the facts that describe it travel together and cannot disagree.
-#[derive(Clone, PartialEq)]
-pub enum ResolvedImplFacts<'db> {
-    /// A source block and its lowered facts.
-    Source {
-        block: ImplLoc<'db>,
-        facts: &'db ImplFacts<'db>,
-    },
-    /// An exported impl row of a package served from its interface — a
-    /// runtime mount and the precompiled stdlib alike: its identity is the
-    /// block, and its provided methods mint through it. Its facts are
-    /// re-hydrated through the tracked [`extern_impl_facts`] and borrowed —
-    /// the memoized candidate entry stays fact-free, as for Source.
-    External {
-        block: ExternImplLoc<'db>,
-        facts: &'db ImplHeader,
-    },
-}
-
-impl<'db> ResolvedImplFacts<'db> {
-    /// The header these facts carry, wherever the block is declared.
-    fn header(self) -> &'db ImplHeader {
-        match self {
-            Self::Source { facts, .. } => facts,
-            Self::External { facts, .. } => facts,
-        }
-    }
-
-    /// The block these facts describe, wherever it is declared.
-    pub fn block(&self) -> crate::extern_loc::ImplRef<'db> {
-        match self {
-            Self::Source { block, .. } => baml_compiler2_hir::loc::DeclRef::Source(*block),
-            Self::External { block, .. } => baml_compiler2_hir::loc::DeclRef::External(*block),
-        }
-    }
-
-    /// Look up a method explicitly provided by this impl block (source or mounted).
-    pub fn provided_method(
-        &self,
-        db: &'db dyn baml_compiler2_hir::Db,
-        name: &Name,
-    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
-        match self {
-            Self::Source { facts, .. } => facts
-                .methods
-                .iter()
-                .copied()
-                .find(|&method| {
-                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
-                })
-                .map(baml_compiler2_hir::loc::DeclRef::Source),
-            Self::External { block, .. } => {
-                extern_impl_method(db, *block, name).map(baml_compiler2_hir::loc::DeclRef::External)
-            }
-        }
-    }
-}
-
-impl std::ops::Deref for ResolvedImplFacts<'_> {
-    type Target = ImplHeader;
-
-    fn deref(&self) -> &ImplHeader {
-        match self {
-            Self::Source { facts, .. } => facts,
-            Self::External { facts, .. } => facts,
-        }
-    }
-}
-
 /// One resolved impl plus the generic instantiation the match pinned.
 #[derive(Clone, PartialEq)]
 pub struct ResolvedImpl<'db> {
-    pub facts: ResolvedImplFacts<'db>,
+    pub block: ImplRef<'db>,
+    pub facts: &'db ImplHeader,
     pub bindings: FxHashMap<ParamTy, Ty>,
 }
 
 /// A memoized candidate: the impl's identity and the match's bindings.
-/// Deliberately fact-free: source facts are Salsa-derived and must be
-/// re-hydrated by `impls_for_type` so the caller records their live query
-/// dependency rather than retaining a stale borrowed result here; an
-/// exported row's facts re-hydrate through the tracked
-/// [`extern_impl_facts`].
+/// Deliberately without the header: a reader fetches it ([`impl_header`]), so
+/// that it records its own dependency on it.
 #[derive(Clone, PartialEq)]
 struct CachedResolvedImpl<'db> {
-    block: crate::extern_loc::ImplRef<'db>,
+    block: ImplRef<'db>,
     bindings: FxHashMap<ParamTy, Ty>,
 }
 
-// SAFETY: This type owns its data. Its database lifetime only appears
-// in Salsa identities; it contains no references into query storage.
-#[allow(unsafe_code)]
-unsafe impl salsa::SalsaValue for CachedResolvedImpl<'_> {}
+owned_salsa_value!(CachedResolvedImpl);
 
-impl ResolvedImpl<'_> {
+/// The function named `name` among a source block's own.
+fn source_block_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ImplLoc<'db>,
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    baml_compiler2_hir::item_data::impl_block_data(db, block)
+        .methods
+        .iter()
+        .copied()
+        .find(|&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
+        .map(DeclRef::Source)
+}
+
+impl<'db> ResolvedImpl<'db> {
     /// The interface this impl provides, realized through the match's
-    /// bindings. Associated members carry only what the HEADER wrote -
-    /// block-level `type X = ...` bindings and defaults resolve
-    /// per-member (`resolved_pin`); [`Self::implemented_view`] is the
-    /// complete spelling.
+    /// bindings. Associated members are not part of it: `resolved_pin`
+    /// resolves one, [`Self::implemented_view`] all of them.
     pub fn implemented(&self) -> InferInterface {
         self.facts
             .interface
@@ -692,36 +578,16 @@ impl ResolvedImpl<'_> {
         self_ty: &Ty,
     ) -> InferInterface {
         let header = self.implemented();
-        let declared: Vec<baml_type::Name> = {
-            match crate::facts::definition_of(db, &header.name) {
-                Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => {
-                    baml_compiler2_hir::item_data::interface_data(db, loc)
-                        .associated_types
-                        .iter()
-                        .map(|assoc| assoc.name.clone())
-                        .collect()
-                }
-                _ => match crate::package_interface::mounted_type_row(db, &header.name) {
-                    Some(crate::package_interface::ExportedType::Interface {
-                        associated_types,
-                        ..
-                    }) => associated_types
-                        .iter()
-                        .map(|assoc| assoc.name.clone())
-                        .collect(),
-                    _ => return header,
-                },
-            }
+        let Some(interface) = crate::layout::interface_ref_of(db, &header.name) else {
+            return header;
         };
-        let associated_types = declared
+        let associated_types = crate::layout::interface_assoc_names(db, interface)
             .into_iter()
             .filter_map(|member| resolved_pin(db, self, self_ty, &member).map(|pin| (member, pin)))
             .collect();
-        InferInterface::new(header.name.clone(), header.generics, associated_types)
+        InferInterface::new(header.name, header.generics, associated_types)
     }
-}
 
-impl<'db> ResolvedImpl<'db> {
     /// What this impl PROVIDES for method `name` — the function that runs
     /// when the impl matches. `None` means the block leaves the method to
     /// the interface's default body (Rust-trait semantics: an impl provides
@@ -730,13 +596,11 @@ impl<'db> ResolvedImpl<'db> {
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
         name: &Name,
-    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
-        self.facts.provided_method(db, name)
-    }
-
-    /// The block this impl is, wherever it is declared.
-    pub fn block(&self) -> crate::extern_loc::ImplRef<'db> {
-        self.facts.block()
+    ) -> Option<FunctionRef<'db>> {
+        match self.block {
+            DeclRef::Source(block) => source_block_method(db, block, name),
+            DeclRef::External(block) => extern_impl_method(db, block, name).map(DeclRef::External),
+        }
     }
 
     /// The impl's generic params realized through the match, in
@@ -764,7 +628,7 @@ impl<'db> ResolvedImpl<'db> {
         db: &'db dyn baml_compiler2_hir::Db,
         self_ty: &Ty,
         name: &Name,
-    ) -> Option<(crate::extern_loc::FunctionRef<'db>, Vec<Ty>)> {
+    ) -> Option<(FunctionRef<'db>, Vec<Ty>)> {
         if let Some(provided) = self.provided_method(db, name) {
             return Some((provided, self.realized_frame()));
         }
@@ -784,12 +648,12 @@ pub fn interface_default_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: &DeclName,
     name: &Name,
-) -> Option<crate::extern_loc::FunctionRef<'db>> {
+) -> Option<FunctionRef<'db>> {
     let Some(baml_compiler2_hir::contributions::Definition::Interface(source)) =
         crate::facts::definition_of(db, interface)
     else {
         return crate::extern_loc::extern_interface_default(db, interface, name)
-            .map(baml_compiler2_hir::loc::DeclRef::External);
+            .map(DeclRef::External);
     };
     baml_compiler2_hir::item_data::interface_data(db, source)
         .methods
@@ -799,7 +663,7 @@ pub fn interface_default_body<'db>(
             baml_compiler2_hir::item_data::function_data(db, method).name == *name
                 && baml_compiler2_hir::item_data::function_has_body(db, method)
         })
-        .map(baml_compiler2_hir::loc::DeclRef::Source)
+        .map(DeclRef::Source)
 }
 
 /// The realized value of associated `member` under a resolved impl: the
@@ -823,63 +687,57 @@ pub(crate) fn resolved_pin(
     realized_assoc_default(db, &resolved.implemented(), self_ty, member)
 }
 
-/// The interface's declared DEFAULT for `member`, realized at a use site:
-/// `Self` = `self_ty` and the interface's generic parameters via the shared
-/// positional instantiation `[Self, args..]` (associated types are not
-/// slots; a Self-referencing default like `type Items
-/// = Self.Item[]` becomes a projection on `self_ty` that the canonical
-/// walk re-reduces, fuel-bounded). This implements the spec's
-/// fill-at-reference rule ("associated types with defaults may be omitted
-/// and will use said defaults") - deliberately BROADER than rustc, where
-/// a rigid projection never reduces to a trait-definition default; in
-/// BAML the written reference itself fixes omitted defaulted members.
+/// The interface's declared DEFAULT for `member`, realized at a use site
+/// ([`realize_declared`]). A Self-referencing default like `type Items =
+/// Self.Item[]` becomes a projection on `self_ty` that the canonical walk
+/// re-reduces, fuel-bounded. This implements the spec's fill-at-reference rule
+/// ("associated types with defaults may be omitted and will use said
+/// defaults") - deliberately BROADER than rustc, where a rigid projection
+/// never reduces to a trait-definition default; in BAML the written reference
+/// itself fixes omitted defaulted members.
 pub(crate) fn realized_assoc_default(
     db: &dyn baml_compiler2_hir::Db,
     target: &InferInterface,
     self_ty: &Ty,
     member: &Name,
 ) -> Option<Ty> {
-    if let Some(crate::package_interface::ExportedType::Interface {
-        generic_params,
-        associated_types,
-        ..
-    }) = crate::package_interface::mounted_type_row(db, &target.name)
-    {
-        let default = associated_types
-            .iter()
-            .find(|assoc| &assoc.name == member)?
-            .default
-            .as_ref()?;
-        let instantiation = crate::method_resolution::interface_instantiation(
-            self_ty,
-            target,
-            generic_params.len(),
-        )?;
-        return Some(crate::lower::substitute_params(
-            &Ty::from_plain(default),
-            &instantiation,
-        ));
-    }
-    let (interface, data) = assoc_realization_env(db, target)?;
-    let lowered = crate::lower::interface_assoc_default(db, interface, member.clone())
-        .0
-        .as_ref()?;
-    let instantiation = crate::method_resolution::interface_instantiation(
-        self_ty,
-        target,
-        data.generic_params.len(),
-    )?;
-    // Declaration-side lowering is plain now; the engine's substitution
-    // ingests it (plain→interned, the total direction).
-    Some(crate::lower::substitute_params(
-        &interned_ty(lowered),
-        &instantiation,
-    ))
+    realize_declared(db, target, self_ty, |interface| {
+        crate::layout::interface_assoc_default(db, interface, member)
+    })
 }
 
 /// The declared BOUND of `member` (`type member extends J`), realized at
 /// the reference - rustc's `explicit_item_bounds` instantiated: what a
 /// still-symbolic projection is provable against.
+pub(crate) fn realized_assoc_bound(
+    db: &dyn baml_compiler2_hir::Db,
+    target: &InferInterface,
+    self_ty: &Ty,
+    member: &Name,
+) -> Option<Ty> {
+    realize_declared(db, target, self_ty, |interface| {
+        crate::layout::interface_assoc_bound(db, interface, member)
+    })
+}
+
+/// A type `target`'s declaration writes, read at the reference: `self_ty` for
+/// `Self` and `target`'s arguments for the interface's parameters.
+fn realize_declared(
+    db: &dyn baml_compiler2_hir::Db,
+    target: &InferInterface,
+    self_ty: &Ty,
+    declared: impl FnOnce(InterfaceRef<'_>) -> Option<baml_type::Ty>,
+) -> Option<Ty> {
+    let interface = crate::layout::interface_ref_of(db, &target.name)?;
+    let declared = declared(interface)?;
+    let arity = crate::layout::interface_arity(db, interface);
+    let instantiation = crate::method_resolution::interface_instantiation(self_ty, target, arity)?;
+    Some(crate::lower::substitute_params(
+        &interned_ty(&declared),
+        &instantiation,
+    ))
+}
+
 /// Equivalence over matcher values: both sides close (the entry gates
 /// reject open goals; patterns/pins are declaration-side), so an open
 /// operand slipping through matches NOTHING — fail closed, never a
@@ -914,77 +772,6 @@ pub(crate) fn realized_assoc_bound_plain(
             .unwrap_or_else(|_| unreachable!("closed inputs realize to a closed bound"))
             .to_plain(),
     )
-}
-
-pub(crate) fn realized_assoc_bound(
-    db: &dyn baml_compiler2_hir::Db,
-    target: &InferInterface,
-    self_ty: &Ty,
-    member: &Name,
-) -> Option<Ty> {
-    if let Some(crate::package_interface::ExportedType::Interface {
-        generic_params,
-        associated_types,
-        ..
-    }) = crate::package_interface::mounted_type_row(db, &target.name)
-    {
-        let bound = associated_types
-            .iter()
-            .find(|assoc| &assoc.name == member)?
-            .bound
-            .as_ref()?;
-        let instantiation = crate::method_resolution::interface_instantiation(
-            self_ty,
-            target,
-            generic_params.len(),
-        )?;
-        let bound_ty = Ty::intern(InferTy::Interface(
-            bound.name.clone(),
-            bound.generics.iter().map(Ty::from_plain).collect(),
-            bound
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), Ty::from_plain(ty)))
-                .collect(),
-        ));
-        return Some(crate::lower::substitute_params(&bound_ty, &instantiation));
-    }
-    let (interface, data) = assoc_realization_env(db, target)?;
-    let lowered = crate::lower::interface_assoc_bound(db, interface, member.clone())
-        .0
-        .as_ref()?;
-    let instantiation = crate::method_resolution::interface_instantiation(
-        self_ty,
-        target,
-        data.generic_params.len(),
-    )?;
-    // Declaration-side lowering is plain now; the engine's substitution
-    // ingests it (plain→interned, the total direction).
-    Some(crate::lower::substitute_params(
-        &interned_ty(lowered),
-        &instantiation,
-    ))
-}
-
-/// The interface definition and its data for a realization. Arity is NOT
-/// judged here: every caller proceeds into
-/// [`crate::method_resolution::interface_instantiation`], which owns the
-/// single arity gate (and its construction-bug assert).
-fn assoc_realization_env<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    target: &InferInterface,
-) -> Option<(
-    baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    &'db baml_compiler2_hir::item_data::InterfaceData<'db>,
-)> {
-    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
-    let Some(baml_compiler2_hir::contributions::Definition::Interface(interface)) =
-        facts.definition_of(&target.name)
-    else {
-        return None;
-    };
-    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    Some((interface, data))
 }
 
 /// Every impl an admissible `concrete` type matches, across every package
@@ -1131,10 +918,12 @@ pub fn impls_for_type<'db>(
         return impls_for_type(db, viewer, &baml_type::Ty::Enum(name.clone()));
     }
     let key = ImplTypeKey::new(db, viewer, concrete.clone());
-    let implementations: Vec<_> = impls_for_type_cached(db, key)
+    impls_for_type_cached(db, key)
         .iter()
         .map(|cached| ResolvedImpl {
-            facts: matched_impl_facts(db, cached.block),
+            block: cached.block,
+            facts: impl_header(db, cached.block)
+                .unwrap_or_else(|| unreachable!("a matched impl's header resolved")),
             bindings: cached.bindings.clone(),
         })
         .filter(|resolved| {
@@ -1149,8 +938,7 @@ pub fn impls_for_type<'db>(
             // arguments and never touches the name.
             provides_concrete_members(lang_roots(db), &resolved.facts.interface.name)
         })
-        .collect();
-    implementations
+        .collect()
 }
 
 /// Whether an implemented interface contributes members to an unqualified
@@ -1255,7 +1043,7 @@ fn impls_for_type_cached<'db>(
     if concrete.has_error() {
         return Vec::new();
     }
-    let eq = AliasOnlyFacts::memoized(db);
+    let eq = AliasOnlyFacts::new(db);
     let concrete = expand_alias_head(&concrete, &eq);
     let concrete_head = ImplForHead::of(&concrete);
     let mut out = Vec::new();
@@ -1263,7 +1051,7 @@ fn impls_for_type_cached<'db>(
         // `package_impl_index` visits every source & mounted impl in `package`,
         // preserving full Salsa invalidation dependencies while narrowing the
         // candidate scan to matching concrete heads + wildcard/blanket impls.
-        for facts in package_impl_candidates(db, package, None, concrete_head.as_ref()) {
+        for (block, facts) in package_impl_candidates(db, package, None, concrete_head.as_ref()) {
             let pattern = expand_alias_head(&facts.for_ty_pattern, &eq);
             let pattern_has_typevar = pattern.has_typevar();
             if !pattern_has_typevar && !eq_admitted(&pattern, &concrete, &eq) {
@@ -1291,7 +1079,7 @@ fn impls_for_type_cached<'db>(
             if bounds_hold(
                 db,
                 RigidBounds::Assume,
-                &facts,
+                facts,
                 &bindings,
                 BLANKET_IMPL_BOUND_DEPTH,
                 &mut Vec::new(),
@@ -1299,38 +1087,12 @@ fn impls_for_type_cached<'db>(
             {
                 continue;
             }
-            // The skip the doc comment describes: an implemented
-            // interface still mentioning UNBOUND impl params is
-            // undetermined by the receiver. Checked on the PATTERN side
-            // (pre-substitution), so receiver-supplied rigid vars -
-            // which are the body's own frame, legal in its inference -
-            // never trip it even when their `ParamTy` identity shadows
-            // an impl param's.
-            let undetermined = |ty: &Ty| !pattern_fully_bound(ty, &params, &bindings);
-            if facts.interface.generics.iter().any(&undetermined)
-                || facts
-                    .interface
-                    .associated_types
-                    .iter()
-                    .any(|(_, ty)| undetermined(ty))
-                || params.iter().any(|param| !bindings.contains_key(param))
-            {
+            // The receiver leaves a parameter undetermined, so only a goal that
+            // names the interface can select this impl.
+            if params.iter().any(|param| !bindings.contains_key(param)) {
                 continue;
             }
-            // Every accepted candidate binds its FULL declared frame:
-            // `impl_facts` poisons a phantom-param header at resolution
-            // (E0135's impls never produce facts), and the guard above
-            // skipped candidates whose params only the interface goal could
-            // bind. Pinned because `ResolvedImpl::realized_frame` realizes the frame
-            // with `unreachable!` on an absent binding.
-            debug_assert!(
-                params.iter().all(|param| bindings.contains_key(param)),
-                "accepted impl candidate left a declared generic unbound"
-            );
-            out.push(CachedResolvedImpl {
-                block: facts.block(),
-                bindings,
-            });
+            out.push(CachedResolvedImpl { block, bindings });
         }
     }
     out
@@ -1406,7 +1168,7 @@ struct PackageImplIndex<'db> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IndexedImpl<'db> {
-    block: crate::extern_loc::ImplRef<'db>,
+    block: ImplRef<'db>,
     /// `None` where only lowering can tell: an alias, a type parameter, a
     /// projection, an unresolved path.
     interface: Option<DeclName>,
@@ -1487,7 +1249,7 @@ fn index_source_impl<'db>(
         },
     };
     IndexedImpl {
-        block: baml_compiler2_hir::loc::DeclRef::Source(block),
+        block: DeclRef::Source(block),
         interface,
         for_head,
     }
@@ -1519,7 +1281,7 @@ fn package_impl_index<'db>(
                 .unwrap_or_else(|| unreachable!("an exported impl row mints its block"));
             let facts = extern_impl_facts(db, block);
             IndexedImpl {
-                block: baml_compiler2_hir::loc::DeclRef::External(block),
+                block: DeclRef::External(block),
                 interface: Some(facts.interface.name.clone()),
                 for_head: ImplForHead::of(&facts.for_ty_pattern),
             }
@@ -1551,26 +1313,19 @@ fn package_impl_index<'db>(
     }
 }
 
-/// Re-hydrates an indexed [`ImplRef`] into [`ResolvedImplFacts`] lazily,
-/// skipping source impls whose headers failed validation (unresolved, poisoned,
-/// or non-implementor) and recording live Salsa dependencies on matched impls.
-fn rehydrate_indexed_impl<'db>(
+/// The header of `block`, wherever it is declared; `None` for a source block
+/// whose header is rejected, which nothing may select.
+pub(crate) fn impl_header<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    block: crate::extern_loc::ImplRef<'db>,
-) -> Option<ResolvedImplFacts<'db>> {
+    block: ImplRef<'db>,
+) -> Option<&'db ImplHeader> {
     match block {
-        baml_compiler2_hir::loc::DeclRef::Source(block) => {
-            let facts = impl_facts(db, block).resolved()?;
-            Some(ResolvedImplFacts::Source { block, facts })
-        }
-        baml_compiler2_hir::loc::DeclRef::External(block) => Some(ResolvedImplFacts::External {
-            block,
-            facts: extern_impl_facts(db, block),
-        }),
+        DeclRef::Source(block) => impl_facts(db, block).resolved(),
+        DeclRef::External(block) => Some(extern_impl_facts(db, block)),
     }
 }
 
-/// The facts of the blocks in `package` that may implement `interface` (any,
+/// The blocks in `package`, with their headers, that may implement `interface` (any,
 /// for `None`) for a type with this head (any, for `None`), in declaration
 /// order.
 fn package_impl_candidates<'db>(
@@ -1578,7 +1333,7 @@ fn package_impl_candidates<'db>(
     package: baml_base::SourceRoot,
     interface: Option<&DeclName>,
     for_head: Option<&ImplForHead>,
-) -> impl Iterator<Item = ResolvedImplFacts<'db>> {
+) -> impl Iterator<Item = (ImplRef<'db>, &'db ImplHeader)> {
     let index = package_impl_index(db, package);
     let positions = interface.map(|interface| {
         index
@@ -1594,7 +1349,7 @@ fn package_impl_candidates<'db>(
             (Some(have), Some(want)) => have == want,
             _ => true,
         })
-        .filter_map(move |indexed| rehydrate_indexed_impl(db, indexed.block))
+        .filter_map(move |indexed| Some((indexed.block, impl_header(db, indexed.block)?)))
 }
 
 pub(crate) fn exported_impl_facts(row: &crate::package_interface::ExportedImpl) -> ImplHeader {
@@ -1641,7 +1396,7 @@ pub(crate) fn impl_candidates<'db>(
     roots
         .into_iter()
         .flat_map(|package| package_impl_candidates(db, package, Some(interface), for_head))
-        .map(ResolvedImplFacts::header)
+        .map(|(_, header)| header)
         .filter(|header| header.interface.name == *interface)
         .collect()
 }
@@ -1656,7 +1411,7 @@ pub(crate) fn visible_impls<'db>(
     baml_compiler2_hir::package::visible_packages(db, viewer)
         .iter()
         .flat_map(move |&package| package_impl_candidates(db, package, None, for_head))
-        .map(ResolvedImplFacts::header)
+        .map(|(_, header)| header)
 }
 
 /// Whether `name` is the stdlib's `baml.json.json`, never a user alias with
@@ -1696,19 +1451,12 @@ impl<'db> DefaultImplRef<'db> {
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
         method: &Name,
-    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
+    ) -> Option<FunctionRef<'db>> {
         match self {
-            Self::Source(block) => {
-                let data = baml_compiler2_hir::item_data::impl_block_data(db, *block);
-                data.methods
-                    .iter()
-                    .copied()
-                    .find(|&f| baml_compiler2_hir::item_data::function_data(db, f).name == *method)
-                    .map(baml_compiler2_hir::loc::DeclRef::Source)
-            }
+            Self::Source(block) => source_block_method(db, *block, method),
             Self::External(interface) => {
                 crate::extern_loc::extern_default_impl_method(db, interface, method)
-                    .map(baml_compiler2_hir::loc::DeclRef::External)
+                    .map(DeclRef::External)
             }
         }
     }
@@ -1721,7 +1469,7 @@ impl<'db> DefaultImplRef<'db> {
         db: &'db dyn baml_compiler2_hir::Db,
         iface_tn: &DeclName,
         method: &Name,
-    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
+    ) -> Option<FunctionRef<'db>> {
         self.provided_method(db, method)
             .or_else(|| interface_default_body(db, iface_tn, method))
     }
@@ -1827,41 +1575,22 @@ pub fn interface_default_impl<'db>(
         .map(|(_, r)| r.clone())
 }
 
-/// Packages whose `default implements` are directly visible to `viewer`
-/// (BEP-104 Rule 4): `viewer` itself, its direct `[dependencies]`, and `baml`.
-/// Never transitive dependencies or sibling packages.
-pub(crate) fn direct_default_impl_packages(
-    db: &dyn baml_compiler2_hir::Db,
-    viewer: baml_base::SourceRoot,
-) -> Vec<baml_base::SourceRoot> {
-    let mut pkgs = vec![viewer];
-    for dep in viewer.dependencies(db) {
-        if !pkgs.contains(&dep.root) {
-            pkgs.push(dep.root);
-        }
-    }
-    if let Some(baml_root) = lang_roots(db).get(baml_base::LangPackage::Baml)
-        && !pkgs.contains(&baml_root)
-    {
-        pkgs.push(baml_root);
-    }
-    pkgs
-}
-
-/// All unconditional `default implements` interfaces directly visible to `viewer`
-/// (BEP-104 Rule 4), uniformly discovering `baml` (`ToString`, `ToJson`,
-/// `FromJson`, `Equals`), `viewer`, and `viewer`'s direct `[dependencies]` with
-/// zero special cases.
+/// The interfaces every type implements by default, as far as `viewer` can
+/// tell (BEP-104 Rule 4): those of `viewer` itself, its direct
+/// `[dependencies]` and `baml`, never of a transitive dependency.
 pub fn direct_default_impl_roots(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
 ) -> Vec<InferInterface> {
+    let mut packages = vec![viewer];
+    packages.extend(viewer.dependencies(db).iter().map(|dep| dep.root));
+    packages.extend(lang_roots(db).get(baml_base::LangPackage::Baml));
     let mut roots = Vec::new();
-    for pkg in direct_default_impl_packages(db, viewer) {
-        for (qtn, _) in &package_default_impls(db, pkg).0 {
-            let iface = InferInterface::new(qtn.clone(), Box::new([]), Box::new([]));
-            if !roots.contains(&iface) {
-                roots.push(iface);
+    for package in packages {
+        for (name, _) in &package_default_impls(db, package).0 {
+            let interface = InferInterface::new(name.clone(), Box::new([]), Box::new([]));
+            if !roots.contains(&interface) {
+                roots.push(interface);
             }
         }
     }
@@ -1931,36 +1660,8 @@ pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<
     ))
 }
 
-/// The interface implemented by an explicit impl block (source or mounted).
-pub(crate) fn impl_ref_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    block: crate::extern_loc::ImplRef<'_>,
-) -> Option<InferInterface> {
-    match block {
-        baml_compiler2_hir::loc::DeclRef::Source(loc) => impl_facts(db, loc)
-            .resolved()
-            .map(|f| f.interface.as_reference().clone()),
-        baml_compiler2_hir::loc::DeclRef::External(ext) => {
-            Some(extern_impl_facts(db, ext).interface.as_reference().clone())
-        }
-    }
-}
-
-pub(crate) fn tuple_compare_verdict(
-    db: &dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'_>,
-    ty: &Ty,
-    interface: &InferInterface,
-) -> Option<bool> {
-    if !interface.generics.is_empty() || !interface.associated_types.is_empty() {
-        return None;
-    }
-    if !is_compare_interface(db, &interface.name) {
-        return None;
-    }
-    derived_tuple_compare(db, facts, ty, interface)
-}
-
+/// Whether the tuple `ty` implements `compare`, which holds when every element
+/// does: no block can say so for every arity. `None` for any other question.
 pub(crate) fn derived_tuple_compare(
     db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
@@ -2003,10 +1704,7 @@ pub(crate) fn derived_tuple_compare(
             _ => resolve_impl(db, &ty, compare).is_some(),
         }
     }
-    if ty.has_infer() || ty.has_error() {
-        return None;
-    }
-    if !is_compare_interface(db, &compare.name) {
+    if ty.has_infer() || ty.has_error() || !is_compare_interface(db, &compare.name) {
         return None;
     }
     let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
@@ -2074,16 +1772,16 @@ pub fn resolve_implementation<'db>(
     if let Some(default_impl) = interface_default_impl(db, &interface.name) {
         return Some(ResolvedImplementation::DefaultImpl(default_impl));
     }
-    let compares = match rigid {
-        RigidBounds::Judge(scope) => derived_tuple_compare(db, scope, concrete, interface),
-        RigidBounds::Assume => derived_tuple_compare(
-            db,
-            &crate::facts::Facts::judging(db, FxHashMap::default()),
-            concrete,
-            interface,
-        ),
+    let ground;
+    let scope = match rigid {
+        RigidBounds::Judge(scope) => scope,
+        RigidBounds::Assume => {
+            ground = crate::facts::Facts::judging(db, FxHashMap::default());
+            &ground
+        }
     };
-    (compares == Some(true)).then_some(ResolvedImplementation::DerivedTupleCompare)
+    (derived_tuple_compare(db, scope, concrete, interface) == Some(true))
+        .then_some(ResolvedImplementation::DerivedTupleCompare)
 }
 
 /// Three-valued impl resolution outcome distinguishing a proved absence of any
@@ -2282,7 +1980,7 @@ fn resolve_within_depth<'db>(
     // GROWING chains (`Wrap<Wrap<...>>` bounds that never repeat a
     // goal), exactly the split rustc makes between cycle detection and
     // `recursion_limit`.
-    let eq = AliasOnlyFacts::memoized(db);
+    let eq = AliasOnlyFacts::new(db);
     // A bound discharged below binds an impl variable to whatever the
     // subject spelled there, an alias included.
     let Some(concrete) = expand_alias_head_checked(concrete, &eq, &mut { MAX_ALIAS_STEPS }) else {
@@ -2304,10 +2002,10 @@ fn resolve_within_depth<'db>(
     let mut saw_exhausted = false;
     let concrete_head = ImplForHead::of(&concrete);
     'search: for package in search_roots(db, &concrete, interface) {
-        for facts in
+        for (block, facts) in
             package_impl_candidates(db, package, Some(&interface.name), concrete_head.as_ref())
         {
-            let bindings = match match_impl_head(db, &facts, &concrete, interface, &eq) {
+            let bindings = match match_impl_head(db, facts, &concrete, interface, &eq) {
                 HeadMatch::Matched(bindings) => bindings,
                 HeadMatch::Mismatch => continue,
                 HeadMatch::Exhausted => {
@@ -2315,9 +2013,13 @@ fn resolve_within_depth<'db>(
                     continue;
                 }
             };
-            match bounds_hold(db, rigid, &facts, &bindings, depth, in_progress) {
+            match bounds_hold(db, rigid, facts, &bindings, depth, in_progress) {
                 BoundCheck::Holds => {
-                    resolved = Some(ResolvedImpl { facts, bindings });
+                    resolved = Some(ResolvedImpl {
+                        block,
+                        facts,
+                        bindings,
+                    });
                     break 'search;
                 }
                 BoundCheck::Failed => continue,
@@ -2384,11 +2086,7 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
             out.push(baml);
         }
     }
-    let mut children = Vec::new();
-    baml_type::interned::for_each_child(ty.kind(), |child| children.push(child.clone()));
-    for child in children {
-        collect_packages(lang, &child, out);
-    }
+    baml_type::interned::for_each_child(ty.kind(), |child| collect_packages(lang, child, out));
 }
 
 /// Outcome of matching one impl header against a concrete receiver and interface.
@@ -2414,7 +2112,7 @@ pub(crate) enum PatternMatch {
 /// then the associated-pin gate. Declared bounds are NOT checked here.
 fn match_impl_head(
     db: &dyn baml_compiler2_hir::Db,
-    facts: &ResolvedImplFacts<'_>,
+    facts: &ImplHeader,
     concrete: &Ty,
     interface: &InferInterface,
     eq: &AliasOnlyFacts<'_>,
@@ -2493,7 +2191,7 @@ fn match_impl_head(
 /// One binding set for an impl's for-target and every interface argument.
 fn match_impl_subject(
     db: &dyn baml_compiler2_hir::Db,
-    facts: &ResolvedImplFacts<'_>,
+    facts: &ImplHeader,
     concrete: &Ty,
     interface: &InferInterface,
     bindings: &mut FxHashMap<ParamTy, Ty>,
@@ -2527,10 +2225,11 @@ pub(crate) fn first_failing_bound(
     let eq = AliasOnlyFacts::new(db);
     let head = ImplForHead::of(&expand_alias_head(concrete, &eq));
     for package in search_roots(db, concrete, interface) {
-        for facts in package_impl_candidates(db, package, Some(&interface.name), head.as_ref()) {
+        for (_, facts) in package_impl_candidates(db, package, Some(&interface.name), head.as_ref())
+        {
             let mut bindings = FxHashMap::default();
             if facts.interface.name != interface.name
-                || match_impl_subject(db, &facts, concrete, interface, &mut bindings, &eq)
+                || match_impl_subject(db, facts, concrete, interface, &mut bindings, &eq)
                     != PatternMatch::Matched
             {
                 continue;
@@ -2603,61 +2302,31 @@ fn ty_contains_alias(ty: &Ty) -> bool {
     found
 }
 
-/// Whether `body` (for alias `root`) contains or transitively reaches an
-/// [`baml_type::Ty::AssociatedTypeProjection`] without substituting arguments.
-fn alias_body_may_contain_projection(
+/// Whether `ty` contains a projection, or reaches one through the aliases it
+/// names. Their arguments are not substituted, so this stays linear in what
+/// is written; `visited` are the aliases already looked into.
+fn may_reach_projection(
     facts: &crate::facts::Facts<'_>,
-    root: &DeclName,
-    body: &baml_type::Ty,
+    ty: &baml_type::Ty,
+    visited: &mut Vec<DeclName>,
 ) -> bool {
-    fn walk(
-        facts: &crate::facts::Facts<'_>,
-        ty: &baml_type::Ty,
-        visited: &mut Vec<DeclName>,
-    ) -> bool {
-        match ty {
-            baml_type::Ty::AssociatedTypeProjection { .. } => true,
-            baml_type::Ty::TypeAlias(name) => {
-                !visited.contains(name) && {
-                    visited.push(name.clone());
-                    facts
-                        .alias_def(name)
-                        .is_some_and(|b| walk(facts, &b, visited))
-                }
-            }
-            baml_type::Ty::GenericTypeAlias(name, args) => {
-                args.iter().any(|a| walk(facts, a, visited))
-                    || (!visited.contains(name) && {
-                        visited.push(name.clone());
-                        facts
-                            .generic_alias_template(name)
-                            .is_some_and(|(_, b)| walk(facts, &b, visited))
-                    })
-            }
-            baml_type::Ty::List(inner) => walk(facts, inner, visited),
-            baml_type::Ty::Map { key, value } | baml_type::Ty::Future(key, value) => {
-                walk(facts, key, visited) || walk(facts, value, visited)
-            }
-            baml_type::Ty::Class(_, xs) | baml_type::Ty::Union(xs) | baml_type::Ty::Tuple(xs) => {
-                xs.iter().any(|x| walk(facts, x, visited))
-            }
-            baml_type::Ty::Interface(_, xs, assoc) => {
-                xs.iter().any(|x| walk(facts, x, visited))
-                    || assoc.iter().any(|(_, t)| walk(facts, t, visited))
-            }
-            baml_type::Ty::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params.iter().any(|p| walk(facts, &p.ty, visited))
-                    || walk(facts, ret, visited)
-                    || walk(facts, throws, visited)
-            }
-            _ => false,
+    use baml_type::Ty as PlainTy;
+    let body = match ty {
+        PlainTy::AssociatedTypeProjection { .. } => return true,
+        PlainTy::TypeAlias(name) | PlainTy::GenericTypeAlias(name, _)
+            if !visited.contains(name) =>
+        {
+            visited.push(name.clone());
+            facts.generic_alias_template(name)
         }
+        _ => None,
+    };
+    if body.is_some_and(|(_, body)| may_reach_projection(facts, &body, visited)) {
+        return true;
     }
-    walk(facts, body, &mut vec![root.clone()])
+    let mut found = false;
+    ty.visit_children(&mut |child| found = found || may_reach_projection(facts, child, visited));
+    found
 }
 
 /// [`reduce_ground_projections`] against the caller's facts, node by node:
@@ -2693,28 +2362,24 @@ fn reduce_closed_projections_inner(
     } else {
         ty.clone()
     };
-    let expanded_alias = match rebuilt.kind() {
-        InferTy::TypeAlias(name) if alias_budget > 0 && !active_aliases.contains(name) => facts
-            .alias_def(name)
-            .filter(|body| alias_body_may_contain_projection(facts, name, body))
-            .map(|body| (name, Ty::from_plain(&body))),
-        InferTy::GenericTypeAlias(name, args)
-            if alias_budget > 0 && !active_aliases.contains(name) =>
-        {
-            facts
-                .generic_alias_template(name)
-                .filter(|(params, body)| {
-                    params.len() == args.len()
-                        && alias_body_may_contain_projection(facts, name, body)
-                })
-                .map(|(params, body)| {
-                    let bindings: FxHashMap<ParamTy, Ty> =
-                        params.into_iter().zip(args.iter().cloned()).collect();
-                    (name, Ty::from_plain(&body).substitute_bindings(&bindings))
-                })
-        }
+    let alias = match rebuilt.kind() {
+        InferTy::TypeAlias(name) => Some((name, &[][..])),
+        InferTy::GenericTypeAlias(name, args) => Some((name, &args[..])),
         _ => None,
     };
+    let expanded_alias = alias
+        .filter(|(name, _)| alias_budget > 0 && !active_aliases.contains(name))
+        .and_then(|(name, args)| {
+            let (params, body) = facts.generic_alias_template(name)?;
+            if params.len() != args.len()
+                || !may_reach_projection(facts, &body, &mut vec![name.clone()])
+            {
+                return None;
+            }
+            let bindings: FxHashMap<ParamTy, Ty> =
+                params.into_iter().zip(args.iter().cloned()).collect();
+            Some((name, Ty::from_plain(&body).substitute_bindings(&bindings)))
+        });
     if let Some((name, expanded)) = expanded_alias {
         active_aliases.push(name.clone());
         let (reduced, expanded_changed) = reduce_closed_projections_inner(
@@ -2849,29 +2514,30 @@ fn match_pattern_at(
         };
     }
     macro_rules! try_match {
-        ($p:expr, $t:expr) => {
-            match rec!($p, $t) {
+        ($matched:expr) => {
+            match $matched {
                 PatternMatch::Matched => {}
                 other => return other,
             }
         };
     }
-
-    match (pattern.kind(), target.kind()) {
-        (InferTy::Class(a, a_args), InferTy::Class(b, b_args))
-            if a == b && a_args.len() == b_args.len() =>
-        {
-            for (p, t) in a_args.iter().zip(b_args.iter()) {
-                try_match!(p, t);
+    macro_rules! all {
+        ($pairs:expr) => {{
+            for (p, t) in $pairs {
+                try_match!(rec!(p, t));
             }
             PatternMatch::Matched
+        }};
+    }
+
+    match (pattern.kind(), target.kind()) {
+        (InferTy::Class(a, p), InferTy::Class(b, t)) if a == b && p.len() == t.len() => {
+            all!(p.iter().zip(t.iter()))
         }
         (InferTy::Interface(a, a_args, a_pins), InferTy::Interface(b, b_args, b_pins))
             if a == b && a_args.len() == b_args.len() =>
         {
-            for (p, t) in a_args.iter().zip(b_args.iter()) {
-                try_match!(p, t);
-            }
+            try_match!(all!(a_args.iter().zip(b_args.iter())));
             // Every concrete target pin must find a pattern counterpart.
             for (name, target_pin) in b_pins {
                 let mut matched = false;
@@ -2901,26 +2567,10 @@ fn match_pattern_at(
         }
         (InferTy::List(p), InferTy::List(t)) => rec!(p, t),
         (InferTy::Tuple(p), InferTy::Tuple(t)) if p.len() == t.len() => {
-            for (p, t) in p.iter().zip(t.iter()) {
-                try_match!(p, t);
-            }
-            PatternMatch::Matched
+            all!(p.iter().zip(t.iter()))
         }
-        (
-            InferTy::Map {
-                key: pk, value: pv, ..
-            },
-            InferTy::Map {
-                key: tk, value: tv, ..
-            },
-        ) => {
-            try_match!(pk, tk);
-            rec!(pv, tv)
-        }
-        (InferTy::Future(pv, pe), InferTy::Future(tv, te)) => {
-            try_match!(pv, tv);
-            rec!(pe, te)
-        }
+        (InferTy::Map { key: pk, value: pv }, InferTy::Map { key: tk, value: tv })
+        | (InferTy::Future(pk, pv), InferTy::Future(tk, tv)) => all!([(pk, tk), (pv, tv)]),
         (InferTy::Union(p_members), InferTy::Union(t_members)) => {
             match_union_members(p_members, t_members, params, bindings, eq, steps)
         }
@@ -2938,11 +2588,8 @@ fn match_pattern_at(
                 ..
             },
         ) if pp.len() == tp.len() && pp.iter().zip(tp.iter()).all(|(p, t)| p.mode == t.mode) => {
-            for (p, t) in pp.iter().zip(tp.iter()) {
-                try_match!(&p.ty, &t.ty);
-            }
-            try_match!(pr, tr);
-            rec!(pt, tt)
+            let params = pp.iter().zip(tp.iter()).map(|(p, t)| (&p.ty, &t.ty));
+            all!(params.chain([(pr, tr), (pt, tt)]))
         }
         _ => PatternMatch::Mismatch,
     }
@@ -3017,45 +2664,14 @@ fn pattern_fully_bound(
     params: &[ParamTy],
     bindings: &FxHashMap<ParamTy, Ty>,
 ) -> bool {
-    fn walk(ty: &Ty, params: &[ParamTy], bindings: &FxHashMap<ParamTy, Ty>, out: &mut bool) {
-        if let InferTy::TypeVar(param) = ty.kind()
-            && params.contains(param)
-            && !bindings.contains_key(param)
-        {
-            *out = false;
-        }
-        let mut children = Vec::new();
-        baml_type::interned::for_each_child(ty.kind(), |child| children.push(child.clone()));
-        for child in children {
-            walk(&child, params, bindings, out);
-        }
+    if let InferTy::TypeVar(param) = pattern.kind() {
+        return !params.contains(param) || bindings.contains_key(param);
     }
     let mut all_bound = true;
-    walk(pattern, params, bindings, &mut all_bound);
+    baml_type::interned::for_each_child(pattern.kind(), |child| {
+        all_bound = all_bound && pattern_fully_bound(child, params, bindings);
+    });
     all_bound
-}
-
-/// The facts of a MATCHED block, wherever it is declared — the block a
-/// resolution names. Total: a source block reaches a resolution only
-/// through [`impls_for_type`], which admits headers that resolved; an
-/// exported row's facts re-hydrate through the tracked
-/// [`extern_impl_facts`].
-pub fn matched_impl_facts<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    block: crate::extern_loc::ImplRef<'db>,
-) -> ResolvedImplFacts<'db> {
-    match block {
-        baml_compiler2_hir::loc::DeclRef::Source(block) => ResolvedImplFacts::Source {
-            block,
-            facts: impl_facts(db, block)
-                .resolved()
-                .unwrap_or_else(|| unreachable!("a matched impl's header resolved")),
-        },
-        baml_compiler2_hir::loc::DeclRef::External(block) => ResolvedImplFacts::External {
-            block,
-            facts: extern_impl_facts(db, block),
-        },
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3071,7 +2687,7 @@ pub(crate) enum BoundCheck {
 fn bounds_hold<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     rigid: RigidBounds<'_, 'db>,
-    facts: &ResolvedImplFacts<'_>,
+    facts: &ImplHeader,
     bindings: &FxHashMap<ParamTy, Ty>,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
@@ -3187,7 +2803,7 @@ pub(crate) fn impl_bounds_hold<'db>(
         || bounds_hold(
             db,
             RigidBounds::Judge(scope),
-            &resolved.facts,
+            resolved.facts,
             &resolved.bindings,
             BLANKET_IMPL_BOUND_DEPTH,
             &mut Vec::new(),

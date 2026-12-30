@@ -5,9 +5,8 @@
 //!
 //! Alias definitions (lazy, cycle-guarded by the normalizer's mu-binders),
 //! enum variant sets (complete-set collapse), and the interface facts
-//! (`implements_interface`, `interface_requires`, bounds, projections) -
-//! all LIVE since I1/I2/I5, backed by the impl registry and the scope's
-//! param env.
+//! (`implements_interface`, `interface_requires`, bounds, projections),
+//! backed by the impl registry and the scope's param env.
 
 use baml_base::SourceRoot;
 use baml_compiler2_hir::{
@@ -22,6 +21,8 @@ use baml_type::{
     },
 };
 
+use crate::layout;
+
 type GenericAliasTemplateCache =
     std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<(Vec<ParamTy>, Ty)>>>;
 
@@ -31,7 +32,7 @@ pub struct Facts<'db> {
     /// context normalizes is written in. `None` only for a context that
     /// judges and writes nothing ([`Facts::judging`]).
     written: Option<ByPackage<&'db WrittenPackageOrder>>,
-    /// The current scope's param env (I2): each rigid variable's declared
+    /// The current scope's param env: each rigid variable's declared
     /// bound conjunction, as plain constraints (the trait's vocabulary).
     bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
     /// Canonicalization asks for the same recursive alias and enum facts many
@@ -150,15 +151,7 @@ pub fn definition_of<'db>(
 /// Resolves an alias without retaining the result in a memo. One-shot
 /// fact-poor contexts use this directly; repeated scans use a cached context.
 pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
-    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
-        return Some(crate::lower::type_alias_value(db, alias));
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        Some(crate::package_interface::ExportedType::TypeAlias { resolved, .. }) => {
-            Some(resolved.clone())
-        }
-        _ => None,
-    }
+    Some(layout::alias_value(db, layout::alias_ref_of(db, name)?))
 }
 
 /// Resolves a generic type alias's `(generic_params, body)` without caching.
@@ -166,19 +159,11 @@ pub(crate) fn uncached_generic_alias_template(
     db: &dyn baml_compiler2_hir::Db,
     name: &DeclName,
 ) -> Option<(Vec<ParamTy>, Ty)> {
-    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
-        let params = crate::lower::type_alias_generic_frame(db, alias);
-        let body = crate::lower::type_alias_value(db, alias);
-        return Some((params, body));
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        Some(crate::package_interface::ExportedType::TypeAlias {
-            generic_params,
-            resolved,
-            ..
-        }) => Some((generic_params.clone(), resolved.clone())),
-        _ => None,
-    }
+    let alias = layout::alias_ref_of(db, name)?;
+    Some((
+        layout::alias_generic_params(db, alias),
+        layout::alias_value(db, alias),
+    ))
 }
 
 /// Hard node-count ceiling when materializing a plain [`Ty`] through generic
@@ -186,93 +171,38 @@ pub(crate) fn uncached_generic_alias_template(
 /// `Ai<T> = A(i-1)<(T, T)>` exhausting memory in the compiler.
 pub(crate) const MAX_PLAIN_TY_NODES: usize = 16_384;
 
-/// Single-pass bounded substitution of `params -> args` into `body`,
-/// decrementing `remaining` per node and returning `None` as soon as the budget
-/// runs out. Passing `params = &[]` acts as a bounded clone for `TypeVar` hits.
+/// Substitutes `params -> args` into `body`, taking the size of the result from
+/// `remaining`; `None` as soon as that runs out.
 fn bounded_substitute_into(
     params: &[ParamTy],
     body: &Ty,
     args: &[Ty],
     remaining: &mut usize,
 ) -> Option<Ty> {
-    if let Ty::TypeVar(var) = body
-        && let Some(idx) = params.iter().position(|p| p == var)
-        && let Some(arg) = args.get(idx)
-    {
-        return bounded_substitute_into(&[], arg, &[], remaining);
-    }
-    *remaining = remaining.checked_sub(1)?;
-    let rec_slice = |xs: &[Ty], rem: &mut usize| -> Option<Box<[Ty]>> {
-        xs.iter()
-            .map(|t| bounded_substitute_into(params, t, args, rem))
-            .collect()
-    };
-    let rec_assoc = |xs: &[(Name, Ty)], rem: &mut usize| -> Option<Box<[(Name, Ty)]>> {
-        xs.iter()
-            .map(|(n, t)| Some((n.clone(), bounded_substitute_into(params, t, args, rem)?)))
-            .collect()
-    };
-    Some(match body {
-        Ty::List(inner) => Ty::List(Box::new(bounded_substitute_into(
-            params, inner, args, remaining,
-        )?)),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(bounded_substitute_into(params, key, args, remaining)?),
-            value: Box::new(bounded_substitute_into(params, value, args, remaining)?),
-        },
-        Ty::Future(v, e) => Ty::Future(
-            Box::new(bounded_substitute_into(params, v, args, remaining)?),
-            Box::new(bounded_substitute_into(params, e, args, remaining)?),
-        ),
-        Ty::Class(n, xs) => Ty::Class(n.clone(), rec_slice(xs, remaining)?),
-        Ty::GenericTypeAlias(n, xs) => Ty::GenericTypeAlias(n.clone(), rec_slice(xs, remaining)?),
-        Ty::Tuple(xs) => Ty::Tuple(rec_slice(xs, remaining)?),
-        Ty::Union(xs) => {
-            let members = rec_slice(xs, remaining)?;
-            if params.is_empty() {
-                Ty::Union(members)
-            } else {
-                baml_type::unify::normalize_union_members(members)
-            }
-        }
-        Ty::Interface(n, xs, assoc) => Ty::Interface(
-            n.clone(),
-            rec_slice(xs, remaining)?,
-            rec_assoc(assoc, remaining)?,
-        ),
-        Ty::Function {
-            params: fp,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: fp
+    let mut left = Some(*remaining);
+    let substituted = baml_type::unify::rewrite_ty(body, &mut |node| {
+        let arg = match node {
+            Ty::TypeVar(var) => params
                 .iter()
-                .map(|p| {
-                    Some(baml_type::FunctionParamTy {
-                        name: p.name.clone(),
-                        ty: bounded_substitute_into(params, &p.ty, args, remaining)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Option<_>>()?,
-            ret: Box::new(bounded_substitute_into(params, ret, args, remaining)?),
-            throws: Box::new(bounded_substitute_into(params, throws, args, remaining)?),
-        },
-        Ty::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => Ty::AssociatedTypeProjection {
-            base: Box::new(bounded_substitute_into(params, base, args, remaining)?),
-            interface: Box::new(Interface {
-                name: interface.name.clone(),
-                generics: rec_slice(&interface.generics, remaining)?,
-                associated_types: rec_assoc(&interface.associated_types, remaining)?,
-            }),
-            member: member.clone(),
-        },
-        _ => body.clone(),
-    })
+                .position(|param| param == var)
+                .and_then(|index| args.get(index)),
+            _ => None,
+        };
+        left = left.and_then(|left| left.checked_sub(arg.map_or(1, node_count)));
+        // Out of budget: stop descending, the result is dropped.
+        if left.is_none() {
+            return Some(Ty::Never);
+        }
+        arg.cloned()
+    });
+    *remaining = left?;
+    Some(substituted)
+}
+
+fn node_count(ty: &Ty) -> usize {
+    let mut count = 1;
+    ty.visit_children(&mut |child| count += node_count(child));
+    count
 }
 
 /// Substitute `params -> args` into `body`, returning `None` if the resulting
@@ -347,21 +277,7 @@ pub(crate) fn uncached_enum_variants(
     db: &dyn baml_compiler2_hir::Db,
     name: &DeclName,
 ) -> Option<Vec<Name>> {
-    if let Some(Definition::Enum(enum_loc)) = definition_of(db, name) {
-        return Some(
-            baml_compiler2_hir::item_data::enum_data(db, enum_loc)
-                .variants
-                .iter()
-                .map(|variant| variant.name.clone())
-                .collect(),
-        );
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        Some(crate::package_interface::ExportedType::Enum { variants, .. }) => {
-            Some(variants.clone())
-        }
-        _ => None,
-    }
+    Some(layout::enum_variants(db, layout::enum_ref_of(db, name)?))
 }
 
 impl TypeContext for Facts<'_> {
@@ -408,17 +324,9 @@ impl TypeContext for Facts<'_> {
         resolved
     }
 
-    // -- Interface facts (I1: the impl registry answers; bounds and
-    // projections stay conservative until I2/I5) ------------------------------
-
     fn implements_interface(&self, concrete: &Ty, interface: &Interface) -> bool {
         let concrete = crate::impls::interned_ty(concrete);
         let target = InferInterface::from_constraint(interface);
-        if let Some(eligible) =
-            crate::impls::tuple_compare_verdict(self.db, self, &concrete, &target)
-        {
-            return eligible;
-        }
         crate::impls::implements_interface(self.db, self, &concrete, &target)
     }
 
@@ -522,132 +430,68 @@ impl TypeContext for Facts<'_> {
         } else {
             base
         };
-        if let Ty::TypeVar(param) = base {
-            let base_interned = crate::impls::interned_ty(base);
-            let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();
-            for bound in self.type_var_bound(param) {
-                let have = InferInterface::from_constraint(&bound);
-                for head in crate::impls::requires_heads(self.db, &have, &base_interned) {
-                    if !crate::impls::head_matches(&head, &target, &eq) {
-                        continue;
-                    }
-                    // Param-env pins ONLY (rustc's projection discipline
-                    // for a param base): the declared default belongs to
-                    // impl selection - an impl may override it - so an
-                    // unpinned member stays a rigid projection, resolved
-                    // per-receiver at runtime.
-                    let value = head
-                        .associated_types
-                        .iter()
-                        .find(|(name, _)| name == member)
-                        .map(|(_, ty)| ty.clone());
-                    // Identity dedup (hash-consing makes handle equality
-                    // structural identity): merging by relate-equivalence
-                    // let compatible-but-distinct candidates collapse into
-                    // a forced pick; distinct spellings now stay distinct
-                    // and disagree into Opaque, the ambiguity disposition.
-                    if let Some(value) = value
-                        && !candidates.contains(&value)
-                    {
-                        candidates.push(value);
-                    }
-                }
-            }
-            // A rigid var reaches no impl, so the param env decides alone.
-            return match candidates.as_slice() {
-                [only] => match baml_type::interned::ClosedTy::try_from(only) {
-                    Ok(only) => ProjectionStep::Reduced(only.to_plain()),
-                    // An open candidate cannot reduce — fail closed.
-                    Err(_) => ProjectionStep::Opaque,
-                },
-                _ => ProjectionStep::Opaque,
-            };
-        }
-        if let Ty::Interface(name, args, pins) = base {
-            // An existential fixes an omitted defaulted member to the
-            // default, with `Self` = the base itself (so a
-            // Self-referencing default resolves against the base's pins).
-            let base_target = InferInterface::new(
-                name.clone(),
-                args.iter()
-                    .map(crate::impls::interned_ty)
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                pins.iter()
-                    .map(|(pin_name, ty)| (pin_name.clone(), crate::impls::interned_ty(ty)))
-                    .collect(),
-            );
-            let Some(base_interned) = crate::impls::try_interned_ty(base) else {
-                return ProjectionStep::Opaque;
-            };
-            // A pin inherited through the requires closure (`interface Child
-            // requires Parent<Item = int>`; the projection asks for
-            // `Parent.Item` on a `Child` existential): elaborate the base's
-            // closure and read the matching heads' pins — rustc's supertrait
-            // elaboration, after the base's own reference and before its
-            // declared default. Same discipline as the rigid-var branch: the
-            // closure keeps heads with different pins, so all matching heads
-            // vote — one agreed value reduces, a disagreement stays an
-            // opaque projection (never the declared default, which the
-            // conflicting requirements have both overridden).
-            let mut inherited = Vec::new();
-            for head in crate::impls::requires_heads(self.db, &base_target, &base_interned) {
-                if !crate::impls::head_matches(&head, &target, &eq) {
-                    continue;
-                }
-                if let Some((_, ty)) = head
-                    .associated_types
-                    .iter()
-                    .find(|(name, _)| name == member)
-                    && !inherited
-                        .iter()
-                        .any(|have| crate::impls::eq_admitted(have, ty, &eq))
-                {
-                    inherited.push(ty.clone());
-                }
-            }
-            match inherited.as_slice() {
-                [only] => {
-                    // Fail closed, as the other answers here do: an open
-                    // candidate cannot reduce.
-                    return match baml_type::interned::ClosedTy::try_from(only) {
-                        Ok(only) => ProjectionStep::Reduced(only.to_plain()),
-                        Err(_) => ProjectionStep::Opaque,
-                    };
-                }
-                [] => {}
-                _ => return ProjectionStep::Opaque,
-            }
-            // Only the interface the existential names fixes its defaults: a
-            // required one may be implemented with another binding, and a
-            // member of the same name is not it.
-            if crate::impls::head_matches(&base_target, &target, &eq)
-                && let Some(default) = crate::impls::realized_assoc_default(
-                    self.db,
-                    &base_target,
-                    &base_interned,
-                    member,
-                )
-            {
-                return match baml_type::interned::ClosedTy::try_from(&default) {
-                    Ok(default) => ProjectionStep::Reduced(default.to_plain()),
-                    Err(_) => ProjectionStep::Opaque,
-                };
-            }
-            return ProjectionStep::Opaque;
-        }
         let Some(base_interned) = crate::impls::try_interned_ty(base) else {
             return ProjectionStep::Opaque;
         };
-        if let Some(resolved) = crate::impls::resolve_impl(self.db, &base_interned, &target)
-            && let Some(pin) =
-                crate::impls::resolved_pin(self.db, &resolved, &base_interned, member)
+        // An open answer cannot reduce: fail closed.
+        let step = |value: Option<baml_type::interned::Ty>| match value
+            .map(|value| baml_type::interned::ClosedTy::try_from(&value))
         {
-            return match baml_type::interned::ClosedTy::try_from(&pin) {
-                Ok(pin) => ProjectionStep::Reduced(pin.to_plain()),
-                Err(_) => ProjectionStep::Opaque,
-            };
+            Some(Ok(value)) => ProjectionStep::Reduced(value.to_plain()),
+            _ => ProjectionStep::Opaque,
+        };
+        // What a type parameter or an existential is known to implement: its
+        // bounds, or the interface it names.
+        let named = base.as_interface();
+        let known = match base {
+            Ty::TypeVar(param) => Some(self.type_var_bound(param)),
+            _ => named.clone().map(|named| vec![named]),
+        };
+        if let Some(known) = known {
+            // The pins the matching heads of the `requires` closure write
+            // (rustc's supertrait elaboration). They all vote: one agreed
+            // value reduces, a disagreement stays an opaque projection.
+            let mut pins: Vec<baml_type::interned::Ty> = Vec::new();
+            for root in &known {
+                let root = InferInterface::from_constraint(root);
+                for head in crate::impls::requires_heads(self.db, &root, &base_interned) {
+                    if crate::impls::head_matches(&head, &target, &eq)
+                        && let Some((_, pin)) = head
+                            .associated_types
+                            .iter()
+                            .find(|(name, _)| name == member)
+                        && !pins
+                            .iter()
+                            .any(|have| crate::impls::eq_admitted(have, pin, &eq))
+                    {
+                        pins.push(pin.clone());
+                    }
+                }
+            }
+            if !pins.is_empty() {
+                return step(<[_; 1]>::try_from(pins).ok().map(|[pin]| pin));
+            }
+            // An existential fixes the defaults of the interface it names,
+            // with itself as `Self`. A bound and a required interface do not:
+            // the implementor may bind the member otherwise.
+            return step(
+                named
+                    .map(|named| InferInterface::from_constraint(&named))
+                    .filter(|named| crate::impls::head_matches(named, &target, &eq))
+                    .and_then(|named| {
+                        crate::impls::realized_assoc_default(
+                            self.db,
+                            &named,
+                            &base_interned,
+                            member,
+                        )
+                    }),
+            );
         }
-        ProjectionStep::Opaque
+        step(
+            crate::impls::resolve_impl(self.db, &base_interned, &target).and_then(|resolved| {
+                crate::impls::resolved_pin(self.db, &resolved, &base_interned, member)
+            }),
+        )
     }
 }

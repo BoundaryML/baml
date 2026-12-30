@@ -4180,29 +4180,6 @@ fn substitute_plain_ty_with_lowering(
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssocTypeLowering(pub Option<baml_type::Ty>);
 
-/// The DEFAULT of associated type `member` on `interface` (`type member =
-/// ...`), lowered ONCE in the interface frame with `Self` symbolic (frame
-/// slot 0) - rustc's discipline for default associated types (the trait
-/// definition lowers them with `Self` as an ordinary param); realization
-/// at a site is positional substitution via `interface_instantiation`.
-/// `None` when `member` is undeclared or has no default.
-#[salsa::tracked(returns(ref))]
-// A salsa query key must be owned; the by-value `Name` is the contract.
-#[allow(clippy::needless_pass_by_value)]
-pub fn interface_assoc_default<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-    member: Name,
-) -> AssocTypeLowering {
-    AssocTypeLowering(lower_assoc_type_ref(
-        db,
-        interface,
-        &member,
-        TypePosition::Existential,
-        |assoc| assoc.default,
-    ))
-}
-
 /// The declared BOUND of associated type `member` on `interface` (`type
 /// member extends J`), lowered once in the interface frame - rustc's
 /// `explicit_item_bounds`: what a still-rigid projection is provable
@@ -4215,36 +4192,18 @@ pub fn interface_assoc_bound<'db>(
     interface: InterfaceLoc<'db>,
     member: Name,
 ) -> AssocTypeLowering {
-    AssocTypeLowering(lower_assoc_type_ref(
-        db,
-        interface,
-        &member,
-        TypePosition::ConstraintHead,
-        |assoc| assoc.bound,
-    ))
-}
-
-fn lower_assoc_type_ref<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-    member: &Name,
-    position: TypePosition,
-    select: impl Fn(&baml_compiler2_hir::item_data::AssociatedTypeData) -> Option<TypeRefId>,
-) -> Option<baml_type::Ty> {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let assoc = data
+    let bound = data
         .associated_types
         .iter()
-        .find(|assoc| assoc.name == *member)?;
-    let type_ref = select(assoc)?;
-    let ctx = lower_ctx_for_file(db, interface.file(db))
-        .with_frame(interface_frame(db, interface))
-        .with_bounds(interface_scope_bounds(db, interface));
-    Some(reject_holes(&ctx.lower_type_ref_at(
-        &data.type_refs,
-        type_ref,
-        position,
-    )))
+        .find(|assoc| assoc.name == member)
+        .and_then(|assoc| assoc.bound);
+    AssocTypeLowering(bound.map(|bound| {
+        let ctx = lower_ctx_for_file(db, interface.file(db))
+            .with_frame(interface_frame(db, interface))
+            .with_bounds(interface_scope_bounds(db, interface));
+        reject_holes(&ctx.lower_type_ref_at(&data.type_refs, bound, TypePosition::ConstraintHead))
+    }))
 }
 
 /// Splits a lowered `throws` clause into its named members and whether it

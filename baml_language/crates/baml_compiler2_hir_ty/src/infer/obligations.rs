@@ -472,7 +472,7 @@ impl<'db> InferenceContext<'db> {
                 if purpose == GoalPurpose::Bound
                     && is_abstract_head(bound_subject.kind())
                     && !crate::impls::has_unconditional_default(self.db, &interface)
-                    && crate::impls::tuple_compare_verdict(self.db, &self.facts, &ty, &interface)
+                    && crate::impls::derived_tuple_compare(self.db, &self.facts, &ty, &interface)
                         != Some(true)
                 {
                     // Named as the user wrote it: the judgment widened.
@@ -1315,7 +1315,7 @@ impl<'db> InferenceContext<'db> {
             return true;
         }
         if let Some(eligible) =
-            crate::impls::tuple_compare_verdict(self.db, &self.facts, ty, interface)
+            crate::impls::derived_tuple_compare(self.db, &self.facts, ty, interface)
         {
             return eligible;
         }

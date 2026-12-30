@@ -1092,6 +1092,69 @@ pub fn interface_has_assoc<'db>(
     }
 }
 
+/// The associated types `interface`'s own declaration has.
+pub(crate) fn interface_assoc_names<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<Name> {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .associated_types
+            .iter()
+            .map(|assoc| assoc.name.clone())
+            .collect(),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .map(|assoc| assoc.name.clone())
+            .collect(),
+    }
+}
+
+/// The default `interface` declares for its associated type `member`, over the
+/// interface's own frame.
+pub(crate) fn interface_assoc_default<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    member: &Name,
+) -> Option<Ty> {
+    match interface {
+        DeclRef::Source(interface) => {
+            crate::interfaces::interface_associated_type_default(db, interface, member.clone())
+                .map(|(ty, _declaration_site_diagnostics)| ty)
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .find(|assoc| assoc.name == *member)?
+            .default
+            .clone(),
+    }
+}
+
+/// The bound `interface` declares for its associated type `member`, over the
+/// interface's own frame.
+pub(crate) fn interface_assoc_bound<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    member: &Name,
+) -> Option<Ty> {
+    match interface {
+        DeclRef::Source(interface) => {
+            crate::lower::interface_assoc_bound(db, interface, member.clone())
+                .0
+                .clone()
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .associated_types
+            .iter()
+            .find(|assoc| assoc.name == *member)?
+            .bound
+            .as_ref()
+            .map(Interface::to_ty),
+    }
+}
+
 /// The method `name` of `interface`'s own declaration, required or default.
 pub fn interface_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -1401,44 +1464,30 @@ pub fn interface_assoc_decls<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
 ) -> InterfaceAssocDecls {
-    match interface {
+    let members = interface_assoc_names(db, interface)
+        .into_iter()
+        .map(|member| {
+            let default = interface_assoc_default(db, interface, &member);
+            (member, default)
+        })
+        .collect();
+    let (self_param, params) = match interface {
         DeclRef::Source(interface) => {
-            let frame = crate::lower::interface_frame(db, interface);
+            let mut frame = crate::lower::interface_frame(db, interface).into_iter();
             let self_param = frame
-                .first()
-                .unwrap_or_else(|| unreachable!("an interface frame starts with `Self`"))
-                .clone();
-            let members = baml_compiler2_hir::item_data::interface_data(db, interface)
-                .associated_types
-                .iter()
-                .map(|assoc| {
-                    let default = crate::interfaces::interface_associated_type_default(
-                        db,
-                        interface,
-                        assoc.name.clone(),
-                    )
-                    .map(|(ty, _declaration_site_diagnostics)| ty);
-                    (assoc.name.clone(), default)
-                })
-                .collect();
-            InterfaceAssocDecls {
-                self_param,
-                params: crate::lower::interface_declared_params(db, interface),
-                members,
-            }
+                .next()
+                .unwrap_or_else(|| unreachable!("an interface frame starts with `Self`"));
+            (self_param, frame.collect())
         }
         DeclRef::External(interface) => {
             let row = extern_interface_row(db, interface);
-            InterfaceAssocDecls {
-                self_param: row.self_param.clone(),
-                params: row.generic_params.to_vec(),
-                members: row
-                    .associated_types
-                    .iter()
-                    .map(|assoc| (assoc.name.clone(), assoc.default.clone()))
-                    .collect(),
-            }
+            (row.self_param.clone(), row.generic_params.to_vec())
         }
+    };
+    InterfaceAssocDecls {
+        self_param,
+        params,
+        members,
     }
 }
 

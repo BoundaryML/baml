@@ -2320,7 +2320,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
         let resolved = crate::impls::resolve_impl(db, &concrete, &goal)?;
         // Field links are source data (an interface with fields is implemented
         // in-body, so the block is in this compilation).
-        let crate::impls::ResolvedImplFacts::Source { block, .. } = resolved.facts else {
+        let baml_compiler2_hir::loc::DeclRef::Source(block) = resolved.block else {
             return None;
         };
         let block = baml_compiler2_hir::item_data::impl_block_data(db, block);

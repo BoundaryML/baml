@@ -1964,7 +1964,7 @@ fn mark_precompiled_callables_linkable(interface: &mut PackageInterface) {
 }
 
 /// Lower the package's implementation registry into a canonical, loc-free
-/// export. Malformed headers have no `ImplFacts` row and are skipped; their
+/// export. Malformed headers resolve to no [`ImplHeader`](crate::impls::ImplHeader) and are skipped; their
 /// source diagnostics remain owned by the declaration checker. Coherence is
 /// not judged here either: every resolved row is exported, and a blob built
 /// from an incoherent package is refused where it is mounted
@@ -2016,7 +2016,7 @@ fn exported_impl_row<'db>(
                 .collect()
         })
         .collect();
-    let methods = facts
+    let methods = data
         .methods
         .iter()
         .map(|&method| {
