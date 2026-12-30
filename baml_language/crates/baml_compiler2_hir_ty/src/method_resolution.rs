@@ -2012,23 +2012,7 @@ fn union_arm_interfaces<'db>(
     } else {
         for resolved in impls_for_receiver(db, viewer, arm) {
             if crate::impls::impl_bounds_hold(db, facts, &resolved) {
-                let implemented = resolved.implemented();
-                // `implement<T extends Has> Conv<T.Out> for Box<T>` gives
-                // `Box<int>` the `Conv` of what `int.Out` is.
-                provide(InferInterface {
-                    generics: implemented
-                        .generics
-                        .iter()
-                        .map(|arg| {
-                            crate::impls::reduce_closed_projections(
-                                facts,
-                                arg,
-                                crate::infer::PROJECTION_FINALIZE_FUEL,
-                            )
-                        })
-                        .collect(),
-                    ..implemented
-                });
+                provide(resolved.implemented());
             }
         }
     }
