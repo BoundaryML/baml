@@ -161,30 +161,3 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                 ┬
     ·                                 ╰── expected `parameter name`, found `'('`
     ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-    ╭─[tuples.baml:41:34]
- 41 │ function destructured_parameter((let a, let b): (int, int)) -> int {
-    ·                                  ─┬─
-    ·                                   ╰── Unexpected 'let' in type expression
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[tuples.baml:41:34]
- 41 │ function destructured_parameter((let a, let b): (int, int)) -> int {
-    ·                                  ─┬─
-    ·                                   ╰── expected `type`, found `let`
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[tuples.baml:41:47]
- 41 │ function destructured_parameter((let a, let b): (int, int)) -> int {
-    ·                                               ┬
-    ·                                               ╰── expected `')'`, found `':'`
-    ╰────

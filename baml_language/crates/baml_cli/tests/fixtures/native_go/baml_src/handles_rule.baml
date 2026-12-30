@@ -3,8 +3,8 @@
 // are in ../go/handles_rule_test.go.
 
 class Secret {
-  name string
-  _token string
+  name: string
+  _token: string
 }
 
 function secret_token(s: Secret) -> string {

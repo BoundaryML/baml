@@ -399,7 +399,7 @@ test "literal_views_return_values_for_all_public_literal_kinds" {
 
 test "nested_class_of_a_runtime_package_type_reads_back" {
     let package = reflect.Package.compile(
-        { "schema.baml": `class Leaf { name string } class Root { leaf Leaf }` },
+        { "schema.baml": `class Leaf { name: string } class Root { leaf: Leaf }` },
     );
     let root_decl = package.get_class("root.Root").as_type().as_class()
         ?? throw "expected a class view";
@@ -412,7 +412,7 @@ test "nested_class_of_a_runtime_package_type_reads_back" {
 
 test "function_views_of_a_runtime_package_keep_its_definitions" {
     let package = reflect.Package.compile({
-        "schema.baml": `enum Choice { FIRST SECOND } class PickErr { detail string } function pick(c: Choice) -> Choice throws PickErr { c }`,
+        "schema.baml": `enum Choice { FIRST SECOND } class PickErr { detail: string } function pick(c: Choice) -> Choice throws PickErr { c }`,
     });
 
     let view = package.functions().get("root.pick") ?? throw "missing pick";

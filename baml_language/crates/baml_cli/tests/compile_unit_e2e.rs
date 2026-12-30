@@ -53,7 +53,7 @@ fn run(dir: &Path, bytes: &[u8]) -> Output {
 
 #[test]
 fn the_command_writes_what_the_function_gives() {
-    let input = input("class Point { x int }\nfunction make(x: int) -> Point { Point { x: x } }");
+    let input = input("class Point { x: int }\nfunction make(x: int) -> Point { Point { x: x } }");
     let expected = compile_unit(&input).expect("the package compiles");
     let dir = tempfile::tempdir().unwrap();
     let output = run(dir.path(), &input.encode());
@@ -98,7 +98,7 @@ fn bytes_that_are_no_input_are_a_usage_error() {
 /// value no other command accepts changes nothing.
 #[test]
 fn the_environment_changes_nothing() {
-    let input = input("class Point { x int }");
+    let input = input("class Point { x: int }");
     let expected = compile_unit(&input).expect("the package compiles");
     let dir = tempfile::tempdir().unwrap();
     let output = run_with(
@@ -140,7 +140,7 @@ fn a_diagnostic_names_a_file_the_same_in_every_folder() {
 #[cfg(unix)]
 #[test]
 fn folders_named_like_the_compilers_own_paths_change_nothing() {
-    let input = input("class Point { x int }");
+    let input = input("class Point { x: int }");
     let expected = compile_unit(&input).expect("the package compiles");
     let dir = tempfile::tempdir().unwrap();
     // `<unit>` and `<builtin>/log` as two names of one folder.

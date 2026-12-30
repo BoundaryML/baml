@@ -2,184 +2,189 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === extra_greater.baml ===
-SourceFile@203..913
-  items: ClassDef@203..509
+SourceFile@203..918
+  items: ClassDef@203..512
     kw: Class "class" @203..208
     name: Name@209..223
       token: Word "MalformedClass" @209..223
     l: LBrace "{" @224..225
-    members: Field@303..330
+    members: Field@303..331
       name: Name@303..312
         token: Word "bad_field" @303..312
-      ty: PathType@313..329
-        head: Name@313..316
-          token: Map "map" @313..316
-        args: TypeArgs@316..329
-          l: Less "<" @316..317
-          args: PathType@317..323
-            head: Name@317..323
-              token: Word "string" @317..323
-          args: Comma "," @323..324
-          args: PathType@325..328
-            head: Name@325..328
-              token: Word "int" @325..328
-          r: Greater ">" @328..329
-    members: Field@400..427
-      name: Name@400..410
-        token: Word "good_field" @400..410
-      ty: PathType@411..427
-        head: Name@411..414
-          token: Map "map" @411..414
-        args: TypeArgs@414..427
-          l: Less "<" @414..415
-          args: PathType@415..421
-            head: Name@415..421
-              token: Word "string" @415..421
-          args: Comma "," @421..422
-          args: PathType@423..426
-            head: Name@423..426
-              token: Word "int" @423..426
-          r: Greater ">" @426..427
-    members: Field@487..507
-      name: Name@487..500
-        token: Word "another_field" @487..500
-      ty: PathType@501..507
-        head: Name@501..507
-          token: Word "string" @501..507
-    r: RBrace "}" @508..509
-  items: ClassDef@566..655
-    kw: Class "class" @566..571
-    name: Name@572..586
-      token: Word "NestedGenerics" @572..586
-    l: LBrace "{" @587..588
-    members: Field@591..627
-      name: Name@591..597
-        token: Word "nested" @591..597
-      ty: PathType@598..627
-        head: Name@598..601
-          token: Map "map" @598..601
-        args: TypeArgs@601..627
-          l: Less "<" @601..602
-          args: PathType@602..608
-            head: Name@602..608
-              token: Word "string" @602..608
-          args: Comma "," @608..609
-          args: PathType@610..626
-            head: Name@610..613
-              token: Map "map" @610..613
-            args: TypeArgs@613..626
-              l: Less "<" @613..614
-              args: PathType@614..620
-                head: Name@614..620
-                  token: Word "string" @614..620
-              args: Comma "," @620..621
-              args: PathType@622..625
-                head: Name@622..625
-                  token: Word "int" @622..625
-              r: Greater ">" @625..626
-          r: Greater ">" @626..627
-    members: Field@630..653
-      name: Name@630..636
-        token: Word "simple" @630..636
-      ty: PathType@637..653
-        head: Name@637..640
-          token: Map "map" @637..640
-        args: TypeArgs@640..653
-          l: Less "<" @640..641
-          args: PathType@641..647
-            head: Name@641..647
-              token: Word "string" @641..647
-          args: Comma "," @647..648
-          args: PathType@649..652
-            head: Name@649..652
-              token: Word "int" @649..652
-          r: Greater ">" @652..653
-    r: RBrace "}" @654..655
-  items: FunctionDef@692..754
-    kw: Function "function" @692..700
-    name: Name@701..709
-      token: Word "BadParam" @701..709
-    params: ParamList@709..731
-      l: LParen "(" @709..710
-      params: Param@710..730
-        name: Name@710..711
-          token: Word "x" @710..711
-        ascription: TypeAscription@711..730
-          colon: Colon ":" @711..712
-          ty: PathType@713..729
-            head: Name@713..716
-              token: Map "map" @713..716
-            args: TypeArgs@716..729
-              l: Less "<" @716..717
-              args: PathType@717..723
-                head: Name@717..723
-                  token: Word "string" @717..723
-              args: Comma "," @723..724
-              args: PathType@725..728
-                head: Name@725..728
-                  token: Word "int" @725..728
-              r: Greater ">" @728..729
-      r: RParen ")" @730..731
-    ret: ReturnType@732..741
-      arrow: Arrow "->" @732..734
-      ty: PathType@735..741
-        head: Name@735..741
-          token: Word "string" @735..741
-    body: Block@742..754
-      l: LBrace "{" @742..743
-      tail: BacktickString@746..752
-        open: BacktickStart "`" @746..747
-        parts: TemplateChunk "test" @747..751
-        close: BacktickEnd "`" @751..752
-      r: RBrace "}" @753..754
-  items: FunctionDef@793..851
-    kw: Function "function" @793..801
-    name: Name@802..815
-      token: Word "BadReturnType" @802..815
-    params: ParamList@815..817
-      l: LParen "(" @815..816
-      r: RParen ")" @816..817
-    ret: ReturnType@818..838
-      arrow: Arrow "->" @818..820
-      ty: PathType@821..837
-        head: Name@821..824
-          token: Map "map" @821..824
-        args: TypeArgs@824..837
-          l: Less "<" @824..825
-          args: PathType@825..831
-            head: Name@825..831
-              token: Word "string" @825..831
-          args: Comma "," @831..832
-          args: PathType@833..836
-            head: Name@833..836
-              token: Word "int" @833..836
-          r: Greater ">" @836..837
-    body: Block@839..851
-      l: LBrace "{" @839..840
-      tail: BacktickString@843..849
-        open: BacktickStart "`" @843..844
-        parts: TemplateChunk "test" @844..848
-        close: BacktickEnd "`" @848..849
-      r: RBrace "}" @850..851
-  items: TypeAliasDef@880..913
-    kw: Type "type" @880..884
-    name: Name@885..893
-      token: Word "BadAlias" @885..893
-    eq: Equals "=" @894..895
-    ty: PathType@896..912
-      head: Name@896..899
-        token: Map "map" @896..899
-      args: TypeArgs@899..912
-        l: Less "<" @899..900
-        args: PathType@900..906
-          head: Name@900..906
-            token: Word "string" @900..906
-        args: Comma "," @906..907
-        args: PathType@908..911
-          head: Name@908..911
-            token: Word "int" @908..911
-        r: Greater ">" @911..912
-error @329..330: unmatched `>` in type expression (found 1 extra)
-error @729..730: unmatched `>` in type expression (found 1 extra)
-error @837..838: unmatched `>` in type expression (found 1 extra)
-error @912..913: unmatched `>` in type expression (found 1 extra)
+      colon: Colon ":" @312..313
+      ty: PathType@314..330
+        head: Name@314..317
+          token: Map "map" @314..317
+        args: TypeArgs@317..330
+          l: Less "<" @317..318
+          args: PathType@318..324
+            head: Name@318..324
+              token: Word "string" @318..324
+          args: Comma "," @324..325
+          args: PathType@326..329
+            head: Name@326..329
+              token: Word "int" @326..329
+          r: Greater ">" @329..330
+    members: Field@401..429
+      name: Name@401..411
+        token: Word "good_field" @401..411
+      colon: Colon ":" @411..412
+      ty: PathType@413..429
+        head: Name@413..416
+          token: Map "map" @413..416
+        args: TypeArgs@416..429
+          l: Less "<" @416..417
+          args: PathType@417..423
+            head: Name@417..423
+              token: Word "string" @417..423
+          args: Comma "," @423..424
+          args: PathType@425..428
+            head: Name@425..428
+              token: Word "int" @425..428
+          r: Greater ">" @428..429
+    members: Field@489..510
+      name: Name@489..502
+        token: Word "another_field" @489..502
+      colon: Colon ":" @502..503
+      ty: PathType@504..510
+        head: Name@504..510
+          token: Word "string" @504..510
+    r: RBrace "}" @511..512
+  items: ClassDef@569..660
+    kw: Class "class" @569..574
+    name: Name@575..589
+      token: Word "NestedGenerics" @575..589
+    l: LBrace "{" @590..591
+    members: Field@594..631
+      name: Name@594..600
+        token: Word "nested" @594..600
+      colon: Colon ":" @600..601
+      ty: PathType@602..631
+        head: Name@602..605
+          token: Map "map" @602..605
+        args: TypeArgs@605..631
+          l: Less "<" @605..606
+          args: PathType@606..612
+            head: Name@606..612
+              token: Word "string" @606..612
+          args: Comma "," @612..613
+          args: PathType@614..630
+            head: Name@614..617
+              token: Map "map" @614..617
+            args: TypeArgs@617..630
+              l: Less "<" @617..618
+              args: PathType@618..624
+                head: Name@618..624
+                  token: Word "string" @618..624
+              args: Comma "," @624..625
+              args: PathType@626..629
+                head: Name@626..629
+                  token: Word "int" @626..629
+              r: Greater ">" @629..630
+          r: Greater ">" @630..631
+    members: Field@634..658
+      name: Name@634..640
+        token: Word "simple" @634..640
+      colon: Colon ":" @640..641
+      ty: PathType@642..658
+        head: Name@642..645
+          token: Map "map" @642..645
+        args: TypeArgs@645..658
+          l: Less "<" @645..646
+          args: PathType@646..652
+            head: Name@646..652
+              token: Word "string" @646..652
+          args: Comma "," @652..653
+          args: PathType@654..657
+            head: Name@654..657
+              token: Word "int" @654..657
+          r: Greater ">" @657..658
+    r: RBrace "}" @659..660
+  items: FunctionDef@697..759
+    kw: Function "function" @697..705
+    name: Name@706..714
+      token: Word "BadParam" @706..714
+    params: ParamList@714..736
+      l: LParen "(" @714..715
+      params: Param@715..735
+        name: Name@715..716
+          token: Word "x" @715..716
+        ascription: TypeAscription@716..735
+          colon: Colon ":" @716..717
+          ty: PathType@718..734
+            head: Name@718..721
+              token: Map "map" @718..721
+            args: TypeArgs@721..734
+              l: Less "<" @721..722
+              args: PathType@722..728
+                head: Name@722..728
+                  token: Word "string" @722..728
+              args: Comma "," @728..729
+              args: PathType@730..733
+                head: Name@730..733
+                  token: Word "int" @730..733
+              r: Greater ">" @733..734
+      r: RParen ")" @735..736
+    ret: ReturnType@737..746
+      arrow: Arrow "->" @737..739
+      ty: PathType@740..746
+        head: Name@740..746
+          token: Word "string" @740..746
+    body: Block@747..759
+      l: LBrace "{" @747..748
+      tail: BacktickString@751..757
+        open: BacktickStart "`" @751..752
+        parts: TemplateChunk "test" @752..756
+        close: BacktickEnd "`" @756..757
+      r: RBrace "}" @758..759
+  items: FunctionDef@798..856
+    kw: Function "function" @798..806
+    name: Name@807..820
+      token: Word "BadReturnType" @807..820
+    params: ParamList@820..822
+      l: LParen "(" @820..821
+      r: RParen ")" @821..822
+    ret: ReturnType@823..843
+      arrow: Arrow "->" @823..825
+      ty: PathType@826..842
+        head: Name@826..829
+          token: Map "map" @826..829
+        args: TypeArgs@829..842
+          l: Less "<" @829..830
+          args: PathType@830..836
+            head: Name@830..836
+              token: Word "string" @830..836
+          args: Comma "," @836..837
+          args: PathType@838..841
+            head: Name@838..841
+              token: Word "int" @838..841
+          r: Greater ">" @841..842
+    body: Block@844..856
+      l: LBrace "{" @844..845
+      tail: BacktickString@848..854
+        open: BacktickStart "`" @848..849
+        parts: TemplateChunk "test" @849..853
+        close: BacktickEnd "`" @853..854
+      r: RBrace "}" @855..856
+  items: TypeAliasDef@885..918
+    kw: Type "type" @885..889
+    name: Name@890..898
+      token: Word "BadAlias" @890..898
+    eq: Equals "=" @899..900
+    ty: PathType@901..917
+      head: Name@901..904
+        token: Map "map" @901..904
+      args: TypeArgs@904..917
+        l: Less "<" @904..905
+        args: PathType@905..911
+          head: Name@905..911
+            token: Word "string" @905..911
+        args: Comma "," @911..912
+        args: PathType@913..916
+          head: Name@913..916
+            token: Word "int" @913..916
+        r: Greater ">" @916..917
+error @330..331: unmatched `>` in type expression (found 1 extra)
+error @734..735: unmatched `>` in type expression (found 1 extra)
+error @842..843: unmatched `>` in type expression (found 1 extra)
+error @917..918: unmatched `>` in type expression (found 1 extra)

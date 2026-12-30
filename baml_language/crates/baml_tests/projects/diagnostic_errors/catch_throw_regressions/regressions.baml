@@ -70,7 +70,7 @@ function CatchRecursiveThrow(n: int) -> string {
 }
 
 class BuildError {
-    reason string
+    reason: string
 }
 
 // catch_all must handle every inferred throw from the base expression.

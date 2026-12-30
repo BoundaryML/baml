@@ -331,7 +331,7 @@ pub mod codec {
     }
 
     // A union reached through recursion is boxed (`Option<Box<IntOrNode>>`
-    // for `class Node { v (int | Node)? }`): the box reads and writes as the
+    // for `class Node { v: (int | Node)? }`): the box reads and writes as the
     // union it holds.
     impl<T: DecodeMember> DecodeMember for Box<T> {
         #[inline]

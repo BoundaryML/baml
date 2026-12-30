@@ -40,7 +40,7 @@ function mpc_library() -> reflect.Package {
                 }
 
                 class Pebble {
-                    weight int
+                    weight: int
 
                     implements Measured {
                         function measure(self) -> int throws never {
@@ -50,12 +50,12 @@ function mpc_library() -> reflect.Package {
                 }
 
                 interface Labeled {
-                    label string
+                    label: string
                 }
 
                 class Widget {
-                    x int
-                    label string
+                    x: int
+                    label: string
 
                     function get_x(self) -> int throws never {
                         self.x
@@ -100,7 +100,7 @@ function mpc_library() -> reflect.Package {
                 }
 
                 class Bag {
-                    n int
+                    n: int
 
                     implements Mergeable {
                         function merge(self, other: Self) -> Self throws never {
@@ -110,7 +110,7 @@ function mpc_library() -> reflect.Package {
                 }
 
                 class Plain {
-                    text string
+                    text: string
                 }
 
                 implement Describable for Plain {
@@ -126,7 +126,7 @@ function mpc_library() -> reflect.Package {
                 }
 
                 class ParseError {
-                    message string
+                    message: string
                 }
 
                 function add(a: int, b: int) -> int throws never {
@@ -166,7 +166,7 @@ function mpc_consumer() -> reflect.Package {
         {
             "main.baml": `
                 class Mine {
-                    v int
+                    v: int
                 }
 
                 function apply(f: (a: int, b: int) -> int, a: int, b: int) -> int {
@@ -391,7 +391,7 @@ test "an alias of a mounted class qualifies its statics" {
                 }
 
                 class Maker {
-                    n int
+                    n: int
 
                     function twice(n: int) -> int throws never {
                         n * 2
@@ -405,7 +405,7 @@ test "an alias of a mounted class qualifies its statics" {
                 }
 
                 class Box<T> {
-                    item T
+                    item: T
 
                     function of(item: T) -> Box<T> throws never {
                         Box { item: item }

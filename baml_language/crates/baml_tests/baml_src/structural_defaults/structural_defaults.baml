@@ -1,9 +1,9 @@
 class Record {
-    value int
+    value: int
 }
 
 class Box<T> {
-    value T
+    value: T
 }
 
 enum Color {
@@ -59,7 +59,7 @@ test "structural_defaults_cover_enums_and_optional_types" {
 }
 
 class Custom {
-    value int
+    value: int
 
     implements baml.ToString {
         function to_string(self) -> string throws never {

@@ -88,7 +88,7 @@ test "test_bigint_generic_fn_explicit_type_arg" {
 }
 
 class BigintBox<T> {
-    v T
+    v: T
     function set(self, x: T) -> T { self.v = x; x }
 }
 
@@ -102,7 +102,7 @@ test "test_bigint_generic_method_class_type_arg" {
 }
 
 class BigintTimer {
-    elapsed bigint
+    elapsed: bigint
 }
 
 function bigint_clock() -> bigint { 10n }

@@ -7,7 +7,7 @@
 @alias("con\gig")
 class Config {
   @alias("mo\de")
-  mode "fa\st" | "slow"
+  mode: "fa\st" | "slow"
 }
 
 enum Level {

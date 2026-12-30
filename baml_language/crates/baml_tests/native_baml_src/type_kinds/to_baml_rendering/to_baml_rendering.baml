@@ -19,12 +19,12 @@ enum Status {
 }
 
 test "to_baml substitutes a generic class's type argument" {
-    assert.contains(reflect.Type.of<Holder<int>>().to_baml(), "items int[]")
+    assert.contains(reflect.Type.of<Holder<int>>().to_baml(), "items: int[]")
 }
 
 test "to_baml leaves out skipped fields" {
     let source = reflect.Type.of<User>().to_baml();
-    assert.contains(source, "name string")
+    assert.contains(source, "name: string")
     assert.is_true(!source.includes("secret"))
 }
 

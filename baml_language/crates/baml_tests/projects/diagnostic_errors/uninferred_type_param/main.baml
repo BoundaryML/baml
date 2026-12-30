@@ -16,7 +16,7 @@ class Picker {
 }
 
 class Tag<T> {
-    name string
+    name: string
 }
 
 function call_slot() -> int {
@@ -64,7 +64,7 @@ function conflicting_arguments() -> int {
 // Controls: each of these has exactly one diagnostic, the root one. The
 // slots its failure leaves open belong to that report.
 class Holder<T> {
-    v T
+    v: T
 }
 
 function unholder<T>(h: Holder<T>) -> int {

@@ -2,7 +2,7 @@ function integration_dependency() -> reflect.Package {
     return reflect.Package.compile(
         {
             "dependency.baml": `
-                class Counts { hooks int defaults int bodies int }
+                class Counts { hooks: int defaults: int bodies: int }
                 interface Runner { function run(self, value: int) -> int throws never; }
                 function default_value(counts: Counts) -> int throws never {
                     counts.defaults += 1;
@@ -31,7 +31,7 @@ function integration_dependency() -> reflect.Package {
                     value
                 }
                 class Worker {
-                    counts Counts
+                    counts: Counts
                     /// baml:$trace=choose_method
                     function run(self, value: int) -> int throws never {
                         assert.equal(trace.current_context().metadata["selected"], true);

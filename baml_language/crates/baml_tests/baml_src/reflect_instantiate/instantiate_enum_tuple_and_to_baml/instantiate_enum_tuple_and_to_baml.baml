@@ -83,7 +83,7 @@ test "Tuple.instantiate builds a tuple" {
 }
 
 test "to_baml renders fields, aliases, maps and tuples" {
-    assert.contains(reflect.Type.of<Profile>().to_baml(), "bio string?")
+    assert.contains(reflect.Type.of<Profile>().to_baml(), "bio: string?")
     assert.contains(reflect.Type.of<Node>().to_baml(), "Node")
     assert.contains(reflect.Type.of<map<string, int>>().to_baml(), "map<string, int>")
     assert.contains(reflect.Type.of<(int, string)>().to_baml(), "(int, string)")

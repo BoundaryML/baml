@@ -265,8 +265,8 @@ implements Animal for Dog {
             "types.baml",
             r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 enum Color {

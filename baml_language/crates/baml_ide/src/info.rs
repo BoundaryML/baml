@@ -2257,7 +2257,7 @@ mod tests {
     #[test]
     fn let_type_keyword_hover_documents_let_type() {
         let test = CursorTest::new(
-            "interface Named { name string }\nfunction f(t: reflect.Type) -> string {\n  let ty<[CURSOR]pe T extends Named = t;\n  \"x\"\n}\n",
+            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  let ty<[CURSOR]pe T extends Named = t;\n  \"x\"\n}\n",
         );
         let TypeInfo::Documentation { label, detail } = info_at(&test) else {
             panic!("the `type` keyword hovers as documentation");
@@ -2277,7 +2277,7 @@ mod tests {
     #[test]
     fn a_bounded_let_type_value_reaches_the_bound_member() {
         let test = CursorTest::new(
-            "interface Named { name string }\nfunction f(t: reflect.Type) -> string {\n  let type T extends Named = t else { return \"\" };\n  let v = baml.json.to<T>({});\n  v.na<[CURSOR]me\n}\n",
+            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  let type T extends Named = t else { return \"\" };\n  let v = baml.json.to<T>({});\n  v.na<[CURSOR]me\n}\n",
         );
         assert_eq!(info_at(&test).to_describe_block(), "name: string");
     }
@@ -2287,7 +2287,7 @@ mod tests {
         let name = CursorTest::new(
             r#"class Example {
   @sap.Descrip<[CURSOR]tion("Displayed value")
-  value string
+  value: string
 }"#,
         );
         let TypeInfo::Class { name: cls_name, .. } = info_at(&name) else {
@@ -2298,7 +2298,7 @@ mod tests {
         let argument = CursorTest::new(
             r#"class Example {
   @sap.Description(text = "Displayed <[CURSOR]value")
-  value string
+  value: string
 }"#,
         );
         let block = info_at(&argument).to_describe_block();
@@ -2309,7 +2309,7 @@ mod tests {
     fn builtin_type_hover_uses_stdlib_docstring() {
         let test = CursorTest::new(
             r#"class Example {
-  value i<[CURSOR]nt
+  value: i<[CURSOR]nt
 }"#,
         );
         let TypeInfo::Documentation { detail, .. } = info_at(&test) else {
@@ -2499,7 +2499,7 @@ implements Animal for Dog {
         let test = CursorTest::new(
             r#"/// Does foo things.
 class Foo<[CURSOR] {
-    bar int
+    bar: int
 
     function greet(self) -> string {
         "hi"
@@ -2541,8 +2541,8 @@ class Foo<[CURSOR] {
     fn class_info_without_methods_has_empty_method_list() {
         let test = CursorTest::new(
             r#"class Point<[CURSOR] {
-    x int
-    y int
+    x: int
+    y: int
 }"#,
         );
 
@@ -2641,7 +2641,7 @@ class Foo<[CURSOR] {
     fn class_method_owner_is_the_self_type_as_the_reader_writes_it() {
         let test = CursorTest::new(
             r#"class Widget {
-    label string
+    label: string
 
     function describe_self(self) -> string {
         self.label
@@ -2738,7 +2738,7 @@ implements<El<[CURSOR]em extends Wrap> Wrap for Elem[] {
 }
 
 class Widget {
-    label string
+    label: string
 }
 
 implements Yielding for Widget {
@@ -2939,7 +2939,7 @@ let current = Status.Active<[CURSOR]"#,
     fn operator_on_user_impl_hovers_the_user_method() {
         let test = CursorTest::new(
             r#"class Meters {
-    value int
+    value: int
 }
 
 implements baml.ops.Add<Meters> for Meters {
@@ -2980,7 +2980,7 @@ function example(a: Meters, b: Meters) -> Meters {
     fn method_declaration_name_hovers_like_its_call_sites() {
         let test = CursorTest::new(
             r#"class Widget {
-    label string
+    label: string
 
     function describe<[CURSOR]_self(self) -> string {
         self.label
@@ -3055,7 +3055,7 @@ function example(a: Meters, b: Meters) -> Meters {
 }
 
 class Safe {
-    label string
+    label: string
     implements Fallible {
         function a<[CURSOR]ct(self) -> string {
             self.label
@@ -3187,7 +3187,7 @@ function example(name: string) -> string {
         // surgery on the canonical fqn (which spelled `root`).
         let class = CursorTest::new(
             r#"class Poi<[CURSOR]nt {
-    x int
+    x: int
 }"#,
         );
         assert_eq!(info_at(&class).owner_path(), Some("root"));

@@ -5,7 +5,7 @@ test "compiled_package_declarations_share_one_identity_across_all_access_paths" 
     let pkg = reflect.Package.compile(
         {
             "pkg.baml": `
-                class Item { value int }
+                class Item { value: int }
                 enum State { Ready }
                 function ReflectedItem() -> reflect.Type { Item.type() }
                 function ReflectedState() -> reflect.Type { State.type() }

@@ -1,11 +1,11 @@
 class Person {
-  name string
-  age int
+  name: string
+  age: int
 }
 
 class MyError {
-  code int
-  message string
+  code: int
+  message: string
 }
 
 enum Mood {
@@ -218,7 +218,7 @@ function same_hasher(hasher: baml.hash.DefaultHasher) -> baml.hash.DefaultHasher
 // ── methods ──
 
 class Counter {
-  n int
+  n: int
 
   function zero() -> Counter {
     Counter { n: 0 }
@@ -259,8 +259,8 @@ function pick_tuples(x: (int, string) | (string, int)) -> (int, string) | (strin
 function lists_cb(f: () -> string[] | int[]) -> string[] | int[] { f() }
 
 class ListsBox {
-  v string[] | int[]
-  m map<string, int> | map<string, string>
+  v: string[] | int[]
+  m: map<string, int> | map<string, string>
 }
 
 function pick_box(b: ListsBox) -> ListsBox { b }
@@ -309,7 +309,7 @@ function spawn_then_return(f: (int) -> int, g: (int) -> int, x: int, ms: int) ->
 }
 
 class HashBox {
-  h baml.hash.DefaultHasher
+  h: baml.hash.DefaultHasher
 }
 
 // A thrown value holding a handle.
@@ -322,15 +322,15 @@ function throw_hasher(text: string) -> int throws HashBox {
 // ── errors let through a callback, at a site with another throws union ──
 
 class ErrA {
-  a int
+  a: int
 }
 
 class ErrB {
-  b string
+  b: string
 }
 
 class ErrC {
-  c bool
+  c: bool
 }
 
 function inner_ab(which: int) -> int throws ErrB | ErrA {
@@ -424,10 +424,10 @@ function mention_ac(x: ErrA | ErrC) -> int { 0 }
 function mention_num(x: float | int) -> int { 0 }
 
 class JsonHolder {
-  j json
-  js json[]
-  jm map<string, json>
-  o json?
+  j: json
+  js: json[]
+  jm: map<string, json>
+  o: json?
 }
 
 function echo_json(x: json) -> json { x }
@@ -448,16 +448,16 @@ function json_kind(value: json) -> string {
 function json_thrown(x: json) -> int throws json { throw x }
 
 class GBox<T> {
-  value T
+  value: T
 }
 
 class GPair<A, B> {
-  first A
-  second B
+  first: A
+  second: B
 }
 
 class GStack<T> {
-  items T[]
+  items: T[]
 
   function top(self) -> T? {
     if (self.items.length() == 0) { null } else { self.items[self.items.length() - 1] }
@@ -512,7 +512,7 @@ function cancel_own(t: baml.spawn.CancelToken, ms: int) -> int {
 function quick(x: int) -> int { x + 1 }
 
 class GOpt<T> {
-  v T?
+  v: T?
 }
 
 function g_opt_box<T>(b: GOpt<T>) -> GOpt<T> { b }
@@ -528,7 +528,7 @@ interface PSource {
 }
 
 class PText {
-  text string
+  text: string
 
   implements PSource {
     type Item = string
@@ -546,9 +546,9 @@ function p_unpinned<T extends PSource>(s: T) -> T.Item { s.get() }
 // ── a class with function-typed fields: each crosses as its handle ──
 
 class Callbacks {
-  label string
-  scale (x: int) -> int throws never
-  describe ((x: int) -> string throws never)?
+  label: string
+  scale: (x: int) -> int throws never
+  describe: ((x: int) -> string throws never)?
 }
 
 function make_callbacks(k: int, with_describe: bool) -> Callbacks {

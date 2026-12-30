@@ -40,7 +40,7 @@ mod tests {
         let file = db.file(
             "test.baml",
             r#"
-class Box<T> { v T }
+class Box<T> { v: T }
 enum Status { Active, Done }
 type Alias = int | string
 
@@ -120,7 +120,7 @@ function f(
             "test.baml",
             r#"
 class Holder<T> {
-    v T
+    v: T
     function m<U>(self, x: T, y: U) -> T throws never {
         x
     }
@@ -188,8 +188,8 @@ function f(
             "test.baml",
             r#"
 class Pair<L, R> {
-    left L
-    right R[]
+    left: L
+    right: R[]
 }
 type Loop = Loop[]
 "#,

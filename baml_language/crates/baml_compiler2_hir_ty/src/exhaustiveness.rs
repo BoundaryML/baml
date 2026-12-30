@@ -2168,7 +2168,7 @@ mod tests {
     /// Port of rustc_pattern_analysis `test_nested`.
     ///
     /// Rust shape: `enum E { A(bool), B(bool) }` and scrutinee `(E, E)`.
-    /// BAML shape: `type E = A | B`; `class Pair { left E; right E }`.
+    /// BAML shape: `type E = A | B`; `class Pair { left: E; right: E }`.
     #[test]
     fn rustc_port_nested_type_union_pair() {
         let mut cx = TestingCtx::new();

@@ -6,7 +6,7 @@ type NamedFilter = (query: string, filter?: string?) -> int throws never
 type NamedLimit = (query: string, limit?: string?) -> int throws never
 
 class Counter {
-  value int
+  value: int
 
   function Current(self = null) -> int {
     self.value

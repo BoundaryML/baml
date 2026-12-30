@@ -4,13 +4,13 @@
 // in. The object IS the class; no second identity rides the alias.
 
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class Pair<T> {
-    first T
-    second T
+    first: T
+    second: T
 }
 
 type PointAlias = Point

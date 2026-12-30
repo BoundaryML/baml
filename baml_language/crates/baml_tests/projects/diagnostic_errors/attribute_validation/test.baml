@@ -4,20 +4,20 @@
 @sap.Alias(name = "AKA")
 @sap.Description(text = "Second description")
 class HasDuplicateDescription {
-  name string
+  name: string
 }
 
 class HasDuplicateField {
-  name string
-  age int
-  name int
+  name: string
+  age: int
+  name: int
 }
 
 class HasDuplicateFieldAttr {
   @sap.Alias(name = "n")
   @sap.Description(text = "Name")
   @sap.Alias(name = "nm")
-  name string
+  name: string
 }
 
 enum HasDuplicateVariant {

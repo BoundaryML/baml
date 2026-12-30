@@ -1,6 +1,6 @@
 class Point {
-  x int
-  y int
+  x: int
+  y: int
 
   function origin() -> Point {
     Point { x: 0, y: 0 }

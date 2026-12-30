@@ -567,8 +567,8 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 #[test]
 fn a_class_holding_a_handle_class_has_no_serde() {
     // `Secret` is opaque (a `rust class`): a handle natively (no serde
-    // impls), so `Envelope { secret Secret }` cannot derive serde;
-    // `Plain { n int }` still does.
+    // impls), so `Envelope { secret: Secret }` cannot derive serde;
+    // `Plain { n: int }` still does.
     let secret = name("user", &[], "Secret");
     let envelope = name("user", &[], "Envelope");
     let plain = name("user", &[], "Plain");
@@ -743,7 +743,7 @@ fn alias(n: &Name, ty: Ty) -> Symbol {
 
 #[test]
 fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
-    // `type OIS = (int | string)?; class OptU { v OIS | bool }`: the library
+    // `type OIS = (int | string)?; class OptU { v: OIS | bool }`: the library
     // describes the field as an optional union; the Rust enum's `OIS`
     // variant holds an `Option`, whose `None` is the null.
     let ois = name("user", &[], "OIS");
@@ -836,7 +836,7 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
 
 #[test]
 fn a_class_with_a_private_field_crosses_by_its_fields() {
-    // `baml.time.Duration { _nanoseconds bigint }`: only a `rust class` is a
+    // `baml.time.Duration { _nanoseconds: bigint }`: only a `rust class` is a
     // handle; a class with an underscore field crosses by its fields, as the
     // library describes it.
     let duration = name("baml", &["time"], "Duration");

@@ -17,19 +17,19 @@ enum Status {
 
 // ── Classes ─────────────────────────────────────────────────────
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class Person {
-    name string
-    age int
-    active bool
+    name: string
+    age: int
+    active: bool
 }
 
 class Container {
-    items int[]
-    metadata map<string, int>
+    items: int[]
+    metadata: map<string, int>
 }
 
 // ── Fresh/Regular Literal Widening ──────────────────────────────
@@ -188,8 +188,8 @@ function BadEnumVariant() -> Color {
 // ── Class Field Access ──────────────────────────────────────────
 
 class Pair {
-    first int
-    second string
+    first: int
+    second: string
 
     function Swap(self) -> string {
         return self.second;
@@ -360,7 +360,7 @@ function UseContainer(c: Container) -> int {
 // ── Method Calls ────────────────────────────────────────────────
 
 class Counter {
-    value int
+    value: int
 
     function Increment(self) -> int {
         return self.value + 1;
@@ -615,8 +615,8 @@ function UseCompose() -> int {
 // ── Method Calls + Call Chains ──────────────────────────────────
 
 class Builder {
-    count int
-    label string
+    count: int
+    label: string
 
     function GetCount(self) -> int {
         return self.count;

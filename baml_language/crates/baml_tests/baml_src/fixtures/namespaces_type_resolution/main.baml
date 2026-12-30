@@ -6,13 +6,13 @@
 // ═══════════════════════════════════════════════════════════════════
 
 class Config {
-    key string
-    env string
+    key: string
+    env: string
 }
 
 class Error {
-    code int
-    message string
+    code: int
+    message: string
 }
 
 enum Status {
@@ -111,17 +111,17 @@ function RootMixedConfigs(root_cfg: Config, llm_cfg: root.fixtures.namespaces_ty
 
 // Root class with fields from other namespaces
 class RootWithCrossNsFields {
-    own_config Config
-    llm_config root.fixtures.namespaces_type_resolution.llm.Config
-    auth_config root.fixtures.namespaces_type_resolution.auth.Config
-    llm_response root.fixtures.namespaces_type_resolution.llm.Response
-    nested_client root.fixtures.namespaces_type_resolution.llm.openai.Client
-    own_status Status
-    own_alias ConfigAlias
+    own_config: Config
+    llm_config: root.fixtures.namespaces_type_resolution.llm.Config
+    auth_config: root.fixtures.namespaces_type_resolution.auth.Config
+    llm_response: root.fixtures.namespaces_type_resolution.llm.Response
+    nested_client: root.fixtures.namespaces_type_resolution.llm.openai.Client
+    own_status: Status
+    own_alias: ConfigAlias
 }
 
 // Root class referencing a cross-namespace type alias
 class RootWithCrossNsAlias {
-    llm_alias root.fixtures.namespaces_type_resolution.llm.ResponseAlias
-    own_alias ConfigAlias
+    llm_alias: root.fixtures.namespaces_type_resolution.llm.ResponseAlias
+    own_alias: ConfigAlias
 }

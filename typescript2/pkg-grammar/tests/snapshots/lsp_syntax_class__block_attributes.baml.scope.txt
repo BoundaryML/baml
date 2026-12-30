@@ -17,7 +17,8 @@
 6:4-5        "`"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.interpolated.baml punctuation.definition.string.end.baml
 6:5-6        ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 7:3-6        "key"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-7:7-13       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+7:6-7        ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+7:8-14       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 8:3-4        "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 8:4-9        "alias"            source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 8:9-10       "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
@@ -33,7 +34,8 @@
 9:16-17      "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 9:17-18      ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 10:3-7       "key2"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-10:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+10:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+10:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 11:3-4       "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 11:4-9       "alias"            source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 11:9-10      "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
@@ -42,7 +44,8 @@
 11:25-26     "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 11:26-27     ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 12:3-7       "key3"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-12:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+12:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+12:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 13:3-4       "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 13:4-9       "alias"            source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 13:9-10      "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
@@ -51,7 +54,8 @@
 13:35-36     "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
 13:36-37     ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 14:3-7       "key4"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-14:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+14:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+14:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 15:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 17:1-2       "@"                source.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 17:2-13      "description"      source.baml meta.attribute.baml storage.type.annotation.baml
@@ -71,7 +75,8 @@
 19:7-28      "HasTwoBlockAttributes" source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 19:29-30     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 20:3-7       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-20:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+20:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+20:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 21:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
 23:1-2       "@"                source.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 23:2-13      "description"      source.baml meta.attribute.baml storage.type.annotation.baml
@@ -98,5 +103,6 @@
 26:7-30      "HasThreeBlockAttributes" source.baml meta.class.baml meta.class.header.baml entity.name.type.class.baml
 26:31-32     "{"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.begin.baml
 27:3-7       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
-27:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
+27:7-8       ":"                source.baml meta.class.baml meta.class.body.baml meta.field.baml punctuation.separator.colon.baml
+27:9-15      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 28:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml

@@ -182,7 +182,7 @@ function for_let_fn_narrow(items: ((int) -> int)[]) -> int {
 // catch arms with crazy chains
 // ============================================================================
 
-class AppError { code int }
+class AppError { code: int }
 
 function risky_error(mode: int) -> int throws AppError | string {
     if (mode == 0) {
@@ -251,9 +251,9 @@ function match_nested_paren_union(v: (int | string)[]) -> int {
 // ============================================================================
 
 class PatternBucket {
-    values int[]
+    values: int[]
 }
 
 class PatternMatrix {
-    rows int[][]
+    rows: int[][]
 }

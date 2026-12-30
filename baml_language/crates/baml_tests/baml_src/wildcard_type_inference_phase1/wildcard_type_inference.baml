@@ -3,7 +3,7 @@
 test "wildcard_future_error_is_inferred_and_runs" {
     let result = root.mixed_phase1_support.call(
         `
-            class MyErr { msg string }
+            class MyErr { msg: string }
             function slow(x: int) -> int throws MyErr {
                 if (x < 0) { throw MyErr { msg: "neg" }; }
                 x
@@ -35,7 +35,7 @@ test "wildcard_map_value_is_inferred" {
 test "wildcard_nested_union_member_is_inferred" {
     let result = root.mixed_phase1_support.call(
         `
-            class Box<T> { v T }
+            class Box<T> { v: T }
             function main() -> int | string {
                 let b: Box<int | _> = Box<int | string> { v: 1 };
                 b.v
@@ -49,7 +49,7 @@ test "wildcard_nested_union_member_is_inferred" {
 test "throws_wildcard_absorbs_stdlib_throws" {
     let result = root.mixed_phase1_support.call(
         `
-            class BadInput { msg string }
+            class BadInput { msg: string }
             function parse(s: string) -> int throws BadInput | _ {
                 let v: json = baml.json.decode(s);
                 throw BadInput { msg: "nope" };

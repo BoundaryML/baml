@@ -119,7 +119,7 @@ function main() -> string {
         let test = CursorTest::new(
             r#"
 class Person {
-    name string
+    name: string
 }
 
 function create_person() -> Person {
@@ -170,8 +170,8 @@ function get_status() -> Status {
         let test = CursorTest::new(
             r#"
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 function get_name(p: Person) -> string {
@@ -235,7 +235,7 @@ function example() -> string {
             "types.baml",
             r#"
 class Person {
-    name string
+    name: string
 }
 "#,
         );
@@ -296,11 +296,11 @@ function foo(x: int) -> int {
             "main.baml",
             r#"
 class Success {
-  data string
+  data: string
 }
 
 class Failure {
-  reason string
+  reason: string
 }
 
 type Result = Success | Failure
@@ -333,7 +333,7 @@ function foo(r: Result) -> string {
             "main.baml",
             r#"
 class Success {
-  data string
+  data: string
 }
 
 function foo(s: Success) -> string {
@@ -361,7 +361,7 @@ function foo(s: Success) -> string {
             "main.baml",
             r#"
 class Success {
-  data string
+  data: string
 }
 
 function foo() -> Success {
@@ -389,7 +389,7 @@ function foo() -> Success {
             "main.baml",
             r#"
 class Success {
-  data string
+  data: string
 }
 
 function foo(s: Success) -> string {
@@ -417,7 +417,7 @@ function foo(s: Success) -> string {
             "main.baml",
             r#"
 class Success {
-  data string
+  data: string
   function celebrate(self) -> string {
     "Yay!"
   }
@@ -549,7 +549,7 @@ function pick_text(d: Data) -> string {
         let test = CursorTest::new(
             r#"
 class IoError {
-    message string
+    message: string
 }
 
 function respond(message: string, e: IoError) -> string {
@@ -570,7 +570,7 @@ function respond(message: string, e: IoError) -> string {
         let bare = CursorTest::new(
             r#"
 class IoError {
-    message string
+    message: string
 }
 
 function respond(message: string, e: IoError) -> string {
@@ -596,7 +596,7 @@ function respond(message: string, e: IoError) -> string {
             "util/helpers.baml",
             r#"
 class Widget {
-    size int
+    size: int
 }
 "#,
         );
@@ -672,7 +672,7 @@ interface Yielding {
 }
 
 class Widget {
-    label string
+    label: string
 }
 
 implements Yielding for Widget {

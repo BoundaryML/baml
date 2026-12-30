@@ -6,12 +6,12 @@
 // ─── shared class definitions ─────────────────────────────────────────────────
 
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 class Labeled {
-    tag string
+    tag: string
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "LBL<" + self.tag + ">"
@@ -20,25 +20,25 @@ class Labeled {
 }
 
 class MediaBundle {
-    picture image
-    sound audio
-    clip video
-    document pdf
+    picture: image
+    sound: audio
+    clip: video
+    document: pdf
 }
 
 class MediaEnvelope {
-    primary MediaBundle
-    gallery MediaBundle[]
-    lookup map<string, MediaBundle>
+    primary: MediaBundle
+    gallery: MediaBundle[]
+    lookup: map<string, MediaBundle>
 }
 
 class LabeledMedia {
-    label Labeled
-    picture image
+    label: Labeled
+    picture: image
 }
 
 class RedactedMedia {
-    picture image
+    picture: image
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "REDACTED"
@@ -47,14 +47,14 @@ class RedactedMedia {
 }
 
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 // Variant with optional nickname field (renamed to keep both Person shapes in namespace).
 class PersonNick {
-    name string
-    nickname string?
+    name: string
+    nickname: string?
 }
 
 // ─── Role construction (isolation) ────────────────────────────────────────────

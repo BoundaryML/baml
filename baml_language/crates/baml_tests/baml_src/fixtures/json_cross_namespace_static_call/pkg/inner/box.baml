@@ -3,13 +3,13 @@
 // desugars to `baml.json.to<Box<int>>(j)` (the `<int>` parses as the call's
 // type args and is applied to the receiver class).
 class Box<T> {
-    value T
+    value: T
 }
 
 // Same shape as `Box<T>`; both exercise the generic `MemberAccess`-form
 // receiver of the `from_json` sugar, threading the receiver's `<int>`.
 class AutoBox<T> {
-    value T
+    value: T
 }
 
 // Non-generic class decoded via the qualified PATH form
@@ -17,5 +17,5 @@ class AutoBox<T> {
 // `Expr::Path`, exercising the Path branch of the sugar's receiver-type lookup
 // (distinct from the generic `MemberAccess` form above).
 class Plain {
-    n int
+    n: int
 }

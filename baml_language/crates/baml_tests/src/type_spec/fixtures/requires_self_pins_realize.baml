@@ -29,7 +29,7 @@ function roundtrip<T extends Sink>(io: T, c: bool) -> bool throws never {
 }
 
 class Pipe {
-    buffer int
+    buffer: int
     implements Source {
         type Item = int
         function pull(self) -> int throws never {

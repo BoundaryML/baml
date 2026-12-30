@@ -819,7 +819,7 @@ interface SrabNode {
 }
 
 class SrabLeaf {
-    label string
+    label: string
     implements SrabNode {
         type Peer = SrabLeaf;
         function srab_tag(self) -> string throws never { return self.label }

@@ -31,7 +31,7 @@ interface DmvShower {
 }
 
 class DmvBox<T> {
-    v T
+    v: T
     implements DmvShower {
         function show(self) -> string throws never { "override" }
         function run(self) -> string throws never {
@@ -85,7 +85,7 @@ interface DmvPairer<K> {
 }
 
 class DmvKeyed<T> {
-    v T
+    v: T
     implements DmvPairer<string> {
         function pair<V>(self, key: string, value: V) -> string throws never { "override" }
         function inferred(self, key: string) -> string throws never {

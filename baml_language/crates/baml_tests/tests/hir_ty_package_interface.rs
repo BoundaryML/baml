@@ -42,7 +42,7 @@ interface Parent {
 interface View<T> requires Parent {
     type Item = T
     /// The view's label.
-    label string
+    label: string
 
     function get(self) -> Self.Item throws never
     function twice(self) -> Self.Item[] throws never {
@@ -53,7 +53,7 @@ interface View<T> requires Parent {
 class Box<T extends View<int>> {
     @sap.Description(text = "payload")
     @sap.Alias(name = "val")
-    value T
+    value: T
 
     function get_value(self) -> T throws never {
         self.value
@@ -61,8 +61,8 @@ class Box<T extends View<int>> {
 }
 
 class Entry {
-    label string
-    value int
+    label: string
+    value: int
 
     implements Parent {}
     implements View<int> {
@@ -660,7 +660,7 @@ fn an_impl_row_of_a_visible_dependency_interface_is_judged_against_it() {
         "<builtin>/app/lib.baml",
         r#"
 class Widget {
-    n int
+    n: int
 
     implements baml.ToString {
         function to_string(self) -> string throws never {
@@ -727,7 +727,7 @@ interface Marker {
 }
 
 class Entry {
-    value int
+    value: int
 
     implements Marker {
         function mark(self) -> int throws never {
@@ -788,7 +788,7 @@ interface Marker {
 }
 
 class Bar<T> {
-    value T
+    value: T
 }
 
 implement Marker for Bar<int | string> {
@@ -1137,7 +1137,7 @@ fn error_messages(source: &str) -> Vec<String> {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-errors"));
     db.mount("app", library_blob());
-    db.file("app/local.baml", "class Type<T> { value T }");
+    db.file("app/local.baml", "class Type<T> { value: T }");
     db.file("main.baml", source);
     collect_diagnostics(&db)
         .iter()
@@ -1454,8 +1454,8 @@ interface Marker<T> {
 }
 
 class Pair<A, B> {
-    first A
-    second B
+    first: A
+    second: B
 }
 
 implement<L, R extends Marker<int>> Marker<int> for Pair<L, R> {
@@ -1741,8 +1741,8 @@ interface Other {
 }
 
 class Pair<A, B> {
-    first A
-    second B
+    first: A
+    second: B
 }
 
 implement<L, R extends Marker<int> & Other> Marker<int> for Pair<L, R> {
@@ -1790,7 +1790,7 @@ fn impl_identity_ignores_written_parameter_names_but_not_bounds() {
 
 #[test]
 fn structural_defaults_export_no_generated_impl_rows() {
-    let db = dependency_db("class Bare { value int }");
+    let db = dependency_db("class Bare { value: int }");
     assert!(package_interface(&db, app_root(&db)).impls.is_empty());
     let root = baml_compiler2_hir::package::lang_roots(&db)
         .get(baml_base::LangPackage::Baml)
@@ -1932,14 +1932,14 @@ implement Mergeable for Tone {
     function merge(self, other: Self) -> Self throws never { self }
 }
 
-class Box<T extends Mergeable> { item T }
+class Box<T extends Mergeable> { item: T }
 implement<T extends Mergeable> Mergeable for Box<T> {
     function merge(self, other: Self) -> Self throws never { self }
 }
 
-interface Labeled { tag string }
+interface Labeled { tag: string }
 class Sticker {
-    kind string
+    kind: string
     implements Labeled { tag as kind }
 }
 
@@ -2184,7 +2184,7 @@ fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
         .expect("a faithful view mounts");
     db.file(
         "/hir-ty-package-interface-view/main.baml",
-        "class view { x int }\n",
+        "class view { x: int }\n",
     );
     let view = db.dependency_named("view");
     let lib = baml_compiler2_hir::package::dependency_named(&db, view, &Name::new("app"))

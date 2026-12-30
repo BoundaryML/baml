@@ -15,7 +15,7 @@ fn nested_nullable_structure() {
     let file = db.file(
         "test.baml",
         r#"
-class G { text string }
+class G { text: string }
 type MaybeG = G?
 type NestedG = MaybeG | null
 type JustNull = null
@@ -422,7 +422,7 @@ fn optional_field_access_through_type_alias() {
     let file = db.file(
         "test.baml",
         r#"
-class User { name string }
+class User { name: string }
 type MaybeUser = User?
 function f(u: MaybeUser) -> string? {
     return u?.name
@@ -962,7 +962,7 @@ fn bound_method_value_preserves_declared_throws() {
         "test.baml",
         r#"
 class Worker {
-    factor int
+    factor: int
 
     function risky(self, value: int) -> int throws string {
         if (value < 0) { throw "negative" }
@@ -1378,7 +1378,7 @@ fn parenthesized_optional_method_call_breaks_chain() {
         r#"
 class User {
     function getName(self) -> string { self.name }
-    name string
+    name: string
 }
 
 function f(u: User?) -> string {
@@ -1538,11 +1538,11 @@ fn or_pattern_same_binding_with_conflicting_types_is_rejected() {
         "test.baml",
         r#"
 class A {
-    field int
+    field: int
 }
 
 class B {
-    field string
+    field: string
 }
 
 function f(value: A | B) -> int {
@@ -1567,7 +1567,7 @@ fn class_destructure_unknown_field_in_let_reports_field_error() {
         "test.baml",
         r#"
 class Point {
-    value int
+    value: int
 }
 
 function f() -> int {
@@ -1600,8 +1600,8 @@ fn class_destructure_unknown_field_in_match_does_not_make_next_arm_unreachable()
         "test.baml",
         r#"
 class Point {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 function f(p: Point) -> string {
@@ -1632,11 +1632,11 @@ fn class_destructure_unknown_field_arm_does_not_emit_non_exhaustive_match() {
         "test.baml",
         r#"
 class A {
-    value int
+    value: int
 }
 
 class B {
-    value int
+    value: int
 }
 
 function f(v: A | B) -> string {
@@ -1666,7 +1666,7 @@ fn class_destructure_unknown_field_in_for_binding_reports_field_error() {
         "test.baml",
         r#"
 class Item {
-    value int
+    value: int
 }
 
 function f(items: Item[]) -> int {
@@ -1700,7 +1700,7 @@ fn mixed_or_pattern_preserves_partial_expected_type_for_generic_return() {
         "test.baml",
         r#"
 class A {
-    field int
+    field: int
 }
 
 function produce<T>() -> T {
@@ -1742,7 +1742,7 @@ class IntOut {
     }
 }
 class Proj<T extends HasOut> {
-    v T.Out
+    v: T.Out
 }
 function f() -> int {
     let p: Proj<IntOut> = Proj { v: 3 };

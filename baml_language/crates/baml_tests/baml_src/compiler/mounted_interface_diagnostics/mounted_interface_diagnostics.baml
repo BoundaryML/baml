@@ -66,7 +66,7 @@ test "foreign interface and foreign receiver violate local ownership" {
                 interface Named {}
                 interface Defaults { type Item = int }
                 interface Bounded { type Item extends Named }
-                class Box<T extends Named> { value T }
+                class Box<T extends Named> { value: T }
             `,
         },
     );
@@ -158,10 +158,10 @@ test "mounted bounded impl method as a value rejects an unbounded argument" {
                     function of<T extends Measured>(self, item: T) -> int throws never
                 }
                 class Rock {
-                    weight int
+                    weight: int
                 }
                 class Widget {
-                    x int
+                    x: int
 
                     implements Sizing {
                         function of<T extends Measured>(self, item: T) -> int throws never {
@@ -197,14 +197,14 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
         }
         enum Status { Active Retired }
         class Version {
-            n int
+            n: int
             implements baml.ops.Compare {
                 function cmp(self, other: Self) -> baml.ops.Ordering throws never {
                     self.n.cmp(other.n)
                 }
             }
         }
-        class Plain { n int }
+        class Plain { n: int }
         interface Batch {
             type Item
             type Items = Self.Item[]
@@ -277,7 +277,7 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
     );
     root.compiler.AssertHasMessage(
         { "main.baml": `
-            class Mine { x int }
+            class Mine { x: int }
             implement app.Taggable for Mine {
                 function tag(self) -> string throws never { "mine" }
             }

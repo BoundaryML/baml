@@ -1,8 +1,8 @@
 class ReceiptItem {
-  name string
-  quantity int
+  name: string
+  quantity: int
 }
 
 class Receipt {
-  items ReceiptItem[]
+  items: ReceiptItem[]
 }

@@ -1,7 +1,7 @@
 type JSON = int | float | string | bool | JSON[] | map<string,json>
 
 class NotJSON {
-  inner name
+  inner: name
 }
 
 // Should be type error.

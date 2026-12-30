@@ -689,7 +689,7 @@ mod tests {
             ))
             .unwrap_or_else(|e| unreachable!("workspace root must be addable: {e}"));
         let src = r#"/// Doc.
-class Point { x int }
+class Point { x: int }
 function make(v: int) -> Point {
   let p = Point { x: v };
   return p
@@ -726,7 +726,7 @@ function make(v: int) -> Point {
     /// lexer path could never produce.
     #[test]
     fn fragment_classifies_via_compiler() {
-        let out = highlight_str("class Foo {\n  x int\n}");
+        let out = highlight_str("class Foo {\n  x: int\n}");
         let at_decl = effects_at(&out, "Foo");
         assert!(
             at_decl.contains(&YELLOW) && at_decl.contains(&BOLD),

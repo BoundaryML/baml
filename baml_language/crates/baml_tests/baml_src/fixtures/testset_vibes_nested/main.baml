@@ -5,9 +5,9 @@ const GPT4o = openai.ResponsesClient.new(
 );
 
 class Sentiment {
-    feeling string
-    confidence float
-    reasoning string
+    feeling: string
+    confidence: float
+    reasoning: string
 }
 
 function ClassifySentiment_spec(text: string) -> ai.FunctionSpec<Sentiment> {

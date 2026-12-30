@@ -5,9 +5,9 @@
 // `let type T extends I = … else { … }`, checks `I` where it binds and then
 // satisfies it: `let_type_bounds`.)
 
-interface Named { name string }
+interface Named { name: string }
 
-class Boom<T> { payload T }
+class Boom<T> { payload: T }
 
 function needs_bound<A extends Named>() -> string { "ok" }
 

@@ -76,7 +76,7 @@ fn throw_call_catch_binds_catch_to_call_payload() {
     let file = db.file(
         "test.baml",
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 function make_err() -> int {
@@ -190,11 +190,11 @@ fn match_bare_type_arm_narrows_scrutinee_in_arm_scope() {
     let file = db.file(
         "test.baml",
         r#"class Ok {
-  value int
+  value: int
 }
 
 class Err {
-  message string
+  message: string
 }
 
 function f(r: Ok | Err) -> int {
@@ -222,11 +222,11 @@ fn bare_type_match_arm_is_not_variable_binding() {
     let file = db.file(
         "test.baml",
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 class OtherError {
-  code int
+  code: int
 }
 
 function f(e: TimeoutError | OtherError) -> int {
@@ -353,11 +353,11 @@ fn catch_binding_is_narrowed_per_arm() {
     let file = db.file(
         "test.baml",
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 class OtherError {
-  code int
+  code: int
 }
 
 function fail(which: int) -> int {
@@ -392,7 +392,7 @@ fn unreachable_catch_arm_is_warning() {
     let file = db.file(
         "test.baml",
         r#"class TimeoutError {
-  retryAfterMs int
+  retryAfterMs: int
 }
 
 function fail() -> int {
@@ -420,7 +420,7 @@ fn mixed_panic_union_catch_binding_requires_further_narrowing() {
     let file = db.file(
         "test.baml",
         r#"class AppError {
-  code int
+  code: int
 }
 
 function fail(which: int) -> int {
@@ -852,7 +852,7 @@ fn function_type_throws_stored_callback_rejects_throwing_value() {
     let file = db.file(
         "test.baml",
         r#"class Holder {
-  cb (value: int) -> int
+  cb: (value: int) -> int
 }
 
 function risky(value: int) -> int throws string {

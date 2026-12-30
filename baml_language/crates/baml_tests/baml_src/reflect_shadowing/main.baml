@@ -5,7 +5,7 @@
 // `diagnostic_errors/local_item_shadows_package`).
 
 class reflect {
-    label string
+    label: string
 
     function describe(self) -> string {
         return "user-" + self.label

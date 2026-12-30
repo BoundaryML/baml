@@ -12,7 +12,7 @@ enum Status {
 
 @sap.stream.MustExist
 class Envelope {
-  body string
+  body: string
 }
 
 // An interface is a contract, not a concrete data type: nothing is ever
@@ -31,7 +31,7 @@ interface Shaped {
 class Twice {
   @sap.stream.Done
   @sap.stream.Done
-  body string
+  body: string
 }
 
 // The `stream.` namespace is the compiler's: a name it does not define is a
@@ -39,5 +39,5 @@ class Twice {
 @stream.finished
 class Misspelt {
   @stream.dne
-  body string
+  body: string
 }

@@ -1,16 +1,16 @@
 class Formatter {
-  prefix string
+  prefix: string
   function format(self, text: string) -> string { self.prefix + text }
 }
 
 class Counter {
-  value int
+  value: int
   function increment(self) -> int { self.value += 1; self.value }
 }
 
 class Employee {
-  first string
-  last string
+  first: string
+  last: string
   function full_name(self) -> string { self.first + " " + self.last }
 }
 

@@ -4,7 +4,7 @@
 // (`Box<_> { .. }` constructors, turbofish call args), which TIR rejects as
 // E0147 hard errors. See also the `#[ignore]`d runtime tests in
 // `tests/wildcard_expression_holes.rs`, which unlock with this.
-class Box<T> { v T }
+class Box<T> { v: T }
 
 function f() -> int {
     let b = Box<_> { v: 5 };

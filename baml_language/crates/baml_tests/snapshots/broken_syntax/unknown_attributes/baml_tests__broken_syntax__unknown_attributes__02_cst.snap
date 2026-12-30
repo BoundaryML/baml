@@ -2,8 +2,8 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === unknown_attributes.baml ===
-SourceFile@155..661
-  items: ClassDef@155..222
+SourceFile@155..665
+  items: ClassDef@155..223
     docs: Attribute@155..166
       at: At "@" @155..156
       path: DottedName@156..166
@@ -16,7 +16,7 @@ SourceFile@155..661
     name: Name@173..179
       token: Word "Person" @173..179
     l: LBrace "{" @180..181
-    members: Field@184..220
+    members: Field@184..221
       docs: Attribute@184..206
         at: At "@" @184..185
         path: DottedName@185..191
@@ -30,155 +30,159 @@ SourceFile@155..661
           r: RParen ")" @205..206
       name: Name@209..213
         token: Word "name" @209..213
-      ty: PathType@214..220
-        head: Name@214..220
-          token: Word "string" @214..220
-    r: RBrace "}" @221..222
-  items: EnumDef@224..293
-    docs: Attribute@224..245
-      at: At "@" @224..225
-      path: DottedName@225..231
-        head: Name@225..231
-          token: Word "custom" @225..231
-      args: ArgList@231..245
-        l: LParen "(" @231..232
-        args: Arg@232..244
-          value: StringLit@232..244
-            token: String "\"enum-extra\"" @232..244
-        r: RParen ")" @244..245
-    kw: Enum "enum" @246..250
-    name: Name@251..256
-      token: Word "Color" @251..256
-    l: LBrace "{" @257..258
-    members: EnumVariant@261..291
-      docs: Attribute@261..285
-        at: At "@" @261..262
-        path: DottedName@262..268
-          head: Name@262..268
-            token: Word "custom" @262..268
-        args: ArgList@268..285
-          l: LParen "(" @268..269
-          args: Arg@269..284
-            value: StringLit@269..284
-              token: String "\"variant-extra\"" @269..284
-          r: RParen ")" @284..285
-      name: Name@288..291
-        token: Word "Red" @288..291
-    r: RBrace "}" @292..293
-  items: InterfaceDef@358..412
-    docs: Attribute@358..365
-      at: At "@" @358..359
-      path: DottedName@359..365
-        head: Name@359..365
-          token: Word "custom" @359..365
-    kw: Interface "interface" @366..375
-    name: Name@376..382
-      token: Word "Shaped" @376..382
-    l: LBrace "{" @383..384
-    members: Field@387..410
-      docs: Attribute@387..394
-        at: At "@" @387..388
-        path: DottedName@388..394
-          head: Name@388..394
-            token: Word "custom" @388..394
-      name: Name@397..402
-        token: Word "label" @397..402
-      colon: Colon ":" @402..403
-      ty: PathType@404..410
-        head: Name@404..410
-          token: Word "string" @404..410
-    r: RBrace "}" @411..412
-  items: FunctionDef@414..485
-    docs: Attribute@414..432
-      at: At "@" @414..415
-      path: DottedName@415..428
-        head: Name@415..423
-          token: Word "internal" @415..423
-        dot: Dot "." @423..424
-        name: Name@424..428
-          token: Word "uses" @424..428
-      args: ArgList@428..432
-        l: LParen "(" @428..429
-        args: Arg@429..431
-          value: PathExpr@429..431
-            head: Name@429..431
-              token: Word "vm" @429..431
-        r: RParen ")" @431..432
-    kw: Function "function" @433..441
-    name: Name@442..448
-      token: Word "helper" @442..448
-    params: ParamList@448..463
-      l: LParen "(" @448..449
-      params: Param@449..462
-        name: Name@449..454
-          token: Word "value" @449..454
-        ascription: TypeAscription@454..462
-          colon: Colon ":" @454..455
-          ty: PathType@456..462
-            head: Name@456..462
-              token: Word "string" @456..462
-      r: RParen ")" @462..463
-    ret: ReturnType@464..473
-      arrow: Arrow "->" @464..466
-      ty: PathType@467..473
-        head: Name@467..473
-          token: Word "string" @467..473
-    body: Block@474..485
-      l: LBrace "{" @474..475
-      tail: PathExpr@478..483
-        head: Name@478..483
-          token: Word "value" @478..483
-      r: RBrace "}" @484..485
-  items: ClassDef@554..661
-    kw: Class "class" @554..559
-    name: Name@560..569
-      token: Word "Malformed" @560..569
-    l: LBrace "{" @570..571
-    members: Field@574..597
-      docs: Attribute@574..586
-        at: At "@" @574..575
-        path: DottedName@575..586
-          head: Name@575..586
-            token: Word "description" @575..586
-      name: Name@589..590
-        token: Word "a" @589..590
-      ty: PathType@591..597
-        head: Name@591..597
-          token: Word "string" @591..597
-    members: Field@600..633
-      docs: Attribute@600..622
-        at: At "@" @600..601
-        path: DottedName@601..612
-          head: Name@601..612
-            token: Word "description" @601..612
-        args: ArgList@612..622
-          l: LParen "(" @612..613
-          args: Arg@613..621
-            value: PathExpr@613..621
-              head: Name@613..621
-                token: Word "unquoted" @613..621
-          r: RParen ")" @621..622
-      name: Name@625..626
-        token: Word "b" @625..626
-      ty: PathType@627..633
-        head: Name@627..633
-          token: Word "string" @627..633
-    members: Field@636..659
-      docs: Attribute@636..648
-        at: At "@" @636..637
-        path: DottedName@637..641
-          head: Name@637..641
-            token: Word "skip" @637..641
-        args: ArgList@641..648
-          l: LParen "(" @641..642
-          args: Arg@642..647
-            value: StringLit@642..647
-              token: String "\"why\"" @642..647
-          r: RParen ")" @647..648
-      name: Name@651..652
-        token: Word "c" @651..652
-      ty: PathType@653..659
-        head: Name@653..659
-          token: Word "string" @653..659
-    r: RBrace "}" @660..661
-error @414..432: attributes can only be attached to classes, enums, class fields and enum variants
+      colon: Colon ":" @213..214
+      ty: PathType@215..221
+        head: Name@215..221
+          token: Word "string" @215..221
+    r: RBrace "}" @222..223
+  items: EnumDef@225..294
+    docs: Attribute@225..246
+      at: At "@" @225..226
+      path: DottedName@226..232
+        head: Name@226..232
+          token: Word "custom" @226..232
+      args: ArgList@232..246
+        l: LParen "(" @232..233
+        args: Arg@233..245
+          value: StringLit@233..245
+            token: String "\"enum-extra\"" @233..245
+        r: RParen ")" @245..246
+    kw: Enum "enum" @247..251
+    name: Name@252..257
+      token: Word "Color" @252..257
+    l: LBrace "{" @258..259
+    members: EnumVariant@262..292
+      docs: Attribute@262..286
+        at: At "@" @262..263
+        path: DottedName@263..269
+          head: Name@263..269
+            token: Word "custom" @263..269
+        args: ArgList@269..286
+          l: LParen "(" @269..270
+          args: Arg@270..285
+            value: StringLit@270..285
+              token: String "\"variant-extra\"" @270..285
+          r: RParen ")" @285..286
+      name: Name@289..292
+        token: Word "Red" @289..292
+    r: RBrace "}" @293..294
+  items: InterfaceDef@359..413
+    docs: Attribute@359..366
+      at: At "@" @359..360
+      path: DottedName@360..366
+        head: Name@360..366
+          token: Word "custom" @360..366
+    kw: Interface "interface" @367..376
+    name: Name@377..383
+      token: Word "Shaped" @377..383
+    l: LBrace "{" @384..385
+    members: Field@388..411
+      docs: Attribute@388..395
+        at: At "@" @388..389
+        path: DottedName@389..395
+          head: Name@389..395
+            token: Word "custom" @389..395
+      name: Name@398..403
+        token: Word "label" @398..403
+      colon: Colon ":" @403..404
+      ty: PathType@405..411
+        head: Name@405..411
+          token: Word "string" @405..411
+    r: RBrace "}" @412..413
+  items: FunctionDef@415..486
+    docs: Attribute@415..433
+      at: At "@" @415..416
+      path: DottedName@416..429
+        head: Name@416..424
+          token: Word "internal" @416..424
+        dot: Dot "." @424..425
+        name: Name@425..429
+          token: Word "uses" @425..429
+      args: ArgList@429..433
+        l: LParen "(" @429..430
+        args: Arg@430..432
+          value: PathExpr@430..432
+            head: Name@430..432
+              token: Word "vm" @430..432
+        r: RParen ")" @432..433
+    kw: Function "function" @434..442
+    name: Name@443..449
+      token: Word "helper" @443..449
+    params: ParamList@449..464
+      l: LParen "(" @449..450
+      params: Param@450..463
+        name: Name@450..455
+          token: Word "value" @450..455
+        ascription: TypeAscription@455..463
+          colon: Colon ":" @455..456
+          ty: PathType@457..463
+            head: Name@457..463
+              token: Word "string" @457..463
+      r: RParen ")" @463..464
+    ret: ReturnType@465..474
+      arrow: Arrow "->" @465..467
+      ty: PathType@468..474
+        head: Name@468..474
+          token: Word "string" @468..474
+    body: Block@475..486
+      l: LBrace "{" @475..476
+      tail: PathExpr@479..484
+        head: Name@479..484
+          token: Word "value" @479..484
+      r: RBrace "}" @485..486
+  items: ClassDef@555..665
+    kw: Class "class" @555..560
+    name: Name@561..570
+      token: Word "Malformed" @561..570
+    l: LBrace "{" @571..572
+    members: Field@575..599
+      docs: Attribute@575..587
+        at: At "@" @575..576
+        path: DottedName@576..587
+          head: Name@576..587
+            token: Word "description" @576..587
+      name: Name@590..591
+        token: Word "a" @590..591
+      colon: Colon ":" @591..592
+      ty: PathType@593..599
+        head: Name@593..599
+          token: Word "string" @593..599
+    members: Field@602..636
+      docs: Attribute@602..624
+        at: At "@" @602..603
+        path: DottedName@603..614
+          head: Name@603..614
+            token: Word "description" @603..614
+        args: ArgList@614..624
+          l: LParen "(" @614..615
+          args: Arg@615..623
+            value: PathExpr@615..623
+              head: Name@615..623
+                token: Word "unquoted" @615..623
+          r: RParen ")" @623..624
+      name: Name@627..628
+        token: Word "b" @627..628
+      colon: Colon ":" @628..629
+      ty: PathType@630..636
+        head: Name@630..636
+          token: Word "string" @630..636
+    members: Field@639..663
+      docs: Attribute@639..651
+        at: At "@" @639..640
+        path: DottedName@640..644
+          head: Name@640..644
+            token: Word "skip" @640..644
+        args: ArgList@644..651
+          l: LParen "(" @644..645
+          args: Arg@645..650
+            value: StringLit@645..650
+              token: String "\"why\"" @645..650
+          r: RParen ")" @650..651
+      name: Name@654..655
+        token: Word "c" @654..655
+      colon: Colon ":" @655..656
+      ty: PathType@657..663
+        head: Name@657..663
+          token: Word "string" @657..663
+    r: RBrace "}" @664..665
+error @415..433: attributes can only be attached to classes, enums, class fields and enum variants

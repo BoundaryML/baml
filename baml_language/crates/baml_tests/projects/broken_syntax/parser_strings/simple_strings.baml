@@ -1,15 +1,15 @@
 // Test basic string parsing in attributes and types
 class Messages {
   @alias("hello")
-  greeting string
+  greeting: string
   @description("")
-  empty string
+  empty: string
   @alias("hello world")
-  with_spaces string
+  with_spaces: string
   @description("line1\nline2\ttab")
-  with_escapes string
+  with_escapes: string
   @alias("She said \"hello\"")
-  with_quotes string
+  with_quotes: string
 }
 
 // String literal union types

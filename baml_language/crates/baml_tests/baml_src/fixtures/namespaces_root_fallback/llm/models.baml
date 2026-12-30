@@ -1,5 +1,5 @@
 class Response {
-    text string
+    text: string
 }
 
 // Cross-namespace references require an explicit absolute `root.` path.

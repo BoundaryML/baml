@@ -32,7 +32,7 @@ interface Tagged {
 }
 
 class Box<T> {
-    value T
+    value: T
 }
 
 implements<T> Tagged for Box<T> {

@@ -6,7 +6,7 @@
 ///
 /// ```
 /// class Resume {
-///   name string
+///   name: string
 ///   implements baml.ops.Equals {
 ///     function eq(self, other: Self) -> bool throws never { self.name == other.name }
 ///   }

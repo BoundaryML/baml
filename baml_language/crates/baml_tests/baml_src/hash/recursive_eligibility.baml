@@ -1,7 +1,7 @@
 function cycle_equals_source() -> string {
     `
-        class CycleNode { child CycleBox<CycleNode>? }
-        class CycleBox<T> { value T }
+        class CycleNode { child: CycleBox<CycleNode>? }
+        class CycleBox<T> { value: T }
         implement<T extends baml.ops.Equals> baml.ops.Equals for CycleBox<T> {
             function eq(self, other: Self) -> bool throws never { true }
             function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
@@ -12,7 +12,7 @@ function cycle_equals_source() -> string {
 function conditional_equals_source() -> string {
     `
         interface Marker {}
-        class Box<T> { value T }
+        class Box<T> { value: T }
         implement<T extends Marker> baml.ops.Equals for Box<T> {
             function eq(self, other: Self) -> bool throws never { true }
             function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
@@ -22,7 +22,7 @@ function conditional_equals_source() -> string {
 
 function specialized_equals_source() -> string {
     `
-        class Box<T> { value T }
+        class Box<T> { value: T }
         implement baml.ops.Equals for Box<string> {
             function eq(self, other: Self) -> bool throws never { true }
             function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
@@ -83,7 +83,7 @@ test "specialized Equals allows both disjoint closed and symbolic hash calls" {
 
 test "ordinary recursive classes and aliases retain Equals and hash" {
     let source = `
-        class Node { child NodeAlias? }
+        class Node { child: NodeAlias? }
         type NodeAlias = Node
         function accept<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void {
             value.hash(state)

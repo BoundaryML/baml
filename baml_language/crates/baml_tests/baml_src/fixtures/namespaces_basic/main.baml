@@ -1,7 +1,7 @@
 // Root namespace: defines Config, references root.fixtures.namespaces_basic.llm.Response
 class Config {
-    key string
-    model string
+    key: string
+    model: string
 }
 
 // Cross-namespace reference: use type from llm namespace

@@ -797,7 +797,7 @@ pub enum TirTypeError {
     },
     /// Class participates in an unconstructable required-field cycle.
     ///
-    /// Examples: `class A { b B }; class B { a A }`.
+    /// Examples: `class A { b: B }; class B { a: A }`.
     /// Cycles through optional, list, or map fields are valid since those can
     /// be null/empty, breaking the construction dependency.
     ClassCycle {

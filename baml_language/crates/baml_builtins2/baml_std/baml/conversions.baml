@@ -5,8 +5,8 @@
 ///
 /// ```baml
 /// class Point {
-///   x int
-///   y int
+///   x: int
+///   y: int
 ///   implements baml.ToString {
 ///     function to_string(self) -> string throws never {
 ///       "(" + string.from(self.x) + ", " + string.from(self.y) + ")"
@@ -208,7 +208,7 @@ function _cleanup_begin(value: unknown) -> bool throws never {
 ///
 /// ```baml
 /// class Temp {
-///   celsius float
+///   celsius: float
 ///   implements baml.ToJson {
 ///     function to_json(self) -> baml.json.json throws baml.json.SerializationError {
 ///       { "c": baml.json.from(self.celsius), "f": baml.json.from(self.celsius * 1.8 + 32.0) }
@@ -272,7 +272,7 @@ function _to_json_default<T>(value: T) -> root.json.json throws root.json.Serial
 ///
 /// ```baml
 /// class Temp {
-///   celsius float
+///   celsius: float
 ///   implements baml.FromJson {
 ///     function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
 ///       Temp { celsius: baml.json.to<float>(baml.json.field(j, "c")) }

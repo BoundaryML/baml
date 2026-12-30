@@ -2,24 +2,24 @@
 // library (baml_lib_instantiate). The Go tests are in ../go/generics_test.go.
 
 class GBox<T> {
-  value T
+  value: T
 }
 
 class GPair<A, B> {
-  first A
-  second B
+  first: A
+  second: B
 }
 
 class GShapes<T> {
-  item T
-  items T[]
-  by_key map<string, T>
-  maybe T?
-  mixed T | string
+  item: T
+  items: T[]
+  by_key: map<string, T>
+  maybe: T?
+  mixed: T | string
 }
 
 class GStack<T> {
-  items T[]
+  items: T[]
 
   function peek(self) -> T? {
     if (self.items.length() == 0) { null } else { self.items[self.items.length() - 1] }
