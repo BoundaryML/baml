@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use baml_base::Name;
 use baml_compiler2_hir::loc::DeclRef;
@@ -1445,7 +1448,7 @@ use baml_compiler2_ast::{
     TypeExprKind as AstTypeExprKind, UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
-    body::{FunctionBody, LetBody, let_body, let_body_source_map},
+    body::{BodyOwnerId, FunctionBody, LetBody, let_body},
     file_semantic_index,
     loc::{FunctionLoc, LetLoc},
     package::{is_precompiled_stdlib, lang_roots, package_items},
@@ -1797,7 +1800,7 @@ struct LoweringContext<'a, 'db> {
     inference: &'db crate::inference_provider::InferenceResult<'db>,
 
     // AST expression body and source map
-    body: AstExprBody,
+    body: Cow<'a, AstExprBody>,
     source_map: Option<AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
@@ -2600,60 +2603,84 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments)]
+    /// The context that lowers `owner`'s body, `body`: a function's, a
+    /// top-level `let`'s initializer, or the arguments of a declaration's
+    /// tags.
     fn new(
         db: &'db dyn crate::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
-        func_loc: FunctionLoc<'db>,
+        owner: BodyOwnerId<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
-        expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        body: &'a AstExprBody,
         opt: crate::OptLevel,
     ) -> Self {
-        let file = func_loc.file(db);
+        use baml_compiler2_hir::item_data;
 
-        let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
-        // The scope this function opened, from the recorded item↔scope index.
+        let file = owner.file(db);
+        // The scope the owner opened, from the recorded item↔scope index.
         // Exact — no span match, so synthesized `0..0` functions resolve correctly.
-        let func_scope_id = baml_compiler2_hir::item_data::function_scope(db, func_loc)
-            .expect("every item-tree function has a recorded scope")
+        let scope = baml_compiler2_hir::body::body_scope(db, owner)
+            .expect("every body owner has a recorded scope")
             .file_scope_id(db);
 
-        // --- Inference: the body's and parameter defaults' results ---
-        // Lookups dispatch through the `tir_*` accessors.
-        let inference = tables.body();
-        let expr_body = with_bare_value_bases(expr_body, inference);
-
-        // --- The package's alias environment and interface pre-filter ---
-        let pkg_info = file_package(db, file);
-        let pkg_id = pkg_info.root;
+        let mut arity = 0;
         // The per-param bound CONJUNCTIONS (the dispatch view), from hir_ty's
         // function_generic_bounds - the ONE declaration-bounds road (class
         // prefix, interface Self env with its Self bound — associated types
         // are projections, not slots — impl generics, own params). `T extends A & B`
         // keeps both conjuncts.
-        let generic_param_bounds: FxHashMap<ParamTy, Vec<baml_type::Interface>> =
-            baml_compiler2_hir_ty::lower::function_generic_bounds(db, func_loc)
-                .into_iter()
-                .map(|(param, conjunction)| {
-                    (
-                        param,
-                        conjunction
-                            .iter()
-                            .filter_map(|bound| plain_interface_ty(bound).as_interface())
-                            .collect(),
+        let mut generic_param_bounds = FxHashMap::default();
+        let mut is_inline_lowering = false;
+        // The function whose parameters and frame the body reads. The tags on
+        // a function are written outside it, and read neither.
+        let mut func_loc = None;
+        let mut let_loc = None;
+        let name = match owner {
+            BodyOwnerId::Function(function) => {
+                func_loc = Some(function);
+                arity = baml_compiler2_hir::signature::function_signature(db, function)
+                    .params
+                    .len();
+                generic_param_bounds =
+                    baml_compiler2_hir_ty::lower::function_generic_bounds(db, function)
+                        .into_iter()
+                        .map(|(param, conjunction)| {
+                            (
+                                param,
+                                conjunction
+                                    .iter()
+                                    .filter_map(|bound| plain_interface_ty(bound).as_interface())
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                let data = item_data::function_data(db, function);
+                is_inline_lowering = data.is_inline
+                    && baml_compiler2_hir_ty::inline_analysis::inline_target_violation(
+                        db, function,
                     )
-                })
-                .collect();
+                    .is_none();
+                &data.name
+            }
+            BodyOwnerId::Let(binding) => {
+                let_loc = Some(binding);
+                &item_data::let_data(db, binding).name
+            }
+            BodyOwnerId::ClassTags(class) => &item_data::class_data(db, class).name,
+            BodyOwnerId::EnumTags(enm) => &item_data::enum_data(db, enm).name,
+            BodyOwnerId::FunctionTags(function) => &item_data::function_data(db, function).name,
+            BodyOwnerId::ParameterDefaults(_) => {
+                unreachable!("parameter defaults are lowered in their function's prologue")
+            }
+        };
 
-        // Class/enum/interface schema + resolved aliases, memoized per package
-        // (was rebuilt — and every class field re-lowered — per function).
+        // Lookups dispatch through the `tir_*` accessors.
+        let inference = tables.body();
+        // The package's alias environment and interface pre-filter, memoized
+        // per package.
+        let pkg_id = file_package(db, file).root;
         let pkg_data = package_lowering_data(db, pkg_id);
-
-        // --- Determine arity from function signature ---
-        let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
-        let arity = sig.params.len();
 
         LoweringContext {
             db,
@@ -2664,7 +2691,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self_binding: None,
             loop_context: None,
             catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten in lower_function_body
+            exit_block: BlockId(0), // placeholder; overwritten by `open_body`
             tables,
             facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
                 db,
@@ -2677,183 +2704,21 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             evaluated: HashMap::new(),
             atomic_pattern_test: false,
             testing_caught_error: false,
-            current_scope: func_scope_id,
-            current_metadata_scope: MetadataScope::Body(func_scope_id),
+            current_scope: scope,
+            current_metadata_scope: if owner.is_tags() {
+                MetadataScope::TagArg(scope)
+            } else {
+                MetadataScope::Body(scope)
+            },
             inference,
-            body: expr_body,
-            source_map,
+            body: with_bare_value_bases(Cow::Borrowed(body), inference),
+            source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
-            func_loc: Some(func_loc),
-            let_loc: None,
-            source_param_scope: Some(func_scope_id),
-            scope_func_name: Some(func_data.name.clone()),
-            is_inline_lowering: func_data.is_inline
-                && baml_compiler2_hir_ty::inline_analysis::inline_target_violation(db, func_loc)
-                    .is_none(),
-            pending_lambdas: Vec::new(),
-            scoped_type_binding_params: Vec::new(),
-            capture_indices: None,
-            transitive_captures_needed: Vec::new(),
-            tagged_body_param_bindings: HashMap::new(),
-            resolved_aliases: &pkg_data.resolved_aliases,
-            interface_method_names: &pkg_data.interface_method_names,
-            defer_stack: Vec::new(),
-            keep_alive_stack: Vec::new(),
-            temp_keep_alives: Vec::new(),
-            synthetic_ordinals: SyntheticOrdinals::default(),
-            chain_null_exits: Vec::new(),
-            opt,
-        }
-    }
-
-    /// Create a lowering context for a top-level let binding.
-    ///
-    /// The let binding has no parameters — arity 0, no `func_loc`.
-    /// Type information is gathered from the `ScopeKind::Let` scope.
-    #[expect(clippy::too_many_arguments)]
-    fn new_for_let(
-        db: &'db dyn crate::Db,
-        interner: &'a mut ModuleInterner<'db>,
-        func_id: FuncId,
-        let_loc: LetLoc<'db>,
-        tables: crate::inference_provider::InferenceTables<'db>,
-        expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
-        opt: crate::OptLevel,
-    ) -> Self {
-        let file = let_loc.file(db);
-
-        let let_name = baml_compiler2_hir::item_data::let_data(db, let_loc)
-            .name
-            .clone();
-        let let_scope_id = baml_compiler2_hir::item_data::let_scope(db, let_loc)
-            .expect("every item-tree let has a recorded scope")
-            .file_scope_id(db);
-
-        // --- Inference: the initializer's results ---
-        // Lookups dispatch through the `tir_*` accessors.
-        let inference = tables.body();
-        let expr_body = with_bare_value_bases(expr_body, inference);
-
-        // --- The package's alias environment and interface pre-filter ---
-        let pkg_id = file_package(db, file).root;
-        // Memoized per package (was rebuilt per let binding).
-        let pkg_data = package_lowering_data(db, pkg_id);
-
-        LoweringContext {
-            db,
-            interner,
-            builder: MirBuilder::new(InlineCallee::Func(func_id), 0),
-            binding_locals: HashMap::new(),
-            binding_types: HashMap::new(),
-            self_binding: None,
-            loop_context: None,
-            catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten in lower_let_body_inner
-            tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
-            lambda_param_tir_types: FxHashMap::default(),
-            match_scrutinee: None,
-            tested_pattern_values: HashMap::new(),
-            evaluated: HashMap::new(),
-            atomic_pattern_test: false,
-            testing_caught_error: false,
-            current_scope: let_scope_id,
-            current_metadata_scope: MetadataScope::Body(let_scope_id),
-            inference,
-            body: expr_body,
-            source_map,
-            file,
-            func_loc: None,
-            let_loc: Some(let_loc),
-            source_param_scope: None,
-            scope_func_name: Some(let_name),
-            is_inline_lowering: false,
-            resolved_aliases: &pkg_data.resolved_aliases,
-            interface_method_names: &pkg_data.interface_method_names,
-            defer_stack: Vec::new(),
-            keep_alive_stack: Vec::new(),
-            temp_keep_alives: Vec::new(),
-            synthetic_ordinals: SyntheticOrdinals::default(),
-            pending_lambdas: Vec::new(),
-            scoped_type_binding_params: Vec::new(),
-            capture_indices: None,
-            transitive_captures_needed: Vec::new(),
-            tagged_body_param_bindings: HashMap::new(),
-            chain_null_exits: Vec::new(),
-            opt,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_for_tag_owner(
-        db: &'db dyn crate::Db,
-        interner: &'a mut ModuleInterner<'db>,
-        func_id: FuncId,
-        owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
-        tables: crate::inference_provider::InferenceTables<'db>,
-        expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
-        opt: crate::OptLevel,
-    ) -> Self {
-        let file = owner.file(db);
-        let owner_name = match owner {
-            baml_compiler2_hir::body::BodyOwnerId::ClassTags(class) => {
-                baml_compiler2_hir::item_data::class_data(db, class)
-                    .name
-                    .clone()
-            }
-            baml_compiler2_hir::body::BodyOwnerId::EnumTags(enm) => {
-                baml_compiler2_hir::item_data::enum_data(db, enm)
-                    .name
-                    .clone()
-            }
-            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
-                baml_compiler2_hir::item_data::function_data(db, function)
-                    .name
-                    .clone()
-            }
-            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
-        };
-        let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every tagged declaration has a recorded tag scope")
-            .file_scope_id(db);
-
-        let inference = tables.body();
-        let expr_body = with_bare_value_bases(expr_body, inference);
-
-        let pkg_id = file_package(db, file).root;
-        let pkg_data = package_lowering_data(db, pkg_id);
-
-        LoweringContext {
-            db,
-            interner,
-            builder: MirBuilder::new(InlineCallee::Func(func_id), 0),
-            binding_locals: HashMap::new(),
-            binding_types: HashMap::new(),
-            self_binding: None,
-            loop_context: None,
-            catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0),
-            tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
-            lambda_param_tir_types: FxHashMap::default(),
-            match_scrutinee: None,
-            tested_pattern_values: HashMap::new(),
-            evaluated: HashMap::new(),
-            atomic_pattern_test: false,
-            testing_caught_error: false,
-            current_scope: scope_id,
-            current_metadata_scope: MetadataScope::TagArg(scope_id),
-            inference,
-            body: expr_body,
-            source_map,
-            file,
-            func_loc: None,
-            let_loc: None,
-            source_param_scope: None,
-            scope_func_name: Some(owner_name),
-            is_inline_lowering: false,
+            func_loc,
+            let_loc,
+            source_param_scope: func_loc.map(|_| scope),
+            scope_func_name: Some(name.clone()),
+            is_inline_lowering,
             resolved_aliases: &pkg_data.resolved_aliases,
             interface_method_names: &pkg_data.interface_method_names,
             defer_stack: Vec::new(),
@@ -5311,6 +5176,25 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         func_data: &baml_compiler2_hir::item_data::FunctionData,
         parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
+        if (0..func_data.params.len()).all(|i| parameter_defaults.param_default(i).is_none()) {
+            return Ok(());
+        }
+        // The defaults share an arena of their own.
+        let inference = self.tables.parameter_defaults().ok_or_else(|| {
+            self.internal_error_here("a parameter default in an owner with no parameters")
+        })?;
+        let defaults = &parameter_defaults.defaults;
+        let saved_body = std::mem::replace(
+            &mut self.body,
+            with_bare_value_bases(Cow::Owned(defaults.exprs.clone()), inference),
+        );
+        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
+        let saved_metadata_scope = std::mem::replace(
+            &mut self.current_metadata_scope,
+            MetadataScope::ParameterDefault(self.current_scope),
+        );
+        let saved_inference = std::mem::replace(&mut self.inference, inference);
+
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
                 continue;
@@ -5348,11 +5232,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.set_current_block(default_block);
             let value_place = self.value_place(value);
             self.with_temp_scope(|this| {
-                this.lower_default_expr(
-                    default_ref.expr.expr(),
-                    &parameter_defaults.defaults,
-                    value_place.clone(),
-                )
+                this.lower_expr(default_ref.expr.expr(), value_place.clone())
             })?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(next_block);
@@ -5366,27 +5246,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.set_current_block(next_block);
             self.push_keep_alive(value);
         }
-        Ok(())
-    }
 
-    fn lower_default_expr(
-        &mut self,
-        expr_id: AstExprId,
-        defaults: &baml_compiler2_ast::FunctionDefaults,
-        dest: Place,
-    ) -> Lowered<()> {
-        let inference = self.tables.parameter_defaults().ok_or_else(|| {
-            self.internal_error_here("a parameter default in an owner with no parameters")
-        })?;
-        let saved_body = std::mem::replace(
-            &mut self.body,
-            with_bare_value_bases(defaults.exprs.clone(), inference),
-        );
-        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
-        let saved_metadata_scope = self.current_metadata_scope;
-        self.current_metadata_scope = MetadataScope::ParameterDefault(self.current_scope);
-        let saved_inference = std::mem::replace(&mut self.inference, inference);
-        self.lower_expr(expr_id, dest)?;
         self.inference = saved_inference;
         self.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
@@ -16834,12 +16694,11 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
     let owner_body = baml_compiler2_hir::body::body(db, tag.owner);
-    let expr_body = owner_body.expr_body().cloned().unwrap_or_default();
-    let source_map = baml_compiler2_hir::body::body_source_map(db, tag.owner);
+    let expr_body = owner_body
+        .expr_body()
+        .unwrap_or_else(|| unreachable!("a declaration's tags have an arena"));
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
-    let mut ctx = LoweringContext::new_for_tag_owner(
-        db, interner, func_id, tag.owner, tables, expr_body, source_map, opt,
-    );
+    let mut ctx = LoweringContext::new(db, interner, func_id, tag.owner, tables, expr_body, opt);
     let body = ctx.lower_tag_thunk_inner(tag)?;
     let lambdas = std::mem::take(&mut ctx.pending_lambdas);
 
@@ -16890,21 +16749,22 @@ fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
 /// is read from the recorded base (`tir_declared_base`), so a road that goes
 /// by a segment's spelling has to rule a declared base out first. Expression
 /// ids, spans, and every other node are unchanged.
-fn with_bare_value_bases(
-    mut body: AstExprBody,
+fn with_bare_value_bases<'a>(
+    mut body: Cow<'a, AstExprBody>,
     tables: &crate::inference_provider::InferenceResult<'_>,
-) -> AstExprBody {
+) -> Cow<'a, AstExprBody> {
     for (&expr, resolved) in &tables.path_resolutions {
         let base_segments = resolved.base.written_segments();
         if base_segments > 1
-            && let AstExpr::Path(path) = &mut body.exprs[expr]
+            && let AstExpr::Path(path) = &body.exprs[expr]
             && path.len() >= base_segments
         {
             let bare = path[base_segments - 1..].to_vec();
-            *path = match path.origin() {
+            let bare = match path.origin() {
                 baml_base::PathOrigin::Written => baml_base::Path::new(bare),
                 baml_base::PathOrigin::Compiler => baml_base::Path::compiler_item(bare),
             };
+            body.to_mut().exprs[expr] = AstExpr::Path(bare);
         }
     }
     body
@@ -16918,10 +16778,9 @@ fn lower_let_body_impl<'db>(
     opt: crate::OptLevel,
 ) -> Result<(MirFunctionBody, Vec<MirFunction>), MirInternalError> {
     let body = let_body(db, let_loc);
-    let source_map = let_body_source_map(db, let_loc);
 
     let expr_body = match body.as_ref() {
-        LetBody::Expr(expr_body) => expr_body.clone(),
+        LetBody::Expr(expr_body) => expr_body,
         LetBody::Missing => {
             // No initializer: `_0 = const null`, declared `null`.
             let mut block = BasicBlock::new(BlockId(0));
@@ -16951,8 +16810,14 @@ fn lower_let_body_impl<'db>(
         }
     };
     let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
-    let mut ctx = LoweringContext::new_for_let(
-        db, interner, func_id, let_loc, tables, expr_body, source_map, opt,
+    let mut ctx = LoweringContext::new(
+        db,
+        interner,
+        func_id,
+        BodyOwnerId::Let(let_loc),
+        tables,
+        expr_body,
+        opt,
     );
     let mir_body = ctx.lower_let_body_inner()?;
     let lambdas = std::mem::take(&mut ctx.pending_lambdas);
@@ -17011,7 +16876,6 @@ pub(crate) fn lower_function_direct<'db>(
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let source_map = baml_compiler2_hir::body::function_body_source_map(db, func_loc);
     let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
     let arity = sig.params.len();
 
@@ -17022,10 +16886,9 @@ pub(crate) fn lower_function_direct<'db>(
                 db,
                 interner,
                 func_id,
-                func_loc,
+                BodyOwnerId::Function(func_loc),
                 tables,
-                expr_body.clone(),
-                source_map,
+                expr_body,
                 opt,
             );
             ctx.lower_function_body()
