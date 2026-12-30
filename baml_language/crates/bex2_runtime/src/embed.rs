@@ -433,6 +433,9 @@ pub struct Embedding {
     init_error: Option<Failure>,
     calls: HashMap<u64, Call>,
     next_call: u64,
+    /// Set when advancing a call starts a root task. The scheduler's last
+    /// status does not cover that task, so it has to run again.
+    task_started: bool,
 }
 
 static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -534,6 +537,7 @@ impl Embedding {
             init_error: None,
             calls: HashMap::new(),
             next_call: 0,
+            task_started: false,
         };
         if let Some(init) = desc.init_trampoline {
             // SAFETY: `init` is the module's init trampoline.
@@ -593,11 +597,14 @@ impl Embedding {
             {
                 return DriverStatus::Yielded;
             }
+            self.task_started = false;
             let (progressed, yielded) = self.advance_with_deadline(deadline);
             if stop() || yielded {
                 return DriverStatus::Yielded;
             }
-            if !progressed {
+            // A call can wait in the same phase for a new task: its next hook,
+            // or the first hook of its next argument.
+            if !progressed && !self.task_started {
                 return status;
             }
         }
@@ -1264,6 +1271,7 @@ impl Embedding {
         // SAFETY: the step's `fn_ptr` is a compiled `TrampolineFn`.
         let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr.get()) };
         job.hook = Some(unsafe { self.scheduler.spawn_root_task(trampoline, args, type_args) });
+        self.task_started = true;
         JobPoll::Waiting
     }
 

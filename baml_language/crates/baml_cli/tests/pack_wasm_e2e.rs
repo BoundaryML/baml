@@ -860,6 +860,98 @@ console.log("REAL_WORKERD_OK");
     );
 }
 
+/// A call can need several custom hooks, one after another, to decode its
+/// arguments or to render its result or error. Each of them has to run without
+/// another host event: Node, browsers, and Workers share the loader that calls
+/// the deadlock detector.
+#[test]
+fn build_wasm_runs_several_hooks_in_one_call() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("hooks.baml");
+    std::fs::write(
+        &src,
+        r#"
+class Out {
+  a: int,
+  implements baml.ToJson {
+    function to_json(self) -> baml.json.json { { "custom": self.a } }
+  }
+}
+
+class In {
+  a: int,
+  implements baml.FromJson {
+    function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+      In { a: baml.json.to<int>(j) }
+    }
+  }
+}
+
+class Leaf {
+  a: int,
+  implements baml.ToString {
+    function to_string(self) -> string { `leaf ${self.a}` }
+  }
+}
+
+class Pair { l: Leaf, r: Leaf }
+
+function results() -> Out[] { [Out { a: 1 }, Out { a: 2 }, Out { a: 3 }] }
+function arguments(x: In, y: In) -> int { x.a * 10 + y.a }
+function in_one_argument(xs: In[]) -> int { xs[0].a * 10 + xs[1].a }
+function error() -> int { throw Pair { l: Leaf { a: 1 }, r: Leaf { a: 2 } } }
+"#,
+    )
+    .expect("write hooks.baml");
+
+    let out_base = tmp.path().join("hooks");
+    let pack = baml_cli_cmd()
+        .args(["build", "--wasm", "--file", src.to_str().unwrap()])
+        .args(["-f", "results", "-f", "arguments"])
+        .args(["-f", "in_one_argument", "-f", "error"])
+        .args(["--output", out_base.to_str().unwrap()])
+        .output()
+        .expect("run baml build --wasm");
+    assert!(
+        pack.status.success(),
+        "baml build --wasm failed:\nstderr: {}",
+        String::from_utf8_lossy(&pack.stderr)
+    );
+
+    let driver = format!(
+        r#"
+import {{ pathToFileURL }} from "node:url";
+import assert from "node:assert/strict";
+const {{ instantiate }} = await import(pathToFileURL({mjs:?}).href);
+const rt = await instantiate();
+assert.deepEqual(await rt.call("results"), [{{ custom: 1 }}, {{ custom: 2 }}, {{ custom: 3 }}]);
+assert.equal(await rt.call("arguments", {{ x: 4, y: 2 }}), 42);
+assert.equal(await rt.call("in_one_argument", {{ xs: [4, 2] }}), 42);
+const failed = await rt.callRaw("error");
+assert.equal(failed.kind, "uncaught");
+assert.match(failed.message, /leaf 1.*leaf 2/);
+rt.close();
+console.log("HOOKS_OK");
+"#,
+        mjs = tmp.path().join("hooks.mjs").to_str().unwrap()
+    );
+    let run = Command::new("node")
+        .args(["--input-type=module", "-e", &driver])
+        .output()
+        .expect("run node");
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "HOOKS_OK");
+}
+
 #[test]
 fn build_wasm_detects_task_deadlock() {
     if !wasm_e2e_ready() {
