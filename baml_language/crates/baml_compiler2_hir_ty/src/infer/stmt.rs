@@ -296,10 +296,9 @@ impl InferenceContext<'_> {
         reachability::static_condition(
             body,
             &mut |expr| {
-                self.result
-                    .type_of_expr
-                    .get(&expr)
-                    .map(|ty| self.table.resolve_completely(ty))
+                let ty = self.result.type_of_expr.get(&expr)?;
+                let ty = self.table.resolve_completely(ty);
+                self.truthiness(&ty)
             },
             condition,
         ) == Some(true)

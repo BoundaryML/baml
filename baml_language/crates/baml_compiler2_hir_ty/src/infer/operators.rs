@@ -5,8 +5,8 @@ use baml_type::normalize::TypeContext as _;
 
 use super::{
     ChainFrame, ClosedTy, CondFacts, Expectation, ExprBody, ExprId, Freshness, InferInterface,
-    InferTy, InferenceContext, Literal, Name, PendingDiag, ShortCircuit, TestPosition,
-    TirTypeError, Ty, const_fold_binary, negate_literal, obligations, operand_members, unify,
+    InferTy, InferenceContext, Literal, Name, PendingDiag, TestPosition, TirTypeError, Ty,
+    const_fold_binary, negate_literal, obligations, operand_members, unify,
 };
 
 impl InferenceContext<'_> {
@@ -23,16 +23,14 @@ impl InferenceContext<'_> {
         lhs: ExprId,
         rhs: ExprId,
     ) -> Ty {
-        let short_circuit = match op {
-            BinaryOp::And => ShortCircuit::And,
-            BinaryOp::Or => ShortCircuit::Or,
-            BinaryOp::NullCoalesce => {
-                return self.infer_null_coalesce(body, expr, expected, lhs, rhs);
+        match op {
+            BinaryOp::And | BinaryOp::Or => {
+                self.infer_short_circuit(body, op, lhs, rhs, TestPosition::Value)
+                    .0
             }
-            _ => return self.infer_dispatching_binary(body, expr, op, lhs, rhs),
-        };
-        self.infer_short_circuit(body, short_circuit, lhs, rhs, TestPosition::Value)
-            .0
+            BinaryOp::NullCoalesce => self.infer_null_coalesce(body, expr, expected, lhs, rhs),
+            _ => self.infer_dispatching_binary(body, expr, op, lhs, rhs),
+        }
     }
 
     fn infer_dispatching_binary(
@@ -348,22 +346,16 @@ impl InferenceContext<'_> {
         operand: ExprId,
         position: TestPosition,
     ) -> (Ty, CondFacts) {
-        use crate::infer::truthy::{Truthiness, truthiness};
         let (ty, facts) = self.check_truthy_operand(body, operand, false, position);
         let facts = facts.swapped();
         // `!` on a LITERAL constant-FOLDS through its truthiness,
         // freshness preserved.
         let resolved = self.table.resolve_completely(&ty);
-        let InferTy::Literal(_, freshness) = resolved.kind() else {
-            return (Ty::bool(), facts);
-        };
-        let negated = match truthiness(&resolved) {
-            Truthiness::AlwaysTruthy => false,
-            Truthiness::AlwaysFalsy => true,
-            Truthiness::Runtime => return (Ty::bool(), facts),
-        };
-        let folded = Ty::intern(InferTy::Literal(Literal::Bool(negated), *freshness));
-        (folded, facts)
+        if let InferTy::Literal(literal, freshness) = self.expand_alias_ty(&resolved).kind() {
+            let negated = Literal::Bool(!literal.is_truthy());
+            return (Ty::intern(InferTy::Literal(negated, *freshness)), facts);
+        }
+        (Ty::bool(), facts)
     }
 
     pub(super) fn infer_unary(&mut self, body: &ExprBody, op: UnaryOp, operand: ExprId) -> Ty {

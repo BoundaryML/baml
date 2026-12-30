@@ -75,7 +75,7 @@ pub use self::result::{
 };
 use self::{
     const_fold::{const_fold_binary, negate_literal},
-    flow::{CondFacts, ShortCircuit, TestPosition},
+    flow::{CondFacts, TestPosition},
     frames::{FrameKind, ReturnFrame, Returned},
     pending::PendingDiag,
 };

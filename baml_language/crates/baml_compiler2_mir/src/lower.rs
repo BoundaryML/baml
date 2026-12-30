@@ -1138,15 +1138,13 @@ fn tag_conflated_shape(ty: &RuntimeTy) -> Option<TagConflatedShape> {
 ///
 /// Returns `false` for a non-parametric `arm` (the caller only asks about one).
 fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool {
-    use baml_compiler2_hir_ty::exhaustiveness::ty_ctor_identity;
     let Some(arm_shape) = tag_conflated_shape(arm) else {
         return false;
     };
-    let arm_id = ty_ctor_identity(arm.as_ty());
     let members = scrutinee.union_members();
     members.iter().all(|m| match tag_conflated_shape(m) {
         // Same shape: sound only for the arm's exact instantiation.
-        Some(shape) if shape == arm_shape => ty_ctor_identity(m.as_ty()) == arm_id,
+        Some(shape) if shape == arm_shape => *m == arm,
         // A different parametric shape carries a tag that can't be the arm's.
         Some(_) => true,
         // Anything else is sound iff it cannot secretly be a differing
@@ -1179,7 +1177,6 @@ fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool
 /// - every other member (primitive, monomorphic class, enum, …) keeps its
 ///   existing tag behavior.
 fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy>) -> bool {
-    use baml_compiler2_hir_ty::exhaustiveness::ty_ctor_identity;
     match member {
         RuntimeTy::List(..) | RuntimeTy::Map { .. } | RuntimeTy::Future(..) => {
             scrutinee.is_some_and(|scrutinee| parametric_arm_tag_sufficient(member, scrutinee))
@@ -1216,12 +1213,9 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
             let Some(scrutinee) = scrutinee else {
                 return false;
             };
-            let member_id = ty_ctor_identity(member.as_ty());
             let flat = scrutinee.union_members();
             flat.iter().all(|m| match m {
-                RuntimeTy::Class(m_name, _) if m_name == name => {
-                    ty_ctor_identity(m.as_ty()) == member_id
-                }
+                RuntimeTy::Class(m_name, _) if m_name == name => *m == member,
                 // A different class dispatches on a different tag.
                 RuntimeTy::Class(..) => true,
                 // An opaque member may admit another instantiation of this

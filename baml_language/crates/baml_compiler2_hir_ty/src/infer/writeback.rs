@@ -587,7 +587,7 @@ impl<'db> InferenceContext<'db> {
             diags.extend(self.finalize_pending(pending, body, &mut result, &mut reported_units));
         }
         if let Some(body) = body {
-            reachability::add_diagnostics(body, &result, &self.loop_verdicts, &mut diags);
+            reachability::add_diagnostics(&self, body, &result, &mut diags);
         }
         self.cleanup_reference_diagnostics(&result, &mut diags);
         // By anchor for determinism; the check layer re-sorts globally by
