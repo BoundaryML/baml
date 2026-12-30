@@ -2461,9 +2461,9 @@ implement<T> Ready for Box<{wrap65_t}> {{}}
 implement<T extends Ready> Marker for T {{}}
 implement Marker for Box<{int_lists65}> {{}}
 implement<T> CyclicIface for Loop<T> {{}}
-implement<T> BadIface for Bad<T> {{}}
+implement<T> BadIface for Box<Bad<T>> {{}}
 implement<T extends BadIface> CyclicMarker for T {{}}
-implement CyclicMarker for int {{}}
+implement CyclicMarker for Box<int> {{}}
 "#
         );
         let (db, root) = crate::test_heads::make_test_db(&source);
@@ -2471,24 +2471,28 @@ implement CyclicMarker for int {{}}
         assert_eq!(
             violations.len(),
             2,
-            "expected Wrap^65 definite overlap + Bad<T> exhausted-bound indeterminate overlap, got {violations:?}"
+            "expected Wrap^65 definite overlap + Box<Bad<T>> exhausted-bound indeterminate overlap, got {violations:?}"
         );
         assert!(!violations[0].indeterminate);
         assert!(violations[1].indeterminate);
 
-        let aliases = crate::interfaces::normalized_alias_map(&db, root);
-        let loop_int = Ty::GenericTypeAlias(
+        let loop_int = crate::impls::interned_ty(&Ty::GenericTypeAlias(
             DeclName::in_root(root, Vec::new(), Name::new("Loop")),
             Box::new([Ty::Int]),
-        );
-        let cyclic_iface = baml_type::Interface::new(
+        ));
+        let cyclic_iface = baml_type::interned::InferInterface::new(
             DeclName::in_root(root, Vec::new(), Name::new("CyclicIface")),
             Box::new([]),
             Box::new([]),
         );
-        assert_eq!(
-            lookup_implements_block(&db, root, &loop_int, &cyclic_iface, aliases),
-            ImplLookup::Exhausted
-        );
+        assert!(matches!(
+            crate::impls::resolve_impl_checked(
+                &db,
+                crate::impls::RigidBounds::Assume,
+                &loop_int,
+                &cyclic_iface
+            ),
+            crate::impls::ImplResolution::Exhausted
+        ));
     }
 }

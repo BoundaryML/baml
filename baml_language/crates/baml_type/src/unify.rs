@@ -444,7 +444,8 @@ pub type EnumVariants<'a> = &'a dyn Fn(&DeclName) -> Option<Vec<Name>>;
 /// by a co-member (`1 | int → int`, `Color.Red | Color → Color`), and folds a *complete*
 /// finite base back to its base (`true | false → bool`; all of an enum's variants → the
 /// enum, via `enum_variants`). A var-bearing union opposite a finite base — which cannot
-/// be folded away — is handled conservatively in `unify_into`.
+/// be folded away — is handled conservatively in `unify_into`. The variant of a
+/// one-variant enum is that enum.
 pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
     match ty {
         Ty::Union(members) => normalize_union(
@@ -502,6 +503,11 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             ret: Box::new(nf(ret, enum_variants)),
             throws: Box::new(nf(throws, enum_variants)),
         },
+        Ty::EnumVariant(name, _)
+            if enum_variants(name).is_some_and(|variants| variants.len() == 1) =>
+        {
+            Ty::Enum(name.clone())
+        }
         _ => ty.clone(),
     }
 }

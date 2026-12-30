@@ -3126,7 +3126,7 @@ pub fn matched_impl_facts<'db>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundCheck {
+pub(crate) enum BoundCheck {
     Holds,
     Failed,
     Exhausted,
@@ -3223,6 +3223,24 @@ fn bound_holds<'db>(
         ImplResolution::NotFound => BoundCheck::Failed,
         ImplResolution::Exhausted => BoundCheck::Exhausted,
     }
+}
+
+/// [`bound_holds`] for a type no scope is needed to judge: whether `concrete`
+/// can stand for a parameter with `bound`.
+pub(crate) fn concrete_meets_bound<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'db>,
+    concrete: &Ty,
+    bound: &InferInterface,
+) -> BoundCheck {
+    bound_holds(
+        db,
+        RigidBounds::Judge(facts),
+        concrete,
+        bound,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    )
 }
 
 /// Whether the bounds of an enumerated impl hold in `scope`. Enumeration
