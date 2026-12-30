@@ -66,8 +66,7 @@ pub enum MethodCallee<'db, T = baml_type::Ty> {
         impl_block: ImplRef<'db>,
         func: FunctionRef<'db>,
         /// The instantiation of `func`'s OWNER frame, carried from
-        /// resolution (see `MemberDeclarer::ImplMethod::frame_type_args`):
-        /// the impl's generic bindings for a method the impl provides,
+        /// resolution (`InterfaceMember::frame`): the impl's generic bindings for a method the impl provides,
         /// `[Self, interface generics..]` for an adopted default. Which
         /// shape it is IS `func`'s owner kind (impl-owned or
         /// interface-owned), never a separate fact.

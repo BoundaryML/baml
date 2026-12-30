@@ -2110,21 +2110,6 @@ pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<
     ))
 }
 
-/// The interface implemented by an explicit impl block (source or mounted).
-pub(crate) fn impl_ref_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    block: crate::extern_loc::ImplRef<'_>,
-) -> Option<InferInterface> {
-    match block {
-        baml_compiler2_hir::loc::DeclRef::Source(loc) => impl_facts(db, loc)
-            .resolved()
-            .map(|f| f.interface.as_reference().clone()),
-        baml_compiler2_hir::loc::DeclRef::External(ext) => {
-            Some(extern_impl_facts(db, ext).interface.as_reference().clone())
-        }
-    }
-}
-
 pub(crate) fn tuple_compare_verdict(
     db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,

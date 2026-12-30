@@ -1,14 +1,24 @@
 //! Member access on typed receivers.
 
+use baml_compiler2_hir::item_data::{
+    MethodOwner, function_data, function_has_body, interface_data, method_interface_target,
+    method_owner,
+};
+
 use super::*;
+use crate::{
+    lower::TypePosition,
+    method_resolution::{
+        InterfaceMember, MemberLookup, class_named, instantiate_member_signature, interface_named,
+        lookup_member, member_on_interface,
+    },
+};
 
 impl<'db> InferenceContext<'db> {
-    /// Member access in value position. Inspection site: the receiver must
-    /// resolve enough to look inside (rustc's `structurally_resolve`
-    /// discipline). Class fields first; then methods on any receiver kind,
-    /// as full signatures (self included) with the receiver pinning the
-    /// class generics and fresh variables for the method's own - value
-    /// position has no turbofish.
+    /// Member access in value position: a class's own field first, then the
+    /// methods and interface members of any receiver, a method bound to its
+    /// receiver. The receiver must resolve enough to look inside (rustc's
+    /// `structurally_resolve` discipline).
     pub(super) fn field_access(
         &mut self,
         at: ExprId,
@@ -22,11 +32,7 @@ impl<'db> InferenceContext<'db> {
         ty
     }
 
-    pub(super) fn report_bare_output_format_reference(
-        &mut self,
-        expr: ExprId,
-        function: FunctionRef<'db>,
-    ) {
+    fn report_bare_output_format_reference(&mut self, expr: ExprId, function: FunctionRef<'db>) {
         let Some(class) = callable_owner_type(self.db, function) else {
             return;
         };
@@ -47,398 +53,417 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Class-owned fields have the same precedence in value and callee position.
-    pub(super) fn class_field_access(
-        &mut self,
+    fn class_field_access(
+        &self,
         receiver: &Ty,
-        member: &baml_type::Name,
-    ) -> Option<(Ty, Option<MemberResolution<'db, Ty>>)> {
-        let InferTy::Class(qtn, args) = receiver.kind() else {
+        member: &Name,
+    ) -> Option<(Ty, MemberResolution<'db, Ty>)> {
+        let InferTy::Class(name, args) = receiver.kind() else {
             return None;
         };
-        if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
-            self.facts.definition_of(qtn)
-            && let Some((_, field_ty)) = crate::lower::class_field_types(self.db, class)
+        let class = class_named(self.db, &self.facts, name)?;
+        let field_ty = match class {
+            DeclRef::Source(class) => crate::lower::class_field_types(self.db, class)
                 .iter()
                 .find(|(field, _)| field == member)
-        {
-            return Some((
-                substitute_params(&crate::impls::interned_ty(field_ty), args),
-                Some(MemberResolution::Field {
-                    class: DeclRef::Source(class),
-                    field: member.clone(),
-                }),
-            ));
-        }
-        if let Some(class) = mounted_class_loc(self.db, qtn)
-            && let Some((_, field_ty, _)) = extern_class_row(self.db, class)
+                .map(|(_, ty)| crate::impls::interned_ty(ty)),
+            DeclRef::External(class) => extern_class_row(self.db, class)
                 .body
                 .fields()
                 .iter()
                 .find(|(field, ..)| field == member)
-        {
-            return Some((
-                substitute_params(&Ty::from_plain(field_ty), args),
-                Some(MemberResolution::Field {
-                    class: DeclRef::External(class),
-                    field: member.clone(),
-                }),
-            ));
-        }
-        None
+                .map(|(_, ty, _)| Ty::from_plain(ty)),
+        }?;
+        Some((
+            substitute_params(&field_ty, args),
+            MemberResolution::Field {
+                class,
+                field: member.clone(),
+            },
+        ))
     }
 
-    /// The resolution core behind [`InferenceContext::field_access`]:
-    /// hands the resolution BACK instead of recording, so the union arm
-    /// can drop its per-member recursion's resolutions (one expression,
-    /// one recorded entry) and `member_callee` can key a call's entry on
-    /// the CALLEE expression rather than the anchor.
+    /// [`Self::field_access`], handing the resolution back instead of
+    /// recording it: a path step belongs to its path's entry.
     pub(super) fn field_access_resolved(
         &mut self,
         at: ExprId,
         base_ty: &Ty,
-        member: &baml_type::Name,
+        member: &Name,
     ) -> (Ty, Option<MemberResolution<'db, Ty>>) {
-        // `structurally_resolve` expands weak aliases, so `json`
-        // answers as its union and an alias-of-class answers as the
-        // class - every arm below sees the target.
-        let resolved = self.structurally_resolve(base_ty);
-        if let Ok(slot) = member.as_str().parse::<usize>() {
-            if let InferTy::Tuple(elements) = resolved.kind() {
-                if let Some(element) = elements.get(slot) {
-                    return (element.clone(), None);
-                }
-                self.report(PendingDiag::TupleIndexOutOfRange {
-                    expr: at,
-                    index: i64::try_from(slot).unwrap_or(i64::MAX),
-                    tuple: resolved,
-                    variant: None,
-                });
-                return (Ty::error(), None);
-            }
-        }
-        if let Some(field) = self.class_field_access(&resolved, member) {
-            return field;
-        }
-        // A union behaves as the intersection existential over the
-        // interfaces every arm provides (TIR's rule): `member` resolves
-        // through the SINGLE shared interface that declares it -
-        // inference sugar for `union.upcast<I>().member`, `Self` bound to the
-        // union itself. An arm's own class fields/methods are never
-        // reachable (they need not agree across arms); zero shared
-        // declarers report "no common interface", two or more are
-        // ambiguous.
-        if let InferTy::Union(members) = resolved.kind() {
-            let members = members.to_vec();
-            return self.union_member_access(at, &resolved, &members, member);
-        }
-        if let Some(candidate) =
-            crate::method_resolution::lookup_method(self.db, &self.facts, &resolved, member)
+        // Expands weak aliases, so `json` answers as its union and an alias
+        // of a class as the class.
+        let receiver = self.structurally_resolve(base_ty);
+        if let InferTy::Tuple(elements) = receiver.kind()
+            && let Ok(slot) = member.as_str().parse::<usize>()
         {
-            // An own method does not arbitrate an interface clash (E0121)
-            // - see the callee road's twin check.
-            if let Some((sources, is_field, includes_inherent)) =
-                crate::method_resolution::concrete_member_ambiguity(
-                    self.db,
-                    self.viewer(),
-                    &self.facts,
-                    &resolved,
-                    member,
-                )
-            {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::AmbiguousMember {
-                        expr: at,
-                        base: resolved.clone(),
-                        member: member.clone(),
-                        sources,
-                        is_field,
-                        includes_inherent,
-                    });
-                }
-                return (Ty::error(), None);
+            if let Some(element) = elements.get(slot) {
+                return (element.clone(), None);
             }
-            let crate::method_resolution::MethodCandidate { method, class_args } = candidate;
-            if self.reject_selfless_inherent_method(method, member, at) {
-                return (Ty::error(), None);
-            }
-            if !self.suppressed(Suppress::MemberProbe) {
-                self.report_bare_output_format_reference(at, method);
-            }
-            let class_count = class_args.len();
-            let mut instantiation = class_args;
-            // A VALUE reference: an own generic nothing solves is reported
-            // as the unspecialized value (`GenericFunctionValueNotSpecialized`,
-            // which names the fix), not as an uninferred slot.
-            let own: Vec<Ty> = callable_signature(self.db, method)
-                .generic_params
-                .iter()
-                .map(|param| self.fresh_generic_arg(param))
-                .collect();
-            let has_own = !own.is_empty();
-            instantiation.extend(own);
-            // r-a registers required obligations at EVERY value
-            // instantiation, whatever the spelling - a method read as a
-            // VALUE obligates its own generics' bounds exactly as a
-            // call would (add_required_obligations_for_value_path).
-            self.register_callable_instantiation(method, &instantiation, at);
-            if has_own && !self.suppressed(Suppress::MemberProbe) {
-                // The bound value carries its own instantiation: the
-                // receiver supplies the owner prefix at run time.
-                self.write_call_type_args(at, &instantiation, class_count);
-            }
-            return (
-                bind_receiver(instantiate_callable_signature(
-                    self.db,
-                    method,
-                    &instantiation,
-                )),
-                Some(MemberResolution::Method {
-                    callee: MethodCallee::Inherent(method),
-                    receiver: Receiver::Bound,
-                }),
-            );
-        }
-        match crate::method_resolution::lookup_interface_member(
-            self.db,
-            self.viewer(),
-            &self.facts,
-            &resolved,
-            member,
-        ) {
-            crate::method_resolution::InterfaceMemberLookup::Found(interface_member) => {
-                if self.reject_selfless_instance_member(&interface_member, member, at) {
-                    return (Ty::error(), None);
-                }
-                let resolution =
-                    self.declarer_resolution(&interface_member.declarer, member, Receiver::Bound);
-                return (
-                    self.interface_member_value(interface_member, at),
-                    resolution,
-                );
-            }
-            crate::method_resolution::InterfaceMemberLookup::Ambiguous { sources, is_field } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::AmbiguousMember {
-                        expr: at,
-                        base: resolved.clone(),
-                        member: member.clone(),
-                        sources,
-                        is_field,
-                        includes_inherent: false,
-                    });
-                }
-                return (Ty::error(), None);
-            }
-            crate::method_resolution::InterfaceMemberLookup::FieldRequiresProjection {
-                interface,
-            } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::FieldRequiresProjection {
-                        expr: at,
-                        base: resolved.clone(),
-                        member: member.clone(),
-                        interface,
-                    });
-                }
-                // Reported above: `Error` taints the expression so the
-                // missing view is not restated as a type mismatch.
-                return (Ty::error(), None);
-            }
-            crate::method_resolution::InterfaceMemberLookup::SelfRestricted {
-                interface,
-                position,
-            } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::SelfRestrictedMember {
-                        expr: at,
-                        interface,
-                        member: member.clone(),
-                        position,
-                    });
-                }
-                return (Ty::error(), None);
-            }
-            crate::method_resolution::InterfaceMemberLookup::NotFound => {}
-        }
-        // A definitely-missing member on a KNOWN base reports; an error
-        // base is a cascade of an earlier failure (rustc's
-        // tainted_by_errors discipline), and a PROBE leaves the report to
-        // its committed frame. A var-carrying base is no cascade: it is
-        // not inferred yet, and the `Error` returned here is permanent,
-        // so it must report (rustc's E0282) rather than reach lowering.
-        // `unknown` reports too: it is a first-class user type that must
-        // be narrowed before member access, not an error sentinel.
-        if !self.suppressed(Suppress::MemberProbe) && !resolved.has_error() {
-            // The report owns the receiver's open classes.
-            self.table.taint_vars_in(&resolved);
-            self.report(if resolved.has_infer() {
-                PendingDiag::ReceiverTypeMustBeKnown {
-                    expr: at,
-                    member: member.clone(),
-                }
-            } else {
-                PendingDiag::UnresolvedMember {
-                    expr: at,
-                    base: resolved.clone(),
-                    member: member.clone(),
-                }
+            self.report(PendingDiag::TupleIndexOutOfRange {
+                expr: at,
+                index: i64::try_from(slot).unwrap_or(i64::MAX),
+                tuple: receiver,
+                variant: None,
             });
+            return (Ty::error(), None);
+        }
+        if let Some((ty, resolution)) = self.class_field_access(&receiver, member) {
+            return (ty, Some(resolution));
+        }
+        if let Some((ty, resolution)) = self.instance_member(at, None, &receiver, member) {
+            return (ty, resolution);
+        }
+        self.report_missing_member(at, at, &receiver, member);
+        (Ty::error(), None)
+    }
+
+    /// `receiver.member` in callee position: a method, whose first parameter
+    /// `receiver` fills. A FIELD holding a function value is called as
+    /// `(receiver.member)(..)`. Diagnostics anchor at `member_expr`, the
+    /// member access itself.
+    pub(super) fn member_callee(
+        &mut self,
+        call: ExprId,
+        member_expr: ExprId,
+        receiver: &Ty,
+        member: &Name,
+    ) -> (Ty, Option<MemberResolution<'db, Ty>>) {
+        let receiver = self.structurally_resolve(receiver);
+        if member.as_str().parse::<u32>().is_ok() {
+            self.report(PendingDiag::FunctionFieldNeedsParens { expr: member_expr });
+            return (Ty::error(), None);
+        }
+        if let Some(found) = self.instance_member(member_expr, Some(call), &receiver, member) {
+            return found;
+        }
+        // The impl registry fails safe on a receiver still carrying inference
+        // variables; probe the impls by unification instead. The probe cannot
+        // tell concrete from virtual dispatch, so no resolution is recorded,
+        // and the ban on calling `cleanup` is checked here.
+        if receiver.has_infer()
+            && let Some(found) = self.probe_impl_member(&receiver, member, call)
+        {
+            if !self.suppressed(Suppress::MemberProbe)
+                && is_cleanup_method_resolution(self.db, &found.resolution)
+            {
+                self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
+            }
+            return (self.interface_member_callee(found, call), None);
+        }
+        if self.class_field_access(&receiver, member).is_some() {
+            self.report(PendingDiag::FunctionFieldNeedsParens { expr: member_expr });
+        } else {
+            self.report_missing_member(member_expr, call, &receiver, member);
         }
         (Ty::error(), None)
     }
 
-    /// The one realized declaring-interface view a UNION receiver's
-    /// field access dispatches through, when every member matches an
-    /// impl of the SAME realized interface declaring `field` - proper
-    /// dyn dispatch (rust's `dyn Trait` field-object shape; TIR's
-    /// union-receiver rule). Any member without a unique matching view,
-    /// or two members with different realized views, resolves nothing:
-    /// absent, so MIR falls back, never a wrong view.
-    /// Member access on a UNION receiver in value position: resolve
-    /// through the single interface every arm shares, or report which of
-    /// the three failure shapes applies (no common declarer, ambiguous
-    /// declarers, `Self`-restricted method).
-    pub(super) fn union_member_access(
+    /// What [`lookup_member`] finds for a resolved receiver: the member's
+    /// instantiated type (a read method's bound to its receiver, a called
+    /// one's with its `self`) and its resolution, or
+    /// the reported reason it cannot be picked. `None` when there is no such
+    /// member, for the caller to try its own tiers and report.
+    fn instance_member(
         &mut self,
         at: ExprId,
-        union_ty: &Ty,
-        members: &[Ty],
-        member: &baml_type::Name,
-    ) -> (Ty, Option<MemberResolution<'db, Ty>>) {
-        match crate::method_resolution::lookup_union_member(
-            self.db,
-            self.viewer(),
-            &self.facts,
-            union_ty,
-            members,
-            member,
-        ) {
-            crate::method_resolution::UnionMemberLookup::Found(interface_member) => {
-                if self.reject_selfless_instance_member(&interface_member, member, at) {
-                    return (Ty::error(), None);
+        call: Option<ExprId>,
+        receiver: &Ty,
+        member: &Name,
+    ) -> Option<(Ty, Option<MemberResolution<'db, Ty>>)> {
+        let failure = match lookup_member(self.db, self.viewer(), &self.facts, receiver, member) {
+            MemberLookup::NotFound => return None,
+            MemberLookup::Inherent { method, class_args } => {
+                if self.reject_selfless_method(method, member, at) {
+                    return Some((Ty::error(), None));
                 }
-                let resolution =
-                    self.declarer_resolution(&interface_member.declarer, member, Receiver::Bound);
-                (
-                    self.interface_member_value(interface_member, at),
-                    resolution,
-                )
-            }
-            crate::method_resolution::UnionMemberLookup::AssociatedTypeConflict {
-                is_method,
-                types,
-            } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::UnionAssociatedTypeConflict {
-                        expr: at,
-                        base: union_ty.clone(),
-                        member: member.clone(),
-                        is_method,
-                        types,
-                    });
+                if call.is_none() && !self.suppressed(Suppress::MemberProbe) {
+                    self.report_bare_output_format_reference(at, method);
                 }
-                (Ty::error(), None)
+                let instantiation = self.instantiate_named(method, class_args, at, call);
+                let ty = instantiate_callable_signature(self.db, method, &instantiation);
+                return Some((
+                    if call.is_some() {
+                        ty
+                    } else {
+                        bind_receiver(ty)
+                    },
+                    Some(MemberResolution::Method {
+                        callee: MethodCallee::Inherent(method),
+                        receiver: Receiver::Bound,
+                    }),
+                ));
             }
-            crate::method_resolution::UnionMemberLookup::Ambiguous { sources, is_field } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::AmbiguousMember {
-                        expr: at,
-                        base: union_ty.clone(),
-                        member: member.clone(),
-                        sources,
-                        is_field,
-                        includes_inherent: false,
-                    });
+            MemberLookup::Interface(found) => {
+                if let Some(method) = found.method
+                    && self.reject_selfless_method(method, member, at)
+                {
+                    return Some((Ty::error(), None));
                 }
-                (Ty::error(), None)
+                let resolution = found.resolution.clone();
+                let ty = match call {
+                    Some(call) => self.interface_member_callee(found, call),
+                    None => self.interface_member_value(found, at),
+                };
+                return Some((ty, Some(resolution)));
             }
-            crate::method_resolution::UnionMemberLookup::SelfRestricted {
+            MemberLookup::Ambiguous {
+                sources,
+                is_field,
+                includes_inherent,
+            } => PendingDiag::AmbiguousMember {
+                expr: at,
+                base: receiver.clone(),
+                member: member.clone(),
+                sources,
+                is_field,
+                includes_inherent,
+            },
+            MemberLookup::FieldRequiresProjection { interface } => {
+                PendingDiag::FieldRequiresProjection {
+                    expr: at,
+                    base: receiver.clone(),
+                    member: member.clone(),
+                    interface,
+                }
+            }
+            MemberLookup::SelfRestricted {
                 interface,
                 position,
-            } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(PendingDiag::SelfRestrictedMember {
-                        expr: at,
-                        interface,
-                        member: member.clone(),
-                        position,
-                    });
+            } => PendingDiag::SelfRestrictedMember {
+                expr: at,
+                interface,
+                member: member.clone(),
+                position,
+            },
+            MemberLookup::AssociatedTypeConflict { is_method, types } => {
+                PendingDiag::UnionAssociatedTypeConflict {
+                    expr: at,
+                    base: receiver.clone(),
+                    member: member.clone(),
+                    is_method,
+                    types,
                 }
-                (Ty::error(), None)
             }
-            crate::method_resolution::UnionMemberLookup::NoCommonInterface => {
-                // An unsolved arm contributes no interfaces, so the miss may
-                // only mean "not inferred yet" - still a permanent `Error`.
-                if !self.suppressed(Suppress::MemberProbe) && !union_ty.has_error() {
-                    // The report owns the receiver's open classes.
-                    self.table.taint_vars_in(union_ty);
-                    self.report(if union_ty.has_infer() {
-                        PendingDiag::ReceiverTypeMustBeKnown {
-                            expr: at,
-                            member: member.clone(),
-                        }
-                    } else {
-                        PendingDiag::UnionNoCommonInterface {
-                            expr: at,
-                            base: union_ty.clone(),
-                            member: member.clone(),
-                        }
-                    });
-                }
-                (Ty::error(), None)
-            }
+        };
+        if !self.suppressed(Suppress::MemberProbe) {
+            self.report(failure);
         }
+        // `Error` keeps the failure from being restated as a type mismatch.
+        Some((Ty::error(), None))
     }
 
-    /// The recorded resolution for an interface member's declarer, when
-    /// one applies (the concrete-field backing link is not resolved yet -
-    /// no entry rather than a wrong one).
-    // A method for call-site symmetry with the other resolution writers.
-    #[expect(clippy::unused_self)]
-    pub(super) fn declarer_resolution(
-        &self,
-        declarer: &crate::method_resolution::MemberDeclarer<'db>,
-        member: &baml_type::Name,
-        receiver: Receiver,
-    ) -> Option<MemberResolution<'db, Ty>> {
-        use crate::method_resolution::MemberDeclarer;
-        match declarer {
-            MemberDeclarer::VirtualField {
-                interface,
-                realized,
-                field_index,
-            } => Some(MemberResolution::InterfaceVirtualField {
-                interface: *interface,
-                view: realized.existential(),
-                field_index: *field_index,
-                field: member.clone(),
-            }),
-            MemberDeclarer::VirtualMethod {
-                interface,
-                realized,
-                ..
-            } => Some(MemberResolution::Method {
-                callee: MethodCallee::Virtual {
-                    interface: *interface,
-                    view: realized.existential(),
-                    method: member.clone(),
-                },
-                receiver,
-            }),
-            MemberDeclarer::ImplMethod {
-                block,
-                func,
-                frame_type_args,
-            } => Some(MemberResolution::Method {
-                callee: MethodCallee::Concrete {
-                    impl_block: *block,
-                    func: *func,
-                    frame_type_args: frame_type_args.clone(),
-                },
-                receiver,
-            }),
-            MemberDeclarer::ImplField { .. } => None,
+    /// Reports that `receiver` has no `member`, at `missing_at`. An error
+    /// receiver is a cascade of an earlier failure, and a probe leaves the
+    /// report to its committed frame. A receiver not inferred yet is neither:
+    /// the access is already typed `Error`, which a later solve cannot
+    /// repair, so it is reported (at `at`) rather than left to reach lowering.
+    fn report_missing_member(
+        &mut self,
+        at: ExprId,
+        missing_at: ExprId,
+        receiver: &Ty,
+        member: &Name,
+    ) {
+        if self.suppressed(Suppress::MemberProbe) || receiver.has_error() {
+            return;
         }
+        let member = member.clone();
+        // The report owns the receiver's open classes.
+        self.table.taint_vars_in(receiver);
+        self.report(if receiver.has_infer() {
+            PendingDiag::ReceiverTypeMustBeKnown { expr: at, member }
+        } else if matches!(receiver.kind(), InferTy::Union(_)) {
+            // Each arm may well declare `member`, through different interfaces.
+            PendingDiag::UnionNoCommonInterface {
+                expr: missing_at,
+                base: receiver.clone(),
+                member,
+            }
+        } else {
+            PendingDiag::UnresolvedMember {
+                expr: missing_at,
+                base: receiver.clone(),
+                member,
+            }
+        });
+    }
+
+    /// The instantiation of a named function: `owner` (the frame prefix a
+    /// receiver pins), then the function's own generics, from the call's type
+    /// arguments or fresh. Records it, and registers the
+    /// declared bounds, which a method read as a VALUE owes as much as a
+    /// called one.
+    pub(super) fn instantiate_named(
+        &mut self,
+        method: FunctionRef<'db>,
+        owner: Vec<Ty>,
+        at: ExprId,
+        call: Option<ExprId>,
+    ) -> Vec<Ty> {
+        let own_params = &callable_signature(self.db, method).generic_params;
+        let own_offset = owner.len();
+        let mut instantiation = owner;
+        if let Some(call) = call {
+            let position = if self.is_reflect_package_function_lookup(method) {
+                TypePosition::ExtractionContract
+            } else {
+                TypePosition::Existential
+            };
+            let name = callable_display_name(self.db, method);
+            instantiation.extend(self.instantiation_args_at(
+                call,
+                own_params,
+                Some(name),
+                position,
+            ));
+            self.write_call_type_args(call, &instantiation, own_offset);
+        } else {
+            // An own generic nothing solves is reported as the unspecialized
+            // value (`GenericFunctionValueNotSpecialized`, which names the
+            // fix), not as an uninferred slot.
+            for param in own_params {
+                instantiation.push(self.fresh_generic_arg(param));
+            }
+            if !own_params.is_empty() && !self.suppressed(Suppress::MemberProbe) {
+                self.write_call_type_args(at, &instantiation, own_offset);
+            }
+        }
+        self.register_callable_instantiation(method, &instantiation, call.unwrap_or(at));
+        instantiation
+    }
+
+    /// An interface member's type with a method's own generics instantiated.
+    fn interface_member_type(
+        &mut self,
+        member: InterfaceMember<'db>,
+        at: ExprId,
+        call: Option<ExprId>,
+    ) -> Ty {
+        let Some(method) = member.method else {
+            return member.ty;
+        };
+        if callable_signature(self.db, method)
+            .generic_params
+            .is_empty()
+        {
+            // The plan of a call carries a statically resolved callee's whole
+            // frame, generics of its own or not.
+            if let Some(call) = call
+                && matches!(
+                    member.resolution,
+                    MemberResolution::Method {
+                        callee: MethodCallee::Concrete { .. },
+                        ..
+                    }
+                )
+            {
+                self.write_call_type_args(call, &member.frame, member.frame.len());
+            }
+            return member.ty;
+        }
+        let instantiation = self.instantiate_named(method, member.frame, at, call);
+        instantiate_member_signature(
+            self.db,
+            &self.facts,
+            method,
+            &instantiation,
+            member.arms.as_deref(),
+        )
+    }
+
+    /// An interface member in value position: a method binds its receiver.
+    pub(super) fn interface_member_value(
+        &mut self,
+        member: InterfaceMember<'db>,
+        at: ExprId,
+    ) -> Ty {
+        let is_method = member.method.is_some();
+        let ty = self.interface_member_type(member, at, None);
+        if is_method { bind_receiver(ty) } else { ty }
+    }
+
+    /// An interface member in callee position.
+    pub(super) fn interface_member_callee(
+        &mut self,
+        member: InterfaceMember<'db>,
+        call: ExprId,
+    ) -> Ty {
+        if member.method.is_none() {
+            self.report(PendingDiag::FunctionFieldNeedsParens { expr: call });
+            return Ty::error();
+        }
+        self.interface_member_type(member, call, Some(call))
+    }
+
+    /// Rejects a `self`-less method reached through a value receiver
+    /// (`w.make(5)`), returning whether it did. The value contributes nothing
+    /// such a call needs, and lowering would pass it as the first real
+    /// parameter; the type-qualified spellings are the only roads. The
+    /// diagnostic names the method's interface, or its class when inherent.
+    fn reject_selfless_method(
+        &mut self,
+        method: FunctionRef<'db>,
+        member: &Name,
+        at: ExprId,
+    ) -> bool {
+        if callable_takes_self(self.db, method) {
+            return false;
+        }
+        if !self.suppressed(Suppress::MemberProbe) {
+            self.report(PendingDiag::SelflessInstanceMember {
+                expr: at,
+                interface_name: self.declaring_interface_of_method(method),
+                member: member.clone(),
+            });
+        }
+        true
+    }
+
+    /// The interface that declares `method`, or whose `implements` block it is
+    /// written in. `None` for an inherent method.
+    fn declaring_interface_of_method(&self, method: FunctionRef<'db>) -> Option<Name> {
+        let owner = callable_owner_type(self.db, method)?;
+        interface_named(self.db, &self.facts, &owner).map(|_| owner.name().clone())
+    }
+
+    /// `default.member` inside an `implements` block: the target interface's
+    /// member with `Self` the implementor, when the interface gives it
+    /// MEANING, by a field or a default body. A required method has nothing
+    /// to delegate to. `None` anywhere else, for ordinary resolution.
+    pub(super) fn default_member(&mut self, member: &Name) -> Option<InterfaceMember<'db>> {
+        let function = self.owner_function()?;
+        let written = method_interface_target(self.db, function).as_ref()?;
+        let target_ty = self.lower.lower_type_ref_at(
+            &written.type_refs,
+            written.target,
+            TypePosition::ConstraintHead,
+        );
+        let target = InferInterface::of_ty(&crate::impls::interned_ty(
+            &crate::lower::reject_holes(&target_ty),
+        ))?;
+        let Some(MethodOwner::Impl(block)) = method_owner(self.db, function) else {
+            return None;
+        };
+        let self_ty = crate::impls::interned_ty(&crate::lower::impl_self_ty(self.db, block));
+        // BUG: only a SOURCE interface's default is reachable here. An impl
+        // of a MOUNTED interface cannot delegate to that interface's default
+        // body (`default.m()` reports E0003, unresolved name), although the
+        // exported row carries the method and the runtime loader binds a
+        // mounted default body (`DeclPath::InterfaceBody(BodyKey::Default)`
+        // at the mount's dependency slot) — resolve the member from the row.
+        let Some(Definition::Interface(interface)) = self.facts.definition_of(&target.name) else {
+            return None;
+        };
+        let data = interface_data(self.db, interface);
+        let provided = data.fields.iter().any(|field| field.name == *member)
+            || data.methods.iter().any(|&method| {
+                function_has_body(self.db, method) && function_data(self.db, method).name == *member
+            });
+        if !provided {
+            return None;
+        }
+        member_on_interface(self.db, &self.facts, &target, &self_ty, member, false)
     }
 
     /// If `name` is a FIELD declared by an interface this class
@@ -453,7 +478,6 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<baml_type::Name> {
         let db = self.db;
         let pkg = baml_compiler2_hir::file_package::file_package(db, class.file(db));
-        let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
         let self_ty = crate::lower::class_self_ty(db, class);
         for resolved in crate::impls::impls_for_type(db, pkg.root, &self_ty) {
             // Field links are source data (an interface with fields is
@@ -464,39 +488,28 @@ impl<'db> InferenceContext<'db> {
             else {
                 continue;
             };
-            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            let Some(interface) = crate::interfaces::resolve_ref_to_interface(
-                db,
-                &block.type_refs,
-                block.interface_target,
-                pkg_items,
-                &pkg.namespace_path,
-            ) else {
+            let Some(Definition::Interface(interface)) =
+                self.facts.definition_of(&resolved.implemented().name)
+            else {
                 continue;
             };
-            let declares = baml_compiler2_hir::item_data::interface_data(db, interface)
+            let declares = interface_data(db, interface)
                 .fields
                 .iter()
                 .any(|field| field.name == *name);
             if !declares {
                 continue;
             }
-            let link = block
+            let link = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc)
                 .field_links
                 .iter()
                 .find(|link| link.interface_field == *name)
-                .map(|link| link.class_field.clone())
-                .unwrap_or_else(|| name.clone());
+                .map_or_else(|| name.clone(), |link| link.class_field.clone());
             return Some(link);
         }
         None
     }
 
-    /// A realized interface rendered for a diagnostic's `upcast<I>()` hint: a
-    /// local name inside a namespaced body spells its full `root...` path
-    /// (the unqualified spelling may not resolve there), and generic args
-    /// ride along so same-interface-different-args sources stay distinct
-    /// (TIR's `qualified_interface_display`).
     /// Where the language packages are installed.
     pub(super) fn lang(&self) -> baml_base::LangRoots {
         baml_compiler2_hir::package::lang_roots(self.db)
@@ -523,40 +536,6 @@ impl<'db> InferenceContext<'db> {
         ))
     }
 
-    /// A function of an installed language package, by that package's
-    /// IDENTITY — the road for every path the compiler itself writes
-    /// (`baml.json.to`, `baml.regex.new`), which no name in the body's scope
-    /// can capture. `None` when the package is not installed or declares no
-    /// such function.
-    pub(super) fn lang_value(
-        &self,
-        package: baml_base::LangPackage,
-        namespace: &[&str],
-        name: &str,
-    ) -> Option<ResolvedValue<'db>> {
-        let root = self.lang().get(package)?;
-        let segments: Vec<baml_type::Name> = std::iter::once(package.manifest_name())
-            .chain(namespace.iter().copied())
-            .chain(std::iter::once(name))
-            .map(baml_type::Name::new)
-            .collect();
-        self.lower.resolve_value(PathHead::Lang(root), &segments)
-    }
-
-    /// The interface existential `package.namespace.name`, or the error
-    /// sentinel when the package is not installed.
-    pub(super) fn lang_interface_ty(
-        &self,
-        package: baml_base::LangPackage,
-        namespace: &[&str],
-        name: &str,
-    ) -> Ty {
-        match self.lang_decl(package, namespace, name) {
-            Some(decl) => Ty::intern(InferTy::Interface(decl, Box::new([]), Box::new([]))),
-            None => Ty::error(),
-        }
-    }
-
     /// The viewpoint this body's diagnostics spell types from: its own file,
     /// so a type reads as the file's source writes it.
     pub(super) fn viewpoint(&self) -> crate::render::Viewpoint<'db> {
@@ -569,6 +548,10 @@ impl<'db> InferenceContext<'db> {
         baml_compiler2_hir::file_package::file_package(self.db, self.owner_file).root
     }
 
+    /// A realized interface rendered for a diagnostic's `upcast<I>()` hint: a
+    /// local name inside a namespaced body spells its full `root...` path
+    /// (the unqualified spelling may not resolve there), and generic args
+    /// ride along so same-interface-different-args sources stay distinct.
     pub(super) fn qualified_interface_display(
         &self,
         iface: &baml_type::interned::InferInterface,
@@ -588,219 +571,10 @@ impl<'db> InferenceContext<'db> {
             let args = iface
                 .generics
                 .iter()
-                .map(|arg| rendered_plain(arg).spell(&self.viewpoint()))
+                .map(|arg| rendered_plain(arg).spell(&vp))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{base}<{args}>")
         }
-    }
-
-    /// An interface member in VALUE position: no turbofish, so a default
-    /// method's own generics instantiate fresh; methods bind their
-    /// receiver. Shared by field access and the `default.` value road.
-    /// Whether a resolved interface METHOD takes a `self` receiver. A
-    /// `self`-less method is an associated function, not an instance member:
-    /// it is reachable through the type-qualified spellings only (Rust's
-    /// E0599 "associated function, not method" split), because the receiver
-    /// spellings' lowering passes the receiver as `self` — which a
-    /// `self`-less callee has no slot for.
-    pub(super) fn interface_member_takes_self(
-        &self,
-        member: &crate::method_resolution::InterfaceMember<'db>,
-    ) -> bool {
-        use crate::method_resolution::MemberDeclarer;
-        match &member.declarer {
-            MemberDeclarer::VirtualMethod { method, .. }
-            | MemberDeclarer::ImplMethod { func: method, .. } => {
-                callable_takes_self(self.db, *method)
-            }
-            // Fields have no receiver-vs-associated split.
-            MemberDeclarer::VirtualField { .. } | MemberDeclarer::ImplField { .. } => true,
-        }
-    }
-
-    /// Reject a `self`-less interface method reached through a VALUE receiver
-    /// (`f.make(5)`, `f.upcast<I>().make()`, union receivers): returns `true` and
-    /// reports when the member is such a method. See
-    /// [`Self::interface_member_takes_self`] for why this cannot be allowed
-    /// to slide (the receiver would be passed into the first real parameter).
-    /// A class-INHERENT static (`function make(seed: int) -> Widget`) reached
-    /// through a value receiver. Rejected for the same reason its interface
-    /// twin is: the receiver contributes nothing the call needs, and reading
-    /// it as one is what allowed it to be smuggled into the first real
-    /// parameter. `Widget.make(..)` is the spelling.
-    pub(super) fn reject_selfless_inherent_method(
-        &mut self,
-        method: FunctionRef<'db>,
-        member_name: &baml_type::Name,
-        at: ExprId,
-    ) -> bool {
-        if callable_takes_self(self.db, method) {
-            return false;
-        }
-        if !self.suppressed(Suppress::MemberProbe) {
-            // An in-class `implements` method resolves as an ordinary class
-            // candidate, so this road — not the member-lookup one — is where a
-            // CONCRETE receiver's interface static lands. Name its interface
-            // when it has one; `None` is reserved for genuinely inherent
-            // statics, whose spelling is the owning type.
-            let interface_name = match method {
-                DeclRef::Source(method) => self.declaring_interface_of_method(method),
-                // A served package's static: its row's declaring interface
-                // is not on the row, so the message stays the general one.
-                DeclRef::External(_) => None,
-            };
-            self.report(PendingDiag::SelflessInstanceMember {
-                expr: at,
-                interface_name,
-                member: member_name.clone(),
-            });
-        }
-        true
-    }
-
-    /// The interface a resolved member was declared by, for the diagnostic
-    /// that names it. Both METHOD declarers can answer: a symbolic receiver
-    /// carries the interface directly, and a concrete one carries the impl's
-    /// method, whose interface target is recorded (an adopted default body
-    /// is owned by the interface itself). The FIELD declarers cannot occur
-    /// here — the only caller has already required `member.is_method`.
-    pub(super) fn member_declaring_interface(
-        &self,
-        declarer: &crate::method_resolution::MemberDeclarer<'db>,
-    ) -> Option<baml_type::Name> {
-        use crate::method_resolution::MemberDeclarer;
-
-        match declarer {
-            MemberDeclarer::VirtualMethod { interface, .. } => Some(match interface {
-                DeclRef::Source(interface) => self.interface_short_name(*interface),
-                DeclRef::External(interface) => interface.head(self.db).name().clone(),
-            }),
-            MemberDeclarer::ImplMethod { func, .. } => match func {
-                DeclRef::Source(func) => self.declaring_interface_of_method(*func),
-                // A served row's dispatch slot names its interface.
-                DeclRef::External(func) => match func.slot(self.db) {
-                    crate::callable::ExternalCallTarget::Interface { interface, .. } => {
-                        Some(interface.name().clone())
-                    }
-                    crate::callable::ExternalCallTarget::Free { .. }
-                    | crate::callable::ExternalCallTarget::Method { .. } => None,
-                },
-            },
-            // FIELD declarers cannot reach here — the only caller has already
-            // required `member.is_method`.
-            MemberDeclarer::VirtualField { .. } | MemberDeclarer::ImplField { .. } => None,
-        }
-    }
-
-    pub(super) fn interface_short_name(
-        &self,
-        interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    ) -> baml_type::Name {
-        baml_compiler2_hir::item_data::interface_data(self.db, interface)
-            .name
-            .clone()
-    }
-
-    /// The interface a METHOD belongs to, from the method alone: an inherited
-    /// default body is owned by the interface, and a method written inside an
-    /// `implements` block records that block's interface target. `None` for a
-    /// genuinely inherent method, which no interface declares.
-    ///
-    /// Keyed on the method rather than the resolution because BOTH `self`-less
-    /// rejections need the answer and reach it differently — a member lookup
-    /// hands back a declarer, while an in-class `implements` method resolves
-    /// as an ordinary class candidate with no declarer at all.
-    pub(super) fn declaring_interface_of_method(
-        &self,
-        func: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    ) -> Option<baml_type::Name> {
-        if let Some(baml_compiler2_hir::item_data::MethodOwner::Interface(interface)) =
-            baml_compiler2_hir::item_data::method_owner(self.db, func)
-        {
-            return Some(self.interface_short_name(interface));
-        }
-        let target =
-            baml_compiler2_hir::item_data::method_interface_target(self.db, func).as_ref()?;
-        let target_ty = self.lower.lower_type_ref_at(
-            &target.type_refs,
-            target.target,
-            crate::lower::TypePosition::ConstraintHead,
-        );
-        match &target_ty {
-            baml_type::LoweringTy::Interface(name, ..) => Some(name.name().clone()),
-            _ => None,
-        }
-    }
-
-    /// A `self`-less member reached through a VALUE receiver. Rejected
-    /// whatever the receiver's kind — concrete, existential, or union: the
-    /// value contributes nothing the call needs, and reading it as a receiver
-    /// is what let it be smuggled into the first real parameter. The
-    /// type-qualified spellings are the only roads, so the receiver itself is
-    /// not a parameter here.
-    pub(super) fn reject_selfless_instance_member(
-        &mut self,
-        member: &crate::method_resolution::InterfaceMember<'db>,
-        member_name: &baml_type::Name,
-        at: ExprId,
-    ) -> bool {
-        if !member.is_method || self.interface_member_takes_self(member) {
-            return false;
-        }
-        if !self.suppressed(Suppress::MemberProbe) {
-            let interface_name = self.member_declaring_interface(&member.declarer);
-            self.report(PendingDiag::SelflessInstanceMember {
-                expr: at,
-                interface_name,
-                member: member_name.clone(),
-            });
-        }
-        true
-    }
-
-    pub(super) fn interface_member_value(
-        &mut self,
-        interface_member: crate::method_resolution::InterfaceMember<'db>,
-        at: ExprId,
-    ) -> Ty {
-        if let Some(crate::method_resolution::PendingOwnGenerics {
-            callable,
-            prefix,
-            arms,
-        }) = interface_member.pending_own
-        {
-            // A VALUE reference, reported as the unspecialized value (see
-            // the inherent method value road), not as an uninferred slot;
-            // its bounds are judged here, as a call's are at the call.
-            let own: Vec<Ty> = callable_signature(self.db, callable)
-                .generic_params
-                .iter()
-                .map(|param| self.fresh_generic_arg(param))
-                .collect();
-            let owner_count = prefix.len();
-            let has_own = !own.is_empty();
-            let mut instantiation = prefix;
-            instantiation.extend(own);
-            self.register_callable_instantiation(callable, &instantiation, at);
-            if has_own && !self.suppressed(Suppress::MemberProbe) {
-                // The bound value carries its own instantiation, as the
-                // inherent method value road records it: the receiver (or
-                // `default`'s adopted frame) supplies the owner prefix.
-                self.write_call_type_args(at, &instantiation, owner_count);
-            }
-            return bind_receiver(crate::method_resolution::instantiate_member_signature(
-                self.db,
-                &self.facts,
-                callable,
-                &instantiation,
-                arms.as_deref(),
-            ));
-        }
-        // Same rule as the call road: a `self`-less method binds nothing.
-        if interface_member.is_method && self.interface_member_takes_self(&interface_member) {
-            return bind_receiver(interface_member.ty);
-        }
-        interface_member.ty
     }
 }

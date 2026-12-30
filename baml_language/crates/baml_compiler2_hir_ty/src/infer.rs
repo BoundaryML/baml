@@ -1620,8 +1620,11 @@ fn function_param_pairs(
 fn effect_only_params(
     db: &dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'_>,
+    frame: &crate::callable::CallableFrame<'_>,
 ) -> Vec<baml_type::ParamTy> {
-    let frame = callable_generic_frame(db, callable);
+    if frame.own_start == frame.params.len() {
+        return Vec::new();
+    }
     let signature = callable_signature(db, callable);
     let throws = crate::impls::interned_ty(callable_throws_of(db, callable));
     let params: Vec<Ty> = signature

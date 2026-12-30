@@ -761,79 +761,49 @@ fn match_tag_args(
             mode: p.mode,
         })
         .collect();
-    let match_result = match_call_args(&tag.args, &param_specs);
-    let mut has_arg_error = false;
+    let matched = match_call_args(&tag.args, &param_specs);
+    let has_arg_error = !matched.arity_issues.is_empty() || !matched.form_issues.is_empty();
 
-    let label_span_for = |expr_id: ExprId| -> Option<TextRange> {
+    let label_span = |expr: ExprId| {
         tag.label_spans
             .iter()
-            .find(|(id, _)| *id == expr_id)
-            .map(|(_, span)| *span)
+            .find(|(id, _)| *id == expr)
+            .map_or_else(|| exprs.source_map.expr_span(expr), |(_, span)| *span)
     };
-
-    for issue in &match_result.arity_issues {
-        has_arg_error = true;
-        match issue {
-            CallArgIssue::ArgCountMismatch { expected, got } => {
-                diagnostics.push((
-                    tag.span,
-                    TirTypeError::ArgumentCountMismatch {
-                        expected: *expected,
-                        got: *got,
-                    },
-                ));
-            }
-            CallArgIssue::MissingNamedArg { name } => {
-                diagnostics.push((
-                    tag.span,
-                    TirTypeError::MissingRequiredArgument { name: name.clone() },
-                ));
-            }
-            _ => {}
+    let issues = matched.arity_issues.into_iter().chain(matched.form_issues);
+    diagnostics.extend(issues.map(|issue| match issue {
+        CallArgIssue::ArgCountMismatch { expected, got } => (
+            tag.span,
+            TirTypeError::ArgumentCountMismatch { expected, got },
+        ),
+        CallArgIssue::MissingNamedArg { name } => {
+            (tag.span, TirTypeError::MissingRequiredArgument { name })
         }
-    }
-    for issue in &match_result.form_issues {
-        has_arg_error = true;
-        match issue {
-            CallArgIssue::DuplicateNamedArg { expr, name, .. } => {
-                let span =
-                    label_span_for(*expr).unwrap_or_else(|| exprs.source_map.expr_span(*expr));
-                diagnostics.push((
-                    span,
-                    TirTypeError::DuplicateNamedArgument { name: name.clone() },
-                ));
-            }
-            CallArgIssue::PositionalAfterNamed { expr, .. } => {
-                diagnostics.push((
-                    exprs.source_map.expr_span(*expr),
-                    TirTypeError::PositionalArgumentAfterNamed,
-                ));
-            }
-            CallArgIssue::PositionalDefaultedArg { expr, name, .. } => {
-                diagnostics.push((
-                    exprs.source_map.expr_span(*expr),
-                    TirTypeError::DefaultedParamPassedPositionally { name: name.clone() },
-                ));
-            }
-            CallArgIssue::UnknownNamedArg { expr, name, .. } => {
-                let span =
-                    label_span_for(*expr).unwrap_or_else(|| exprs.source_map.expr_span(*expr));
-                diagnostics.push((
-                    span,
-                    TirTypeError::UnknownNamedArgument { name: name.clone() },
-                ));
-            }
-            _ => {}
+        CallArgIssue::DuplicateNamedArg { expr, name } => (
+            label_span(expr),
+            TirTypeError::DuplicateNamedArgument { name },
+        ),
+        CallArgIssue::PositionalAfterNamed { expr } => (
+            exprs.source_map.expr_span(expr),
+            TirTypeError::PositionalArgumentAfterNamed,
+        ),
+        CallArgIssue::PositionalDefaultedArg { expr, name } => (
+            exprs.source_map.expr_span(expr),
+            TirTypeError::DefaultedParamPassedPositionally { name },
+        ),
+        CallArgIssue::UnknownNamedArg { expr, name } => (
+            label_span(expr),
+            TirTypeError::UnknownNamedArgument { name },
+        ),
+    }));
+
+    for (param, slot) in params.iter().zip(&matched.slots) {
+        if let Some(expr) = slot {
+            arg_checks.push((*expr, Some(param.ty.clone())));
         }
     }
 
-    for (idx, param) in params.iter().enumerate() {
-        if let Some(expr_id) = match_result.slots[idx] {
-            arg_checks.push((expr_id, Some(param.ty.clone())));
-        }
-    }
-
-    (!has_arg_error).then_some(match_result.slots)
+    (!has_arg_error).then_some(matched.slots)
 }
 
 /// Compile-time constant gate for typed-tag argument expressions.
