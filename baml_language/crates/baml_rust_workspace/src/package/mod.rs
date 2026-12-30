@@ -698,6 +698,7 @@ mod tests {
             params: Vec::new(),
             return_type,
             callable_throws: Ty::Never,
+            default_throws: Ty::Never,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             builtin_kind: None,
@@ -706,6 +707,8 @@ mod tests {
             },
             linkability: ExternalLinkability::Linkable,
             is_language_internal: false,
+            is_tagged_template_tag: false,
+            unknown_throws_param: None,
             inline: None,
             origin: baml_bcu::mir::FunctionOrigin::UserDefined,
         }

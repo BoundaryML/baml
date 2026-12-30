@@ -827,8 +827,9 @@ map_heads_by_fields!(ExportedImpl {
 });
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
-    params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, is_language_internal, origin, inline
+    params, return_type, callable_throws, default_throws, generic_param_bounds, target;
+    name, docstring, generic_params, builtin_kind, linkability, is_language_internal,
+    is_tagged_template_tag, unknown_throws_param, origin, inline
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -1116,6 +1117,8 @@ pub struct ExportedFieldAttrs {
     pub json_rename: Option<String>,
     pub json_flatten: bool,
     pub json_fallback: bool,
+    /// The field is left out of the class's JSON (`@sap.Skip`).
+    pub skip: bool,
 }
 
 /// Per-variant attributes on an [`ExportedType::Enum`], sourced from docstrings
@@ -1196,6 +1199,10 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub params: Vec<FunctionParamTy<N>>,
     pub return_type: Ty<N>,
     pub callable_throws: Ty<N>,
+    /// What evaluating the default expressions of omitted arguments can
+    /// throw, over the function's whole generic frame. `callable_throws`
+    /// does not count it; `never` when no parameter has a default.
+    pub default_throws: Ty<N>,
     /// Function-level generic parameters, including any synthetic callback
     /// effect parameters introduced by bounded signature elaboration.
     pub generic_params: Vec<ParamTy>,
@@ -1205,6 +1212,12 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub linkability: ExternalLinkability,
     /// True for compiler/runtime-internal plumbing omitted from host SDKs.
     pub is_language_internal: bool,
+    /// True when `//baml:tagged_string` marks this function, so it can be the
+    /// tag of a tagged template.
+    pub is_tagged_template_tag: bool,
+    /// The parameter written `throws unknown` that every `unknown` in the
+    /// inferred `callable_throws` comes from, for a caller's diagnostic.
+    pub unknown_throws_param: Option<Name>,
     /// Syntactic / compiler origin of this function.
     pub origin: FunctionOrigin,
     /// `Some(meta)` iff this function is declared `inline function` (BEP-105).
