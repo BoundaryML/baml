@@ -36,16 +36,27 @@ pub(super) struct JsonParseState<'s> {
     string_quote_tracking: StringQuoteTracking,
 }
 
-/// The position context of the current unquoted string relative to its
-/// enclosing collection. Used by `should_close_unescaped_string` to determine
-/// which delimiters terminate the string.
-#[derive(Clone, Debug)]
+/// The position context of the current string relative to its enclosing
+/// collection, which determines which delimiters terminate the string.
+#[derive(Clone, Copy, Debug)]
 enum Pos {
     InNothing,     // 0
     Unknown,       // 1
     InObjectKey,   // 2
     InObjectValue, // 3
     InArray(char), // 4: closing sequence delimiter
+}
+
+impl Pos {
+    /// Whether `c` is a structural delimiter that can follow a finished string here.
+    fn is_ended_by(self, c: char) -> bool {
+        match self {
+            Pos::InNothing | Pos::Unknown => false,
+            Pos::InObjectKey => matches!(c, ':' | '}'),
+            Pos::InObjectValue => matches!(c, ',' | '}'),
+            Pos::InArray(close) => c == ',' || c == close,
+        }
+    }
 }
 
 impl<'s> JsonParseState<'s> {
@@ -166,6 +177,22 @@ impl<'s> JsonParseState<'s> {
         }
     }
 
+    /// The position of the string on top of the stack.
+    fn string_position(&self) -> Pos {
+        match self.collection_stack.iter().nth_back(1) {
+            None => Pos::InNothing,
+            Some((JsonCollection::Object(keys, values, _), _)) => {
+                if keys.len() == values.len() {
+                    Pos::InObjectKey
+                } else {
+                    Pos::InObjectValue
+                }
+            }
+            Some((JsonCollection::Array(_, _, close), _)) => Pos::InArray(*close),
+            Some((JsonCollection::Text(..), _)) => Pos::Unknown,
+        }
+    }
+
     /// Determines whether the current unquoted string should be closed based on
     /// upcoming characters. Consumes characters from `next` looking for a
     /// structural delimiter appropriate to the string's context (`:` for object
@@ -182,57 +209,12 @@ impl<'s> JsonParseState<'s> {
         &mut self,
         mut next: Peekable<impl Iterator<Item = (usize, char)>>,
     ) -> CloseStringResult {
-        let pos: Pos = if self.collection_stack.len() >= 2 {
-            self.collection_stack
-                .get(self.collection_stack.len() - 2)
-                .map(|(c, _)| match c {
-                    JsonCollection::Object(keys, values, _) => {
-                        if keys.len() == values.len() {
-                            Pos::InObjectKey
-                        } else {
-                            Pos::InObjectValue
-                        }
-                    }
-                    JsonCollection::Array(_, _, close) => Pos::InArray(*close),
-                    _ => Pos::Unknown,
-                })
-                .unwrap()
-        } else {
-            Pos::InNothing
-        };
-        match pos {
-            Pos::InNothing => {
-                // in nothing, so perhaps the first '{' or '[' is the start of a new object or array
-                let mut counter = 0;
-                for (idx, c) in next.by_ref() {
-                    counter = idx;
-                    match c {
-                        // If at some point we find a valid json character, we'll close the string
-                        '{' | '[' => {
-                            return CloseStringResult::Close(idx, CompletionState::Complete);
-                        }
-                        x => {
-                            let _ = self.consume(x);
-                        }
-                    }
-                }
-                CloseStringResult::Close(counter + 1, CompletionState::Incomplete)
-            }
+        match self.string_position() {
+            // in nothing, so perhaps the first '{' or '[' is the start of a new object or array
+            Pos::InNothing => self.consume_until(next, |c| matches!(c, '{' | '[')),
             Pos::Unknown => CloseStringResult::Continue,
-            Pos::InObjectKey => {
-                // in object key
-                let mut counter = 0;
-                for (idx, c) in next.by_ref() {
-                    counter = idx;
-                    match c {
-                        ':' => return CloseStringResult::Close(idx, CompletionState::Complete),
-                        x => {
-                            let _ = self.consume(x);
-                        }
-                    }
-                }
-                CloseStringResult::Close(counter + 1, CompletionState::Incomplete)
-            }
+            Pos::InObjectKey => self.consume_until(next, |c| c == ':'),
+            pos @ Pos::InArray(_) => self.consume_until(next, |c| pos.is_ended_by(c)),
             Pos::InObjectValue => {
                 // in object value
                 let mut counter = 0;
@@ -240,101 +222,27 @@ impl<'s> JsonParseState<'s> {
                     counter = idx;
                     match c {
                         ',' => {
-                            // Check if we have just numeric values in the string so far.
-                            let Some((
-                                JsonCollection::Text(TextKind::Unquoted, current_value, _),
-                                _,
-                            )) = self.collection_stack.last()
-                            else {
-                                return CloseStringResult::Close(idx, CompletionState::Complete);
-                            };
-
-                            // current value could be a numeric looking things.
-                            let is_numeric = current_value.trim().parse::<f64>().is_ok();
-                            let is_bool = current_value.trim().eq_ignore_ascii_case("true")
-                                || current_value.trim().eq_ignore_ascii_case("false");
-                            let is_null = current_value.trim().eq_ignore_ascii_case("null");
-                            let is_identifier =
-                                !(current_value.contains(' ') || current_value.contains('('));
-                            let is_possible_value =
-                                is_numeric || is_bool || is_null || is_identifier;
-
-                            if let Some((_, next_c)) = next.peek() {
-                                match next_c {
-                                    '\n' => {
-                                        return CloseStringResult::Close(
-                                            idx,
-                                            CompletionState::Complete,
-                                        );
-                                    }
-                                    ' ' => {
-                                        if is_possible_value {
-                                            return CloseStringResult::Close(
-                                                idx,
-                                                CompletionState::Complete,
-                                            );
-                                        }
-                                        // If after the space we have "//" or "/*" or the beginning of a key, we'll close the string
-                                        let mut buffer = ",".to_string();
-                                        let mut anything_but_whitespace = false;
-                                        while let Some((_, next_next_c)) = next.next() {
-                                            anything_but_whitespace = anything_but_whitespace
-                                                || !next_next_c.is_whitespace();
-                                            buffer.push(next_next_c);
-                                            match next_next_c {
-                                                ' ' => {}
-                                                '\n' => {
-                                                    if anything_but_whitespace {
-                                                    } else {
-                                                        // Likely end of the key as the LLM generated a ", " token by mistake instead of a ","
-                                                        // so drop the comma
-                                                        return CloseStringResult::Close(
-                                                            idx,
-                                                            CompletionState::Complete,
-                                                        );
-                                                    }
-                                                }
-                                                '/' => match next.peek() {
-                                                    Some((_, '/')) => {
-                                                        // This is likely a comment
-                                                        return CloseStringResult::Close(
-                                                            idx,
-                                                            CompletionState::Complete,
-                                                        );
-                                                    }
-                                                    Some((_, '*')) => {
-                                                        // This is likely a comment
-                                                        return CloseStringResult::Close(
-                                                            idx,
-                                                            CompletionState::Complete,
-                                                        );
-                                                    }
-                                                    _ => {
-                                                        // let _ = self.consume(c);
-                                                    }
-                                                },
-                                                '"' => {
-                                                    // This is likely a new key
-                                                    return CloseStringResult::Close(
-                                                        idx,
-                                                        CompletionState::Complete,
-                                                    );
-                                                }
-                                                _x => {
-                                                    break;
-                                                }
-                                            }
-                                        }
+                            let closes = match next.peek() {
+                                // Don't include the comma
+                                None | Some((_, '\n')) => true,
+                                Some((_, ' ')) if self.is_possible_unquoted_value() => true,
+                                Some((_, ' ')) => {
+                                    // If after the space we have "//" or "/*" or the beginning of a key, we'll close the string
+                                    let mut buffer = ",".to_string();
+                                    let closes = comma_ends_value(&mut next, &mut buffer);
+                                    if !closes {
                                         for c in buffer.chars() {
                                             let _ = self.consume(c);
                                         }
                                     }
-                                    _ => {
-                                        let _ = self.consume(c);
-                                    }
+                                    closes
                                 }
-                            } else {
-                                // Don't include the comma
+                                Some(_) => {
+                                    let _ = self.consume(c);
+                                    false
+                                }
+                            };
+                            if closes {
                                 return CloseStringResult::Close(idx, CompletionState::Complete);
                             }
                         }
@@ -346,135 +254,82 @@ impl<'s> JsonParseState<'s> {
                 }
                 CloseStringResult::Close(counter + 1, CompletionState::Incomplete)
             }
-            Pos::InArray(close) => {
-                // in array
-                let mut counter = 0;
-                for (idx, c) in next {
-                    counter = idx;
-                    match c {
-                        ',' => return CloseStringResult::Close(idx, CompletionState::Complete),
-                        c if c == close => {
-                            return CloseStringResult::Close(idx, CompletionState::Complete);
-                        }
-                        x => {
-                            let _ = self.consume(x);
-                        }
-                    }
-                }
-                counter += 1; // Indicate that we called next() one time after the final `Some`.
-                CloseStringResult::Close(counter, CompletionState::Incomplete)
-            }
         }
+    }
+
+    /// Whether the current unquoted string already reads as a whole value: a
+    /// number, boolean, null or single identifier.
+    fn is_possible_unquoted_value(&self) -> bool {
+        let Some((JsonCollection::Text(_, value, _), _)) = self.collection_stack.last() else {
+            return true;
+        };
+        let trimmed = value.trim();
+        !value.contains([' ', '('])
+            || trimmed.parse::<f64>().is_ok()
+            || ["true", "false", "null"]
+                .iter()
+                .any(|literal| trimmed.eq_ignore_ascii_case(literal))
+    }
+
+    /// Consumes characters into the current string up to the first one that
+    /// satisfies `is_end`, which is left for the caller.
+    fn consume_until(
+        &mut self,
+        next: impl Iterator<Item = (usize, char)>,
+        is_end: impl Fn(char) -> bool,
+    ) -> CloseStringResult {
+        let mut counter = 0;
+        for (idx, c) in next {
+            if is_end(c) {
+                return CloseStringResult::Close(idx, CompletionState::Complete);
+            }
+            counter = idx;
+            let _ = self.consume(c);
+        }
+        CloseStringResult::Close(counter + 1, CompletionState::Incomplete)
     }
 
     /// Determines whether a quoted string (double-quoted, single-quoted, or
     /// backtick) should be closed at the current position by peeking at
     /// upcoming characters and checking for structural delimiters.
     fn should_close_string(
-        &mut self,
+        &self,
         mut next: Peekable<impl Iterator<Item = (usize, char)>>,
         closing_char: char,
     ) -> bool {
-        let (has_some_object, in_object_key, in_object_value, array_end) =
-            if self.collection_stack.len() >= 2 {
-                self.collection_stack
-                    .get(self.collection_stack.len() - 2)
-                    .map(|(c, _)| match c {
-                        JsonCollection::Object(keys, values, _) => {
-                            if keys.len() == values.len() {
-                                (true, false, None)
-                            } else {
-                                (false, true, None)
-                            }
-                        }
-                        JsonCollection::Array(_, _, close) => (false, false, Some(*close)),
-                        _ => (false, false, None),
-                    })
-                    .map(|(a, b, c)| (true, a, b, c))
-                    .unwrap()
-            } else {
-                (false, false, false, None)
-            };
-        let in_array = array_end.is_some();
+        let pos = self.string_position();
         // Use pre-computed quote count from incremental tracking (O(1) instead of O(n²))
-        let closing_char_count = if closing_char == '"' {
-            let (last, _) = self.collection_stack.last().unwrap();
-            match last {
-                JsonCollection::Text(TextKind::Quoted, ..) => {
-                    self.string_quote_tracking.unescaped_quote_count
-                }
-                _ => 0,
-            }
-        } else {
-            0
-        };
+        let has_odd_quotes = closing_char == '"'
+            && !self
+                .string_quote_tracking
+                .unescaped_quote_count
+                .is_multiple_of(2);
 
-        if let Some((_idx, next_char)) = next.peek() {
-            match next_char {
-                ':' | '}' if in_object_key => {
-                    // We're ready to close the key
-                    true
-                }
-                ',' if in_object_value || in_array => {
-                    if closing_char_count % 2 == 0 {
-                        // We're ready to close the value
-                        true
-                    } else {
-                        // We're not ready to close the value
-                        false
+        let Some(&(_, next_char)) = next.peek() else {
+            return true;
+        };
+        match next_char {
+            ',' if pos.is_ended_by(',') => !has_odd_quotes,
+            c if pos.is_ended_by(c) => true,
+            ' ' | '\t' | '\n' => {
+                // look ahead and see if we can find a closing bracket or comma
+                while let Some((_, c)) = next.next() {
+                    match c {
+                        ' ' | '\t' | '\n' => {}
+                        // Could be a comment
+                        '/' => return matches!(next.peek(), Some((_, '/' | '*'))),
+                        c => return pos.is_ended_by(c),
                     }
                 }
-                '}' if in_object_value => {
-                    // We're ready to close the value
-                    true
-                }
-                c if Some(*c) == array_end => {
-                    // We're ready to close the value
-                    true
-                }
-                ' ' | '\t' | '\n' => {
-                    // look ahead and see if we can find a closing bracket or comma
-                    while let Some((_, c)) = next.next() {
-                        match c {
-                            ' ' | '\t' | '\n' => {}
-                            '}' if in_object_key || in_object_value => return true,
-                            ':' if in_object_key => return true,
-                            ',' if in_object_value => return true,
-                            ',' if in_array => return true,
-                            c if Some(c) == array_end => return true,
-                            '/' => {
-                                // Could be a comment
-                                match next.peek() {
-                                    Some((_, '/')) => {
-                                        // We're ready to close the comment
-                                        return true;
-                                    }
-                                    Some((_, '*')) => {
-                                        // We're ready to close the comment
-                                        return true;
-                                    }
-                                    _ => return false,
-                                }
-                            }
-                            _ => return false,
-                        }
-                    }
-                    // If we faile, terminate the string
-                    true
-                }
-                x if closing_char == *x => {
-                    // We'll close the string the next time around.
-                    false
-                }
-                // If there's no object yet, we're in a string.
-                '{' | '"' | '\'' | '[' => !has_some_object,
-                _ => {
-                    // Almost every other character should not close the string
-                    false
-                }
+                // If we faile, terminate the string
+                true
             }
-        } else {
-            true
+            // We'll close the string the next time around.
+            c if c == closing_char => false,
+            // If there's no object yet, we're in a string.
+            '{' | '"' | '\'' | '[' => matches!(pos, Pos::InNothing),
+            // Almost every other character should not close the string
+            _ => false,
         }
     }
 
@@ -910,6 +765,34 @@ impl<'s> JsonParseState<'s> {
 
         Ok(0)
     }
+}
+
+/// Looks past a comma and space inside an unquoted object value for a comment,
+/// a new line or a new key, any of which means that the comma ended the value.
+/// Every character read is added to `buffer`.
+fn comma_ends_value(
+    next: &mut Peekable<impl Iterator<Item = (usize, char)>>,
+    buffer: &mut String,
+) -> bool {
+    let mut anything_but_whitespace = false;
+    while let Some((_, c)) = next.next() {
+        anything_but_whitespace |= !c.is_whitespace();
+        buffer.push(c);
+        match c {
+            ' ' => {}
+            // Likely end of the key as the LLM generated a ", " token by mistake instead of a ","
+            // so drop the comma
+            '\n' if !anything_but_whitespace => return true,
+            '\n' => {}
+            // This is likely a comment
+            '/' if matches!(next.peek(), Some((_, '/' | '*'))) => return true,
+            '/' => {}
+            // This is likely a new key
+            '"' => return true,
+            _ => break,
+        }
+    }
+    false
 }
 
 /// Result of `should_close_unescaped_string`: either close the string with a
