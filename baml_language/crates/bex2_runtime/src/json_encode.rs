@@ -1406,9 +1406,10 @@ unsafe fn push_children(
 }
 
 /// Roots the field values of the instance at `root` and works out its members,
-/// honoring `@sap.Skip`, `@baml.json.OmitNulls`, fields that share a key (the
-/// last one that is written wins), and `@baml.json.Flatten` maps, whose
-/// entries are written in place unless a declared field has the same key.
+/// honoring `@sap.Skip`, `@baml.json.OmitNulls` and the `@baml.json.Flatten`
+/// map, whose entries are written in place unless a declared field that is
+/// written has the same key. Two declared fields that are written must not have
+/// the same key.
 fn instance_members(
     w: &mut OSWorker,
     roots: &impl Roots,
@@ -1451,15 +1452,20 @@ fn instance_members(
             continue;
         }
         let key = field_json_key(field, opts.aliased);
-        if let Some(earlier) = members.iter_mut().find(|m| m.key == key) {
-            earlier.value = first + i;
-        } else {
-            members.push(Member {
-                key: key.to_owned(),
-                value: first + i,
-                from_map: false,
-            });
+        if members.iter().any(|m| m.key == key) {
+            return Err(SerializeErr::new(
+                "map_key",
+                format!(
+                    "duplicate JSON object key `{key}` in class `{}`",
+                    &**cls.name()
+                ),
+            ));
         }
+        members.push(Member {
+            key: key.to_owned(),
+            value: first + i,
+            from_map: false,
+        });
     }
     let mut spliced = Vec::with_capacity(flattened.len());
     for (at, i) in flattened {
