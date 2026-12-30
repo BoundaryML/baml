@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass, field
 
 TOK = re.compile(r'''(?P<ws>\s+|//[^\n]*)|(?P<num>\d+)|(?P<str>"[^"]*")|(?P<id>[A-Za-z_]\w*)
-|(?P<op>\|\||&&|->|=>|==|!=|<=|>=|\+=|-=|\.\.|[-+*/%<>=!(){}\[\],.:;|?&])''', re.X)
+|(?P<op>\|\||&&|->|=>|==|!=|<=|>=|\+=|-=|\.\.\.|\.\.|[-+*/%<>=!(){}\[\],.:;|?&])''', re.X)
 
 
 class N:
@@ -185,6 +185,13 @@ class P:
             while not self.acc(')'):
                 ns.append(self.adv()); self.acc(',')
             return ('tuple', ns)
+        if self.acc('['):                           # [a, mut b, ..rest, z]
+            ns, rest, pre = [], None, None
+            while not self.acc(']'):
+                if self.acc('..'): pre = len(ns); rest = self.adv() if self.kind() == 'id' else ''
+                else: m = self.acc('mut'); ns.append((m, self.adv()))
+                self.acc(',')
+            return ('arr', len(ns) if pre is None else pre, ns, rest)
         n = self.adv()
         if self.acc('{'):
             fs = []
@@ -195,7 +202,7 @@ class P:
 
     def stmt(self):
         line, t = self.line, self.p()
-        if t == 'own' and self.kind(1) == 'id' and self.p(2) == '{':       # own C { a, b } = e
+        if t == 'own' and (self.p(1) == '[' or self.kind(1) == 'id' and self.p(2) == '{'):       # own C { a, b } = e
             self.adv(); pt = self.pat(); self.exp('='); e = self.expr(); self.acc(';')
             return N('ownpat', line, pat=pt, e=e)
         if t in ('break', 'continue'):
@@ -272,6 +279,7 @@ class P:
         own = self.adv() == 'own'; m = not own and self.acc('mut')
         pt = self.pat()
         if pt[0] == 'cls': return ('own' if own else 'borrow', m, pt, (pt[1],))
+        if pt[0] == 'arr': return ('own' if own else 'borrow', m, pt, None)
         return ('own' if own else 'borrow', m, pt, self.type() if self.acc(':') else None)
 
     def match(self):
@@ -294,6 +302,7 @@ class P:
         return l
 
     def marked(self):
+        if self.acc('...'): return ('...', self.expr())
         m = 'own' if self.p() == 'own' and self.acc('own') else 'mut' if self.p() == 'mut' and self.acc('mut') else ''
         return (m, self.expr())
 
@@ -358,10 +367,12 @@ class P:
             while not self.acc(']'):
                 es.append(self.marked()); self.acc(',')
             return N('array', line, es=es)
-        if v == '{' and self.kind(1) == 'str' and self.p(2) == ':':       # a map is a list whose places have names
+        if v == '{' and (self.p(1) == '...' or self.kind(1) == 'str' and self.p(2) == ':'):       # a map is a list whose places have names
             self.adv(); es, ks = [], []
             while not self.acc('}'):
-                ks.append(self.adv()[1:-1]); self.exp(':'); es.append(self.marked()); self.acc(',')
+                if self.p() == '...': ks.append(None)
+                else: ks.append(self.adv()[1:-1]); self.exp(':')
+                es.append(self.marked()); self.acc(',')
             return N('array', line, es=es, keys=ks)
         if v == '{':
             return self.block()
@@ -375,6 +386,7 @@ class P:
             if v[0].isupper() and self.p() == '{':
                 self.adv(); fs = []
                 while not self.acc('}'):
+                    if self.p() == '...': m, e = self.marked(); fs.append((m, m, e)); self.acc(','); continue
                     n = self.adv(); self.exp(':'); m, e = self.marked()
                     fs.append((n, m, e)); self.acc(',')
                 return N('lit', line, c=v, fs=fs)

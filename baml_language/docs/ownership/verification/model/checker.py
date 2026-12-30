@@ -387,7 +387,7 @@ class Checker:
             self.give(p, e.line, to); return p[1]
         if e.k == 'array':
             t = UNK
-            for m, x in e.es: t = self.owned(x, to)
+            for m, x in e.es: t = self.spread(x, to) if m == '...' else self.owned(x, to)
             return ('arr', t)
         if e.k == 'lit': return self.lit_owned(e)
         if e.k == 'lambda':
@@ -398,9 +398,28 @@ class Checker:
         if (v.srcs or v.lent) and not is_copy(v.ty): self.err(e.line, 'store-borrow', 'this is a borrow, it cannot be kept')
         return v.ty
 
+    def spread(self, x, to, named=()):
+        """...x is every piece written out. Pieces that copy are only read; one that doesn't uses up all of x"""
+        p = self.place(x); t = p[1] if p else None
+        if p is None: return self.owned(x, to)[1] if not named else self.taken(self.owned(x, to), x.line)
+        c = self.cls.get(t[0])
+        left = [self.ftype(t, f)[1] for f in c.fields if f not in named] if c else [t[1] if t[0] == 'arr' else UNK]
+        if all(is_copy(q) for q in left): self.access(p, False, x.line)
+        else: self.give(p, x.line, to); c and self.taken(t, x.line)
+        return t if c else left[0]
+
+    def taken(self, t, line):
+        c = self.cls.get(t[0])
+        if c and any(m.drops for m in c.methods.values()): self.errs.append((line, 'type', f'`{t[0]}` has a `drop`, it cannot be taken apart'))
+        return t
+
     def lit_owned(self, e):
-        c = self.cls[e.c]; m = {}
+        c = self.cls[e.c]; m = {}; named = {n for n, _, _ in e.fs}
         for n, mk, x in e.fs:
+            if n == '...':
+                t = self.spread(x, f'`{e.c}`', named)
+                if t[0] == e.c: m.update(zip(c.tparams, t[1:]))
+                continue
             t = self.owned(x, f'`{e.c}`'); self.unify(c.fields[n][1], t, m); self.fits(c.fields[n][1], t, x.line)
         return (e.c,) + tuple(m.get(t, UNK) for t in c.tparams)
 
@@ -636,7 +655,7 @@ class Checker:
     def pnames(self, pt, s):
         if pt[0] == 'var': s.add(pt[1])
         elif pt[0] == 'tuple': s.update(pt[1])
-        else: s.update(n for _, n in pt[2])
+        else: s.update([n for _, n in pt[2]] + ([pt[3]] if pt[0] == 'arr' and pt[3] else []))
 
     def binds(self, s, bd):
         if s.k == 'own': bd.add(s.x)
@@ -716,6 +735,18 @@ class Checker:
         """a literal built under borrow: named non-copy places are borrowed"""
         ls = e.k == 'array'; c = None if ls else self.cls[e.c]; srcs, m, lent = [], {}, False; tmp = 'view%d' % self.uid; self.uid += 1; el = UNK
         for n, mk, x in [('an element', a, b) for a, b in e.es] if ls else e.fs:
+            if mk == '...':                         # borrows the pieces, or copies them
+                p = self.place(x)
+                if not p: self.err(x.line, 'guard', 'name this first'); continue
+                rest = [(p[1][1] if p[1][0] == 'arr' else UNK, '*')] if ls else [(self.ftype(p[1], f)[1], f) for f in c.fields if f not in {a for a, _, _ in e.fs}]
+                for t, f in rest:
+                    if ls: el = t
+                    self.access(p, False, x.line)
+                    if is_copy(t): continue
+                    if mut and (ls or c.fields[f][0]): self.err(x.line, 'array-owns' if ls else 'view-mut-from-look', 'what can change owns its pieces')
+                    path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + (f,))
+                    self.loans.append(Loan(path, False, tmp, 'this object')); srcs.append((path, False))
+                continue
             fm, ft = (False, UNK) if ls else c.fields[n]; p = self.place(x)
             if ls and p: el = p[1]
             if p and mk == 'mut':
@@ -774,6 +805,7 @@ class Checker:
             self.value(s.e)
         elif k == 'own':
             t = self.owned(s.e, f'`{s.x}`'); self.declare(s.x, 'own', s.ty or t)
+        elif k == 'borrow' and s.pat[0] == 'arr': self.positions(s, line)
         elif k == 'borrow' and s.pat[0] == 'cls' and self.place(s.e):
             vs = [(m, n, self.borrowed(N('field', line, e=s.e, f=n), m)) for m, n in s.pat[2]]
             for m, n, v in vs: self.bind(('var', n), m, v, line)
@@ -855,10 +887,24 @@ class Checker:
 
     def take_apart(self, e, pat, line):
         """own C { a, b }: the object is used up, its fields get new owners"""
-        t = self.owned(e, 'be taken apart'); c = self.cls.get(pat[1])
-        if c and any(m.drops for m in c.methods.values()): self.errs.append((line, 'type', f'`{pat[1]}` has a `drop`, borrow its parts instead'))
+        t = self.owned(e, 'be taken apart')
+        if pat[0] == 'arr':
+            el = t[1] if t[0] == 'arr' else UNK
+            for _, n in pat[2]: self.declare(n, 'own', el)
+            if pat[3]: self.declare(pat[3], 'own', ('arr', el))
+            return
+        self.taken((pat[1],), line)
         t = t if t[0] == pat[1] else (pat[1],)
         for _, n in pat[2]: self.declare(n, 'own', self.ftype(t, n)[1])
+
+    def positions(self, s, line):
+        """borrow [a, mut b, ..rest] = xs: one check for the whole list, then every name has a place of its own"""
+        v = self.borrowed(s.e, any(m for m, _ in s.pat[2])); t = v.ty[1] if v.ty[0] == 'arr' else UNK
+        for m, n, ty in [(m, n, t) for m, n in s.pat[2]] + ([(False, s.pat[3], ('arr', t))] if s.pat[3] else []):
+            w = self.declare(n, 'mut' if m else 'look', ty); w.waits = v.lent
+            for path, k in v.srcs:
+                q = path if path[1][-1:] == ('*',) else (path[0], path[1] + ('*',))
+                self.loans.append(Loan(q, m and k, w.uid, f'`{n}`'))
 
     def match_(self, s, want):
         self.push(); e = s.e
@@ -873,9 +919,9 @@ class Checker:
             self.push(); line = b.line
             if len(pt) > 2:
                 x = N('as', line, e=e, ty=pt[3])
-                if pt[0] == 'own' and pt[2][0] == 'cls': self.take_apart(x, pt[2], line)
+                if pt[0] == 'own' and pt[2][0] in ('cls', 'arr'): self.take_apart(x, pt[2], line)
                 elif pt[0] == 'own': self.declare(pt[2][1], 'own', self.owned(x, f'`{pt[2][1]}`'))
-                elif pt[2][0] == 'cls': self.stmt(N('borrow', line, m=False, pat=pt[2], e=x))
+                elif pt[2][0] in ('cls', 'arr'): self.stmt(N('borrow', line, m=False, pat=pt[2], e=x))
                 else: self.bind(pt[2], pt[1], self.borrowed(x, pt[1]), line)
             self.body(b, want); self.pop(b.end)
         self.branches([lambda pt=pt, b=b: one(pt, b) for pt, b in s.arms], self.snap())

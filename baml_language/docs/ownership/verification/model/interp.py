@@ -289,7 +289,16 @@ class Interp:
             a, b = self.val(e.l), self.val(e.r)
             if not (isinstance(a, int) and isinstance(b, int)): raise Stop
             return {'+': a + b, '-': a - b, '*': a * b, '<': int(a < b), '>': int(a > b), '<=': int(a <= b), '>=': int(a >= b), '==': int(a == b), '!=': int(a != b)}[e.op]
-        if k == 'array': return Arr([self.newslot(self.val(x, True), '[]') for _, x in e.es], k=getattr(e, 'keys', None) and list(e.keys))
+        if k == 'array':
+            ks, out, new = getattr(e, 'keys', None), [], []
+            for i, (m, x) in enumerate(e.es):
+                if m != '...': out.append(self.newslot(self.val(x, True), '[]')); new.append(ks and ks[i]); continue
+                a = self.spread(x)
+                if not isinstance(a, Arr): raise Stop
+                out += [self.newslot(s, '[]') for s in a.e]; new += a.k or [None] * len(a.e)
+            if ks:                                  # a later key wins
+                keep = {n: i for i, n in enumerate(new)}; out = [out[i] for i in keep.values()]; new = list(keep)
+            return Arr(out, k=new if ks else None)
         if k == 'lit': return self.lit(e, False, False)[0]
         if k == 'lambda': return self.clo(e)[0]
         if k == 'spawn': return self.spawn(e)
@@ -305,13 +314,55 @@ class Interp:
             v = r.slot.v; self.close(r.park); return v
         return r
 
+    def spread(self, x, named=()):
+        """the pieces of x as values; it is used up if one of them is more than a number or a string"""
+        p = self.place(x); v = p[0].v if p else None
+        if p and isinstance(v, (Arr, Obj)):
+            self.alive(p[0], x.line); ps = v.e if isinstance(v, Arr) else [s for f, s in v.f.items() if f not in named]
+            if all(isinstance(s.v, (int, str)) or s.v is None for s in ps):
+                self.touch(p[0], False, p[1], x.line)
+                r = [s.v for s in ps]
+                if isinstance(v, Obj): return {f: s.v for f, s in v.f.items() if f not in named}
+                a = Arr([], k=v.k); a.e = r; return a
+        v = self.val(x, True)
+        if isinstance(v, Arr):
+            r = []
+            for s in v.e: r.append(s.v); self.unhome(s.v, s); s.dead = 'was spread'
+            a = Arr([], k=v.k); a.e = r; return a
+        if not isinstance(v, Obj): raise Stop
+        r = {}
+        for f, s in v.f.items():
+            if f in named: self.kill(s, 'ended when its object was spread')
+            else: r[f] = s.v; self.unhome(s.v, s); s.dead = 'was spread'
+        return r
+
+    def fits(self, pt, v):
+        return isinstance(v, Arr) and v.k is None and (len(v.e) == len(pt[2]) or pt[3] is not None and len(v.e) >= len(pt[2]))
+
+    def split(self, pt, xs):
+        """(one per name, what is left in the middle)"""
+        n, k = pt[1], len(pt[2]) - pt[1]; return xs[:n] + xs[len(xs) - k:], xs[n:len(xs) - k]
+
     def unhome(self, v, s):
         if isinstance(v, (Obj, Arr, Clo, Fut)) and v.home is s: v.home = None
 
     def lit(self, e, borrow, mut):
         """(object, targets, parents, what waits)"""
         fs, own, tg, par, pk = {}, [], [], [], []; ls = e.k == 'array'
+        if not borrow and not ls and any(n == '...' for n, _, _ in e.fs):
+            named = {n for n, _, _ in e.fs}
+            for n, mk, x in e.fs:
+                for q, w in (self.spread(x, named) if n == '...' else {n: self.val(x, True)}).items(): fs[q] = self.newslot(w, q)
+            return Obj(e.c, fs, tuple(fs.values())), [], [], []
         for n, mk, x in [(i, a, b) for i, (a, b) in enumerate(e.es)] if ls else e.fs:
+            if mk == '...':
+                q = self.place(x)
+                if not q or not isinstance(q[0].v, Arr if ls else Obj): raise Stop
+                self.touch(q[0], False, q[1], x.line)
+                for i, sl in ([((n, i), sl) for i, sl in enumerate(q[0].v.e)] if ls else [(f, sl) for f, sl in q[0].v.f.items() if f not in {a for a, _, _ in e.fs}]):
+                    if isinstance(sl.v, (int, str)) or sl.v is None: fs[i] = self.newslot(sl.v, '[]'); own.append(fs[i])
+                    else: fs[i] = sl; tg.append((sl, False)); par.append(q[1])
+                continue
             p = self.place(x) if borrow and mk != 'own' else None
             if p and not isinstance(p[0].v, (int, str)):
                 self.touch(p[0], mk == 'mut', p[1], x.line)
@@ -641,6 +692,14 @@ class Interp:
         elif k == 'borrow':
             if s.pat[0] == 'var':
                 sl, h = self.borrow(s.e, s.m, s.pat[1]); self.bind(s.pat[1], sl, h, s.m); self.endtmp()
+            elif s.pat[0] == 'arr':
+                sl, h = self.borrow(s.e, any(m for m, _ in s.pat[2]), 'the list')
+                if not self.fits(s.pat, sl.v): raise Stop
+                h.live = False; one, mid = self.split(s.pat, sl.v.e); new = []       # from here every name stands alone
+                for (m, n), x in zip(s.pat[2], one): new.append((n, x, [(x, m)], m, []))
+                if s.pat[3]: new.append((s.pat[3], self.newslot(Arr(mid, mid), s.pat[3]), [(x, False) for x in mid], False, []))
+                for n, x, tg, m, _ in new: q = self.hold(tg, h.parents, n, h.park); h.park = []; q.fz = h.fz; self.bind(n, x, q, m)
+                self.endtmp()
             elif s.pat[0] == 'cls':
                 p = self.place(s.e)
                 if not p or not isinstance(p[0].v, Obj) or p[0].v.c != s.pat[1]: raise Stop
@@ -735,6 +794,14 @@ class Interp:
             return j.k == 'break'
 
     def take_apart(self, v, pat):
+        if pat[0] == 'arr':
+            if not self.fits(pat, v): raise Stop
+            one, mid = self.split(pat, v.e); xs = [s.v for s in v.e]
+            for s in v.e: self.unhome(s.v, s); s.dead = 'was taken out'
+            a, b = self.split(pat, xs)
+            for (_, n), x in zip(pat[2], a): self.env[-1][n] = B(self.newslot(x, n), True)
+            if pat[3]: self.env[-1][pat[3]] = B(self.newslot(Arr([self.newslot(x, '[]') for x in b]), pat[3]), True)
+            return
         if not isinstance(v, Obj) or v.c != pat[1]: raise Stop
         for _, n in pat[2]:
             x = v.f[n].v; self.unhome(x, v.f[n]); v.f[n].dead = 'was taken out'; self.env[-1][n] = B(self.newslot(x, n), True)
@@ -749,11 +816,12 @@ class Interp:
             p = self.place(e); self.touch(p[0], False, p[1], s.line); v = p[0].v
             for pt, b in s.arms:
                 t = pt[3] if len(pt) > 2 else None
+                if len(pt) > 2 and pt[2][0] == 'arr' and not self.fits(pt[2], v): continue
                 if not (pt[0] == 'any' or pt[0] == 'null' and v is None or len(pt) > 2 and v is not None and (t is None or t[0] == 'Clone' and self.clones(v) or (v.c if isinstance(v, Obj) else 'arr' if isinstance(v, Arr) else 'int' if isinstance(v, int) else 'string') == t[0])): continue
                 self.env.append(Env())
                 try:
                     if len(pt) > 2:
-                        if pt[0] == 'own' and pt[2][0] == 'cls': self.take_apart(self.val(e, True), pt[2])
+                        if pt[0] == 'own' and pt[2][0] in ('cls', 'arr'): self.take_apart(self.val(e, True), pt[2])
                         elif pt[0] == 'own': self.env[-1][pt[2][1]] = B(self.newslot(self.val(e, True), pt[2][1]), True)
                         else: self.stmt(N('borrow', b.line, m=pt[1], pat=pt[2], e=e))
                     r = go(b)

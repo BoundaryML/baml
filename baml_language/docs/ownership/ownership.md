@@ -136,7 +136,7 @@ function keep_if_possible<T>(value: T) -> bool {
 }
 ```
 
-**You want numbers and strings to just work.** They do. They can't be changed in place, so they copy silently. So do `bool`, `null` and enums. Everything else is given away, also a class that holds only numbers, and also a `Mutex` or a channel. In a generic function a `T` is given away too, because it could be a list.
+**You want numbers and strings to just work.** They do. Only things that can't change are copied silently: numbers, strings, `bool`, `null` and enums. Everything else is given away. That covers lists, maps and `uint8array`, a class that holds only numbers, and a `Mutex` or a channel. In a generic function a `T` is given away too, because it could be a list.
 
 ```baml
 own quantity = 5;
@@ -240,7 +240,7 @@ print(prices);                    // ok
 cart.rename(0, "Lamp");           // ok: you own `cart`
 ```
 
-**You want a method to use up its object.** Take `own self`. This is the one place where a value is given away and the call doesn't show it. We live with that, because writing `own` in front of every chain is worse.
+**You want a method to use up its object.** Take `own self`. The call has no mark, the same as for `mut self`.
 
 ```baml
 class Order {
@@ -333,12 +333,24 @@ drop item;
 print(cart.items);                // ok
 ```
 
-**You want two elements of one array for change.** **Not possible** by index: the compiler treats an array as one thing. Use a method that proves they differ, such as `prices.swap(i, j)`.
+**You want two elements of one array for change.** **Not possible** by index: the compiler treats an array as one thing. Use a pattern, or a method that proves they differ, such as `prices.swap(i, j)`.
 
 ```baml
 borrow mut a = cart.items[0];
 borrow mut b = cart.items[1];     // error: `cart.items` is lent to `a` for change
 ```
+
+**You want to change several elements at once.** Name them in one list pattern. Two places in a pattern are never the same element, so each name gets its own borrow. The list is locked until all of them end.
+
+```baml
+if (borrow [mut first, .., mut last] = cart.items) {
+  first.name = "Lamp";
+  last.name = "Mug";              // ok: both at the same time
+  cart.items.push(item);          // error: `cart.items` is lent to `first`
+}
+```
+
+This works for any fixed number of names, and each can go to its own task. `..rest` gives you the ones in between, to look at.
 
 **You want to take the value out through a borrow.** **Not possible.** It would leave a hole, or a second owner. Remove it, or clone it.
 
@@ -734,7 +746,7 @@ borrow items = cart.items;
 cart = Cart { items: [], customer: "Grace" };  // error: `cart.items` is lent to `items`
 ```
 
-**You want to point an existing borrow at something else.** **Not possible.** Sources are fixed when the borrow is made. That is what lets the compiler do without lifetime names. Assigning to a `borrow mut` changes the thing it points at.
+**You want to point an existing borrow at something else.** **Not possible.** Sources are fixed when the borrow is made. That is what lets the compiler do without lifetime names. Assigning to a `borrow mut` changes the thing it points at. So `node = node.next` doesn't step along a list. It would put the second node where the first one was.
 
 ```baml
 borrow mut r = prices;
@@ -929,7 +941,13 @@ print(old.list);                  // reads a list that is gone
 
 `old` is an owned object, but its `list` *is* `prices`. That list now has two owners, with a single task and nothing unusual in the code. `replace` can't guard against it, because all it sees is a `T`. Rust allows this swap because its types say which objects hold borrows. Ours don't, and this is part of the price.
 
-**You want to swap out a list.** That is safe, because a list you can change owns everything in it. Lists and maps hand things out with `remove`, `pop`, `swap(i, j)` and `take_all`.
+**You want to swap out a list, a map or bytes.** That is safe, because one you can change owns everything in it. `take_all` hands you the contents and leaves it empty.
+
+| | One thing out | Everything out |
+| --- | --- | --- |
+| `T[]` | `remove`, `pop` | `take_all` |
+| `map<K, V>` | `delete` | `take_all` |
+| `uint8array` | an index, since a byte copies | `take_all` |
 
 ```baml
 own old = cart.items.take_all();  // ok: `cart.items` is now `[]`
@@ -945,13 +963,41 @@ curr += 1;                        // ok
 print(first, second);             // ok
 ```
 
-**You want to take an object you own apart.** Write `own`. The object is used up, and each field gets its own owner. A class with a `drop` can't be taken apart, because its `drop` needs all of it. Borrow its parts instead.
+**You want to take an object you own apart.** Write `own`. The object is used up, and each field you name gets its own owner. The others end there.
+
+A class with a `drop` can't be taken apart, because its `drop` needs all of it. Borrow its parts instead.
 
 ```baml
 own Cart { items } = cart;
 items.push(own item);             // ok
 print(cart);                      // error: `cart` was taken apart
 ```
+
+**You want to take a list apart.** The same rule. The list is used up if the pattern fits, and each piece gets an owner.
+
+```baml
+match (new_items) {
+  own [first, ..rest] => {
+    cart.items.push(own first);
+    print(rest);                  // ok: `rest` is a list you own
+  },
+  _ => { print(new_items); }      // ok: it didn't fit, so nothing was taken
+}
+print(new_items);                 // error: `new_items` was taken apart in the first arm
+```
+
+**You want to spread.** `...x` means the same as writing out every piece of `x`. Pieces that copy silently are copied. Otherwise `own` uses up `x`, and `borrow` borrows the pieces.
+
+```baml
+own more = [0, ...prices];
+prices.push(1);                   // ok: numbers were copied
+borrow both = [...cart.items, item];
+print(both, cart);                // ok: only looks
+own all = [...new_items];
+print(new_items);                 // error: `new_items` was given to the list
+```
+
+For an object, only the fields you don't replace count. `Cart { ...cart, items: [] }` copies a string and leaves `cart` whole. `Cart { ...cart, customer: "Bo" }` needs the items, so it uses up `cart`. That is taking it apart, so it can't be a class with a `drop`.
 
 **You want to change a frozen piece after taking it apart.** **Not possible.**
 
@@ -1630,7 +1676,8 @@ own copy = table.clone();         // ok
 | look at something lent for change | `drop` the borrow first |
 | change, give away or drop something lent | `drop` the borrow first |
 | lend one value twice in a call, once for change | clone one, or split the call |
-| take a field or element out by naming it | `remove`, `take_all`, or clone |
+| take a field or element out by naming it | `remove`, `take_all`, `own` with a pattern, or clone |
+| take apart, or spread, a class with a `drop` | borrow its parts |
 | own an object made of borrows | build it under `borrow` |
 | put a borrow in a list under `borrow mut` | write `own`, or clone it |
 | fill a `mut` field from a look, under `borrow mut` | pass it as `mut` |
@@ -1679,14 +1726,14 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 133 snippets. All 83 error lines are rejected, and nothing else is. |
+| Every snippet here, through a checker written from the rules | 136 snippets. All 86 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
-| Every program of up to 3 statements, from 69 kinds built around `match`, `if` patterns, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 531,576 tried and 99,309 accepted. None went wrong when run. |
+| Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 25 of 27 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| 318 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 133 compile once the error lines are taken out or fixed. Rust rejects 71 of the 83 error lines for the same reason. In 9 this design is stricter, and 3 have no Rust equivalent. |
+| 358 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 136 compile once the error lines are taken out or fixed. Rust rejects 74 of the 86 error lines for the same reason. In 9 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1704,6 +1751,7 @@ Each proof covers its own small language:
 - The five proofs aren't joined into one, and nothing ties them to the checker or to a future compiler.
 - No proof covers lists built from borrows. That rule rests on the programs above.
 - No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
+- Patterns inside patterns weren't tried.
 - Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. The rules for reflection are written down but not tried.
 - Leaving early was never combined with every order of tasks, or with errors.
 - Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
@@ -1716,7 +1764,9 @@ Everything is in `verification/`, next to this file in the repo.
 
 - **Cloning is asked for.** Only types that implement `Clone` have it, and `deep_copy` goes away. `unknown` and a bare `T` don't, unless a `match` finds out while running.
 - **No `replace`.** It would give one list two owners.
-- **`own self` isn't marked at the call.** It is the one exception.
+- **A receiver is never marked at the call,** not for `mut self` and not for `own self`.
+- **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
+- **A spread is its pieces, written out.**
 - **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `last self`.
 - **`mut` on the clause,** not on the return type.
 - **A dead name stays dead,** and a `defer` holds the names it uses.
@@ -1745,4 +1795,5 @@ These came up while writing the rules down. Each has an answer in this doc so th
 11. **What `clone()` gives back after a `match`.** Today's compiler says `Clone`, so you have to `match` again to get your `T` back. The pattern should remember that it is also a `T`.
 12. **Walking a linked list in a loop.** Recursion works today. A `for` that borrows again for each step also held up in the model, but isn't part of these rules:
     `for (borrow node = list; node != null; borrow node = node.next) { ... }`
-13. **Taking an optional field out.** There is no `take_all` for a `Future?` or a `Log?`. A list of one, with `pop`, works.
+13. **Reflection.** Two choices aren't settled: whether `reflect.call_any` could take `mut args` and then allow `mut` parameters, and whether a `Field` may still point at the object it came from.
+14. **Taking an optional field out.** There is no `take_all` for a `Future?` or a `Log?`. A list of one, with `pop`, works.

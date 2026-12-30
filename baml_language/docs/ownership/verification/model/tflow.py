@@ -24,11 +24,11 @@ function view(mut b: Box) -> Circle | Square lends mut { mut b.s } { lend b.s }
 function shut(mut b: Box) -> Box lends mut { mut b } { defer { b.o = null; } lend b }
 ''')
 I = ('arr', ('int',)); SH = ('union', ('Circle',), ('Square',))
-GT = dict(xs=I, ys=I, n=('int',), list=('Node',), shape=SH, box=('Box',), log=('Log',), m=I)
+GT = dict(xs=I, ys=I, n=('int',), list=('Node',), shape=SH, box=('Box',), log=('Log',), m=I, xss=('arr', I))
 node = lambda *ls: {'_': 'Node', 'next': node(*ls[1:]) if ls[1:] else None, 'l': [ls[0]]}
 def worlds():
     for sh in ({'_': 'Circle', 'r': [1]}, {'_': 'Square', 'side': [2]}):
-        yield lambda sh=sh: dict(xs=[1, 2], ys=[4], n=2, list=node(1, 2, 3), shape=dict(sh), log={'_': 'Log', 'l': [1]}, m=[5, 6],
+        yield lambda sh=sh: dict(xs=[1, 2], ys=[4], n=2, list=node(1, 2, 3), shape=dict(sh), log={'_': 'Log', 'l': [1]}, m=[5, 6], xss=[[1], [2]],
             box={'_': 'Box', 's': dict(sh), 'o': {'_': 'Circle', 'r': [3]} if '1' in str(sh) else None})
 def errs(s): return Checker(s, PP).check(GT)
 def goes_wrong(s, bits=3):
@@ -141,6 +141,48 @@ T = {
 'take everything out while borrowed': ('borrow b = xs;\nown a = xs.take_all();\nprint(b);', 0),
 'take everything out of a list of borrows': ('borrow z = [xs];\nown a = z.take_all();', 0),
 'write your own replace': ('function replace<T>(mut slot: T, own new: T) -> T { own old = slot; slot = new; old }', 0),
+# list patterns: every name has a place of its own
+'two changes at once': ('if (borrow [mut a, mut b] = xss) { a.push(1); b.push(2); a.push(3); }\nprint(xss);', 1),
+'swap through two changes': ('if (borrow [mut a, mut b] = xss) { own t = a.take_all(); a.push(b.length()); b.push(t.length()); }', 1),
+'n changes, first and last': ('match (xss) { borrow [mut a, .., mut z] => { a.push(1); z.push(2); }, _ => { print(xss); } }', 1),
+'look at the rest, change the first': ('match (xss) { borrow [mut a, ..rest] => { a.push(rest.length()); print(rest); }, _ => {} }', 1),
+'change the rest': ('match (xss) { borrow [mut a, ..rest] => { rest.push([1]); }, _ => {} }', 0),
+'the list while one is changed': ('if (borrow [mut a, mut b] = xss) { xss.push([1]); a.push(1); }', 0),
+'the list while one is looked at': ('if (borrow [a, b] = xss) { print(xss, a); }', 1),
+'an element by index while one is changed': ('if (borrow [mut a, mut b] = xss) { drop a; print(xss[0]); }', 0),
+'the list after': ('if (borrow [mut a, mut b] = xss) { a.push(1); }\nxss.push([1]);', 1),
+'change through a look': ('borrow l = xss;\nif (borrow [mut a, b] = l) { a.push(1); }', 0),
+'positions of a list of borrows, for change': ('borrow l = [xs, ys];\nif (borrow [mut a, b] = l) { a.push(1); }', 0),
+'positions of a list of borrows': ('borrow l = [xs, ys];\nif (borrow [a, b] = l) { print(a, b, xs); }', 1),
+'give one of them to a function that takes two': ('function both(mut p: int[], mut q: int[]) -> void { p.push(q.length()); q.push(1); }\nif (borrow [mut a, mut b] = xss) { both(mut a, mut b); }', 1),
+'one to each task': ('if (borrow [mut a, mut b] = xss) { scope { spawn |mut a| { a.push(1); }; spawn |mut b| { b.push(2); }; } }\nprint(xss);', 1),
+'pop the first': ('match (xss) { own [first, ..rest] => { first.push(1); rest.push(own first); print(rest); }, _ => {} }', 1),
+'pop, list used after': ('match (xss) { own [first, ..rest] => { print(first); }, _ => {} }\nprint(xss);', 0),
+'pop, list used where it did not match': ('match (xss) { own [first, ..rest] => { print(first); }, _ => { print(xss); } }', 1),
+'pop out of a borrow': ('borrow mut l = xss;\nmatch (l) { own [first, ..rest] => { print(first); }, _ => {} }', 0),
+'pop out of a list of borrows': ('borrow l = [xs, ys];\nmatch (l) { own [a, b] => { print(a); }, _ => {} }', 0),
+'keep one past the block': ('borrow k = { own t = [[1], [2]]; borrow [a, b] = t; a };\nprint(k);', 0),
+'lend two positions': ('function ends(mut l: int[][]) -> int[] lends mut { mut l } { if (borrow [mut a, ..] = l) { lend a } lend l[0] }\nborrow mut k = ends(mut xss);\nk.push(1);', 1),
+# spreads: the same as writing every piece out
+'spread numbers': ('own a = [0, ...xs, 3];\nxs.push(1);\nprint(a);', 1),
+'spread objects': ('own a = [...xss, [9]];\na[0].push(1);', 1),
+'spread objects, used after': ('own a = [...xss];\nprint(xss);', 0),
+'spread a clone': ('own a = [...xss.clone()];\na[0].push(1);\nprint(xss);', 1),
+'spread out of a borrow': ('borrow l = xss;\nown a = [...l];', 0),
+'spread out of a field': ('own a = [...list.l];\nprint(list);', 1),
+'spread under borrow': ('borrow a = [...xss, xs];\nprint(a, xss, xs);', 1),
+'spread under borrow, source changed': ('borrow a = [...xss];\nxss.push([1]);\nprint(a);', 0),
+'spread under borrow mut': ('borrow mut a = [...xss];', 0),
+'spread something twice': ('own a = [...xss, ...xss];', 0),
+'spread a map': ('own m2 = { "a": [1], "b": [2] };\nown a = { ...m2, "b": [3] };\na["b"].push(1);\nprint(a);', 1),
+'spread a map, used after': ('own m2 = { "a": [1] };\nown a = { ...m2, "b": [3] };\nprint(m2);', 0),
+'spread an object': ('own a = Node { ...list, next: null };\na.l.push(1);', 1),
+'spread an object, used after': ('own a = Node { ...list, next: null };\nprint(list);', 0),
+'spread an object, only its numbers': ('own w = Writer { list: [1], at: 3 };\nown a = Writer { ...w, list: [] };\nw.list.push(1);\nprint(a, w);', 1),
+'spread something with a drop': ('own a = Log { ...log };', 0),
+'spread something with a drop, nothing left': ('own a = Log { ...log, l: [] };\nprint(log);', 1),
+'take everything out of a map': ('own m2 = { "a": [1] };\nown a = m2.take_all();\na["a"].push(1);\nm2["b"] = [2];\nprint(a, m2);', 1),
+'assign writes into the list': ('borrow mut p = list;\np = Node { next: null, l: [7] };\ndrop p;\nprint(list);', 1),
 }
 A = '''borrow A = shape;|borrow mut A = shape;|own A = shape;|borrow A = box.o;|print(A);|A.r.push(1);|A.r = [];|shape = Circle { r: [1] };|shape = Square { side: [] };|print(shape);|eat(own shape);
 box.o = null;|print(box);|drop A;|borrow mut A = view(mut box);|borrow mut A = shut(mut box);|defer { print(shape); }|defer { box.o = null; }|own Circle { r } = A;|print(r);
@@ -148,7 +190,8 @@ break;|continue;|if (coin()) { break; }|if (coin()) { eat(own shape); break; }|i
 match (shape) { own c: Circle => { print(c); }, _ => { BODY } }|match (shape) { borrow mut c: Circle => { BODY c.r.push(1); }, _ => {} }|match (shape) { borrow Circle { mut r } => { BODY r.push(1); }, _ => { BODY } }|match (box.o) { borrow mut c: Circle => { BODY print(c); }, _ => {} }|match (view(mut box)) { borrow mut c: Circle => { BODY c.r.push(1); }, _ => {} }
 while (coin()) { BODY }|for (borrow mut x in xss) { BODY print(x); }|for (own x in xss) { BODY print(x); }|scope { spawn { print(shape); }; BODY }|scope { spawn |mut box| { box.o = null; }; BODY }
 for (borrow p = list; p != null; borrow p = p.next) { BODY print(p); }|for (borrow mut p = list; p != null; borrow mut p = p.next) { BODY p.l.push(1); }|for (borrow mut p = list; p.next != null; borrow mut p = p.child()) { BODY p.l.push(1); }
-borrow A = p.l;|borrow mut A = p.next;|p.next = null;|list.next = null;|print(list);|own A = list;|A.next = null;|own A = p.l.clone();|own A = p.l.take_all();|A.l.push(1);|xss.push([1]);'''.replace('\n', '|')
+borrow A = p.l;|borrow mut A = p.next;|p.next = null;|list.next = null;|print(list);|own A = list;|A.next = null;|own A = p.l.clone();|own A = p.l.take_all();|A.l.push(1);|xss.push([1]);
+match (xss) { borrow [mut x, mut y] => { BODY x.push(1); y.push(1); }, _ => {} }|match (xss) { borrow [mut x, ..rest] => { BODY print(rest); x.push(1); }, _ => {} }|match (xss) { own [x, ..rest] => { BODY print(rest); }, _ => { BODY } }|own A = [...xss];|borrow A = [...xss];|own A = [xs, ...xss];|own A = xss.take_all();|own A = Node { ...list, l: [1] };|own A = Box { ...box, o: null };|print(xss);|x.push(2);|borrow mut A = x;|own A = x;'''.replace('\n', '|')
 def alphabet():
     out, cur, d = [], '', 0
     for ch in A:                                            # split on `|` outside braces
@@ -160,12 +203,8 @@ def alphabet():
         for n in (('a', 'b') if ' A = ' in a or a.startswith('A') or '(A)' in a or 'A;' in a else ('',)): r.append(a.replace(' A ', f' {n} ').replace('(A)', f'({n})').replace('A;', n + ';') if not a.startswith('A') else n + a[1:])
     return list(dict.fromkeys(r))
 AL = alphabet()
-G2 = dict(GT, xss=('arr', I))
-def ok2(s):
-    try: return not Checker(s, PP).check({k: G2[k] for k in ('xss',)} if False else None)
-    except ParseError: return False
-HEAD = 'function go(own shape: Circle | Square, own box: Box, own list: Node, own xss: int[][]) -> void {\n'
-CALL = '\n}\ngo(own shape, own box, own list, [[1], [2]]);'
+HEAD = 'function go(own shape: Circle | Square, own box: Box, own list: Node, own xss: int[][], xs: int[]) -> void {\n'
+CALL = '\n}\ngo(own shape, own box, own list, own xss, [8]);'
 def tree(k, inner=False):
     """statement lists of exactly k statements; a statement with a BODY holds some of them"""
     if k == 0: yield ''; return
