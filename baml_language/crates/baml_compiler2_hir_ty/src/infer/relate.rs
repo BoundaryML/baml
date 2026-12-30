@@ -2,73 +2,52 @@
 
 use super::*;
 
+fn is_infer_var(ty: &Ty) -> bool {
+    matches!(ty.kind(), InferTy::InferVar { .. })
+}
+
+/// Whether `source` and `target` share a head CONSTRUCTOR: the gate for
+/// relating a value to one structured member of a union target. Functions
+/// and interfaces need only the shape that lets [`InferenceContext::sub`]
+/// relate them piecewise; whether the pieces fit is its verdict.
+fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
+    match (source.kind(), target.kind()) {
+        (InferTy::Interface(a, a_args, _), InferTy::Interface(b, b_args, _)) => {
+            a == b && a_args.len() == b_args.len()
+        }
+        (
+            InferTy::Function {
+                params: a_params, ..
+            },
+            InferTy::Function {
+                params: b_params, ..
+            },
+        ) => a_params.len() == b_params.len(),
+        _ => unify::invariant_child_pairs(source, target).is_some(),
+    }
+}
+
+/// The one candidate that shares `source`'s head constructor. Several are
+/// ambiguous, and a relation must not guess between them.
+fn unique_home(source: &Ty, candidates: impl Iterator<Item = Ty>) -> Option<Ty> {
+    let mut homes = candidates.filter(|candidate| same_head_constructor(source, candidate));
+    let home = homes.next()?;
+    homes.next().is_none().then_some(home)
+}
+
 impl<'db> InferenceContext<'db> {
-    /// `Sub(actual, expected)` - eager discharge per the settled design:
-    /// invariant same-heads decay to `Eq`; function types relate contra/co;
-    /// var-headed pairs deposit bounds; ground pairs ask the canonical
-    /// oracle; the irreducible residue defers to finish. Returns `false` on
-    /// a DEFINITE mismatch (callers record it); undecided is `true`.
+    /// `Sub(actual, expected)`, discharged eagerly: invariant same-heads
+    /// decay to `Eq`; function types relate contra/co; var-headed pairs
+    /// deposit bounds; ground pairs ask the canonical oracle; the
+    /// irreducible residue defers to finish. Returns `false` on a DEFINITE
+    /// mismatch (callers record it); undecided is `true`.
     pub(super) fn sub(&mut self, actual: &Ty, expected: &Ty) -> bool {
-        let mut actual = self.table.shallow_resolve(actual);
-        let mut expected = self.table.shallow_resolve(expected);
-        // A function-type alias used as contextual type information must
-        // expose its parameter/return slots so they can determine a generic
-        // function value's instantiation (`let f: StringCallback = identity`).
-        // Keep the normalization shape-directed: expanding every alias here
-        // would erase nominal alias identity from unrelated diagnostics.
-        if matches!(actual.kind(), InferTy::Function { .. })
-            && matches!(
-                expected.kind(),
-                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
-            )
-        {
-            expected = self.expand_alias_ty(&expected);
-        }
-        if matches!(
-            actual.kind(),
-            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
-        ) && matches!(expected.kind(), InferTy::Function { .. })
-        {
-            actual = self.expand_alias_ty(&actual);
-        }
-        // Generic type aliases are always acyclic and transparent; when
-        // inference variables are present and neither side is a bare var
-        // (which should preserve the alias name as its bound), unfold
-        // generic aliases so structural rules (union arms, classes, lists,
-        // tuples, etc.) can infer through them.
-        if !matches!(actual.kind(), InferTy::InferVar { .. })
-            && !matches!(expected.kind(), InferTy::InferVar { .. })
-            && (actual.has_infer() || expected.has_infer())
-        {
-            if matches!(actual.kind(), InferTy::GenericTypeAlias(..)) {
-                actual = self.expand_alias_ty(&actual);
-            }
-            if matches!(expected.kind(), InferTy::GenericTypeAlias(..)) {
-                expected = self.expand_alias_ty(&expected);
-            }
-        }
-        // Normalize-then-relate (rustc's FnCtxt normalize-before-unify;
-        // r-a's `normalize_projection_ty` during unification): a GROUND
-        // projection the oracle can already determine reduces before the
-        // pair is related, so `(Iterator<Item = int> as Iterable).Item[]`
-        // meets `int[]`. VAR-CARRYING projections must not enter the
-        // reduction (the oracle speaks the plain algebra, whose
-        // conversion erases inference vars); they relate as lazy
-        // predicates through the deferred residue (`eq_piece`).
-        if actual.has_projection()
-            && let Ok(closed) = ClosedTy::try_from(&actual)
-        {
-            actual = self
-                .reduce_projections(&closed, PROJECTION_FINALIZE_FUEL)
-                .into_ty();
-        }
-        if expected.has_projection()
-            && let Ok(closed) = ClosedTy::try_from(&expected)
-        {
-            expected = self
-                .reduce_projections(&closed, PROJECTION_FINALIZE_FUEL)
-                .into_ty();
-        }
+        let actual = self.table.shallow_resolve(actual);
+        let expected = self.table.shallow_resolve(expected);
+        let (mut actual, mut expected) = (
+            self.normalized_operand(&actual, &expected),
+            self.normalized_operand(&expected, &actual),
+        );
         // Interned identity first: it is a pointer compare, and re-spelling a
         // union is a deep walk. Only a pair that is NOT already identical can
         // need the canonical spelling.
@@ -77,7 +56,7 @@ impl<'db> InferenceContext<'db> {
         }
         // The sentinel relates to everything, and the open classes on the
         // other side are tainted by it: the evidence that would have
-        // determined them was the error (`VarValue::Unsolved::tainted`).
+        // determined them was the error (`InferenceTable::taint_vars_in`).
         if actual.has_error() {
             self.table.taint_vars_in(&expected);
             return true;
@@ -87,11 +66,21 @@ impl<'db> InferenceContext<'db> {
             return true;
         }
         // Relate through the canonical spelling of a union whose members
-        // resolution has since ground out (see `canonical_if_ground`).
-        if actual.has_union() {
+        // resolution has since ground out (see `deduped_unions`). In a ground
+        // pair only a union HEAD can matter, since it picks the arm below: the
+        // oracle canonicalizes the nested ones itself.
+        let open = actual.has_infer() || expected.has_infer();
+        let respell = |ty: &Ty| {
+            if open {
+                ty.has_union()
+            } else {
+                matches!(ty.kind(), InferTy::Union(..))
+            }
+        };
+        if respell(&actual) {
             actual = self.deduped_unions(&actual);
         }
-        if expected.has_union() {
+        if respell(&expected) {
             expected = self.deduped_unions(&expected);
         }
         if actual == expected {
@@ -103,9 +92,7 @@ impl<'db> InferenceContext<'db> {
         // A bare inference variable still records its upper bound through
         // the Infer arm below (an `unknown` upper participates in bounds
         // resolution); only STRUCTURED actuals take the fast path.
-        if matches!(expected.kind(), InferTy::Unknown)
-            && !matches!(actual.kind(), InferTy::InferVar { .. })
-        {
+        if matches!(expected.kind(), InferTy::Unknown) && !is_infer_var(&actual) {
             self.commit_establishments_to_unknown(&actual);
             return true;
         }
@@ -113,28 +100,11 @@ impl<'db> InferenceContext<'db> {
             // A variable flowing into a context: upper bound. A value
             // flowing into a variable: lower bound. (Var-var records on
             // both sides; resolution sees through whichever solves first.)
-            (InferTy::InferVar { var, .. }, _) => {
-                if self.reject_scoped_escape_into_var(*var, &expected) {
-                    return false;
-                }
-                let anchor = self.obligation_anchor;
-                self.table.add_upper_bound(*var, expected.clone(), anchor);
-                if let InferTy::InferVar { var: other, .. } = expected.kind() {
-                    if self.reject_scoped_escape_into_var(*other, &actual) {
-                        return false;
-                    }
-                    self.table.add_lower_bound(*other, actual.clone(), anchor);
-                }
-                true
+            (InferTy::InferVar { var: a, .. }, InferTy::InferVar { var: b, .. }) => {
+                self.deposit_upper(*a, &expected) && self.deposit_lower(*b, &actual)
             }
-            (_, InferTy::InferVar { var, .. }) => {
-                if self.reject_scoped_escape_into_var(*var, &actual) {
-                    return false;
-                }
-                let anchor = self.obligation_anchor;
-                self.table.add_lower_bound(*var, actual.clone(), anchor);
-                true
-            }
+            (InferTy::InferVar { var, .. }, _) => self.deposit_upper(*var, &expected),
+            (_, InferTy::InferVar { var, .. }) => self.deposit_lower(*var, &actual),
             // A union flowing into a context decomposes universally:
             // `A | B <: C` iff `A <: C` and `B <: C` (set semantics -
             // sound and complete regardless of variables). Decomposing
@@ -145,12 +115,14 @@ impl<'db> InferenceContext<'db> {
             // check here). Ground unions skip this arm and keep the
             // single oracle verdict below.
             (InferTy::Union(members), _) if actual.has_infer() => {
-                let members: Vec<Ty> = members.to_vec();
                 let mut ok = true;
                 for member in members {
-                    ok &= self.sub(&member, &expected);
+                    ok &= self.sub(member, &expected);
                 }
                 ok
+            }
+            (_, InferTy::Union(members)) if expected.has_infer() => {
+                self.sub_into_open_union(&actual, &expected, members)
             }
             // A var-carrying value flowing into a GROUND union can use a
             // single structurally compatible arm as context. This is the
@@ -158,201 +130,13 @@ impl<'db> InferenceContext<'db> {
             // function arm of `Callback | null`, so that arm may determine
             // its generic slots. Multiple compatible arms remain ambiguous
             // and stay deferred (`Fn<int> | Fn<string>` must not guess).
-            (_, InferTy::Union(members)) if actual.has_infer() && !expected.has_infer() => {
-                let targets: Vec<Ty> = members
-                    .iter()
-                    .map(|member| self.expand_alias_ty(member))
-                    .filter(|member| same_head_constructor(&actual, member))
-                    .collect();
-                if let [target] = targets.as_slice() {
-                    let target = target.clone();
-                    return self.sub(&actual, &target);
+            (_, InferTy::Union(members)) if actual.has_infer() => {
+                let arms = members.iter().map(|member| self.expand_alias_ty(member));
+                if let Some(arm) = unique_home(&actual, arms) {
+                    return self.sub(&actual, &arm);
                 }
-                self.journals
-                    .deferred_subs
-                    .push((actual, expected, self.obligation_anchor));
+                self.defer_sub(&actual, &expected);
                 true
-            }
-            // A var-carrying union TARGET: TypeScript's
-            // `inferToMultipleTypes`, the union-position inference rule
-            // (`int | null <: ?R | null` must conclude `?R := int`;
-            // BAML's `R?` is a bare union, so no constructor exists for
-            // plain unification to match on). Constituents IDENTICAL on
-            // both sides match and drop; then:
-            // - exactly ONE naked variable left in the target takes the
-            //   whole remaining source as a lower bound (the ordinary
-            //   var arm);
-            // - no naked variable, a single-member remainder, and a
-            //   UNIQUE structurally-matching target constituent recurse
-            //   (`int[] <: ?R[] | null` solves through the list pair);
-            // - anything else - several naked variables, no unique home
-            //   - defers. Forced answers only, the unique-candidate
-            //   discipline; TS likewise refuses to partition a source
-            //   across several naked variables.
-            (_, InferTy::Union(members)) if expected.has_infer() => {
-                let members: Vec<Ty> = members.to_vec();
-                let actual_members: Vec<Ty> = match actual.kind() {
-                    InferTy::Union(actual_members) => actual_members.to_vec(),
-                    _ => vec![actual.clone()],
-                };
-                let (naked, targets): (Vec<Ty>, Vec<Ty>) = members
-                    .into_iter()
-                    .partition(|member| matches!(member.kind(), InferTy::InferVar { .. }));
-                let closed_targets: Vec<Ty> = if naked.is_empty() {
-                    targets
-                        .iter()
-                        .filter(|target| !target.has_infer())
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let has_alias = |ty: &Ty| {
-                    matches!(
-                        ty.kind(),
-                        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
-                    )
-                };
-                let expanded_targets: Vec<Ty> = if !naked.is_empty()
-                    && (targets.iter().any(has_alias) || actual_members.iter().any(has_alias))
-                {
-                    targets
-                        .iter()
-                        .map(|target| self.expand_alias_ty(target))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let mut closed_union: Option<Ty> = None;
-                let remainder: Vec<Ty> = actual_members
-                    .into_iter()
-                    .filter(|member| {
-                        if targets.contains(member) {
-                            return false;
-                        }
-                        if !expanded_targets.is_empty() {
-                            let expanded_member = self.expand_alias_ty(member);
-                            if expanded_targets.contains(&expanded_member) {
-                                return false;
-                            }
-                        }
-                        if !naked.is_empty() || member.has_infer() {
-                            return true;
-                        }
-                        if closed_targets
-                            .iter()
-                            .any(|target| self.cached_subtype(member, target))
-                        {
-                            return false;
-                        }
-                        if closed_targets.len() > 1 {
-                            let union = closed_union
-                                .get_or_insert_with(|| union_of_tys(&self.facts, &closed_targets));
-                            if self.cached_subtype(member, union) {
-                                return false;
-                            }
-                        }
-                        true
-                    })
-                    .collect();
-                if remainder.is_empty() {
-                    // Every source constituent found an identical target
-                    // member: the pair holds with no inference.
-                    return true;
-                }
-                if let [naked_var] = naked.as_slice() {
-                    let naked_var = naked_var.clone();
-                    // `join`, not `union_of`: the remainder flows on as a
-                    // LOWER BOUND, and the canonical algebra would erase
-                    // literal freshness - `fmu_pick(7, 0)` must leave
-                    // `?R`'s lowers fresh so they widen and agree.
-                    let source = self.join(&remainder);
-                    return self.sub(&source, &naked_var);
-                }
-                if naked.is_empty()
-                    && let [source] = remainder.as_slice()
-                {
-                    let expanded_source = if matches!(source.kind(), InferTy::GenericTypeAlias(..))
-                    {
-                        self.expand_alias_ty(source)
-                    } else {
-                        source.clone()
-                    };
-                    let matching: Vec<Ty> = targets
-                        .iter()
-                        .filter(|target| {
-                            if !target.has_infer() {
-                                return false;
-                            }
-                            let expanded_target =
-                                if matches!(target.kind(), InferTy::GenericTypeAlias(..)) {
-                                    self.expand_alias_ty(target)
-                                } else {
-                                    (*target).clone()
-                                };
-                            same_head_constructor(&expanded_source, &expanded_target)
-                        })
-                        .cloned()
-                        .collect();
-                    if let [target] = matching.as_slice() {
-                        let source = source.clone();
-                        let target = target.clone();
-                        return self.sub(&source, &target);
-                    }
-                }
-                self.journals
-                    .deferred_subs
-                    .push((actual, expected, self.obligation_anchor));
-                true
-            }
-            // Invariant constructors: Sub decays to Eq of the pieces.
-            (InferTy::Class(a_name, a_args), InferTy::Class(b_name, b_args))
-                if a_name == b_name && a_args.len() == b_args.len() =>
-            {
-                let pairs: Vec<(Ty, Ty)> =
-                    a_args.iter().cloned().zip(b_args.iter().cloned()).collect();
-                let mut ok = true;
-                for (a, b) in pairs {
-                    ok &= self.eq_piece(&a, &b);
-                }
-                ok
-            }
-            (InferTy::List(a), InferTy::List(b)) => {
-                let (a, b) = (a.clone(), b.clone());
-                self.eq_piece(&a, &b)
-            }
-            (
-                InferTy::Map {
-                    key: ak, value: av, ..
-                },
-                InferTy::Map {
-                    key: bk, value: bv, ..
-                },
-            ) => {
-                let (ak, av, bk, bv) = (ak.clone(), av.clone(), bk.clone(), bv.clone());
-                let key_ok = self.eq_piece(&ak, &bk);
-                let value_ok = self.eq_piece(&av, &bv);
-                key_ok && value_ok
-            }
-            (InferTy::Future(av, ae), InferTy::Future(bv, be)) => {
-                let (av, ae, bv, be) = (av.clone(), ae.clone(), bv.clone(), be.clone());
-                let value_ok = self.eq_piece(&av, &bv);
-                let error_ok = self.eq_piece(&ae, &be);
-                value_ok && error_ok
-            }
-            (InferTy::Tuple(a_elems), InferTy::Tuple(b_elems))
-                if a_elems.len() == b_elems.len() =>
-            {
-                let pairs: Vec<(Ty, Ty)> = a_elems
-                    .iter()
-                    .cloned()
-                    .zip(b_elems.iter().cloned())
-                    .collect();
-                let mut ok = true;
-                for (a, b) in pairs {
-                    ok &= self.eq_piece(&a, &b);
-                }
-                ok
             }
             // Function types: contravariant params, covariant ret/throws.
             // The parameter lists pair by the spec's rule (required
@@ -376,14 +160,12 @@ impl<'db> InferenceContext<'db> {
                 let Some(param_pairs) = function_param_pairs(a_params, b_params) else {
                     return self.sub_residue(&actual, &expected);
                 };
-                let rets = (a_ret.clone(), b_ret.clone());
-                let throws = (a_throws.clone(), b_throws.clone());
                 let mut ok = true;
                 for (b, a) in param_pairs {
                     ok &= self.sub(&b, &a);
                 }
-                ok &= self.sub(&rets.0, &rets.1);
-                ok &= self.sub(&throws.0, &throws.1);
+                ok &= self.sub(a_ret, b_ret);
+                ok &= self.sub(a_throws, b_throws);
                 ok
             }
             // `reflect.AnyFunction` is compiler-derived for concrete function
@@ -401,130 +183,282 @@ impl<'db> InferenceContext<'db> {
                     ..
                 },
                 InferTy::Interface(name, _, expected_pins),
-            ) if name.is_lang_root_type(
-                self.lang(),
-                baml_base::LangPackage::Reflect,
-                "AnyFunction",
-            ) =>
-            {
+            ) if self.is_any_function(name) => {
                 let mut ok = true;
                 for (pin, expected_pin) in expected_pins {
-                    let Some(actual_pin) = (match pin.as_str() {
-                        "Returns" => Some(actual_ret),
-                        "Throws" => Some(actual_throws),
-                        _ => None,
-                    }) else {
-                        continue;
+                    let actual_pin = match pin.as_str() {
+                        "Returns" => actual_ret,
+                        "Throws" => actual_throws,
+                        _ => continue,
                     };
                     ok &= self.sub(actual_pin, expected_pin);
                 }
                 ok
             }
-            _ => self.sub_residue(&actual, &expected),
+            _ => {
+                // Invariant constructors: Sub decays to Eq of the pieces.
+                let Some(pairs) = unify::invariant_child_pairs(&actual, &expected) else {
+                    return self.sub_residue(&actual, &expected);
+                };
+                let mut ok = true;
+                for (a, b) in pairs {
+                    ok &= self.eq_piece(&a, &b);
+                }
+                ok
+            }
         }
     }
 
+    /// One side of a `Sub` pair, spelled so that structure can relate.
+    fn normalized_operand(&self, ty: &Ty, other: &Ty) -> Ty {
+        let ty = match (ty.kind(), other.kind()) {
+            // A function-type alias used as contextual type information must
+            // expose its parameter/return slots so they can determine a
+            // generic function value's instantiation
+            // (`let f: StringCallback = identity`). Shape-directed: expanding
+            // every alias here would erase nominal alias identity from
+            // unrelated diagnostics.
+            (InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..), InferTy::Function { .. }) => {
+                self.expand_alias_ty(ty)
+            }
+            // Generic type aliases are always acyclic and transparent, so in
+            // a pair with variables they unfold for the structural rules to
+            // infer through them. A bare variable opposite keeps the alias
+            // name as its bound.
+            (InferTy::GenericTypeAlias(..), _)
+                if !is_infer_var(other) && (ty.has_infer() || other.has_infer()) =>
+            {
+                self.expand_alias_ty(ty)
+            }
+            _ => ty.clone(),
+        };
+        // Normalize-then-relate (rustc's FnCtxt normalize-before-unify): a
+        // GROUND projection the oracle can already determine reduces before
+        // the pair is related, so `(Iterator<Item = int> as Iterable).Item[]`
+        // meets `int[]`. VAR-CARRYING projections must not enter the
+        // reduction (the oracle speaks the plain algebra, whose conversion
+        // erases inference vars); they relate as lazy predicates through the
+        // deferred residue (`eq_piece`).
+        if ty.has_projection()
+            && let Ok(closed) = ClosedTy::try_from(&ty)
+        {
+            return self
+                .reduce_projections(&closed, PROJECTION_FINALIZE_FUEL)
+                .into_ty();
+        }
+        ty
+    }
+
+    /// Records `ty` as a context `var` flows into; `false` when a
+    /// block-scoped parameter would escape through it.
+    fn deposit_upper(&mut self, var: baml_type::interned::InferVar, ty: &Ty) -> bool {
+        if self.reject_scoped_escape_into_var(var, ty) {
+            return false;
+        }
+        self.table
+            .add_upper_bound(var, ty.clone(), self.obligation_anchor);
+        true
+    }
+
+    /// Records `ty` as a value flowing into `var`; `false` when a
+    /// block-scoped parameter would escape through it.
+    fn deposit_lower(&mut self, var: baml_type::interned::InferVar, ty: &Ty) -> bool {
+        if self.reject_scoped_escape_into_var(var, ty) {
+            return false;
+        }
+        self.table
+            .add_lower_bound(var, ty.clone(), self.obligation_anchor);
+        true
+    }
+
+    /// Leaves a pair that cannot be decided yet to the finish fixpoint.
+    fn defer_sub(&mut self, actual: &Ty, expected: &Ty) {
+        self.journals.deferred_subs.push((
+            actual.clone(),
+            expected.clone(),
+            self.obligation_anchor,
+        ));
+    }
+
+    /// [`Self::defer_sub`] for an equality: both directions.
+    fn defer_eq(&mut self, a: &Ty, b: &Ty) {
+        self.defer_sub(a, b);
+        self.defer_sub(b, a);
+    }
+
+    fn is_any_function(&self, interface: &baml_type::DeclName) -> bool {
+        interface.is_lang_root_type(self.lang(), baml_base::LangPackage::Reflect, "AnyFunction")
+    }
+
+    /// A var-carrying union TARGET: TypeScript's `inferToMultipleTypes`, the
+    /// union-position inference rule (`int | null <: ?R | null` must conclude
+    /// `?R := int`; BAML's `R?` is a bare union, so no constructor exists for
+    /// plain unification to match on). Source constituents the target already
+    /// admits drop; then:
+    /// - exactly ONE naked variable in the target takes the whole remaining
+    ///   source as a lower bound (the ordinary var arm);
+    /// - no naked variable, a single-member remainder, and a UNIQUE
+    ///   structurally-matching target constituent recurse
+    ///   (`int[] <: ?R[] | null` solves through the list pair);
+    /// - anything else - several naked variables, no unique home - defers.
+    ///   Forced answers only; TS likewise refuses to partition a source
+    ///   across several naked variables.
+    fn sub_into_open_union(&mut self, actual: &Ty, expected: &Ty, members: &[Ty]) -> bool {
+        let sources: &[Ty] = match actual.kind() {
+            InferTy::Union(sources) => sources,
+            _ => std::slice::from_ref(actual),
+        };
+        let (naked, targets): (Vec<Ty>, Vec<Ty>) = members.iter().cloned().partition(is_infer_var);
+        if naked.is_empty() {
+            let (open, closed): (Vec<Ty>, Vec<Ty>) =
+                targets.iter().cloned().partition(Ty::has_infer);
+            let mut closed_union: Option<Ty> = None;
+            let remainder: Vec<&Ty> = sources
+                .iter()
+                .filter(|source| {
+                    if targets.contains(source) {
+                        return false;
+                    }
+                    if source.has_infer() {
+                        return true;
+                    }
+                    if closed
+                        .iter()
+                        .any(|target| self.cached_subtype(source, target))
+                    {
+                        return false;
+                    }
+                    closed.len() < 2
+                        || !self.cached_subtype(
+                            source,
+                            closed_union.get_or_insert_with(|| union_of_tys(&self.facts, &closed)),
+                        )
+                })
+                .collect();
+            match remainder.as_slice() {
+                [] => return true,
+                [source] => {
+                    let unfold = |ty: &Ty| match ty.kind() {
+                        InferTy::GenericTypeAlias(..) => self.expand_alias_ty(ty),
+                        _ => ty.clone(),
+                    };
+                    let source = unfold(source);
+                    if let Some(home) = unique_home(&source, open.iter().map(unfold)) {
+                        return self.sub(&source, &home);
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            // The variable would swallow a constituent the target only
+            // spells differently, so these match through aliases.
+            let expanded_targets: Vec<Ty> = targets
+                .iter()
+                .map(|target| self.expand_alias_ty(target))
+                .collect();
+            let remainder: Vec<Ty> = sources
+                .iter()
+                .filter(|source| {
+                    !targets.contains(source)
+                        && !expanded_targets.contains(&self.expand_alias_ty(source))
+                })
+                .cloned()
+                .collect();
+            if remainder.is_empty() {
+                return true;
+            }
+            if let [var] = naked.as_slice() {
+                // `join`, not `union_of`: the remainder flows on as a
+                // LOWER BOUND, and the canonical algebra would erase
+                // literal freshness - `fmu_pick(7, 0)` must leave
+                // `?R`'s lowers fresh so they widen and agree.
+                let source = self.join(&remainder);
+                return self.sub(&source, var);
+            }
+        }
+        self.defer_sub(actual, expected);
+        true
+    }
+
     /// The pair no structural arm decided: ground on both sides, one
-    /// oracle verdict; otherwise the deferred residue, an Implements goal
-    /// for an interface expectation, or invariant identity for a
-    /// same-interface pair.
-    pub(super) fn sub_residue(&mut self, actual: &Ty, expected: &Ty) -> bool {
-        // Ground on both sides: one oracle verdict. Otherwise the
-        // pair is the deferred residue.
+    /// oracle verdict; otherwise invariant identity for a same-interface
+    /// pair, an Implements goal for an interface expectation, or the
+    /// deferred residue.
+    fn sub_residue(&mut self, actual: &Ty, expected: &Ty) -> bool {
         let actual = self.table.resolve_completely(actual);
         let expected = self.table.resolve_completely(expected);
         if !actual.has_infer() && !expected.has_infer() {
-            self.cached_subtype(&actual, &expected)
-        } else {
-            // A SAME-INTERFACE pair with variables: identity is
-            // INVARIANT (args positional, pins by name) - rustc
-            // unifies `dyn Trait<X>` against `Trait<?R>`
-            // directly. Requires-closure upcasts between
-            // DIFFERENT interfaces keep the oracle/obligation
-            // road; a requested pin the actual side lacks falls
-            // through (the fill-at-reference default is the
-            // oracle's business).
-            if let (
-                InferTy::Interface(a_name, a_args, a_pins),
-                InferTy::Interface(b_name, b_args, b_pins),
-            ) = (actual.kind(), expected.kind())
-                && a_name == b_name
-                && a_args.len() == b_args.len()
-                && (a_name.is_lang_root_type(
-                    self.lang(),
-                    baml_base::LangPackage::Reflect,
-                    "AnyFunction",
-                ) || b_pins
+            return self.cached_subtype(&actual, &expected);
+        }
+        // A SAME-INTERFACE pair with variables: identity is INVARIANT (args
+        // positional, pins by name) - rustc unifies `dyn Trait<X>` against
+        // `Trait<?R>` directly. Requires-closure upcasts between DIFFERENT
+        // interfaces keep the oracle/obligation road; a requested pin the
+        // actual side lacks falls through (the fill-at-reference default is
+        // the oracle's business).
+        if let (
+            InferTy::Interface(a_name, a_args, a_pins),
+            InferTy::Interface(b_name, b_args, b_pins),
+        ) = (actual.kind(), expected.kind())
+            && a_name == b_name
+            && a_args.len() == b_args.len()
+        {
+            let written = |pin: &baml_type::Name| {
+                a_pins
                     .iter()
-                    .all(|(pin, _)| a_pins.iter().any(|(a_pin, _)| a_pin == pin)))
+                    .find_map(|(a_pin, ty)| (a_pin == pin).then_some(ty))
+            };
+            if self.is_any_function(a_name) || b_pins.iter().all(|(pin, _)| written(pin).is_some())
             {
-                let arg_pairs: Vec<(Ty, Ty)> =
-                    a_args.iter().cloned().zip(b_args.iter().cloned()).collect();
+                let mut ok = true;
+                for (a, b) in a_args.iter().zip(b_args) {
+                    ok &= self.eq_piece(a, b);
+                }
                 // An `AnyFunction` pin the actual side leaves unwritten
                 // reads as its declared `unknown` default (BEP-062), so
                 // a bare value binds the expectation's pin variables to
                 // `unknown` instead of stranding them.
-                let pin_pairs: Vec<(Ty, Ty)> = b_pins
-                    .iter()
-                    .map(
-                        |(pin, b_ty)| match a_pins.iter().find(|(a_pin, _)| a_pin == pin) {
-                            Some((_, a_ty)) => (a_ty.clone(), b_ty.clone()),
-                            None => (Ty::intern(InferTy::Unknown), b_ty.clone()),
-                        },
-                    )
-                    .collect();
-                let mut ok = true;
-                for (a, b) in arg_pairs.into_iter().chain(pin_pairs) {
-                    ok &= self.eq_piece(&a, &b);
+                let unwritten = Ty::intern(InferTy::Unknown);
+                for (pin, b) in b_pins {
+                    ok &= self.eq_piece(written(pin).unwrap_or(&unwritten), b);
                 }
                 return ok;
             }
-            // An interface EXPECTATION in a var-carrying pair is
-            // an Implements GOAL, not an inert pair: rustc
-            // registers the trait obligation and confirmation
-            // unifies, which both proves the goal and BINDS the
-            // expectation's variables (`int[] <: Iterable<Item =
-            // ?R>` confirms through the `T[]` impl, pinning `?R
-            // := int`). Fulfillment handles ground goals, var
-            // goals via selection, and ambiguity by stalling.
-            if let InferTy::Interface(name, args, pins) = expected.kind()
-                && !matches!(actual.kind(), InferTy::InferVar { .. })
-                && let Some(anchor) = self.obligation_anchor
-            {
-                let interface = baml_type::interned::InferInterface::new(
-                    name.clone(),
-                    args.clone(),
-                    pins.clone(),
-                );
-                // A union is a subtype of an existential iff ALL
-                // members are (spec: Variance rule 2.1) - and
-                // only concrete types implement, so the goal
-                // decomposes per member before registration.
-                let goals: Vec<Ty> = match actual.kind() {
-                    InferTy::Union(members) => members.to_vec(),
-                    _ => vec![actual],
-                };
-                for goal in goals {
-                    self.register_obligation(obligations::Obligation::implements(
-                        goal,
-                        interface.clone(),
-                        anchor,
-                        obligations::GoalPurpose::Coercion,
-                    ));
-                }
-                return true;
-            }
-            self.journals
-                .deferred_subs
-                .push((actual, expected, self.obligation_anchor));
-            true
         }
+        // An interface EXPECTATION in a var-carrying pair is an Implements
+        // GOAL, not an inert pair: rustc registers the trait obligation and
+        // confirmation unifies, which both proves the goal and BINDS the
+        // expectation's variables (`int[] <: Iterable<Item = ?R>` confirms
+        // through the `T[]` impl, pinning `?R := int`). Fulfillment handles
+        // ground goals, var goals via selection, and ambiguity by stalling.
+        if let Some(interface) = InferInterface::of_ty(&expected)
+            && let Some(anchor) = self.obligation_anchor
+        {
+            // A union is a subtype of an existential iff ALL members are
+            // (spec: Variance rule 2.1) - and only concrete types implement,
+            // so the goal decomposes per member before registration.
+            let goals: &[Ty] = match actual.kind() {
+                InferTy::Union(members) => members,
+                _ => std::slice::from_ref(&actual),
+            };
+            for goal in goals {
+                self.register_obligation(obligations::Obligation::implements(
+                    goal.clone(),
+                    interface.clone(),
+                    anchor,
+                    obligations::GoalPurpose::Coercion,
+                ));
+            }
+            return true;
+        }
+        self.defer_sub(&actual, &expected);
+        true
     }
 
     /// Solves every ESTABLISHMENT variable inside `ty` to the top type -
     /// the commitment a ground `unknown` demand makes on an empty
     /// container literal's slots. Ordinary inference vars are untouched.
-    pub(super) fn commit_establishments_to_unknown(&mut self, ty: &Ty) {
+    fn commit_establishments_to_unknown(&mut self, ty: &Ty) {
         if !ty.has_infer() {
             return;
         }
@@ -539,44 +473,34 @@ impl<'db> InferenceContext<'db> {
             }
             return;
         }
-        let mut children = Vec::new();
-        baml_type::interned::for_each_child(resolved.kind(), |child| children.push(child.clone()));
-        for child in children {
-            self.commit_establishments_to_unknown(&child);
-        }
+        baml_type::interned::for_each_child(resolved.kind(), |child| {
+            self.commit_establishments_to_unknown(child);
+        });
     }
 
     /// One invariant piece of a decayed Sub: SEMANTIC equality. A ground
     /// pair asks the canonical oracle (`equivalent` reduces projections,
     /// expands aliases, normalizes unions - `(C as I).Item` IS `int` when
-    /// the impl binds it); a variable-carrying pair unifies through the
-    /// table. Structural table unification on ground pairs was a real
-    /// bug: it judged `(IntStore as Store).Item[] </: int[]` and recorded
-    /// a mismatch whose two sides FINALIZE to the same type - the first
-    /// catch of the error-channel contract.
+    /// the impl binds it), since a structural verdict on it could record a
+    /// mismatch whose two sides finalize to the same type; a
+    /// variable-carrying pair unifies through the table.
     pub(super) fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
         let mut a = self.table.resolve_completely(a);
         let mut b = self.table.resolve_completely(b);
         if !a.has_infer() && !b.has_infer() {
             return self.cached_equivalent(&a, &b);
         }
-        let bare_var = |ty: &Ty| matches!(ty.kind(), InferTy::InferVar { .. });
-        if !bare_var(&a) && !bare_var(&b) {
+        if !is_infer_var(&a) && !is_infer_var(&b) {
             a = self.expand_generic_aliases_deep(&a, 16);
             b = self.expand_generic_aliases_deep(&b, 16);
         }
         // A projection whose base still carries variables cannot relate
         // structurally - rustc keeps the pair as a lazy `Projection`
         // predicate and discharges it once inference progresses. The
-        // deferred `Sub` residue is that ledger here: both directions
-        // (this is Eq), re-examined at finish after resolution.
+        // deferred `Sub` residue is that ledger here, re-examined at finish
+        // after resolution.
         if a.has_projection() || b.has_projection() {
-            self.journals
-                .deferred_subs
-                .push((a.clone(), b.clone(), self.obligation_anchor));
-            self.journals
-                .deferred_subs
-                .push((b, a, self.obligation_anchor));
+            self.defer_eq(&a, &b);
             return true;
         }
         // A union against a NON-union has no unification arm, and it cannot
@@ -595,50 +519,41 @@ impl<'db> InferenceContext<'db> {
         // union, so it unifies - rustc equates an invariant argument the
         // moment it relates (`Box<int | string> <: Box<?O>` solves `?O`
         // there, not at the fixpoint).
-        let union_members = |ty: &Ty| match ty.kind() {
-            InferTy::Union(members) => Some(members.to_vec()),
-            _ => None,
-        };
-        let bare_var = |ty: &Ty| matches!(ty.kind(), InferTy::InferVar { .. });
-        let one_sided = match (union_members(&a), union_members(&b)) {
-            (Some(members), None) if !bare_var(&b) => Some((members, b.clone())),
-            (None, Some(members)) if !bare_var(&a) => Some((members, a.clone())),
+        let one_sided = match (a.kind(), b.kind()) {
+            (InferTy::Union(_), InferTy::Union(_)) => None,
+            (InferTy::Union(members), _) if !is_infer_var(&b) => Some((members, &b)),
+            (_, InferTy::Union(members)) if !is_infer_var(&a) => Some((members, &a)),
             _ => None,
         };
         if let Some((members, other)) = one_sided {
             for member in members {
                 // Report-only: the deferred pair below is the judge, so a
                 // failure here follows the anchorless-drop rule.
-                let _ = self.sub(&member, &other);
+                let _ = self.sub(member, other);
             }
-            self.journals
-                .deferred_subs
-                .push((a.clone(), b.clone(), self.obligation_anchor));
-            self.journals
-                .deferred_subs
-                .push((b, a, self.obligation_anchor));
+            self.defer_eq(&a, &b);
             return true;
         }
-        match self.table.unify(&a, &b) {
-            Ok(()) => true,
-            Err(unify::UnifyError {
-                left,
-                right,
-                escaped: Some(param),
-            }) => {
-                // The variable side is `left` (the table's `bind` reports
-                // the variable first); it takes the `Error` fill so the
-                // failure does not cascade into an unresolved-type report.
-                if let Some(at) = self.obligation_anchor {
-                    self.report_scoped_type_escape(at, &param, &right, ScopedTypeEscapeKind::Value);
-                }
-                if let InferTy::InferVar { var, .. } = left.kind() {
-                    self.refuse_with_error_fill(*var);
-                }
-                false
+        let Err(error) = self.table.unify(&a, &b) else {
+            return true;
+        };
+        if let Some(param) = &error.escaped {
+            // The variable side is `left` (the table's `bind` reports the
+            // variable first); it takes the `Error` fill so the failure does
+            // not cascade into an unresolved-type report.
+            if let Some(at) = self.obligation_anchor {
+                self.report_scoped_type_escape(
+                    at,
+                    param,
+                    &error.right,
+                    ScopedTypeEscapeKind::Value,
+                );
             }
-            Err(unify::UnifyError { escaped: None, .. }) => false,
+            if let InferTy::InferVar { var, .. } = error.left.kind() {
+                self.refuse_with_error_fill(*var);
+            }
         }
+        false
     }
 
     /// rustc's universe check at a bound's deposit point: a variable minted
@@ -669,7 +584,6 @@ impl<'db> InferenceContext<'db> {
     }
 
     pub(super) fn cached_equivalent(&self, a: &Ty, b: &Ty) -> bool {
-        use baml_type::interned::ClosedTy;
         match (ClosedTy::try_from(a), ClosedTy::try_from(b)) {
             (Ok(a), Ok(b)) => self.canonical_cache.equivalent(&a, &b, &self.facts),
             // An OPEN operand: only shallow identity decides before
@@ -680,44 +594,25 @@ impl<'db> InferenceContext<'db> {
     }
 
     pub(super) fn cached_subtype(&self, sub: &Ty, sup: &Ty) -> bool {
-        use baml_type::interned::ClosedTy;
         match (ClosedTy::try_from(sub), ClosedTy::try_from(sup)) {
             (Ok(sub), Ok(sup)) => self.canonical_cache.is_subtype(&sub, &sup, &self.facts),
             _ => sub == sup,
         }
     }
 
-    /// A PROVABLE subtype verdict: ground on both sides and confirmed by this
-    /// inference body's paired facts and canonical cache. Rigid or unresolved
-    /// pairs are not provable, the conservative direction for coverage and
-    /// claiming.
+    /// [`Self::cached_subtype`] as a PROOF, for coverage and claiming: the
+    /// `Error` sentinel relates to everything but proves nothing. Rigid
+    /// variables do go to the oracle, whose typevar arms are already
+    /// conservative (`T <: T`, `T <: unknown`, `never <: T` prove; a rigid
+    /// against an unrelated concrete does not - the B-633 rule).
     pub(super) fn provable_subtype(&self, sub: &Ty, sup: &Ty) -> bool {
-        if sub == sup {
-            return true;
-        }
-        if sub.has_error() || sup.has_error() {
-            return false;
-        }
-        let (Ok(sub), Ok(sup)) = (
-            baml_type::interned::ClosedTy::try_from(sub),
-            baml_type::interned::ClosedTy::try_from(sup),
-        ) else {
-            // Unresolved pairs are not provable — the conservative
-            // direction for coverage and claiming.
-            return false;
-        };
-        // Rigid variables go to the oracle too: its typevar arms are already
-        // conservative (`T <: T`, `T <: unknown`, `never <: T` prove; a rigid
-        // against an unrelated concrete does not - which is exactly the B-633
-        // rule). The corpus pins the case this matters for: a synthetic effect
-        // var IS covered by `throws unknown`.
-        self.canonical_cache.is_subtype(&sub, &sup, &self.facts)
+        sub == sup || (!sub.has_error() && !sup.has_error() && self.cached_subtype(sub, sup))
     }
 
     /// A union of members that may still contain inference variables. The
     /// canonical algebra consults the semantic oracle and REQUIRES
     /// var-free input (the normalizer's invariant), so a var-containing
-    /// join stays syntactic until resolution - the S13 finalize pass
+    /// join stays syntactic until resolution - the finalize pass
     /// re-canonicalizes once every variable is solved or ruled an error.
     pub(super) fn union_of(&mut self, members: &[Ty]) -> Ty {
         union_of_tys(&self.facts, members)
@@ -772,20 +667,16 @@ impl<'db> InferenceContext<'db> {
     }
 
     pub(super) fn join_return_candidates(&mut self, candidates: &[Ty]) -> Ty {
-        let mut candidates = candidates
+        let members: Vec<Ty> = candidates
             .iter()
-            .filter(|candidate| !matches!(candidate.kind(), InferTy::Never));
-        let Some(first) = candidates.next() else {
-            return Ty::never();
-        };
-        let rest: Vec<_> = candidates.collect();
-        if rest.iter().all(|candidate| *candidate == first) {
-            return first.clone();
+            .filter(|candidate| !matches!(candidate.kind(), InferTy::Never))
+            .cloned()
+            .collect();
+        match members.split_first() {
+            None => Ty::never(),
+            Some((first, rest)) if rest.iter().all(|candidate| candidate == first) => first.clone(),
+            Some(_) => self.join(&members),
         }
-        let mut members = Vec::with_capacity(rest.len() + 1);
-        members.push(first.clone());
-        members.extend(rest.into_iter().cloned());
-        self.join(&members)
     }
 
     /// Fresh literals widen to their base (a primitive, or the enum of a

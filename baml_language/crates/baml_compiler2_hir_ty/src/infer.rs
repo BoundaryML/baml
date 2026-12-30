@@ -1537,33 +1537,6 @@ fn collect_infer_vars(ty: &Ty, out: &mut Vec<baml_type::interned::InferVar>) {
     baml_type::interned::for_each_child(ty.kind(), |child| collect_infer_vars(child, out));
 }
 
-/// Whether `source` and `target` share a head CONSTRUCTOR - the gate
-/// for recursing into a union target's single structured constituent
-/// (only pairs plain unification could relate member-wise).
-fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
-    match (source.kind(), target.kind()) {
-        (InferTy::List(..), InferTy::List(..))
-        | (InferTy::Map { .. }, InferTy::Map { .. })
-        | (InferTy::Future(..), InferTy::Future(..)) => true,
-        (InferTy::Class(a, a_args), InferTy::Class(b, b_args)) => {
-            a == b && a_args.len() == b_args.len()
-        }
-        (InferTy::Tuple(a), InferTy::Tuple(b)) => a.len() == b.len(),
-        (InferTy::Interface(a, a_args, _), InferTy::Interface(b, b_args, _)) => {
-            a == b && a_args.len() == b_args.len()
-        }
-        (
-            InferTy::Function {
-                params: a_params, ..
-            },
-            InferTy::Function {
-                params: b_params, ..
-            },
-        ) => a_params.len() == b_params.len(),
-        _ => false,
-    }
-}
-
 /// The parameter pairs `(expected, actual)` a function subtyping judgement
 /// relates contravariantly, when the two lists fit the spec's shape: the
 /// same number of required parameters, paired positionally, and every
