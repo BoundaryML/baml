@@ -56,7 +56,7 @@ test('required Developer Docs check gates PRs and merge groups', () => {
   assert.ok('pull_request' in workflow.on && 'merge_group' in workflow.on);
   const gate = workflow.jobs['pre-merge-gate'];
   assert.equal(gate.name, 'Developer Docs');
-  assert.equal(gate.if, 'always()');
+  assert.equal(gate.if, '${{ always() && !cancelled() }}');
   assert.ok(!gate.needs?.includes('snippets'));
   assert.ok(gate.needs?.includes('authored-content'));
   assert.ok(gate.needs?.includes('production-path'));
