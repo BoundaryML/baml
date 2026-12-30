@@ -1016,13 +1016,15 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
     )]
     .into_iter()
     .collect();
+    let viewer = db.workspace_root().expect("workspace root");
     let projection = baml_compiler2_hir_ty::interfaces::lower_projection(
         &db,
-        db.workspace_root().expect("workspace root"),
-        &bounds,
+        viewer,
+        &baml_compiler2_hir_ty::facts::Facts::with_bounds(&db, viewer, bounds),
         baml_type::Ty::TypeVar(param),
         None,
         Name::new("Root"),
+        baml_compiler2_hir_ty::lower::ConcreteProjections::Resolve,
     );
     assert!(
         projection.diagnostics.is_empty(),
@@ -1095,13 +1097,13 @@ class ConcreteBatch {
             .resolved()
             .expect("blanket mounted impl facts resolve");
     let item = blanket
-        .associated_types
+        .associated_types(&db)
         .iter()
         .find(|(name, _)| name.as_str() == "Item")
         .map(|(_, ty)| ty.to_plain())
         .expect("Item witness");
     let items = blanket
-        .associated_types
+        .associated_types(&db)
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -1121,7 +1123,7 @@ class ConcreteBatch {
     .resolved()
     .expect("qualified mounted impl facts resolve without a query cycle");
     let qualified_items = qualified
-        .associated_types
+        .associated_types(&db)
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -1990,7 +1992,15 @@ class Deck {
         .iter()
         .map(|(name, ty)| (name.as_str(), ty.render_with(&viewpoint)))
         .collect();
-    assert_eq!(bindings, [("Item", "app.Sticker".to_owned())]);
+    // `Items` is not written in the block. The row is all a mounting package
+    // reads of the block, so the default is there as if it were written.
+    assert_eq!(
+        bindings,
+        [
+            ("Item", "app.Sticker".to_owned()),
+            ("Items", "app.Sticker[]".to_owned()),
+        ]
+    );
 }
 
 /// A namespace holding nothing but an interface is still listed, so a

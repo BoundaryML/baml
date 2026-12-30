@@ -264,6 +264,7 @@ walkdir = { version = "2.4" }
 wasm-encoder = { version = "0.244", default-features = false, features = [ "std" ] }
 wasmparser = { version = "0.244", default-features = false, features = [ "std", "validate", "features" ] }
 webbrowser = "1.0.5"
+stacker = "0.1"
 strum = { version = "0.26", features = [ "derive" ] }
 subenum = { version = "1.2.0" }
 wiremock = "0.6"
