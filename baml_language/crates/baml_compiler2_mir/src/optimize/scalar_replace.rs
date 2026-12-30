@@ -15,14 +15,18 @@ use crate::{
 };
 
 /// Replace every non-escaping instance in `body` with one local per field.
-pub(super) fn run(interner: &mut ModuleInterner<'_>, body: &mut MirFunctionBody, arity: usize) {
+pub(super) fn run(
+    interner: &mut ModuleInterner<'_>,
+    body: &mut MirFunctionBody,
+    arity: usize,
+) -> bool {
     let facts = Facts::new(interner.db(), BcuLookup::root(interner));
     let mut types = Types {
         interner,
         facts,
         classes: RefCell::default(),
     };
-    scalar_replace::run(&mut types, body, arity);
+    scalar_replace::run(&mut types, body, arity)
 }
 
 struct Types<'a, 'db> {

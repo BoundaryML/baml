@@ -2,6 +2,10 @@
 //! shared by the compiler's per-function optimizer (`baml_compiler2_mir`) and
 //! the post-link one (`baml_mir_linker`).
 //!
+//! A pass that either driver repeats until nothing is left to do returns
+//! whether it changed the body, and says so only when it did: a pass that
+//! reported a change it had not made would never let the driver stop.
+//!
 //! The two judge index traps differently ([`IndexTraps`](super::memory::IndexTraps)), so a pass
 //! that depends on it takes the caller's [`ClobberModel`](super::memory::ClobberModel).
 
@@ -281,16 +285,20 @@ pub fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<Bloc
 }
 
 /// Rewrite [`BlockId`] references in `term` using a sparse redirect map.
+/// Returns whether any changed.
 pub fn rewrite_block_ids_in_terminator_with_map(
     term: &mut Terminator,
     map: &FxHashMap<BlockId, BlockId>,
-) {
+) -> bool {
+    let mut changed = false;
     BlockRefs(|id: &mut BlockId| {
         if let Some(&new_id) = map.get(id) {
+            changed |= *id != new_id;
             *id = new_id;
         }
     })
     .visit_terminator(term);
+    changed
 }
 
 /// Reports every whole place (not the places nested in it).

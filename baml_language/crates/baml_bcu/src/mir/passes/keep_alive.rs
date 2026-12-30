@@ -20,7 +20,9 @@ use super::{
 ///   so dead closures can be eliminated and their cells unboxed while still
 ///   keeping any captured `Cleanup` values rooted.
 /// - Deduplicate identical `KeepAlive` places within the same block.
-pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
+///
+/// Returns whether the body changed.
+pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) -> bool {
     #[derive(Clone)]
     enum KeepAliveDef {
         Const,
@@ -40,7 +42,7 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
         })
     });
     if !has_keep_alive {
-        return;
+        return false;
     }
 
     let n = body.locals.len();
@@ -197,6 +199,7 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
         }
     };
 
+    let mut changed = false;
     for block in &mut body.blocks {
         let mut seen_places: FxHashSet<Place> = FxHashSet::default();
         let mut new_stmts = Vec::with_capacity(block.statements.len());
@@ -215,6 +218,8 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                 continue;
             };
             let span = stmt.span;
+            let before = stmt.kind.clone();
+            let kept = new_stmts.len();
             match args.as_slice() {
                 [Operand::Constant(_)] => {}
                 [Operand::Copy(Place::Local(start)) | Operand::Move(Place::Local(start))] => {
@@ -240,9 +245,8 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                         }
                     }
                     if dropped {
-                        continue;
-                    }
-                    if let Some(places) = expanded {
+                        // Rooting a constant does nothing.
+                    } else if let Some(places) = expanded {
                         for place in places {
                             if place_local(place).is_some_and(|l| {
                                 runtime_ty_cannot_contain_cleanup(&body.locals[l.0].ty)
@@ -273,20 +277,20 @@ pub fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                     }
                 }
                 [Operand::Copy(place) | Operand::Move(place)] => {
-                    if place_local(place)
+                    if !place_local(place)
                         .is_some_and(|l| runtime_ty_cannot_contain_cleanup(&body.locals[l.0].ty))
+                        && seen_places.insert(place.clone())
                     {
-                        continue;
-                    }
-                    if seen_places.insert(place.clone()) {
                         new_stmts.push(stmt);
                     }
                 }
                 _ => new_stmts.push(stmt),
             }
+            changed |= !matches!(&new_stmts[kept..], [after] if after.kind == before);
         }
         block.statements = new_stmts;
     }
+    changed
 }
 
 /// Whether a value of `RuntimeTy` is guaranteed not to be (or transitively

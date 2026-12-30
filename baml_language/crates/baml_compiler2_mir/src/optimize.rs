@@ -543,33 +543,24 @@ fn optimize_body(
     opt: crate::OptLevel,
     mut interner: Option<&mut ModuleInterner<'_>>,
 ) {
+    // Until nothing changes, and no sooner: the verifier relies on what the
+    // passes leave behind once none has anything left to do.
     loop {
-        let size = |body: &MirFunctionBody| {
-            (
-                body.blocks.len(),
-                body.locals.len(),
-                body.blocks
-                    .iter()
-                    .map(|b| b.statements.len())
-                    .sum::<usize>(),
-            )
-        };
-        let before = size(body);
-        eliminate_dead_blocks(body);
-        merge_passthrough_blocks(body);
+        let mut changed = eliminate_dead_blocks(body);
+        changed |= merge_passthrough_blocks(body);
         if opt >= crate::OptLevel::Two {
-            values::fold_constants(body, arity);
-            eliminate_dead_blocks(body);
+            changed |= values::fold_constants(body, arity);
+            changed |= eliminate_dead_blocks(body);
             if let Some(interner) = interner.as_deref_mut() {
-                scalar_replace::run(interner, body, arity);
+                changed |= scalar_replace::run(interner, body, arity);
             }
         }
-        values::eliminate_dead_stores(body, arity, opt);
-        propagate_copies(body, arity);
-        simplify_keep_alives(body, arity);
-        eliminate_dead_locals(body, arity);
-        merge_passthrough_blocks(body);
-        if before == size(body) {
+        changed |= values::eliminate_dead_stores(body, arity, opt);
+        changed |= propagate_copies(body, arity);
+        changed |= simplify_keep_alives(body, arity);
+        changed |= eliminate_dead_locals(body, arity);
+        changed |= merge_passthrough_blocks(body);
+        if !changed {
             break;
         }
     }

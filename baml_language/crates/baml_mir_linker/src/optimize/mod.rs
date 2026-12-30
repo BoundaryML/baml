@@ -281,8 +281,13 @@ fn linked_ty_may_contain_cleanup(
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
 /// and `IntrinsicOp::KeepAlive` barriers against the authoritative linked
 /// `LocalClassDecl::cleanup` table so dead non-finalizable allocations and
-/// unneeded keep-alives can be discarded accurately.
-fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
+/// unneeded keep-alives can be discarded accurately. Returns whether any was
+/// reconciled.
+fn refine_finalizable_flags(
+    type_defs: &[(PackageIdx, LocalTypeDef)],
+    body: &mut MirFunctionBody,
+) -> bool {
+    let mut changed = false;
     let any_cleanup = type_defs
         .iter()
         .any(|(_, td)| matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.cleanup.is_some()));
@@ -306,6 +311,7 @@ fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut
                         && cls.cleanup.is_none()
                     {
                         *finalizable = false;
+                        changed = true;
                     }
                 }
                 StatementKind::Intrinsic {
@@ -339,23 +345,14 @@ fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut
                     };
                     if drop_keep_alive {
                         stmt.kind = StatementKind::Nop;
+                        changed = true;
                     }
                 }
                 _ => {}
             }
         }
     }
-}
-
-fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
-    let stmt_count: usize = body.blocks.iter().map(|b| b.statements.len()).sum();
-    let captured_count = body.locals.iter().filter(|l| l.is_captured).count();
-    (
-        body.blocks.len(),
-        body.locals.len(),
-        stmt_count,
-        captured_count,
-    )
+    changed
 }
 
 /// The whole-program facts the O2-only passes read.
@@ -401,29 +398,27 @@ fn optimize_body(
     };
 
     for _ in 0..MAX_FIXPOINT_ITERS {
-        let before = body_size(body);
-        cleanup::strip_nops(body);
-        eliminate_dead_blocks(body);
-        merge_passthrough_blocks(body);
-        cleanup::merge_linear_blocks(body);
-        let mut changed = false;
+        let mut changed = cleanup::strip_nops(body);
+        changed |= eliminate_dead_blocks(body);
+        changed |= merge_passthrough_blocks(body);
+        changed |= cleanup::merge_linear_blocks(body);
         if let Some(o2) = o2 {
             changed |= values::fold_constants(body, arity);
-            eliminate_dead_blocks(body);
+            changed |= eliminate_dead_blocks(body);
             changed |= scalar_replace::run(&o2.types, body, arity);
         }
-        values::eliminate_dead_stores(body, arity, opt);
-        propagate_copies(body, arity);
-        simplify_keep_alives(body, arity);
-        refine_finalizable_flags(type_defs, body);
-        cleanup::strip_nops(body);
+        changed |= values::eliminate_dead_stores(body, arity, opt);
+        changed |= propagate_copies(body, arity);
+        changed |= simplify_keep_alives(body, arity);
+        changed |= refine_finalizable_flags(type_defs, body);
+        changed |= cleanup::strip_nops(body);
         if let Some(o2) = o2 {
             changed |= scalar_replace::settle_type_changes(&o2.types, body);
         }
-        release_body_cells(body);
-        eliminate_dead_locals(body, arity);
-        merge_passthrough_blocks(body);
-        if !changed && body_size(body) == before {
+        changed |= release_body_cells(body);
+        changed |= eliminate_dead_locals(body, arity);
+        changed |= merge_passthrough_blocks(body);
+        if !changed {
             break;
         }
     }

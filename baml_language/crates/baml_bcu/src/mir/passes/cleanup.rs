@@ -16,9 +16,10 @@ use crate::mir::BasicBlock;
 
 /// Remove unreachable blocks via BFS from `body.entry`, preserving handler
 /// `unwind` and `handling` targets and renumbering surviving blocks densely.
-pub fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
+/// Returns whether any was removed.
+pub fn eliminate_dead_blocks(body: &mut MirFunctionBody) -> bool {
     if body.blocks.is_empty() {
-        return;
+        return false;
     }
     let mut reachable = FxHashSet::default();
     let mut queue = VecDeque::new();
@@ -41,7 +42,7 @@ pub fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
     }
 
     if reachable.len() == body.blocks.len() {
-        return;
+        return false;
     }
 
     let mut old_to_new: Vec<Option<BlockId>> = vec![None; body.blocks.len()];
@@ -65,6 +66,7 @@ pub fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
 
     body.entry = old_to_new[body.entry.0].expect("entry block must be reachable");
     body.blocks = new_blocks;
+    true
 }
 
 /// Rewrite a block's handler edges. A handler some kept block unwinds to, or
@@ -84,8 +86,9 @@ fn rewrite_handler_refs(block: &mut BasicBlock, map: &[Option<BlockId>]) {
 ///
 /// A handler is not redirected because it is entered with its error slots,
 /// which the target may not share. Handler edges need no rewrite: a redirected
-/// block is empty, so its own handler protects no instruction.
-pub fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
+/// block is empty, so its own handler protects no instruction. Returns whether
+/// the body changed: blocks that only jump around in a circle stay as they are.
+pub fn merge_passthrough_blocks(body: &mut MirFunctionBody) -> bool {
     let mut redirect: FxHashMap<BlockId, BlockId> = FxHashMap::default();
     for block in &body.blocks {
         if block.statements.is_empty()
@@ -99,7 +102,7 @@ pub fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
     }
 
     if redirect.is_empty() {
-        return;
+        return false;
     }
 
     // Resolve chains A -> B -> C to A -> C with cycle detection.
@@ -120,17 +123,14 @@ pub fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
         resolved.insert(block.id, target);
     }
 
+    let mut changed = false;
     for block in &mut body.blocks {
         if let Some(term) = &mut block.terminator {
-            rewrite_block_ids_in_terminator_with_map(term, &resolved);
+            changed |= rewrite_block_ids_in_terminator_with_map(term, &resolved);
         }
     }
-
-    if let Some(&new_entry) = resolved.get(&body.entry) {
-        body.entry = new_entry;
-    }
-
-    eliminate_dead_blocks(body);
+    changed |= eliminate_dead_blocks(body);
+    changed
 }
 
 // ============================================================================
@@ -173,8 +173,9 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
 /// replaced: a named one is a user variable, and a temporary written in both
 /// arms of an `if` has one use but two values. The return slot and the
 /// parameters are never replaced, since the caller reads or writes them.
-pub fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
-    propagate_block_param_copies(body, arity);
+/// Returns whether the body changed.
+pub fn propagate_copies(body: &mut MirFunctionBody, arity: usize) -> bool {
+    let changed = propagate_block_param_copies(body, arity);
     let uses = count_local_uses(body);
     let defs = count_local_defs(body);
     let place_bound = collect_place_bound_locals(body);
@@ -220,7 +221,7 @@ pub fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
     }
 
     if subst.is_empty() {
-        return;
+        return changed;
     }
 
     // Resolve transitive chains in deterministic local-index order.
@@ -265,14 +266,16 @@ pub fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
             }
         });
     }
+    // Each replaced local lost its definition.
+    true
 }
 
 /// Extend parameter-copy propagation to reassigned parameters within a block,
 /// up to the next write to either slot. A defaulted parameter's value is the
 /// local its `take` writes, which counts as the parameter here. Other values
 /// are left for stackification: substituting their temporaries can destroy
-/// profitable single-use carry chains.
-fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
+/// profitable single-use carry chains. Returns whether the body changed.
+fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) -> bool {
     let defs = count_local_defs(body);
     let taken: FxHashSet<Local> = body
         .blocks
@@ -286,10 +289,11 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
             _ => None,
         })
         .collect();
+    let mut changed = false;
     for block in &mut body.blocks {
         let mut copies = FxHashMap::default();
         for statement in &mut block.statements {
-            apply_subst_to_statement(statement, &copies);
+            changed |= apply_subst_to_statement(statement, &copies);
             let destination = match &statement.kind {
                 StatementKind::Assign {
                     destination: Place::Local(local),
@@ -323,9 +327,10 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
             }
         }
         if let Some(terminator) = &mut block.terminator {
-            apply_subst_to_terminator(terminator, &copies);
+            changed |= apply_subst_to_terminator(terminator, &copies);
         }
     }
+    changed
 }
 
 /// Demote captured locals that no remaining `MakeClosure` captures back into
@@ -392,14 +397,14 @@ pub fn release_body_cells(body: &mut MirFunctionBody) -> bool {
 
 /// Remove dead locals, with the assignments to them, and renumber surviving
 /// locals densely. A local nothing reads is not dead while an assignment to it
-/// has an evaluation that cannot be discarded.
-pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
+/// has an evaluation that cannot be discarded. Returns whether any was removed.
+pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) -> bool {
     let mut uses = count_local_uses(body);
 
     // Fast path: if every local above `_0` and parameters is already used,
     // no local can be dead.
     if (arity + 1..body.locals.len()).all(|i| uses[i] > 0) {
-        return;
+        return false;
     }
 
     // A dead assignment whose evaluation can be observed stays, so the local
@@ -437,7 +442,7 @@ pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     }
 
     if new_locals.len() == body.locals.len() {
-        return;
+        return false;
     }
 
     for block in &mut body.blocks {
@@ -470,6 +475,7 @@ pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     }
 
     body.locals = new_locals;
+    true
 }
 
 /// Reorder basic blocks into reverse post-order (RPO) seeded from `entry` and

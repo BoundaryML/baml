@@ -346,11 +346,12 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) -> bool {
 ///
 /// Uses a flat 64-bit packed bitset (`blocks × ceil(locals / 64)`) and two
 /// reusable scratch buffers so the fixpoint loop performs zero per-block heap
-/// allocations and unions 64 locals per bitwise OR.
-pub fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
+/// allocations and unions 64 locals per bitwise OR. Returns whether any store
+/// was removed.
+pub fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) -> bool {
     let words = body.locals.len().div_ceil(64);
     if words == 0 {
-        return;
+        return false;
     }
     let live_in = live_in(body, words);
     let mut live = vec![0u64; words];
@@ -396,16 +397,18 @@ pub fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptL
             }
         }
     }
-    if !pending_nops.is_empty() {
-        for (block_index, statement_index) in pending_nops {
-            body.blocks[block_index].statements[statement_index].kind = StatementKind::Nop;
-        }
-        for block in &mut body.blocks {
-            block
-                .statements
-                .retain(|statement| !matches!(statement.kind, StatementKind::Nop));
-        }
+    if pending_nops.is_empty() {
+        return false;
     }
+    for (block_index, statement_index) in pending_nops {
+        body.blocks[block_index].statements[statement_index].kind = StatementKind::Nop;
+    }
+    for block in &mut body.blocks {
+        block
+            .statements
+            .retain(|statement| !matches!(statement.kind, StatementKind::Nop));
+    }
+    true
 }
 
 /// Which locals may still be read, per block and local.

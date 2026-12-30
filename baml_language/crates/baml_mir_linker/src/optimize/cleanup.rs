@@ -7,20 +7,25 @@ use baml_bcu::mir::{
 
 use super::predecessors;
 
-/// Remove explicit [`StatementKind::Nop`] statements.
-pub(crate) fn strip_nops(body: &mut MirFunctionBody) {
+/// Remove explicit [`StatementKind::Nop`] statements. Returns whether there
+/// were any.
+pub(crate) fn strip_nops(body: &mut MirFunctionBody) -> bool {
+    let mut changed = false;
     for block in &mut body.blocks {
+        let before = block.statements.len();
         block
             .statements
             .retain(|stmt| !matches!(stmt.kind, StatementKind::Nop));
+        changed |= block.statements.len() != before;
     }
+    changed
 }
 
 /// Merge full linear `A -> B -> C -> ...` goto chains in a single O(B + S)
 /// pass whenever each successor has sole predecessor in the chain, is neither
 /// `entry` nor a handler landing block, and carries identical metadata
-/// (`inline`, `unwind`, `handling`, `shielded`).
-pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
+/// (`inline`, `unwind`, `handling`, `shielded`). Returns whether any merged.
+pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) -> bool {
     let preds = predecessors(body);
     let n = body.blocks.len();
 
@@ -50,7 +55,7 @@ pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
     }
 
     if !absorbed.contains(&true) {
-        return;
+        return false;
     }
 
     for head in 0..n {
@@ -72,5 +77,5 @@ pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
         }
     }
 
-    eliminate_dead_blocks(body);
+    eliminate_dead_blocks(body)
 }
