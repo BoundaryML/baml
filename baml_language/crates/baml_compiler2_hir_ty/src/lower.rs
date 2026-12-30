@@ -971,11 +971,12 @@ impl Lowering<'_, '_> {
                 .or_else(|| self.env.lexical_generic(&segments[0]))
         {
             let param = LoweringTy::TypeVar(param.clone());
-            if members.is_empty() {
+            if !members.is_empty() {
+                self.report_arity(short, args.len() + bindings.len(), 0);
+            } else if short.as_str() != "Self" {
+                // `Self<..>` is not judged, as under a concrete owner below.
                 self.report_arity(short, args.len(), 0);
                 self.reject_non_interface_bindings(&bindings);
-            } else {
-                self.report_arity(short, args.len() + bindings.len(), 0);
             }
             return self.project_path(param, members);
         }
