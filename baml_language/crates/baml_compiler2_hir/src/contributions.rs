@@ -108,6 +108,16 @@ impl<'db> Definition<'db> {
         self.kind().as_str()
     }
 
+    /// This definition's entry among its file's contributions: the name it is
+    /// declared under and where. `None` for a method, which contributes no
+    /// name to a namespace.
+    pub fn contribution(self, db: &'db dyn crate::Db) -> Option<&'db (Name, Contribution<'db>)> {
+        let contributions = crate::file_symbol_contributions(db, self.file(db));
+        (contributions.types.iter())
+            .chain(&contributions.values)
+            .find(|(_, contribution)| contribution.definition == self)
+    }
+
     /// Whether this definition is outside BAML's user-facing language surface.
     pub fn is_language_internal(self, db: &'db dyn crate::Db) -> bool {
         let Definition::Function(loc) = self else {

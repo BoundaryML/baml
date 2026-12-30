@@ -52,11 +52,7 @@ impl<'db> NamespaceShadow<'db> {
                 self.ns_name, self.ns_name
             ),
         );
-        let contributions = crate::file_symbol_contributions(db, file);
-        let named = (contributions.types.iter())
-            .chain(&contributions.values)
-            .find(|(_, contribution)| contribution.definition == def);
-        if let Some((_, contribution)) = named {
+        if let Some((_, contribution)) = def.contribution(db) {
             diag = diag.with_primary(
                 Span {
                     file_id: file.file_id(db),

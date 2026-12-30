@@ -39,7 +39,6 @@
 use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
-    contributions::Definition,
     item_data,
     loc::DeclRef,
     scope::FileScopeId,
@@ -122,8 +121,8 @@ fn find_item_usages(
     def: DefinitionRef<'_>,
 ) -> Vec<Location> {
     let name = match def {
-        DeclRef::Source(def) => match definition_name(db, def) {
-            Some(name) => name,
+        DeclRef::Source(def) => match def.contribution(db) {
+            Some((name, _)) => name.clone(),
             None => return Vec::new(),
         },
         DeclRef::External(def) => def.name(db),
@@ -161,18 +160,6 @@ fn find_item_usages(
         }
     }
     results
-}
-
-/// The declared name of a top-level definition, from its file's symbol
-/// contributions (covers every `Definition` variant uniformly).
-fn definition_name(db: &dyn baml_compiler2_hir::Db, def: Definition<'_>) -> Option<Name> {
-    let contributions = baml_compiler2_hir::file_symbol_contributions(db, def.file(db));
-    contributions
-        .types
-        .iter()
-        .chain(contributions.values.iter())
-        .find(|(_, contrib)| contrib.definition == def)
-        .map(|(name, _)| name.clone())
 }
 
 // ── locals ───────────────────────────────────────────────────────────────────
