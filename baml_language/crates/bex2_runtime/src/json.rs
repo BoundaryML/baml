@@ -1030,6 +1030,12 @@ pub(crate) fn field_json_key(field: &ClassField, aliased: bool) -> &str {
         .unwrap_or(&field.name)
 }
 
+/// Whether a class decode reads `field` from the JSON key `key`.
+pub(crate) fn field_reads_json_key(field: &ClassField, key: &str, aliased: bool) -> bool {
+    !(field.attrs.json_flatten || (aliased && field.attrs.skip))
+        && field_json_key(field, aliased) == key
+}
+
 /// JSON enum variant key under `aliased` naming (`NB-23`):
 /// `@json.rename` always wins; `@alias` applies only when `aliased == true`.
 #[inline]
