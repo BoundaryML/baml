@@ -191,6 +191,7 @@ impl<'db> InferenceContext<'db> {
             }
             return false;
         }
+        let more_values_coming = !open.lowers.is_empty();
         self.journals
             .deferred_subs
             .extend(bound_pairs(&Ty::infer_var(var), open));
@@ -207,7 +208,13 @@ impl<'db> InferenceContext<'db> {
                         .iter()
                         .all(|upper| self.cached_subtype(&maximum, upper)) =>
                 {
-                    maximum
+                    // A value still on its way (an operator's result) need
+                    // not be the literal seen so far, so a literal type
+                    // stands for its base unless a demand says otherwise.
+                    let base = more_values_coming
+                        .then(|| self.widen_literals(&maximum))
+                        .filter(|base| uppers.iter().all(|upper| self.cached_subtype(base, upper)));
+                    base.unwrap_or(maximum)
                 }
                 // No join under the uppers: genuinely incompatible demands.
                 // A monomorphic source with no initial type follows

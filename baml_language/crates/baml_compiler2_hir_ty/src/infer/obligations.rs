@@ -352,7 +352,16 @@ impl<'db> InferenceContext<'db> {
         if result.has_error() {
             self.report_operator_failure(at, interface, &lhs, rhs.as_ref());
         }
-        let _ = self.table.unify(out, &result);
+        // The demand on an open output can decide it before the operands are
+        // known (`let n: int = id(1.5) + 1`), and need not equal the result:
+        // it only has to admit it.
+        if self.table.unify(out, &result).is_err() && !self.sub(&result, out) {
+            let demanded = self.table.resolve_completely(out);
+            self.result
+                .type_mismatches
+                .entry(at)
+                .or_insert((demanded, result));
+        }
         Ok(())
     }
 

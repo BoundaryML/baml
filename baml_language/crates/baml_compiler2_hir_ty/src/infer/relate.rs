@@ -679,6 +679,18 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// `ty` with every literal type in it, fresh or not, widened to its base,
+    /// seen through an alias; `ty` itself when it has none.
+    pub(super) fn widen_literals(&mut self, ty: &Ty) -> Ty {
+        let expanded = self.expand_alias_ty(ty);
+        let members = top_members(&expanded);
+        if members.iter().all(|member| member.literal_base().is_none()) {
+            return ty.clone();
+        }
+        let widened: Vec<Ty> = members.iter().map(Ty::widen_literal).collect();
+        self.union_of(&widened)
+    }
+
     /// Fresh literals widen to their base (a primitive, or the enum of a
     /// variant) at binding sites and joins; a union of fresh literals widens member-wise and
     /// re-canonicalizes (`1 | 2` at a binding is `int`).
