@@ -1760,7 +1760,8 @@ fn determine_interface<'db>(
         };
     }
     let base = facts.unfold_alias(base.clone(), 64);
-    match &base {
+    let rigid = matches!(base, Ty::TypeVar(..) | Ty::AssociatedTypeProjection { .. });
+    let determination = match &base {
         Ty::Interface(qtn, args, assoc) => {
             let root = baml_type::Interface::new(qtn.clone(), args.clone(), assoc.clone());
             let undeclared = AssocContainer::Interface(root.name.clone());
@@ -1857,6 +1858,54 @@ fn determine_interface<'db>(
             },
             None => Determination::InvalidBase,
         },
+    };
+    match determination {
+        Determination::Determined(interface)
+            if rigid
+                && !interface
+                    .associated_types
+                    .iter()
+                    .any(|(name, _)| name == member) =>
+        {
+            Determination::Determined(without_default_pins(db, interface))
+        }
+        determination => determination,
+    }
+}
+
+/// `interface` without the pins that only restate a declared default.
+///
+/// A `requires` edge arrives with its defaults filled in at the interface
+/// itself. On the qualifier of a rigid base such a pin is a claim about the
+/// implementor, who may override the default, and one that mentions `Self`
+/// would never equal what the implementor binds.
+fn without_default_pins(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: baml_type::Interface,
+) -> baml_type::Interface {
+    let pins = &interface.associated_types;
+    let written = pins
+        .iter()
+        .filter(|(name, ty)| {
+            let others = baml_type::Interface {
+                name: interface.name.clone(),
+                generics: interface.generics.clone(),
+                associated_types: pins
+                    .iter()
+                    .filter(|(other, _)| other != name)
+                    .cloned()
+                    .collect(),
+            };
+            !complete_qualifier_candidate_associated_bindings(db, &others, true)
+                .associated_types
+                .iter()
+                .any(|(default_name, default)| default_name == name && default == ty)
+        })
+        .cloned()
+        .collect();
+    baml_type::Interface {
+        associated_types: written,
+        ..interface
     }
 }
 

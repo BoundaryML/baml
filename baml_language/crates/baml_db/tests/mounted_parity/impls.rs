@@ -1,6 +1,14 @@
 //! `implements` blocks: which interface they name, whether they conform to it,
 //! and whether two of them overlap.
 
+use std::fmt::Write as _;
+
+use baml_bcu::{
+    FuncKey,
+    mir::{Constant, MirFunctionKind, Operand, OptLevel, Terminator, TyTemplate},
+};
+use baml_db::{CheckedWorld, testing::setup_test_db};
+
 use super::{Report, accepts, rejects, shapes};
 
 /// `rejects` for a consumer impl that overlaps an impl of a package served from
@@ -99,6 +107,9 @@ implement app.Other for G<int> { function o(self) -> int throws never { 1 } }
 implement app.Other for G<string> { function o(self) -> int throws never { 2 } }
 implement app.Conv<int> for G<int> { function conv(self) -> int throws never { 1 } }
 implement app.Conv<string> for G<int> { function conv(self) -> int throws never { 2 } }
+interface K { function k(self) -> int throws never }
+implement<T extends reflect.AnyClass> K for T { function k(self) -> int throws never { 1 } }
+implement K for int { function k(self) -> int throws never { 2 } }
 function main() -> int throws never { app.C { x: 1 }.i() + G<int> { x: 1 }.o() }
 "#,
     );
@@ -155,6 +166,174 @@ implement app.Conv<L> for app.Box<M> { function conv(self) -> int throws never {
 implement app.Show for L { function show(self) -> int throws never { 2 } }
 function main() -> int throws never { app.Box<int> { v: 1 }.show() + L { x: 1 }.show() }
 "#,
+    );
+}
+
+/// Whether an implementor pattern is the blanket `Box<T>`, not one `Box<int>`.
+fn is_blanket(pattern: &TyTemplate) -> bool {
+    matches!(pattern, TyTemplate::Class(_, args) if matches!(args[..], [TyTemplate::TypeArgRef(_)]))
+}
+
+#[test]
+fn linking_calls_the_impl_that_the_checker_selects() {
+    // `held` does not satisfy `bound`, so the impl for `Box<held>` overlaps no
+    // blanket impl and is the one to call, whichever is written first; with a
+    // `default implements` in its place, that is. A class that satisfies the
+    // bound calls the blanket impl.
+    let cases = [
+        ("reflect.AnyClass", "int", "1"),
+        ("reflect.AnyClass", "reflect.AnyClass", "any"),
+        ("Marker", "Marker", "marker"),
+    ];
+    let mut source = String::from(
+        r#"
+interface Marker { function m(self) -> int throws never { 1 } }
+class Box<T> { v: T }
+class N { x: int
+    implements Marker {} }
+"#,
+    );
+    let mut expected = Vec::new();
+    for (i, (bound, held, value)) in cases.into_iter().enumerate() {
+        for other in ["First", "Last", "Default"] {
+            let j = format!("J{other}{i}");
+            let body = "{ function j(self) -> int throws never { 1 } }";
+            let blanket = format!("implement<T extends {bound}> {j} for Box<T> {body}");
+            let own = format!("implement {j} for Box<{held}> {body}");
+            let impls = match other {
+                "First" => [own, blanket],
+                "Last" => [blanket, own],
+                _ => [blanket, format!("default implements<T> {j} for T {body}")],
+            };
+            writeln!(
+                source,
+                "interface {j} {{ function j(self) -> int throws never }}"
+            )
+            .unwrap();
+            source += &impls.join("\n");
+            for (kind, held, value) in [("own", held, value), ("blanket", "N", "N { x: 1 }")] {
+                write!(
+                    source,
+                    r#"
+function {kind}_{j}() -> int throws never {{
+    let any: reflect.AnyClass = N {{ x: 1 }};
+    let marker: Marker = N {{ x: 1 }};
+    let b: {j} = Box<{held}> {{ v: {value} }};
+    b.j()
+}}
+"#
+                )
+                .unwrap();
+                expected.push((format!("{kind}_{j}"), kind == "blanket"));
+            }
+        }
+    }
+
+    let db = setup_test_db(&source);
+    let root = db.workspace_root().expect("a workspace root");
+    let program = CheckedWorld::collect(&db, root)
+        .unwrap_or_else(|refused| panic!("{:#?}\n{source}", refused.errors()))
+        .compile_linked_mir(OptLevel::One)
+        .expect("the program links");
+    for (function, blanket) in expected {
+        let (_, linked) = program
+            .funcs
+            .iter()
+            .find(|(package, func)| {
+                *package == program.root_package
+                    && matches!(&func.key, FuncKey::Free(name) if name.name().as_str() == function)
+            })
+            .expect("the function is linked");
+        let MirFunctionKind::Bytecode(body) = &linked.body.kind else {
+            panic!("`{function}` has a body");
+        };
+        let called: Vec<_> = body
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.terminator {
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(id)),
+                    ..
+                }) => match &program.func(*id).1.key {
+                    FuncKey::ImplMethod { impl_key, .. } => {
+                        Some(is_blanket(&impl_key.for_ty_pattern))
+                    }
+                    FuncKey::DefaultImplMethod { .. } => Some(false),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        // The linker may leave a call that falls back to the default to the run
+        // time; it must not decide it wrongly.
+        let undecided = called.is_empty() && function.starts_with("own_JDefault");
+        assert!(
+            undecided || called == [blanket],
+            "`{function}`: is each impl called the blanket one? {called:?}\n{source}"
+        );
+    }
+}
+
+const PROJECTIONS: &str = r#"
+interface P { type Item
+    type Two = Self.Item[] }
+interface K requires P { function k(self) -> (Self as P).Item throws never
+    v: (Self as P).Item }
+interface R requires P { type Q = (Self as P).Item }
+"#;
+
+#[test]
+fn a_required_interface_keeps_the_implementors_associated_types() {
+    accepts(
+        PROJECTIONS,
+        r#"
+class A { v: int
+    implements app.P { type Item = int }
+    implements app.K { function k(self) -> int throws never { self.v } }
+    implements app.R {} }
+class S { v: string
+    implements app.P { type Item = string
+        type Two = int }
+    implements app.K { function k(self) -> string throws never { self.v } } }
+class B { x: int
+    implements app.P { type Item = (A as app.R).Q
+        type Two = (Self as app.P).Item[] } }
+function main() -> int throws never {
+    let two: (B as app.P).Two = [1];
+    A { v: 1 }.k() + S { v: "" }.k().length() + two.length()
+}
+"#,
+    );
+    rejects(
+        PROJECTIONS,
+        r#"
+class A { v: string
+    implements app.P { type Item = int }
+    implements app.K { function k(self) -> string throws never { "" } } }
+"#,
+        &["E0116", "E0120"],
+    );
+}
+
+#[test]
+fn an_impl_that_projects_through_itself_is_rejected() {
+    rejects(
+        PROJECTIONS,
+        r#"
+class A { x: int
+    implements app.P { type Item = (A as app.P).Item } }
+class B { x: int }
+class C { x: int }
+implement app.P for B { type Item = (C as app.P).Item }
+implement app.P for C { type Item = (B as app.P).Item }
+class D { x: int
+    implements app.P { type Item = int
+        type Two = (D as app.P).Item[] } }
+class E { x: int
+    implements app.P { type Item = int } }
+function main() -> int throws never { let e: (E as app.P).Item = 1; e }
+"#,
+        &["E0001", "E0001", "E0001", "E0001"],
     );
 }
 
@@ -410,13 +589,11 @@ class F { x: int
 class A { x: int
     implements app.Apply { function apply(self, f: (int) -> int) -> int throws never { 1 }
         function twice(self, f: ((int) -> int)?) -> int throws never { 1 } } }
-class B { x: int
-    implements app.Apply { function apply(self, f: (int) -> int throws never) -> int throws never { f(1) } } }
 class C { x: int
     implements app.Gen<string> { function gen<T extends app.Marker>(self, x: T, a: string) -> int throws never { 1 } } }
 class D<T> { items: T[]
     implements app.Lists { type Item = T } }
-function main() -> int throws never { B { x: 1 }.apply((x: int) -> int { x + 1 }) }
+function main() -> int throws never { A { x: 1 }.apply((x: int) -> int { x + 1 }) }
 "#,
     );
     // A header that is wrong on its own is still judged by the orphan rule.

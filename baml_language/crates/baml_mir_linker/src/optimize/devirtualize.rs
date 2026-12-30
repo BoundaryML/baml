@@ -49,6 +49,8 @@ pub(crate) struct ImplIndex<'a> {
     /// Each function's call layout, copied before `program.funcs` is
     /// mutated in parallel.
     func_layouts: Vec<CallLayout>,
+    /// `reflect.AnyClass`, whose membership the compiler derives.
+    any_class: Option<TypeDefId>,
     /// True for dynamically linked programs with source-less mounted dependency
     /// stubs: explicit `impl_rules` from mounted packages are omitted, so a
     /// miss in `by_interface` cannot prove absence of an explicit override.
@@ -123,6 +125,7 @@ impl<'a> ImplIndex<'a> {
         impl_rules: &'a [(PackageIdx, ImplRule)],
         type_defs: &'a [(PackageIdx, LocalTypeDef)],
         func_layouts: Vec<CallLayout>,
+        any_class: Option<TypeDefId>,
         has_stub_packages: bool,
     ) -> Self {
         let mut by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>> = FxHashMap::default();
@@ -133,6 +136,7 @@ impl<'a> ImplIndex<'a> {
             by_interface,
             type_defs,
             func_layouts,
+            any_class,
             has_stub_packages,
         }
     }
@@ -177,6 +181,20 @@ impl<'a> ImplIndex<'a> {
     ) -> RuleMatch<'a> {
         if depth >= MAX_BOUND_DEPTH {
             return RuleMatch::Indeterminate;
+        }
+        // Neither has a rule of its own, and a blanket rule must not claim them:
+        // the run time and the checker's impl selection both answer no.
+        if matches!(concrete, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+            return RuleMatch::Refuted;
+        }
+        // The stdlib writes `implement<T> AnyClass for T`, but only a class
+        // value is an `AnyClass`.
+        if self.any_class == Some(iface_id) {
+            match concrete {
+                RealizedTy::Class(..) => {}
+                RealizedTy::TypeAlias(_) => return RuleMatch::Indeterminate,
+                _ => return RuleMatch::Refuted,
+            }
         }
         let Some(candidates) = self.by_interface.get(&iface_id) else {
             return if self.has_stub_packages {
@@ -371,22 +389,6 @@ impl<'a> ImplIndex<'a> {
                     saw_indeterminate = true;
                     continue;
                 };
-
-                // An interface existential directly matching the bound interface
-                // satisfies the bound.
-                if let RealizedTy::Interface(id, args, assoc) = param_ty
-                    && *id == bound.interface
-                    && args.len() == req_args.len()
-                    && args.as_ref() == req_args.as_slice()
-                    && req_assoc.iter().all(|(rn, rt)| {
-                        assoc
-                            .iter()
-                            .find(|(an, _)| an == rn)
-                            .is_some_and(|(_, at)| at == rt)
-                    })
-                {
-                    continue;
-                }
 
                 match self.resolve_rule_realized(
                     param_ty,

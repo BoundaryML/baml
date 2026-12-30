@@ -230,6 +230,10 @@ pub enum ImplHeaderResolution<'db> {
         /// out of dispatch and coherence.
         facts: ImplFacts<'db>,
     },
+    /// Lowering the header asks for the header itself: an associated type
+    /// bound to a projection that selects this very impl, or an impl that
+    /// selects it in turn.
+    Cyclic,
     Resolved(ImplFacts<'db>),
 }
 
@@ -240,7 +244,10 @@ impl<'db> ImplHeaderResolution<'db> {
     pub fn resolved(&self) -> Option<&ImplFacts<'db>> {
         match self {
             Self::Resolved(facts) => Some(facts),
-            Self::Unresolved | Self::Poisoned { .. } | Self::NotImplementor { .. } => None,
+            Self::Unresolved
+            | Self::Poisoned { .. }
+            | Self::NotImplementor { .. }
+            | Self::Cyclic => None,
         }
     }
 
@@ -252,16 +259,24 @@ impl<'db> ImplHeaderResolution<'db> {
     pub fn for_display(&self) -> Option<&ImplFacts<'db>> {
         match self {
             Self::Resolved(facts) | Self::NotImplementor { facts, .. } => Some(facts),
-            Self::Unresolved | Self::Poisoned { .. } => None,
+            Self::Unresolved | Self::Poisoned { .. } | Self::Cyclic => None,
         }
     }
 }
 
 owned_salsa_value!(ImplHeaderResolution);
 
+fn impl_facts_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _block: ImplLoc<'db>,
+) -> ImplHeaderResolution<'db> {
+    ImplHeaderResolution::Cyclic
+}
+
 /// The resolution-relevant facts of one impl block, behind the header's
 /// validity decision ([`ImplHeaderResolution`]).
-#[salsa::tracked(returns(ref))]
+#[salsa::tracked(returns(ref), cycle_result = impl_facts_cycle_result)]
 pub fn impl_facts<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,

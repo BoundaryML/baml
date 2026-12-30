@@ -217,6 +217,13 @@ pub fn impl_data<'db>(
 ) -> Result<ImplData<'db>, ImplDataError> {
     use baml_compiler2_hir::item_data::{function_data, impl_block_data};
 
+    if matches!(
+        crate::impls::impl_facts(db, impl_loc),
+        crate::impls::ImplHeaderResolution::Cyclic
+    ) {
+        return Err(ImplDataError::CyclicHeader);
+    }
+
     let file = impl_loc.file(db);
     let block = impl_block_data(db, impl_loc);
 
@@ -1461,8 +1468,9 @@ fn interface_method_fn_ty<'db>(
         throws: Box::new(throws),
     };
     // An override is not handed the effect a caller infers for a callback with
-    // no `throws`; as a callback it has to accept, one that never throws is the
-    // weakest demand.
+    // no `throws`, so the callback is compared as one that never throws. This
+    // is lenient: an override that accepts only such callbacks conforms too,
+    // although a caller may pass one that throws.
     let effects: TypeBindings = signature
         .generic_params
         .iter()

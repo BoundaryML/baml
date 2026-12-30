@@ -30,7 +30,7 @@ use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 /// before parallel O2 optimization.
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct WellKnownTypes {
-    any_class: Option<TypeDefId>,
+    pub(super) any_class: Option<TypeDefId>,
     any_function: Option<TypeDefId>,
 }
 

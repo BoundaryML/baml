@@ -116,11 +116,7 @@ pub fn optimize_with_active(
         .collect();
     let mut escape =
         (opt >= OptLevel::Two).then(|| crate::escape::ProgramEscape::without_summaries(program));
-    let well_known = if opt >= OptLevel::Two {
-        scalar_replace::WellKnownTypes::extract(program)
-    } else {
-        scalar_replace::WellKnownTypes::default()
-    };
+    let well_known = scalar_replace::WellKnownTypes::extract(program);
 
     let LinkedMirProgram {
         packages,
@@ -131,8 +127,13 @@ pub fn optimize_with_active(
         has_stub_packages,
         ..
     } = program;
-    let impl_index =
-        devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts, *has_stub_packages);
+    let impl_index = devirtualize::ImplIndex::new(
+        impl_rules,
+        type_defs,
+        func_layouts,
+        well_known.any_class,
+        *has_stub_packages,
+    );
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 
