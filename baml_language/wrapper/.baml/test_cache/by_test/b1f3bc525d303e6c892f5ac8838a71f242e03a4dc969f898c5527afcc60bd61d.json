@@ -1,1 +1,0 @@
-{"schema_version":1,"passed_names":["root.clap::global args::a global is accepted at every level and reads the same from each","root.clap::global args::an arg that is not global stays with its command","root.clap::global args::given twice at one level is a conflict","root.clap::global args::given at two levels, the deeper value wins"]}

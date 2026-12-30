@@ -39,7 +39,7 @@ ninja = "1.13.2"
 
 # Protobuf compiler
 protoc = "27.1"
-# Needs a Swift toolchain, which Linux hosts and the Ubuntu devcontainer lack.
+# Needs a Swift toolchain, which Linux hosts lack.
 "spm:apple/swift-protobuf" = { version = "1.38.1", os = ["macos"] }
 
 # Python tools

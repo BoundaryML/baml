@@ -3,7 +3,7 @@
 //!
 //! Compiled only when `not(stackless)`; included as `pkg_init::stackful`.
 
-use std::{ffi::c_void, ptr::NonNull, sync::atomic::Ordering};
+use std::{ffi::c_void, ptr::NonNull, thread::ThreadId};
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::{
@@ -15,17 +15,13 @@ use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
 use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Value};
 
 use crate::{
-    pkg_init::{
-        DynamicPackageDesc, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP, PKG_INIT_WAIT,
-        PackageInitState, PackageInitTable, RustTaskTrampolineFn, baml_rt_pkg_init_begin,
-        baml_rt_pkg_init_end, is_same_init_owner,
-    },
+    pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn},
     scheduler::Scheduler,
     task::{BexTask, BexTaskRef},
 };
 
 impl PackageInitTable {
-    /// Tier-1 slow-path implementation for [`baml_rt_program_init_once`].
+    /// Slow-path implementation for [`baml_rt_program_init_once`].
     /// Returns the live (possibly post-migration) `*mut OSWorker`.
     unsafe fn run_program_init_once_slow(
         &self,
@@ -50,14 +46,13 @@ impl PackageInitTable {
         loop {
             let action = {
                 let mut guard = self.state.lock().unwrap();
-                match guard.static_state {
+                match *guard {
                     PackageInitState::Done => StaticBegin::Done,
                     PackageInitState::Uninit => {
                         if let Some(future_val) = prealloc_future.take() {
-                            guard.static_state = PackageInitState::Initializing {
+                            *guard = PackageInitState::Initializing {
                                 owner_task: current_ref,
                                 owner_thread: current_thread,
-                                has_own_init: true,
                                 future: future_val,
                             };
                             StaticBegin::Run
@@ -141,7 +136,7 @@ impl PackageInitTable {
             worker_ref.poll_safepoint();
             let outcome = {
                 let guard = self.state.lock().unwrap();
-                match guard.static_state {
+                match *guard {
                     PackageInitState::Done => Some(None),
                     PackageInitState::Failed { error, context } => Some(Some((error, context))),
                     PackageInitState::Initializing { .. } | PackageInitState::Uninit => None,
@@ -157,37 +152,18 @@ impl PackageInitTable {
             }
         }
     }
+}
 
-    /// Fallback wait loop when a non-`BexTask` raw thread races with dynamic package init.
-    unsafe fn wait_dynamic_outside_task(&self, worker: *mut OSWorker, pkg_id: u32) {
-        let static_count = self.static_pkg_count.load(Ordering::Acquire);
-        if pkg_id < static_count {
-            unsafe { self.wait_static_outside_task(worker) };
-            return;
-        }
-        let dyn_idx = (pkg_id - static_count) as usize;
-        let worker_ref = unsafe { &mut *worker };
-        loop {
-            worker_ref.poll_safepoint();
-            let outcome = {
-                let guard = self.state.lock().unwrap();
-                match guard.dynamic_entries.get(dyn_idx).map(|s| s.state) {
-                    Some(PackageInitState::Done) | None => Some(None),
-                    Some(PackageInitState::Failed { error, context }) => {
-                        Some(Some((error, context)))
-                    }
-                    Some(PackageInitState::Initializing { .. } | PackageInitState::Uninit) => None,
-                }
-            };
-            match outcome {
-                Some(None) => return,
-                Some(Some((error, context))) => {
-                    worker_ref.rethrow_exception(error, context);
-                    return;
-                }
-                None => std::thread::yield_now(),
-            }
-        }
+#[inline]
+fn is_same_init_owner(
+    owner_task: BexTaskRef,
+    owner_thread: ThreadId,
+    current_task: BexTaskRef,
+) -> bool {
+    if !current_task.is_null() {
+        owner_task == current_task
+    } else {
+        owner_task.is_null() && owner_thread == std::thread::current().id()
     }
 }
 
@@ -237,7 +213,7 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
     live.cast::<OSWorkerHeader>()
 }
 
-/// Tier-1 per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
+/// Per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
 ///
 /// - Fast path: `static_init_done.load(Acquire) == true` returns immediately with
 ///   **zero locks**.
@@ -297,118 +273,6 @@ pub unsafe extern "C" fn baml_rt_program_init_once(
 ) {
     // SAFETY: Caller guarantees `worker` and `init_fn` are valid.
     let _ = unsafe { baml_rt_program_init_once_rust(worker, init_fn) };
-}
-
-/// Recursively ensures `pkg_id` and all its transitive dependencies are initialized
-/// on the active [`BexTask`], returning the live (possibly migrated) `*mut OSWorker`.
-///
-/// - Any package with `pkg_id < static_pkg_count` and `static_init_done == true`
-///   short-circuits immediately with **zero locks** and without calling `resolve`.
-/// - Dynamic packages (`pkg_id >= static_pkg_count`) run the full
-///   `baml_rt_pkg_init_begin` / `await` / dependency-recursion / `init_fn` /
-///   `baml_rt_pkg_init_end` protocol.
-/// - On failure or real `InitCycle`, transitions every active owning package on the
-///   call stack to `Failed`, wakes all waiting [`BexTask`]s with the error, and
-///   returns with `(*worker).has_exception() == true`.
-pub unsafe fn ensure_package_initialized<'a, F>(
-    mut worker: *mut OSWorker,
-    pkg_id: u32,
-    resolve: &F,
-) -> *mut OSWorker
-where
-    F: Fn(u32) -> DynamicPackageDesc<'a>,
-{
-    let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-
-    // Tier-1 static package check BEFORE calling `resolve` so dynamic loaders never
-    // need to provide descriptors for statically compiled packages `0..static_pkg_count`.
-    let static_count = Scheduler::from_worker(unsafe { &*worker })
-        .map_or(0, |scheduler| scheduler.pkg_init.static_pkg_count());
-    if pkg_id < static_count {
-        if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker })
-            && scheduler.pkg_init.is_static_init_done()
-        {
-            return worker;
-        }
-        let mut wait_future = Value::NULL;
-        let status = unsafe {
-            baml_rt_pkg_init_begin(
-                worker.cast::<OSWorkerHeader>(),
-                pkg_id,
-                0,
-                &raw mut wait_future,
-            )
-        };
-        if status == PKG_INIT_WAIT {
-            if !task.is_null() {
-                let (new_worker, _res) = unsafe { task_await_future(worker, wait_future, false) };
-                worker = unsafe { reload_live_worker(task, new_worker) };
-            } else if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker }) {
-                unsafe { scheduler.pkg_init.wait_static_outside_task(worker) };
-            }
-        }
-        return worker;
-    }
-
-    let desc = resolve(pkg_id);
-    let mut wait_future = Value::NULL;
-    let status = unsafe {
-        baml_rt_pkg_init_begin(
-            worker.cast::<OSWorkerHeader>(),
-            desc.pkg_id,
-            u8::from(desc.has_own_init),
-            &raw mut wait_future,
-        )
-    };
-
-    match status {
-        PKG_INIT_SKIP | PKG_INIT_ERROR => worker,
-        PKG_INIT_WAIT => {
-            if !task.is_null() {
-                let (new_worker, _res) = unsafe { task_await_future(worker, wait_future, false) };
-                worker = unsafe { reload_live_worker(task, new_worker) };
-            } else if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker }) {
-                unsafe {
-                    scheduler
-                        .pkg_init
-                        .wait_dynamic_outside_task(worker, desc.pkg_id);
-                }
-            }
-            worker
-        }
-        PKG_INIT_RUN => {
-            // 1. Initialize every dependency first (0-cost short-circuit for static deps).
-            for &dep_id in desc.dependencies {
-                if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker })
-                    && dep_id < scheduler.pkg_init.static_pkg_count()
-                    && scheduler.pkg_init.is_static_init_done()
-                {
-                    continue;
-                }
-                worker = unsafe { ensure_package_initialized(worker, dep_id, resolve) };
-                worker = unsafe { reload_live_worker(task, worker) };
-                if unsafe { (*worker).has_exception() } {
-                    unsafe {
-                        baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), desc.pkg_id);
-                    }
-                    return worker;
-                }
-            }
-
-            // 2. Run this package's own `$init` body (if any).
-            if let Some(init_fn) = desc.init_fn {
-                worker = unsafe { call_program_init_in_task(worker, init_fn) };
-                worker = unsafe { reload_live_worker(task, worker) };
-            }
-
-            // 3. Transition `Initializing -> Done | Failed` and wake all waiters.
-            unsafe {
-                baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), desc.pkg_id);
-            }
-            worker
-        }
-        other => unreachable!("unexpected baml_rt_pkg_init_begin status {other}"),
-    }
 }
 
 // ============================================================================
