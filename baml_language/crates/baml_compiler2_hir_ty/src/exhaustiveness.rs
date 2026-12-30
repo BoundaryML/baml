@@ -816,7 +816,7 @@ fn write_type_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::Resul
         },
         Ty::EnumVariant(qtn, variant) => write!(f, "{}.{variant}", qtn.spell(vp)),
         Ty::Null => write!(f, "null"),
-        _ => write!(f, "{ty:?}"),
+        _ => write!(f, "{}", ty.spell(vp)),
     }
 }
 
