@@ -2000,6 +2000,7 @@ struct ParentBody {
     builder: MirBuilder,
     binding_locals: HashMap<BindingId, Local>,
     catch_rethrow_locals: Vec<(Local, Local)>,
+    match_scrutinee: Option<MatchScrutinee>,
     exit_block: BlockId,
     loop_context: Option<LoopContext>,
     /// `Some` when the closure body has a cleanup region of its own.
@@ -2101,7 +2102,8 @@ struct LoweringContext<'a, 'db> {
     /// holding the scrutinee — to decide whether a coarse `LIST`/`MAP` tag
     /// suffices in place of a structural element check (see
     /// [`parametric_arm_tag_sufficient`]). `None` outside a match, and the local
-    /// guard keeps `is` / standalone tests element-precise even inside one.
+    /// guard keeps `is` / standalone tests element-precise even inside one. A
+    /// closure body starts with `None`, since its locals are its own.
     match_scrutinee: Option<MatchScrutinee>,
 
     /// Stable values read while testing patterns, keyed by pattern identity.
@@ -6173,6 +6175,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             builder: std::mem::replace(&mut self.builder, MirBuilder::new(callee.clone(), arity)),
             binding_locals: std::mem::take(&mut self.binding_locals),
             catch_rethrow_locals: std::mem::take(&mut self.catch_rethrow_locals),
+            match_scrutinee: self.match_scrutinee.take(),
             exit_block: self.exit_block,
             loop_context: self.loop_context.take(),
             defer_stack: own_defers.then(|| std::mem::take(&mut self.defer_stack)),
@@ -6237,6 +6240,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.builder = parent.builder;
         self.binding_locals = parent.binding_locals;
         self.catch_rethrow_locals = parent.catch_rethrow_locals;
+        self.match_scrutinee = parent.match_scrutinee;
         self.exit_block = parent.exit_block;
         self.loop_context = parent.loop_context;
         if let Some(defer_stack) = parent.defer_stack {
