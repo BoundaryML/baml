@@ -167,6 +167,36 @@ fn raw_enum_ptr(en: *const u8) -> Option<ThinPtr<EnumObject>> {
 // C-ABI Exports for Compiled BAML Concurrency Builtins
 // ============================================================================
 
+/// Shared body of the direct `spawn` exports: calls `spawn` with the worker's
+/// scheduler and stores the future it returns in `out`. Panics in BAML and stores
+/// `null` when the worker has no scheduler.
+///
+/// # Safety
+///
+/// `worker` must be valid and anchored, and `out` must be null or a valid slot.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+unsafe fn spawn_with(
+    worker: *mut OSWorker,
+    out: *mut Value,
+    spawn: impl FnOnce(&BexScheduler, &mut OSWorker) -> Value,
+) {
+    // SAFETY: Caller guarantees `worker` is valid and anchored.
+    let w = unsafe { &mut *worker };
+    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
+        let sched_ptr = std::ptr::from_ref(sched);
+        // SAFETY: `sched` is alive while `worker` executes.
+        spawn(unsafe { &*sched_ptr }, w)
+    } else {
+        w.throw_panic(RtPanic::UserPanic(
+            "spawn called without an active BexScheduler",
+        ));
+        Value::NULL
+    };
+    // SAFETY: Caller passed a valid `out` slot or null.
+    unsafe { write_out(out, fut) };
+}
+
 /// Direct C-ABI `spawn { body }` (modifier-free: zero `SwitchFrame` stack switch,
 /// zero `baml.spawn.Plan` allocation, zero heap `CancelToken` allocation!).
 ///
@@ -179,22 +209,13 @@ pub unsafe extern "C" fn baml_rt_spawn_closure(
     entry_pay: u64,
     out: *mut Value,
 ) {
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
-    let w = unsafe { &mut *worker };
     let entry_val = value_from_parts(entry_hdr, entry_pay);
-    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
-        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
-        let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, Value::NULL) }
-    } else {
-        w.throw_panic(bex2_abi::RtPanic::UserPanic(
-            "spawn called without an active BexScheduler",
-        ));
-        Value::NULL
-    };
-    if !out.is_null() {
-        // SAFETY: Caller passed a valid `out` slot.
-        unsafe { *out = fut };
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_closure_direct(w, entry_val, Value::NULL)
+        });
     }
 }
 
@@ -209,23 +230,14 @@ pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
     ty_pay: u64,
     out: *mut Value,
 ) {
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
-    let w = unsafe { &mut *worker };
     let entry_val = value_from_parts(entry_hdr, entry_pay);
     let ty_val = value_from_parts(ty_hdr, ty_pay);
-    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
-        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
-        let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, ty_val) }
-    } else {
-        w.throw_panic(RtPanic::UserPanic(
-            "spawn called without an active BexScheduler",
-        ));
-        Value::NULL
-    };
-    if !out.is_null() {
-        // SAFETY: Caller passed a valid `out` slot.
-        unsafe { *out = fut };
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_closure_direct(w, entry_val, ty_val)
+        });
     }
 }
 
@@ -241,22 +253,13 @@ pub unsafe extern "C" fn baml_rt_spawn_plan_direct(
     packed_slots: u64,
     out: *mut Value,
 ) {
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
-    let w = unsafe { &mut *worker };
     let plan_val = value_from_parts(plan_hdr, plan_pay);
-    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
-        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
-        let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_plan_direct(w, plan_val, packed_slots) }
-    } else {
-        w.throw_panic(RtPanic::UserPanic(
-            "spawn called without an active BexScheduler",
-        ));
-        Value::NULL
-    };
-    if !out.is_null() {
-        // SAFETY: Caller passed a valid `out` slot.
-        unsafe { *out = fut };
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_plan_direct(w, plan_val, packed_slots)
+        });
     }
 }
 
