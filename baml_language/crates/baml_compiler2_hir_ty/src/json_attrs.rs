@@ -415,7 +415,7 @@ mod tests {
         }
         let (db, root) = crate::test_heads::make_test_db(&src);
         let ty = Ty::TypeAlias(DeclName::in_root(root, Vec::new(), Name::new("A60")));
-        assert!(is_optional(&db, &ty));
+        assert_eq!(flat_members(&db, &ty).len(), 4);
         assert!(union_error(&db, &ty).is_none());
     }
 }
