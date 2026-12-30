@@ -277,7 +277,7 @@ pub(crate) fn verify_gc_safepoints(
             if !store_tainted_slots.contains(&slot)
                 && (slot_loaded_from.contains(&slot) || count >= 2)
             {
-                // Skip non-GC scalar out slots (e.g. `out_n_frame: *mut usize`, size 8).
+                // Skip non-GC scalar out slots (e.g. `out_len: *mut usize`, size 8).
                 if func.sized_stack_slots[slot].size >= 16 {
                     call_out_slots.insert(slot);
                 }
