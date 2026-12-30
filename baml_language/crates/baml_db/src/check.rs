@@ -43,7 +43,10 @@ use baml_compiler_diagnostics::{
     runtime_type, typed_parse_error_diagnostic,
 };
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
-use baml_compiler2_hir_ty::diagnostics::{ScopedTypeEscapeKind, TirTypeError};
+use baml_compiler2_hir_ty::{
+    diagnostics::{ScopedTypeEscapeKind, TirTypeError},
+    type_source::Spellings,
+};
 use baml_type::Ty;
 use text_size::TextRange;
 
@@ -582,6 +585,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 range,
                 severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                 related: Vec::new(),
+                spellings: Spellings::default(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
@@ -602,6 +606,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                     related: Vec::new(),
+                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -647,6 +652,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                         range,
                         severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                         related: Vec::new(),
+                        spellings: Spellings::default(),
                     };
                     diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
                 }
@@ -682,6 +688,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity,
                     related: Vec::new(),
+                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -697,6 +704,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                     related: Vec::new(),
+                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -778,6 +786,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 range,
                 severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                 related: Vec::new(),
+                spellings: Spellings::default(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
@@ -792,6 +801,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                     related: Vec::new(),
+                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -823,6 +833,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 range,
                 severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                 related: Vec::new(),
+                spellings: Spellings::default(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
@@ -1841,7 +1852,8 @@ fn tir_rendered_to_diagnostic_for_file(
     file: SourceFile,
     rendered: baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic,
 ) -> Diagnostic {
-    let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
+    let message =
+        rich_source_aware_tir_type_error_message(db, file, &rendered.error, &rendered.spellings);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
 }
@@ -1970,14 +1982,15 @@ fn rich_source_aware_tir_type_error_message(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
     error: &TirTypeError,
+    spellings: &Spellings,
 ) -> DiagnosticText {
     let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
     match error {
         TirTypeError::TypeMismatch { expected, got } => DiagnosticText::new()
             .text("expected ")
-            .type_expr(ty(expected))
+            .type_expr(spellings.expected_or(|| ty(expected)))
             .text(", found ")
-            .type_expr(ty(got)),
+            .type_expr(spellings.found_or(|| ty(got))),
         TirTypeError::UnresolvedName { name, suggestions } => {
             let text = DiagnosticText::new()
                 .text("unresolved name: ")
@@ -2039,10 +2052,11 @@ fn rich_source_aware_tir_type_error_message(
             .text("a list pattern never matches a value of type ")
             .type_expr(ty(scrutinee)),
         TirTypeError::UnitExpected { context, found } => {
-            let (before, after) = context.around_found();
+            let (before, after) =
+                context.around_found(&spellings.expected_or(|| "null".to_owned()));
             DiagnosticText::new()
                 .text(before)
-                .type_expr(ty(found))
+                .type_expr(spellings.found_or(|| ty(found)))
                 .text(after)
         }
         _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
@@ -2491,7 +2505,10 @@ mod tests {
     use std::path::Path;
 
     use baml_compiler_diagnostics::Severity;
-    use baml_compiler2_hir_ty::diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic};
+    use baml_compiler2_hir_ty::{
+        diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic},
+        type_source::Spellings,
+    };
     use text_size::{TextRange, TextSize};
 
     use super::*;
@@ -2581,6 +2598,7 @@ mod tests {
             range: TextRange::new(TextSize::from(0u32), TextSize::from(5u32)),
             severity,
             related: Vec::new(),
+            spellings: Spellings::default(),
         }
     }
 

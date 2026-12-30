@@ -29,6 +29,7 @@ use super::{
     Adjust, Adjustment, InferenceContext, WorkingResult,
     flow::{CondFacts, TestPosition},
 };
+use crate::type_source::TypeSources;
 
 /// What a value's static type says about its runtime truthiness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,7 @@ impl<'db> InferenceContext<'db> {
             severity: DiagnosticSeverity::Warning,
             primary: DiagnosticLocation::Expr(expr),
             related: Vec::new(),
+            sources: TypeSources::default(),
         }
     }
 

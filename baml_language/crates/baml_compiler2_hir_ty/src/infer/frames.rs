@@ -13,11 +13,14 @@ use baml_type::interned::Ty;
 use rustc_hash::FxHashMap;
 
 use super::{Diverges, FileScopeId, InferenceContext, UnitSite, flow::LoopFrame};
-use crate::diagnostics::{LoopControlBarrier, ReturnContext};
+use crate::{
+    diagnostics::{LoopControlBarrier, ReturnContext},
+    type_source::TypeSource,
+};
 
 /// One frame of control state; see the module doc.
-pub(super) struct ControlFrame {
-    pub kind: FrameKind,
+pub(super) struct ControlFrame<'db> {
+    pub kind: FrameKind<'db>,
     /// Whether execution can proceed past the current point of the frame.
     pub diverges: Diverges,
     /// The loops open in the frame, innermost last. A `break` or `continue`
@@ -26,14 +29,19 @@ pub(super) struct ControlFrame {
     pub loops: Vec<LoopFrame>,
 }
 
-impl ControlFrame {
+impl<'db> ControlFrame<'db> {
     /// The bottom frame: the body owner's, with its declared return type as
     /// the expectation every `return` written directly in the body meets,
     /// keying its expressions under the owner's scope.
-    pub(super) fn owner(return_ty: Option<Ty>, scope: Option<FileScopeId>) -> ControlFrame {
+    pub(super) fn owner(
+        return_ty: Option<Ty>,
+        source: Option<TypeSource<'db>>,
+        scope: Option<FileScopeId>,
+    ) -> Self {
         ControlFrame::open(FrameKind::Callable {
             returns: ReturnFrame {
                 expected: return_ty,
+                source,
                 candidates: Vec::new(),
                 scoped_bindings_floor: 0,
             },
@@ -41,7 +49,7 @@ impl ControlFrame {
         })
     }
 
-    fn open(kind: FrameKind) -> ControlFrame {
+    fn open(kind: FrameKind<'db>) -> Self {
         ControlFrame {
             kind,
             diverges: Diverges::Maybe,
@@ -51,7 +59,7 @@ impl ControlFrame {
 }
 
 /// What opened a frame.
-pub(super) enum FrameKind {
+pub(super) enum FrameKind<'db> {
     /// The body owner (the bottom frame) or a lambda body: what a `return`
     /// leaves. `scope` is the metadata scope the frame's expressions key
     /// under: the owner's for the bottom frame, and for a lambda the one the
@@ -60,7 +68,7 @@ pub(super) enum FrameKind {
     /// owner's arena (`builder.rs::walk_lambda_expr`). A frame without one
     /// keys under the enclosing frame's.
     Callable {
-        returns: ReturnFrame,
+        returns: ReturnFrame<'db>,
         scope: Option<FileScopeId>,
     },
     /// A `defer` body (BEP-042). It runs at scope exit, so a `return`, or a
@@ -84,8 +92,10 @@ pub(super) enum FrameKind {
 
 /// The return context of a callable frame.
 #[derive(Debug, Clone, Default)]
-pub(super) struct ReturnFrame {
+pub(super) struct ReturnFrame<'db> {
     pub expected: Option<Ty>,
+    /// Where the expected type was written.
+    pub source: Option<TypeSource<'db>>,
     pub candidates: Vec<Returned>,
     /// Depth of the scoped-binding stack when the frame opened. A binding at
     /// or past it belongs to this frame and closes before the frame's value
@@ -122,18 +132,18 @@ pub(super) struct Returned {
     pub units: Vec<UnitSite>,
 }
 
-impl InferenceContext<'_> {
+impl<'db> InferenceContext<'db> {
     /// The innermost frame.
-    pub(super) fn control_frame(&self) -> &ControlFrame {
+    pub(super) fn control_frame(&self) -> &ControlFrame<'db> {
         self.frames.last()
     }
 
-    pub(super) fn control_frame_mut(&mut self) -> &mut ControlFrame {
+    pub(super) fn control_frame_mut(&mut self) -> &mut ControlFrame<'db> {
         self.frames.last_mut()
     }
 
     /// Opens a frame, with nothing diverged and no loop open in it.
-    pub(super) fn enter_frame(&mut self, kind: FrameKind) {
+    pub(super) fn enter_frame(&mut self, kind: FrameKind<'db>) {
         self.frames.push(ControlFrame::open(kind));
     }
 
@@ -171,7 +181,7 @@ impl InferenceContext<'_> {
     }
 
     /// The frame a `return` written here leaves: the innermost callable.
-    pub(super) fn return_frame(&self) -> &ReturnFrame {
+    pub(super) fn return_frame(&self) -> &ReturnFrame<'db> {
         self.frames
             .iter()
             .rev()
@@ -182,7 +192,7 @@ impl InferenceContext<'_> {
             .unwrap_or_else(|| unreachable!("the owner frame is a callable"))
     }
 
-    pub(super) fn return_frame_mut(&mut self) -> &mut ReturnFrame {
+    pub(super) fn return_frame_mut(&mut self) -> &mut ReturnFrame<'db> {
         self.frames
             .iter_mut()
             .rev()

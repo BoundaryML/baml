@@ -24,7 +24,10 @@ use baml_compiler2_hir::{
 use baml_type::{DeclName, Ty};
 use text_size::TextRange;
 
-use crate::render::{Spell, Viewpoint};
+use crate::{
+    render::{Spell, Viewpoint},
+    type_source::{BodySpans, Spellings, TypeSources},
+};
 
 /// How a value typed by a block-scoped `let type T = …` binding would leave its
 /// block (E0172); the two roads have different remedies.
@@ -192,18 +195,21 @@ pub enum UnitContext {
 
 impl UnitContext {
     /// The message, as the text before and after the type that was found.
-    pub fn around_found(self) -> (&'static str, &'static str) {
+    /// `expected` is how the unit type expected of a block is written.
+    pub fn around_found(self, expected: &str) -> (String, &'static str) {
         match self {
             Self::Block => (
-                "expected `null`, found ",
+                format!("expected `{expected}`, found "),
                 "; end this with `;` to discard the value",
             ),
             Self::IfWithoutElse => (
-                "an `if` without `else` evaluates to `null`, so its branch cannot produce ",
+                "an `if` without `else` evaluates to `null`, so its branch cannot produce "
+                    .to_owned(),
                 "; add an `else` branch, or end this with `;` to discard the value",
             ),
             Self::UsedIfWithoutElse => (
-                "an `if` without `else` evaluates to `null`, so its branch cannot produce ",
+                "an `if` without `else` evaluates to `null`, so its branch cannot produce "
+                    .to_owned(),
                 "; add an `else` branch",
             ),
         }
@@ -1701,6 +1707,12 @@ fn write_generic_function_value_diagnostic(
 impl TirTypeError {
     /// The message, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
+        self.render_spelled(vp, &Spellings::default())
+    }
+
+    /// [`Self::render`], with the types a mismatch compares written as
+    /// `spellings` has them.
+    pub fn render_spelled(&self, vp: &Viewpoint<'_>, spellings: &Spellings) -> String {
         use std::fmt::Write as _;
 
         let mut out = String::new();
@@ -1713,8 +1725,8 @@ impl TirTypeError {
                     write!(
                         f,
                         "type mismatch: expected {}, got {}",
-                        expected.spell(vp),
-                        got.spell(vp)
+                        spellings.expected_or(|| expected.render_with(vp)),
+                        spellings.found_or(|| got.render_with(vp))
                     )
                 }
                 TirTypeError::ListPatternNeverMatches { scrutinee } => {
@@ -1958,8 +1970,13 @@ impl TirTypeError {
                     )
                 }
                 TirTypeError::UnitExpected { context, found } => {
-                    let (before, after) = context.around_found();
-                    write!(f, "{before}`{}`{after}", found.spell(vp))
+                    let (before, after) =
+                        context.around_found(&spellings.expected_or(|| "null".to_owned()));
+                    write!(
+                        f,
+                        "{before}`{}`{after}",
+                        spellings.found_or(|| found.render_with(vp))
+                    )
                 }
                 TirTypeError::NotCallable { ty } => {
                     write!(
@@ -3569,6 +3586,8 @@ pub struct TirDiagnostic<'db> {
     pub primary: DiagnosticLocation,
     /// Related locations — secondary spans with explanatory messages.
     pub related: Vec<RelatedNote<'db>>,
+    /// Where the types a mismatch compares were written.
+    pub sources: TypeSources<'db>,
 }
 
 impl<'db> TirDiagnostic<'db> {
@@ -3640,12 +3659,24 @@ impl<'db> TirDiagnostic<'db> {
             })
             .collect();
 
+        let spellings = self.sources.spellings(
+            db,
+            BodySpans {
+                file: scope_file,
+                body: source_map,
+                type_refs: type_ref_spans,
+            },
+        );
+
         RenderedTirDiagnostic {
             error: self.error.clone(),
-            message: self.error.render(&Viewpoint::for_file(db, scope_file)),
+            message: self
+                .error
+                .render_spelled(&Viewpoint::for_file(db, scope_file), &spellings),
             range: primary_range,
             severity: self.severity,
             related,
+            spellings,
         }
     }
 }
@@ -3721,6 +3752,8 @@ pub struct RenderedTirDiagnostic {
     pub severity: DiagnosticSeverity,
     /// Resolved related spans/messages for LSP consumers.
     pub related: Vec<RenderedRelatedInformation>,
+    /// The types a mismatch compares, as the source writes them.
+    pub spellings: Spellings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

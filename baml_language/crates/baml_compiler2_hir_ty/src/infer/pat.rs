@@ -32,7 +32,10 @@ use super::{
     Expectation, InferenceContext, Suppress,
     flow::{CondFacts, TestPosition},
 };
-use crate::exhaustiveness::{Ctor, DPat, PatCtx, compute_match_usefulness};
+use crate::{
+    exhaustiveness::{Ctor, DPat, PatCtx, compute_match_usefulness},
+    type_source::TypeSource,
+};
 
 /// One lowered pattern: the matrix row piece, the refined scrutinee type
 /// the arm body sees, and two type-only verdicts:
@@ -69,7 +72,7 @@ impl<'db> InferenceContext<'db> {
         match_expr: ExprId,
         scrutinee: ExprId,
         arms: &[MatchArmId],
-        expected: &Expectation,
+        expected: &Expectation<'db>,
     ) -> Ty {
         let written_scrutinee = self
             .type_refs
@@ -79,7 +82,8 @@ impl<'db> InferenceContext<'db> {
         let scrut_ty = match written_scrutinee {
             Some(type_ref) => {
                 let annotation = self.lower_body_annotation(type_ref);
-                self.check_expr(body, scrutinee, &annotation);
+                let source = Some(TypeSource::Annotation(type_ref));
+                self.check_expr_written(body, scrutinee, &annotation, source);
                 // A match annotation declares the matrix's full input type.
                 // Keep it instead of narrowing back to the scrutinee's current
                 // concrete value so later arms remain reachable.

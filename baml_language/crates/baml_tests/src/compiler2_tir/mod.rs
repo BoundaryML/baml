@@ -1300,6 +1300,7 @@ pub(crate) mod support {
                             range,
                             severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                             related: Vec::new(),
+                            spellings: baml_compiler2_hir_ty::type_source::Spellings::default(),
                         });
                     }
                 }
