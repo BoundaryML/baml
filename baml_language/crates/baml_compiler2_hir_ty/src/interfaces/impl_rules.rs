@@ -816,9 +816,16 @@ fn override_violations<'db>(
         ));
     }
     let mut errors = Vec::new();
-    let got = open_callback_effects(db, provided);
-    let expected = substitute_ty(&open_callback_effects(db, declared), &realization);
+    // The effect of a callback parameter that writes no `throws` is left open:
+    // it conforms to whatever the other side writes.
+    let signature = |effect: Ty| {
+        let got = callable_ty_with_effects(db, provided, &effect);
+        let expected = callable_ty_with_effects(db, declared, &effect);
+        (got, substitute_ty(&expected, &realization))
+    };
+    let (got, expected) = signature(Ty::error());
     if !same_arity || !baml_type::normalize::is_subtype(&got, &expected, ctx) {
+        let (got, expected) = signature(Ty::Never);
         errors.push(TirTypeError::InterfaceMethodSignatureMismatch {
             interface: interface.clone(),
             method: name.clone(),
@@ -851,19 +858,20 @@ fn override_violations<'db>(
     errors
 }
 
-/// `callable`'s function type, with the effect of a callback parameter that
-/// writes no `throws` left open: it conforms to whatever the other side writes.
-fn open_callback_effects<'db>(
+/// `callable`'s function type, with `effect` for what a callback parameter
+/// that writes no `throws` may throw.
+fn callable_ty_with_effects<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
+    effect: &Ty,
 ) -> Ty {
-    let open: TypeBindings = crate::callable::callable_signature(db, callable)
+    let effects: TypeBindings = crate::callable::callable_signature(db, callable)
         .generic_params
         .iter()
         .filter(|param| baml_type::is_synthetic_effect_param(param.name()))
-        .map(|param| (param.clone(), Ty::error()))
+        .map(|param| (param.clone(), effect.clone()))
         .collect();
-    substitute_ty(&callable_ty(db, callable), &open)
+    substitute_ty(&callable_ty(db, callable), &effects)
 }
 
 /// E0125: the interfaces among `required` that `for_ty` does not implement

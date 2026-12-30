@@ -410,9 +410,7 @@ impl TypeContext for Facts<'_> {
         } else {
             base
         };
-        let Some(base_interned) = crate::impls::try_interned_ty(base) else {
-            return ProjectionStep::Opaque;
-        };
+        let base_interned = crate::impls::interned_ty(base);
         // An open answer cannot reduce: fail closed.
         let step = |value: Option<baml_type::interned::Ty>| match value
             .map(|value| baml_type::interned::ClosedTy::try_from(&value))

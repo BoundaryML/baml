@@ -1571,6 +1571,21 @@ test "own_generic_bound_after_associated_type_still_rejects_at_call" {
     assert.equal(found, true)
 }
 
+test "requires_argument_with_two_declarers_is_ambiguous" {
+    root.compiler.AssertHasMessage(
+        {
+            "requires_argument_with_two_declarers_is_ambiguous.baml": `
+                interface Holds<T> {
+                    type Item
+                    function held(self) -> T throws never
+                }
+                interface Both requires Holds<Self.Item>, Holds<int> {}
+            `,
+        },
+        "ambiguous associated type `Item`",
+    )
+}
+
 test "requires_argument_naming_itself_is_error" {
     root.compiler.AssertHasMessage(
         {

@@ -2104,14 +2104,18 @@ pub(crate) fn first_failing_bound(
                 };
                 for bound in bounds {
                     let bound = bound.as_reference().substitute_bindings(&bindings);
-                    let (Ok(actual), Ok(bound)) = (
-                        ClosedTy::try_from(actual),
-                        ClosedTy::try_from(&bound.existential()),
-                    ) else {
+                    if actual.has_infer() {
                         return None;
-                    };
-                    if !baml_type::normalize::is_subtype_interned(&actual, &bound, scope) {
-                        return Some(bound.to_plain());
+                    }
+                    let written = ClosedTy::try_from(&bound.existential()).ok()?;
+                    // An existential is a value of its own interface and still
+                    // meets no bound; naming the bound would not explain that.
+                    if meets_bound(scope, actual, &bound) != BoundCheck::Holds
+                        && !ClosedTy::try_from(actual).is_ok_and(|actual| {
+                            baml_type::normalize::is_subtype_interned(&actual, &written, scope)
+                        })
+                    {
+                        return Some(written.to_plain());
                     }
                 }
             }
@@ -2601,21 +2605,21 @@ fn bound_holds<'db>(
         return BoundCheck::Holds;
     }
     // A type parameter, or a projection from one, implements what the bounds
-    // in scope say, which is the subtype relation's to read.
+    // in scope say.
     if actual.has_typevar()
         && let (Ok(rigid_actual), Ok(bound)) = (
             ClosedTy::try_from(&expand_alias_head(actual, &AliasOnlyFacts::new(db))),
-            ClosedTy::try_from(&bound.existential()),
+            baml_type::Interface::try_from(bound),
         )
         && matches!(
             rigid_actual.kind(),
             InferTy::TypeVar(_) | InferTy::AssociatedTypeProjection { .. }
         )
     {
-        return verdict(baml_type::normalize::is_subtype_interned(
-            &rigid_actual,
-            &bound,
+        return verdict(crate::interfaces::normalized_arg_implements_bound(
             scope,
+            &baml_type::normalize::normalize(&rigid_actual.to_plain(), scope),
+            &bound,
         ));
     }
     if depth == 0 {

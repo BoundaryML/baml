@@ -464,8 +464,8 @@ pub fn resolve_path_to_interface<'db>(
 }
 
 /// The interface a written reference NAMES, whichever lane declares it —
-/// the head alone, with no source item required. `None` when the reference
-/// does not lower to an interface.
+/// the head alone, through the aliases it goes by. Its arguments are not
+/// looked at: what they mean can depend on this very answer.
 pub fn resolve_ref_to_interface_name(
     db: &dyn baml_compiler2_hir::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -473,9 +473,39 @@ pub fn resolve_ref_to_interface_name(
     pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
     current_ns: &[Name],
 ) -> Option<DeclName> {
-    let lowered = crate::lower::lower_ctx_for_package(db, pkg_items, current_ns.to_vec())
-        .lower_type_ref_at(store, target, TypePosition::ConstraintHead);
-    Some(crate::lower::reject_holes(&lowered).as_interface()?.name)
+    use baml_compiler2_hir::contributions::Definition;
+
+    use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
+
+    let baml_compiler2_hir::type_ref::TypeRefKind::Path { path, .. } = &store.get(target).kind
+    else {
+        return None;
+    };
+    let ctx = crate::lower::lower_ctx_for_package(db, pkg_items, current_ns.to_vec());
+    let head = ctx.type_path_head(path.origin(), path.segments());
+    let mut alias = match ctx.resolve_type(head, path.segments())? {
+        ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
+            return Some(crate::lower::interface_qualified_name(db, interface));
+        }
+        ResolvedTypeDefinition::Source(Definition::TypeAlias(alias)) => DeclRef::Source(alias),
+        ResolvedTypeDefinition::Exported(exported) => match *exported {
+            ExportedType::Interface { qtn, .. } => return Some(qtn),
+            ExportedType::TypeAlias { qtn, .. } => crate::layout::alias_ref_of(db, &qtn)?,
+            _ => return None,
+        },
+        ResolvedTypeDefinition::Source(_) => return None,
+    };
+    // Bounded: a cyclic alias is rejected at its declaration (E0068).
+    for _ in 0..64 {
+        match crate::layout::alias_value(db, alias) {
+            Ty::Interface(name, ..) => return Some(name),
+            Ty::TypeAlias(name) | Ty::GenericTypeAlias(name, _) => {
+                alias = crate::layout::alias_ref_of(db, &name)?;
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// [`resolve_ref_to_interface_name`], for an interface declared in source.

@@ -1270,6 +1270,10 @@ fn source_required_heads<'db>(
 /// declares `X`, which its argument has no part in. A target whose arguments do
 /// depend on themselves (`requires Q<Self.Item>` where `Q` declares `Item`)
 /// names no type and is `None`.
+///
+/// Two targets that both declare the name an argument reads leave that
+/// argument an error, which is what the iteration started from: the target
+/// keeps it, so that checking the declaration sees the ambiguity.
 #[salsa::tracked(
     returns(ref),
     cycle_initial = source_required_unknown,
@@ -1310,12 +1314,15 @@ fn source_required_unknown<'db>(
 fn source_required_settle<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     _cycle: &salsa::Cycle<'_>,
-    _last: &Option<Interface>,
+    last: &Option<Interface>,
     required: Option<Interface>,
     _interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
     _position: usize,
 ) -> Option<Interface> {
-    required.filter(|required| !baml_type::contains_error(&required.to_ty()))
+    // Once gone, a target stays gone: without it `Self.Item` may resolve through
+    // another one, and the iteration would not end.
+    let last = last.as_ref()?;
+    required.filter(|required| required == last || !baml_type::contains_error(&required.to_ty()))
 }
 
 /// The interfaces `interface` directly requires whose head `wanted` accepts,
