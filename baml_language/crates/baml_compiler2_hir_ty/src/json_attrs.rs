@@ -5,6 +5,8 @@
 //! override the attributes never reach, a key held by the wrong field, or a
 //! union whose members can't be told apart by their tags.
 
+use std::borrow::Cow;
+
 use baml_base::{LangPackage, Literal, Name, SourceRoot};
 use baml_compiler2_hir::loc::{ClassLoc, DeclRef};
 use baml_type::{
@@ -78,7 +80,7 @@ pub fn override_of<'a>(
 /// A class's field, with the stdlib tags it carries.
 pub(crate) struct TaggedField<'db> {
     pub(crate) name: &'db Name,
-    pub(crate) ty: &'db Ty,
+    pub(crate) ty: Cow<'db, Ty>,
     pub(crate) tags: StdlibTags,
 }
 
@@ -89,16 +91,27 @@ impl TaggedField<'_> {
     }
 }
 
+/// The fields of `class` at `args`, or as declared when `args` is empty.
 pub(crate) fn tagged_fields<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
+    args: &[Ty],
 ) -> Vec<TaggedField<'db>> {
+    let params = crate::lower::class_generic_frame(db, class);
+    let at_args = |ty: &'db Ty| {
+        if args.is_empty() {
+            return Cow::Borrowed(ty);
+        }
+        let limit = crate::facts::MAX_PLAIN_TY_NODES;
+        crate::facts::bounded_substitute_ty(&params, ty, args, limit)
+            .map_or(Cow::Borrowed(ty), Cow::Owned)
+    };
     crate::lower::resolve_class_fields(db, class)
         .iter()
         .zip(&checked_class_tags(db, class).field_tags)
         .map(|((name, ty), tags)| TaggedField {
             name,
-            ty,
+            ty: at_args(ty),
             tags: stdlib_tags(db, tags),
         })
         .collect()
@@ -114,7 +127,7 @@ pub fn class_errors<'db>(
 ) -> Vec<(TextRange, TirTypeError)> {
     let data = baml_compiler2_hir::item_data::class_data(db, class);
     let source_map = baml_compiler2_hir::item_data::class_source_map(db, class);
-    let fields = tagged_fields(db, class);
+    let fields = tagged_fields(db, class, &[]);
     let spanned = || {
         fields
             .iter()
@@ -131,7 +144,7 @@ pub fn class_errors<'db>(
             "@baml.json.Flatten"
         };
         let mut report = |error| errors.push((span, error));
-        if !is_json_object(db, field.ty) {
+        if !is_json_object(db, &field.ty) {
             report(TirTypeError::JsonRestFieldType {
                 attribute,
                 field: field.name.clone(),
@@ -159,7 +172,7 @@ pub fn class_errors<'db>(
     if fields.iter().any(|field| field.tags.json_fallback) {
         let mut has_tag = false;
         for (field, span) in spanned().filter(|(field, _)| !field.is_rest()) {
-            if literal_of(db, field.ty).is_none() {
+            if literal_of(db, &field.ty).is_none() {
                 errors.push((
                     span,
                     TirTypeError::JsonFallbackFieldNotLiteral {
@@ -343,7 +356,7 @@ fn literals(
                 .as_deref()
                 .or(alias)
                 .unwrap_or(field.name.as_str());
-            Some((key.to_string(), literal_of(db, field.ty)?))
+            Some((key.to_string(), literal_of(db, &field.ty)?))
         })
         .collect()
 }
@@ -363,13 +376,13 @@ fn fallback_union_error(db: &dyn baml_compiler2_hir::Db, members: &[Ty]) -> Opti
             {
                 untagged.push(member);
             }
-            Ty::Class(head, _) => {
+            Ty::Class(head, args) => {
                 // A class this check can't see, one from a package served from
                 // its interface, is taken at its word.
                 let Some(DeclRef::Source(class)) = crate::layout::class_ref_of(db, head) else {
                     continue;
                 };
-                let fields = tagged_fields(db, class);
+                let fields = tagged_fields(db, class, args);
                 if !fields.iter().any(|field| field.tags.json_fallback) {
                     tagged.push((member, fields));
                 } else if fallback.is_none() {

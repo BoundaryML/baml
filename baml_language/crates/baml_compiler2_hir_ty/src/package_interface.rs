@@ -1374,7 +1374,7 @@ fn lower_class_export<'db>(
     // The checker's own resolution of the fields (in the class's frame and
     // bounds), so an exported row carries exactly the types the package
     // checked against.
-    let fields = crate::json_attrs::tagged_fields(db, class_loc)
+    let fields = crate::json_attrs::tagged_fields(db, class_loc, &[])
         .into_iter()
         .zip(&class_data.fields)
         .map(|(field, data)| {
@@ -1386,7 +1386,7 @@ fn lower_class_export<'db>(
                 json_flatten: field.tags.json_flatten,
                 json_fallback: field.tags.json_fallback,
             };
-            (field.name.clone(), field.ty.clone(), attrs)
+            (field.name.clone(), field.ty.into_owned(), attrs)
         })
         .collect();
 
