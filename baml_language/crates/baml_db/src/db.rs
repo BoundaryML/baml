@@ -1085,10 +1085,22 @@ impl ProjectDatabase {
             db.ensure_precompiled_stdlib(&interfaces);
         }
 
+        let mut files = HashMap::new();
+        for root in stdlib {
+            let name = root.self_name(self);
+            let mut copies = db.source_roots().into_iter();
+            let copy = copies.find(|copy| copy.self_name(&db) == name);
+            for &file in root.files(self) {
+                let mut copies = copy.iter().flat_map(|copy| copy.files(&db));
+                if let Some(&copy) = copies.find(|copy| copy.path(&db) == file.path(self)) {
+                    files.insert(file, copy);
+                }
+            }
+        }
+
         // Dependencies first: a package reaches more than any it depends on.
         roots.sort_by_key(|root| package_dependency_closure(self, *root).len());
         let mut copies: HashMap<SourceRoot, SourceRoot> = HashMap::new();
-        let mut files = HashMap::new();
         for root in roots {
             let directory = PathBuf::from(format!("<copy>/{}", copies.len()));
             // The stdlib's edges have no copy here: every new root gets them.

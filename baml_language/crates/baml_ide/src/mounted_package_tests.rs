@@ -427,6 +427,34 @@ fn a_workspace_item_that_uses_a_mounted_package_can_be_renamed() {
     assert!(rename_to("app").is_err(), "it would hide the package");
 }
 
+/// Two packages can declare at the same place in files with the same path.
+#[test]
+fn a_rename_to_a_package_with_a_same_placed_declaration_is_refused() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let library = db.workspace(Path::new("lib"));
+    db.file("lib/main.baml", "type A=int\nfunction f() -> int { 2 }");
+    let app = db
+        .add_source_root(baml_db::SourceRootSpec::new(
+            Path::new("app"),
+            baml_base::SourceRootKind::Workspace,
+        ))
+        .expect("a second root");
+    let name = baml_base::Name::new("dep");
+    db.add_dependency(
+        app,
+        baml_base::Dependency {
+            name,
+            root: library,
+        },
+    )
+    .expect("two roots");
+    let source = "class Foo { function f() -> int { 1 } }\nfunction g() -> int { dep.f() }";
+    let file = db.file("app/main.baml", source);
+    let got = rename(&db, file, inside(source, "Foo"), "dep");
+    assert!(got.is_err(), "{got:?}");
+}
+
 /// Rows the earlier tests never touched: an enum variant, an interface
 /// field, and a REQUIRED (bodyless) method.
 #[test]

@@ -31,13 +31,12 @@
 
 use std::{
     panic::{AssertUnwindSafe, resume_unwind},
-    path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     time::Duration,
 };
 
 use baml_base::{Name, SourceFile};
-use baml_compiler_diagnostics::Severity;
+use baml_compiler_diagnostics::{Diagnostic, Severity};
 use baml_compiler2_ast::{Expr, PropertySyntax, TemplateTag};
 use baml_compiler2_hir::{
     body::{BodyOwnerId, body, body_source_map},
@@ -312,6 +311,9 @@ fn check_result(
                 && let (Some((was, span)), Some((is, _))) = (old(None), new(None))
             {
                 let captured = captured(db, name, new_name, file, span);
+                let was: Vec<_> = (was.into_iter())
+                    .map(|it| it.map(|(file, token)| (edited_files[&file], token)))
+                    .collect();
                 if was != is {
                     return Err(captured);
                 }
@@ -325,11 +327,22 @@ fn check_result(
 
     if !added.is_empty() {
         // A program that already has errors may still be renamed in. Messages
-        // can quote the renamed name, so match errors by kind.
+        // can quote the renamed name, so match errors by kind and place.
+        let place = |error: &Diagnostic| {
+            let span = error.primary_span()?;
+            Some((span.file_id, usize::from(span.range.start())))
+        };
         for known in errors(db, &affected) {
-            if let Some(same) = added.iter().position(|error| error.id == known.id) {
-                added.remove(same);
-            }
+            let known_place = place(&known).and_then(|(id, at)| {
+                let mut files = edited_files.iter();
+                let (file, copy) = files.find(|(file, _)| file.file_id(db) == id)?;
+                let before =
+                    |span: &&Location| span.file == *file && usize::from(span.range.end()) <= at;
+                let edits = spans.iter().filter(before).count();
+                let at = at + edits * new_name.len() - edits * name.len();
+                Some((copy.file_id(edited), at))
+            });
+            added.retain(|error| error.id != known.id || place(error) != known_place);
         }
     }
     let Some(error) = added.first() else {
@@ -421,7 +434,7 @@ fn affected_files(
 /// Every declaration an expression names, each by the file and index of its
 /// name token, which a rename leaves alone (`None` if it has no source). Also
 /// where the expression is.
-type Reading = (Vec<Option<(PathBuf, TokenIdx)>>, TextRange);
+type Reading = (Vec<Option<(SourceFile, TokenIdx)>>, TextRange);
 
 /// The checker's reading of an expression, if it spells `only`.
 fn reading(
@@ -444,7 +457,13 @@ fn reading(
     {
         outer = lambda.scope;
     }
-    if let (ExprMetadataScope::ParameterDefault(_), BodyOwnerId::Function(func)) = (outer, owner) {
+    if let (ExprMetadataScope::ParameterDefault(scope), BodyOwnerId::Function(func)) =
+        (outer, owner)
+    {
+        // A lambda's parameter has no default: writing one is an error.
+        if opener(scope).is_some() {
+            return None;
+        }
         owner = BodyOwnerId::ParameterDefaults(func);
     }
     let body = body(db, owner);
@@ -522,7 +541,7 @@ fn reading(
     let declarations = targets.into_iter().map(|target| {
         let Location { file, range } = target_definition(db, target?)?;
         let token = find_token_at_offset(db, file, range.start())?;
-        Some((file.path(db).as_path().to_path_buf(), token.idx()))
+        Some((file, token.idx()))
     });
     let span = body_source_map(db, owner)?.expr_span(key.expr);
     Some((declarations.collect(), span))
@@ -1617,6 +1636,11 @@ function go() -> string { takes(fmt) }
 => string | `string` already | the language reads its own types first
 class <[CURSOR]Foo { a: int }
 function f(x: Foo | int) -> bool { x is Foo }
+=> pad | test.baml:4 | an error it fixes does not hide the same error elsewhere
+function fmt(v: string, <[CURSOR]prefix: string = "[") -> string { prefix + v }
+function takes_prefix(r: (v: string, prefix?: string) -> string throws never) -> string { r("a") }
+function takes_pad(r: (v: string, pad?: string) -> string throws never) -> string { r("a") }
+function go() -> string { takes_prefix(fmt) + takes_pad(fmt) }
 => default | test.baml:3 | the language reads `default` first
 const <[CURSOR]K: P = P { };
 interface I { function m(self) -> int throws never { 1 } }
@@ -1666,6 +1690,8 @@ function f() -> string { hello`<${let <[CURSOR]x = "Hi";}${x}>` }
 => name | OK | the tag's name is not seen outside its template, or in an untagged one
 const <[CURSOR]x: string = "Hi";
 function f() -> string { x + `<${x}>` + hello`<${1}>` }
+=> x | OK | a lambda's parameter default, which is an error already
+function f() -> int { let <[CURSOR]seed = 1; let g = (x: int = seed) -> int { x }; g() }
 => g | OK | an error that was already there does not matter
 function <[CURSOR]f() -> int { "no" }"#,
         );
