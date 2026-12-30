@@ -400,7 +400,7 @@ impl fmt::Display for ConcreteMediaKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
 pub enum Literal {
     Int(i64),
     Bigint(
@@ -413,6 +413,20 @@ pub enum Literal {
     Float(String),
     String(String),
     Bool(bool),
+}
+
+/// As derived, except that a bigint feeds bytes that do not depend on the
+/// target: its own `Hash` feeds digits as wide as a pointer.
+impl std::hash::Hash for Literal {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Literal::Int(value) => value.hash(state),
+            Literal::Bigint(value) => value.to_signed_bytes_le().hash(state),
+            Literal::Float(text) | Literal::String(text) => text.hash(state),
+            Literal::Bool(value) => value.hash(state),
+        }
+    }
 }
 
 impl Literal {
