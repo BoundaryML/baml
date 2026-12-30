@@ -6,8 +6,8 @@ use baml_bcu::{
     FuncId, FuncKey, LocalClassDecl, LocalFunc, LocalTypeDecl, TypeDefId,
     mir::{
         AggregateKind, BasicBlock, BinOp, BuiltinKind, Constant, Local, MirFunction,
-        MirFunctionBody, MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue, Statement,
-        StatementKind, Terminator, TyTemplate, UnaryOp,
+        MirFunctionBody, MirFunctionKind, Operand, OptLevel, Place, RuntimeInterface, RuntimeTy,
+        Rvalue, Statement, StatementKind, Terminator, TyTemplate, UnaryOp,
     },
 };
 use baml_type::{Freshness, Literal, WireName};
@@ -1639,5 +1639,76 @@ fn dead_store_bitset_liveness_across_word_boundaries_and_unwind() {
     assert!(
         has_const(444),
         "store at bit 128 live along unwind edge must be preserved"
+    );
+}
+
+#[test]
+fn field_types_reduce_projections_inside_type_arguments() {
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
+    let has_item = module
+        .type_defs
+        .push_local(type_def("HasItem", interface(vec![], vec![])));
+    let [bag, empty] =
+        ["Bag", "Empty"].map(|n| module.type_defs.push_local(type_def(n, class(&[]))));
+    // `Holder<T> { value: T[] }`
+    let holder = module.type_defs.push_local(type_def(
+        "Holder",
+        class_with(
+            &[(
+                "value",
+                RuntimeTy::Unknown,
+                TyTemplate::List(Box::new(TyTemplate::TypeArgRef(0))),
+            )],
+            1,
+            None,
+        ),
+    ));
+
+    // `implements HasItem for Bag { type Item = string }`
+    let mut item_rule = impl_rule(has_item, class_ty(bag), vec![], &[]);
+    item_rule.interface_assoc = vec![(Name::new("Item"), TyTemplate::String)];
+    module.impl_rules.push(item_rule);
+
+    // Narrows the field of a `Holder<(base as HasItem).Item[]>` to `string[][]`.
+    let build = |base: TypeDefId| {
+        let argument = list(RuntimeTy::AssociatedTypeProjection {
+            base: Box::new(class_rt(base)),
+            interface: Box::new(RuntimeInterface::new(has_item, Box::new([]), Box::new([]))),
+            member: Name::new("Item"),
+        });
+        body(
+            vec![
+                tmp(RuntimeTy::Int),
+                named("h", RuntimeTy::Class(holder, Box::new([argument]))),
+                named("xs", list(list(RuntimeTy::String))),
+            ],
+            vec![block(
+                0,
+                vec![
+                    assign(2, Rvalue::Narrow(Operand::Copy(field(local(1), 0)))),
+                    assign(0, Rvalue::Len(local(2))),
+                ],
+                Terminator::Return,
+            )],
+        )
+    };
+    push_free_fns(
+        &mut module,
+        [("of_bag", 1, build(bag)), ("of_empty", 1, build(empty))],
+    );
+    let module = module.finish().unwrap();
+    let program = link_and_optimize(&meta, &module, OptLevel::Two);
+
+    let narrows = |id| count_values(func_body(&program, id), |v| matches!(v, Rvalue::Narrow(_)));
+    assert_eq!(
+        narrows(0),
+        0,
+        "`(Bag as HasItem).Item` is `string`, so the field already has the type"
+    );
+    assert_eq!(
+        narrows(1),
+        1,
+        "`Empty` binds no `Item`, so the type of the field is not known"
     );
 }

@@ -17,8 +17,8 @@ use baml_bcu::{
     mir::{
         BlockId, BuiltinKind, CallLayout, CellId, Constant, InlineCallee, InlineScope,
         InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
-        MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue,
-        Statement, StatementKind, SyntheticKind, Terminator, TyTemplate, inline_scope_chain,
+        MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind,
+        SyntheticKind, Terminator, TyTemplate, inline_scope_chain,
         memory::{for_each_statement_template_mut, for_each_terminator_template_mut},
         passes::inline::{
             Argument, Binding, Callable, KnownClosure, argument_local, bind_arguments, body_cost,
@@ -966,11 +966,7 @@ fn resolve_callee_local_types(
 ///   `param.name()` (protecting against compacted synthetic effect parameters).
 /// - Otherwise falls back to name lookup only if `param.name()` appears uniquely
 ///   in `param_names`.
-fn param_slot(
-    param: &ParamTy,
-    param_names: &[String],
-    args_len: usize,
-) -> Option<usize> {
+fn param_slot(param: &ParamTy, param_names: &[String], args_len: usize) -> Option<usize> {
     if param.is_scoped() {
         return None;
     }

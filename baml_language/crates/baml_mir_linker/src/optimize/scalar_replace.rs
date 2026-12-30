@@ -13,12 +13,12 @@ use baml_bcu::{
     LocalClassDecl, LocalGlobal, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
         CellId, Constant, Declared, MirFunctionBody, Operand, OperandKind, Place, RealizedTy,
-        RuntimeInterface, RuntimeTy, Rvalue, StatementKind, TyTemplate,
+        RuntimeInterface, RuntimeTy, Rvalue, StatementKind,
         passes::scalar_replace::{self, Instance, InstanceTypes},
     },
 };
 use baml_type::{
-    Freshness, Interface, Literal, ParamTy, RuntimeFunctionParamTy, Ty,
+    Freshness, Interface, Literal, ParamTy, Ty,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use rustc_hash::FxHashSet;

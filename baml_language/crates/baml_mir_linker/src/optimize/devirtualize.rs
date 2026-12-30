@@ -22,8 +22,8 @@ use baml_bcu::{
     FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
         AggregateKind, BlockId, CallLayout, Constant, ImplRule, Local, LocalDecl, MirFunction,
-        MirFunctionBody, MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy, Rvalue, Statement,
-        StatementKind, Terminator, TyTemplate, TyTemplateInterface,
+        MirFunctionBody, MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy,
+        Rvalue, Statement, StatementKind, Terminator, TyTemplate, TyTemplateInterface,
     },
 };
 use baml_type::Literal;
@@ -438,7 +438,11 @@ impl<'a> ImplIndex<'a> {
         let ground = |ty: &RuntimeTy| RealizedTy::try_from(ty).ok();
         let (Some(base), Some(args), Some(assoc)) = (
             ground(base),
-            interface.generics.iter().map(ground).collect::<Option<Vec<_>>>(),
+            interface
+                .generics
+                .iter()
+                .map(ground)
+                .collect::<Option<Vec<_>>>(),
             interface
                 .associated_types
                 .iter()
