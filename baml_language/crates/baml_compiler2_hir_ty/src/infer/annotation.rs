@@ -86,8 +86,7 @@ impl<'db> InferenceContext<'db> {
     /// `instantiation_args` instead.
     pub(super) fn lower_body_annotation(&mut self, type_ref: BodyTypeRefId) -> Ty {
         if let Some(cached) = self.annotation_cache.get_mut(&type_ref) {
-            if self.silent_probe_depth == 0 && !cached.diags_emitted {
-                cached.diags_emitted = true;
+            if self.silent_probe_depth == 0 {
                 self.journals
                     .pending_diags
                     .extend(std::mem::take(&mut cached.diags));
@@ -126,15 +125,13 @@ impl<'db> InferenceContext<'db> {
         } else {
             self.check_body_type_ref_wf(type_ref, &lowered);
         }
-        let in_probe = self.silent_probe_depth > 0;
         let cached = CachedAnnotation {
             ty: instantiated.clone(),
-            diags: if in_probe {
+            diags: if self.silent_probe_depth > 0 {
                 self.journals.pending_diags.split_off(diags_start)
             } else {
                 Vec::new()
             },
-            diags_emitted: !in_probe,
         };
         self.annotation_cache.insert(type_ref, cached);
         instantiated

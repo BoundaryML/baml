@@ -44,11 +44,9 @@ impl<'db> InferenceContext<'db> {
             // `<T as IntoIterator>::Item`): `lower_to_runtime` dispatches it
             // per receiver. An open collection is not judged here.
             let collection = self.table.resolve_completely(collection);
-            if let Ok(collection) = ClosedTy::try_from(&collection) {
-                let canonical = self.canonicalize_unions(&collection);
-                if !self.cached_subtype(&canonical, &iterable.existential()) {
-                    return Ty::error();
-                }
+            if !collection.has_infer() && !self.cached_subtype(&collection, &iterable.existential())
+            {
+                return Ty::error();
             }
         }
         // A projection has one base. A loop over a union of collections runs
@@ -63,7 +61,7 @@ impl<'db> InferenceContext<'db> {
 
     /// The collections a loop over `collection` may iterate: the members of
     /// a union, an alias of one expanded, else `collection` itself.
-    pub(super) fn iterated_members(&mut self, collection: &Ty) -> Vec<Ty> {
+    fn iterated_members(&mut self, collection: &Ty) -> Vec<Ty> {
         let resolved = self.table.resolve_completely(collection);
         let expanded = self.expand_alias_ty(&resolved);
         match expanded.kind() {
@@ -242,24 +240,11 @@ impl<'db> InferenceContext<'db> {
         // `Error` fill so the failure does not cascade.
         if let Some(param) = self.table.escaping_scoped_param(var, &solution) {
             let offending = ground
-                .lowers
                 .iter()
-                .chain(&ground.uppers)
-                .find(|bound| self.table.escaping_scoped_param(var, &bound.ty).is_some())
-                .cloned();
-            match offending {
-                Some(unify::Bound {
-                    ty,
-                    anchor: Some(at),
-                }) => {
-                    self.report_scoped_type_escape(at, &param, &ty, ScopedTypeEscapeKind::Inferred);
-                }
-                Some(unify::Bound { ty, anchor: None }) => {
-                    self.journals.anchorless_escapes.push((param, ty));
-                }
-                None => self.journals.anchorless_escapes.push((param, solution)),
-            }
-            self.refuse_with_error_fill(var);
+                .find(|bound| self.table.escaping_scoped_param(var, &bound.ty).is_some());
+            let (ty, anchor) =
+                offending.map_or((&solution, None), |bound| (&bound.ty, bound.anchor));
+            self.refuse_scoped_escape(var, param, ty, anchor);
             return true;
         }
         self.table.solve(var, solution);
@@ -299,7 +284,7 @@ impl<'db> InferenceContext<'db> {
     /// The meet of a class's ground upper bounds: the MINIMUM one, when it
     /// exists (BAML has no intersections, so incomparable uppers have no
     /// representable meet).
-    pub(super) fn minimum_upper(&self, uppers: &[Ty]) -> Option<Ty> {
+    fn minimum_upper(&self, uppers: &[Ty]) -> Option<Ty> {
         uppers
             .iter()
             .find(|candidate| {
@@ -332,11 +317,7 @@ impl<'db> InferenceContext<'db> {
             let (ground, _) = self.split_bounds(&bounds);
             if ground.lowers.is_empty()
                 || ground.uppers.is_empty()
-                || ground
-                    .lowers
-                    .iter()
-                    .chain(&ground.uppers)
-                    .any(|bound| bound.ty.has_error())
+                || ground.iter().any(|bound| bound.ty.has_error())
             {
                 continue;
             }
@@ -370,7 +351,7 @@ impl<'db> InferenceContext<'db> {
     /// The JOIN of a class's ground lower bounds under its ground `uppers`,
     /// or `None` when the lowers have no common candidate (BAML forms no
     /// union join here). `lowers` must not be empty.
-    pub(super) fn lowers_join(&mut self, lowers: &[Ty], uppers: &[Ty]) -> Option<Ty> {
+    pub(super) fn lowers_join(&self, lowers: &[Ty], uppers: &[Ty]) -> Option<Ty> {
         debug_assert!(!lowers.is_empty(), "a join needs a lower bound");
         // The MAXIMUM lower is the join when one exists, TS's
         // best-common-supertype. Raw candidates come first, so an exact
@@ -553,25 +534,18 @@ impl<'db> InferenceContext<'db> {
     /// The name of the parameter whose function type carries `effect` in
     /// throws position - the callback a synthetic effect param belongs to.
     pub(super) fn callback_param_for_effect(
-        &mut self,
+        &self,
         effect: &baml_type::ParamTy,
     ) -> Option<baml_type::Name> {
         let function = self.owner_function()?;
         let data = baml_compiler2_hir::item_data::function_data(self.db, function);
-        let param_tys = self.param_tys.clone();
-        for (index, param_ty) in param_tys.iter().enumerate() {
-            let resolved = self.table.resolve_completely(param_ty);
-            let Some(callback) = self.callback_root_fn(&resolved) else {
-                continue;
-            };
-            let InferTy::Function { throws, .. } = callback.kind() else {
-                unreachable!("callback_root_fn returns a function type")
-            };
-            if matches!(throws.kind(), InferTy::TypeVar(p) if p == effect) {
-                return data.params.get(index).map(|param| param.name.clone());
-            }
-        }
-        None
+        let index = self.param_tys.iter().position(|param_ty| {
+            self.callback_root_fn(param_ty).is_some_and(|callback| {
+                matches!(callback.kind(), InferTy::Function { throws, .. }
+                    if matches!(throws.kind(), InferTy::TypeVar(p) if p == effect))
+            })
+        })?;
+        data.params.get(index).map(|param| param.name.clone())
     }
 
     /// Every local value name in the expression's lexical scope and its

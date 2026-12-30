@@ -152,8 +152,8 @@ struct DeferredAnnotationWf {
 /// them exactly once.
 struct CachedAnnotation<'db> {
     ty: Ty,
+    /// Not reported yet.
     diags: Vec<PendingDiag<'db>>,
-    diags_emitted: bool,
 }
 
 /// The generic parameters, bounds, and body of a resolved type alias.
@@ -1338,8 +1338,7 @@ struct InferenceContext<'db> {
     /// dependency closure).
     owner_file: baml_base::SourceFile,
     /// The enclosing scope's PLAIN bound env for the written-type
-    /// well-formedness judgment on body annotations, built lazily like
-    /// the overlap aliases.
+    /// well-formedness judgment on body annotations, built on first use.
     wf_scope_env:
         std::cell::OnceCell<rustc_hash::FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>>,
     /// A binding's runtime operand can be reached by more than one inference

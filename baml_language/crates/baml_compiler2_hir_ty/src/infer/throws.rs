@@ -445,11 +445,11 @@ impl<'db> InferenceContext<'db> {
         if !resolved.has_infer() {
             return resolved;
         }
-        // BUG: a class can also be open here WITH evidence. An explicit type
+        // A class can also be open here WITH evidence: an explicit type
         // parameter in throws position that takes two unrelated lower bounds
-        // (`run2(a, b)`, `a` throwing `A` and `b` throwing `B`) has no join,
-        // so it stays open, reads as `never` here, and is erased at finish
-        // with no diagnostic. It needs a ruling: the union, or an error.
+        // (`run2(a, b)`, `a` throwing `A` and `b` throwing `B`) has no join.
+        // The call reports the disagreement. Whether it should take the
+        // union instead needs a ruling.
         let InferTy::Union(members) = resolved.kind() else {
             return Ty::never();
         };
@@ -469,17 +469,15 @@ impl<'db> InferenceContext<'db> {
     /// that finish would deposit later, and commit nothing. Returns whether
     /// anything progressed.
     fn force_classes_naming(&mut self, ty: &Ty) -> bool {
-        let mut named = Vec::new();
-        collect_infer_vars(ty, &mut named);
+        let named = self.table.open_roots_in(ty);
         let mut progressed = false;
         for (var, bounds) in self.table.unsolved_bounded_vars() {
             if named.contains(&var) {
                 continue;
             }
-            let names_one = bounds.lowers.iter().chain(&bounds.uppers).any(|bound| {
-                let mut in_bound = Vec::new();
-                collect_infer_vars(&self.table.resolve_completely(&bound.ty), &mut in_bound);
-                in_bound.iter().any(|var| named.contains(var))
+            let names_one = bounds.iter().any(|bound| {
+                let in_bound = self.table.open_roots_in(&bound.ty);
+                in_bound.iter().any(|root| named.contains(root))
             });
             if names_one && self.try_solve_bounded_var(var, &bounds) {
                 progressed = true;

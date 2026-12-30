@@ -267,7 +267,7 @@ pub struct Bound {
 /// Sub-constraint evidence accumulated on an unsolved variable's class:
 /// lower bounds are values flowing INTO the variable, upper bounds are
 /// contexts it flows into. Resolution derives the solution from these
-/// (widen fresh lowers, lowers must agree, checked against the uppers).
+/// (the maximum lower, checked against the uppers).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VarBounds {
     pub lowers: Vec<Bound>,
@@ -309,8 +309,8 @@ pub struct InferenceTable {
     /// walk opens and closes scopes symmetrically inside any probe.
     universe: u32,
     /// The depth each scoped parameter was bound at, by parameter index.
-    /// Append-only (a statement binds its parameter once), so it needs no
-    /// rollback either.
+    /// It needs no rollback either: a probe closes the scopes it opens, and
+    /// a closed parameter stays registered at a depth nothing reaches.
     scoped_params: FxHashMap<u32, u32>,
 }
 
@@ -569,8 +569,8 @@ impl InferenceTable {
     }
 
     /// Substitutes every solved variable in `ty`, at any depth. Unresolved
-    /// variables remain as `Infer` nodes (`resolve_all` at finalization is
-    /// what forbids them).
+    /// variables remain as `Infer` nodes (finalization is what
+    /// replaces them).
     pub fn resolve_completely(&mut self, ty: &Ty) -> Ty {
         if !ty.has_infer() {
             return ty.clone();
@@ -703,7 +703,7 @@ impl InferenceTable {
     /// anchor. A var-var union keeps the shallower depth for the same
     /// reason. Universes only differ while some binding is open, so the
     /// walk is skipped otherwise.
-    pub fn generalize_into(&mut self, var: InferVar, ty: &Ty) {
+    fn generalize_into(&mut self, var: InferVar, ty: &Ty) {
         if self.scoped_params.is_empty() {
             return;
         }

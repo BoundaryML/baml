@@ -330,7 +330,7 @@ impl<'db> InferenceContext<'db> {
                     closed.len() < 2
                         || !self.cached_subtype(
                             source,
-                            closed_union.get_or_insert_with(|| union_of_tys(&self.facts, &closed)),
+                            closed_union.get_or_insert_with(|| self.union_of(&closed)),
                         )
                 })
                 .collect();
@@ -464,23 +464,15 @@ impl<'db> InferenceContext<'db> {
     /// the commitment a ground `unknown` demand makes on an empty
     /// container literal's slots. Ordinary inference vars are untouched.
     fn commit_establishments_to_unknown(&mut self, ty: &Ty) {
-        if !ty.has_infer() {
-            return;
-        }
-        let resolved = self.table.shallow_resolve(ty);
-        if let InferTy::InferVar { var, .. } = resolved.kind() {
+        for root in self.table.open_roots_in(ty) {
             if self
                 .table
-                .unsolved_policy(*var)
+                .unsolved_policy(root)
                 .is_some_and(unify::VarPolicy::absorbs_unknown)
             {
-                self.table.solve(*var, Ty::intern(InferTy::Unknown));
+                self.table.solve(root, Ty::intern(InferTy::Unknown));
             }
-            return;
         }
-        baml_type::interned::for_each_child(resolved.kind(), |child| {
-            self.commit_establishments_to_unknown(child);
-        });
     }
 
     /// One invariant piece of a decayed Sub: SEMANTIC equality. A ground
@@ -490,7 +482,7 @@ impl<'db> InferenceContext<'db> {
     /// mismatch whose two sides finalize to the same type. A pair carrying
     /// variables descends, so that every ground piece in it gets the same
     /// verdict, down to the variables the table solves.
-    pub(super) fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
+    fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
         let mut a = self.table.resolve_completely(a);
         let mut b = self.table.resolve_completely(b);
         if !a.has_infer() && !b.has_infer() {
@@ -614,7 +606,7 @@ impl<'db> InferenceContext<'db> {
     /// through a `push` inside the block). Reported at the current anchor
     /// (E0172); the variable takes the `Error` fill so the failure does not
     /// cascade into an unresolved-type report.
-    pub(super) fn reject_scoped_escape_into_var(
+    fn reject_scoped_escape_into_var(
         &mut self,
         var: baml_type::interned::InferVar,
         ty: &Ty,
@@ -622,7 +614,20 @@ impl<'db> InferenceContext<'db> {
         let Some(param) = self.table.escaping_scoped_param(var, ty) else {
             return false;
         };
-        match self.obligation_anchor {
+        self.refuse_scoped_escape(var, param, ty, self.obligation_anchor);
+        true
+    }
+
+    /// Reports `ty` carrying `param` out of its block into `var`'s class,
+    /// and fills the class with `Error`.
+    pub(super) fn refuse_scoped_escape(
+        &mut self,
+        var: baml_type::interned::InferVar,
+        param: baml_type::ParamTy,
+        ty: &Ty,
+        anchor: Option<ExprId>,
+    ) {
+        match anchor {
             Some(at) => {
                 self.report_scoped_type_escape(at, &param, ty, ScopedTypeEscapeKind::Inferred);
             }
@@ -632,7 +637,6 @@ impl<'db> InferenceContext<'db> {
             None => self.journals.anchorless_escapes.push((param, ty.clone())),
         }
         self.refuse_with_error_fill(var);
-        true
     }
 
     pub(super) fn cached_equivalent(&self, a: &Ty, b: &Ty) -> bool {
@@ -666,7 +670,7 @@ impl<'db> InferenceContext<'db> {
     /// var-free input (the normalizer's invariant), so a var-containing
     /// join stays syntactic until resolution - the finalize pass
     /// re-canonicalizes once every variable is solved or ruled an error.
-    pub(super) fn union_of(&mut self, members: &[Ty]) -> Ty {
+    pub(super) fn union_of(&self, members: &[Ty]) -> Ty {
         union_of_tys(&self.facts, members)
     }
 
@@ -676,7 +680,7 @@ impl<'db> InferenceContext<'db> {
     /// binding site still needs it: `if c { 1 } else { 2 }` is the fresh
     /// `1 | 2`, widening to `int` at a binding - while `true | false`
     /// collapses to `bool` here, where freshness no longer matters).
-    pub(super) fn join(&mut self, members: &[Ty]) -> Ty {
+    pub(super) fn join(&self, members: &[Ty]) -> Ty {
         // Collect literal witnesses by freshness (top-level members and
         // one union layer - the shapes arm joins produce). A value with
         // a RIGID witness stays rigid: TS's union-widening rule (a
@@ -718,7 +722,7 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    pub(super) fn join_return_candidates(&mut self, candidates: &[Ty]) -> Ty {
+    pub(super) fn join_return_candidates(&self, candidates: &[Ty]) -> Ty {
         let members: Vec<Ty> = candidates
             .iter()
             .filter(|candidate| !matches!(candidate.kind(), InferTy::Never))
@@ -733,7 +737,7 @@ impl<'db> InferenceContext<'db> {
 
     /// `ty` with every literal type in it, fresh or not, widened to its base,
     /// seen through an alias; `ty` itself when it has none.
-    pub(super) fn widen_literals(&mut self, ty: &Ty) -> Ty {
+    pub(super) fn widen_literals(&self, ty: &Ty) -> Ty {
         let expanded = self.expand_alias_ty(ty);
         let members = top_members(&expanded);
         if members.iter().all(|member| member.literal_base().is_none()) {
@@ -746,7 +750,7 @@ impl<'db> InferenceContext<'db> {
     /// Fresh literals widen to their base (a primitive, or the enum of a
     /// variant) at binding sites and joins; a union of fresh literals widens member-wise and
     /// re-canonicalizes (`1 | 2` at a binding is `int`).
-    pub(super) fn widen_fresh(&mut self, ty: &Ty) -> Ty {
+    pub(super) fn widen_fresh(&self, ty: &Ty) -> Ty {
         match ty.kind() {
             InferTy::Union(members) if members.iter().any(Ty::is_fresh_literal) => {
                 let widened: Vec<Ty> = members.iter().map(widen_fresh_literal).collect();

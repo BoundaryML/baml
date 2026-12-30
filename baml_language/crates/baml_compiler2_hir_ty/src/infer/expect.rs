@@ -25,9 +25,9 @@ impl<'db> InferenceContext<'db> {
     /// function arms remain ambiguous and provide no context. The traversal is
     /// fuel-bounded because recursive aliases are valid types but cannot offer
     /// a finite unique callback shape.
-    pub(super) fn callback_root_fn(&mut self, ty: &Ty) -> Option<Ty> {
+    pub(super) fn callback_root_fn(&self, ty: &Ty) -> Option<Ty> {
         fn collect(
-            this: &mut InferenceContext<'_>,
+            this: &InferenceContext<'_>,
             ty: &Ty,
             callback: &mut Option<Ty>,
             fuel: u8,

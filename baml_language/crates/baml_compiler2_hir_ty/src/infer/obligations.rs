@@ -164,11 +164,9 @@ enum Stall {
 /// A registered obligation and what its last attempt learned about it.
 pub(super) struct Pending {
     obligation: Obligation,
-    /// Why the last attempt left it pending, or `None` before its first.
-    /// Settling treats `None` as undecided rather than ambiguous: a goal
-    /// registered after the fixpoint's last round was never asked, so
-    /// nothing observed more than one candidate for it.
-    stall: Option<Stall>,
+    /// Why the last attempt left it pending. A goal not asked yet is
+    /// [`Stall::Unresolved`]: nothing observed more than one candidate for it.
+    stall: Stall,
 }
 
 /// The generic arguments and associated-type pins of one interface
@@ -237,9 +235,7 @@ impl<'db> InferenceContext<'db> {
         }
         let bounds = self.table.var_bounds(root);
         bounds
-            .lowers
             .iter()
-            .chain(&bounds.uppers)
             .any(|bound| self.has_structure_operator(&bound.ty, visiting))
     }
 
@@ -265,7 +261,7 @@ impl<'db> InferenceContext<'db> {
         // between the receiver and its producer. Demand those dependencies
         // before committing their aliases; the root guard breaks cycles
         // such as a reduce accumulator bounded by its own callback output.
-        for bound in bounds.lowers.iter().chain(&bounds.uppers) {
+        for bound in bounds.iter() {
             if self.has_structure_operator(&bound.ty, &mut rustc_hash::FxHashSet::default()) {
                 self.resolve_structure_operand(&bound.ty, visiting);
             }
@@ -293,7 +289,7 @@ impl<'db> InferenceContext<'db> {
     pub(super) fn register_obligation(&mut self, obligation: Obligation) {
         self.journals.obligations.push(Pending {
             obligation,
-            stall: None,
+            stall: Stall::Unresolved,
         });
     }
 
@@ -305,10 +301,10 @@ impl<'db> InferenceContext<'db> {
         for Pending { obligation, .. } in pending {
             match self.attempt(&obligation) {
                 Ok(()) => progressed = true,
-                Err(stall) => self.journals.obligations.push(Pending {
-                    obligation,
-                    stall: Some(stall),
-                }),
+                Err(stall) => self
+                    .journals
+                    .obligations
+                    .push(Pending { obligation, stall }),
             }
         }
         progressed
@@ -803,7 +799,7 @@ impl<'db> InferenceContext<'db> {
                         required_for,
                         ..
                     },
-                    Some(Stall::Ambiguous),
+                    Stall::Ambiguous,
                 ) => {
                     let ty = self.table.resolve_completely(&ty);
                     let interface = self.resolve_interface_ref(&interface);
@@ -817,7 +813,7 @@ impl<'db> InferenceContext<'db> {
                         required_for,
                     });
                 }
-                (Obligation::Implements { .. }, Some(Stall::Unresolved) | None) => {}
+                (Obligation::Implements { .. }, Stall::Unresolved) => {}
             }
         }
     }
@@ -981,36 +977,38 @@ impl<'db> InferenceContext<'db> {
         // explicit impls so cross-interface collisions (e.g. explicit
         // `audit.MyCheck` + default `validate.Check`) are never silently
         // shadowed on partially-inferred receivers like `Box<?0>`.
-        let compare_root = matches!(receiver.kind(), InferTy::Tuple(_))
-            .then(|| crate::impls::compare_interface_root(self.db))
-            .flatten();
-        let mut defaults: Vec<_> = crate::impls::direct_default_impl_roots(self.db, self.viewer())
-            .into_iter()
-            .chain(compare_root)
-            .filter(|interface| {
-                !explicit.as_ref().is_ok_and(|(facts, _)| {
-                    facts.interface.name == interface.name
-                        || crate::impls::interface_requires(
-                            self.db,
-                            &facts.interface,
-                            interface,
-                            receiver,
-                            8,
-                        )
+        // `Compare` has one for tuples alone.
+        let mut defaults: Vec<_> =
+            crate::impls::visible_default_interface_candidates(self.db, self.viewer())
+                .into_iter()
+                .filter(|interface| {
+                    matches!(receiver.kind(), InferTy::Tuple(_))
+                        || !crate::impls::is_compare_interface(self.db, &interface.name)
                 })
-            })
-            .filter_map(|interface| {
-                crate::method_resolution::member_on_interface(
-                    self.db,
-                    &self.facts,
-                    &interface,
-                    receiver,
-                    name,
-                    false,
-                )
-                .map(|member| (interface, member))
-            })
-            .collect();
+                .filter(|interface| {
+                    !explicit.as_ref().is_ok_and(|(facts, _)| {
+                        facts.interface.name == interface.name
+                            || crate::impls::interface_requires(
+                                self.db,
+                                &facts.interface,
+                                interface,
+                                receiver,
+                                8,
+                            )
+                    })
+                })
+                .filter_map(|interface| {
+                    crate::method_resolution::member_on_interface(
+                        self.db,
+                        &self.facts,
+                        &interface,
+                        receiver,
+                        name,
+                        false,
+                    )
+                    .map(|member| (interface, member))
+                })
+                .collect();
         let member = match (explicit, defaults.pop()) {
             (Ok((facts, (member, instantiation))), None) => {
                 let required_for = [RequiredFor {
