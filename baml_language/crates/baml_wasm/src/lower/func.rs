@@ -9,7 +9,7 @@ use baml_bcu::{
     },
 };
 use baml_native_plan::{
-    patterns::{count_all_local_non_drop_mentions, match_plain_spawn_with_counts},
+    patterns::{count_all_local_mentions, match_plain_spawn_with_counts},
     reach::{CallValAbi, CompiledFuncSpec},
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
@@ -921,8 +921,8 @@ impl FnCx<'_, '_> {
             self.sync_handling(mir_bb.handling);
             self.unwind = self.validate_unwind(mir_bb.unwind)?;
             let plain_spawn = if matches!(mir_bb.terminator, Some(MirTerminator::Spawn { .. })) {
-                let counts = local_mention_counts
-                    .get_or_insert_with(|| count_all_local_non_drop_mentions(self.body));
+                let counts =
+                    local_mention_counts.get_or_insert_with(|| count_all_local_mentions(self.body));
                 match_plain_spawn_with_counts(
                     self.m.program,
                     self.m.reach,
@@ -1021,7 +1021,7 @@ impl FnCx<'_, '_> {
                     ],
                 )?;
             }
-            StatementKind::Drop(_) | StatementKind::Nop => {}
+            StatementKind::Nop => {}
             StatementKind::Intrinsic { op, args } => match op {
                 IntrinsicOp::BindType { slot, .. } => {
                     let Some(first) = args.first() else {

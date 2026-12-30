@@ -18,8 +18,8 @@ use baml_bcu::{
     mir::{
         AggregateKind, AllocHeapOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
         InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
-        MirVisitor, Operand, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
-        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        MirVisitor, Operand, Place, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind,
+        SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
@@ -2761,15 +2761,6 @@ struct LocalThrows<'r> {
 }
 
 impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
-    /// A dropped place is not read.
-    fn visit_place(&mut self, place: &'m Place, use_: PlaceUse) -> ControlFlow<()> {
-        if use_ == PlaceUse::Drop {
-            ControlFlow::Continue(())
-        } else {
-            self.super_place(place, use_)
-        }
-    }
-
     /// An index can be out of bounds.
     fn visit_local(&mut self, _local: &Local, use_: LocalUse) -> ControlFlow<()> {
         if use_ == LocalUse::Index {

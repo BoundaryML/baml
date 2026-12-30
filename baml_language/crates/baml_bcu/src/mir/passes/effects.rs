@@ -379,7 +379,6 @@ impl Facts {
                 op: crate::mir::IntrinsicOp::KeepAlive,
                 ..
             }
-            | StatementKind::Drop(_)
             | StatementKind::Nop => {}
             // Aliasing writes may invalidate both a container and references
             // obtained through it. Do not try to infer disjointness here.
@@ -695,9 +694,6 @@ impl Analysis {
                     .map(|statement| {
                         let safe = match &statement.kind {
                             StatementKind::Assign { value, .. } => facts.can_discard(value, body),
-                            StatementKind::Drop(place) => {
-                                facts.can_discard(&Rvalue::Use(Operand::Copy(place.clone())), body)
-                            }
                             _ => false,
                         };
                         facts.statement(&statement.kind, body);
@@ -707,30 +703,6 @@ impl Analysis {
             })
             .collect();
         Self { discardable }
-    }
-}
-
-/// A local read used only to discard its result has no effect itself. Removing
-/// these sinks lets DCE reconsider their producers; potentially trapping
-/// producers will get an explicit discard again in `eliminate_dead_locals`.
-pub fn remove_trivial_drops(body: &mut MirFunctionBody, model: memory::ClobberModel) {
-    if !body.blocks.iter().any(|block| {
-        block
-            .statements
-            .iter()
-            .any(|stmt| matches!(stmt.kind, StatementKind::Drop(_)))
-    }) {
-        return;
-    }
-    let analysis = Analysis::new(body, model);
-    for block in &mut body.blocks {
-        let mut index = 0;
-        block.statements.retain(|statement| {
-            let remove = matches!(statement.kind, StatementKind::Drop(_))
-                && analysis.discardable[block.id.0][index];
-            index += 1;
-            !remove
-        });
     }
 }
 

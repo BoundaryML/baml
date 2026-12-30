@@ -305,11 +305,6 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
                 out.order = true;
             }
         }
-        // A destructor runs arbitrary code.
-        StatementKind::Drop(_) => {
-            out.heap = true;
-            out.order = true;
-        }
         // The slot now points at a different cell: both change.
         StatementKind::FreshCell { local, .. } => {
             out.locals.insert(*local);

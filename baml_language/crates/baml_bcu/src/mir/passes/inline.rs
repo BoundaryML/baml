@@ -500,8 +500,7 @@ pub fn body_cost(
                         return None;
                     }
                 }
-                StatementKind::Drop(_)
-                | StatementKind::VirtualFieldStore { .. }
+                StatementKind::VirtualFieldStore { .. }
                 | StatementKind::StoreGlobal { .. }
                 | StatementKind::Nop => {}
             }

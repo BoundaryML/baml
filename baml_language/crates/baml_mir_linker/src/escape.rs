@@ -1116,7 +1116,7 @@ impl<'a> Graph<'a> {
                 let value = self.rvalue(value);
                 self.write(destination, value);
             }
-            StatementKind::Drop(_) | StatementKind::Nop => {}
+            StatementKind::Nop => {}
             StatementKind::FreshCell { local, .. } => {
                 self.mark(local.0, EscapeState::Global);
             }

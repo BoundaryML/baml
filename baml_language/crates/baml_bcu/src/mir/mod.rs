@@ -634,9 +634,6 @@ pub enum StatementKind {
     /// Assign a value to a place: `_1 = <rvalue>`.
     Assign { destination: Place, value: Rvalue },
 
-    /// Drop a value (run destructor if any).
-    Drop(Place),
-
     /// Give a captured local a new cell.
     FreshCell { local: Local, carry_value: bool },
 

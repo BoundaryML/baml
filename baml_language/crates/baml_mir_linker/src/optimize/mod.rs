@@ -11,8 +11,7 @@
 //!    and direct closure calls in parallel against an immutable pre-inlining
 //!    snapshot of `program.funcs`.
 //! 3. **Intra-function O1/O2 passes** (parallel via `rayon::par_iter_mut()`):
-//!    - Fixpoint cleanup ([`cleanup`]), trivial drop removal ([`effects`]),
-//!      dead store elimination and scalar constant folding ([`values`]),
+//!    - Fixpoint cleanup ([`cleanup`]), dead store elimination and scalar constant folding ([`values`]),
 //!      scalar replacement of non-escaping local classes ([`scalar_replace`]).
 //!    - Redundancy elimination ([`redundancy`]: CSE, negated branch folding,
 //!      return threading) and loop optimization ([`loops`]: thread-local
@@ -45,7 +44,6 @@ use baml_bcu::{
                 eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
                 propagate_copies, release_body_cells, reorder_blocks_rpo,
             },
-            effects,
             keep_alive::simplify_keep_alives,
             redundancy, values,
         },
@@ -414,7 +412,6 @@ fn optimize_body(
             eliminate_dead_blocks(body);
             changed |= scalar_replace::run(&o2.types, body, arity);
         }
-        effects::remove_trivial_drops(body, clobber_model(body));
         values::eliminate_dead_stores(body, arity, opt, clobber_model(body));
         propagate_copies(body, arity);
         simplify_keep_alives(body, arity);

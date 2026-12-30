@@ -7,9 +7,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     BlockId, CellId, Local, LocalUse, MirFunctionBody, MirVisitor, Operand, Place, PlaceUse,
-    Rvalue, Statement, StatementKind, Terminator, apply_subst_to_statement,
-    apply_subst_to_terminator, count_local_defs, count_local_uses, effects,
-    for_each_place_in_statement, for_each_place_in_terminator, rewrite_block_ids_in_terminator,
+    Rvalue, StatementKind, Terminator, apply_subst_to_statement, apply_subst_to_terminator,
+    count_local_defs, count_local_uses, effects, for_each_place_in_statement,
+    for_each_place_in_terminator, rewrite_block_ids_in_terminator,
     rewrite_block_ids_in_terminator_with_map, rewrite_locals_in_statement,
     rewrite_locals_in_terminator, terminator_defined_local,
 };
@@ -148,9 +148,7 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
         fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
             if matches!(
                 use_,
-                LocalUse::Index
-                    | LocalUse::Base(_)
-                    | LocalUse::Whole(PlaceUse::Read | PlaceUse::Drop)
+                LocalUse::Index | LocalUse::Base(_) | LocalUse::Whole(PlaceUse::Read)
             ) {
                 self.0.insert(*local);
             }
@@ -393,8 +391,9 @@ pub fn release_body_cells(body: &mut MirFunctionBody) -> bool {
     true
 }
 
-/// Remove dead locals and renumber surviving locals densely, pinning
-/// potentially trapping dead assignments with an explicit `Drop`.
+/// Remove dead locals, with the assignments to them, and renumber surviving
+/// locals densely. A local nothing reads is not dead while an assignment to it
+/// has an evaluation that cannot be discarded.
 pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize, model: ClobberModel) {
     let mut uses = count_local_uses(body);
 
@@ -406,37 +405,19 @@ pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize, model: Cl
 
     let effects = effects::Analysis::new(body, model);
 
-    for block in &mut body.blocks {
-        let mut statements = Vec::with_capacity(block.statements.len());
-        for (index, statement) in std::mem::take(&mut block.statements)
-            .into_iter()
-            .enumerate()
-        {
-            let discard = match &statement.kind {
-                StatementKind::Assign {
-                    destination: Place::Local(local),
-                    ..
-                } if local.0 > arity
-                    && uses[local.0] == 0
-                    && !effects.discardable[block.id.0][index] =>
-                {
-                    Some(*local)
-                }
-                _ => None,
-            };
-            let span = statement.span;
-            statements.push(statement);
-            if let Some(local) = discard {
-                // This read keeps the definition alive and pins its
-                // evaluation to this point.
-                statements.push(Statement {
-                    kind: StatementKind::Drop(Place::Local(local)),
-                    span,
-                });
-                uses[local.0] += 1;
+    // A dead assignment whose evaluation can be observed stays, so the local
+    // it writes does too.
+    for block in &body.blocks {
+        for (index, statement) in block.statements.iter().enumerate() {
+            if let StatementKind::Assign {
+                destination: Place::Local(local),
+                ..
+            } = &statement.kind
+                && !effects.discardable[block.id.0][index]
+            {
+                uses[local.0] = uses[local.0].max(1);
             }
         }
-        block.statements = statements;
     }
 
     // Force-alive: terminator destination locals cannot be removed.
@@ -574,7 +555,7 @@ mod tests {
     use baml_base::Name;
 
     use super::*;
-    use crate::mir::{Constant, LocalDecl, RuntimeTy};
+    use crate::mir::{Constant, LocalDecl, RuntimeTy, Statement};
 
     #[test]
     fn reassigned_parameter_copies_stop_at_source_or_destination_writes() {

@@ -224,7 +224,7 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
             && matches!(&parts[2], Operand::Constant(Constant::String(s)) if s == "!!")
     ));
 
-    // f_div_zero keeps the trapping division (pinned by a Drop).
+    // f_div_zero keeps the trapping division, though nothing reads its result.
     let b2 = func_body(&program, 2);
     assert!(b2.blocks[0].statements.iter().any(|s| matches!(
         &s.kind,
@@ -1196,37 +1196,13 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
 }
 
 #[test]
-fn p2_effects_bounds_proof_and_package_init_skipped() {
+fn p2_package_init_skipped() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // f0(): `xs = [10, 20]; idx0 = 0; idx5 = 5; Drop(xs[idx0]); Drop(xs[idx5]); return 1`
-    // In-bounds `Drop(xs[0])` is trivial and removed; out-of-bounds `Drop(xs[5])` can trap and stays!
-    let f_bounds = body(
-        vec![
-            tmp(RuntimeTy::Int),
-            named("xs", list(RuntimeTy::Int)),
-            named("i0", RuntimeTy::Int),
-            named("i5", RuntimeTy::Int),
-        ],
-        vec![block(
-            0,
-            vec![
-                assign(1, Rvalue::Array(TyTemplate::Int, vec![int(10), int(20)])),
-                assign(2, Rvalue::Use(int(0))),
-                assign(3, Rvalue::Use(int(5))),
-                stmt(StatementKind::Drop(index(local(1), 2))),
-                stmt(StatementKind::Drop(index(local(1), 3))),
-                assign(0, Rvalue::Use(int(1))),
-            ],
-            Terminator::Return,
-        )],
-    );
-
-    // f1: `FuncKey::PackageInit` with foldable `1 + 2` — must be completely skipped by `optimize`!
+    // f0: `FuncKey::PackageInit` with foldable `1 + 2` — must be completely skipped by `optimize`!
     let f_init = returns(vec![tmp(RuntimeTy::Int)], bin(BinOp::Add, int(1), int(2)));
 
-    push_free_fns(&mut module, [("f_bounds", 0, f_bounds)]);
     let init_id = module.funcs.push_local(LocalFunc {
         key: FuncKey::PackageInit,
         file: None,
@@ -1238,25 +1214,9 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // Bounds proof: only ONE `Drop(Place::Index { .. })` survives (the out-of-bounds `xs[5]`).
-    let drops: Vec<&Place> = func_body(&program, 0)
-        .blocks
-        .iter()
-        .flat_map(|blk| &blk.statements)
-        .filter_map(|s| match &s.kind {
-            StatementKind::Drop(p) => Some(p),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        drops.len(),
-        1,
-        "in-bounds Drop(xs[0]) must be removed while out-of-bounds Drop(xs[5]) stays: {drops:?}"
-    );
-
     // PackageInit skipped verbatim!
     assert_eq!(
-        func_body(&program, 1),
+        func_body(&program, 0),
         &f_init,
         "FuncKey::PackageInit must not be modified by optimize"
     );

@@ -644,7 +644,6 @@ pub fn coverage<'db>(
                         record(AccessKind::Length, facts.object_node(container));
                     }
                 }
-                StatementKind::Drop(read) => place(read, &mut record),
                 StatementKind::Intrinsic { args, .. } => {
                     for arg in args {
                         crate::memory::walk_operand_places(arg, &mut |read| {
@@ -797,7 +796,6 @@ fn describe<'db>(
             } => "bound method".into(),
             StatementKind::StoreGlobal { .. } => "stored in a global".into(),
             StatementKind::Assign { .. }
-            | StatementKind::Drop(_)
             | StatementKind::VirtualFieldStore { .. }
             | StatementKind::Nop => "runtime value".into(),
         };
@@ -1431,7 +1429,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 let value = self.rvalue(value);
                 self.write(destination, value);
             }
-            StatementKind::Drop(_) | StatementKind::Nop => {}
+            StatementKind::Nop => {}
             StatementKind::FreshCell { local, .. } => {
                 let node = self.local(local.0);
                 self.mark_shared(node);

@@ -1969,7 +1969,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 && matches!(mir_bb.terminator, Some(Terminator::Spawn { .. }))
             {
                 let counts = local_mention_counts
-                    .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+                    .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
                 patterns::match_plain_spawn_with_counts(
                     self.program,
                     self.reach,
@@ -2378,8 +2378,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
             // Trace hooks are no-ops in AOT native mode.
-            StatementKind::Drop(_)
-            | StatementKind::Nop
+            StatementKind::Nop
             | StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
                 ..
@@ -4727,7 +4726,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         let counts = local_mention_counts
-            .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+            .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
 
         let mut pred_count = vec![0usize; n_blocks];
         let mut skipped = vec![false; n_blocks];

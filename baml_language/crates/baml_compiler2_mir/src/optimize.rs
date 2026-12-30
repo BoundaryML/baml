@@ -20,7 +20,7 @@ use baml_bcu::mir::{
             eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
             propagate_copies, reorder_blocks_rpo,
         },
-        count_in_statement, count_in_terminator, count_local_defs, count_local_uses, effects,
+        count_in_statement, count_in_terminator, count_local_defs, count_local_uses,
         for_each_place_in_statement, for_each_place_in_terminator,
         keep_alive::simplify_keep_alives,
         redundancy, rewrite_block_ids_in_terminator, rewrite_block_ids_in_terminator_with_map,
@@ -564,7 +564,6 @@ fn optimize_body(
                 scalar_replace::run(interner, body, arity);
             }
         }
-        effects::remove_trivial_drops(body, ClobberModel::for_body(body));
         values::eliminate_dead_stores(body, arity, opt, ClobberModel::for_body(body));
         propagate_copies(body, arity);
         simplify_keep_alives(body, arity);
@@ -1484,7 +1483,6 @@ fn verify_definite_assignment<'db>(
             }
         }
         crate::StatementKind::Assign { .. }
-        | crate::StatementKind::Drop(_)
         | crate::StatementKind::Intrinsic { .. }
         | crate::StatementKind::VirtualFieldStore { .. }
         | crate::StatementKind::StoreGlobal { .. }
@@ -1662,8 +1660,7 @@ fn verify_definite_assignment<'db>(
                         read_local(&state, *local, "carrying re-cell of");
                     }
                 }
-                kind @ (crate::StatementKind::Drop(_)
-                | crate::StatementKind::Intrinsic { .. }
+                kind @ (crate::StatementKind::Intrinsic { .. }
                 | crate::StatementKind::VirtualFieldStore { .. }
                 | crate::StatementKind::StoreGlobal { .. }
                 | crate::StatementKind::Nop) => {
@@ -1684,7 +1681,7 @@ fn verify_definite_assignment<'db>(
                 let ControlFlow::Continue(()) = Uses {
                     place: |place: &Place, use_| match use_ {
                         PlaceUse::Write => write_place(&state, place),
-                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read | PlaceUse::Drop => {
+                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read => {
                             read_place(&state, place);
                         }
                     },
