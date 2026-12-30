@@ -309,6 +309,61 @@ function mr_open() -> int throws never {
     );
 }
 
+/// `default.x` names the interface's own member, read off the method's `self`:
+/// a method is the default body itself, never the virtual slot, which would
+/// run the override; a field is the interface's, not the class's namesake.
+#[test]
+fn records_members_of_the_default_receiver() {
+    let source = r#"
+interface Named {
+    name: string
+    function greet(self) -> string throws never {
+        "hello"
+    }
+    function size() -> int throws never {
+        5
+    }
+    function hi(self) -> string throws never
+}
+class Person {
+    nickname: string
+    name: int
+    implements Named {
+        name as nickname
+        function greet(self) -> string throws never {
+            "override"
+        }
+        function hi(self) -> string throws never {
+            let f = default.greet;
+            let n = default.size();
+            default.greet() + default.name
+        }
+    }
+}
+"#;
+    let kinds = member_resolutions(source);
+    let receivers = method_receivers(source);
+    let named = |snippet: &str| -> Vec<&str> {
+        kinds
+            .iter()
+            .filter(|(found, _)| found == snippet)
+            .map(|(_, kind)| kind.as_str())
+            .collect()
+    };
+    assert_eq!(
+        named("default.greet"),
+        ["InterfaceConcreteMethod", "InterfaceConcreteMethod"],
+        "called and read as a value: {kinds:?}"
+    );
+    assert_eq!(named("default.size"), ["InterfaceConcreteMethod"]);
+    assert_eq!(named("default.name"), ["InterfaceVirtualField"]);
+    assert!(
+        receivers.contains(&("default.greet".into(), "Bound"))
+            && receivers.contains(&("default.size".into(), "Unbound")),
+        "only a method that takes `self` binds it: {receivers:?}"
+    );
+}
+
 #[test]
 fn records_variant() {
     let resolutions = member_resolutions(

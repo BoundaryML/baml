@@ -111,3 +111,40 @@ test "a generic default method through default gets its own type arguments" {
     assert.equal(k.written("k"), dmv_expected<DmvKeyed<int>, float>());
     assert.equal(k.as_value("k"), dmv_expected<DmvKeyed<int>, int>())
 }
+
+// `default.<field>` reads the interface's field, through its link, and never a
+// field of the class that happens to share its name.
+interface DmvNamed {
+    name: string
+    function size() -> int throws never { 5 }
+    function hi(self) -> string throws never
+}
+
+class DmvLinked {
+    nickname: string
+    name: int
+    implements DmvNamed {
+        name as nickname
+        function hi(self) -> string throws never { "hi " + default.name }
+    }
+}
+
+test "a default field reads the linked field" {
+    assert.equal(DmvLinked { nickname: "Bo", name: 3 }.hi(), "hi Bo")
+}
+
+// A `self`-less default is delegated to without a receiver.
+class DmvSized {
+    name: string
+    implements DmvNamed {
+        function size() -> int throws never { 6 }
+        function hi(self) -> string throws never {
+            let f = default.size;
+            default.size().to_string() + f().to_string()
+        }
+    }
+}
+
+test "a default without self is called without a receiver" {
+    assert.equal(DmvSized { name: "n" }.hi(), "55")
+}

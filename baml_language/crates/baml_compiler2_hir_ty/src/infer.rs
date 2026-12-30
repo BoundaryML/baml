@@ -551,7 +551,8 @@ pub struct ResolvedPath<'db, T = baml_type::Ty> {
 /// rather than names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathBase<'db> {
-    /// A local binding, a parameter, or a tagged-template body parameter.
+    /// A local binding, a parameter, or a tagged-template body parameter; or
+    /// the method's `self`, spelled `default` in an `implements` block.
     Local,
     /// A top-level `let` (a global variable or a client): bare `x` in the
     /// binding's own namespace, `root.ns.x` / `dep.ns.x` elsewhere.
@@ -7442,9 +7443,11 @@ impl<'db> InferenceContext<'db> {
             && !self.path_resolves_locally(callee)
         {
             let member = member.clone();
-            if let Some(interface_member) = self.default_member(&member) {
+            if let Some((self_ty, interface_member)) = self.default_member(&member) {
+                let resolution = self.default_member_resolution(&interface_member, &member);
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
                 self.result.type_of_expr.insert(callee, ty.clone());
+                self.write_default_path(callee, self_ty, ty.clone(), resolution);
                 return (ty, bound);
             }
         }
@@ -7944,9 +7947,11 @@ impl<'db> InferenceContext<'db> {
     /// the block's target interface (its written args and associated
     /// bindings lowered in the owner's frame) plus the IMPLEMENTOR as
     /// `Self`, off the uniform [`impl_self_ty`](crate::lower::impl_self_ty)
-    /// surface. `None` anywhere else; the caller falls back to ordinary
-    /// resolution.
-    fn default_receiver_target(&mut self) -> Option<(InferInterface, Ty)> {
+    /// surface, and the block itself. `None` anywhere else; the caller falls
+    /// back to ordinary resolution.
+    fn default_receiver_target(
+        &mut self,
+    ) -> Option<(InferInterface, Ty, baml_compiler2_hir::loc::ImplLoc<'db>)> {
         let function = self.owner_function()?;
         let target =
             baml_compiler2_hir::item_data::method_interface_target(self.db, function).as_ref()?;
@@ -7959,18 +7964,17 @@ impl<'db> InferenceContext<'db> {
         let InferTy::Interface(name, args, pins) = target_interned.kind() else {
             return None;
         };
-        let self_ty = match baml_compiler2_hir::item_data::method_owner(self.db, function) {
-            Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) => {
-                crate::impls::interned_ty(&crate::lower::impl_self_ty(self.db, impl_loc))
-            }
-            // A recorded interface target pairs with an Impl owner —
-            // class-owned methods never carry one, and interface default
-            // bodies have no target.
-            _ => return None,
+        // A recorded interface target pairs with an Impl owner — class-owned
+        // methods never carry one, and interface default bodies have no target.
+        let Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) =
+            baml_compiler2_hir::item_data::method_owner(self.db, function)
+        else {
+            return None;
         };
         Some((
             InferInterface::new(name.clone(), args.clone(), pins.clone()),
-            self_ty,
+            crate::impls::interned_ty(&crate::lower::impl_self_ty(self.db, impl_loc)),
+            impl_loc,
         ))
     }
 
@@ -7978,12 +7982,15 @@ impl<'db> InferenceContext<'db> {
     /// implementation (Java's `I.super.m()`): resolved on the enclosing
     /// implements block's interface with `Self` = the implementor,
     /// restricted to DEFAULT-BODIED members (a required signature has
-    /// no body to delegate to).
+    /// no body to delegate to). A method's declarer is that body, over the
+    /// frame it runs in when an impl adopts it (`[Self, interface args..]`),
+    /// never the virtual slot, which would run the override. The implementor's
+    /// type comes with it: the receiver `default` stands for.
     fn default_member(
         &mut self,
         member: &baml_type::Name,
-    ) -> Option<crate::method_resolution::InterfaceMember<'db>> {
-        let (target, self_ty) = self.default_receiver_target()?;
+    ) -> Option<(Ty, crate::method_resolution::InterfaceMember<'db>)> {
+        let (target, self_ty, impl_loc) = self.default_receiver_target()?;
         // BUG: only a SOURCE interface's default is reachable here. An impl
         // of a MOUNTED interface cannot delegate to that interface's default
         // body (`default.m()` reports E0003, unresolved name), although the
@@ -8008,14 +8015,58 @@ impl<'db> InferenceContext<'db> {
         if !provided {
             return None;
         }
-        crate::method_resolution::member_on_interface(
+        let mut resolved = crate::method_resolution::member_on_interface(
             self.db,
             &self.facts,
             &target,
             &self_ty,
             member,
             false,
-        )
+        )?;
+        if resolved.is_method
+            && let Some(func) = crate::impls::interface_default_body(self.db, &target.name, member)
+        {
+            resolved.declarer = crate::method_resolution::MemberDeclarer::ImplMethod {
+                block: DeclRef::Source(impl_loc),
+                func,
+                frame_type_args: std::iter::once(self_ty.clone())
+                    .chain(target.generics.iter().cloned())
+                    .collect(),
+            };
+        }
+        Some((self_ty, resolved))
+    }
+
+    /// The resolution of `default.member`. A `self`-less default is reached
+    /// through the keyword without binding the receiver.
+    fn default_member_resolution(
+        &self,
+        interface_member: &crate::method_resolution::InterfaceMember<'db>,
+        member: &baml_type::Name,
+    ) -> Option<MemberResolution<'db, Ty>> {
+        let receiver = if self.interface_member_takes_self(interface_member) {
+            Receiver::Bound
+        } else {
+            Receiver::Unbound
+        };
+        self.declarer_resolution(&interface_member.declarer, member, receiver)
+    }
+
+    /// Records the path `default.member` at `expr`: one member read off the
+    /// method's `self`.
+    fn write_default_path(
+        &mut self,
+        expr: ExprId,
+        self_ty: Ty,
+        ty: Ty,
+        resolution: Option<MemberResolution<'db, Ty>>,
+    ) {
+        self.write_resolved_path(
+            expr,
+            PathBase::Local,
+            self_ty,
+            vec![ResolvedPathSegment { ty, resolution }],
+        );
     }
 
     /// An interface member in CALLEE position: a default method's OWN
@@ -8436,9 +8487,13 @@ impl<'db> InferenceContext<'db> {
         // method value (same scoped-receiver rule as the callee road).
         if let [root, member] = segments
             && root.as_str() == "default"
-            && let Some(interface_member) = self.default_member(&member.clone())
+            && let member = member.clone()
+            && let Some((self_ty, interface_member)) = self.default_member(&member)
         {
-            return self.interface_member_value(interface_member, expr);
+            let resolution = self.default_member_resolution(&interface_member, &member);
+            let ty = self.interface_member_value(interface_member, expr);
+            self.write_default_path(expr, self_ty, ty.clone(), resolution);
+            return ty;
         }
         // Every reading of a type variable's members has declined above
         // (a static through its bound, `T.from_json`): the path names a
