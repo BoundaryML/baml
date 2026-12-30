@@ -196,6 +196,10 @@ function optional_index(money: Money?) -> int throws never {
     money?.[1] ?? 0
 }
 
+// Fields that lead back to their class, one at a larger type every time.
+class Grow<T> { held: T, tail: Grow<(T, T)>? }
+class Swap<A, B> { held: A, next: Swap<B, A>? }
+
 function is_absent(x: Unasked?) -> bool throws never {
     x == null
 }
@@ -219,6 +223,8 @@ const FIELD_EQUAL: bool = Wrap { held: Tag {} } == Wrap { held: Tag {} };
 const FIELD_TEXT: string = `${Wrap { held: Tag {} }}`;
 const ADOPTED_TEXT: string = `${Adopts { held: Tag {} }}`;
 const SHOWN_TEXT: string = `${Shown { quiet: Quiet {} }}`;
+const GROWN_TEXT: string = `${Grow<Tag> { held: Tag {}, tail: null }}`;
+const SWAPPED_TEXT: string = `${Swap<int, Tag> { held: 1, next: Swap<Tag, int> { held: Tag {}, next: null } }}`;
 const ABSENT: bool = is_absent(null);
 const CALLED: int = (() -> int { Money { n: 3 } + Money { n: 4 } })();
 
@@ -249,6 +255,8 @@ testset "globals read by methods that syntax calls" {
         assert.equal(FIELD_TEXT, "Wrap { held: MONEY }");
         assert.equal(ADOPTED_TEXT, "Adopts { held: MONEY }");
         assert.equal(SHOWN_TEXT, "shown");
+        assert.equal(GROWN_TEXT, "Grow { held: MONEY, tail: null }");
+        assert.equal(SWAPPED_TEXT, "Swap { held: 1, next: Swap { held: MONEY, next: null } }");
         assert.is_true(ABSENT);
         assert.equal(CALLED, 107)
     }

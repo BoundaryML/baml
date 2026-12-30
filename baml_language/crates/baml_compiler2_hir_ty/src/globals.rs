@@ -221,7 +221,7 @@ fn syntax_callees<'db>(
     let operands = |expr: ExprId, structural: Option<&(InferInterface, Name)>| {
         let mut types = Vec::new();
         if let Some(ty) = inference.type_of_expr.get(&expr).and_then(try_interned_ty) {
-            collect_operands(db, &facts, &ty, structural, &mut types);
+            collect_operands(db, &facts, &ty, structural, &mut Vec::new(), &mut types);
         }
         types
     };
@@ -266,11 +266,16 @@ fn syntax_callees<'db>(
 /// implementation: `ty`, or each member of the union it names, and with
 /// `structural`, an interface and its method, those of what a tuple, list or map
 /// holds, and of the fields of a class with no such method of its own.
+///
+/// `within` holds the classes whose fields are being read. A field that leads
+/// back to one of them, maybe at a larger type each time, adds only the types
+/// it is written with: the class's own fields are already being read.
 fn collect_operands(
     db: &dyn baml_compiler2_hir::Db,
     facts: &AliasOnlyFacts<'_>,
     ty: &Ty,
     structural: Option<&(InferInterface, Name)>,
+    within: &mut Vec<baml_type::DeclName>,
     types: &mut Vec<Ty>,
 ) {
     /// Ends the walk of an alias that names a larger type at every step.
@@ -280,7 +285,8 @@ fn collect_operands(
         return;
     }
     types.push(ty.clone());
-    let mut collect = |ty: &Ty| collect_operands(db, facts, ty, structural, types);
+    let recurs = matches!(ty.kind(), InferTy::Class(name, _) if within.contains(name));
+    let mut collect = |ty: &Ty| collect_operands(db, facts, ty, structural, within, types);
     match (ty.kind(), structural) {
         (InferTy::Union(members), _) => members.iter().for_each(collect),
         (InferTy::Tuple(held), Some(_)) => held.iter().for_each(collect),
@@ -289,6 +295,7 @@ fn collect_operands(
             collect(key);
             collect(value);
         }
+        (InferTy::Class(_, args), Some(_)) if recurs => args.iter().for_each(collect),
         (InferTy::Class(name, args), Some((interface, method)))
             if resolve_impl(db, &ty, interface)
                 .is_none_or(|own| own.provided_method(db, method).is_none()) =>
@@ -296,11 +303,14 @@ fn collect_operands(
             let fields = layout::class_ref_of(db, name)
                 .map(|class| layout::class_fields(db, class))
                 .unwrap_or_default();
+            within.push(name.clone());
             for (_, field) in fields {
                 if let Some(field) = try_interned_ty(&field) {
-                    collect(&substitute_params(&field, args));
+                    let field = substitute_params(&field, args);
+                    collect_operands(db, facts, &field, structural, within, types);
                 }
             }
+            within.pop();
         }
         _ => {}
     }
