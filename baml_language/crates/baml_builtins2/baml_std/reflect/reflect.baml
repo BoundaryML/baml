@@ -392,8 +392,8 @@ class Signature {
     errors: root.Type,
     /// The function's doc comment (joined `///` lines); null when absent.
     docstring: string?,
-    /// (internal) The function value this signature was read from, for tag
-    /// lookup; null for a hand-built signature.
+    /// (internal) The declaration this signature was read from, for tag
+    /// lookup; null when it has no tags.
     _func: AnyFunction?,
 
     /// True iff the function carries a tag of class `T`. Allocates nothing.
@@ -402,8 +402,7 @@ class Signature {
 
     /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
-    rust function _tag_builder<T extends FunctionTag>(self) -> (() -> T throws never)?
-        throws never
+    rust function _tag_builder<T extends FunctionTag>(self) -> (() -> T throws never)? throws never
 
     /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes

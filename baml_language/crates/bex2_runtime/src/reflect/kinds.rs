@@ -10,8 +10,8 @@ use baml_type::{
     normalize::TypeContext, type_kind::TypeKind,
 };
 use bex2_abi::{
-    OSWorker, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr,
-    value_layout,
+    OSWorker, TAG_OBJ_FUNCTION, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr,
+    value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     BoundMethodObject, ClassKind, ClassObject, ClosureObject, EnumVariantObject, InstanceObject,
@@ -1429,11 +1429,26 @@ pub unsafe extern "C" fn reflect_class_tag_builders(
     }
 }
 
-/// The declaration behind the function value a `reflect.Signature` was read
-/// from; `None` for a signature not made by `reflect.signature`, or a value
-/// with no BAML declaration.
+/// The tagged declaration a `reflect.Signature` was read from; `None` for an
+/// untagged function's signature, or one built by hand.
 fn read_signature_function(sig_val: Value) -> Option<ThinPtr<RawFunctionObject>> {
-    let func_val = read_instance_slot(sig_val, SIGNATURE_SLOT_FUNC)?;
+    function_declaration(read_instance_slot(sig_val, SIGNATURE_SLOT_FUNC)?)
+}
+
+/// What `reflect.signature` keeps of `func_val` for tag lookup: its declaration
+/// if that has tags, else null. Not the value itself, whose receiver or
+/// captures would stay alive and make equal signatures differ.
+pub(super) fn signature_tag_source(func_val: Value) -> Value {
+    match function_declaration(func_val) {
+        Some(func) if !unsafe { func_tags(func) }.is_empty() => unsafe {
+            Value::object(TAG_OBJ_FUNCTION, func.cast::<Object>())
+        },
+        _ => Value::NULL,
+    }
+}
+
+/// The declaration behind a function value; `None` for what has none.
+fn function_declaration(func_val: Value) -> Option<ThinPtr<RawFunctionObject>> {
     let layout = unsafe { value_layout(func_val) }?;
     let raw = NonNull::new(value_as_raw_ptr(func_val).cast())?;
     // SAFETY: each arm casts to the object its layout names.

@@ -211,3 +211,20 @@ test "scion reflect.Package.compile preserves function tags" {
     let note = dyn_pkg.get_function<() -> string>("root.dyn_note");
     assert.equal(note(), "local");
 }
+
+test "signatures of one function are equal" {
+    assert.equal(
+        reflect.signature(list_users) == reflect.signature(list_users),
+        true,
+    );
+    let first = Handler { prefix: "a" };
+    let second = Handler { prefix: "b" };
+    assert.equal(
+        reflect.signature(first.handle) == reflect.signature(second.handle),
+        true,
+    );
+    // As they were before functions had tags: a signature is its contents.
+    let left = reflect.signature((x: int) -> int { x });
+    let right = reflect.signature((x: int) -> int { x });
+    assert.equal(left == right, true);
+}

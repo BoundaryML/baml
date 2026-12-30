@@ -27,11 +27,11 @@ type             reflect.TypeKind                 <builtin>/reflect/reflect.baml
 interface        reflect.AnyFunction              <builtin>/reflect/reflect.baml:183
 interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml:196
 class            reflect.Signature                <builtin>/reflect/reflect.baml:381
-class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:440
-class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:447
-class            reflect.Package                  <builtin>/reflect/reflect.baml:458
-function         reflect.signature                <builtin>/reflect/reflect.baml:727
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:742
+class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:439
+class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:446
+class            reflect.Package                  <builtin>/reflect/reflect.baml:457
+function         reflect.signature                <builtin>/reflect/reflect.baml:726
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:741
 interface        reflect.Tag                      <builtin>/reflect/tags.baml:7
 interface        reflect.ClassTag                 <builtin>/reflect/tags.baml:11
 interface        reflect.FieldTag                 <builtin>/reflect/tags.baml:17
