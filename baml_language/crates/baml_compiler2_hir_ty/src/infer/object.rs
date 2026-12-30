@@ -35,8 +35,10 @@ impl<'db> InferenceContext<'db> {
         };
 
         let generic_params = class_generic_params(db, class);
-        let instantiation =
-            pinned.unwrap_or_else(|| self.instantiation_args(object, &generic_params, None));
+        let instantiation = pinned.unwrap_or_else(|| {
+            self.check_type_arg_count(object, class_name.name(), generic_params.len());
+            self.instantiation_args(object, &generic_params, None)
+        });
         self.register_constructed_class_bounds(class, &instantiation, object);
 
         let field_types = class_fields(db, class);
@@ -126,6 +128,24 @@ impl<'db> InferenceContext<'db> {
             self.check_expr(body, spread.expr, &object_ty);
         }
         object_ty
+    }
+
+    /// Reports a written argument list that is not one argument per parameter
+    /// of the type `object` constructs. Without one, every argument is
+    /// inferred.
+    fn check_type_arg_count(&mut self, object: ExprId, name: &baml_type::Name, expected: usize) {
+        let written = self.type_refs.expr_type_args.get(&object);
+        let got = written.map_or(0, |args| args.len());
+        if got != 0 && got != expected {
+            self.report_error(
+                object,
+                TirTypeError::WrongNumberOfTypeArgs {
+                    type_name: name.clone(),
+                    expected,
+                    got,
+                },
+            );
+        }
     }
 
     /// The class an object literal constructs, with its name and the
@@ -291,21 +311,7 @@ impl<'db> InferenceContext<'db> {
         let alias_args = if alias_params.is_empty() {
             // A non-generic alias takes no arguments of its own: written ones
             // are an arity error, and the class's come from the alias's body.
-            let written = self
-                .type_refs
-                .expr_type_args
-                .get(&object)
-                .map_or(0, |args| args.len());
-            if written > 0 {
-                self.report_error(
-                    object,
-                    TirTypeError::WrongNumberOfTypeArgs {
-                        type_name: short.clone(),
-                        expected: 0,
-                        got: written,
-                    },
-                );
-            }
+            self.check_type_arg_count(object, &short, 0);
             Vec::new()
         } else {
             let args = self.instantiation_args(object, &alias_params, Some(&short));

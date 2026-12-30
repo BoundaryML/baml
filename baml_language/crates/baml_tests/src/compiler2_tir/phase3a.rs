@@ -648,6 +648,31 @@ fn optional_param_default_cannot_read_its_own_parameter() {
     );
 }
 
+/// A written type argument list has one argument per parameter in a
+/// constructor, as it does in an annotation.
+#[test]
+fn constructor_type_argument_count_is_checked() {
+    let tir = tir_of(
+        r#"
+class Box<T> { value: T }
+class Pair<A, B> { first: A, second: B }
+class Plain { name: string }
+function extra() -> Box<int> { Box<int, string> { value: 1 } }
+function short() -> Pair<int, string> { Pair<int> { first: 1, second: "two" } }
+function none() -> Plain { Plain<int> { name: "x" } }
+function inferred() -> Pair<int, string> { Pair { first: 1, second: "two" } }
+"#,
+    );
+    for error in [
+        "type `Box` expects 1 type argument(s), got 2",
+        "type `Pair` expects 2 type argument(s), got 1",
+        "type `Plain` expects 0 type argument(s), got 1",
+    ] {
+        assert_eq!(tir.matches(error).count(), 1, "{error}:\n{tir}");
+    }
+    assert_eq!(tir.matches("!!").count(), 3, "{tir}");
+}
+
 /// A path that names nothing blames the segment after the longest prefix that
 /// names something, and a class static is something.
 #[test]
