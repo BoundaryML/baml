@@ -560,30 +560,26 @@ impl<'db> InferenceContext<'db> {
     /// directions, and the finish drain judges it against the canonical
     /// spelling.
     fn eq_unions(&mut self, a: &Ty, b: &Ty) -> bool {
-        let (mut a_rest, mut b_rest) = self.unshared_members(top_members(a), top_members(b));
-        if a_rest.len() != b_rest.len() {
-            // One side may spell with an alias what the other spells out.
-            let flat = |ty: &Ty| -> Vec<Ty> {
-                top_members(ty)
-                    .iter()
-                    .flat_map(|member| top_members(&self.expand_alias_ty(member)).to_vec())
-                    .collect()
-            };
-            let (a_flat, b_flat) = self.unshared_members(&flat(a), &flat(b));
-            if a_flat.len() == b_flat.len() {
-                (a_rest, b_rest) = (a_flat, b_flat);
-            }
-        }
+        // An alias of a union stands for the members it names.
+        let flat = |ty: &Ty| -> Vec<Ty> {
+            top_members(ty)
+                .iter()
+                .flat_map(|member| top_members(&self.expand_alias_ty(member)).to_vec())
+                .collect()
+        };
+        let (a_flat, b_flat) = (flat(a), flat(b));
+        let (mut a_rest, mut b_rest) = self.unshared_members(&a_flat, &b_flat);
         if a_rest.len() != b_rest.len() {
             // Report-only: the deferred pair is the judge, so a failure here
             // follows the anchorless-drop rule.
+            let (a, b) = (self.union_of(&a_flat), self.union_of(&b_flat));
             for member in &a_rest {
-                let _ = self.sub(member, b);
+                let _ = self.sub(member, &b);
             }
             for member in &b_rest {
-                let _ = self.sub(member, a);
+                let _ = self.sub(member, &a);
             }
-            self.defer_eq(a, b);
+            self.defer_eq(&a, &b);
             return true;
         }
         let forced: Vec<(Ty, Ty)> = a_rest
