@@ -60,7 +60,7 @@ impl OutputType {
     /// The client modes (`async` / `sync`) this generator implements.
     pub const fn client_mode_support(self) -> ClientModeSupport {
         match self {
-            Self::Go => ClientModeSupport::Only(ClientMode::Sync),
+            Self::Go => ClientModeSupport::NotApplicable,
             Self::Rust | Self::PythonPydantic | Self::PythonPydanticV1 | Self::TypescriptNode => {
                 ClientModeSupport::Either {
                     default: ClientMode::Async,
@@ -143,26 +143,27 @@ pub enum ClientMode {
 /// Which [`ClientMode`]s a generator implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientModeSupport {
-    /// Only this mode; a manifest must name it.
-    Only(ClientMode),
+    /// Target language has no async/sync function coloring (e.g. Go);
+    /// `client_mode` must not be set in the manifest.
+    NotApplicable,
     /// Both modes; `baml bridge add` writes `default`.
     Either { default: ClientMode },
 }
 
 impl ClientModeSupport {
-    /// The mode `baml bridge add` writes.
-    pub const fn default_mode(self) -> ClientMode {
+    /// The mode `baml bridge add` writes, or `None` when the target has no
+    /// async/sync distinction.
+    pub const fn default_mode(self) -> Option<ClientMode> {
         match self {
-            Self::Only(mode) | Self::Either { default: mode } => mode,
+            Self::NotApplicable => None,
+            Self::Either { default: mode } => Some(mode),
         }
     }
 
     /// Whether a manifest may name `mode`.
     pub fn supports(self, mode: ClientMode) -> bool {
-        match self {
-            Self::Only(only) => only == mode,
-            Self::Either { .. } => true,
-        }
+        let _ = mode;
+        matches!(self, Self::Either { .. })
     }
 }
 
@@ -175,8 +176,9 @@ pub struct Generator {
     pub output_dir: Option<String>,
     /// Identifier-casing policy written as `naming_convention`.
     pub naming_convention: NamingConvention,
-    /// Async vs sync calling mode written as `client_mode`.
-    pub client_mode: ClientMode,
+    /// Async vs sync calling mode written as `client_mode`, when applicable to
+    /// the target language.
+    pub client_mode: Option<ClientMode>,
     /// Go module import path for the generated SDK.
     pub sdk_import_path: Option<String>,
     /// Maximum typed union arity for Go output.
@@ -212,7 +214,9 @@ mod tests {
             assert_eq!(generator.naming_convention, support.default_convention());
             assert!(support.supports(generator.naming_convention));
             assert_eq!(generator.client_mode, mode_support.default_mode());
-            assert!(mode_support.supports(generator.client_mode));
+            if let Some(mode) = generator.client_mode {
+                assert!(mode_support.supports(mode));
+            }
             assert!(!output_type.add_name().is_empty());
         }
 
@@ -249,15 +253,15 @@ mod tests {
                     default: ClientMode::Async
                 }
             );
-            assert_eq!(Generator::from(output_type).client_mode, ClientMode::Async);
+            assert_eq!(
+                Generator::from(output_type).client_mode,
+                Some(ClientMode::Async)
+            );
         }
         assert_eq!(
             OutputType::Go.client_mode_support(),
-            ClientModeSupport::Only(ClientMode::Sync)
+            ClientModeSupport::NotApplicable
         );
-        assert_eq!(
-            Generator::from(OutputType::Go).client_mode,
-            ClientMode::Sync
-        );
+        assert_eq!(Generator::from(OutputType::Go).client_mode, None);
     }
 }
