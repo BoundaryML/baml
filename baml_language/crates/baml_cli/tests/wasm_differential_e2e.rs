@@ -114,15 +114,12 @@ fn run_diff_case(name: &str) {
         "{name}: exit status mismatch (got {got_status}, expected {exp_status})\nstderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // `baml-cli run` always terminates a printed return value with `\n`, whereas
-    // golden `.out` files omit the extra newline before `--- stderr` for single-string
-    // return values that don't already end with `\n`.
+    // The golden files hold the returned string. As on native, one newline
+    // follows it, whether or not the string ends in one itself.
     let norm_stdout = normalize_newlines(&out.stdout);
-    let got_stdout = if !exp_stdout.ends_with(b"\n") && norm_stdout.ends_with(b"\n") {
-        &norm_stdout[..norm_stdout.len() - 1]
-    } else {
-        norm_stdout.as_slice()
-    };
+    let got_stdout = norm_stdout
+        .strip_suffix(b"\n")
+        .expect("the returned string ends the output with a newline");
     assert_eq!(
         got_stdout,
         exp_stdout.as_slice(),

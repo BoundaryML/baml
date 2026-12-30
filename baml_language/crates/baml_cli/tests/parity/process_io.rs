@@ -16,11 +16,6 @@ function ask() -> string { baml.io.input(null) }
             "add",
             &["--a", "x"],
             refuses("error: invalid value for `--a`: expected integer"),
-        )
-        .known(
-            WASM,
-            refuses("invalid value for `--a`: expected integer"),
-            "leaves out `error: `",
         ),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("é=1")).env(&[("PARITY_VALUE", "é=1")]),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("unset")),

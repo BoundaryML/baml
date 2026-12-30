@@ -3952,7 +3952,6 @@ pub(crate) unsafe fn map_insert_new_locked(
 /// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
 /// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
 /// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
-#[cfg(stackless)]
 fn hash_lean_host_key(val: Value) -> u32 {
     if val.is_null() {
         return fold_hash_u32(0x517c_c1b7_2722_0a95);
@@ -4010,7 +4009,6 @@ fn hash_lean_host_key(val: Value) -> u32 {
     }
 }
 
-#[cfg(stackless)]
 fn eq_lean_host_key(a: Value, b: Value) -> bool {
     if a.to_words() == b.to_words() {
         return true;
@@ -4023,7 +4021,6 @@ fn eq_lean_host_key(a: Value, b: Value) -> bool {
 
 /// Inserts `(key, val)` into a map rooted at `r_map` for the lean host-boundary
 /// JSON decoder without pulling `hash_value_depth_fast` / `value_eq_core`.
-#[cfg(stackless)]
 pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Value, val: Value) {
     let mark = w.root_mark();
     let r_k = w.push_root(key);

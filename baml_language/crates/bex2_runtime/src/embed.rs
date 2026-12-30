@@ -9,127 +9,48 @@
 //!    creates the runtime, the single worker (in [`BAML_WASM_WORKER`]), and the
 //!    scheduler, registers the module's site table, and starts static program
 //!    initialization as a root task.
-//! 3. Starts exported functions with [`Embedding::start_call_json`] or
-//!    [`Embedding::start_call_cli`], and
-//!    runs the driver with [`Embedding::run_or_stop`] until [`Embedding::call_outcome`]
+//! 3. Starts exported functions with [`Embedding::start_call_json`],
+//!    [`Embedding::start_call_cli`], or [`Embedding::start_packed`], and runs the
+//!    driver with [`Embedding::run_or_stop`] until [`Embedding::call_outcome`]
 //!    is no longer pending. `run_or_stop` never blocks: when nothing is ready it
 //!    returns the next timer deadline, and the host calls it again then (or
 //!    when it delivers an I/O completion).
 //!
-//! Argument parsing waits for static program initialization (`$init`) to finish
-//! before invoking any custom `FromJson` hooks, and [`Embedding::run_or_stop`] tracks
-//! total elapsed budget across `advance()` passes.
+//! A call starts once static program initialization (`$init`) has finished. What
+//! it does is in [`crate::call`], which packed native executables run too.
 
 use std::{
     cell::UnsafeCell,
     collections::HashMap,
     mem::MaybeUninit,
+    pin::Pin,
     ptr,
+    rc::Rc,
     sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
 };
 
-use baml_type::RealizedTy;
 use bex2_abi::{
-    ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut,
-    OSWorker, ProgramInitFn, Runtime, StaticRuntimeTables, TrampolineFn, WellKnownClass,
-    array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout, value_to_parts,
+    ExportTable, ExportedFunc, OSWorker, PackDispatch, ProgramInitFn, Runtime, StaticRuntimeTables,
+    TrampolineFn,
 };
 use bex2_heap::{MonotonicClockFn, SiteTableError, StackMaps};
-use bex2_heap_types::{
-    ArrayObject, InstanceObject, ObjectLayout, TypeObject, Value, usize_from_u64,
-};
-use bex2_scheduler::{
-    DriverStatus, RootTaskId, RootTaskOutcome, Scheduler, StacklessConfig, monotonic_now_ns,
-    snapshot_array_len_and_storage,
-};
+use bex2_heap_types::usize_from_u64;
+use bex2_scheduler::{DriverStatus, Scheduler, StacklessConfig, monotonic_now_ns};
 
-pub use crate::embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str};
+#[cfg(target_family = "wasm")]
+pub use crate::call::install_full_codec;
 use crate::{
-    cli_args::{CliScan, CliStep, CliValue, json_step_type, param_name, plan_value, scan_args},
-    embed_json::{decode_value_lean, encode_value_json_lean, format_value_display_lean},
+    call::{ArgInput, Machine, Request, cli_inputs},
+    cli_args::{exported_params, param_name},
     native_abi::baml_rt_init_static_metadata,
-    ops::{HookKind, instance_class_ref, lookup_class_hook, raw_str, read_str},
+    ops::raw_str,
     output::{OutputWriterFn, set_output_writer},
 };
-
-// ============================================================================
-// Optional full resumable codec (linked only when custom hooks are present)
-// ============================================================================
-
-#[derive(Clone, Copy)]
-struct FullCodecVtable {
-    start_parse: unsafe fn(&mut OSWorker, &JsonVal, *const TypeObject, &mut HookStepOut) -> u8,
-    start_stringify: unsafe fn(&mut OSWorker, Value, &mut HookStepOut) -> u8,
-    start_to_string: unsafe fn(&mut OSWorker, Value, &mut HookStepOut) -> u8,
-    driver_resume: unsafe fn(&mut OSWorker, Value, Value, Value, &mut HookStepOut) -> u8,
-}
-
-static FULL_CODEC: Mutex<Option<FullCodecVtable>> = Mutex::new(None);
-
-fn full_codec() -> Option<FullCodecVtable> {
-    *FULL_CODEC
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Registers the full resumable JSON/Display codec (supporting custom
-/// `FromJson`/`ToJson`/`ToString` hooks and full type normalization).
-///
-/// On wasm32, `baml_wasm` emits a call to this hook automatically only when a
-/// program defines custom JSON/Display hooks or enables runtime compilation;
-/// otherwise `wasm-ld --gc-sections` strips the entire resumable/normalization
-/// subgraph (~480 KiB raw).
-pub fn install_full_codec() {
-    unsafe fn start_parse(
-        w: &mut OSWorker,
-        node: &JsonVal,
-        ty: *const TypeObject,
-        step: &mut HookStepOut,
-    ) -> u8 {
-        unsafe {
-            crate::resumable::start_json_parse_from_node(
-                w,
-                node.to_serde_value(),
-                ty,
-                crate::json::JsonReadOpts::default(),
-                step,
-            )
-        }
-    }
-
-    unsafe fn start_stringify(w: &mut OSWorker, value: Value, step: &mut HookStepOut) -> u8 {
-        let (vh, vp) = value_to_parts(value);
-        let (ih, ip) = value_to_parts(Value::int(0));
-        unsafe { crate::resumable::baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step) }
-    }
-
-    unsafe fn start_to_string(w: &mut OSWorker, value: Value, step: &mut HookStepOut) -> u8 {
-        let (vh, vp) = value_to_parts(value);
-        unsafe { crate::resumable::baml_rt_value_to_string_start(w, vh, vp, step) }
-    }
-
-    unsafe fn driver_resume(
-        w: &mut OSWorker,
-        state: Value,
-        roots: Value,
-        ret: Value,
-        step: &mut HookStepOut,
-    ) -> u8 {
-        let (sh, sp) = value_to_parts(state);
-        let (rh, rp) = value_to_parts(roots);
-        let (reth, retp) = value_to_parts(ret);
-        unsafe { crate::resumable::baml_rt_driver_resume(w, sh, sp, rh, rp, reth, retp, step) }
-    }
-
-    *FULL_CODEC
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(FullCodecVtable {
-        start_parse,
-        start_stringify,
-        start_to_string,
-        driver_resume,
-    });
-}
+pub use crate::{
+    call::{CallResult, Failure, FailureKind, ResultFormat},
+    embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str},
+};
 
 // ============================================================================
 // The single worker
@@ -290,65 +211,10 @@ pub enum EmbedError {
     Init(String),
 }
 
-/// Identifies a call started with [`Embedding::start_call_json`] or
-/// [`Embedding::start_call_cli`].
+/// Identifies a call started with [`Embedding::start_call_json`],
+/// [`Embedding::start_call_cli`], or [`Embedding::start_packed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CallId(pub u64);
-
-/// Why a call failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailureKind {
-    /// The function raised an exception or panic it did not handle.
-    Uncaught,
-    /// Program initialization raised.
-    Init,
-    /// The program raised `baml.panics.Exit`; `exit_code` is its code.
-    Exit,
-    /// The arguments did not match the parameters (a usage error).
-    Arguments,
-    /// The result could not be rendered.
-    Render,
-}
-
-impl FailureKind {
-    /// Lowercase name used in host-facing JSON.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Uncaught => "uncaught",
-            Self::Init => "init",
-            Self::Exit => "exit",
-            Self::Arguments => "arguments",
-            Self::Render => "render",
-        }
-    }
-}
-
-/// A failed call: what a packed executable would report on stderr and the
-/// exit code it would return.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure {
-    /// Why the call failed.
-    pub kind: FailureKind,
-    /// The rendered exception or panic, or the usage error; empty for `Exit`.
-    pub message: String,
-    /// The rendered `baml.errors.Context` of the exception, if it has one.
-    pub context: Option<String>,
-    /// The exit code a packed executable returns: `1` for an exception, `2`
-    /// for a usage error, the program's code for `Exit`.
-    pub exit_code: i32,
-}
-
-impl Failure {
-    fn new(kind: FailureKind, message: String) -> Self {
-        let exit_code = if kind == FailureKind::Arguments { 2 } else { 1 };
-        Self {
-            kind,
-            message,
-            context: None,
-            exit_code,
-        }
-    }
-}
 
 /// The outcome of a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,109 +222,34 @@ pub enum CallOutcome {
     /// The call has not finished.
     Pending,
     /// The call returned.
-    Returned {
-        /// The result as JSON text (`null` for no value). Scalars and strings
-        /// are rendered as JSON too.
-        json: String,
-        /// What a packed executable prints for the result (without the
-        /// trailing newline): `None` for `null`, the plain text of a bool,
-        /// int, float, or string, and the JSON text otherwise.
-        display: Option<String>,
-    },
+    Returned(CallResult),
     /// The call, its argument parsing, or program initialization failed.
     Failed(Failure),
 }
 
 // ============================================================================
-// Resumable jobs
+// Calls
 // ============================================================================
 
-/// A resumable runtime step in progress. When the step asks for a BAML call,
-/// the call runs as a root task and the step's state stays pinned in the
-/// scheduler until the task finishes.
-struct Job {
-    status: u8,
-    /// `[state, roots]` of the step, pinned while the hook call runs.
-    pin: Option<u64>,
-    /// The root task running the requested hook call.
-    hook: Option<RootTaskId>,
-}
+/// What a call or the program's initialization does, one poll at a time. It
+/// owns everything that has to be released if it is dropped before it ends.
+type Work<T> = Pin<Box<dyn Future<Output = T>>>;
 
-enum JobPoll {
-    /// Finished with this value; an exception may be pending on the worker.
-    Done(Value),
-    /// Waiting for a hook call to finish.
-    Waiting,
-}
-
-/// A decoding attempt that is finished or may call BAML hooks.
-enum Started {
-    Value(Result<Value, String>),
-    Job(Job),
-}
-
-/// Where one argument's value comes from.
-enum ArgInput {
-    /// Not given: the parameter's default applies.
-    Omitted,
-    /// Not given, and the parameter has no default.
-    Missing,
-    /// A JSON value.
-    Node(JsonVal),
-    /// The text of a command-line flag; `step` is the step of `plan` to run.
-    Flag {
-        raw: String,
-        plan: CliValue<'static>,
-        step: usize,
-    },
-}
-
-enum Phase {
-    /// Parsing argument `next` of the call; `args` holds the parsed values.
-    ParseArgs {
-        args: Vec<ArgInput>,
-        next: usize,
-        job: Option<Job>,
-    },
-    /// The function runs as a root task.
-    Running(RootTaskId),
-    /// Rendering the result as JSON; `display` is set for plain scalars.
-    RenderingResult {
-        job: Job,
-        display: Option<String>,
-    },
-    /// Rendering an exception, then its context (pinned) if it has one.
-    RenderingError {
-        job: Job,
-        context_pin: Option<u64>,
-    },
-    /// Rendering an exception's context; `message` is the exception's text.
-    RenderingContext {
-        job: Job,
-        message: String,
-    },
+enum Call {
+    Running(Work<Result<CallResult, Failure>>),
     Finished(CallOutcome),
-}
-
-struct Call {
-    func: *const ExportedFunc,
-    /// Pinned parsed argument values (index into the scheduler's pins).
-    args_pin: u64,
-    phase: Phase,
 }
 
 /// A registered program and its runtime. See the module documentation.
 pub struct Embedding {
     scheduler: Arc<Scheduler>,
-    worker: *mut OSWorker,
+    machine: Rc<Machine>,
     funcs: &'static [ExportedFunc],
-    init_task: Option<RootTaskId>,
+    /// Initialization, until it has finished.
+    init: Option<Work<Option<Failure>>>,
     init_error: Option<Failure>,
     calls: HashMap<u64, Call>,
     next_call: u64,
-    /// Set when advancing a call starts a root task. The scheduler's last
-    /// status does not cover that task, so it has to run again.
-    task_started: bool,
 }
 
 static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -478,8 +269,6 @@ impl Embedding {
         if *registered {
             return Err(EmbedError::AlreadyRegistered);
         }
-        #[cfg(not(target_family = "wasm"))]
-        install_full_codec();
         let table = if desc.export_table.is_null() {
             None
         } else {
@@ -552,36 +341,46 @@ impl Embedding {
             }
         }
         let scheduler = Scheduler::new(Arc::clone(worker_ref.runtime()));
+        // SAFETY: both `init` functions belong to the module.
+        let init_task = if let Some(init) = desc.init_trampoline {
+            unsafe { scheduler.spawn_program_init_trampoline(worker_ref, init) }
+        } else if let Some(init) = desc.init_fn {
+            unsafe { scheduler.spawn_program_init(worker_ref, init) }
+        } else {
+            None
+        };
+        let raised = worker_ref.take_exception();
+        // SAFETY: the worker is a static, used by this thread only.
+        let machine = Rc::new(unsafe { Machine::new(Arc::clone(&scheduler), worker) });
+        let init_machine = Rc::clone(&machine);
+        let init: Work<Option<Failure>> = Box::pin(async move {
+            let result = match (raised, init_task) {
+                (Some(thrown), _) => Err(thrown),
+                (None, Some(task)) => init_machine.wait(task).await.map(drop),
+                (None, None) => Ok(()),
+            };
+            match result {
+                Ok(()) => None,
+                Err(thrown) => Some(init_machine.failure(FailureKind::Init, thrown).await),
+            }
+        });
         let mut emb = Self {
             scheduler,
-            worker,
+            machine,
             funcs,
-            init_task: None,
+            init: Some(init),
             init_error: None,
             calls: HashMap::new(),
             next_call: 0,
-            task_started: false,
         };
-        if let Some(init) = desc.init_trampoline {
-            // SAFETY: `init` is the module's init trampoline.
-            emb.init_task = unsafe {
-                emb.scheduler
-                    .spawn_program_init_trampoline(worker_ref, init)
-            };
-        } else if let Some(init) = desc.init_fn {
-            // SAFETY: `init` is the module's init function.
-            emb.init_task = unsafe { emb.scheduler.spawn_program_init(worker_ref, init) };
-        }
-        if let Some((exc, _ctx)) = worker_ref.take_exception() {
-            emb.init_error = Some(emb.init_failure(exc));
-        }
+        // Without a task to wait for, initialization ends here.
+        emb.poll_init();
         Ok(emb)
     }
 
     /// The worker.
     pub fn worker(&mut self) -> &mut OSWorker {
-        // SAFETY: initialized in `register_program` and never moved.
-        unsafe { &mut *self.worker }
+        self.machine.worker()
     }
 
     /// Runs scheduled tasks until idle, `budget_ns` expires, or `stop()` returns
@@ -607,8 +406,7 @@ impl Embedding {
                 _ => None,
             };
             let status = {
-                // SAFETY: the worker lives for the process.
-                let worker = unsafe { &mut *self.worker };
+                let worker = self.machine.worker();
                 self.scheduler
                     .run_until_idle_or_stop(worker, remaining, stop)
             };
@@ -620,66 +418,103 @@ impl Embedding {
             {
                 return DriverStatus::Yielded;
             }
-            self.task_started = false;
-            let (progressed, yielded) = self.advance_with_deadline(deadline);
+            self.machine.take_started();
+            let (finished, yielded) = self.advance_with_deadline(deadline);
             if stop() || yielded {
                 return DriverStatus::Yielded;
             }
-            // A call can wait in the same phase for a new task: its next hook,
-            // or the first hook of its next argument.
-            if !progressed && !self.task_started {
+            // `status` does not cover a task that was started since.
+            if !finished && !self.machine.take_started() {
                 return status;
             }
         }
     }
 
     /// Advances initialization and pending calls while respecting `deadline`.
-    /// Returns `(progressed, yielded)`.
+    /// Returns whether one of them finished, and whether time ran out.
     fn advance_with_deadline(&mut self, deadline: Option<u64>) -> (bool, bool) {
-        let mut progressed = false;
-        if let Some(id) = self.init_task
-            && let Some(outcome) = self.scheduler.take_root_outcome(id)
-        {
-            self.init_task = None;
-            progressed = true;
-            if let RootTaskOutcome::Threw { value, context } = outcome {
-                let mut failure = self.init_failure(value);
-                if failure.kind == FailureKind::Init && !context.is_null() {
-                    let rendered = self.render_value_now(context);
-                    if !rendered.is_empty() {
-                        failure.context = Some(rendered);
-                    }
-                }
-                self.init_error = Some(failure);
-            }
-        }
+        let mut finished = self.poll_init();
         let ids: Vec<u64> = self.calls.keys().copied().collect();
         for id in ids {
             if let Some(dl) = deadline
                 && monotonic_now_ns() >= dl
             {
-                return (progressed, true);
+                return (finished, true);
             }
-            progressed |= self.advance_call(id);
+            finished |= self.poll_call(id);
         }
-        (progressed, false)
+        (finished, false)
     }
 
-    fn find_func(&self, name: &str) -> Option<*const ExportedFunc> {
+    /// Advances initialization; returns whether it just finished.
+    fn poll_init(&mut self) -> bool {
+        let Some(init) = &mut self.init else {
+            return false;
+        };
+        let Poll::Ready(error) = poll(init) else {
+            return false;
+        };
+        self.init = None;
+        self.init_error = error;
+        true
+    }
+
+    /// Advances call `id`; returns whether it just finished. Calls wait for
+    /// initialization, so that `FromJson` hooks see initialized globals.
+    fn poll_call(&mut self, id: u64) -> bool {
+        if self.init.is_some() {
+            return false;
+        }
+        let Some(call) = self.calls.get_mut(&id) else {
+            return false;
+        };
+        let Call::Running(work) = call else {
+            return false;
+        };
+        let outcome = if let Some(error) = &self.init_error {
+            CallOutcome::Failed(error.clone())
+        } else {
+            match poll(work) {
+                Poll::Pending => return false,
+                Poll::Ready(Ok(result)) => CallOutcome::Returned(result),
+                Poll::Ready(Err(failure)) => CallOutcome::Failed(failure),
+            }
+        };
+        *call = Call::Finished(outcome);
+        true
+    }
+
+    /// Starts the work for `request`, whose function is in `self.funcs`.
+    fn start(&mut self, request: Request<'static>, format: ResultFormat) -> CallId {
+        self.next_call += 1;
+        let id = self.next_call;
+        let machine = Rc::clone(&self.machine);
+        // SAFETY: `self.funcs` belongs to the registered program.
+        let work = Box::pin(async move { unsafe { machine.answer(request, format) }.await });
+        self.calls.insert(id, Call::Running(work));
+        self.poll_call(id);
+        CallId(id)
+    }
+
+    fn find_func(&self, name: &str) -> Option<&'static ExportedFunc> {
         self.funcs
             .iter()
             .find(|f| unsafe { raw_str(f.name_ptr.get(), usize_from_u64(f.name_len)) } == name)
-            .map(ptr::from_ref)
     }
 
     /// Starts exported function `name` with arguments given as JSON: an object
     /// keyed by parameter name, or an array in parameter order.
-    pub fn start_call_json(&mut self, name: &str, json_args: &str) -> Result<CallId, EmbedError> {
+    pub fn start_call_json(
+        &mut self,
+        name: &str,
+        json_args: &str,
+        format: ResultFormat,
+    ) -> Result<CallId, EmbedError> {
         let func = self
             .find_func(name)
             .ok_or_else(|| EmbedError::UnknownFunction(name.to_owned()))?;
         // SAFETY: `func` points into the static export table.
-        let params = unsafe { func_params(&*func) };
+        let params = unsafe { exported_params(func) };
         let parsed: JsonVal = if json_args.trim().is_empty() {
             JsonVal::Object(Vec::new())
         } else {
@@ -689,10 +524,7 @@ impl Embedding {
         match parsed {
             JsonVal::Object(entries) => {
                 node_args.resize(params.len(), None);
-                let pnames: Vec<&str> = params
-                    .iter()
-                    .map(|p| unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) })
-                    .collect();
+                let pnames: Vec<&str> = params.iter().map(param_name).collect();
                 for (k, v) in entries {
                     if let Some(idx) = pnames.iter().position(|&pn| pn == k) {
                         node_args[idx] = Some(v);
@@ -720,68 +552,61 @@ impl Embedding {
         }
         for (p, a) in params.iter().zip(&node_args) {
             if a.is_none() && p.has_default == 0 {
-                let pname = unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) };
                 return Err(EmbedError::BadArguments(format!(
-                    "missing argument `{pname}`"
+                    "missing argument `{}`",
+                    param_name(p)
                 )));
             }
         }
-        let args_pin = self
-            .scheduler
-            .pin_values(vec![Value::OMITTED; params.len()]);
-        let id = self.new_call(Call {
-            func,
-            args_pin,
-            phase: Phase::ParseArgs {
-                args: node_args
-                    .into_iter()
-                    .map(|node| node.map_or(ArgInput::Omitted, ArgInput::Node))
-                    .collect(),
-                next: 0,
-                job: None,
-            },
-        });
-        self.advance_call(id.0);
-        Ok(id)
+        let inputs = node_args
+            .into_iter()
+            .map(|node| node.map_or(ArgInput::Omitted, ArgInput::Node))
+            .collect();
+        Ok(self.start(Request::Call(func, inputs), format))
     }
 
     /// Starts exported function `name` with command-line arguments, as a
     /// packed executable receives them after the function or subcommand name.
-    pub fn start_call_cli(&mut self, name: &str, argv: &[String]) -> Result<CallId, EmbedError> {
+    pub fn start_call_cli(
+        &mut self,
+        name: &str,
+        args: &[String],
+        format: ResultFormat,
+    ) -> Result<CallId, EmbedError> {
         let func = self
             .find_func(name)
             .ok_or_else(|| EmbedError::UnknownFunction(name.to_owned()))?;
         // SAFETY: `func` points into the static export table.
-        let params = unsafe { func_params(&*func) };
-        let args = cli_inputs(params, argv).map_err(EmbedError::BadArguments)?;
-        let args_pin = self
-            .scheduler
-            .pin_values(vec![Value::OMITTED; params.len()]);
-        let id = self.new_call(Call {
-            func,
-            args_pin,
-            phase: Phase::ParseArgs {
-                args,
-                next: 0,
-                job: None,
-            },
-        });
-        self.advance_call(id.0);
-        Ok(id)
+        let request = match cli_inputs(unsafe { exported_params(func) }, args) {
+            Ok(Some(inputs)) => Request::Call(func, inputs),
+            // Only a packed entry point knows the program's name to print help.
+            Ok(None) => Request::Refuse("unknown argument `--help`".into()),
+            Err(message) => Request::Refuse(message),
+        };
+        Ok(self.start(request, format))
     }
 
-    fn new_call(&mut self, call: Call) -> CallId {
-        self.next_call += 1;
-        self.calls.insert(self.next_call, call);
-        CallId(self.next_call)
+    /// Starts the packed program `prog_name` with command-line arguments (not
+    /// including the program name).
+    ///
+    /// # Safety
+    /// `dispatch` and `table` must be the static tables of the registered
+    /// program.
+    pub unsafe fn start_packed(
+        &mut self,
+        dispatch: &'static PackDispatch,
+        table: &'static ExportTable,
+        prog_name: &str,
+        args: &[String],
+        format: ResultFormat,
+    ) -> CallId {
+        let request = unsafe { Request::packed(dispatch, table, prog_name, args) };
+        self.start(request, format)
     }
 
     /// Returns `true` if call `id` has finished (ready to collect with [`Self::call_outcome`]).
     pub fn is_call_finished(&self, id: CallId) -> bool {
-        matches!(
-            self.calls.get(&id.0).map(|c| &c.phase),
-            Some(Phase::Finished(_))
-        )
+        matches!(self.calls.get(&id.0), Some(Call::Finished(_)))
     }
 
     /// Cancels every active call (including running root tasks and any in-flight
@@ -792,38 +617,12 @@ impl Embedding {
     /// Returns `true` if the cleanup turn yielded and more cancellation work
     /// remains queued.
     pub fn cancel_all_calls(&mut self) -> bool {
-        let cancel_job = |scheduler: &Scheduler, job: Job| {
-            if let Some(hook) = job.hook {
-                scheduler.cancel_root_task(hook);
-            }
-            if let Some(pin) = job.pin {
-                scheduler.unpin_values(pin);
-            }
-        };
-        let calls: Vec<Call> = self.calls.drain().map(|(_, c)| c).collect();
-        for call in calls {
-            self.scheduler.unpin_values(call.args_pin);
-            match call.phase {
-                Phase::ParseArgs { job: Some(job), .. }
-                | Phase::RenderingResult { job, .. }
-                | Phase::RenderingContext { job, .. } => cancel_job(&self.scheduler, job),
-                Phase::RenderingError { job, context_pin } => {
-                    cancel_job(&self.scheduler, job);
-                    if let Some(pin) = context_pin {
-                        self.scheduler.unpin_values(pin);
-                    }
-                }
-                Phase::Running(root_id) => {
-                    self.scheduler.cancel_root_task(root_id);
-                }
-                Phase::ParseArgs { job: None, .. } | Phase::Finished(_) => {}
-            }
-        }
+        // Dropping a call cancels its task and releases its pins.
+        self.calls.clear();
         // Drain only ready cancelled tasks (bounded by a small budget so a
         // misbehaving shielded loop can never hang `close()`), without polling
         // timers/I/O or running unrelated/detached tasks after `close()`.
-        // SAFETY: `&mut self` grants exclusive access to the embedding's worker.
-        let worker = unsafe { &mut *self.worker };
+        let worker = self.machine.worker();
         matches!(
             self.scheduler
                 .run_cancelled_until_idle(worker, Some(10_000_000)),
@@ -837,10 +636,8 @@ impl Embedding {
         if !self.is_call_finished(id) {
             return CallOutcome::Pending;
         }
-        let call = self.calls.remove(&id.0).expect("checked above");
-        self.scheduler.unpin_values(call.args_pin);
-        let Phase::Finished(outcome) = call.phase else {
-            unreachable!();
+        let Some(Call::Finished(outcome)) = self.calls.remove(&id.0) else {
+            unreachable!("checked above");
         };
         // On wasm32 (e.g. Cloudflare Workers, which caps simultaneous outbound
         // fetch streams), promptly sweep dead `RustInstanceObject`s such as
@@ -862,596 +659,9 @@ impl Embedding {
         }
         outcome
     }
-
-    /// Advances call `id`; returns `true` if its phase changed.
-    fn advance_call(&mut self, id: u64) -> bool {
-        let Some(mut call) = self.calls.remove(&id) else {
-            return false;
-        };
-        let mut progressed = false;
-        loop {
-            let next =
-                match std::mem::replace(&mut call.phase, Phase::Finished(CallOutcome::Pending)) {
-                    Phase::Finished(outcome) => {
-                        call.phase = Phase::Finished(outcome);
-                        break;
-                    }
-                    Phase::ParseArgs { args, next, job } => {
-                        match self.step_parse_args(&call, args, next, job) {
-                            Ok(phase) => phase,
-                            Err(phase) => {
-                                call.phase = phase;
-                                break;
-                            }
-                        }
-                    }
-                    Phase::Running(root) => match self.scheduler.take_root_outcome(root) {
-                        None => {
-                            call.phase = Phase::Running(root);
-                            break;
-                        }
-                        Some(RootTaskOutcome::Pending) => unreachable!(),
-                        Some(RootTaskOutcome::Returned(v)) => self.start_render_result(v),
-                        Some(RootTaskOutcome::Threw { value, context }) => {
-                            self.start_render_error(value, context)
-                        }
-                    },
-                    Phase::RenderingResult { mut job, display } => match self.poll_job(&mut job) {
-                        JobPoll::Waiting => {
-                            call.phase = Phase::RenderingResult { job, display };
-                            break;
-                        }
-                        JobPoll::Done(v) => Phase::Finished(self.finish_render_result(v, display)),
-                    },
-                    Phase::RenderingError {
-                        mut job,
-                        context_pin,
-                    } => match self.poll_job(&mut job) {
-                        JobPoll::Waiting => {
-                            call.phase = Phase::RenderingError { job, context_pin };
-                            break;
-                        }
-                        JobPoll::Done(v) => self.finish_render_error(v, context_pin),
-                    },
-                    Phase::RenderingContext { mut job, message } => match self.poll_job(&mut job) {
-                        JobPoll::Waiting => {
-                            call.phase = Phase::RenderingContext { job, message };
-                            break;
-                        }
-                        JobPoll::Done(v) => Phase::Finished(self.finish_render_context(v, message)),
-                    },
-                };
-            call.phase = next;
-            progressed = true;
-        }
-        self.calls.insert(id, call);
-        progressed
-    }
-
-    /// One step of argument parsing. `Ok` moves to the returned phase; `Err`
-    /// stays in the returned phase (waiting).
-    fn step_parse_args(
-        &mut self,
-        call: &Call,
-        mut args: Vec<ArgInput>,
-        mut next: usize,
-        mut job: Option<Job>,
-    ) -> Result<Phase, Phase> {
-        // Wait for static program initialization (`$init`) BEFORE decoding
-        // arguments so any custom `FromJson` hook observes initialized globals.
-        if let Some(err) = &self.init_error {
-            return Ok(Phase::Finished(CallOutcome::Failed(err.clone())));
-        }
-        if self.init_task.is_some() {
-            return Err(Phase::ParseArgs { args, next, job });
-        }
-        // SAFETY: points into the static export table.
-        let func = unsafe { &*call.func };
-        let params = unsafe { func_params(func) };
-        while next < params.len() {
-            let ty = params[next].ty.get();
-            let decoded = if let Some(j) = job.as_mut() {
-                match self.poll_job(j) {
-                    JobPoll::Waiting => return Err(Phase::ParseArgs { args, next, job }),
-                    JobPoll::Done(v) => {
-                        job = None;
-                        match self.worker().take_exception() {
-                            Some((exc, _)) => Err(self.render_value_now(exc)),
-                            None => Ok(v),
-                        }
-                    }
-                }
-            } else {
-                let started = match &args[next] {
-                    ArgInput::Omitted => Started::Value(Ok(Value::OMITTED)),
-                    ArgInput::Missing => Started::Value(Err(String::new())),
-                    ArgInput::Node(node) => self.start_decode(node, ty),
-                    ArgInput::Flag { raw, plan, step } => {
-                        self.start_flag_step(raw, plan, *step, ty)
-                    }
-                };
-                match started {
-                    Started::Value(decoded) => decoded,
-                    Started::Job(j) => {
-                        job = Some(j);
-                        continue;
-                    }
-                }
-            };
-            let msg = match decoded {
-                Ok(value) => {
-                    self.scheduler.set_pinned_value(call.args_pin, next, value);
-                    next += 1;
-                    continue;
-                }
-                Err(msg) => msg,
-            };
-            let name = param_name(&params[next]);
-            let message = match &mut args[next] {
-                ArgInput::Flag { plan, step, .. } if *step + 1 < plan.steps.len() => {
-                    *step += 1;
-                    continue;
-                }
-                ArgInput::Flag { plan, .. } => {
-                    let msg = plan.error.take().unwrap_or(msg);
-                    format!("invalid value for `--{name}`: {msg}")
-                }
-                ArgInput::Missing => format!("missing required parameter `--{name}`"),
-                ArgInput::Omitted | ArgInput::Node(_) => {
-                    format!("invalid value for parameter `{name}`: {msg}")
-                }
-            };
-            return Ok(Phase::Finished(CallOutcome::Failed(Failure::new(
-                FailureKind::Arguments,
-                message,
-            ))));
-        }
-        let args = self.scheduler.pinned_values(call.args_pin);
-        // SAFETY: the export table's trampoline is a `TrampolineFn`.
-        let root = unsafe {
-            self.scheduler
-                .spawn_root_task(func.trampoline.get(), args, Vec::new())
-        };
-        Ok(Phase::Running(root))
-    }
-
-    /// Runs one step of a flag's plan (none if the text cannot be read at all).
-    fn start_flag_step(
-        &mut self,
-        raw: &str,
-        plan: &CliValue<'static>,
-        step: usize,
-        ty: *const TypeObject,
-    ) -> Started {
-        match plan.steps.get(step) {
-            None => Started::Value(Err(String::new())),
-            Some(CliStep::Json(json_ty)) => match parse_json(raw) {
-                Ok(node) => {
-                    // SAFETY: the plan was made for `ty`.
-                    let ty = unsafe { json_step_type(self.worker(), json_ty, ty) };
-                    self.start_decode(&node, ty)
-                }
-                Err(e) => Started::Value(Err(format!("invalid JSON: {e}"))),
-            },
-            Some(step) => Started::Value(
-                step.value(self.worker(), raw)
-                    .expect("only JSON steps need a decoder"),
-            ),
-        }
-    }
-
-    /// Decodes a JSON value as `ty`.
-    fn start_decode(&mut self, node: &JsonVal, ty: *const TypeObject) -> Started {
-        if let Some(scalar) = try_decode_scalar(self.worker(), node, ty) {
-            return Started::Value(Ok(scalar));
-        }
-        if let Some(codec) = full_codec() {
-            return Started::Job(
-                self.start_job(|w, step| unsafe { (codec.start_parse)(w, node, ty, step) }),
-            );
-        }
-        let ty = if ty.is_null() {
-            &RealizedTy::Unknown
-        } else {
-            // SAFETY: parameter types are static and planned types are interned.
-            unsafe { &(*ty).ty }
-        };
-        Started::Value(decode_value_lean(self.worker(), node, ty, 0))
-    }
-
-    fn start_render_result(&mut self, value: Value) -> Phase {
-        if value.is_null() {
-            return Phase::Finished(CallOutcome::Returned {
-                json: "null".into(),
-                display: None,
-            });
-        }
-        // A packed executable prints plain scalars and strings as text, and
-        // everything else as JSON.
-        let is_plain_scalar = value.as_boolean().is_some()
-            || value.as_int().is_some()
-            || value.as_float().is_some()
-            || matches!(
-                // SAFETY: `value` is a live value.
-                unsafe { value_layout(value) },
-                Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
-            );
-        let display = if is_plain_scalar {
-            Some(self.render_value_now(value))
-        } else {
-            None
-        };
-        if let Some(codec) = full_codec() {
-            let job = self.start_job(|w, step| unsafe { (codec.start_stringify)(w, value, step) });
-            return Phase::RenderingResult { job, display };
-        }
-        let mut json = String::new();
-        match unsafe { encode_value_json_lean(self.worker(), value, &mut json) } {
-            Ok(()) => {
-                let display = Some(display.unwrap_or_else(|| json.clone()));
-                Phase::Finished(CallOutcome::Returned { json, display })
-            }
-            Err(msg) => Phase::Finished(CallOutcome::Failed(Failure::new(
-                FailureKind::Render,
-                format!("failed to format return value: {msg}"),
-            ))),
-        }
-    }
-
-    fn finish_render_result(&mut self, rendered: Value, display: Option<String>) -> CallOutcome {
-        if let Some((exc, _)) = self.worker().take_exception() {
-            let msg = self.render_value_now(exc);
-            return CallOutcome::Failed(Failure::new(
-                FailureKind::Render,
-                format!("failed to format return value: {msg}"),
-            ));
-        }
-        let json = unsafe { read_str(rendered) }.unwrap_or("").to_owned();
-        let display = Some(display.unwrap_or_else(|| json.clone()));
-        CallOutcome::Returned { json, display }
-    }
-
-    /// Spawns a single class `ToString` hook as a tail-call `Job` (no resumable
-    /// driver needed) when `value` is an instance whose class overrides `ToString`.
-    fn try_start_direct_to_string(&mut self, value: Value) -> Option<Job> {
-        let cls = unsafe { instance_class_ref(value) }?;
-        let hook_ptr = lookup_class_hook(self.worker(), cls, HookKind::ToString)?;
-        let n_targs = if unsafe { value_layout(value) } == Some(ObjectLayout::Instance) {
-            usize::from(*cls.type_args())
-        } else {
-            0
-        };
-        let type_args = if n_targs == 0 {
-            Vec::new()
-        } else {
-            let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(value)) };
-            (0..n_targs)
-                .map(|i| unsafe { (*slots.add(i)).get_relaxed() })
-                .collect()
-        };
-        // SAFETY: class hook adapter has `TrampolineFn` signature.
-        let trampoline: TrampolineFn = unsafe { std::mem::transmute(hook_ptr) };
-        let hook = unsafe {
-            self.scheduler
-                .spawn_root_task(trampoline, vec![value], type_args)
-        };
-        Some(Job {
-            status: HOOK_STEP_TAIL_CALL,
-            pin: None,
-            hook: Some(hook),
-        })
-    }
-
-    fn start_render_error(&mut self, value: Value, context: Value) -> Phase {
-        if let Some(code) = self.exit_code(value) {
-            return Phase::Finished(CallOutcome::Failed(Failure {
-                kind: FailureKind::Exit,
-                message: String::new(),
-                context: None,
-                exit_code: code,
-            }));
-        }
-        let context_pin = (!context.is_null()).then(|| self.scheduler.pin_values(vec![context]));
-        if let Some(codec) = full_codec() {
-            let job = self.start_job(|w, step| unsafe { (codec.start_to_string)(w, value, step) });
-            return Phase::RenderingError { job, context_pin };
-        }
-        if let Some(job) = self.try_start_direct_to_string(value) {
-            return Phase::RenderingError { job, context_pin };
-        }
-        let message = self.render_value_now(value);
-        self.finish_render_error_text(message, context_pin)
-    }
-
-    fn finish_render_error(&mut self, rendered: Value, context_pin: Option<u64>) -> Phase {
-        let message = if self.worker().take_exception().is_some() {
-            unprintable()
-        } else {
-            unsafe { read_str(rendered) }.unwrap_or("").to_owned()
-        };
-        self.finish_render_error_text(message, context_pin)
-    }
-
-    fn finish_render_error_text(&mut self, message: String, context_pin: Option<u64>) -> Phase {
-        let Some(pin) = context_pin else {
-            return Phase::Finished(CallOutcome::Failed(Failure::new(
-                FailureKind::Uncaught,
-                message,
-            )));
-        };
-        let context = self.scheduler.unpin_values(pin)[0];
-        if let Some(codec) = full_codec() {
-            let job =
-                self.start_job(|w, step| unsafe { (codec.start_to_string)(w, context, step) });
-            return Phase::RenderingContext { job, message };
-        }
-        if let Some(job) = self.try_start_direct_to_string(context) {
-            return Phase::RenderingContext { job, message };
-        }
-        let rendered_ctx = {
-            let s = self.render_value_now(context);
-            (!s.is_empty()).then_some(s)
-        };
-        let mut failure = Failure::new(FailureKind::Uncaught, message);
-        failure.context = rendered_ctx;
-        Phase::Finished(CallOutcome::Failed(failure))
-    }
-
-    fn finish_render_context(&mut self, rendered: Value, message: String) -> CallOutcome {
-        let context = if self.worker().take_exception().is_some() {
-            None
-        } else {
-            unsafe { read_str(rendered) }
-                .filter(|c| !c.is_empty())
-                .map(str::to_owned)
-        };
-        let mut failure = Failure::new(FailureKind::Uncaught, message);
-        failure.context = context;
-        CallOutcome::Failed(failure)
-    }
-
-    /// The failure for an exception raised by program initialization.
-    fn init_failure(&mut self, exc: Value) -> Failure {
-        if let Some(code) = self.exit_code(exc) {
-            return Failure {
-                kind: FailureKind::Exit,
-                message: String::new(),
-                context: None,
-                exit_code: code,
-            };
-        }
-        let message = self.render_value_now(exc);
-        Failure::new(FailureKind::Init, message)
-    }
-
-    /// The code of a `baml.panics.Exit` exception, or `None` for any other
-    /// value.
-    fn exit_code(&mut self, exc: Value) -> Option<i32> {
-        let exit_cls = self
-            .worker()
-            .runtime()
-            .well_known_class(WellKnownClass::Exit)?;
-        // SAFETY: `exc` is a live value.
-        if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
-            return None;
-        }
-        let obj = exc.as_ptr()?;
-        // SAFETY: an instance value points at an `InstanceObject`.
-        let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
-        if *inst.class() != exit_cls {
-            return None;
-        }
-        // SAFETY: the well-known class is static metadata.
-        let cls = unsafe { exit_cls.as_ref() };
-        if *cls.field_count() < 1 {
-            return Some(0);
-        }
-        let base = usize::from(*cls.type_args());
-        // SAFETY: the instance has at least `base + 1` slots.
-        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(exc)) };
-        let code = unsafe { (*slots.add(base)).get_relaxed() }
-            .as_int()
-            .unwrap_or(0);
-        #[allow(clippy::cast_possible_truncation)]
-        Some(code as i32)
-    }
-
-    /// Renders a value without running BAML hooks (for errors outside any
-    /// call, where no task can run the hooks).
-    fn render_value_now(&mut self, value: Value) -> String {
-        let worker = self.worker();
-        // SAFETY: `value` is a live value.
-        unsafe { format_value_display_lean(worker, value) }
-    }
-
-    // ------------------------------------------------------------------
-    // Jobs
-    // ------------------------------------------------------------------
-
-    /// Runs the first step of a resumable operation. Collect the result with
-    /// [`Self::poll_job`].
-    fn start_job(&mut self, start: impl FnOnce(&mut OSWorker, &mut HookStepOut) -> u8) -> Job {
-        let mut step = HookStepOut::ZERO;
-        let status = start(self.worker(), &mut step);
-        let mut job = Job {
-            status,
-            pin: None,
-            hook: None,
-        };
-        if let JobPoll::Done(v) = self.after_step(&mut job, &step) {
-            // Keep the result, rooted, for `poll_job`.
-            job.status = HOOK_STEP_DONE;
-            job.pin = Some(self.scheduler.pin_values(vec![v]));
-        }
-        job
-    }
-
-    /// Handles a step's status: done, or start the requested hook call.
-    fn after_step(&mut self, job: &mut Job, step: &HookStepOut) -> JobPoll {
-        job.status = job.status.min(HOOK_STEP_TAIL_CALL);
-        if job.status == HOOK_STEP_DONE {
-            return JobPoll::Done(step.state_or_result);
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let argc = (step.argc as usize).min(step.args.len());
-        let args = step.args[..argc].to_vec();
-        #[allow(clippy::cast_possible_truncation)]
-        let type_arg_count = step.type_arg_count as usize;
-        let type_args = if type_arg_count == 0 {
-            Vec::new()
-        } else {
-            let arr_ptr = value_as_raw_ptr(step.type_args_arr).cast::<ArrayObject>();
-            // SAFETY: the step wrote a live array of type objects.
-            let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
-            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            (0..type_arg_count.min(len))
-                .map(|i| unsafe { (*data.add(i)).get_relaxed() })
-                .collect()
-        };
-        job.pin = Some(
-            self.scheduler
-                .pin_values(vec![step.state_or_result, step.roots]),
-        );
-        // SAFETY: the step's `fn_ptr` is a compiled `TrampolineFn`.
-        let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr.get()) };
-        job.hook = Some(unsafe { self.scheduler.spawn_root_task(trampoline, args, type_args) });
-        self.task_started = true;
-        JobPoll::Waiting
-    }
-
-    /// Continues a job whose hook call may have finished.
-    fn poll_job(&mut self, job: &mut Job) -> JobPoll {
-        loop {
-            if job.status == HOOK_STEP_DONE {
-                let v = job
-                    .pin
-                    .take()
-                    .map_or(Value::NULL, |p| self.scheduler.unpin_values(p)[0]);
-                return JobPoll::Done(v);
-            }
-            let Some(hook) = job.hook else {
-                return JobPoll::Waiting;
-            };
-            let Some(outcome) = self.scheduler.take_root_outcome(hook) else {
-                return JobPoll::Waiting;
-            };
-            job.hook = None;
-            let pinned = job
-                .pin
-                .take()
-                .map_or_else(|| vec![Value::NULL; 2], |p| self.scheduler.unpin_values(p));
-            let ret = match outcome {
-                RootTaskOutcome::Returned(v) => v,
-                RootTaskOutcome::Threw { value, context } => {
-                    self.worker().rethrow_exception(value, context);
-                    Value::NULL
-                }
-                RootTaskOutcome::Pending => unreachable!(),
-            };
-            if job.status == HOOK_STEP_TAIL_CALL {
-                job.status = HOOK_STEP_DONE;
-                job.pin = Some(self.scheduler.pin_values(vec![ret]));
-                continue;
-            }
-            let Some(codec) = full_codec() else {
-                job.status = HOOK_STEP_DONE;
-                job.pin = Some(self.scheduler.pin_values(vec![ret]));
-                continue;
-            };
-            let mut step = HookStepOut::ZERO;
-            let worker = self.worker();
-            // SAFETY: resumes the step with the hook's result.
-            job.status =
-                unsafe { (codec.driver_resume)(worker, pinned[0], pinned[1], ret, &mut step) };
-            match self.after_step(job, &step) {
-                JobPoll::Done(v) => {
-                    job.status = HOOK_STEP_DONE;
-                    job.pin = Some(self.scheduler.pin_values(vec![v]));
-                }
-                JobPoll::Waiting => return JobPoll::Waiting,
-            }
-        }
-    }
 }
 
-/// Fast path for simple scalar parameter types (`null`, `bool`, `int`, `float`, `string`)
-/// avoiding resumable JSON driver overhead on the happy path. Falls back to `None` on
-/// type mismatch so the full/lean JSON decoder produces the exact diagnostic error.
-fn try_decode_scalar(
-    worker: &mut OSWorker,
-    node: &JsonVal,
-    ty: *const TypeObject,
-) -> Option<Value> {
-    if ty.is_null() {
-        return None;
-    }
-    // SAFETY: export table types are static.
-    let realized = unsafe { &(*ty).ty };
-    match (realized, node) {
-        (RealizedTy::Null, JsonVal::Null) => Some(Value::NULL),
-        (RealizedTy::Bool, JsonVal::Bool(b)) => Some(Value::boolean(*b)),
-        (RealizedTy::Int, JsonVal::Int(n)) => Some(Value::int(*n)),
-        (RealizedTy::Float, JsonVal::Float(f)) => Some(Value::float(*f)),
-        (RealizedTy::Float, JsonVal::Int(n)) =>
-        {
-            #[allow(clippy::cast_precision_loss)]
-            Some(Value::float(*n as f64))
-        }
-        (RealizedTy::String, JsonVal::String(s)) => Some(worker.alloc_string_val(s)),
-        _ => None,
-    }
-}
-
-/// Scans packed-executable style arguments into one input per parameter.
-fn cli_inputs(params: &'static [ExportedParam], argv: &[String]) -> Result<Vec<ArgInput>, String> {
-    let (flags, json_args) = match scan_args(params, argv)? {
-        // Only a packed entry point knows the program's name to print help.
-        CliScan::Help => return Err("unknown argument `--help`".into()),
-        CliScan::Args { flags, json_args } => (flags, json_args),
-    };
-    let mut nodes: Vec<Option<JsonVal>> = vec![None; params.len()];
-    if let Some(raw) = json_args {
-        let parsed = parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
-        let JsonVal::Object(entries) = parsed else {
-            return Err("`--json-args` must be a JSON object".into());
-        };
-        for (k, v) in entries {
-            let Some(idx) = params.iter().position(|p| param_name(p) == k) else {
-                return Err(format!("unknown parameter `{k}` in `--json-args`"));
-            };
-            nodes[idx] = Some(v);
-        }
-    }
-    Ok(params
-        .iter()
-        .zip(flags)
-        .zip(nodes)
-        .map(|((p, flag), node)| match (flag, node) {
-            (Some(raw), _) => ArgInput::Flag {
-                // SAFETY: export table types are static.
-                plan: unsafe { plan_value(&raw, p.ty.get()) },
-                raw,
-                step: 0,
-            },
-            (None, Some(node)) => ArgInput::Node(node),
-            (None, None) if p.has_default != 0 => ArgInput::Omitted,
-            (None, None) => ArgInput::Missing,
-        })
-        .collect())
-}
-
-fn unprintable() -> String {
-    "<unprintable exception>".to_string()
-}
-
-/// The parameter descriptors of `func`.
-unsafe fn func_params(func: &ExportedFunc) -> &'static [ExportedParam] {
-    if func.param_count == 0 || func.params_ptr.is_null() {
-        &[]
-    } else {
-        // SAFETY: the export table is static.
-        unsafe {
-            std::slice::from_raw_parts(func.params_ptr.get(), usize_from_u64(func.param_count))
-        }
-    }
+fn poll<T>(work: &mut Work<T>) -> Poll<T> {
+    // The driver polls after every turn, so nothing has to wake it.
+    work.as_mut().poll(&mut Context::from_waker(Waker::noop()))
 }

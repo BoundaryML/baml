@@ -1,47 +1,28 @@
 //! Lean CLI `argv` dispatcher for `baml pack` standalone executables and C `main`.
 //!
-//! Reads the static [`ExportTable`] and [`PackDispatch`] tables emitted by
-//! `baml_cranelift`, validates `EXPORT_TABLE_VERSION`, initializes the [`OSWorker`]
-//! and shared `Runtime`, parses CLI flags / `--json-args` (rooting all parsed
-//! arguments in place across GC while invoking custom BAML `FromJson` hooks),
-//! calls the selected function's uniform [`bex2_abi::TrampolineFn`],
-//! and formats output or uncaught exceptions cleanly.
+//! Validates the static [`ExportTable`] and [`PackDispatch`] tables emitted by
+//! `baml_cranelift`, sets up the [`OSWorker`] and shared `Runtime`, runs program
+//! initialization, and prints the outcome of the call. The call itself (picking
+//! the function, parsing its arguments, running it, and rendering its result or
+//! error) is in [`crate::call`], which wasm modules run too.
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-use std::ffi::c_void;
 use std::{
     ffi::{CStr, c_char, c_int},
     io::Write,
-    ptr,
     sync::Arc,
 };
 
 use bex2_abi::{
-    EXPORT_TABLE_VERSION, ExportTable, ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL,
-    HookStepOut, OSWorker, PACK_FLAG_SINGLE_THREADED, PackDispatch, ProgramInitFn, TrampolineFn,
-    UnwindTable, WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr,
-    value_layout, value_to_parts,
+    EXPORT_TABLE_VERSION, ExportTable, OSWorker, PACK_FLAG_SINGLE_THREADED, PackDispatch,
+    ProgramInitFn, UnwindTable,
 };
 use bex2_heap::StackMaps;
-use bex2_heap_types::{
-    ArrayObject, InstanceObject, ObjectLayout, TypeObject, Value, usize_from_u64,
-};
+use bex2_heap_types::usize_from_u64;
 use bex2_scheduler::Scheduler;
 
 use crate::{
-    cli_args::{
-        CliScan, CliStep, CliTarget, exported_params, func_usage, json_step_type, param_name,
-        plan_value, resolve_target, scan_args,
-    },
-    json::JsonReadOpts,
-    ops::{
-        format_stack_trace_value, format_value_to_string, raw_str, read_inst_slot, read_str,
-        snapshot_array_len_and_storage,
-    },
-    resumable::{
-        baml_rt_driver_resume, baml_rt_json_stringify_start, baml_rt_value_to_string_start,
-        start_json_parse_from_node, start_json_parse_from_str,
-    },
+    call::{CallResult, FailureKind, Machine, Request, ResultFormat},
+    ops::raw_str,
 };
 
 struct CliSession {
@@ -61,173 +42,6 @@ impl Drop for CliSession {
             });
         }
     }
-}
-
-/// Drives a resumable runtime operation (`baml_rt_*_start`) from CLI entry code
-/// (`NB-52`).
-///
-/// Fast-path calls (`HOOK_STEP_DONE`) execute synchronously with zero task
-/// overhead; any BAML hook call (`HOOK_STEP_CALL` / `HOOK_STEP_TAIL_CALL`) runs
-/// on a clean zero-Rust-frame [`bex2_scheduler::BexTask`] so hooks can freely
-/// preempt, suspend, or migrate across workers.
-unsafe fn run_driver_in_cli(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    start_fn: impl FnOnce(&mut OSWorker, &mut HookStepOut) -> u8,
-) -> Value {
-    let mut step = HookStepOut::ZERO;
-    let mut status = start_fn(worker, &mut step);
-    while status != HOOK_STEP_DONE {
-        let mark = worker.root_mark();
-        let r_state = worker.push_root(step.state_or_result);
-        let r_roots = worker.push_root(step.roots);
-        let r_ta = worker.push_root(step.type_args_arr);
-
-        #[allow(clippy::cast_possible_truncation)]
-        let argc = (step.argc as usize).min(step.args.len());
-        let mut args_buf = step.args;
-        #[allow(clippy::cast_possible_truncation)]
-        let type_arg_count = step.type_arg_count as usize;
-        let mut ta_buf: Vec<Value> = if type_arg_count == 0 {
-            Vec::new()
-        } else {
-            let ta_arr = worker.get_root(r_ta);
-            let arr_ptr = value_as_raw_ptr(ta_arr).cast::<ArrayObject>();
-            let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
-            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            let take = type_arg_count.min(len);
-            (0..take)
-                .map(|i| unsafe { (*data.add(i)).get_relaxed() })
-                .collect()
-        };
-
-        let ext_mark = worker.external_root_mark();
-        let args_base = args_buf.as_mut_ptr();
-        for i in 0..argc {
-            unsafe { worker.push_external_value_root(args_base.add(i)) };
-        }
-        let ta_base = ta_buf.as_mut_ptr();
-        for i in 0..ta_buf.len() {
-            unsafe { worker.push_external_value_root(ta_base.add(i)) };
-        }
-
-        let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr) };
-        let ta_ptr = if ta_buf.is_empty() {
-            ptr::null()
-        } else {
-            ta_base.cast_const()
-        };
-        let ta_len = ta_buf.len();
-
-        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-        let hook_ret = unsafe {
-            scheduler.run_root_task_with_type_args(
-                worker,
-                trampoline,
-                args_base.cast_const(),
-                argc,
-                ta_ptr,
-                ta_len,
-            )
-        };
-        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-        let hook_ret = {
-            let prev_direct_tid = worker.replace_direct_task_id(0);
-            let mut out_val = Value::NULL;
-            let w_ptr = ptr::from_mut(worker).cast::<c_void>();
-            unsafe {
-                trampoline(
-                    w_ptr,
-                    args_base.cast_const(),
-                    argc,
-                    &raw mut out_val,
-                    ta_ptr,
-                    ta_len,
-                );
-            }
-            worker.replace_direct_task_id(prev_direct_tid);
-            out_val
-        };
-
-        worker.pop_external_roots_to(ext_mark);
-        drop(ta_buf);
-
-        if status == HOOK_STEP_TAIL_CALL {
-            worker.pop_roots_to(mark);
-            return hook_ret;
-        }
-
-        let cur_state = worker.get_root(r_state);
-        let cur_roots = worker.get_root(r_roots);
-        worker.pop_roots_to(mark);
-
-        let (sh, sp) = value_to_parts(cur_state);
-        let (rh, rp) = value_to_parts(cur_roots);
-        let (reth, retp) = value_to_parts(hook_ret);
-        step = HookStepOut::ZERO;
-        status =
-            unsafe { baml_rt_driver_resume(worker, sh, sp, rh, rp, reth, retp, &raw mut step) };
-    }
-    step.state_or_result
-}
-
-unsafe fn cli_format_value(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    val: Value,
-) -> Option<String> {
-    let res = unsafe {
-        run_driver_in_cli(scheduler, worker, |w, step| {
-            let (vh, vp) = value_to_parts(val);
-            baml_rt_value_to_string_start(w, vh, vp, step)
-        })
-    };
-    if worker.has_exception() {
-        return None;
-    }
-    unsafe { read_str(res) }.map(str::to_owned)
-}
-
-unsafe fn cli_parse_json_str(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    raw: &str,
-    ty: *const TypeObject,
-) -> Result<Value, String> {
-    let val = unsafe {
-        run_driver_in_cli(scheduler, worker, |w, step| {
-            start_json_parse_from_str(w, raw, ty, JsonReadOpts::default(), step)
-        })
-    };
-    if let Some((exc, _)) = worker.take_exception() {
-        let msg = unsafe { cli_format_value(scheduler, worker, exc) }.unwrap_or_else(|| {
-            let _ = worker.take_exception();
-            "JSON parse failed".to_string()
-        });
-        return Err(msg);
-    }
-    Ok(val)
-}
-
-unsafe fn cli_parse_json_node(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    node: &serde_json::Value,
-    ty: *const TypeObject,
-) -> Result<Value, String> {
-    let val = unsafe {
-        run_driver_in_cli(scheduler, worker, |w, step| {
-            start_json_parse_from_node(w, node.clone(), ty, JsonReadOpts::default(), step)
-        })
-    };
-    if let Some((exc, _)) = worker.take_exception() {
-        let msg = unsafe { cli_format_value(scheduler, worker, exc) }.unwrap_or_else(|| {
-            let _ = worker.take_exception();
-            "JSON parse failed".to_string()
-        });
-        return Err(msg);
-    }
-    Ok(val)
 }
 
 /// Executes a packed BAML CLI invocation with explicit arguments and I/O writers.
@@ -284,28 +98,19 @@ pub unsafe fn run_packed_cli(
         scheduler: Some(scheduler),
         worker,
     };
-    let worker = &mut session.worker;
     let scheduler = session.scheduler.as_ref().expect("scheduler installed");
+    // SAFETY: the box keeps the worker in place, the session outlives the
+    // machine, and only this thread uses the worker.
+    let machine = unsafe { Machine::new(Arc::clone(scheduler), &raw mut *session.worker) };
 
     // 1. Run global package `$init` routine inside a real `BexTask` through the
     // per-`Runtime` once-guard (so `$init` can freely `spawn`, `await`, `sleep`,
     // suspend on async I/O, and migrate across `OSWorker`s, and initialized globals
     // are ready for any custom `FromJson` hooks invoked during CLI argument parsing).
     if let Some(init) = init_fn {
-        unsafe { scheduler.run_program_init_once(worker, init) };
-        if let Some((exc, ctx)) = worker.take_exception() {
-            if let Some(code) = extract_exit_code(worker, exc) {
-                return code;
-            }
-            unsafe {
-                report_exception(scheduler, worker, "initialization failed", exc, ctx, stderr);
-            }
-            if worker.heap().has_cleanup_activity() {
-                scheduler.drain_all_finalizers_for_exit(worker);
-            }
-            return 1;
-        }
+        unsafe { scheduler.run_program_init_once(machine.worker(), init) };
     }
+    let init_error = machine.worker().take_exception();
 
     let dispatch = unsafe { &*pack_dispatch };
     let prog_name = unsafe {
@@ -320,374 +125,55 @@ pub unsafe fn run_packed_cli(
         }
     };
 
-    // 2. Resolve dispatch mode -> selected ExportedFunc, optional subcommand name, and remaining argv.
+    // 2. Pick the function, parse its arguments, run it, and render its result.
+    let json = std::env::var_os("BAML_CLI_OUTPUT_FORMAT").is_some_and(|v| v == "json");
+    let format = ResultFormat {
+        json,
+        display: !json,
+    };
     let rest = args.get(1..).unwrap_or(&[]);
-    let (func, subcmd_label, func_args) =
-        match unsafe { resolve_target(dispatch, table, prog_name, rest) } {
-            CliTarget::Call {
-                func,
-                subcommand,
-                args,
-            } => (func, subcommand, args),
-            CliTarget::Help(usage) => {
-                let _ = writeln!(stdout, "{usage}");
-                return 0;
-            }
-            CliTarget::Error(msg) => {
-                let _ = writeln!(stderr, "error: {msg}");
-                return 2;
-            }
-        };
-
-    // 3. Parse CLI flags + optional `--json-args`.
-    let params = unsafe { exported_params(func) };
-
-    let mark = worker.root_mark();
-    let parsed_indices = match unsafe { parse_cli_arguments(scheduler, worker, params, func_args) }
-    {
-        Ok(CliParseOutcome::HelpRequested) => {
-            worker.pop_roots_to(mark);
-            let usage = unsafe { func_usage(prog_name, subcmd_label, func) };
-            let _ = writeln!(stdout, "{usage}");
-            return 0;
-        }
-        Ok(CliParseOutcome::Args(indices)) => indices,
-        Err(msg) => {
-            worker.pop_roots_to(mark);
-            let _ = writeln!(stderr, "error: {msg}");
-            return 2;
-        }
-    };
-
-    // Materialize contiguous `call_args` buffer and register EVERY non-OMITTED slot
-    // as an external Value root so Cheney GC updates `call_args` in place.
-    let mut call_args: Vec<Value> = parsed_indices
-        .iter()
-        .map(|slot| match slot {
-            Some(idx) => worker.get_root(*idx),
-            None => Value::OMITTED,
-        })
-        .collect();
-    worker.pop_roots_to(mark);
-
-    let ext_mark = worker.external_root_mark();
-    let args_len = call_args.len();
-    let base = call_args.as_mut_ptr();
-    for i in 0..args_len {
-        let slot_ptr = unsafe { base.add(i) };
-        if unsafe { !(*slot_ptr).is_omitted() } {
-            unsafe { worker.push_external_value_root(slot_ptr) };
-        }
-    }
-
-    let args_ptr = base.cast_const();
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-    let out = unsafe {
-        scheduler.run_root_task_with_init(
-            worker,
-            init_fn,
-            func.trampoline.get(),
-            args_ptr,
-            args_len,
-        )
-    };
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-    let out = {
-        let prev_direct_tid = worker.replace_direct_task_id(0);
-        let mut out_val = Value::NULL;
-        let w_ptr = ptr::from_mut(worker.as_mut()).cast::<c_void>();
-        unsafe { (func.trampoline)(w_ptr, args_ptr, args_len, &raw mut out_val, ptr::null(), 0) };
-        worker.replace_direct_task_id(prev_direct_tid);
-        out_val
-    };
-    worker.pop_external_roots_to(ext_mark);
-    drop(call_args);
-
-    // 4. Check for uncaught exceptions or format and write return value to stdout.
-    let exit_code = if let Some((exc, ctx)) = worker.take_exception() {
-        if let Some(code) = extract_exit_code(worker, exc) {
-            code
-        } else {
-            unsafe {
-                report_exception(scheduler, worker, "uncaught exception", exc, ctx, stderr);
-            }
-            let _ = stderr.flush();
-            1
-        }
-    } else if let Err(err) =
-        unsafe { write_return_value(scheduler, worker, out, func.return_ty.get(), stdout) }
-    {
-        let _ = writeln!(stderr, "error: failed to format return value: {err}");
-        let _ = stderr.flush();
-        1
+    // Help, usage errors, and `exit` during initialization do not wait for
+    // finalizers.
+    let mut clean_up = true;
+    let result = if let Some(thrown) = init_error {
+        let failure = Machine::block_on(machine.failure(FailureKind::Init, thrown));
+        clean_up = failure.kind != FailureKind::Exit;
+        Err(failure)
     } else {
-        let _ = stdout.flush();
-        0
+        // SAFETY: the caller passes the tables of the initialized program.
+        let request = unsafe { Request::packed(dispatch, table, prog_name, rest) };
+        clean_up &= matches!(request, Request::Call(..));
+        let result = Machine::block_on(unsafe { machine.answer(request, format) });
+        clean_up &= !matches!(&result, Err(f) if f.kind == FailureKind::Arguments);
+        result
     };
 
-    // 5. Force final Major GC and drain all remaining non-`CLEANED_UP` instances
+    // 3. Print the result or the error.
+    let exit_code = match result {
+        Ok(CallResult { json, display }) => {
+            let printed = json.or(display).map_or(Ok(()), |t| writeln!(stdout, "{t}"));
+            let _ = stdout.flush();
+            if let Err(e) = printed {
+                let _ = writeln!(stderr, "error: failed to format return value: {e}");
+                1
+            } else {
+                0
+            }
+        }
+        Err(failure) => {
+            let _ = stderr.write_all(failure.report().as_bytes());
+            failure.exit_code
+        }
+    };
+    let _ = stderr.flush();
+
+    // 4. Force final Major GC and drain all remaining non-`CLEANED_UP` instances
     //    on the live scheduler within one bounded shutdown timeout (`NB-49`).
-    if worker.heap().has_cleanup_activity() {
-        scheduler.drain_all_finalizers_for_exit(worker);
+    if clean_up && machine.worker().heap().has_cleanup_activity() {
+        scheduler.drain_all_finalizers_for_exit(machine.worker());
     }
 
     exit_code
-}
-
-enum CliParseOutcome {
-    HelpRequested,
-    Args(Vec<Option<usize>>),
-}
-
-unsafe fn parse_cli_arguments(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    params: &[ExportedParam],
-    raw_args: &[String],
-) -> Result<CliParseOutcome, String> {
-    let (flags, json_args_raw) = match scan_args(params, raw_args)? {
-        CliScan::Help => return Ok(CliParseOutcome::HelpRequested),
-        CliScan::Args { flags, json_args } => (flags, json_args),
-    };
-
-    let json_obj: Option<serde_json::Map<String, serde_json::Value>> = match json_args_raw {
-        Some(raw) => {
-            let parsed: serde_json::Value = serde_json::from_str(&raw)
-                .map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
-            let serde_json::Value::Object(map) = parsed else {
-                return Err("`--json-args` must be a JSON object".to_string());
-            };
-            for k in map.keys() {
-                if !params.iter().any(|p| param_name(p) == k) {
-                    return Err(format!("unknown parameter `{k}` in `--json-args`"));
-                }
-            }
-            Some(map)
-        }
-        None => None,
-    };
-
-    let mut root_indices = Vec::with_capacity(params.len());
-    for (param, flag) in params.iter().zip(&flags) {
-        let name = param_name(param);
-        let val = if let Some(raw_val) = flag {
-            Some(
-                unsafe { parse_cli_flag(scheduler, worker, raw_val, param.ty.get()) }
-                    .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
-            )
-        } else if let Some(node) = json_obj.as_ref().and_then(|m| m.get(name)) {
-            Some(
-                unsafe { cli_parse_json_node(scheduler, worker, node, param.ty.get()) }
-                    .map_err(|e| format!("invalid value for parameter `{name}`: {e}"))?,
-            )
-        } else if param.has_default != 0 {
-            None
-        } else {
-            return Err(format!("missing required parameter `--{name}`"));
-        };
-        let slot = val.map(|v| worker.push_root(v));
-        root_indices.push(slot);
-    }
-
-    Ok(CliParseOutcome::Args(root_indices))
-}
-
-unsafe fn parse_cli_flag(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    raw: &str,
-    ty: *const TypeObject,
-) -> Result<Value, String> {
-    let plan = unsafe { plan_value(raw, ty) };
-    let mut last_error = String::new();
-    for step in &plan.steps {
-        let result = if let CliStep::Json(json_ty) = step {
-            let json_ty = unsafe { json_step_type(worker, json_ty, ty) };
-            unsafe { cli_parse_json_str(scheduler, worker, raw, json_ty) }
-        } else {
-            step.value(worker, raw)
-                .expect("only JSON steps need a decoder")
-        };
-        match result {
-            Ok(v) => return Ok(v),
-            Err(e) => last_error = e,
-        }
-    }
-    Err(plan.error.unwrap_or(last_error))
-}
-
-unsafe fn write_return_value(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    val: Value,
-    return_ty: *const TypeObject,
-    stdout: &mut dyn Write,
-) -> Result<(), String> {
-    let force_json = std::env::var_os("BAML_CLI_OUTPUT_FORMAT").is_some_and(|v| v == "json");
-    if val.is_null() {
-        return if force_json {
-            writeln!(stdout, "null").map_err(|e| e.to_string())
-        } else {
-            Ok(())
-        };
-    }
-    let is_plain_scalar = !force_json
-        && (val.as_boolean().is_some()
-            || val.as_int().is_some()
-            || val.as_float().is_some()
-            || matches!(
-                unsafe { value_layout(val) },
-                Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
-            ));
-    if is_plain_scalar {
-        let text = unsafe { format_value_to_string(worker, val) }
-            .ok_or_else(|| "failed to format scalar".to_string())?;
-        writeln!(stdout, "{text}").map_err(|e| e.to_string())
-    } else {
-        let _ = return_ty;
-        let res = unsafe {
-            run_driver_in_cli(scheduler, worker, |w, step| {
-                let (vh, vp) = value_to_parts(val);
-                let (ih, ip) = value_to_parts(Value::int(0));
-                baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step)
-            })
-        };
-        if let Some((exc, _)) = worker.take_exception() {
-            let msg = unsafe { cli_format_value(scheduler, worker, exc) }.unwrap_or_else(|| {
-                let _ = worker.take_exception();
-                "JSON serialization failed".to_string()
-            });
-            return Err(msg);
-        }
-        let json = unsafe { read_str(res) }
-            .ok_or_else(|| "JSON stringify returned non-string".to_string())?;
-        writeln!(stdout, "{json}").map_err(|e| e.to_string())
-    }
-}
-
-/// If `exc` is an instance of `baml.panics.Exit`, returns its `code` field (`NB-28`).
-fn extract_exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
-    let exit_cls = worker.runtime().well_known_class(WellKnownClass::Exit)?;
-    if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
-        return None;
-    }
-    let obj = exc.as_ptr()?;
-    let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
-    if *inst.class() != exit_cls {
-        return None;
-    }
-    let cls_ref = unsafe { exit_cls.as_ref() };
-    if *cls_ref.field_count() < 1 {
-        return Some(0);
-    }
-    let base = usize::from(*cls_ref.type_args());
-    let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(exc)) };
-    let code = unsafe { (*slots.add(base)).get_relaxed() }
-        .as_int()
-        .unwrap_or(0);
-    #[allow(clippy::cast_possible_truncation)]
-    Some(code as i32)
-}
-
-/// Formats a synthetic (no-`ToString`-hook) `baml.errors.Context` chain,
-/// printing each link's `stack_trace` and any superseded `cause` errors so
-/// chained exceptions are never dropped on `--no-stdlib` or fallback paths.
-unsafe fn report_synthetic_context_chain(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    ctx_root: usize,
-    top_msg: &str,
-    stderr: &mut dyn Write,
-) {
-    let mark = worker.root_mark();
-    let mut links: Vec<(usize, usize)> = Vec::new();
-    let mut cur = worker.get_root(ctx_root);
-    while !cur.is_null() && links.len() < 32 {
-        let err = unsafe { read_inst_slot(cur, 0) }.unwrap_or(Value::NULL);
-        let trace = unsafe { read_inst_slot(cur, 1) }.unwrap_or(Value::NULL);
-        let cause = unsafe { read_inst_slot(cur, 2) }.unwrap_or(Value::NULL);
-        links.push((worker.push_root(err), worker.push_root(trace)));
-        cur = cause;
-    }
-
-    // Print outermost (original) cause first, down to the top-level context.
-    // When there is no cause chain (`total == 1`), `report_exception` already printed
-    // the top error headline so emit only the traceback. When chained (`total > 1`),
-    // print `top_msg` after the final chain banner so the banner is never dangling.
-    let total = links.len();
-    for (idx, &(r_err, r_trace)) in links.iter().rev().enumerate() {
-        let is_top = idx + 1 == total;
-        let tb = unsafe { format_stack_trace_value(worker.get_root(r_trace)) };
-        if !tb.is_empty() {
-            let _ = writeln!(stderr, "{tb}");
-        }
-        if is_top {
-            if total > 1 {
-                let _ = writeln!(stderr, "{top_msg}");
-            }
-        } else {
-            let cause_err = worker.get_root(r_err);
-            let cause_msg =
-                if let Some(s) = unsafe { cli_format_value(scheduler, worker, cause_err) } {
-                    s
-                } else {
-                    let _ = worker.take_exception();
-                    "<unprintable exception>".to_string()
-                };
-            let _ = writeln!(stderr, "{cause_msg}");
-            let _ = writeln!(
-                stderr,
-                "\nDuring handling of the above error, another error occurred:\n"
-            );
-        }
-    }
-
-    worker.pop_roots_to(mark);
-}
-
-unsafe fn report_exception(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    label: &str,
-    exc: Value,
-    ctx: Value,
-    stderr: &mut dyn Write,
-) {
-    let mark = worker.root_mark();
-    let r_exc = worker.push_root(exc);
-    let r_ctx = worker.push_root(ctx);
-
-    let cur_exc = worker.get_root(r_exc);
-    let msg = if let Some(s) = unsafe { cli_format_value(scheduler, worker, cur_exc) } {
-        s
-    } else {
-        let _ = worker.take_exception();
-        "<unprintable exception>".to_string()
-    };
-    let _ = writeln!(stderr, "error ({label}): {msg}");
-
-    let cur_ctx = worker.get_root(r_ctx);
-    if !cur_ctx.is_null() {
-        let formatted_ctx = unsafe { cli_format_value(scheduler, worker, cur_ctx) };
-        if let Some(ctx_str) = formatted_ctx {
-            let trimmed = ctx_str.trim();
-            if trimmed.starts_with("Context {") {
-                // Synthetic `Context` (e.g. `--no-stdlib` binary without `Context.to_string()`
-                // hook): format its `stack_trace` and any `cause` chain directly.
-                unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, &msg, stderr) };
-            } else if !trimmed.is_empty() && trimmed != msg.trim() {
-                for line in trimmed.lines() {
-                    let _ = writeln!(stderr, "{line}");
-                }
-            }
-        } else {
-            let _ = worker.take_exception();
-            // Fallback: still emit stack trace and cause chain even if `Context.to_string()` threw.
-            unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, &msg, stderr) };
-        }
-    }
-
-    worker.pop_roots_to(mark);
 }
 
 /// Async-signal-safe fatal crash diagnostic handler (`SIGSEGV`, `SIGBUS`,

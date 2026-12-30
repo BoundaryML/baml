@@ -5529,35 +5529,6 @@ pub(crate) unsafe fn start_json_parse_from_node(
     start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
 }
 
-/// Starts a resumable JSON decode from a raw UTF-8 JSON string (used by `cli_entry`).
-#[cfg(not(stackless))]
-pub(crate) unsafe fn start_json_parse_from_str(
-    w: &mut OSWorker,
-    raw: &str,
-    ty: *const TypeObject,
-    opts: JsonReadOpts,
-    step: &mut HookStepOut,
-) -> u8 {
-    let owned_ty = OwnedJsonTy::from_ptr(ty);
-    match unsafe { crate::json_stream::parse_json_str_direct(w, raw, owned_ty.as_borrowed(), opts) }
-    {
-        Ok(val) => return step.write_done(val),
-        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-        Err(crate::json_stream::DirectParseErr::Fallback) => {}
-    }
-    let json_node = match crate::json_stream::parse_json_str_to_node(raw) {
-        Ok(n) => n,
-        Err(msg) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-    };
-    start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_parse_start(
     worker: *mut OSWorker,

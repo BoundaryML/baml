@@ -85,9 +85,11 @@ macro_rules! programs {
 programs!(
     enum_names,
     files,
+    hooks_everywhere,
     json_args,
     json_hooks,
     json_results,
+    printed_results,
     process_io,
     type_equality,
 );

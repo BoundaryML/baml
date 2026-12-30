@@ -882,28 +882,15 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       gcStress: process.env.BAML_GC_STRESS === "1",
     });
     try {
-      const outcome = await rt.callRaw(BAML_PROG_NAME, argv, { packed: true });
-      if (outcome.status === "returned") {
-        if (outcome.display !== null && outcome.display !== undefined) {
-          process.stdout.write(outcome.display);
-          if (!outcome.display.endsWith("\n")) process.stdout.write("\n");
-        }
-        process.exitCode = 0;
-      } else {
-        if (outcome.kind !== "exit") {
-          if (outcome.message) {
-            // A native executable starts its usage errors with `error: ` too.
-            if (outcome.kind === "arguments") process.stderr.write("error: ");
-            process.stderr.write(outcome.message);
-            if (!outcome.message.endsWith("\n")) process.stderr.write("\n");
-          }
-          if (outcome.context) {
-            process.stderr.write(outcome.context);
-            if (!outcome.context.endsWith("\n")) process.stderr.write("\n");
-          }
-        }
-        process.exitCode = outcome.exit_code ?? 1;
-      }
+      const outcome = await rt.callRaw(BAML_PROG_NAME, argv, {
+        packed: true,
+        format: process.env.BAML_CLI_OUTPUT_FORMAT === "json" ? "json" : "text",
+      });
+      process.exitCode = printOutcome(
+        outcome,
+        (text) => process.stdout.write(text),
+        (text) => process.stderr.write(text),
+      );
     } finally {
       rt.close();
     }
@@ -1328,11 +1315,13 @@ export interface BamlInstantiateOptions {
 
 export interface BamlCallOutcome {
   status: "returned" | "failed";
-  json?: string;
+  json?: string | null;
   display?: string | null;
   kind?: "uncaught" | "init" | "exit" | "arguments" | "render" | "deadlock";
   message?: string;
   context?: string | null;
+  /** What a native executable prints on stderr for this failure. */
+  report?: string;
   exit_code?: number;
 }
 
@@ -1356,6 +1345,13 @@ export declare class BamlOutOfMemory extends Error {
   readonly code: "BAML_OUT_OF_MEMORY";
 }
 
+/** Prints `outcome` as a native executable does, and returns its exit code. */
+export declare function printOutcome(
+  outcome: BamlCallOutcome,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): number;
+
 export declare function createMemoryFs(
   initialFiles?: Record<string, string | Uint8Array>,
   options?: { cwd?: string },
@@ -1370,7 +1366,7 @@ export declare class BamlRuntime {
   callRaw(
     name: string,
     args?: Record<string, unknown> | unknown[] | string,
-    options?: { cli?: boolean; packed?: boolean },
+    options?: { cli?: boolean; packed?: boolean; format?: "json" | "text" },
   ): Promise<BamlCallOutcome>;
 "#,
     );

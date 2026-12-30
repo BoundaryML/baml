@@ -1,11 +1,11 @@
 //! Lean zero-dependency JSON parser/formatter and direct host-boundary value
-//! codec for [`crate::embed`].
+//! codec for `embed`.
 //!
 //! Keeps wasm32 binaries free of `serde_json`, `BTreeMap`, `baml_type::normalize`,
 //! `baml_type::family`, `resumable::Driver`, `reflect`, and `num_bigint` when a
 //! program does not use custom `FromJson`/`ToJson`/`ToString` hooks. Programs
 //! that do define custom hooks register the full resumable codec automatically
-//! via [`crate::embed::install_full_codec`].
+//! via `embed::install_full_codec`.
 
 #![allow(
     clippy::cast_possible_truncation,

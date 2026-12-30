@@ -2,9 +2,8 @@
 //! packed wasm modules (`embed`): target lookup, the argument scanner, how one
 //! `--flag` value is read for its parameter type, and the help text.
 //!
-//! Everything here is plain computation. Decoding JSON may call BAML hooks,
-//! which native code runs to completion and wasm resumes across turns, so each
-//! side runs the [`CliStep::Json`] steps itself.
+//! Everything here is plain computation. Decoding JSON may call BAML hooks, so
+//! `call` runs the `CliStep::Json` steps.
 
 use std::fmt::Write as _;
 
@@ -18,11 +17,11 @@ use bex2_heap_types::{EnumObject, TypeHead, TypeObject, Value, usize_from_u64};
 use crate::{json::parse_enum_variant_str, ops::raw_str};
 
 /// What the arguments of a packed program select.
-pub enum CliTarget<'a> {
+pub enum CliTarget<'t, 'a> {
     /// Call `func` with `args`.
     Call {
-        func: &'a ExportedFunc,
-        subcommand: Option<&'a str>,
+        func: &'t ExportedFunc,
+        subcommand: Option<&'t str>,
         args: &'a [String],
     },
     /// Print this program help (no trailing newline) and succeed.
@@ -35,12 +34,12 @@ pub enum CliTarget<'a> {
 ///
 /// # Safety
 /// `dispatch` and `table` must be the static tables of one compiled program.
-pub unsafe fn resolve_target<'a>(
-    dispatch: &'a PackDispatch,
-    table: &'a ExportTable,
+pub unsafe fn resolve_target<'t, 'a>(
+    dispatch: &'t PackDispatch,
+    table: &'t ExportTable,
     prog_name: &str,
     args: &'a [String],
-) -> CliTarget<'a> {
+) -> CliTarget<'t, 'a> {
     let targets: &[PackTarget] = if dispatch.target_count == 0 || dispatch.targets_ptr.is_null() {
         &[]
     } else {
@@ -201,17 +200,6 @@ pub(crate) fn scan_args(params: &[ExportedParam], args: &[String]) -> Result<Cli
     Ok(CliScan::Args { flags, json_args })
 }
 
-/// Whether `args` ask for the help of `func`.
-///
-/// # Safety
-/// `func` must point into a static export table.
-pub unsafe fn requests_help(func: &ExportedFunc, args: &[String]) -> bool {
-    matches!(
-        scan_args(unsafe { exported_params(func) }, args),
-        Ok(CliScan::Help)
-    )
-}
-
 /// `ty` is `bool` or `bool | null`.
 fn is_bool_or_optional_bool(ty: *const TypeObject) -> bool {
     fn check(ty: &RealizedTy<TypeHead>) -> bool {
@@ -292,8 +280,6 @@ fn push_steps<'t>(
             steps.push(CliStep::Variant(*head));
             Ok(CliStep::Json(ty))
         }
-        // Native refuses the bare name of a single-variant type and wants JSON.
-        #[cfg(stackless)]
         RealizedTy::EnumVariant(head, name) if raw == name.as_str() => Ok(CliStep::Variant(*head)),
         RealizedTy::Union(members) => {
             if raw == "null" && members.iter().any(RealizedTy::is_null) {
