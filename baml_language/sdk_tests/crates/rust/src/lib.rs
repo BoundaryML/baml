@@ -1,0 +1,7 @@
+#[cfg(test)]
+sdk_test_harness_runner::rust::test_suite! {
+    fixture docstrings_etc;
+    fixture function_calls;
+    fixture type_shapes;
+    fixture unsupported_only;
+}

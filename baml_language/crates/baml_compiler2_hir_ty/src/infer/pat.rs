@@ -776,6 +776,36 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// The type arguments written on a destructure head (`Box<int> { value }`),
+    /// none when it writes none. A count the declaration does not take is
+    /// reported, and the list is then cut or filled with errors to fit it.
+    fn lower_pattern_type_args(
+        &mut self,
+        pat: PatId,
+        name: &baml_type::Name,
+        expected: usize,
+    ) -> Vec<Ty> {
+        let mut written: Vec<Ty> = self
+            .type_refs
+            .pattern_class_args
+            .get(&pat)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|&type_ref| self.lower_body_annotation(type_ref))
+            .collect();
+        if !written.is_empty() && written.len() != expected {
+            self.report(super::PendingDiag::PatternTypeArgCount {
+                pat,
+                name: name.clone(),
+                expected,
+                got: written.len(),
+            });
+            written.resize_with(expected, Ty::error);
+        }
+        written
+    }
+
     /// A destructure pattern spelled with an INTERFACE name
     /// (`MdidAnimal { name }` over an existential scrutinee): the
     /// interface's declared FIELDS destructure like a class's, each
@@ -794,26 +824,7 @@ impl<'db> InferenceContext<'db> {
         let frame = layout::interface_assoc_decls(self.db, interface);
         let qtn = layout::interface_head(self.db, interface);
 
-        let mut written_args: Vec<Ty> = self
-            .type_refs
-            .pattern_class_args
-            .get(&pat)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect();
-        // The rest reads the interface's declaration through these arguments,
-        // so they take its declared arity, as a written type's do.
-        if !written_args.is_empty() && written_args.len() != frame.params.len() {
-            self.report(super::PendingDiag::WrongPatternTypeArgCount {
-                pat,
-                name: qtn.name().clone(),
-                expected: frame.params.len(),
-                got: written_args.len(),
-            });
-            written_args.resize(frame.params.len(), Ty::error());
-        }
+        let written_args = self.lower_pattern_type_args(pat, qtn.name(), frame.params.len());
         let written_pins: Vec<(baml_type::Name, Ty)> = self
             .type_refs
             .pattern_assoc_bindings
@@ -1126,8 +1137,8 @@ impl<'db> InferenceContext<'db> {
     /// match - `Dog` matches an `Animal` scrutinee, and vice-versa).
     fn pattern_matchable(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
         use baml_type::Ty as P;
-        let pat = self.facts.unfold_alias(pat.clone(), 64);
-        let scrut = self.facts.unfold_alias(scrut.clone(), 64);
+        let pat = self.facts.unfold_alias(pat.clone());
+        let scrut = self.facts.unfold_alias(scrut.clone());
         match (&pat, &scrut) {
             (P::Never, _) => true,
             (P::List(a), P::List(b)) => self.pattern_matchable(a, b),
@@ -1179,7 +1190,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn flatten_union_members(&self, ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        match self.facts.unfold_alias(ty.clone(), 64) {
+        match self.facts.unfold_alias(ty.clone()) {
             baml_type::Ty::Union(members) => members
                 .iter()
                 .flat_map(|member| self.flatten_union_members(member))
@@ -1391,15 +1402,18 @@ impl<'db> InferenceContext<'db> {
             });
         }
 
-        let written: Vec<Ty> = self
-            .type_refs
-            .pattern_class_args
-            .get(&pat)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect();
+        let written = self.lower_pattern_type_args(pat, qtn.name(), generic_count);
+        // A class declares no associated types, so every written pin is an
+        // error, as in a type position. Its type is lowered for its own errors.
+        let pins = self.type_refs.pattern_assoc_bindings.get(&pat).cloned();
+        for (name, type_ref) in pins.iter().flatten() {
+            self.report(super::PendingDiag::UnresolvedPatternName {
+                pat,
+                name: name.clone(),
+                suggestions: Box::new([]),
+            });
+            self.lower_body_annotation(*type_ref);
+        }
         let args: Vec<Ty> = if !written.is_empty() || generic_count == 0 {
             written
         } else {
@@ -1859,10 +1873,7 @@ impl<'db> InferenceContext<'db> {
         unfolding: &mut Vec<Ty>,
         holders: &mut Vec<(Ty, ListHolding)>,
     ) -> bool {
-        if matches!(
-            ty.kind(),
-            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
-        ) {
+        if let InferTy::TypeAlias(_) = ty.kind() {
             if unfolding.contains(ty) {
                 return true;
             }
@@ -2196,7 +2207,6 @@ fn tuple_pattern_is_open(ty: &Ty) -> bool {
             | InferTy::AssociatedTypeProjection { .. }
             | InferTy::InferVar { .. }
             | InferTy::TypeAlias(_)
-            | InferTy::GenericTypeAlias(..)
             | InferTy::Error
     )
 }
@@ -2226,7 +2236,7 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::InferVar { .. }
         | InferTy::Error => Some(ListHolding::AnyElements),
         // An alias that did not unfold: its shape is not known here.
-        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => Some(ListHolding::AnyElements),
+        InferTy::TypeAlias(_) => Some(ListHolding::AnyElements),
         // A union an alias unfolded to: a caller that needs its members
         // unfolds it first; one that does not cannot tell.
         InferTy::Union(_) => Some(ListHolding::AnyElements),
@@ -2297,7 +2307,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
 
     fn enumerate_ctors(&self, ty: &baml_type::Ty) -> Vec<Ctor> {
         use baml_type::Ty as P;
-        let ty = self.infer.facts.unfold_alias(ty.clone(), 8);
+        let ty = self.infer.facts.unfold_alias(ty.clone());
         match &ty {
             P::Bool => vec![
                 Ctor::Type(P::Literal(
@@ -2313,7 +2323,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
             P::Never => vec![],
             P::Union(members) => members
                 .iter()
-                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone(), 8)))
+                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone())))
                 .collect(),
             P::Enum(qtn) => self
                 .infer
@@ -2413,7 +2423,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
     }
 
     fn list_element_type(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        match self.infer.facts.unfold_alias(ty.clone(), 8) {
+        match self.infer.facts.unfold_alias(ty.clone()) {
             baml_type::Ty::List(element) => *element,
             other => other,
         }

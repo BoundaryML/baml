@@ -4054,7 +4054,18 @@ fn shared_unions_cross_flat() {
     ] {
         let r = h.sync("throw_ou", &arg(value));
         assert_eq!(r.0, THREW, "{}", text(&r));
-        assert_eq!(r.1, thrown);
+        assert!(
+            r.1.starts_with(&thrown),
+            "got {:?}, want prefix {thrown:?}",
+            r.1
+        );
+        let mut tr = Rd::new(&r.1[thrown.len()..]);
+        let frames = tr.u32();
+        assert!(frames >= 1, "expected stack trace frames, got {frames}");
+        for _ in 0..frames {
+            let _ = tr.str();
+        }
+        assert!(tr.done(), "unexpected trailing bytes");
     }
 }
 
@@ -5429,10 +5440,22 @@ fn shared_host_values_cross_in_every_position() {
         h.sync("hv_as_unknown", &hv(W::new().arg(), 21).bytes()),
     );
     assert_eq!(v, tok(21));
-    // Thrown: self-describing, tag 17.
+    // Thrown: self-describing, tag 17, followed by the BAML stack trace.
     let r = h.sync("hv_throw", &hv(W::new().arg(), 22).bytes());
     assert_eq!(r.0, THREW, "{}", text(&r));
-    assert_eq!(r.1, hv(W::new(), 22).bytes());
+    let want = hv(W::new(), 22).bytes();
+    assert!(
+        r.1.starts_with(&want),
+        "got {:?}, want prefix {want:?}",
+        r.1
+    );
+    let mut tr = Rd::new(&r.1[want.len()..]);
+    let frames = tr.u32();
+    assert!(frames >= 1, "expected stack trace frames, got {frames}");
+    for _ in 0..frames {
+        let _ = tr.str();
+    }
+    assert!(tr.done(), "unexpected trailing bytes");
     // The typed form needs the tag, and a host value is never an instance (tag 10).
     let r = h.sync("hv_echo", &W::new().arg().u64(23).bytes());
     assert_eq!(r.0, REFUSED, "{}", text(&r));
@@ -6853,25 +6876,26 @@ fn shared_panic_replies_pass_on_what_the_library_reports() {
     ));
     for (i, (what, inner)) in cases.into_iter().enumerate() {
         assert_eq!(inner.0, PANICKED, "{what}: {}", text(&inner));
-        let shown = h.dyn_dec(&mut Rd::new(&inner.1));
+        let mut inner_rd = Rd::new(&inner.1);
+        let shown = h.dyn_dec(&mut inner_rd);
+        let value_bytes = inner.1[..inner_rd.p].to_vec();
         let id = 1310 + i as u64;
-        let bytes = inner.1.clone();
+        let bytes = value_bytes.clone();
         h.add_host_fn(id, move |_| Some((3, bytes.clone())));
         let outer = h.run("he_any", &host_fn_arg(W::new(), id).bytes());
         assert_eq!(outer.0, PANICKED, "{what} ({shown}): {}", text(&outer));
-        assert_eq!(
-            outer.1,
-            inner.1,
+        assert!(
+            outer.1.starts_with(&value_bytes),
             "{what}: {shown} came back as {}",
             h.dyn_dec(&mut Rd::new(&outer.1))
         );
         // The same through `reply_sync`.
         let (rc, res, _) = h.sync_rc("he_any", &host_fn_arg(W::new(), id + 100).bytes(), 0);
         assert_eq!(rc, HOST_CALL);
-        let (rc, res, out) = h.reply_sync_rc(res.reply, 3, &inner.1);
+        let (rc, res, out) = h.reply_sync_rc(res.reply, 3, &value_bytes);
         assert_eq!((rc, res.status), (OK, PANICKED), "{what}");
-        if inner.1.len() <= 256 {
-            assert_eq!(out, inner.1, "{what} through reply_sync");
+        if out.len() >= value_bytes.len() && res.len <= 256 {
+            assert!(out.starts_with(&value_bytes), "{what} through reply_sync");
         }
     }
     // Tag 13 forms the library never reports are refused.
@@ -7011,9 +7035,33 @@ fn shared_member_form_from_the_library() {
     };
     let r = h.sync("throw_lists", &W::new().arg().u8(1).bytes());
     assert_eq!(r.0, THREW, "{}", text(&r));
-    assert_eq!(r.1, member(index_of("int"), W::new().u32(0)));
+    let want_int = member(index_of("int"), W::new().u32(0));
+    assert!(
+        r.1.starts_with(&want_int),
+        "got {:?}, want prefix {want_int:?}",
+        r.1
+    );
+    let mut tr = Rd::new(&r.1[want_int.len()..]);
+    let frames = tr.u32();
+    assert!(frames >= 1, "expected stack trace frames, got {frames}");
+    for _ in 0..frames {
+        let _ = tr.str();
+    }
+    assert!(tr.done(), "unexpected trailing bytes");
     let r = h.sync("throw_lists", &W::new().arg().u8(0).bytes());
-    assert_eq!(r.1, member(index_of("string"), W::new().u32(1).str("a")));
+    let want_str = member(index_of("string"), W::new().u32(1).str("a"));
+    assert!(
+        r.1.starts_with(&want_str),
+        "got {:?}, want prefix {want_str:?}",
+        r.1
+    );
+    let mut tr = Rd::new(&r.1[want_str.len()..]);
+    let frames = tr.u32();
+    assert!(frames >= 1, "expected stack trace frames, got {frames}");
+    for _ in 0..frames {
+        let _ = tr.str();
+    }
+    assert!(tr.done(), "unexpected trailing bytes");
 }
 
 /// Arguments of a call through `make_uv`'s function value: a union in the

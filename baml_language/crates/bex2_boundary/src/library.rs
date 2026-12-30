@@ -580,6 +580,7 @@ unsafe fn on_task_failed(
     call: u64,
     future: Value,
     error: Value,
+    context: Value,
 ) {
     // SAFETY: `Library::start` passes the live `Arc<Library>` pointer and
     // `Library::stop` clears the hook before teardown.
@@ -595,14 +596,20 @@ unsafe fn on_task_failed(
             (Status::Exited, Vec::new())
         }
         ThrownKind::Panicked => match enc.thrown_unhandled_held(error, &mut bytes) {
-            Ok(holds) => (Status::Panicked, holds),
+            Ok(holds) => {
+                crate::encode::encode_stack_trace(context, &mut bytes);
+                (Status::Panicked, holds)
+            }
             Err(e) => {
                 bytes = e.into_bytes();
                 (Status::Refused, Vec::new())
             }
         },
         ThrownKind::Threw => match enc.thrown_unhandled_held(error, &mut bytes) {
-            Ok(holds) => (Status::Threw, holds),
+            Ok(holds) => {
+                crate::encode::encode_stack_trace(context, &mut bytes);
+                (Status::Threw, holds)
+            }
             Err(e) => {
                 bytes = e.into_bytes();
                 (Status::Refused, Vec::new())
@@ -1605,6 +1612,7 @@ impl Library {
                     &self.program,
                     &FnTy {
                         params: Vec::new(),
+                        param_layout: Vec::new(),
                         ret: Ty::Unknown,
                         throws: Ty::Unknown,
                     },
@@ -1877,22 +1885,25 @@ impl CallReq {
                 Vec::new(),
                 Vec::new(),
             )),
-            Outcome::Threw { value, .. } => {
+            Outcome::Threw { value, context, .. } => {
                 let kind = classify_thrown(value);
                 if let ThrownKind::Exited(code) = kind {
                     return (Status::Exited, code.to_le_bytes().to_vec(), Vec::new());
                 }
                 let mut out = Vec::new();
                 match enc.thrown_held(throws, value, &mut out) {
-                    Ok(holds) => (
-                        if kind == ThrownKind::Panicked {
-                            Status::Panicked
-                        } else {
-                            Status::Threw
-                        },
-                        out,
-                        holds,
-                    ),
+                    Ok(holds) => {
+                        crate::encode::encode_stack_trace(context, &mut out);
+                        (
+                            if kind == ThrownKind::Panicked {
+                                Status::Panicked
+                            } else {
+                                Status::Threw
+                            },
+                            out,
+                            holds,
+                        )
+                    }
                     Err(e) => refused(format!("cannot copy the thrown value: {e}")),
                 }
             }

@@ -326,14 +326,21 @@ class B { x: int }
 class C { x: int }
 implement app.P for B { type Item = (C as app.P).Item }
 implement app.P for C { type Item = (B as app.P).Item }
-class D { x: int
-    implements app.P { type Item = int
-        type Two = (D as app.P).Item[] } }
 class E { x: int
     implements app.P { type Item = int } }
 function main() -> int throws never { let e: (E as app.P).Item = 1; e }
 "#,
-        &["E0001", "E0001", "E0001", "E0001"],
+        &["E0205", "E0205", "E0205"],
+    );
+    // One binding may read another of its own block.
+    accepts(
+        PROJECTIONS,
+        r#"
+class D { x: int
+    implements app.P { type Item = int
+        type Two = (D as app.P).Item[] } }
+function main() -> int throws never { let two: (D as app.P).Two = [1]; two.length() }
+"#,
     );
 }
 

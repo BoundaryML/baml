@@ -302,12 +302,18 @@ function f<T extends B>(t: T) -> T.Item throws never { t.q() }
     rejects(
         library,
         "interface Loop requires app.It<Item = Self.Item[]> { function l(self) -> int throws never }",
-        &["E0147"],
+        &["E0205"],
     );
     rejects(
         library,
         "interface Loop requires app.It<Item = Self.Item> { function l(self) -> int throws never }",
-        &["E0147"],
+        &["E0205"],
+    );
+    // The cycle can run through two targets, or through an argument.
+    rejects(
+        library,
+        "interface Loop requires app.It<Item = Self.R>, app.Q<R = Self.Item> { function l(self) -> int throws never }",
+        &["E0205", "E0205"],
     );
     // A clause already reported for what it spells is reported once.
     rejects(library, "interface Hole requires _ { }", &["E0147"]);
@@ -537,5 +543,43 @@ function up(s: app.S) -> app.Top throws never { s }
 function a(t: app.Top) -> int throws never { t.top() }
 function b<T extends app.Top>(t: T) -> int throws never { t.top() }
 "#,
+    );
+}
+
+#[test]
+fn a_generic_alias_of_a_package_is_its_body() {
+    let library = r#"
+interface It { type Item function one(self) -> Self.Item throws never }
+interface Needs { function n(self) -> int throws never }
+class Ints { v: int
+    implements It { type Item = int function one(self) -> int throws never { self.v } }
+    implements Needs { function n(self) -> int throws never { 1 } } }
+type Pair<T> = (T, T)
+type Id<T> = T
+type Out<T extends It> = T.Item
+type Bound<T extends Needs> = T[]
+type Its<T> = It<Item = T>
+"#;
+    accepts(
+        library,
+        r#"
+class Own { v: string
+    implements app.It { type Item = app.Id<app.Id<string>> function one(self) -> string throws never { self.v } } }
+implement app.Needs for app.Id<Own> { function n(self) -> int throws never { 2 } }
+function a(p: app.Pair<int>) -> int { p.0 + p.1 }
+function b(x: app.Out<app.Ints>, y: app.Out<Own>) -> string { y + x.to_string() }
+function c(x: app.Bound<Own>) -> int { x.length() }
+function d(x: app.Its<string>) -> string { x.one() }
+function e() -> string { d(Own { v: "" }) }
+"#,
+    );
+    rejects(
+        library,
+        r#"
+class Bad { x: int }
+function a(x: app.Bound<Bad>) -> int { 1 }
+function b(x: app.Pair<int, int>) -> int { 1 }
+"#,
+        &["E0001", "E0001"],
     );
 }

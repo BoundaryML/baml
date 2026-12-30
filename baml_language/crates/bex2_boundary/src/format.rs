@@ -45,6 +45,13 @@ pub mod dyn_tag {
     /// `baml_lib_instantiate` reads them). Also the typed form's content
     /// wherever the declared type is `type` (there without the tag).
     pub const TYPE: u8 = 18;
+    /// A tuple carrying explicit slot types (e.g. `(int | string, bool)` under
+    /// `unknown`), both directions: `len` + UTF-8 JSON of the tuple type (as
+    /// tag 18), then `len` + each item self-describing (as tag 9).
+    pub const TYPED_TUPLE: u8 = 19;
+    /// An omitted optional argument in a host-function call or function-value
+    /// invocation (`Value::OMITTED`, zero payload bytes).
+    pub const OMITTED: u8 = 20;
 }
 
 /// What a dynamic handle (tag 12) names.

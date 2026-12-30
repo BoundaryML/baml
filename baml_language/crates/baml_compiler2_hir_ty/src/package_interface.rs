@@ -1713,7 +1713,12 @@ fn lower_alias_export<'db>(
         &generic_params,
         &crate::lower::type_alias_generic_bounds(db, ta_loc),
     );
-    let resolved = crate::lower::type_alias_value(db, ta_loc);
+    // As it is written: a use in another package is replaced by this where
+    // the use is, and a bound must not gain the defaults a type has
+    // (`crate::facts::uncached_alias_def` adds those for a reference by name).
+    let resolved =
+        crate::lower::type_alias_body(db, ta_loc, crate::lower::ConcreteProjections::Resolve)
+            .clone();
     let qtn = qualify_def(db, Definition::TypeAlias(ta_loc), name);
     ExportedType::TypeAlias {
         qtn,
@@ -2147,7 +2152,7 @@ fn exported_impl_row<'db>(
         generic_params,
         param_bounds,
         associated_types: facts
-            .associated_types
+            .associated_types(db)
             .iter()
             .map(|(name, ty)| (name.clone(), ty.to_plain()))
             .collect(),

@@ -97,7 +97,6 @@ baml build
   <target>
 baml bridge
 baml bridge build
-  --backend <BACKEND>
   --client-mode <MODE>
   --destination <PATH>
   --embed-telemetry [default: false]

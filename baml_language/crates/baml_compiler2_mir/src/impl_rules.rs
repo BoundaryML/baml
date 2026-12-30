@@ -263,9 +263,8 @@ fn block_associated_bindings<'db>(
     bounds: &ImplBoundsMap,
     resolved: &RuntimeLowering<'_>,
 ) -> Vec<(Name, baml_type::TyTemplate<DeclName>)> {
-    let canonical = baml_compiler2_hir_ty::interfaces::impl_data(db, impl_loc)
-        .as_ref()
-        .ok();
+    let resolved_types =
+        &baml_compiler2_hir_ty::impl_bindings::impl_associated_types(db, impl_loc).types;
     let lower = |id: TypeRefId| -> Ty {
         baml_compiler2_hir_ty::lower::reject_holes(
             &baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, impl_loc.file(db))
@@ -277,13 +276,10 @@ fn block_associated_bindings<'db>(
     bindings
         .iter()
         .filter_map(|binding| {
-            let ty = canonical
-                .and_then(|data| {
-                    data.associated_types
-                        .iter()
-                        .find(|(name, _)| *name == binding.name)
-                        .map(|(_, ty)| ty.clone())
-                })
+            let ty = resolved_types
+                .iter()
+                .find(|(name, _)| *name == binding.name)
+                .map(|(_, ty)| ty.to_plain())
                 .or_else(|| binding.type_ref.map(lower))?;
             Some((
                 binding.name.clone(),

@@ -1,0 +1,99 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:14:12]
+ 14 │     plain: Plain<Item = int>
+    ·            ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:17:19]
+ 17 │ type PlainAlias = Plain<Item = int>
+    ·                   ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:19:19]
+ 19 │ function param(p: Plain<Item = int>) -> int {
+    ·                   ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:23:24]
+ 23 │ function returned() -> Plain<Item = int> {
+    ·                        ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:27:27]
+ 27 │ function generic_class(b: Box<int, Item = int>) -> int {
+    ·                           ────────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:31:34]
+ 31 │ function generic_argument(b: Box<Plain<Item = int>>) -> int {
+    ·                                  ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:36:12]
+ 36 │     let p: Plain<Item = int> = Plain { x: 1 }
+    ·            ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:42:20]
+ 42 │         let plain: Plain<Item = int> => 0,
+    ·                    ─────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:49:9]
+ 49 │         Plain<Item = int> { x } => x,
+    ·         ───────────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: Item
+    ╭─[main.baml:55:21]
+ 55 │ function builtin(a: baml.iter.ArrayIterator<int, Item = int>) -> int {
+    ·                     ────────────────────────────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: A
+    ╭─[main.baml:72:10]
+ 72 │         (Plain<A = int, B = string> { x }, _) => x,
+    ·          ────────────────────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: B
+    ╭─[main.baml:72:10]
+ 72 │         (Plain<A = int, B = string> { x }, _) => x,
+    ·          ────────────────────────────────
+    ╰────

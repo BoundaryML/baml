@@ -1329,7 +1329,6 @@ mod tests {
             let boxed = || Box::new(child());
             Ty::Tuple(Box::new([
                 Ty::Class(head(), one()),
-                Ty::GenericTypeAlias(head(), one()),
                 Ty::Interface(head(), one(), Box::new([(Name::new("Item"), child())])),
                 list(child()),
                 Ty::Map {

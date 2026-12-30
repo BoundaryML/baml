@@ -209,6 +209,7 @@ fn class_codec_is_straight_line_in_field_order() {
     assert!(
         lib.contains(&flat(
             "impl crate::baml_bridge::codec::Encode for Person {
+            #[allow(unconditional_recursion)]
             fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 if !__w.enter() { return; }
                 __w.str(&self.name);

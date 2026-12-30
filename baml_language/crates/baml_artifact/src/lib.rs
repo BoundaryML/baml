@@ -245,9 +245,13 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `BcuMeta` gained `quote_files: Vec<QuoteFile>`.
 /// Version 61: functions take typed `@` tags — `LocalFunc` gained `tags`,
 /// `FuncKey` gained `FunctionTagThunk`, and `StaticFuncDesc` gained `tags`.
-/// Version 62: `ExportedFunction` gained `default_throws` and
+/// Version 62: a type in a package's interface never holds a use of a generic
+/// type alias: `Ty::GenericTypeAlias` is gone, and an exported type has the
+/// alias's body in its place.
+///
+/// Version 63: `ExportedFunction` gained `default_throws` and
 /// `unknown_throws_param`, and `ExportedFieldAttrs` gained `skip`.
-pub const FORMAT_VERSION: u32 = 62;
+pub const FORMAT_VERSION: u32 = 63;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

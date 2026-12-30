@@ -10,8 +10,7 @@ use baml_type::{
 };
 
 use super::{
-    InterfaceImplOrigin, LowerScope, lower_associated_bindings, lower_ref_in, lower_ref_in_at,
-    normalized_arg_implements_bound,
+    InterfaceImplOrigin, LowerScope, lower_ref_in, lower_ref_in_at, normalized_arg_implements_bound,
 };
 use crate::{
     callable::{callable_signature, callable_throws_of, callable_user_generic_params},
@@ -339,26 +338,7 @@ pub fn impl_data<'db>(
     let iface_assoc_types = layout::interface_assoc_decls(db, interface).members;
     let in_class_only = layout::interface_in_class_only(db, interface);
 
-    let mut assoc_diags = Vec::new();
-    // The impl's own generic bounds, so a `T.member` projection in a binding value
-    // (`type Item = T.Elem`) resolves through the impl generic's declared bound.
-    let impl_bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let associated_types = lower_associated_bindings(
-        &LowerScope {
-            db,
-            package_items: pkg_items,
-            ns_context: ns,
-            generic_params: &generic_param_names,
-            bounds: &impl_bounds,
-            self_ty: None,
-        },
-        interface,
-        &interface_args,
-        &for_ty_pattern,
-        &block.type_refs,
-        &block.associated_type_bindings,
-        &mut assoc_diags,
-    );
+    let associated_types = crate::impl_bindings::impl_associated_types(db, impl_loc);
 
     // Conformance, computed alongside lowering: E0126/E0113/E0115 plus field-link
     // and associated-binding hygiene. (Signature conformance is phase 5.)
@@ -600,11 +580,7 @@ pub fn impl_data<'db>(
     let diagnostics: Vec<(TirTypeError, ImplDiagnosticLocation)> = interface_target_diags
         .into_iter()
         .map(|e| (e, ImplDiagnosticLocation::InterfaceTarget))
-        .chain(
-            assoc_diags
-                .into_iter()
-                .map(|e| (e, ImplDiagnosticLocation::InterfaceTarget)),
-        )
+        .chain(associated_types.diagnostics.iter().cloned())
         .chain(conformance_diags)
         .chain(
             for_target_diags
@@ -632,7 +608,11 @@ pub fn impl_data<'db>(
         generic_params,
         diagnostics,
         methods,
-        associated_types,
+        associated_types: associated_types
+            .types
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.to_plain()))
+            .collect(),
         field_links,
         origin,
     })
@@ -1567,7 +1547,7 @@ implement Marker for Box<int> {}
     }
 
     #[test]
-    fn coherence_detects_overlap_through_65_nested_wrap_aliases_and_lookup_reports_exhausted() {
+    fn coherence_detects_overlap_through_65_nested_alias_uses() {
         let mut wrap65_t = String::from("T");
         let mut int_lists65 = String::from("int");
         for _ in 0..65 {
@@ -1577,49 +1557,17 @@ implement Marker for Box<int> {}
         let source = format!(
             r#"
 type Wrap<T> = T[]
-type Loop<T> = Loop<T>[]
-type Bad<T> = Bad<T[]>
 class Box<T> {{ value: T }}
 interface Ready {{}}
 interface Marker {{}}
-interface CyclicIface {{}}
-interface BadIface {{}}
-interface CyclicMarker {{}}
 implement<T> Ready for Box<{wrap65_t}> {{}}
 implement<T extends Ready> Marker for T {{}}
 implement Marker for Box<{int_lists65}> {{}}
-implement<T> CyclicIface for Loop<T> {{}}
-implement<T> BadIface for Box<Bad<T>> {{}}
-implement<T extends BadIface> CyclicMarker for T {{}}
-implement CyclicMarker for Box<int> {{}}
 "#
         );
         let (db, root) = crate::test_heads::make_test_db(&source);
         let violations = crate::coherence::package_coherence_diagnostics(&db, root);
-        assert_eq!(
-            violations.len(),
-            2,
-            "expected Wrap^65 definite overlap + Box<Bad<T>> exhausted-bound indeterminate overlap, got {violations:?}"
-        );
+        assert_eq!(violations.len(), 1, "expected overlap, got {violations:?}");
         assert!(!violations[0].indeterminate);
-        assert!(violations[1].indeterminate);
-
-        let loop_int = Ty::GenericTypeAlias(
-            DeclName::in_root(root, Vec::new(), Name::new("Loop")),
-            Box::new([Ty::Int]),
-        );
-        let cyclic_iface = baml_type::Interface::new(
-            DeclName::in_root(root, Vec::new(), Name::new("CyclicIface")),
-            Box::new([]),
-            Box::new([]),
-        );
-        assert!(matches!(
-            crate::impls::resolve_impl_checked(
-                &db,
-                &crate::impls::interned_ty(&loop_int),
-                &baml_type::interned::InferInterface::from_constraint(&cyclic_iface),
-            ),
-            crate::impls::ImplResolution::Exhausted
-        ));
     }
 }

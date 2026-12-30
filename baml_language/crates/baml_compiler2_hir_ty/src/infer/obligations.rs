@@ -177,10 +177,7 @@ fn is_abstract_head(head: &InferTy) -> bool {
         InferTy::TypeVar(..) | InferTy::AssociatedTypeProjection { .. } => false,
         // Not decided here: an open variable stalls, an alias head is
         // expanded before this is asked, and an error was reported already.
-        InferTy::InferVar { .. }
-        | InferTy::TypeAlias(..)
-        | InferTy::GenericTypeAlias(..)
-        | InferTy::Error => false,
+        InferTy::InferVar { .. } | InferTy::TypeAlias(..) | InferTy::Error => false,
     }
 }
 
@@ -227,7 +224,7 @@ pub(super) struct InterfaceInstantiation {
 /// The one impl selection confirmed, with the instantiation of its own
 /// parameters that confirms it.
 type ConfirmedImpl<'db> = (
-    &'db crate::impls::ImplHeader,
+    crate::impls::ResolvedImplFacts<'db>,
     rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
 );
 
@@ -601,7 +598,7 @@ impl<'db> InferenceContext<'db> {
             subject: subject.clone(),
             interface: interface.clone(),
         });
-        self.register_impl_bound_obligations(facts, &instantiation, at, &nested);
+        self.register_impl_bound_obligations(&facts, &instantiation, at, &nested);
         Selection::Confirmed
     }
 
@@ -618,10 +615,10 @@ impl<'db> InferenceContext<'db> {
         interface: &InferInterface,
     ) -> Result<Option<ConfirmedImpl<'db>>, Selection> {
         let candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
-        let mut applicable: Option<&'db crate::impls::ImplHeader> = None;
+        let mut applicable: Option<crate::impls::ResolvedImplFacts<'db>> = None;
         for facts in candidates {
             let probe = self.probe();
-            let applies = self.confirm_impl(goal, interface, facts).is_some();
+            let applies = self.confirm_impl(goal, interface, &facts).is_some();
             self.rollback_probe(probe);
             if applies {
                 if applicable.is_some() {
@@ -649,7 +646,7 @@ impl<'db> InferenceContext<'db> {
             return Err(Selection::NoCandidate);
         };
         let instantiation = self
-            .confirm_impl(goal, interface, facts)
+            .confirm_impl(goal, interface, &facts)
             .expect("the unique applicable candidate re-confirms");
         Ok(Some((facts, instantiation)))
     }
@@ -1058,7 +1055,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         goal: &Ty,
         interface: &InferInterface,
-        facts: &crate::impls::ImplHeader,
+        facts: &crate::impls::ResolvedImplFacts<'db>,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if facts.interface.generics.len() != interface.generics.len() {
             return None;
@@ -1078,10 +1075,8 @@ impl<'db> InferenceContext<'db> {
         }
         for (name, requested) in &interface.associated_types {
             let supplied = facts
-                .associated_types
-                .iter()
-                .find(|(declared, _)| declared == name)
-                .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
+                .associated_type(self.db, name)
+                .map(|ty| ty.as_ty().substitute_bindings(&instantiation))
                 .or_else(|| {
                     let implemented = (*facts.interface).substitute_bindings(&instantiation);
                     crate::impls::realized_assoc_default(self.db, &implemented, goal, name)
@@ -1266,7 +1261,12 @@ impl<'db> InferenceContext<'db> {
             .associated_types
             .iter()
             .map(|(pin, ty)| (pin, ty))
-            .chain(facts.associated_types.iter().map(|(pin, ty)| (pin, &**ty)))
+            .chain(
+                facts
+                    .associated_types(self.db)
+                    .iter()
+                    .map(|(pin, ty)| (pin, &**ty)),
+            )
             .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
             .collect();
         pins.dedup_by(|(a, _), (b, _)| a == b);

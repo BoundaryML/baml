@@ -319,6 +319,179 @@ fn names_of(linked: &LinkedMirProgram, fid: FuncId) -> Option<(String, String, O
     }
 }
 
+/// Returns true if `tid` is a `rust class` or a class whose fields transitively
+/// hold a `rust class` (such as `baml.http.Response` holding `ResponseBody`, or
+/// `baml.csv.Reader` holding `baml.fs.File`).
+fn class_holds_rust_handle(
+    linked: &LinkedMirProgram,
+    tid: TypeDefId,
+    seen: &mut HashSet<TypeDefId>,
+) -> bool {
+    if !seen.insert(tid) {
+        return false;
+    }
+    let LocalTypeDecl::Class(c) = &linked.type_def(tid).1.decl else {
+        return false;
+    };
+    if c.rust.is_some() {
+        return true;
+    }
+    fn template_holds_rust_handle(
+        linked: &LinkedMirProgram,
+        t: &TyTemplate,
+        seen: &mut HashSet<TypeDefId>,
+    ) -> bool {
+        match t {
+            TyTemplate::Class(id, args) => {
+                class_holds_rust_handle(linked, *id, seen)
+                    || args
+                        .iter()
+                        .any(|a| template_holds_rust_handle(linked, a, seen))
+            }
+            TyTemplate::List(i) => template_holds_rust_handle(linked, i, seen),
+            TyTemplate::Map { key, value } => {
+                template_holds_rust_handle(linked, key, seen)
+                    || template_holds_rust_handle(linked, value, seen)
+            }
+            TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts
+                .iter()
+                .any(|x| template_holds_rust_handle(linked, x, seen)),
+            _ => false,
+        }
+    }
+    c.fields
+        .iter()
+        .any(|f| template_holds_rust_handle(linked, &f.template, seen))
+}
+
+/// Collects every non-root, non-`ai` handle-bearing class (a `rust class` or a
+/// class transitively holding one) reachable from exported root-package
+/// signatures (and transitively from those classes' own exported methods), so
+/// a host that receives e.g. a `baml.net.TcpStream` or `baml.fs.File` from a
+/// user function can always call its methods without extra pack flags.
+fn reachable_handle_classes(linked: &LinkedMirProgram, root_funcs: &[FuncId]) -> HashSet<String> {
+    let root = linked.root_package;
+    let mut visited_classes: HashSet<TypeDefId> = HashSet::new();
+    let mut handle_classes: HashSet<TypeDefId> = HashSet::new();
+    let mut queue: VecDeque<TypeDefId> = VecDeque::new();
+
+    fn visit_template(
+        linked: &LinkedMirProgram,
+        t: &TyTemplate,
+        root: PackageIdx,
+        visited_classes: &mut HashSet<TypeDefId>,
+        handle_classes: &mut HashSet<TypeDefId>,
+        queue: &mut VecDeque<TypeDefId>,
+    ) {
+        match t {
+            TyTemplate::Class(id, args) => {
+                for a in args {
+                    visit_template(linked, a, root, visited_classes, handle_classes, queue);
+                }
+                if visited_classes.insert(*id) {
+                    let (pkg, td) = linked.type_def(*id);
+                    if *pkg != root
+                        && !matches!(
+                            linked.package(*pkg).kind,
+                            PackageKind::Language(baml_db::LangPackage::Ai)
+                        )
+                        && class_holds_rust_handle(linked, *id, &mut HashSet::new())
+                        && handle_classes.insert(*id)
+                    {
+                        queue.push_back(*id);
+                    }
+                    if let LocalTypeDecl::Class(c) = &td.decl {
+                        for f in &c.fields {
+                            visit_template(
+                                linked,
+                                &f.template,
+                                root,
+                                visited_classes,
+                                handle_classes,
+                                queue,
+                            );
+                        }
+                    }
+                }
+            }
+            TyTemplate::List(i) => {
+                visit_template(linked, i, root, visited_classes, handle_classes, queue);
+            }
+            TyTemplate::Map { key, value } => {
+                visit_template(linked, key, root, visited_classes, handle_classes, queue);
+                visit_template(linked, value, root, visited_classes, handle_classes, queue);
+            }
+            TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => {
+                for x in ts {
+                    visit_template(linked, x, root, visited_classes, handle_classes, queue);
+                }
+            }
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                for p in params {
+                    visit_template(linked, &p.ty, root, visited_classes, handle_classes, queue);
+                }
+                visit_template(linked, ret, root, visited_classes, handle_classes, queue);
+                visit_template(linked, throws, root, visited_classes, handle_classes, queue);
+            }
+            TyTemplate::Future(v, e) => {
+                visit_template(linked, v, root, visited_classes, handle_classes, queue);
+                visit_template(linked, e, root, visited_classes, handle_classes, queue);
+            }
+            _ => {}
+        }
+    }
+
+    let visit_func = |fid: FuncId,
+                      visited_classes: &mut HashSet<TypeDefId>,
+                      handle_classes: &mut HashSet<TypeDefId>,
+                      queue: &mut VecDeque<TypeDefId>| {
+        if let Some(sig) = &linked.func(fid).1.body.signature {
+            for t in sig
+                .param_types
+                .iter()
+                .chain([&sig.return_type, &sig.throws_type])
+            {
+                visit_template(linked, t, root, visited_classes, handle_classes, queue);
+            }
+        }
+    };
+
+    for &fid in root_funcs {
+        visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+    }
+    while let Some(cid) = queue.pop_front() {
+        let methods: Vec<FuncId> = match &linked.type_def(cid).1.decl {
+            LocalTypeDecl::Class(c) => c.methods.iter().map(|(_, f)| *f).collect(),
+            _ => Vec::new(),
+        };
+        for fid in methods {
+            visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+        }
+        for (_, rule) in &linked.impl_rules {
+            if impl_class(rule) == Some(cid) {
+                for (_, fid) in &rule.methods {
+                    visit_func(*fid, &mut visited_classes, &mut handle_classes, &mut queue);
+                }
+                if let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl {
+                    for m in &decl.methods {
+                        if let Some(fid) = m.default {
+                            visit_func(fid, &mut visited_classes, &mut handle_classes, &mut queue);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    handle_classes
+        .into_iter()
+        .map(|cid| type_path(linked, cid))
+        .collect()
+}
+
 /// Decides what the library exports (see the module doc).
 pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
     plan_exports_for_targets(linked, None, None)
@@ -347,6 +520,26 @@ pub(crate) fn plan_exports_for_targets(
     let select = OtherPackages::from_opt_or_env(export_packages);
     let export_others = !matches!(select, OtherPackages::None);
     let root = linked.root_package;
+    let reachable_handles: HashSet<String> = if export_others {
+        let root_pkg = linked.package(root);
+        let root_fids: Vec<FuncId> = root_pkg
+            .func_range
+            .clone()
+            .map(FuncId::new)
+            .filter(|fid| {
+                selected_roots
+                    .as_ref()
+                    .is_none_or(|roots| roots.contains(fid))
+            })
+            .filter(|fid| matches!(linked.func(*fid).1.body.origin, FunctionOrigin::UserDefined))
+            .collect();
+        reachable_handle_classes(linked, &root_fids)
+    } else {
+        HashSet::new()
+    };
+    let other_selected = |selected_as: &str, method_of: Option<&str>| -> bool {
+        select.takes(selected_as) || method_of.is_some_and(|c| reachable_handles.contains(c))
+    };
     let mut packages: Vec<PackageIdx> = vec![root];
     if export_others {
         packages.extend(
@@ -441,7 +634,9 @@ pub(crate) fn plan_exports_for_targets(
                     *plan.others_left_out.entry(why).or_default() += 1;
                 }
             };
-            if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
+            if !is_root
+                && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
+            {
                 continue;
             }
             match &lf.body.kind {
@@ -532,7 +727,9 @@ pub(crate) fn plan_exports_for_targets(
             };
             let class_q = method_of.clone().unwrap_or_default();
             let selected_as = format!("{class_q}.{}", m.name);
-            if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
+            if !is_root
+                && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
+            {
                 continue;
             }
             if !matches!(linked.func(fid).1.body.kind, MirFunctionKind::Bytecode(_)) {
@@ -1167,12 +1364,42 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
             params,
             ret,
             throws,
-        } => json!({
-            "k": "fn",
-            "params": params.iter().map(|p| template_json(linked, &p.ty)).collect::<Vec<_>>(),
-            "ret": template_json(linked, ret),
-            "throws": template_json(linked, throws),
-        }),
+        } => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("k".to_string(), json!("fn"));
+            obj.insert(
+                "params".to_string(),
+                json!(
+                    params
+                        .iter()
+                        .map(|p| template_json(linked, &p.ty))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            if params
+                .iter()
+                .any(|p| p.mode == baml_bcu::mir::FunctionParamMode::Optional)
+            {
+                obj.insert(
+                    "param_layout".to_string(),
+                    json!(
+                        params
+                            .iter()
+                            .map(|p| {
+                                if p.mode == baml_bcu::mir::FunctionParamMode::Optional {
+                                    json!(p.name.as_deref().unwrap_or(""))
+                                } else {
+                                    serde_json::Value::Null
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            obj.insert("ret".to_string(), template_json(linked, ret));
+            obj.insert("throws".to_string(), template_json(linked, throws));
+            serde_json::Value::Object(obj)
+        }
         TyTemplate::Future(v, e) => json!({
             "k": "future",
             "of": template_json(linked, v),

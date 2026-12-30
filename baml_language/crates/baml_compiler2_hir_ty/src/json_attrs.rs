@@ -18,7 +18,6 @@ use text_size::TextRange;
 use crate::{
     diagnostics::TirTypeError,
     extern_loc::{ClassRef, extern_class_row},
-    facts::{MAX_PLAIN_TY_NODES, bounded_substitute_ty},
     package_interface::{ExportedFieldAttrs, exported_field_attrs},
     tags::{checked_class_tags, stdlib_class_tags, stdlib_field_tags},
 };
@@ -202,42 +201,19 @@ fn rest_attribute(attrs: &ExportedFieldAttrs) -> &'static str {
 
 /// `ty`, or the type an alias of it resolves to.
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, active: &mut Vec<DeclName>) -> Ty {
-        match ty {
-            Ty::TypeAlias(head) => {
-                if crate::impls::is_json_alias(db, head) || active.contains(head) {
-                    return ty.clone();
-                }
-                let Some(alias) = crate::layout::alias_ref_of(db, head) else {
-                    return ty.clone();
-                };
-                active.push(head.clone());
-                let result = go(db, &crate::layout::alias_value(db, alias), active);
-                active.pop();
-                result
-            }
-            Ty::GenericTypeAlias(head, args) => {
-                if active.contains(head) {
-                    return ty.clone();
-                }
-                // Resolve arguments before entering `head` so nested applications
-                // like `Id<Id<"TAG">>` unwrap both layers without tripping the
-                // cycle guard on `head`.
-                let resolved_args: Vec<Ty> = args.iter().map(|arg| go(db, arg, active)).collect();
-                let Some(expanded) =
-                    crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
-                else {
-                    return ty.clone();
-                };
-                active.push(head.clone());
-                let result = go(db, &expanded, active);
-                active.pop();
-                result
-            }
-            _ => ty.clone(),
+    let mut seen = Vec::new();
+    let mut current = ty.clone();
+    while let Ty::TypeAlias(head) = &current {
+        if crate::impls::is_json_alias(db, head) || seen.contains(head) {
+            break;
         }
+        let Some(alias) = crate::layout::alias_ref_of(db, head) else {
+            break;
+        };
+        seen.push(head.clone());
+        current = crate::layout::alias_value(db, alias);
     }
-    go(db, ty, &mut Vec::new())
+    current
 }
 
 /// Whether `ty` is `map<string, json>`, through any aliases.
@@ -311,38 +287,8 @@ fn members_of(
                 unfolding.pop();
             }
         }
-        Ty::GenericTypeAlias(head, args) => {
-            if unfolding.contains(head) {
-                return;
-            }
-            // Flatten alias applications inside arguments before pushing `head`
-            // so nested applications like `Id<Id<Fallback>>` or
-            // `Id<Id<Fallback> | Other>` do not trip `head`'s cycle guard.
-            let resolved_args: Vec<Ty> = args
-                .iter()
-                .map(|arg| {
-                    let mut flat_arg = Vec::new();
-                    members_of(db, arg, unfolding, &mut flat_arg);
-                    match flat_arg.len() {
-                        0 => arg.clone(),
-                        1 => flat_arg.pop().expect("len == 1"),
-                        _ => Ty::Union(flat_arg.into_boxed_slice()),
-                    }
-                })
-                .collect();
-            if let Some(expanded) =
-                crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
-            {
-                unfolding.push(head.clone());
-                members_of(db, &expanded, unfolding, out);
-                unfolding.pop();
-            }
-        }
-        _ => {
-            if !out.contains(ty) {
-                out.push(ty.clone());
-            }
-        }
+        _ if out.contains(ty) => {}
+        _ => out.push(ty.clone()),
     }
 }
 
@@ -428,12 +374,9 @@ fn tag_error(
                 // A tag can be one of the member's type arguments.
                 if !args.is_empty() {
                     let params = crate::layout::class_generic_params(db, class);
+                    let bindings = baml_type::unify::bind_type_vars(&params, args);
                     for (_, ty, _) in fields.to_mut() {
-                        if let Some(instance) =
-                            bounded_substitute_ty(&params, ty, args, MAX_PLAIN_TY_NODES)
-                        {
-                            *ty = instance;
-                        }
+                        *ty = baml_type::unify::substitute_ty(ty, &bindings);
                     }
                 }
                 let is_fallback = fields.iter().any(|(_, _, attrs)| attrs.json_fallback);

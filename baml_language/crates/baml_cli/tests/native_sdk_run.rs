@@ -30,7 +30,6 @@ name = "native_run"
 language = "rust"
 naming_convention = "preserve-case"
 client_mode = "async"
-backend = "native"
 destination = "sdk"
 "#;
 
@@ -1509,7 +1508,7 @@ fn two_different_generated_rust_sdks_are_fully_isolated() {
     fs::write(
         alpha_dir.join("baml.toml"),
         "[package]\nname = \"alpha\"\n\n\
-         [bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\nbackend = \"native\"\ndestination = \"sdk\"\n",
+         [bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"sdk\"\n",
     )
     .unwrap();
     fs::write(
@@ -1535,7 +1534,7 @@ fn two_different_generated_rust_sdks_are_fully_isolated() {
     fs::write(
         beta_dir.join("baml.toml"),
         "[package]\nname = \"beta\"\n\n\
-         [bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\nbackend = \"native\"\ndestination = \"sdk\"\n",
+         [bridge.rust]\nlanguage = \"rust\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"sdk\"\n",
     )
     .unwrap();
     fs::write(

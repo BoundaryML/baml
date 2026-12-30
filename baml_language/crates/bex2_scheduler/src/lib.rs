@@ -77,8 +77,8 @@ pub use park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTar
 #[cfg(not(stackless))]
 pub use pkg_init::{
     ASYNC_START_PENDING, ASYNC_START_READY, ASYNC_START_THREW, RustAsyncStartFn,
-    RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_task_closure,
-    baml_rt_program_init_once, baml_rt_rust_async_closure_trampoline,
+    RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
+    alloc_rust_task_closure, baml_rt_program_init_once, baml_rt_rust_async_closure_trampoline,
     baml_rt_rust_closure_trampoline, call_program_init_in_task, task_await_future, task_io_wait,
     task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
