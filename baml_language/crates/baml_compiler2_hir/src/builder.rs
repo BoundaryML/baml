@@ -86,7 +86,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         for (index, item) in items.iter().enumerate() {
             self.lower_item(item, index);
         }
-        self.validate_phase1_builtin_contracts(items);
+        self.validate_rust_decls(items);
 
         while !self.scope_stack.is_empty() {
             self.pop_scope();

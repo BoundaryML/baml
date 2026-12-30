@@ -23,7 +23,7 @@ pub enum ResolvedName<'db> {
     /// Local variable (let binding or parameter).
     Local {
         name: Name,
-        definition_site: Option<DefinitionSite>,
+        definition_site: DefinitionSite,
     },
     /// A top-level item from the file's own `package_items`.
     Item(Definition<'db>),
@@ -108,14 +108,12 @@ pub struct ScopeName<'db> {
 }
 
 /// What an enumerated name is. `Local` and `Item` mirror [`ResolvedName`]
-/// exactly — an enumerated name resolves to what [`resolve_name_at`] would
+/// — an enumerated name resolves to what [`resolve_name_at`] would
 /// return for it. The other two have no `ResolvedName` counterpart because
 /// neither is a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeNameKind<'db> {
-    Local {
-        definition_site: Option<DefinitionSite>,
-    },
+    Local,
     Item(Definition<'db>),
     /// A generic parameter declared by an enclosing item (`T`).
     GenericParam,
@@ -138,10 +136,7 @@ pub fn names_in_scope_at(
     let scope_id = index.scope_at_offset(at_offset, None);
     let locals = index
         .visible_bindings(scope_id, at_offset)
-        .map(|(name, binding)| {
-            let definition_site = index.definition_site(binding);
-            (name, ScopeNameKind::Local { definition_site })
-        });
+        .map(|(name, _)| (name, ScopeNameKind::Local));
     let items = own_namespace(db, file)
         .into_iter()
         .flat_map(|namespace| namespace.values.iter().chain(&namespace.types))

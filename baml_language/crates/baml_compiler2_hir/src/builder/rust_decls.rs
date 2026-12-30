@@ -92,7 +92,7 @@ impl SemanticIndexBuilder<'_> {
         }
     }
 
-    pub(super) fn validate_phase1_builtin_contracts(&mut self, items: &[ast::Item]) {
+    pub(super) fn validate_rust_decls(&mut self, items: &[ast::Item]) {
         let is_stdlib = self.is_stdlib();
         let reserved_namespace = self.namespace_path.iter().find(|n| is_reserved(n)).cloned();
         for item in items {

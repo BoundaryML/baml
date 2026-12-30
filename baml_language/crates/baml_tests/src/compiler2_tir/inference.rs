@@ -93,7 +93,7 @@ fn resolver_initializer_shadowing_uses_previous_binding() {
         resolved,
         ResolvedName::Local {
             name: Name::new("x"),
-            definition_site: Some(x_bindings[0].site),
+            definition_site: x_bindings[0].site,
         }
     );
 }

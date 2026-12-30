@@ -378,8 +378,8 @@ impl BodyWalker<'_, '_> {
     /// them instead.
     fn walk_template_lambda_body(&mut self, expr: ast::ExprId, template_body: ast::ExprId) {
         self.with_lambda_scope(expr, |this, scope| {
-            // Inference types the body inline in the enclosing scope, so
-            // `inference_owner_scope` must climb past this one.
+            // Inference types the body inline in the enclosing scope, so this
+            // one owns no inference result.
             this.builder.index.scopes[scope.index() as usize].is_template_body = true;
             let enclosing = this.lambda.replace(scope);
             this.walk_in_current_scope(template_body);

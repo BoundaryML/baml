@@ -73,11 +73,13 @@ pub(super) fn classify_resolved(
         } => {
             let token_type = match definition_site {
                 // Function parameters and catch bindings highlight as parameters.
-                Some(DefinitionSite::Parameter(_) | DefinitionSite::CatchBinding(_)) => {
+                DefinitionSite::Parameter(_) | DefinitionSite::CatchBinding(_) => {
                     SemanticTokenType::Parameter
                 }
                 // `let` bindings and pattern bindings are both plain variables.
-                _ => SemanticTokenType::Variable,
+                DefinitionSite::Statement(_) | DefinitionSite::PatternBinding(_) => {
+                    SemanticTokenType::Variable
+                }
             };
             Some((token_type, ModifierSet::empty()))
         }

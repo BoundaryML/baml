@@ -593,10 +593,8 @@ impl<'db> PackageItems<'db> {
 /// Merges the [`namespace_items`] of every namespace of a package, each of
 /// which Salsa caches on its own.
 ///
-/// `namespaces` is in the order the package's files first name them. That
-/// order is kept because consumers that key by short name
-/// (`baml_compiler2_mir::lower::enum_variants`) take the last of two
-/// namespaces that declare one name.
+/// `namespaces` is in the order the package's files first name them, so
+/// that a walk over it is deterministic.
 #[salsa::tracked(returns(ref))]
 pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageItems<'db> {
     let namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>> = namespace_files(db, root)

@@ -23,10 +23,10 @@
 //! - `ResolvedName::Item(Definition::Let(_))` — builds `TypeInfo::OtherItem`
 //!   with the kind label the binding was written as (`client` or `let`).
 //!
-//! - `ResolvedName::Local { definition_site: Some(Parameter(idx)) }` — builds
+//! - `ResolvedName::Local { definition_site: Parameter(idx) }` — builds
 //!   `TypeInfo::LocalVar` with the parameter type from `function_signature`.
 //!
-//! - `ResolvedName::Local { definition_site: Some(Statement(stmt_id)) }` — builds
+//! - `ResolvedName::Local { definition_site: Statement(stmt_id) }` — builds
 //!   `TypeInfo::LocalVar` with the binding type from `infer_scope_types`.
 //!
 //! - `ResolvedName::Builtin(def)` — same as the matching `Item` case above.

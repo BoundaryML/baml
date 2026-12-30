@@ -98,7 +98,7 @@ pub struct Scope<'db> {
     /// body is walked in (BEP-049 `walk_template_lambda_body`). Unlike a real
     /// lambda, this scope has no backing `Expr::Lambda` node and is type-checked
     /// *inline* in its enclosing function/lambda — it records no bindings of its
-    /// own — so it must not be treated as an inference owner (see
-    /// `inference_owner_scope`). Always `false` for every other scope.
+    /// own — so it must not be treated as an inference owner. Always `false`
+    /// for every other scope.
     pub is_template_body: bool,
 }

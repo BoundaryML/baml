@@ -315,11 +315,14 @@ impl FileSemanticIndex<'_> {
         }
     }
 
-    /// Where `binding_id` was defined.
-    pub(crate) fn definition_site(&self, binding_id: BindingId) -> Option<DefinitionSite> {
+    /// Where `binding_id`, a binding of this file, was defined.
+    pub(crate) fn definition_site(&self, binding_id: BindingId) -> DefinitionSite {
         match binding_id.kind {
-            BindingKind::Local(_) => self.local_binding(binding_id).map(|local| local.site),
-            BindingKind::Parameter(idx) => Some(DefinitionSite::Parameter(idx)),
+            BindingKind::Local(idx) => {
+                let scope = &self.scope_bindings[binding_id.scope.index() as usize];
+                scope.bindings[idx as usize].site
+            }
+            BindingKind::Parameter(idx) => DefinitionSite::Parameter(idx),
         }
     }
 
