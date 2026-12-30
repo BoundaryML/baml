@@ -381,6 +381,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit 0.22.27",
+ "tungstenite",
  "url",
  "uuid",
  "webbrowser",
@@ -910,6 +911,7 @@ dependencies = [
  "tempfile",
  "text-size",
  "tokio",
+ "tungstenite",
  "walkdir",
  "wiremock",
 ]
@@ -5038,6 +5040,7 @@ dependencies = [
  "rustls-pki-types",
  "serde_json",
  "std_common_bindings",
+ "std_net_policy",
  "tokio",
  "tokio-util",
  "tower-service",
@@ -5082,6 +5085,15 @@ dependencies = [
  "bex2_scheduler",
  "futures",
  "std_common_bindings",
+]
+
+[[package]]
+name = "std_net_policy"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "std_common_bindings",
+ "url",
 ]
 
 [[package]]
@@ -5205,6 +5217,7 @@ dependencies = [
  "rustls-pki-types",
  "serde_json",
  "std_common_bindings",
+ "std_net_policy",
  "tungstenite",
  "url",
  "webpki-roots",

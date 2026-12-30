@@ -113,6 +113,7 @@ std_http = { path = "crates/std_http" }
 std_io = { path = "crates/std_io" }
 std_json = { path = "crates/std_json" }
 std_net = { path = "crates/std_net" }
+std_net_policy = { path = "crates/std_net_policy" }
 std_process = { path = "crates/std_process" }
 std_random = { path = "crates/std_random" }
 std_regex = { path = "crates/std_regex" }

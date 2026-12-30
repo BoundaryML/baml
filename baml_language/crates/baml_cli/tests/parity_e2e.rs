@@ -58,6 +58,9 @@ mod common;
 #[path = "common/native.rs"]
 mod native;
 
+#[path = "../../baml_tests/tests/common/net_peer.rs"]
+mod net_peer;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -105,7 +108,7 @@ batches! {
 
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
-    host: WASM_FULL { archives, files, json_hooks, process_io, type_values }
+    host: WASM_FULL { archives, files, json_hooks, network, process_io, type_values }
 }
 
 /// Batches of the programs in `tests/parity/saved_output/`. Each has one
@@ -481,6 +484,7 @@ fn run(program: &[PathBuf], row: &Row) -> Ran {
         .args(row.args)
         .env_remove("TZ")
         .envs(row.env.iter().copied())
+        .envs(parity::network::servers())
         .env("BAML_TELEMETRY", "off")
         .current_dir(cwd.path())
         .stdin(Stdio::piped())
