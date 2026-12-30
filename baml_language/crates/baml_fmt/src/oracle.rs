@@ -10,8 +10,8 @@
 //! the tests check it on every case and corpus file.
 //!
 //! "The same" allows exactly what the rules canonicalise: a member's or
-//! statement's optional separator (`,`, `;`, a field's `:`), a list's
-//! separators, `=>` for `->`, `implement` for `implements`, a stray `;`, redundant parentheses
+//! statement's optional separator (`,`, `;`), a list's separators, `=>` for
+//! `->`, `implement` for `implements`, a stray `;`, redundant parentheses
 //! around an expression — but not around a call's callee or a generic
 //! application's base, nor around a receiver that ends an optional chain
 //! (`(a?.b).c` reads `.c` on `null` where `a?.b.c` skips it), which the

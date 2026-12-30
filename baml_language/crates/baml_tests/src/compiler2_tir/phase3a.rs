@@ -811,7 +811,7 @@ fn calling_class_as_function() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Foo { name string }\nfunction f() -> int { return Foo(1); }",
+        "class Foo { name: string }\nfunction f() -> int { return Foo(1); }",
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.Foo {
@@ -821,7 +821,7 @@ fn calling_class_as_function() {
       { : never
         return Foo(1) : !error
       }
-      !! 55..58: unresolved name: Foo
+      !! 56..59: unresolved name: Foo
     }
     ");
 }
@@ -970,7 +970,7 @@ fn ordering_unrelated_classes_is_error() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Dog { name string }\nclass Cat { name string }\n\
+        "class Dog { name: string }\nclass Cat { name: string }\n\
          function f(a: Dog, b: Cat) -> bool { return a < b; }",
     );
     let tir = render_tir(&db, file);
@@ -1003,7 +1003,7 @@ fn ordering_non_compare_class_is_error() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Widget { id int }\n\
+        "class Widget { id: int }\n\
          function f(a: Widget, b: Widget) -> bool { return a < b; }",
     );
     let tir = render_tir(&db, file);
@@ -1374,7 +1374,7 @@ function f(x: Cat | Dog) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 114..120: type `Cat | Dog` has no member `name`: its members implement no common interface that declares `name`
+      !! 118..124: type `Cat | Dog` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1403,7 +1403,7 @@ function f(x: Cat | Dog) -> int { return x.whiskers; }"#,
       { : never
         return x.whiskers : !error
       }
-      !! 116..126: type `Cat | Dog` has no member `whiskers`: its members implement no common interface that declares `whiskers`
+      !! 120..130: type `Cat | Dog` has no member `whiskers`: its members implement no common interface that declares `whiskers`
     }
     ");
 }
@@ -1433,7 +1433,7 @@ function f(x: A | B | C) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 112..118: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
+      !! 115..121: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1463,7 +1463,7 @@ function f(x: A | B | C) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 111..117: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
+      !! 114..120: type `A | B | C` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }
@@ -1488,7 +1488,7 @@ function f(x: A | B) -> string { return x.value; }"#,
       { : never
         return x.value : !error
       }
-      !! 87..94: type `A | B` has no member `value`: its members implement no common interface that declares `value`
+      !! 89..96: type `A | B` has no member `value`: its members implement no common interface that declares `value`
     }
     ");
 }
@@ -1535,7 +1535,7 @@ function f(x: A | B | null) -> string { return x.name; }"#,
       { : never
         return x.name : !error
       }
-      !! 95..101: type `A | B | null` has no member `name`: its members implement no common interface that declares `name`
+      !! 97..103: type `A | B | null` has no member `name`: its members implement no common interface that declares `name`
     }
     ");
 }

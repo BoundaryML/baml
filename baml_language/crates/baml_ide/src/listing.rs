@@ -582,7 +582,7 @@ class Baz {
                 SourceRootSpec::new("/named", SourceRootKind::Workspace).named(Name::new("app")),
             )
             .expect("a named root");
-        db.file("/named/main.baml", "class Point { x int }\n");
+        db.file("/named/main.baml", "class Point { x: int }\n");
         let entries = list_package_items(&db, root, root, Internals::Hide);
         let fqns: Vec<String> = entries.iter().map(ListingEntry::fqn).collect();
         assert!(fqns.iter().any(|fqn| fqn == "Point"), "{fqns:?}");
@@ -610,7 +610,7 @@ class Baz {
             },
         )
         .expect("the workspace depends on `foo` as `bar`");
-        db.file("/foo/main.baml", "class Point { x int }\n");
+        db.file("/foo/main.baml", "class Point { x: int }\n");
         let entries = list_package_items(&db, workspace, dependency, Internals::Hide);
         let fqns: Vec<String> = entries.iter().map(ListingEntry::fqn).collect();
         assert!(fqns.iter().any(|fqn| fqn == "bar.Point"), "{fqns:?}");

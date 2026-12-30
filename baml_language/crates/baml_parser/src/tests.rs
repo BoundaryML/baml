@@ -82,7 +82,7 @@ fn structural_types() {
 
 #[test]
 fn invalid_items_and_recovery() {
-    insta::assert_snapshot!(tree("classs Oops { a int }\ntyppe Two = int\n"));
+    insta::assert_snapshot!(tree("classs Oops { a: int }\ntyppe Two = int\n"));
 }
 
 #[test]
@@ -674,7 +674,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "function f() -> int { g(upcast = 1) }",
         "function f() -> int { g(1, upcast = 1, other = 2) }",
         // fields
-        "class C { upcast int }",
+        "class C { upcast: int }",
         "class C { upcast: int, other: string }",
         "class C { other: int, upcast: string? = null }",
         "function f() -> C { C { upcast: 1 } }",
@@ -693,7 +693,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "interface I { function upcast(self) -> int throws never }",
         "function f() -> int { C.upcast() + C.upcast }",
         // types and namespaces
-        "class upcast { x int }",
+        "class upcast { x: int }",
         "interface upcast { x: int }",
         "enum upcast { A, B }",
         "type upcast = int",
@@ -719,7 +719,7 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "test upcast { }",
         "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
         "function upcast(x: string) -> string { x }",
-        "@upcast class C { @alias(upcast) x int }",
+        "@upcast class C { @alias(upcast) x: int }",
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];
     let mut differences = String::new();
@@ -922,4 +922,23 @@ fn dollar_names_are_errors() {
             && !parameter.contains("not a valid name"),
         "{parameter}"
     );
+}
+
+/// A field or a declared parameter without its `:` is one error at the type,
+/// which is kept; a lambda's parameter may leave out its type altogether.
+#[test]
+fn a_type_without_its_colon_is_one_error() {
+    for text in [
+        "class C { x int }",
+        "interface I { x int }",
+        "class C { x }",
+        "function f(x int) -> int { 1 }",
+        "function f(x) -> int { 1 }",
+    ] {
+        let errors = errors(text);
+        assert_eq!(errors.lines().count(), 1, "{text}\n{errors}");
+        assert!(errors.contains("expected: \"':'\""), "{text}\n{errors}");
+    }
+    assert!(tree("class C { x int }").contains("Word \"int\""));
+    assert_eq!(errors("const f = (x) -> { x };"), "");
 }

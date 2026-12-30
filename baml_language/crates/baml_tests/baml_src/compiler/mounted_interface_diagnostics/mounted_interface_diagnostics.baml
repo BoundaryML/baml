@@ -66,7 +66,7 @@ test "foreign interface and foreign receiver violate local ownership" {
                 interface Named {}
                 interface Defaults { type Item = int }
                 interface Bounded { type Item extends Named }
-                class Box<T extends Named> { value T }
+                class Box<T extends Named> { value: T }
             `,
         },
     );
@@ -158,10 +158,10 @@ test "mounted bounded impl method as a value rejects an unbounded argument" {
                     function of<T extends Measured>(self, item: T) -> int throws never
                 }
                 class Rock {
-                    weight int
+                    weight: int
                 }
                 class Widget {
-                    x int
+                    x: int
 
                     implements Sizing {
                         function of<T extends Measured>(self, item: T) -> int throws never {

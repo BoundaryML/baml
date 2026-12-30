@@ -570,7 +570,7 @@ type Arguments = baml_go.Arguments
 type TypeBindings = baml_go.TypeBindings
 type Value = baml_go.Value
 func NamedTarget(name string) Target {{ return baml_go.NamedTarget(name) }}
-func FunctionTarget(value interface {{ BAMLFunction:() baml_go.Function }}) Target {{ return baml_go.FunctionTarget(value) }}
+func FunctionTarget(value interface {{ BAMLFunction() baml_go.Function }}) Target {{ return baml_go.FunctionTarget(value) }}
 func Invoke(ctx context.Context, target Target, args Arguments, types TypeBindings, options ...CallOption) (Value, error) {{ if err := bootstrap.Ensure(); err != nil {{ return Value{{}}, err }}; return baml_go.Invoke(ctx, target, args, types, options...) }}
 "#, cancel_package.import_path(options.sdk_import_path), trace_package.import_path(options.sdk_import_path), options.sdk_import_path));
         }
@@ -594,7 +594,7 @@ func Current(ctx context.Context) *Invocation {{
             format!(
                 r#"{BANNER}package {}
 import baml_go "{BAML_GO_MODULE}"
-type Selection interface {{ bamlTraceSelection:(); BAMLTraceSelection:() baml_go.Input }}
+type Selection interface {{ bamlTraceSelection(); BAMLTraceSelection() baml_go.Input }}
 func ({trace}) bamlTraceSelection() {{}}
 func ({reserved}) bamlTraceSelection() {{}}
 func (value {trace}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLInput() }}

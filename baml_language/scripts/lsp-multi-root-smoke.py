@@ -30,14 +30,14 @@ from pathlib import Path
 # Two projects declaring the same class with different fields: if the roots
 # were one world, `Point` would be declared twice and both would fail.
 PROJECT_A = {
-    "point.baml": "class Point {\n    x int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
+    "point.baml": "class Point {\n    x: int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
 }
 PROJECT_B = {
-    "point.baml": "class Point {\n    y string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
-    "bad.baml": "class Bad {\n  x Undefined\n}\n",
+    "point.baml": "class Point {\n    y: string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
+    "bad.baml": "class Bad {\n  x: Undefined\n}\n",
 }
 # Announced after startup, to check that a folder added later is discovered.
-PROJECT_C = {"c.baml": "class Bad {\n  x Undefined\n}\n"}
+PROJECT_C = {"c.baml": "class Bad {\n  x: Undefined\n}\n"}
 
 # How long to wait for a publication, and how long a "nothing more is coming"
 # window is. Diagnostics are debounced and the first compile pulls in the

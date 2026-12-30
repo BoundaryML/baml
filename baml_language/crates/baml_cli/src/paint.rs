@@ -726,7 +726,7 @@ function make(v: int) -> Point {
     /// lexer path could never produce.
     #[test]
     fn fragment_classifies_via_compiler() {
-        let out = highlight_str("class Foo {\n  x int\n}");
+        let out = highlight_str("class Foo {\n  x: int\n}");
         let at_decl = effects_at(&out, "Foo");
         assert!(
             at_decl.contains(&YELLOW) && at_decl.contains(&BOLD),

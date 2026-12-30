@@ -5,7 +5,7 @@ class Partial {
   @  // Incomplete attribute
   field3: string
   @alias(  // Unclosed attribute
-  field4 string  // This should break as `field4` is treated as part of the attribute
+  field4: string  // This should break as `field4` is treated as part of the attribute
   field5: string
 }
 

@@ -84,7 +84,7 @@ mod tests {
     fn package_items_merges_multiple_files() {
         let mut db = make_db();
 
-        let _file_a = db.file("a.baml", "class Foo { name string }");
+        let _file_a = db.file("a.baml", "class Foo { name: string }");
         let _file_b = db.file("b.baml", "function bar(x: string) -> string { `hi` }");
 
         let user_pkg_id = db.workspace_root().unwrap();
@@ -137,7 +137,7 @@ mod tests {
         let mut db = make_db();
         let _f = db.file(
             "methods.baml",
-            "class MyClass {\n  name string\n  function helper(x: string) -> string { `hi` }\n}",
+            "class MyClass {\n  name: string\n  function helper(x: string) -> string { `hi` }\n}",
         );
 
         let pkg_id = db.workspace_root().unwrap();
@@ -183,8 +183,8 @@ mod tests {
     #[test]
     fn lookup_type_namespace_item_api() {
         let mut db = make_db();
-        let _f1 = db.file("main.baml", "class Config { key string }");
-        let _f2 = db.file("llm/models.baml", "class Response { text string }");
+        let _f1 = db.file("main.baml", "class Config { key: string }");
+        let _f2 = db.file("llm/models.baml", "class Response { text: string }");
 
         let pkg_id = db.workspace_root().unwrap();
         let pkg_items = package_items(&db, pkg_id);
@@ -504,8 +504,8 @@ mod tests {
     #[test]
     fn duplicate_type_name_across_files_produces_conflict() {
         let mut db = make_db();
-        let _file_a = db.file("a.baml", "class Foo { x int }");
-        let _file_b = db.file("b.baml", "class Foo { y string }");
+        let _file_a = db.file("a.baml", "class Foo { x: int }");
+        let _file_b = db.file("b.baml", "class Foo { y: string }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn different_kinds_same_name_produces_conflict() {
         let mut db = make_db();
-        let _file_a = db.file("a.baml", "class Thing { x int }");
+        let _file_a = db.file("a.baml", "class Thing { x: int }");
         let _file_b = db.file("b.baml", "enum Thing { A\nB }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn mixed_declaration_kinds_across_files_produce_one_conflict() {
         let mut db = make_db();
-        let file_a = db.file("a.baml", "class Shared { value int }");
+        let file_a = db.file("a.baml", "class Shared { value: int }");
         let file_b = db.file("b.baml", "enum Shared { One\nTwo }");
         let file_c = db.file("c.baml", "type Shared = string");
         let file_d = db.file("d.baml", "function Shared() -> int { 1 }");
@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn type_and_value_names_in_different_baml_namespaces_are_legal() {
         let mut db = make_db();
-        let _type_file = db.file("models/types.baml", "class Shared { value int }");
+        let _type_file = db.file("models/types.baml", "class Shared { value: int }");
         let _value_file = db.file("api/functions.baml", "function Shared() -> int { 1 }");
 
         let package = db.workspace_root().unwrap();
@@ -652,8 +652,8 @@ mod tests {
     #[test]
     fn no_conflict_for_unique_names() {
         let mut db = make_db();
-        let _file_a = db.file("a.baml", "class Foo { x int }");
-        let _file_b = db.file("b.baml", "class Bar { y string }");
+        let _file_a = db.file("a.baml", "class Foo { x: int }");
+        let _file_b = db.file("b.baml", "class Bar { y: string }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
@@ -684,8 +684,8 @@ mod tests {
     fn alphabetical_ordering_is_deterministic() {
         let mut db = make_db();
         // Add z.baml first, then a.baml — a.baml should still win
-        let file_z = db.file("z.baml", "class Widget { z_field string }");
-        let file_a = db.file("a.baml", "class Widget { a_field int }");
+        let file_z = db.file("z.baml", "class Widget { z_field: string }");
+        let file_a = db.file("a.baml", "class Widget { a_field: int }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
@@ -704,7 +704,7 @@ mod tests {
     #[test]
     fn same_file_duplicate_type_produces_conflict() {
         let mut db = make_db();
-        let _file = db.file("mixed.baml", "enum Foo { A\nB }\nclass Foo { x int }");
+        let _file = db.file("mixed.baml", "enum Foo { A\nB }\nclass Foo { x: int }");
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
@@ -725,7 +725,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file(
             "dup_method.baml",
-            "class Foo {\n  name string\n  function Bar(self) -> string { `hi` }\n  function Bar(self) -> string { `bye` }\n}",
+            "class Foo {\n  name: string\n  function Bar(self) -> string { `hi` }\n  function Bar(self) -> string { `bye` }\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -754,7 +754,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file(
             "dup_field.baml",
-            "class Foo {\n  name string\n  name int\n}",
+            "class Foo {\n  name: string\n  name: int\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -1168,7 +1168,7 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "cross_kind.baml",
-            "class Foo {\n  bar string\n  function bar(self) -> string { `hi` }\n}",
+            "class Foo {\n  bar: string\n  function bar(self) -> string { `hi` }\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -1398,7 +1398,7 @@ builtin function intrinsic_fn() -> int
             let mut db = make_db();
             // Not directly in the package, where generated clients have
             // modules of their own.
-            db.file(format!("outer/{word}/thing.baml"), "class Thing { x int }");
+            db.file(format!("outer/{word}/thing.baml"), "class Thing { x: int }");
             db.file(
                 "main.baml",
                 &format!("function f(t: root.outer.{word}.Thing) -> int {{ t.x }}"),
@@ -1427,8 +1427,8 @@ builtin function intrinsic_fn() -> int
     #[test]
     fn namespace_items_separate_for_ns_folder() {
         let mut db = make_db();
-        let _root_file = db.file("main.baml", "class Config { key string }");
-        let _ns_file = db.file("llm/models.baml", "class Response { text string }");
+        let _root_file = db.file("main.baml", "class Config { key: string }");
+        let _ns_file = db.file("llm/models.baml", "class Response { text: string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1451,8 +1451,8 @@ builtin function intrinsic_fn() -> int
     #[test]
     fn same_name_different_namespaces_no_conflict() {
         let mut db = make_db();
-        let _f1 = db.file("llm/types.baml", "class Response { text string }");
-        let _f2 = db.file("http/types.baml", "class Response { status int }");
+        let _f1 = db.file("llm/types.baml", "class Response { text: string }");
+        let _f2 = db.file("http/types.baml", "class Response { status: int }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1483,11 +1483,11 @@ builtin function intrinsic_fn() -> int
         use baml_compiler2_hir::package::package_items;
 
         let mut db = make_db();
-        let _root = db.file("main.baml", "class foo { x int }");
-        db.file("foo/stuff.baml", "class Bar { y string }");
-        db.file("foo/deeper/stuff.baml", "class Bar { y string }");
+        let _root = db.file("main.baml", "class foo { x: int }");
+        db.file("foo/stuff.baml", "class Bar { y: string }");
+        db.file("foo/deeper/stuff.baml", "class Bar { y: string }");
         // Its files belong to the root namespace, so there is no `foo` here.
-        db.file("_foo/stuff.baml", "class Baz { y string }");
+        db.file("_foo/stuff.baml", "class Baz { y: string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1511,8 +1511,8 @@ builtin function intrinsic_fn() -> int
         use baml_compiler2_hir::package::package_items;
 
         let mut db = make_db();
-        let _root = db.file("main.baml", "class Config { x int }");
-        let _ns = db.file("llm/stuff.baml", "class Model { y string }");
+        let _root = db.file("main.baml", "class Config { x: int }");
+        let _ns = db.file("llm/stuff.baml", "class Model { y: string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1649,7 +1649,7 @@ builtin function intrinsic_fn() -> int
         let mut db = make_db();
         let file = db.file(
             "holder.baml",
-            "class Holder {\n  cb ((value: int) -> string)?\n}\nfunction take(h: Holder) -> string { return \"ok\"; }",
+            "class Holder {\n  cb: ((value: int) -> string)?\n}\nfunction take(h: Holder) -> string { return \"ok\"; }",
         );
 
         let sig = elaborated_function_signature(&db, find_function_loc(&db, file, "take"));
@@ -1759,7 +1759,7 @@ builtin function intrinsic_fn() -> int
         let mut db = make_db();
         let file = db.file(
             "method_callback.baml",
-            "class Box<T> {\n  value T\n  function run(cb: (value: T) -> string) -> string { return \"ok\"; }\n}",
+            "class Box<T> {\n  value: T\n  function run(cb: (value: T) -> string) -> string { return \"ok\"; }\n}",
         );
 
         let sig = elaborated_function_signature(&db, find_method_loc(&db, file, "Box", "run"));

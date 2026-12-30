@@ -49,11 +49,11 @@ test "match_typed_pattern_second_arm" {
 // the second arm an unreachable type-error.
 //
 // class MtpSuccess {
-//     data string
+//     data: string
 // }
 //
 // class MtpFailure {
-//     reason string
+//     reason: string
 // }
 //
 // function match_typed_pattern_first_arm() -> string {

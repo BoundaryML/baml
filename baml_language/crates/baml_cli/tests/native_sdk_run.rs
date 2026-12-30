@@ -515,8 +515,8 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
     let same = pack(&scratch("thrown-same"), THROWN);
     let changed_source = THROWN
         .replace(
-            "class Inner { a int  b int }",
-            "class Inner { b int  a int }",
+            "class Inner { a: int  b: int }",
+            "class Inner { b: int  a: int }",
         )
         .replace("enum Col { X  Y }", "enum Col { Y  X }");
     let changed = pack(&scratch("thrown-changed"), &changed_source);

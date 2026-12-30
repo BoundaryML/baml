@@ -58,7 +58,7 @@ test "tuple_to_baml_spells_slots_in_order" {
 test "tuple_to_baml_spells_nested_runtime_classes" {
     let point = reflect.Class.new("TrPoint", { "x": int.type() });
     let source = reflect.Tuple.new([point, reflect.Tuple.new([point.optional()])]).to_baml();
-    assert.equal(source, "class TrPoint {\n  x int\n}\n\ntype RuntimeType = (TrPoint, (TrPoint?,))")
+    assert.equal(source, "class TrPoint {\n  x: int\n}\n\ntype RuntimeType = (TrPoint, (TrPoint?,))")
 }
 
 test "tuple_kind_matches_the_tuple_arm" {

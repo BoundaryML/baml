@@ -8,8 +8,8 @@ import { CodeBlock, type CodeSnippet } from './magicui/code-block';
 // Constants for better maintainability
 const CODE_SNIPPETS = {
   baml: `class Resume {
-  name string
-  title string
+  name: string
+  title: string
 }
 
 function ExtractResume(resume: string) -> Resume`,

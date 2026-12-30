@@ -16,12 +16,6 @@ class MultiField {
     active: bool
 }
 
-// ===== Fields with colons =====
-class ColonFields {
-    name: string
-    age: int
-}
-
 // ===== Field with single attribute =====
 class SingleAttrField {
     @sap.Description(text = "The user's name")
@@ -424,13 +418,6 @@ class SingleFieldComma {
 // ===== Single field with trailing semicolon =====
 class SingleFieldSemicolon {
     name: string;
-}
-
-// ===== No-colon fields with delimiters =====
-class NoColonDelimiters {
-    name: string,
-    age: int;
-    active: bool
 }
 
 // ===== Fields with attributes and delimiters =====

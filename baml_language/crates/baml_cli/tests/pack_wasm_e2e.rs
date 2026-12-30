@@ -479,15 +479,15 @@ const sandbox = {{
     return globalThis.clearTimeout(id);
   }},
   MessageChannel: class ForbiddenInWorkersMessageChannel {{
-    constructor:() {{
-      forbidGlobalScope:("MessageChannel");
-      throw new: Error("MessageChannel should not be used in Cloudflare Workers");
+    constructor() {{
+      forbidGlobalScope("MessageChannel");
+      throw new Error("MessageChannel should not be used in Cloudflare Workers");
     }}
   }},
   WebSocket: class WorkerdWebSocket {{
-    constructor:() {{
-      forbidGlobalScope:("WebSocket");
-      throw new: Error("unexpected WebSocket construction in test");
+    constructor() {{
+      forbidGlobalScope("WebSocket");
+      throw new Error("unexpected WebSocket construction in test");
     }}
   }},
   fetch: async (url, init) => {{

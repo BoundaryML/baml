@@ -2257,7 +2257,7 @@ mod tests {
     #[test]
     fn let_type_keyword_hover_documents_let_type() {
         let test = CursorTest::new(
-            "interface Named { name string }\nfunction f(t: reflect.Type) -> string {\n  let ty<[CURSOR]pe T extends Named = t;\n  \"x\"\n}\n",
+            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  let ty<[CURSOR]pe T extends Named = t;\n  \"x\"\n}\n",
         );
         let TypeInfo::Documentation { label, detail } = info_at(&test) else {
             panic!("the `type` keyword hovers as documentation");
@@ -2277,7 +2277,7 @@ mod tests {
     #[test]
     fn a_bounded_let_type_value_reaches_the_bound_member() {
         let test = CursorTest::new(
-            "interface Named { name string }\nfunction f(t: reflect.Type) -> string {\n  let type T extends Named = t else { return \"\" };\n  let v = baml.json.to<T>({});\n  v.na<[CURSOR]me\n}\n",
+            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  let type T extends Named = t else { return \"\" };\n  let v = baml.json.to<T>({});\n  v.na<[CURSOR]me\n}\n",
         );
         assert_eq!(info_at(&test).to_describe_block(), "name: string");
     }
@@ -2286,7 +2286,7 @@ mod tests {
     fn schema_attribute_hover_only_documents_the_attribute_name() {
         let name = CursorTest::new(
             r#"class Example {
-  @sap.Descrip<[CURSOR]tion:("Displayed value")
+  @sap.Descrip<[CURSOR]tion("Displayed value")
   value: string
 }"#,
         );
@@ -2499,7 +2499,7 @@ implements Animal for Dog {
         let test = CursorTest::new(
             r#"/// Does foo things.
 class Foo<[CURSOR] {
-    bar int
+    bar: int
 
     function greet(self) -> string {
         "hi"
@@ -2541,8 +2541,8 @@ class Foo<[CURSOR] {
     fn class_info_without_methods_has_empty_method_list() {
         let test = CursorTest::new(
             r#"class Point<[CURSOR] {
-    x int
-    y int
+    x: int
+    y: int
 }"#,
         );
 
@@ -3187,7 +3187,7 @@ function example(name: string) -> string {
         // surgery on the canonical fqn (which spelled `root`).
         let class = CursorTest::new(
             r#"class Poi<[CURSOR]nt {
-    x int
+    x: int
 }"#,
         );
         assert_eq!(info_at(&class).owner_path(), Some("root"));
@@ -3208,7 +3208,7 @@ function example(name: string) -> string {
 }
 
 class User {
-    @sap.Descrip<[CURSOR]tion:("display name")
+    @sap.Descrip<[CURSOR]tion("display name")
     name: string,
 }"#,
         );

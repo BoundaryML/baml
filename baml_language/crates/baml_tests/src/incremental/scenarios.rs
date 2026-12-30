@@ -533,7 +533,7 @@ fn editing_one_class_preserves_the_others_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string\n}\n\nclass Address {\n  city string\n}\n",
+        "class Person {\n  name: string\n}\n\nclass Address {\n  city: string\n}\n",
     );
 
     let untouched_before = class_fingerprint(test_db.db(), file, "Address");
@@ -541,7 +541,7 @@ fn editing_one_class_preserves_the_others_data() {
     // Add a field to `Person`. `Address` is not touched — but it moves, so every
     // span in it shifts.
     file.set_text(test_db.db_mut()).to(
-        "class Person {\n  name string\n  age int\n}\n\nclass Address {\n  city string\n}\n"
+        "class Person {\n  name: string\n  age: int\n}\n\nclass Address {\n  city: string\n}\n"
             .to_string(),
     );
 
@@ -565,14 +565,14 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n",
+        "class Person {\n  @sap.Description(text = \"who\")\n  name: string\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
     // Push the class down. The attribute's span moves with it.
     file.set_text(test_db.db_mut()).to(
-        "// a comment\nclass Person {\n  @sap.Description(text = \"who\")\n  name string\n}\n"
+        "// a comment\nclass Person {\n  @sap.Description(text = \"who\")\n  name: string\n}\n"
             .to_string(),
     );
 
@@ -682,7 +682,7 @@ fn function_scope_index_agrees_with_the_span_join_it_replaces() {
         "test.baml",
         "function Add(x: int, y: int) -> int {\n  x + y\n}\n\n\
          function Sub(x: int, y: int) -> int {\n  x - y\n}\n\n\
-         class Holder {\n  n int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n",
+         class Holder {\n  n: int\n\n  function get(self) -> int {\n    self.n\n  }\n}\n",
     );
 
     let db = test_db.db();

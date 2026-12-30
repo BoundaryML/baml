@@ -734,7 +734,7 @@ test "alias_chain_dispatch_from_json" {
     assert.equal(alias_chain_dispatch_from_json_val(), 99)
 }
 
-// from_json_wrapper_body_fallback: class Holder { value unknown }
+// from_json_wrapper_body_fallback: class Holder { value: unknown }
 class Holder { value: unknown }
 
 function from_json_wrapper_body_fallback_val() -> int throws baml.json.ParseError | baml.json.DecodeError {

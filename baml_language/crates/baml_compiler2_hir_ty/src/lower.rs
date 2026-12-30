@@ -3123,7 +3123,7 @@ pub fn package_decl_cycles(
     }
     // Pull in transitively referenced external/mounted alias definitions so
     // local aliases and classes cycling through a dependency's alias (e.g.
-    // `type Bad = app.Id<Bad>`, `class Node { next app.Id<Node> }`) unfold
+    // `type Bad = app.Id<Bad>`, `class Node { next: app.Id<Node> }`) unfold
     // during cycle detection.
     let mut worklist: Vec<DeclName> = Vec::new();
     let collect_alias_refs = |ty: &baml_type::Ty, worklist: &mut Vec<DeclName>| {
@@ -4570,7 +4570,7 @@ function generic_ok<T>(x: P<T>) -> int { 1 }
             &db,
             "\
 type Bad = app.Id<Bad>
-class Node { next app.Id<Node> }
+class Node { next: app.Id<Node> }
 type Ok = app.Wrap<Ok>
 "
             .to_string(),
@@ -4604,7 +4604,7 @@ type Ok = app.Wrap<Ok>
                 .class_cycles
                 .iter()
                 .any(|members| members.iter().any(|n| n.name().as_str() == "Node")),
-            "expected `class Node {{ next app.Id<Node> }}` to be flagged as cyclic, got {cycles:?}"
+            "expected `class Node {{ next: app.Id<Node> }}` to be flagged as cyclic, got {cycles:?}"
         );
     }
 }

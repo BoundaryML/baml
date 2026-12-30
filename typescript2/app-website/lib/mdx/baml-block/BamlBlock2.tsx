@@ -30,7 +30,7 @@ const blockIdAtom = atom<string>('');
 
 const fakeBamlCode = `
 class Hi {
-  prop string @description("This is a stringggg")
+  prop: string @description("This is a stringggg")
 }
 
 `;

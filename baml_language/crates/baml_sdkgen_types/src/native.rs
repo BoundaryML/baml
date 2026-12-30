@@ -1799,7 +1799,7 @@ mod tests {
             "MutualB",
             Ty::Union(vec![Ty::String, list(r("MutualA"))].into()),
         );
-        // type Tree = int | Holder; class Holder { inner Tree }
+        // type Tree = int | Holder; class Holder { inner: Tree }
         let tree = alias(
             "Tree",
             Ty::Union(vec![Ty::Int, Ty::Class(name("Holder"), Box::new([]))].into()),

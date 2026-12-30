@@ -1478,7 +1478,7 @@ class Array {
 #[test]
 fn definition_line_range_trims_leading_trivia_and_trailing_ws() {
     // line 1 blank, 2 doc, 3 comment, 4 decl, 5 body, 6 close brace, 7 trailing
-    let text = "\n/// doc\n// note\nclass Foo {\n  x int\n}\n";
+    let text = "\n/// doc\n// note\nclass Foo {\n  x: int\n}\n";
     // Range covers the whole thing (trivia-inclusive node range).
     let (start, end) = definition_line_range(text, 0, text.len());
     assert_eq!((start, end), (4, 6), "start at `class`, end at `}}`");

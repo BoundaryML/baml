@@ -107,7 +107,7 @@ fn class_field_access() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Foo { name string }\nfunction f(x: Foo) -> string { return x.name; }",
+        "class Foo { name: string }\nfunction f(x: Foo) -> string { return x.name; }",
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.Foo {
@@ -140,7 +140,7 @@ fn unresolved_field() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "class Foo { name string }\nfunction f(x: Foo) -> string { return x.missing; }",
+        "class Foo { name: string }\nfunction f(x: Foo) -> string { return x.missing; }",
     );
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.Foo {
@@ -150,7 +150,7 @@ fn unresolved_field() {
       { : never
         return x.missing : !error
       }
-      !! 64..73: type `Foo` has no member `missing`
+      !! 65..74: type `Foo` has no member `missing`
     }
     ");
 }
@@ -164,7 +164,7 @@ fn unresolved_field_chained_access() {
         "test.baml",
         "\
 class Data {
-  name string
+  name: string
 }
 function f(data: Data) -> string {
   return data.inner.foo;
@@ -178,7 +178,7 @@ function f(data: Data) -> string {
       { : never
         return data.inner.foo : !error
       }
-      !! 73..87: type `Data` has no member `inner`
+      !! 74..88: type `Data` has no member `inner`
     }
     ");
 }
@@ -192,7 +192,7 @@ fn unresolved_field_span_should_narrow_to_member() {
         "test.baml",
         "\
 class Sentiment {
-  feeling string
+  feeling: string
 }
 function f(s: Sentiment) -> string {
   return s.feelin;
@@ -206,7 +206,7 @@ function f(s: Sentiment) -> string {
       { : never
         return s.feelin : !error
       }
-      !! 83..91: type `Sentiment` has no member `feelin`
+      !! 84..92: type `Sentiment` has no member `feelin`
     }
     ");
 }
@@ -320,7 +320,10 @@ fn enum_variant_resolution() {
 #[test]
 fn resolve_class_fields_query() {
     let mut db = make_db();
-    let file = db.file("test.baml", "class Point { x int\ny float\nlabel string }");
+    let file = db.file(
+        "test.baml",
+        "class Point { x: int\ny: float\nlabel: string }",
+    );
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.Point {
       x: int
@@ -339,12 +342,12 @@ fn resolve_type_alias_query() {
 
 #[test]
 fn class_field_bigint() {
-    // Asserts that `class Foo { x bigint }` lowers the field type to
+    // Asserts that `class Foo { x: bigint }` lowers the field type to
     // `Ty::Bigint`, displayed as `bigint`.
     // Note: to_json returns `map<string, unknown>` for bigint until Phase 2
     // wires up the bigint.to_json() method.
     let mut db = make_db();
-    let file = db.file("test.baml", "class Foo { x bigint }");
+    let file = db.file("test.baml", "class Foo { x: bigint }");
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.Foo {
       x: bigint

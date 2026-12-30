@@ -732,8 +732,8 @@ function other() -> string {
         let test = CursorTest::new(
             r#"
 class <[CURSOR]Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 function create_person() -> Person {
@@ -1028,7 +1028,7 @@ function example() -> string {
             "types.baml",
             r#"
 class <[CURSOR]Person {
-    name string
+    name: string
 }
 "#,
         );

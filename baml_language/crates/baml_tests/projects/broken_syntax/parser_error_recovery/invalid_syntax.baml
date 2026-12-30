@@ -1,5 +1,5 @@
 class 123Invalid {  // Invalid class name
-  field string
+  field: string
 }
 
 enum Status {

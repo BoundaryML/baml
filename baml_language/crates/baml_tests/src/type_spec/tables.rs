@@ -164,7 +164,7 @@ interface Named {
 class Dog {
     dog_name: string
     implements Named {
-        name: links dog_name
+        name as dog_name
         function describe(self) -> string throws never {
             "dog"
         }

@@ -747,7 +747,7 @@ fn describe_member(
     let member_range = find_member_range(db, file, sym.name_span, sym.kind)?;
     let full_body = clean_body_source(db, file, member_range);
 
-    // Shape: "field_name type" or "VariantName" with container context.
+    // Shape: "field_name: type" or "VariantName" with container context.
     let shape = if let Some(ref container) = sym.container_name {
         format!("{}.{}", container, full_body.trim())
     } else {

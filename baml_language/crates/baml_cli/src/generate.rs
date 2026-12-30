@@ -1759,7 +1759,7 @@ mod tests {
         fs::create_dir_all(project.path().join("baml_src")).unwrap();
         fs::write(
             project.path().join("baml_src/main.baml"),
-            "class Person {\n  name string\n}\n\nfunction Echo(p: Person) -> Person {\n  p\n}\n",
+            "class Person {\n  name: string\n}\n\nfunction Echo(p: Person) -> Person {\n  p\n}\n",
         )
         .unwrap();
         fs::write(
@@ -1821,7 +1821,7 @@ mod tests {
         let project = python_project("unused");
         fs::write(
             project.path().join("baml_src/main.baml"),
-            "class Ticket {\n  title string\n}\n\nfunction ClassifyTicket(text: string) -> Ticket {\n  Ticket { title: text }\n}\n",
+            "class Ticket {\n  title: string\n}\n\nfunction ClassifyTicket(text: string) -> Ticket {\n  Ticket { title: text }\n}\n",
         )
         .unwrap();
         fs::write(

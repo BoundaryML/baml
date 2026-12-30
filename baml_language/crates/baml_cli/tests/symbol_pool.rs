@@ -74,7 +74,7 @@ fn sync_has_no_host_operations() {
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
-        "class Counter {\n    n int\n}\n",
+        "class Counter {\n    n: int\n}\n",
     );
 
     let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
@@ -151,7 +151,7 @@ fn test_doc_comments_reach_symbol_pool() {
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
-        "/// A document with a title.\nclass Doc {\n  /// Title shown in lists.\n  title string\n}\n\n/// Sentiment labels.\nenum Sentiment {\n  /// Smiling face.\n  HAPPY\n  SAD\n}\n",
+        "/// A document with a title.\nclass Doc {\n  /// Title shown in lists.\n  title: string\n}\n\n/// Sentiment labels.\nenum Sentiment {\n  /// Smiling face.\n  HAPPY\n  SAD\n}\n",
     );
 
     let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
@@ -226,8 +226,8 @@ fn test_throws_reaches_symbol_pool() {
     db.file(
         root.join("main.baml").as_path(),
         concat!(
-            "class E1 { message string }\n",
-            "class E2 { code int }\n\n",
+            "class E1 { message: string }\n",
+            "class E2 { code: int }\n\n",
             "function f() -> int throws E1 | E2 {\n",
             "  throw E1 { message: \"x\" }\n",
             "}\n\n",
@@ -280,7 +280,7 @@ fn test_user_class_methods_attach_to_class() {
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
-        "class Counter {\n  count int\n  function bump(self, by: int) -> int { self.count + by }\n  function zero() -> int { 0 }\n}\n",
+        "class Counter {\n  count: int\n  function bump(self, by: int) -> int { self.count + by }\n  function zero() -> int { 0 }\n}\n",
     );
 
     let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
@@ -496,7 +496,7 @@ fn test_namespaced_class_has_path() {
     db.workspace(root);
     db.file(
         root.join("foo").join("sentiment.baml").as_path(),
-        "class Sentiment { label string }\n",
+        "class Sentiment { label: string }\n",
     );
 
     let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
@@ -728,7 +728,7 @@ fn aliased_map_keys_are_checked_through_resolved_targets() {
     legal_db.workspace(legal_root);
     legal_db.file(
         legal_root.join("main.baml").as_path(),
-        "type Key = \"first\" | \"second\"\ntype KeyChain = Key\nclass Lookup { values map<KeyChain, int> }\n",
+        "type Key = \"first\" | \"second\"\ntype KeyChain = Key\nclass Lookup { values: map<KeyChain, int> }\n",
     );
     let diagnostics = workspace_diagnostics(&legal_db);
     assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:#?}");
@@ -753,7 +753,7 @@ fn aliased_map_keys_are_checked_through_resolved_targets() {
     illegal_db.workspace(illegal_root);
     illegal_db.file(
         illegal_root.join("main.baml").as_path(),
-        "type BadKey = int\nclass Lookup { values map<BadKey, string> }\n",
+        "type BadKey = int\nclass Lookup { values: map<BadKey, string> }\n",
     );
     let diagnostics = workspace_diagnostics(&illegal_db);
     assert!(
@@ -775,11 +775,11 @@ fn same_alias_name_in_different_namespaces_stays_qualified() {
     db.workspace(root);
     db.file(
         root.join("left/types.baml").as_path(),
-        "type Shared = string\nclass Left { value Shared }\n",
+        "type Shared = string\nclass Left { value: Shared }\n",
     );
     db.file(
         root.join("right/types.baml").as_path(),
-        "type Shared = int\nclass Right { value Shared }\n",
+        "type Shared = int\nclass Right { value: Shared }\n",
     );
 
     let diagnostics = workspace_diagnostics(&db);

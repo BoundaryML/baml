@@ -7,7 +7,7 @@ function base_package() -> reflect.Package throws unknown {
     reflect.Package.compile(
         {
             "base.baml": `
-                class Item { value int }
+                class Item { value: int }
 
                 function make(value: int) -> Item { Item { value: value } }
 

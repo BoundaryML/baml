@@ -819,7 +819,7 @@ interface SfxConv {
     function conv(self) -> int throws never
     function dflt(self) -> int throws never { return 0 }
 }
-class SfxBox<T> { inner T }
+class SfxBox<T> { inner: T }
 implements<T extends SfxB & SfxA> SfxConv for SfxBox<T> {
     function conv(self) -> int throws never { return 1 }
 }

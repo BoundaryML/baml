@@ -1136,7 +1136,7 @@ fn error_messages(source: &str) -> Vec<String> {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-errors"));
     db.mount("app", library_blob());
-    db.file("app/local.baml", "class Type<T> { value T }");
+    db.file("app/local.baml", "class Type<T> { value: T }");
     db.file("main.baml", source);
     collect_diagnostics(&db)
         .iter()
@@ -1789,7 +1789,7 @@ fn impl_identity_ignores_written_parameter_names_but_not_bounds() {
 
 #[test]
 fn structural_defaults_export_no_generated_impl_rows() {
-    let db = dependency_db("class Bare { value int }");
+    let db = dependency_db("class Bare { value: int }");
     assert!(package_interface(&db, app_root(&db)).impls.is_empty());
     let root = baml_compiler2_hir::package::lang_roots(&db)
         .get(baml_base::LangPackage::Baml)
@@ -1964,7 +1964,7 @@ fn a_re_export_through_a_shadowed_edge_is_not_a_source_spelling() {
         .expect("a faithful view mounts");
     db.file(
         "/hir-ty-package-interface-view/main.baml",
-        "class view { x int }\n",
+        "class view { x: int }\n",
     );
     let view = db.dependency_named("view");
     let lib = baml_compiler2_hir::package::dependency_named(&db, view, &Name::new("app"))

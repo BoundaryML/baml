@@ -245,7 +245,7 @@ test "method_call_field_assignment_with_copy" {
 // store target instead of the actual instance returned by the method.
 //
 // class AssData {
-//     value int
+//     value: int
 //
 //     function get_self(self) -> AssData {
 //         self
@@ -253,7 +253,7 @@ test "method_call_field_assignment_with_copy" {
 // }
 //
 // class AssContainer {
-//     data AssData
+//     data: AssData
 //
 //     function get_data(self) -> AssData {
 //         self.data
@@ -286,11 +286,11 @@ test "method_call_field_assignment_with_copy" {
 // the concrete array type, making the index load fail.
 //
 // class MtaaItem {
-//     value int
+//     value: int
 // }
 //
 // class MtaaContainer {
-//     data MtaaItem[]
+//     data: MtaaItem[]
 //
 //     function get_nested(self) -> MtaaItem[] {
 //         self.data
@@ -316,11 +316,11 @@ test "method_call_field_assignment_with_copy" {
 // at runtime with TypeError: the compiler emits Any as the store target.
 //
 // class MfaCounter {
-//     value int
+//     value: int
 // }
 //
 // class MfaFactory {
-//     counter MfaCounter
+//     counter: MfaCounter
 //
 //     function get_counter(self) -> MfaCounter {
 //         self.counter
