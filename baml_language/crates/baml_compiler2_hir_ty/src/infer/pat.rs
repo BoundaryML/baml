@@ -767,33 +767,16 @@ impl<'db> InferenceContext<'db> {
         field_pats: &[(&Name, PatId)],
         scrut: &Ty,
     ) -> PatternOutcome {
-        let definition = self.pattern_head(path);
-        let (name, head) = match definition {
-            _ if scrut.has_error() => return self.lower_fields_as_errors(body, field_pats),
-            Some(Definition::Class(class)) => {
-                let name = crate::lower::class_qualified_name(self.db, class);
-                let args = self.class_pattern_args(pat, class, &name, scrut);
-                let head = crate::lower::class_ty(self.lang(), name.clone(), args);
-                (name, head)
+        let head = if scrut.has_error() {
+            None
+        } else {
+            self.class_pattern_head(pat, path, scrut)
+        };
+        let Some((name, head)) = head else {
+            for &(_, field_pat) in field_pats {
+                self.lower_pattern(body, field_pat, &Ty::error());
             }
-            Some(Definition::Interface(interface)) => {
-                let short = path.last().expect("type paths are never empty");
-                let name = self
-                    .lower
-                    .qualify_definition(Definition::Interface(interface), short);
-                let head = self.interface_pattern_head(pat, interface, &name, scrut);
-                (name, head)
-            }
-            Some(_) => return self.lower_fields_as_errors(body, field_pats),
-            None => {
-                let segments: Vec<&str> = path.iter().map(Name::as_str).collect();
-                self.report(PendingDiag::UnresolvedPatternName {
-                    pat,
-                    name: Name::new(segments.join(".")),
-                    suggestions: self.lower.type_suggestions(path),
-                });
-                return self.lower_fields_as_errors(body, field_pats);
-            }
+            return PatternOutcome::error(Ty::error());
         };
 
         let declared = self.fields(&head);
@@ -822,8 +805,8 @@ impl<'db> InferenceContext<'db> {
             InferTy::Interface(..) => (Ctor::Interface(head.clone()), Some(head.clone())),
             // Arguments that are errors have their own report. The match is
             // judged as if they were right, where there is one way to be.
-            InferTy::Class(..) => {
-                let sole = head.has_error().then(|| sole_member_of_class(scrut, &name));
+            InferTy::Class(class, _) => {
+                let sole = head.has_error().then(|| sole_member_of_class(scrut, class));
                 let class = sole.flatten().unwrap_or(&head);
                 (Ctor::Class(class.clone()), None)
             }
@@ -845,17 +828,64 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// A destructure whose head or scrutinee is an error: its bindings are
-    /// errors too, so what uses them does not report again.
-    fn lower_fields_as_errors(
+    /// The type at the head of a class pattern, with the name it goes by. A
+    /// head that names none has been reported.
+    fn class_pattern_head(
         &mut self,
-        body: &ExprBody,
-        field_pats: &[(&Name, PatId)],
-    ) -> PatternOutcome {
-        for &(_, field_pat) in field_pats {
-            self.lower_pattern(body, field_pat, &Ty::error());
+        pat: PatId,
+        path: &[Name],
+        scrut: &Ty,
+    ) -> Option<(DeclName, Ty)> {
+        let Some(definition) = self.pattern_head(path) else {
+            let segments: Vec<&str> = path.iter().map(Name::as_str).collect();
+            self.report(PendingDiag::UnresolvedPatternName {
+                pat,
+                name: Name::new(segments.join(".")),
+                suggestions: self.lower.type_suggestions(path),
+            });
+            return None;
+        };
+        let short = path.last().expect("type paths are never empty");
+        let name = self.lower.qualify_definition(definition, short);
+        let head = match definition {
+            Definition::Class(class) => {
+                let args = self.class_pattern_args(pat, class, &name, scrut);
+                crate::lower::class_ty(self.lang(), name.clone(), args)
+            }
+            Definition::Interface(interface) => {
+                self.interface_pattern_head(pat, interface, &name, scrut)
+            }
+            Definition::TypeAlias(alias) => self.aliased_head(pat, alias, &name)?,
+            Definition::Enum(_) => Ty::intern(InferTy::Enum(name.clone())),
+            Definition::Function(_) | Definition::Let(_) => {
+                unreachable!("a type path names a type")
+            }
+        };
+        Some((name, head))
+    }
+
+    /// The type that an alias at the head of a class pattern stands for.
+    fn aliased_head(
+        &mut self,
+        pat: PatId,
+        alias: baml_compiler2_hir::loc::TypeAliasLoc<'db>,
+        name: &DeclName,
+    ) -> Option<Ty> {
+        let args = self.written_pattern_args(pat);
+        let generic = !crate::lower::type_alias_generic_frame(self.db, alias).is_empty();
+        if generic && args.is_empty() {
+            self.report(PendingDiag::GenericDestructureNoArgs {
+                pat,
+                class_name: name.name().clone(),
+            });
+            return None;
         }
-        PatternOutcome::error(Ty::error())
+        let written = if generic {
+            InferTy::GenericTypeAlias(name.clone(), args.into())
+        } else {
+            InferTy::TypeAlias(name.clone())
+        };
+        Some(self.expand_alias_ty(&Ty::intern(written)))
     }
 
     /// A class destructure's type arguments. A generic class must write them;
@@ -1366,11 +1396,18 @@ impl<'db> InferenceContext<'db> {
     /// lowering.
     fn class_head_fits(&self, path: &[Name], ty: &Ty) -> bool {
         match self.pattern_head(path) {
-            Some(Definition::Class(class)) => matches!(
-                ty.kind(),
-                InferTy::Class(name, _)
-                    if *name == crate::lower::class_qualified_name(self.db, class)
-            ),
+            Some(Definition::Class(class)) => {
+                let tested = crate::lower::class_qualified_name(self.db, class);
+                matches!(ty.kind(), InferTy::Class(name, _) if *name == tested)
+            }
+            Some(Definition::TypeAlias(alias)) => {
+                let value = Ty::from_plain(&crate::lower::type_alias_value(self.db, alias));
+                match (self.expand_alias_ty(&value).kind(), ty.kind()) {
+                    (InferTy::Class(tested, _), InferTy::Class(name, _)) => name == tested,
+                    (InferTy::Class(..), _) => false,
+                    _ => true,
+                }
+            }
             Some(Definition::Interface(interface)) => {
                 let short = path.last().expect("type paths are never empty");
                 let name = self
