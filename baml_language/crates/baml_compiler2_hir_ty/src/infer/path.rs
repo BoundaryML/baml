@@ -702,11 +702,7 @@ impl<'db> InferenceContext<'db> {
         record_at: ExprId,
     ) -> Ty {
         let frame = callable_generic_frame(self.db, method);
-        let position = if self.is_reflect_package_function_lookup(method) {
-            crate::lower::TypePosition::ExtractionContract
-        } else {
-            crate::lower::TypePosition::Existential
-        };
+        let position = self.type_arg_position(method);
         // A static class method supplies the whole declared frame at the
         // call site: owner params first, then its own. A qualifier that pins
         // the owner prefix leaves only the method's suffix writable.
