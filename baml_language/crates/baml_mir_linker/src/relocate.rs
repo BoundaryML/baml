@@ -339,79 +339,24 @@ fn resolve_map<K, L>(
 /// Recursively canonicalize a [`TyTemplate`] in global `TypeDefId` space:
 /// sort union members and sort interface associated-type bindings by `Name`.
 fn canonicalize_template(tmpl: &mut TyTemplate) {
+    *tmpl = tmpl.map_children(&mut |child| {
+        let mut child = child.clone();
+        canonicalize_template(&mut child);
+        child
+    });
     match tmpl {
-        TyTemplate::List(inner) => canonicalize_template(inner),
-        TyTemplate::Map { key, value } => {
-            canonicalize_template(key);
-            canonicalize_template(value);
+        TyTemplate::Union(members) => members.sort(),
+        TyTemplate::Interface(_, _, assoc) => sort_by_name(assoc),
+        TyTemplate::AssociatedTypeProjection { interface, .. } => {
+            sort_by_name(&mut interface.associated_types);
         }
-        TyTemplate::Union(parts) => {
-            for part in parts.iter_mut() {
-                canonicalize_template(part);
-            }
-            parts.sort();
-        }
-        TyTemplate::Tuple(parts) | TyTemplate::Class(_, parts) => {
-            for part in parts.iter_mut() {
-                canonicalize_template(part);
-            }
-        }
-        TyTemplate::Interface(_, args, assoc) => {
-            for arg in args.iter_mut() {
-                canonicalize_template(arg);
-            }
-            for (_, ty) in assoc.iter_mut() {
-                canonicalize_template(ty);
-            }
-            assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            for param in params.iter_mut() {
-                canonicalize_template(&mut param.ty);
-            }
-            canonicalize_template(ret);
-            canonicalize_template(throws);
-        }
-        TyTemplate::Future(val, err) => {
-            canonicalize_template(val);
-            canonicalize_template(err);
-        }
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            canonicalize_template(base);
-            for arg in &mut interface.generics {
-                canonicalize_template(arg);
-            }
-            for (_, ty) in &mut interface.associated_types {
-                canonicalize_template(ty);
-            }
-            interface
-                .associated_types
-                .sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        TyTemplate::Int
-        | TyTemplate::Bigint
-        | TyTemplate::Float
-        | TyTemplate::String
-        | TyTemplate::Bool
-        | TyTemplate::Null
-        | TyTemplate::Uint8Array
-        | TyTemplate::Literal(..)
-        | TyTemplate::Enum(_)
-        | TyTemplate::EnumVariant(..)
-        | TyTemplate::Type
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(_)
-        | TyTemplate::TypeArgRef(_)
-        | TyTemplate::Unknown
-        | TyTemplate::Never => {}
+        _ => {}
     }
+}
+
+/// Sort associated-type bindings, whose names are distinct, by name.
+fn sort_by_name(assoc: &mut [(Name, TyTemplate)]) {
+    assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
 }
 
 fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
@@ -421,7 +366,7 @@ fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
     for (_, ty) in &mut bound.assoc {
         canonicalize_template(ty);
     }
-    bound.assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
+    sort_by_name(&mut bound.assoc);
 }
 
 /// Canonicalize an [`ImplKey`] into global `TypeDefId` space: recursively sort
@@ -465,7 +410,7 @@ fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     for (_, ty) in &mut rule.interface_assoc {
         canonicalize_template(ty);
     }
-    rule.interface_assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
+    sort_by_name(&mut rule.interface_assoc);
 }
 
 fn canonicalize_func_key(

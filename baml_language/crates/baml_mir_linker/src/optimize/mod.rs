@@ -35,7 +35,7 @@ use baml_bcu::{
     FuncKey, LocalTypeDecl, LocalTypeDef,
     mir::{
         AggregateKind, BlockId, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, Place,
-        RuntimeInterface, RuntimeTy, Rvalue, StatementKind, Terminator,
+        RuntimeTy, Rvalue, StatementKind, Terminator,
         memory::{ClobberModel, IndexTraps},
         passes::{
             cleanup::{
@@ -48,7 +48,8 @@ use baml_bcu::{
         },
     },
 };
-use baml_type::RuntimeFunctionParamTy;
+use baml_type::ParamTy;
+use devirtualize::ReducedProjection;
 use rayon::prelude::*;
 
 use crate::{
@@ -521,71 +522,48 @@ pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
 }
 
 /// Recursively canonicalize every union inside `ty`.
-pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
-    match ty {
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(canonicalize_runtime_ty(*inner))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(canonicalize_runtime_ty(*key)),
-            value: Box::new(canonicalize_runtime_ty(*value)),
-        },
-        RuntimeTy::Union(members) => {
-            normalize_runtime_union(members.into_iter().map(canonicalize_runtime_ty).collect())
-        }
-        RuntimeTy::Tuple(members) => {
-            RuntimeTy::Tuple(members.into_iter().map(canonicalize_runtime_ty).collect())
-        }
-        RuntimeTy::Class(id, args) => {
-            RuntimeTy::Class(id, args.into_iter().map(canonicalize_runtime_ty).collect())
-        }
-        RuntimeTy::Interface(id, args, assoc) => RuntimeTy::Interface(
-            id,
-            args.into_iter().map(canonicalize_runtime_ty).collect(),
-            assoc
-                .into_iter()
-                .map(|(n, t)| (n, canonicalize_runtime_ty(t)))
-                .collect(),
-        ),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-        } => RuntimeTy::Function {
-            params: params
-                .into_iter()
-                .map(|p| RuntimeFunctionParamTy {
-                    name: p.name,
-                    ty: canonicalize_runtime_ty(p.ty),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(canonicalize_runtime_ty(*ret)),
-            throws: Box::new(canonicalize_runtime_ty(*throws)),
-        },
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(canonicalize_runtime_ty(*val)),
-            Box::new(canonicalize_runtime_ty(*err)),
-        ),
-        RuntimeTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => RuntimeTy::AssociatedTypeProjection {
-            base: Box::new(canonicalize_runtime_ty(*base)),
-            interface: Box::new(RuntimeInterface::new(
-                interface.name,
-                interface
-                    .generics
-                    .into_iter()
-                    .map(canonicalize_runtime_ty)
-                    .collect(),
-                interface
-                    .associated_types
-                    .into_iter()
-                    .map(|(n, t)| (n, canonicalize_runtime_ty(t)))
-                    .collect(),
-            )),
-            member,
-        },
+pub(crate) fn canonicalize_runtime_ty(ty: &RuntimeTy) -> RuntimeTy {
+    match ty.map_children(&mut canonicalize_runtime_ty) {
+        RuntimeTy::Union(members) => normalize_runtime_union(members.into_vec()),
         other => other,
+    }
+}
+
+/// Rebuild `ty` with each type variable replaced by what `bind` gives for it
+/// (`None` keeps the variable), every union normalized, and every ground
+/// associated-type projection reduced through `impl_index`.
+///
+/// `None` if a ground projection does not reduce, so that one never leaks into
+/// a local's declaration.
+pub(crate) fn substitute_and_reduce(
+    impl_index: &devirtualize::ImplIndex<'_>,
+    ty: &RuntimeTy,
+    bind: &mut dyn FnMut(&ParamTy) -> Option<RuntimeTy>,
+) -> Option<RuntimeTy> {
+    if let RuntimeTy::TypeVar(param) = ty {
+        return Some(bind(param).unwrap_or_else(|| ty.clone()));
+    }
+    let mut stuck = false;
+    let mapped = ty.map_children(&mut |child| {
+        substitute_and_reduce(impl_index, child, bind).unwrap_or_else(|| {
+            stuck = true;
+            child.clone()
+        })
+    });
+    if stuck {
+        return None;
+    }
+    match mapped {
+        RuntimeTy::Union(members) => Some(normalize_runtime_union(members.into_vec())),
+        RuntimeTy::AssociatedTypeProjection {
+            ref base,
+            ref interface,
+            ref member,
+        } => match impl_index.reduce_projection(base, interface, member) {
+            ReducedProjection::To(reduced) => Some(RuntimeTy::from(reduced)),
+            ReducedProjection::Symbolic => Some(mapped),
+            ReducedProjection::Stuck => None,
+        },
+        other => Some(other),
     }
 }

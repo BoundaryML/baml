@@ -17,7 +17,7 @@ use baml_bcu::{
     mir::{
         BlockId, BuiltinKind, CallLayout, CellId, Constant, InlineCallee, InlineScope,
         InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
-        MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy, Rvalue,
+        MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue,
         Statement, StatementKind, SyntheticKind, Terminator, TyTemplate, inline_scope_chain,
         memory::{for_each_statement_template_mut, for_each_terminator_template_mut},
         passes::inline::{
@@ -27,15 +27,15 @@ use baml_bcu::{
         },
     },
 };
-use baml_type::RuntimeFunctionParamTy;
+use baml_type::ParamTy;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use super::{
     count_local_defs, count_local_uses,
     devirtualize::{self, ImplIndex},
-    for_each_place_in_statement, for_each_place_in_terminator, normalize_runtime_union,
-    rewrite_block_ids_in_terminator, rewrite_locals_in_statement, rewrite_locals_in_terminator,
+    for_each_place_in_statement, for_each_place_in_terminator, rewrite_block_ids_in_terminator,
+    rewrite_locals_in_statement, rewrite_locals_in_terminator, substitute_and_reduce,
 };
 use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 
@@ -946,12 +946,17 @@ fn resolve_callee_local_types(
     }
 
     let mut unbound = false;
-    let resolved: Vec<RuntimeTy> = callee_body
+    let mut bind = |param: &ParamTy| {
+        let bound = param_slot(param, param_names, args.len()).and_then(|slot| args[slot].clone());
+        unbound |= bound.is_none();
+        bound
+    };
+    let resolved: Option<Vec<RuntimeTy>> = callee_body
         .locals
         .iter()
-        .map(|decl| substitute_runtime_ty(impl_index, &decl.ty, param_names, &args, &mut unbound))
+        .map(|decl| substitute_and_reduce(impl_index, &decl.ty, &mut bind))
         .collect();
-    (!unbound).then_some(resolved)
+    resolved.filter(|_| !unbound)
 }
 
 /// Resolve a `ParamTy` to its compacted slot in `param_names` / `args`.
@@ -962,7 +967,7 @@ fn resolve_callee_local_types(
 /// - Otherwise falls back to name lookup only if `param.name()` appears uniquely
 ///   in `param_names`.
 fn param_slot(
-    param: &baml_type::ParamTy,
+    param: &ParamTy,
     param_names: &[String],
     args_len: usize,
 ) -> Option<usize> {
@@ -1024,202 +1029,5 @@ fn bind_type_params(
             bind_type_params(de, ae, param_names, args);
         }
         _ => {}
-    }
-}
-
-fn substitute_runtime_ty(
-    impl_index: &ImplIndex<'_>,
-    ty: &RuntimeTy,
-    param_names: &[String],
-    args: &[Option<RuntimeTy>],
-    unbound: &mut bool,
-) -> RuntimeTy {
-    match ty {
-        RuntimeTy::TypeVar(param) => {
-            if let Some(slot) = param_slot(param, param_names, args.len())
-                && let Some(bound) = &args[slot]
-            {
-                return bound.clone();
-            }
-            *unbound = true;
-            ty.clone()
-        }
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(substitute_runtime_ty(
-            impl_index,
-            inner,
-            param_names,
-            args,
-            unbound,
-        ))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(substitute_runtime_ty(
-                impl_index,
-                key,
-                param_names,
-                args,
-                unbound,
-            )),
-            value: Box::new(substitute_runtime_ty(
-                impl_index,
-                value,
-                param_names,
-                args,
-                unbound,
-            )),
-        },
-        RuntimeTy::Union(members) => {
-            let substituted: Vec<RuntimeTy> = members
-                .iter()
-                .map(|m| substitute_runtime_ty(impl_index, m, param_names, args, unbound))
-                .collect();
-            normalize_runtime_union(substituted)
-        }
-        RuntimeTy::Tuple(members) => RuntimeTy::Tuple(
-            members
-                .iter()
-                .map(|m| substitute_runtime_ty(impl_index, m, param_names, args, unbound))
-                .collect(),
-        ),
-        RuntimeTy::Class(id, targs) => RuntimeTy::Class(
-            *id,
-            targs
-                .iter()
-                .map(|a| substitute_runtime_ty(impl_index, a, param_names, args, unbound))
-                .collect(),
-        ),
-        RuntimeTy::Interface(id, targs, assoc) => RuntimeTy::Interface(
-            *id,
-            targs
-                .iter()
-                .map(|a| substitute_runtime_ty(impl_index, a, param_names, args, unbound))
-                .collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| {
-                    (
-                        n.clone(),
-                        substitute_runtime_ty(impl_index, t, param_names, args, unbound),
-                    )
-                })
-                .collect(),
-        ),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-        } => RuntimeTy::Function {
-            params: params
-                .iter()
-                .map(|p| RuntimeFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_runtime_ty(impl_index, &p.ty, param_names, args, unbound),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(substitute_runtime_ty(
-                impl_index,
-                ret,
-                param_names,
-                args,
-                unbound,
-            )),
-            throws: Box::new(substitute_runtime_ty(
-                impl_index,
-                throws,
-                param_names,
-                args,
-                unbound,
-            )),
-        },
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(substitute_runtime_ty(
-                impl_index,
-                val,
-                param_names,
-                args,
-                unbound,
-            )),
-            Box::new(substitute_runtime_ty(
-                impl_index,
-                err,
-                param_names,
-                args,
-                unbound,
-            )),
-        ),
-        RuntimeTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => {
-            let new_base = substitute_runtime_ty(impl_index, base, param_names, args, unbound);
-            let new_generics: Vec<RuntimeTy> = interface
-                .generics
-                .iter()
-                .map(|g| substitute_runtime_ty(impl_index, g, param_names, args, unbound))
-                .collect();
-            let new_assoc: Vec<(baml_base::Name, RuntimeTy)> = interface
-                .associated_types
-                .iter()
-                .map(|(n, t)| {
-                    (
-                        n.clone(),
-                        substitute_runtime_ty(impl_index, t, param_names, args, unbound),
-                    )
-                })
-                .collect();
-
-            // If the substituted base and interface are ground (no TypeVars),
-            // attempt to reduce via `impl_index`; if unreducible, bail out so
-            // ground projections never leak into caller local declarations.
-            if let Ok(realized_base) = RealizedTy::try_from(new_base.clone())
-                && let Some(realized_generics) = new_generics
-                    .iter()
-                    .map(|g| RealizedTy::try_from(g.clone()).ok())
-                    .collect::<Option<Vec<_>>>()
-                && let Some(realized_assoc) = new_assoc
-                    .iter()
-                    .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-                    .collect::<Option<Vec<_>>>()
-            {
-                if let Some(reduced) = impl_index.reduce_projection(
-                    &realized_base,
-                    interface.name,
-                    &realized_generics,
-                    &realized_assoc,
-                    member,
-                ) {
-                    return RuntimeTy::from(reduced);
-                }
-                *unbound = true;
-            }
-
-            let new_iface = RuntimeInterface::new(
-                interface.name,
-                new_generics.into_boxed_slice(),
-                new_assoc.into_boxed_slice(),
-            );
-            RuntimeTy::AssociatedTypeProjection {
-                base: Box::new(new_base),
-                interface: Box::new(new_iface),
-                member: member.clone(),
-            }
-        }
-        RuntimeTy::Int
-        | RuntimeTy::Bigint
-        | RuntimeTy::Float
-        | RuntimeTy::String
-        | RuntimeTy::Bool
-        | RuntimeTy::Null
-        | RuntimeTy::Uint8Array
-        | RuntimeTy::Literal(..)
-        | RuntimeTy::Enum(_)
-        | RuntimeTy::EnumVariant(_, _)
-        | RuntimeTy::Type
-        | RuntimeTy::Resource
-        | RuntimeTy::PromptAst
-        | RuntimeTy::TypeAlias(_)
-        | RuntimeTy::Unknown
-        | RuntimeTy::Never => ty.clone(),
     }
 }

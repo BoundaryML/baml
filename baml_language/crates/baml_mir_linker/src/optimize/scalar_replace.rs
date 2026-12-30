@@ -23,7 +23,11 @@ use baml_type::{
 };
 use rustc_hash::FxHashSet;
 
-use super::{canonicalize_runtime_ty, devirtualize::ImplIndex};
+use super::{
+    canonicalize_runtime_ty,
+    devirtualize::{ImplIndex, ReducedProjection},
+    substitute_and_reduce,
+};
 use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
 /// Cached [`TypeDefId`]s for well-known `reflect` interfaces extracted once
@@ -202,34 +206,15 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
         member: &Name,
         _fuel: u32,
     ) -> ProjectionStep<TypeDefId> {
-        let Ok(realized_base) = RealizedTy::try_from(base) else {
+        let (Ok(base), Ok(interface)) = (
+            RuntimeTy::try_from(base),
+            RuntimeInterface::try_from(interface),
+        ) else {
             return ProjectionStep::Opaque;
         };
-        let Some(req_args): Option<Vec<RealizedTy>> = interface
-            .generics
-            .iter()
-            .map(|g| RealizedTy::try_from(g).ok())
-            .collect()
-        else {
-            return ProjectionStep::Opaque;
-        };
-        let Some(req_assoc): Option<Vec<(Name, RealizedTy)>> = interface
-            .associated_types
-            .iter()
-            .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t).ok()?)))
-            .collect()
-        else {
-            return ProjectionStep::Opaque;
-        };
-        match self.impl_index.reduce_projection(
-            &realized_base,
-            interface.name,
-            &req_args,
-            &req_assoc,
-            member,
-        ) {
-            Some(reduced) => ProjectionStep::Reduced(Ty::from(&reduced)),
-            None => ProjectionStep::Opaque,
+        match self.impl_index.reduce_projection(&base, &interface, member) {
+            ReducedProjection::To(reduced) => ProjectionStep::Reduced(Ty::from(&reduced)),
+            ReducedProjection::Symbolic | ReducedProjection::Stuck => ProjectionStep::Opaque,
         }
     }
 }
@@ -290,7 +275,7 @@ impl InstanceTypes for Instances<'_, '_> {
     }
 
     fn slot_ty(&self, ty: RuntimeTy) -> RuntimeTy {
-        canonicalize_runtime_ty(ty)
+        canonicalize_runtime_ty(&ty)
     }
 
     fn moved(
@@ -387,7 +372,7 @@ fn instantiate_field_ty(
             .template
             .for_each_type_arg_ref(&mut |_| has_ref = true);
         if !has_ref {
-            return Some(canonicalize_runtime_ty(field.ty.clone()));
+            return Some(canonicalize_runtime_ty(&field.ty));
         }
     }
     let mut out_of_bounds = false;
@@ -399,131 +384,9 @@ fn instantiate_field_ty(
     if out_of_bounds {
         return None;
     }
-    let instantiated = substitute_template_to_runtime(env, &field.template, args)?;
-    Some(canonicalize_runtime_ty(instantiated))
-}
-
-fn substitute_template_to_runtime(
-    env: &LinkedTypeEnv<'_>,
-    template: &TyTemplate,
-    args: &[RuntimeTy],
-) -> Option<RuntimeTy> {
-    match template {
-        TyTemplate::TypeArgRef(slot) => args.get(*slot as usize).cloned(),
-        TyTemplate::List(inner) => Some(RuntimeTy::List(Box::new(substitute_template_to_runtime(
-            env, inner, args,
-        )?))),
-        TyTemplate::Map { key, value } => Some(RuntimeTy::Map {
-            key: Box::new(substitute_template_to_runtime(env, key, args)?),
-            value: Box::new(substitute_template_to_runtime(env, value, args)?),
-        }),
-        TyTemplate::Union(parts) => {
-            let mut out = Vec::with_capacity(parts.len());
-            for part in parts {
-                out.push(substitute_template_to_runtime(env, part, args)?);
-            }
-            Some(super::normalize_runtime_union(out))
-        }
-        TyTemplate::Tuple(parts) => {
-            let mut out = Vec::with_capacity(parts.len());
-            for part in parts {
-                out.push(substitute_template_to_runtime(env, part, args)?);
-            }
-            Some(RuntimeTy::Tuple(out.into_boxed_slice()))
-        }
-        TyTemplate::Class(id, targs) => {
-            let mut out = Vec::with_capacity(targs.len());
-            for arg in targs {
-                out.push(substitute_template_to_runtime(env, arg, args)?);
-            }
-            Some(RuntimeTy::Class(*id, out.into_boxed_slice()))
-        }
-        TyTemplate::Interface(id, targs, assoc) => {
-            let mut out_args = Vec::with_capacity(targs.len());
-            for arg in targs {
-                out_args.push(substitute_template_to_runtime(env, arg, args)?);
-            }
-            let mut out_assoc = Vec::with_capacity(assoc.len());
-            for (name, ty) in assoc {
-                out_assoc.push((name.clone(), substitute_template_to_runtime(env, ty, args)?));
-            }
-            Some(RuntimeTy::Interface(
-                *id,
-                out_args.into_boxed_slice(),
-                out_assoc.into_boxed_slice(),
-            ))
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            let mut out_params = Vec::with_capacity(params.len());
-            for p in params {
-                out_params.push(RuntimeFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_template_to_runtime(env, &p.ty, args)?,
-                    mode: p.mode,
-                });
-            }
-            Some(RuntimeTy::Function {
-                params: out_params.into_boxed_slice(),
-                ret: Box::new(substitute_template_to_runtime(env, ret, args)?),
-                throws: Box::new(substitute_template_to_runtime(env, throws, args)?),
-            })
-        }
-        TyTemplate::Future(value, error) => Some(RuntimeTy::Future(
-            Box::new(substitute_template_to_runtime(env, value, args)?),
-            Box::new(substitute_template_to_runtime(env, error, args)?),
-        )),
-        TyTemplate::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => {
-            let new_base = substitute_template_to_runtime(env, base, args)?;
-            let mut new_generics = Vec::with_capacity(interface.generics.len());
-            for g in &interface.generics {
-                new_generics.push(substitute_template_to_runtime(env, g, args)?);
-            }
-            let mut new_assoc = Vec::with_capacity(interface.associated_types.len());
-            for (n, t) in &interface.associated_types {
-                new_assoc.push((n.clone(), substitute_template_to_runtime(env, t, args)?));
-            }
-            if let Ok(realized_base) = RealizedTy::try_from(new_base.clone()) {
-                let realized_generics = new_generics
-                    .iter()
-                    .map(|g| RealizedTy::try_from(g.clone()).ok())
-                    .collect::<Option<Vec<_>>>()?;
-                let realized_assoc = new_assoc
-                    .iter()
-                    .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-                    .collect::<Option<Vec<_>>>()?;
-                return env
-                    .impl_index
-                    .reduce_projection(
-                        &realized_base,
-                        interface.name,
-                        &realized_generics,
-                        &realized_assoc,
-                        member,
-                    )
-                    .map(RuntimeTy::from);
-            }
-            Some(RuntimeTy::AssociatedTypeProjection {
-                base: Box::new(new_base),
-                interface: Box::new(RuntimeInterface::new(
-                    interface.name,
-                    new_generics.into_boxed_slice(),
-                    new_assoc.into_boxed_slice(),
-                )),
-                member: member.clone(),
-            })
-        }
-        other => RealizedTy::try_from(other.clone())
-            .ok()
-            .map(RuntimeTy::from),
-    }
+    let instantiated = field.template.substitute_symbolic(args);
+    let reduced = substitute_and_reduce(env.impl_index, &instantiated, &mut |_| None)?;
+    Some(canonicalize_runtime_ty(&reduced))
 }
 
 // ============================================================================
@@ -566,78 +429,19 @@ fn enum_of(ty: &RuntimeTy) -> Option<TypeDefId> {
 }
 
 fn strip_required_param_names(ty: &RuntimeTy) -> RuntimeTy {
-    match ty {
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-        } => RuntimeTy::Function {
-            params: params
-                .iter()
-                .map(|p| RuntimeFunctionParamTy {
-                    name: p.name.clone().filter(|_| p.is_optional()),
-                    ty: strip_required_param_names(&p.ty),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(strip_required_param_names(ret)),
-            throws: Box::new(strip_required_param_names(throws)),
-        },
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(strip_required_param_names(inner))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(strip_required_param_names(key)),
-            value: Box::new(strip_required_param_names(value)),
-        },
-        RuntimeTy::Union(members) => {
-            RuntimeTy::Union(members.iter().map(strip_required_param_names).collect())
+    let mut stripped = ty.map_children(&mut strip_required_param_names);
+    if let RuntimeTy::Function { params, .. } = &mut stripped {
+        for param in params.iter_mut().filter(|param| !param.is_optional()) {
+            param.name = None;
         }
-        RuntimeTy::Tuple(members) => {
-            RuntimeTy::Tuple(members.iter().map(strip_required_param_names).collect())
-        }
-        RuntimeTy::Class(id, args) => {
-            RuntimeTy::Class(*id, args.iter().map(strip_required_param_names).collect())
-        }
-        RuntimeTy::Interface(id, args, assoc) => RuntimeTy::Interface(
-            *id,
-            args.iter().map(strip_required_param_names).collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), strip_required_param_names(t)))
-                .collect(),
-        ),
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(strip_required_param_names(val)),
-            Box::new(strip_required_param_names(err)),
-        ),
-        RuntimeTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => RuntimeTy::AssociatedTypeProjection {
-            base: Box::new(strip_required_param_names(base)),
-            interface: Box::new(RuntimeInterface::new(
-                interface.name,
-                interface
-                    .generics
-                    .iter()
-                    .map(strip_required_param_names)
-                    .collect(),
-                interface
-                    .associated_types
-                    .iter()
-                    .map(|(n, t)| (n.clone(), strip_required_param_names(t)))
-                    .collect(),
-            )),
-            member: member.clone(),
-        },
-        _ => ty.clone(),
     }
+    stripped
 }
 
 fn same_type(a: &RuntimeTy, b: &RuntimeTy) -> bool {
     a == b
-        || strip_required_param_names(&canonicalize_runtime_ty(a.clone()))
-            == strip_required_param_names(&canonicalize_runtime_ty(b.clone()))
+        || strip_required_param_names(&canonicalize_runtime_ty(a))
+            == strip_required_param_names(&canonicalize_runtime_ty(b))
 }
 
 fn constant_fits(env: &LinkedTypeEnv<'_>, constant: &Constant, ty: &RuntimeTy) -> Option<bool> {
