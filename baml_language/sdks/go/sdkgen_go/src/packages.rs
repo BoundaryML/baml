@@ -1,5 +1,3 @@
-//! One generated Go package per BAML package.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},

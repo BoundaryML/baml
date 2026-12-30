@@ -30,15 +30,9 @@ use baml_type::{
     wire::{DepSlot, Dependencies, Locator},
 };
 
-/// One package of a program, as [`pool_from_bmeta`] reads it.
 pub struct PoolPackage<'a> {
     pub meta: &'a BcuMeta,
-    /// The language package this is, if it is one. The prelude slots of every
-    /// `.bmeta` for that language bind to it.
     pub language: Option<LangPackage>,
-    /// The package's edges: each name it reaches a package under, with that
-    /// package's index in the program. The `.bmeta` slots are bound through
-    /// them the way the linker binds them.
     pub edges: Vec<(Name, usize)>,
     /// The package's label as the compiler displays it from the root's
     /// viewpoint (`Viewpoint::display_label`, the linker's `display_name`):
@@ -47,7 +41,6 @@ pub struct PoolPackage<'a> {
     pub label: Name,
 }
 
-/// Why [`pool_from_bmeta`] could not read a program.
 #[derive(Debug, thiserror::Error)]
 pub enum PoolError {
     #[error("the root package {root} is not one of the {count} packages")]
@@ -69,14 +62,6 @@ pub enum PoolError {
     UnlabelledDependency { package: usize },
 }
 
-/// The symbol pool of the program `packages`, seen from `root`: the root's
-/// symbols are `Local`, every other package's are a dependency under its
-/// label.
-///
-/// # Errors
-///
-/// [`PoolError`] when `root` or an edge names no package, or when a type the
-/// pool reads names a `.bmeta` slot that binds to no package.
 pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<SymbolPool, PoolError> {
     let program = Program::new(packages, root)?;
     let mut pool = SymbolPool::new();
@@ -97,11 +82,8 @@ pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<Symb
     Ok(pool)
 }
 
-/// The program with every `.bmeta` slot bound and every package labelled.
 struct Program<'p, 'a> {
     packages: &'p [PoolPackage<'a>],
-    /// The pool package of each package: `Local` for the root, else a
-    /// dependency under its label.
     labels: Vec<Package>,
     /// For each package, the package each slot of its `.bmeta` binds to
     /// (slot 0 is the package itself); `None` for a slot that binds to none,
@@ -230,9 +212,6 @@ fn bind_slots(
     bound
 }
 
-/// Check that every head in the `.bmeta` rows the pool reads (classes with
-/// their methods, enums, aliases and free functions; not interfaces) names a
-/// slot that binds to a package, so reading a row never meets an unbound one.
 fn check_heads(package: &Name, meta: &BcuMeta, slots: &[Option<usize>]) -> Result<(), PoolError> {
     let mut check = |head: &WireName| -> Result<WireName, PoolError> {
         let slot = head.slot().0 as usize;
@@ -260,8 +239,6 @@ fn check_heads(package: &Name, meta: &BcuMeta, slots: &[Option<usize>]) -> Resul
     Ok(())
 }
 
-/// Each package's pool package, seen from `root`: `Local` for the root
-/// itself, else a dependency under the label the compiler gave it.
 fn labels(packages: &[PoolPackage<'_>], root: usize) -> Result<Vec<Package>, PoolError> {
     packages
         .iter()
@@ -280,16 +257,12 @@ fn labels(packages: &[PoolPackage<'_>], root: usize) -> Result<Vec<Package>, Poo
         .collect()
 }
 
-/// A head's namespace path and name, dotted: `Name` at the top level,
-/// `ns.Name` in a namespace.
 fn dotted(head: &WireName) -> String {
     let mut path: Vec<&str> = head.namespace().iter().map(Name::as_str).collect();
     path.push(head.name().as_str());
     path.join(".")
 }
 
-/// The head a package's `.bmeta` names the well-known declaration `head` by,
-/// if its table reaches the declaring language package.
 fn well_known_head(package: &PoolPackage<'_>, head: WellKnownHead) -> Option<WireName> {
     let item = head.item();
     let slot = if package.language == Some(item.package()) {
@@ -309,7 +282,6 @@ fn well_known_head(package: &PoolPackage<'_>, head: WellKnownHead) -> Option<Wir
     ))
 }
 
-/// Deterministic row-order origin (source positions are omitted from `.bmeta`).
 fn row_origin(index: usize) -> cg::Origin {
     cg::Origin {
         source_file_path: String::new(),
@@ -317,8 +289,6 @@ fn row_origin(index: usize) -> cg::Origin {
     }
 }
 
-/// The type context deciding which types are the unit type, with one
-/// package's own aliases in view.
 struct UnitCtx {
     aliases: HashMap<WireName, Ty<WireName>>,
     well_known: [Option<WireName>; 2],
@@ -375,19 +345,15 @@ impl TypeContext<WireName> for UnitCtx {
     }
 }
 
-/// One package's contribution to the pool.
 struct Scope<'s, 'p, 'a> {
     program: &'s Program<'p, 'a>,
     index: usize,
     package: &'p PoolPackage<'a>,
     unit: UnitCtx,
     recursive: HashSet<WireName>,
-    /// The type parameters in scope while a row is converted: an
-    /// associated-type projection over one of them stays a projection.
     generics: RefCell<Vec<Name>>,
 }
 
-/// Type parameters brought into scope until it is dropped.
 struct InScope<'s> {
     generics: &'s RefCell<Vec<Name>>,
     len: usize,
@@ -404,7 +370,6 @@ impl Scope<'_, '_, '_> {
         &self.program.labels[self.index]
     }
 
-    /// Bring `params` into scope until the guard drops.
     fn in_scope<'n>(&self, params: impl IntoIterator<Item = &'n Name>) -> InScope<'_> {
         let len = self.generics.borrow().len();
         self.generics
@@ -432,8 +397,6 @@ impl Scope<'_, '_, '_> {
         row(&mut check).is_ok()
     }
 
-    /// An interface row as its table, without implementations: `None` when
-    /// it names an unbound slot.
     fn interface(&self, row: &ExportedType<WireName>, row_index: usize) -> Option<cg::Interface> {
         let ExportedType::Interface {
             qtn,
@@ -497,8 +460,6 @@ impl Scope<'_, '_, '_> {
         })
     }
 
-    /// Add this package's implementations to the tables of the interfaces
-    /// they implement.
     fn contribute_implementations(&self, pool: &mut SymbolPool) {
         for row in &self.package.meta.rows.impls {
             if !self.binds(|check| row.try_map_heads(&mut |head| check(head))) {
@@ -571,7 +532,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// A method row of an interface or an implementation as a function.
     fn exported_function(
         &self,
         row: &ExportedFunction<WireName>,
@@ -610,7 +570,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// An interface constraint (a bound, a projection's interface).
     fn bound(
         &self,
         interface: &Interface<WireName>,
@@ -748,7 +707,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// A class's methods a host may call, static and instance, in `.bmeta` row order.
     fn methods(
         &self,
         class: &WireName,
@@ -844,8 +802,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// The package a head of this package's `.bmeta` names. Every head of a
-    /// row the pool reads was checked to bind ([`check_heads`]).
     fn target(&self, head: &WireName) -> usize {
         self.program.meta_slots[self.index]
             .get(head.slot().0 as usize)
@@ -854,7 +810,6 @@ impl Scope<'_, '_, '_> {
             .unwrap_or_else(|| unreachable!("{head:?} was checked to bind"))
     }
 
-    /// The pool key of a head.
     fn key(&self, head: &WireName) -> cg::Name {
         cg::Name::qualified(
             self.program.labels[self.target(head)].clone(),
@@ -863,8 +818,6 @@ impl Scope<'_, '_, '_> {
         )
     }
 
-    /// The media kind of a class head, when it is one of the `baml.media`
-    /// classes.
     fn media(&self, head: &WireName) -> Option<MediaKind> {
         let language = self.program.packages[self.target(head)].language?;
         let path: Vec<&str> = head
@@ -879,9 +832,6 @@ impl Scope<'_, '_, '_> {
         }
     }
 
-    /// A `.bmeta` type as generators read it. Non-generic alias references stay
-    /// nominal; generic type aliases expand eagerly; any type equivalent to the
-    /// unit type becomes `Null`; unions are canonical.
     fn convert(&self, ty: &Ty<WireName>) -> cg::Ty {
         let mut visiting = HashSet::new();
         let mut budget = MAX_ALIAS_EXPANSION_NODES;
@@ -1096,7 +1046,6 @@ fn is_unit_cg_members(members: &[cg::Ty]) -> bool {
         && members.iter().any(is_unit_cg)
 }
 
-/// Whether a method row is an instance method (its first parameter is `self`).
 fn is_instance_row(row: &ExportedFunction<WireName>) -> bool {
     row.params
         .first()
@@ -1104,8 +1053,6 @@ fn is_instance_row(row: &ExportedFunction<WireName>) -> bool {
         .is_some_and(|param| param.as_str() == "self")
 }
 
-/// Default representation derived from `.bmeta` (`has_default` only; exact
-/// default expressions are omitted from `.bmeta`).
 fn param_default(mode: FunctionParamMode) -> Option<cg::FunctionArgumentDefault> {
     match mode {
         FunctionParamMode::Optional => {
@@ -1115,7 +1062,6 @@ fn param_default(mode: FunctionParamMode) -> Option<cg::FunctionArgumentDefault>
     }
 }
 
-/// An interface's default method instantiated for one implementation.
 struct Instantiate<'a> {
     interface: &'a cg::Name,
     self_param: &'a Name,

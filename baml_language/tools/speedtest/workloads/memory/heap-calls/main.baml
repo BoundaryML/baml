@@ -1,6 +1,3 @@
-// Heap-passing calls (from the native-bench heap_calls case): a loop of small
-// functions that take, build and return small objects, through a ring buffer
-// that keeps four of them alive.
 class Vec2 {
   x: int
   y: int

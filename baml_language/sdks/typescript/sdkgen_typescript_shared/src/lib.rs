@@ -53,7 +53,6 @@ fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
     out
 }
 
-/// Target-specific settings supplied by the SDK generator modules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratorConfig {
     runtime_package: &'static str,
@@ -70,8 +69,6 @@ impl GeneratorConfig {
         }
     }
 
-    /// The same target with another back end (`native`: the program as a
-    /// shared library, see `native.rs`).
     #[must_use]
     pub const fn with_backend(self, backend: Backend) -> Self {
         Self { backend, ..self }
@@ -87,11 +84,6 @@ impl GeneratorConfig {
     }
 }
 
-/// Banner prepended to every generated `.ts` file. Mirrors the Python
-/// `PYTHON_BANNER` (and the legacy TS emitter's `CONTENT_PREFIX`).
-/// `@ts-nocheck` is intentionally NOT included — the generated `.ts`
-/// is meant to typecheck cleanly under `tsc --noEmit`, and a blanket
-/// `@ts-nocheck` would gut that type-checking.
 fn banner(runtime_package: &str) -> String {
     format!(
         "\
@@ -127,12 +119,8 @@ pub fn generate(
     naming_convention: NamingConvention,
     config: GeneratorConfig,
 ) -> GeneratedTypeScriptSdk {
-    // Only `PreserveCase` is wired up so far.
     let projected = pool;
     let erased = baml_sdkgen_types::without_projections(pool);
-    // Native back end: the methods of interface implementations, the plain
-    // ones among each class's own methods. The default back end's bridge
-    // does not call them.
     let exported = if config.backend == Backend::Native {
         baml_sdkgen_types::exported_methods(projected)
     } else {
@@ -146,10 +134,8 @@ pub fn generate(
     );
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let mut interface_tokens = public_interface_tokens(pool);
-    // `upcast` takes the token of each interface a class implements.
     interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
 
-    // Every symbol routes to exactly one leaf. Dedup via `BTreeSet`.
     let mut leaves: BTreeSet<LeafPath> = BTreeSet::new();
     for key in pool.keys() {
         leaves.insert(route(key));
@@ -158,7 +144,6 @@ pub fn generate(
         leaves.insert(route(name));
     }
 
-    // `baml/` and the root leaf are always emitted.
     leaves.insert(LeafPath {
         segments: vec!["baml".to_string()],
     });
@@ -169,8 +154,6 @@ pub fn generate(
         segments: Vec::new(),
     });
 
-    // Walk every leaf's ancestor chain to discover all directories that
-    // need an `index.ts` and the set of immediate subdirectory children.
     let mut all_dirs: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
 
@@ -207,8 +190,6 @@ pub fn generate(
         RuntimeImport::Package(config.runtime_package.to_string())
     };
 
-    // Emit every directory's `index.ts`. No sibling `index.d.ts`: the
-    // generated `.ts` is fully typed, so a declaration file is redundant.
     for dir in &all_dirs {
         let kids = children.get(dir).cloned().unwrap_or_default();
         let leaf_path = LeafPath {
@@ -265,7 +246,6 @@ pub fn generate(
         .expect("root module");
     root.push_str("\nexport * as experimental from \"./experimental.js\";\nexport type { BamlOptions } from \"./_invocation.js\";\nexport * as trace from \"./vendor/trace/index.js\";\n");
 
-    // Root-only data modules.
     if let Some(ctx) = &native {
         out.insert(
             PathBuf::from("_baml_rt.ts"),
@@ -285,7 +265,6 @@ pub fn generate(
         );
     }
 
-    // Prepend the do-not-edit banner to every `.ts` file.
     let banner = if native.is_some() {
         native::BANNER.to_string()
     } else {

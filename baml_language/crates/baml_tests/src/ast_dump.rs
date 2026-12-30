@@ -18,8 +18,6 @@ use std::{
 
 use baml_compiler2_ast::{EnvVarRef, ast::Item};
 
-/// Every tree of `.baml` sources this repo owns, as `(label, dir)`; the label
-/// prefixes each file so a rendering reads the same on every machine.
 const ROOTS: [(&str, &str); 3] = [
     ("corpus", "baml_src"),
     ("projects", "projects"),
@@ -51,12 +49,8 @@ fn kind(item: &Item) -> &'static str {
     }
 }
 
-/// One file's lowering, rendered per item kind (source order within a kind)
-/// plus its environment-variable references.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendered {
-    /// `(kind, rendering)` in [`KINDS`] order; a kind with no items renders
-    /// as the empty string.
     pub by_kind: Vec<(&'static str, String)>,
     pub env: String,
 }
@@ -78,7 +72,6 @@ impl Rendered {
         }
     }
 
-    /// The whole rendering as one text, kinds separated by headers.
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for (k, rendered) in &self.by_kind {
@@ -133,9 +126,6 @@ pub fn lower(text: &str, label: &str) -> Rendered {
     Rendered::new(&items, &env_var_refs)
 }
 
-/// Write every file's rendering to `$BAML_AST_DUMP_DIR/<label>.ast.txt`.
-/// Run on two commits and diff the directories to see exactly which item a
-/// lowering change moved.
 #[test]
 #[ignore = "manual tool: set BAML_AST_DUMP_DIR=<dir> and run with `--ignored` (nextest: `--run-ignored all`)"]
 fn ast_dump() {
