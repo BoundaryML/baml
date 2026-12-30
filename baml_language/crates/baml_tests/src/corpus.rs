@@ -50,7 +50,7 @@ const SNAPSHOT_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/snapshots/baml
 #[path = "corpus_snapshot_policy.rs"]
 mod snapshot_policy;
 
-fn baml_src_dir() -> PathBuf {
+pub(crate) fn baml_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src")
 }
 
@@ -64,7 +64,7 @@ fn read_corpus_files() -> Vec<(String, String)> {
     files
 }
 
-fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+pub(crate) fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(dir).expect("read_dir baml_src") {
         let path = entry.expect("dir entry").path();
         if path.is_dir() {
