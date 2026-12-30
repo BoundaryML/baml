@@ -564,10 +564,10 @@ fn optimize_body(
                 scalar_replace::run(interner, body, arity);
             }
         }
-        values::eliminate_dead_stores(body, arity, opt, ClobberModel::for_body(body));
+        values::eliminate_dead_stores(body, arity, opt);
         propagate_copies(body, arity);
         simplify_keep_alives(body, arity);
-        eliminate_dead_locals(body, arity, ClobberModel::for_body(body));
+        eliminate_dead_locals(body, arity);
         merge_passthrough_blocks(body);
         if before == size(body) {
             break;
@@ -586,7 +586,7 @@ fn optimize_body(
             ClobberModel::for_body,
             |body| {
                 eliminate_dead_blocks(body);
-                eliminate_dead_locals(body, arity, ClobberModel::for_body(body));
+                eliminate_dead_locals(body, arity);
             },
             &mut |body, place| {
                 lookup.is_some_and(|lookup| {
@@ -1906,7 +1906,7 @@ function scalar_replaced_alias() -> int {
         };
         for opt in [OptLevel::Zero, OptLevel::One, OptLevel::Two] {
             let mut body = original.clone();
-            values::eliminate_dead_stores(&mut body, 0, opt, ClobberModel::for_body(&original));
+            values::eliminate_dead_stores(&mut body, 0, opt);
             let defs = count_local_defs(&body);
             assert_eq!(
                 defs[1],

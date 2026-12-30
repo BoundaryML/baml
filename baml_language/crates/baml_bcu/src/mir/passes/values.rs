@@ -6,7 +6,6 @@ use rustc_hash::FxHashMap;
 use crate::mir::{
     BasicBlock, BinOp, Constant, Local, MirFunctionBody, Operand, OperandKind, OptLevel, Place,
     RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
-    memory::ClobberModel,
 };
 
 fn scalar(constant: &Constant) -> bool {
@@ -348,12 +347,7 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) -> bool {
 /// Uses a flat 64-bit packed bitset (`blocks × ceil(locals / 64)`) and two
 /// reusable scratch buffers so the fixpoint loop performs zero per-block heap
 /// allocations and unions 64 locals per bitwise OR.
-pub fn eliminate_dead_stores(
-    body: &mut MirFunctionBody,
-    arity: usize,
-    opt: OptLevel,
-    model: ClobberModel,
-) {
+pub fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
     let words = body.locals.len().div_ceil(64);
     if words == 0 {
         return;
@@ -361,10 +355,6 @@ pub fn eliminate_dead_stores(
     let live_in = live_in(body, words);
     let mut live = vec![0u64; words];
     let mut exceptional = vec![0u64; words];
-    // Compute `effects::Analysis` lazily only when a dead store has an RHS that
-    // is not unconditionally discardable; keep `body` unmodified until after
-    // the sweep so a lazy `Analysis::new` sees the exact original IR.
-    let mut effects: Option<super::effects::Analysis> = None;
     let mut pending_nops: Vec<(usize, usize)> = Vec::new();
     for index in 0..body.blocks.len() {
         live_out(
@@ -385,15 +375,7 @@ pub fn eliminate_dead_stores(
                 && (opt != OptLevel::Zero || body.locals[local.0].name.is_none())
                 && !bitset_get(&live, local.0)
             {
-                if value.can_discard_with(|_| false) {
-                    true
-                } else if !super::effects::might_prove_discardable(value) {
-                    false
-                } else {
-                    let analysis =
-                        effects.get_or_insert_with(|| super::effects::Analysis::new(body, model));
-                    analysis.discardable[index][statement_index]
-                }
+                value.can_discard()
             } else {
                 false
             };

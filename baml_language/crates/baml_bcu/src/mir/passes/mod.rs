@@ -6,7 +6,6 @@
 //! that depends on it takes the caller's [`ClobberModel`](super::memory::ClobberModel).
 
 pub mod cleanup;
-pub mod effects;
 pub mod inline;
 pub mod keep_alive;
 pub mod loops;

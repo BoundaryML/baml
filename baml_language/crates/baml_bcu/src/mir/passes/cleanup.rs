@@ -8,12 +8,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{
     BlockId, CellId, Local, LocalUse, MirFunctionBody, MirVisitor, Operand, Place, PlaceUse,
     Rvalue, StatementKind, Terminator, apply_subst_to_statement, apply_subst_to_terminator,
-    count_local_defs, count_local_uses, effects, for_each_place_in_statement,
-    for_each_place_in_terminator, rewrite_block_ids_in_terminator,
-    rewrite_block_ids_in_terminator_with_map, rewrite_locals_in_statement,
-    rewrite_locals_in_terminator, terminator_defined_local,
+    count_local_defs, count_local_uses, for_each_place_in_statement, for_each_place_in_terminator,
+    rewrite_block_ids_in_terminator, rewrite_block_ids_in_terminator_with_map,
+    rewrite_locals_in_statement, rewrite_locals_in_terminator, terminator_defined_local,
 };
-use crate::mir::{BasicBlock, memory::ClobberModel};
+use crate::mir::BasicBlock;
 
 /// Remove unreachable blocks via BFS from `body.entry`, preserving handler
 /// `unwind` and `handling` targets and renumbering surviving blocks densely.
@@ -394,26 +393,24 @@ pub fn release_body_cells(body: &mut MirFunctionBody) -> bool {
 /// Remove dead locals, with the assignments to them, and renumber surviving
 /// locals densely. A local nothing reads is not dead while an assignment to it
 /// has an evaluation that cannot be discarded.
-pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize, model: ClobberModel) {
+pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     let mut uses = count_local_uses(body);
 
     // Fast path: if every local above `_0` and parameters is already used,
-    // no local can be dead and we can skip building `effects::Analysis`.
+    // no local can be dead.
     if (arity + 1..body.locals.len()).all(|i| uses[i] > 0) {
         return;
     }
 
-    let effects = effects::Analysis::new(body, model);
-
     // A dead assignment whose evaluation can be observed stays, so the local
     // it writes does too.
     for block in &body.blocks {
-        for (index, statement) in block.statements.iter().enumerate() {
+        for statement in &block.statements {
             if let StatementKind::Assign {
                 destination: Place::Local(local),
-                ..
+                value,
             } = &statement.kind
-                && !effects.discardable[block.id.0][index]
+                && !value.can_discard()
             {
                 uses[local.0] = uses[local.0].max(1);
             }

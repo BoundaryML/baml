@@ -412,7 +412,7 @@ fn optimize_body(
             eliminate_dead_blocks(body);
             changed |= scalar_replace::run(&o2.types, body, arity);
         }
-        values::eliminate_dead_stores(body, arity, opt, clobber_model(body));
+        values::eliminate_dead_stores(body, arity, opt);
         propagate_copies(body, arity);
         simplify_keep_alives(body, arity);
         refine_finalizable_flags(type_defs, body);
@@ -421,7 +421,7 @@ fn optimize_body(
             changed |= scalar_replace::settle_type_changes(&o2.types, body);
         }
         release_body_cells(body);
-        eliminate_dead_locals(body, arity, clobber_model(body));
+        eliminate_dead_locals(body, arity);
         merge_passthrough_blocks(body);
         if !changed && body_size(body) == before {
             break;
@@ -436,7 +436,7 @@ fn optimize_body(
             clobber_model,
             |body| {
                 eliminate_dead_blocks(body);
-                eliminate_dead_locals(body, arity, clobber_model(body));
+                eliminate_dead_locals(body, arity);
             },
             &mut |body, place| {
                 facts
