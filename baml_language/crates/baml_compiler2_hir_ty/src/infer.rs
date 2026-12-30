@@ -5273,39 +5273,34 @@ impl<'db> InferenceContext<'db> {
             },
             Some(op) => {
                 // Compound assignment: `target op value` through the same
-                // operator machinery, the result checked against declared.
-
-                let lhs = binding
-                    .map(|binding| self.binding_flow_ty(binding))
-                    .unwrap_or_else(|| self.infer_expr(body, target, &Expectation::None));
-                // An optional-chain place (`user?.id += 1`) SKIPS on
-                // null - the op only runs when the chain produces a
-                // value, so it dispatches on the peeled type (the
-                // corpus pins the skip semantics).
-                let lhs = if matches!(body.exprs[target], Expr::OptionalChain { .. }) {
-                    // Outside the chain's own frame, so the null is removed
-                    // here; MIR reads the place at this type.
-                    let resolved = self.structurally_resolve(&lhs);
-                    let present = self.remove_null(&resolved);
-                    self.result.present_types.insert(target, present.clone());
-                    present
-                } else {
-                    // The place is recorded at its declared type, the one it
+                // operator machinery, the result checked against the type
+                // the target is declared at: the binding's, or the place's.
+                let (lhs, contract) = if let Some(binding) = binding {
+                    // The binding is recorded at its declared type, the one it
                     // is written at; MIR reads it at this one.
-                    if binding.is_some() {
-                        self.result.present_types.insert(target, lhs.clone());
-                    }
-                    lhs
+                    let lhs = self.binding_flow_ty(binding);
+                    self.result.present_types.insert(target, lhs.clone());
+                    (lhs, declared.clone())
+                } else {
+                    // An optional-chain place (`user?.id += 1`) SKIPS when a
+                    // link is null, so the op only ever sees the place's own
+                    // type. It is read from the place, not peeled off the
+                    // chain's type: a nullable field's own null does reach
+                    // the op.
+                    let target_ty = self.infer_expr(body, target, &Expectation::None);
+                    let lhs = if place == target {
+                        target_ty
+                    } else {
+                        self.result.type_of_expr[&place].clone()
+                    };
+                    (lhs.clone(), Some(lhs))
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
                 let result = self.compound_op_result(value, op, &lhs, &rhs);
-                if let Some(declared) = &declared
-                    && !declared.has_error()
-                    && !self.sub(&result, declared)
+                if let Some(contract) = &contract
+                    && !contract.has_error()
                 {
-                    self.result
-                        .type_mismatches
-                        .insert(value, (declared.clone(), result.clone()));
+                    self.check_fits(value, &result, contract);
                 }
                 result
             }
