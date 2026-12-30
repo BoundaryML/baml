@@ -26,7 +26,7 @@ use baml_type::{
     interned::{
         ClosedTy, InferInterface, InferTy, InferVar, InterfaceVocabulary, Ty, TyVocabulary,
     },
-    normalize::{TypeContext as _, normalize_interned},
+    normalize::TypeContext as _,
 };
 
 use super::{InferenceContext, unify::InferenceTable};
@@ -214,6 +214,14 @@ impl<'db> InferenceContext<'db> {
                 }
                 _ => None,
             })
+    }
+
+    /// Whether a variable in `ty` is, or is bounded by, a pending operator's
+    /// output.
+    pub(super) fn awaits_operator(&mut self, ty: &Ty) -> bool {
+        self.table.open_roots_in(ty).into_iter().any(|root| {
+            self.has_structure_operator(&Ty::infer_var(root), &mut rustc_hash::FxHashSet::default())
+        })
     }
 
     /// Whether `ty` is, or is bounded by, a pending operator's output.
@@ -507,7 +515,9 @@ impl<'db> InferenceContext<'db> {
     fn is_abstract_argument(&self, written: &Ty) -> bool {
         let argument = super::widen_fresh_literal(written);
         match ClosedTy::try_from(&argument) {
-            Ok(closed) => is_abstract_head(normalize_interned(&closed, &self.facts).kind()),
+            Ok(closed) => {
+                is_abstract_head(self.canonical_cache.normalize(&closed, &self.facts).kind())
+            }
             Err(_) => is_abstract_head(argument.kind()),
         }
     }

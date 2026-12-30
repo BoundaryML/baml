@@ -201,7 +201,10 @@ impl<'db> InferenceContext<'db> {
             }
             return false;
         }
-        let more_values_coming = !open.lowers.is_empty();
+        let operator_result_coming = open
+            .lowers
+            .iter()
+            .any(|lower| self.awaits_operator(&lower.ty));
         self.journals
             .deferred_subs
             .extend(bound_pairs(&Ty::infer_var(var), open));
@@ -213,17 +216,13 @@ impl<'db> InferenceContext<'db> {
             }
         } else {
             match self.lowers_join(&lowers, &uppers) {
-                Some(maximum)
-                    if uppers
-                        .iter()
-                        .all(|upper| self.cached_subtype(&maximum, upper)) =>
-                {
-                    // A value still on its way (an operator's result) need
-                    // not be the literal seen so far, so a literal type
-                    // stands for its base unless a demand says otherwise.
-                    let base = more_values_coming
+                Some(maximum) if self.fits_uppers(&maximum, &uppers) => {
+                    // An operator's result still on its way need not be the
+                    // literal seen so far, so a literal type stands for its
+                    // base unless a demand says otherwise.
+                    let base = operator_result_coming
                         .then(|| self.widen_literals(&maximum))
-                        .filter(|base| uppers.iter().all(|upper| self.cached_subtype(base, upper)));
+                        .filter(|base| self.fits_uppers(base, &uppers));
                     base.unwrap_or(maximum)
                 }
                 // No join under the uppers: genuinely incompatible demands.
@@ -299,12 +298,12 @@ impl<'db> InferenceContext<'db> {
     fn minimum_upper(&self, uppers: &[Ty]) -> Option<Ty> {
         uppers
             .iter()
-            .find(|candidate| {
-                uppers
-                    .iter()
-                    .all(|upper| self.cached_subtype(candidate, upper))
-            })
+            .find(|candidate| self.fits_uppers(candidate, uppers))
             .cloned()
+    }
+
+    fn fits_uppers(&self, ty: &Ty, uppers: &[Ty]) -> bool {
+        uppers.iter().all(|upper| self.cached_subtype(ty, upper))
     }
 
     /// Reports each value variable (a call instantiation or a hole) still
@@ -405,7 +404,7 @@ impl<'db> InferenceContext<'db> {
         // manufacturing a conflict (`-> 42 { id(42) }` is `42`, not Error).
         if widening.iter().all(|&flag| flag) {
             maximum_of(&widened)
-                .filter(|max| uppers.iter().all(|upper| self.cached_subtype(max, upper)))
+                .filter(|max| self.fits_uppers(max, uppers))
                 .or_else(|| maximum_of(lowers))
         } else {
             maximum_of(lowers).or_else(|| maximum_of(&widened))

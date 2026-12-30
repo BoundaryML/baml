@@ -39,3 +39,17 @@ function literal_seed(z: Bit) -> int throws never {
      // ^ int
     a + b
 }
+
+// Without an operator on its way, a literal type stays what it is.
+type Status = "ok" | "bad"
+
+function pick<T>(a: T, b: T) -> T throws never {
+    a
+}
+
+function literal_type_kept(x: Status) -> int throws never {
+    match (pick(x, id(x))) {
+        "ok" => 1,
+        "bad" => 2,
+    }
+}

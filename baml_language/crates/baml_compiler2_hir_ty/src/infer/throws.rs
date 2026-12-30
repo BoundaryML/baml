@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::*;
+use super::{relate::top_members, *};
 use crate::{lower::is_open_throws_contract, throw_facts::flatten_declared_ty_to_facts};
 
 impl<'db> InferenceContext<'db> {
@@ -222,11 +222,7 @@ impl<'db> InferenceContext<'db> {
                 continue;
             }
             let canonical = self.matrix_scrut(effect);
-            let members = match canonical.kind() {
-                InferTy::Union(members) => &members[..],
-                _ => std::slice::from_ref(&canonical),
-            };
-            for member in members {
+            for member in top_members(&canonical) {
                 if !facts.contains(member) {
                     facts.push(member.clone());
                 }
@@ -978,13 +974,9 @@ impl<'db> InferenceContext<'db> {
 
 /// Whether `ty` is `null` or a union with a `null` member.
 fn includes_null(ty: &Ty) -> bool {
-    match ty.kind() {
-        InferTy::Null => true,
-        InferTy::Union(members) => members
-            .iter()
-            .any(|member| matches!(member.kind(), InferTy::Null)),
-        _ => false,
-    }
+    top_members(ty)
+        .iter()
+        .any(|member| matches!(member.kind(), InferTy::Null))
 }
 
 fn is_alias(ty: &baml_type::Ty) -> bool {

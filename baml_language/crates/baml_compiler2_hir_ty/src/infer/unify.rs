@@ -93,12 +93,6 @@ impl VarPolicy {
         matches!(self, VarPolicy::ContainerSlot)
     }
 
-    /// Whether an unconstrained class defaults to `never` at finalize
-    /// instead of erroring.
-    pub fn defaults_to_never(self) -> bool {
-        matches!(self, VarPolicy::Effect)
-    }
-
     /// The class policy after a var-var union. `Value` is the identity; a
     /// lambda parameter absorbed into a container class takes that class's
     /// policy (its behavior set is a strict superset - real case:
@@ -545,7 +539,7 @@ impl InferenceTable {
     pub fn default_unsolved_effects_to_never(&mut self, keep_open: &[InferVar]) -> bool {
         let mut defaulted = false;
         for (root, class) in self.open_classes() {
-            if class.policy.defaults_to_never() && !keep_open.contains(&root) {
+            if class.policy == VarPolicy::Effect && !keep_open.contains(&root) {
                 self.solve(root, Ty::never());
                 defaulted = true;
             }
@@ -836,9 +830,9 @@ impl InferenceTable {
         found
     }
 
-    /// Structural unification of two non-var, non-equal heads: same head with
-    /// identical non-child payload recurses on children; anything else is a
-    /// mismatch. Leaf pairs never match here - equal leaves were caught by
+    /// Structural unification of two non-var, non-equal heads: the same
+    /// constructor ([`equal_child_pairs`]) recurses on children; anything else
+    /// is a mismatch. Leaf pairs never match here - equal leaves were caught by
     /// pointer equality in [`InferenceTable::unify`].
     fn unify_kinds(&mut self, left: &Ty, right: &Ty) -> Result<(), UnifyError> {
         let pairs = match (left.kind(), right.kind()) {

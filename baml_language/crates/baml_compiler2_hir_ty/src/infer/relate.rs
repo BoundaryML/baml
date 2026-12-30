@@ -28,7 +28,7 @@ fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
 }
 
 /// The members of a union, or the type itself.
-fn top_members(ty: &Ty) -> &[Ty] {
+pub(super) fn top_members(ty: &Ty) -> &[Ty] {
     match ty.kind() {
         InferTy::Union(members) => members,
         _ => std::slice::from_ref(ty),
@@ -38,9 +38,13 @@ fn top_members(ty: &Ty) -> &[Ty] {
 /// The one candidate that shares `source`'s head constructor. Several are
 /// ambiguous, and a relation must not guess between them.
 fn unique_home(source: &Ty, candidates: impl Iterator<Item = Ty>) -> Option<Ty> {
-    let mut homes = candidates.filter(|candidate| same_head_constructor(source, candidate));
-    let home = homes.next()?;
-    homes.next().is_none().then_some(home)
+    only(candidates.filter(|candidate| same_head_constructor(source, candidate)))
+}
+
+/// What `items` yields when that is exactly one thing.
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let item = items.next()?;
+    items.next().is_none().then_some(item)
 }
 
 impl<'db> InferenceContext<'db> {
@@ -541,9 +545,9 @@ impl<'db> InferenceContext<'db> {
 
     /// [`Self::eq_piece`] for a pair with a union on either side. A union is
     /// a set, so the members both sides have are out of the question, and
-    /// each remaining one pairs with the other side's: by constructor where
-    /// that leaves one choice, else by position (which determines the slot
-    /// of a `T?`).
+    /// each remaining one pairs with the other side's: with its only fit where
+    /// it is that one's only fit too, else by position (which determines the
+    /// slot of a `T?`).
     ///
     /// Sides of unequal size have no pairing, and cannot grow one:
     /// `A | B ≡ C` does not entail `A ≡ C` (`true | false` is `bool`). While
@@ -556,22 +560,20 @@ impl<'db> InferenceContext<'db> {
     /// directions, and the finish drain judges it against the canonical
     /// spelling.
     fn eq_unions(&mut self, a: &Ty, b: &Ty) -> bool {
-        let shared = |member: &Ty, others: &[Ty]| {
-            others
-                .iter()
-                .any(|other| member == other || self.cached_equivalent(member, other))
-        };
-        let (a_members, b_members) = (top_members(a), top_members(b));
-        let mut a_rest: Vec<Ty> = a_members
-            .iter()
-            .filter(|member| !shared(member, b_members))
-            .cloned()
-            .collect();
-        let mut b_rest: Vec<Ty> = b_members
-            .iter()
-            .filter(|member| !shared(member, a_members))
-            .cloned()
-            .collect();
+        let (mut a_rest, mut b_rest) = self.unshared_members(top_members(a), top_members(b));
+        if a_rest.len() != b_rest.len() {
+            // One side may spell with an alias what the other spells out.
+            let flat = |ty: &Ty| -> Vec<Ty> {
+                top_members(ty)
+                    .iter()
+                    .flat_map(|member| top_members(&self.expand_alias_ty(member)).to_vec())
+                    .collect()
+            };
+            let (a_flat, b_flat) = self.unshared_members(&flat(a), &flat(b));
+            if a_flat.len() == b_flat.len() {
+                (a_rest, b_rest) = (a_flat, b_flat);
+            }
+        }
         if a_rest.len() != b_rest.len() {
             // Report-only: the deferred pair is the judge, so a failure here
             // follows the anchorless-drop rule.
@@ -584,20 +586,49 @@ impl<'db> InferenceContext<'db> {
             self.defer_eq(a, b);
             return true;
         }
+        let forced: Vec<(Ty, Ty)> = a_rest
+            .iter()
+            .filter_map(|member| {
+                let home = only(b_rest.iter().filter(|home| self.may_equal(member, home)))?;
+                only(a_rest.iter().filter(|other| self.may_equal(other, home)))?;
+                Some((member.clone(), home.clone()))
+            })
+            .collect();
+        a_rest.retain(|member| forced.iter().all(|(paired, _)| paired != member));
+        b_rest.retain(|member| forced.iter().all(|(_, paired)| paired != member));
         let mut ok = true;
-        for member in std::mem::take(&mut a_rest) {
-            match unique_home(&member, b_rest.iter().cloned()) {
-                Some(home) => {
-                    b_rest.retain(|other| *other != home);
-                    ok &= self.eq_piece(&member, &home);
-                }
-                None => a_rest.push(member),
-            }
-        }
-        for (member, other) in a_rest.iter().zip(&b_rest) {
-            ok &= self.eq_piece(member, other);
+        for (member, home) in forced.into_iter().chain(a_rest.into_iter().zip(b_rest)) {
+            ok &= self.eq_piece(&member, &home);
         }
         ok
+    }
+
+    /// The members of each side the other side has none equivalent to.
+    fn unshared_members(&self, a: &[Ty], b: &[Ty]) -> (Vec<Ty>, Vec<Ty>) {
+        let unshared = |members: &[Ty], others: &[Ty]| -> Vec<Ty> {
+            members
+                .iter()
+                .filter(|member| {
+                    !others
+                        .iter()
+                        .any(|other| self.cached_equivalent(member, other))
+                })
+                .cloned()
+                .collect()
+        };
+        (unshared(a, b), unshared(b, a))
+    }
+
+    /// Whether two types share a constructor and no decided piece of them
+    /// differs, so that solving the open ones may make them equal.
+    fn may_equal(&self, a: &Ty, b: &Ty) -> bool {
+        unify::equal_child_pairs(&self.expand_alias_ty(a), &self.expand_alias_ty(b)).is_some_and(
+            |pairs| {
+                pairs
+                    .iter()
+                    .all(|(a, b)| a.has_infer() || b.has_infer() || self.cached_equivalent(a, b))
+            },
+        )
     }
 
     /// rustc's universe check at a bound's deposit point: a variable minted
@@ -650,23 +681,21 @@ impl<'db> InferenceContext<'db> {
     }
 
     pub(super) fn cached_subtype(&self, sub: &Ty, sup: &Ty) -> bool {
-        match (ClosedTy::try_from(sub), ClosedTy::try_from(sup)) {
-            (Ok(sub), Ok(sup)) => {
-                if sub == sup {
-                    return true;
-                }
-                let pair = (sub, sup);
-                if let Some(&verdict) = self.subtype_verdicts.borrow().get(&pair) {
-                    return verdict;
-                }
-                let verdict = self
-                    .canonical_cache
-                    .is_subtype(&pair.0, &pair.1, &self.facts);
-                self.subtype_verdicts.borrow_mut().insert(pair, verdict);
-                verdict
-            }
-            _ => sub == sup,
+        if sub == sup {
+            return true;
         }
+        let (Ok(sub), Ok(sup)) = (ClosedTy::try_from(sub), ClosedTy::try_from(sup)) else {
+            return false;
+        };
+        let pair = (sub, sup);
+        if let Some(&verdict) = self.subtype_verdicts.borrow().get(&pair) {
+            return verdict;
+        }
+        let verdict = self
+            .canonical_cache
+            .is_subtype(&pair.0, &pair.1, &self.facts);
+        self.subtype_verdicts.borrow_mut().insert(pair, verdict);
+        verdict
     }
 
     /// [`Self::cached_subtype`] as a PROOF, for coverage and claiming: the
@@ -699,7 +728,7 @@ impl<'db> InferenceContext<'db> {
         // a RIGID witness stays rigid: TS's union-widening rule (a
         // union widens only when ALL constituents are widening
         // literals), and the same non-widening-witness preference
-        // `try_solve_bounded_var` applies - one merge policy, two
+        // `lowers_join` applies - one merge policy, two
         // sites.
         let mut fresh: Vec<Ty> = Vec::new();
         let mut regular: Vec<Ty> = Vec::new();
@@ -711,10 +740,7 @@ impl<'db> InferenceContext<'db> {
             }
         };
         for member in members {
-            match member.kind() {
-                InferTy::Union(inner) => inner.iter().for_each(&mut collect),
-                _ => collect(member),
-            }
+            top_members(member).iter().for_each(&mut collect);
         }
         let joined = self.union_of(members);
         if fresh.is_empty() {
@@ -748,28 +774,32 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// `ty` with every literal type in it, fresh or not, widened to its base,
+    /// `ty` with its literal members, fresh or not, widened to their bases,
     /// seen through an alias; `ty` itself when it has none.
     pub(super) fn widen_literals(&self, ty: &Ty) -> Ty {
         let expanded = self.expand_alias_ty(ty);
-        let members = top_members(&expanded);
-        if members.iter().all(|member| member.literal_base().is_none()) {
-            return ty.clone();
+        let widened = self.widen_members(&expanded, Ty::widen_literal);
+        if widened == expanded {
+            ty.clone()
+        } else {
+            widened
         }
-        let widened: Vec<Ty> = members.iter().map(Ty::widen_literal).collect();
-        self.union_of(&widened)
     }
 
     /// Fresh literals widen to their base (a primitive, or the enum of a
-    /// variant) at binding sites and joins; a union of fresh literals widens member-wise and
-    /// re-canonicalizes (`1 | 2` at a binding is `int`).
+    /// variant) at binding sites and joins; a union of fresh literals widens
+    /// member-wise and re-canonicalizes (`1 | 2` at a binding is `int`).
     pub(super) fn widen_fresh(&self, ty: &Ty) -> Ty {
-        match ty.kind() {
-            InferTy::Union(members) if members.iter().any(Ty::is_fresh_literal) => {
-                let widened: Vec<Ty> = members.iter().map(widen_fresh_literal).collect();
-                self.union_of(&widened)
-            }
-            _ => widen_fresh_literal(ty),
+        self.widen_members(ty, widen_fresh_literal)
+    }
+
+    fn widen_members(&self, ty: &Ty, widen: impl Fn(&Ty) -> Ty) -> Ty {
+        let members = top_members(ty);
+        let widened: Vec<Ty> = members.iter().map(widen).collect();
+        if widened == members {
+            ty.clone()
+        } else {
+            self.union_of(&widened)
         }
     }
 }
