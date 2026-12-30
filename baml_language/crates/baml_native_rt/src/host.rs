@@ -405,6 +405,71 @@ pub fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
     imp::env_get(key)
 }
 
+/// Looks up a variable of the process's own environment: the operating system's
+/// on native targets, whatever the embedder supplied on wasm.
+///
+/// Unlike [`env_get`] this never consults an installed native [`Host`], so it is
+/// what `SysopPolicy::Native` lookups use.
+pub fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+    if key.is_empty() || key.contains(['=', '\0']) {
+        return Ok(None);
+    }
+    imp::process_env(key)
+}
+
+/// The user's home directory: `HOME`, or `USERPROFILE` when that is unset.
+pub fn home_dir() -> std::io::Result<Option<String>> {
+    let home = match process_env("HOME")? {
+        Some(home) => Some(home),
+        None => process_env("USERPROFILE")?,
+    };
+    home.map(path_from_bytes).transpose()
+}
+
+/// The working directory. Fails with [`std::io::ErrorKind::Unsupported`] when
+/// the host has no filesystem and therefore no working directory.
+pub async fn current_dir() -> std::io::Result<String> {
+    path_from_bytes(imp::current_dir().await?)
+}
+
+fn path_from_bytes(bytes: Vec<u8>) -> std::io::Result<String> {
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("Path is not valid UTF-8"))
+}
+
+/// Facts about the process that a wasm host may or may not be able to supply.
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum HostFact {
+    /// IANA name, or a path ending in `zoneinfo/<name>`, of the system timezone.
+    Timezone = 1,
+    /// Decimal process id.
+    Pid = 2,
+    /// `1` when standard error is a terminal, otherwise `0`.
+    StderrIsTerminal = 3,
+}
+
+/// Asks the wasm host for `fact`; `None` when the host does not know.
+#[cfg(target_family = "wasm")]
+pub fn host_fact(fact: HostFact) -> Option<String> {
+    imp::host_fact(fact)
+}
+
+/// Reads one line of standard input. The final message is [`Status::End`] with
+/// the raw bytes, line terminator included (empty at end of input).
+///
+/// Returns `None` if the host has no standard input.
+#[cfg(target_family = "wasm")]
+pub fn stdin_read_line() -> Option<HostOp> {
+    let op = HostOp::register(imp::stdin_cancel);
+    if imp::stdin_read_line(op.id()) {
+        Some(op)
+    } else {
+        op.discard();
+        None
+    }
+}
+
 /// Starts an HTTP request. First [`Status::Data`] message is the response head;
 /// subsequent body chunks are delivered on demand via [`http_pull`].
 pub fn http_start(request: &[u8]) -> HostOp {
@@ -613,7 +678,7 @@ pub fn fs_close_handle(handle: FsHandle) {
 mod imp {
     use std::time::Duration;
 
-    use super::{FsHandle, MAX_ENV_VALUE_LEN, OpId};
+    use super::{FsHandle, HostFact, MAX_ENV_VALUE_LEN, OpId, Status, fs_proto};
 
     const ENV_GET_ATTEMPTS: usize = 4;
     const WS_SEND_TEXT: u32 = 1;
@@ -661,6 +726,12 @@ mod imp {
             out_ptr: *mut u8,
             out_cap: usize,
         ) -> i32;
+        #[link_name = "host_fact"]
+        fn host_host_fact(fact: u32, out_ptr: *mut u8, out_cap: usize) -> i32;
+        #[link_name = "stdin_read_line"]
+        fn host_stdin_read_line(op: u32) -> i32;
+        #[link_name = "stdin_cancel"]
+        fn host_stdin_cancel(op: u32);
         #[link_name = "http_start"]
         fn host_http_start(op: u32, req_ptr: *const u8, req_len: usize);
         #[link_name = "http_pull"]
@@ -711,6 +782,40 @@ mod imp {
         read_host_env(key, |buf| unsafe {
             host_env_get(key.as_ptr(), key.len(), buf.as_mut_ptr(), buf.len())
         })
+    }
+
+    pub(super) fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        env_get(key)
+    }
+
+    pub(super) async fn current_dir() -> std::io::Result<Vec<u8>> {
+        let Some(mut op) = super::fs_op(fs_proto::CWD, &[]) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "the working directory is not available without a host filesystem provider",
+            ));
+        };
+        match op.next_message().await {
+            Some(msg) if msg.status == Status::End => Ok(msg.data),
+            Some(msg) => Err(std::io::Error::other(fs_proto::decode_error(&msg.data).1)),
+            None => Err(std::io::Error::other("host closed operation")),
+        }
+    }
+
+    pub(super) fn host_fact(fact: HostFact) -> Option<String> {
+        // Longer than any timezone name, zoneinfo path, or process id.
+        let mut buf = vec![0u8; 1024];
+        let len = unsafe { host_host_fact(fact as u32, buf.as_mut_ptr(), buf.len()) };
+        buf.truncate(usize::try_from(len).ok().filter(|len| *len <= buf.len())?);
+        String::from_utf8(buf).ok()
+    }
+
+    pub(super) fn stdin_read_line(op: OpId) -> bool {
+        unsafe { host_stdin_read_line(op) == 0 }
+    }
+
+    pub(super) fn stdin_cancel(op: OpId) {
+        unsafe { host_stdin_cancel(op) }
     }
 
     pub(super) fn http_start(op: OpId, request: &[u8]) {
@@ -1152,6 +1257,18 @@ mod imp {
             let _ = out.write_all(bytes);
             let _ = out.flush();
         }
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(os_env_get(key))
+    }
+
+    #[allow(clippy::unused_async)]
+    pub(super) async fn current_dir() -> std::io::Result<Vec<u8>> {
+        Ok(std::env::current_dir()?
+            .into_os_string()
+            .into_encoded_bytes())
     }
 
     pub(super) fn os_env_get(key: &str) -> Option<Vec<u8>> {

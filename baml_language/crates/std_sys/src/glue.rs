@@ -35,14 +35,16 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_4_argv(
 pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_3_pid(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
-) -> *mut ::core::ffi::c_void {
+    out: *mut RawVal,
+) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
-            __glue::spawn_owned_async(ctx, async move {
-                <crate::Natives as crate::bindings::sys::Rust>::pid().await
-            })
-        })
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let res = <crate::Natives as crate::bindings::sys::Rust>::pid(&mut gc);
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
     }
 }
 #[unsafe(no_mangle)]

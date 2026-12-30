@@ -5181,6 +5181,7 @@ dependencies = [
  "baml_native_rt",
  "bex2_runtime",
  "percent-encoding",
+ "serde",
  "std_common_bindings",
  "url",
 ]

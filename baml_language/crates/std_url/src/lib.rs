@@ -163,28 +163,128 @@ fn to_file_path_impl(parsed: &::url::Url) -> Result<String, UrlErr> {
         let safe = redacted_url(parsed);
         UrlErr::new(ErrorKind::InvalidFilePath, format!("{msg}: {safe}"), safe)
     };
-    #[cfg(any(unix, windows))]
-    {
-        if parsed.scheme() != "file" || !matches!(parsed.host_str(), None | Some("" | "localhost"))
-        {
-            return Err(invalid("URL cannot be converted to a local file path"));
-        }
-        let path_buf = parsed
-            .to_file_path()
-            .map_err(|()| invalid("URL cannot be converted to a local file path"))?;
-        path_buf
-            .into_os_string()
-            .into_string()
-            .map_err(|_| invalid("file path decoded from URL is not valid UTF-8"))
+    if parsed.scheme() != "file" || !matches!(parsed.host_str(), None | Some("" | "localhost")) {
+        return Err(invalid("URL cannot be converted to a local file path"));
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = invalid;
-        Err(UrlErr::new(
-            ErrorKind::Unsupported,
-            "file-path conversion is not supported on this target",
-            redacted_url(parsed),
-        ))
+    file_path::from_url(parsed)
+        .ok_or_else(|| invalid("URL cannot be converted to a local file path"))?
+        .map_err(|_| invalid("file path decoded from URL is not valid UTF-8"))
+}
+
+fn from_file_path_impl(path: &str) -> Result<::url::Url, UrlErr> {
+    file_path::to_url(path).ok_or_else(|| {
+        UrlErr::new(
+            ErrorKind::InvalidFilePath,
+            format!("path is not an absolute file path: {path:?}"),
+            path,
+        )
+    })
+}
+
+/// Conversions between `file:` URLs and paths. `from_url` is `None` when the URL
+/// has no path form, and `Some(Err(_))` when that path is not UTF-8.
+#[cfg(windows)]
+mod file_path {
+    use std::ffi::OsString;
+
+    use url::Url;
+
+    pub(crate) fn from_url(url: &Url) -> Option<Result<String, OsString>> {
+        Some(url.to_file_path().ok()?.into_os_string().into_string())
+    }
+
+    pub(crate) fn to_url(path: &str) -> Option<Url> {
+        Url::from_file_path(path).ok()
+    }
+}
+
+/// Unix paths, on Unix and in wasm programs, for which the `url` crate has no
+/// conversions.
+#[cfg(not(windows))]
+mod file_path {
+    use std::string::FromUtf8Error;
+
+    use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+    use serde::de::{
+        DeserializeSeed, IntoDeserializer, SeqAccess,
+        value::{Error, SeqAccessDeserializer},
+    };
+    use url::Url;
+
+    /// The WHATWG path percent-encode set, plus the characters that would
+    /// otherwise split or decode a segment.
+    const SEGMENT: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'<')
+        .add(b'>')
+        .add(b'`')
+        .add(b'#')
+        .add(b'?')
+        .add(b'{')
+        .add(b'}')
+        .add(b'/')
+        .add(b'%')
+        .add(b'\\');
+
+    pub(crate) fn from_url(url: &Url) -> Option<Result<String, FromUtf8Error>> {
+        let mut path = Vec::with_capacity(url.path().len());
+        for segment in url.path_segments()? {
+            path.push(b'/');
+            path.extend(percent_decode_str(segment));
+        }
+        Some(String::from_utf8(path))
+    }
+
+    pub(crate) fn to_url(path: &str) -> Option<Url> {
+        if !path.starts_with('/') {
+            return None;
+        }
+        let mut serialization = "file://".to_owned();
+        for segment in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+            serialization.push('/');
+            serialization.extend(utf8_percent_encode(segment, SEGMENT));
+        }
+        if serialization == "file://" {
+            serialization.push('/');
+        }
+        let parts = Parts {
+            serialization,
+            next: 0,
+        };
+        Url::deserialize_internal(SeqAccessDeserializer::new(parts)).ok()
+    }
+
+    /// The fields of a `file:` URL without a host, as `Url::deserialize_internal`
+    /// reads them. Parsing the text instead would resolve `..`, which changes
+    /// what a path through a symlink refers to.
+    struct Parts {
+        serialization: String,
+        next: usize,
+    }
+
+    impl<'de> SeqAccess<'de> for Parts {
+        type Error = Error;
+
+        fn next_element_seed<T: DeserializeSeed<'de>>(
+            &mut self,
+            seed: T,
+        ) -> Result<Option<T::Value>, Error> {
+            let field = self.next;
+            self.next += 1;
+            match field {
+                0 => seed.deserialize(std::mem::take(&mut self.serialization).into_deserializer()),
+                // The end of `file`.
+                1 => seed.deserialize(4u32.into_deserializer()),
+                // The username, host and path all start after `file://`.
+                2 | 3 | 4 | 7 => seed.deserialize(7u32.into_deserializer()),
+                5 => seed.deserialize("None".into_deserializer()),
+                // No port, query, or fragment.
+                6 | 8 | 9 => seed.deserialize(().into_deserializer()),
+                _ => return Ok(None),
+            }
+            .map(Some)
+        }
     }
 }
 
@@ -276,20 +376,7 @@ impl crate::bindings::url::Rust for Natives {
     ) -> Result<Root<'s, crate::bindings::url::Url::Instance>, GcThrow<'s, Root<'s, Error::Instance>>>
     {
         let path_str = gc.str(&path).to_owned();
-        #[cfg(any(unix, windows))]
-        let res = ::url::Url::from_file_path(&path_str).map_err(|()| {
-            UrlErr::new(
-                ErrorKind::InvalidFilePath,
-                format!("path is not an absolute file path: {path_str:?}"),
-                &path_str,
-            )
-        });
-        #[cfg(not(any(unix, windows)))]
-        let res = Err(UrlErr::new(
-            ErrorKind::Unsupported,
-            "file-path conversion is not supported on this target",
-            &path_str,
-        ));
+        let res = from_file_path_impl(&path_str);
         wrap_url(gc, res)
     }
 
@@ -681,6 +768,60 @@ mod tests {
                 to_file_path_impl(&file).unwrap(),
                 "/tmp/hello world/file.txt"
             );
+
+            // The `url` crate is the reference for the Unix rules, which wasm
+            // programs share.
+            for path in [
+                "/",
+                "//",
+                "/a",
+                "/a/",
+                "//a//b",
+                "/a/./b",
+                "/a/../b",
+                "/..",
+                "/C|/x",
+                "/C:/x",
+                "/a b\"<>`#?{}%\\|^~[]@!$&'()*+,;=",
+                "/tab\tnew\nline\u{7f}",
+                "/é/日本/🙂",
+                "/%2e%2e/x",
+                "",
+                "a",
+                "./a",
+                "~",
+            ] {
+                let expected = ::url::Url::from_file_path(path).ok();
+                let got = from_file_path_impl(path).ok();
+                assert_eq!(got, expected, "{path:?}");
+                let Some(url) = got else { continue };
+                assert_eq!(url.path(), expected.as_ref().unwrap().path());
+                assert!(url.host_str().is_none() && url.port().is_none());
+                assert!(url.query().is_none() && url.fragment().is_none());
+                assert_eq!(
+                    to_file_path_impl(&url).unwrap(),
+                    url.to_file_path().unwrap().to_str().unwrap()
+                );
+            }
+            for text in [
+                "file:///a%20b",
+                "file://localhost/a",
+                "file:///a%2Fb",
+                "file:///%00",
+                "file:/x/",
+            ] {
+                let url = ::url::Url::parse(text).unwrap();
+                assert_eq!(
+                    to_file_path_impl(&url).unwrap(),
+                    url.to_file_path().unwrap().to_str().unwrap(),
+                    "{text}"
+                );
+            }
+            let not_utf8 = ::url::Url::parse("file:///%FF").unwrap();
+            assert!(to_file_path_impl(&not_utf8).is_err());
+            // A Unix path has no drive letters, so nothing is appended to it.
+            let colon = from_file_path_impl("/tmp/note:").unwrap();
+            assert_eq!(to_file_path_impl(&colon).unwrap(), "/tmp/note:");
         }
 
         // Clearing host on non-special URLs with credentials/port is rejected; plain clears cleanly.

@@ -269,6 +269,9 @@ function makeDefaultSink(stream) {
   };
 }
 
+/** `baml_native_rt::host::HostFact`. */
+const HostFact = Object.freeze({ TIMEZONE: 1, PID: 2, STDERR_IS_TERMINAL: 3 });
+
 /** Longest delay `setTimeout` reliably honours (2^31 - 1 ms ~ 24.8 days). */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -300,6 +303,23 @@ function nowNs() {
       ? performance.now()
       : Date.now();
   return BigInt(Math.round(ms * 1e6));
+}
+
+/**
+ * Wall-clock nanoseconds since the Unix epoch. `Date.now()` decides the
+ * millisecond, so clock changes and fake timers are followed; `performance.now()`
+ * adds the finer digits. `wallOffsetMs` is what turns the latter into the former.
+ */
+let wallOffsetMs = globalThis.performance?.timeOrigin ?? 0;
+function wallTimeNs() {
+  const ms = Date.now();
+  const perf = globalThis.performance?.now?.() ?? 0;
+  let fraction = wallOffsetMs + perf - ms;
+  if (!(fraction >= 0 && fraction < 1)) {
+    fraction = fraction >= 1 ? 0.999999 : 0;
+    wallOffsetMs = ms + fraction - perf;
+  }
+  return BigInt(ms) * 1000000n + BigInt(Math.floor(fraction * 1e6));
 }
 
 /** Encodes a structured filesystem error (`[code, ...utf8_message]`). */
@@ -885,6 +905,9 @@ export class BamlRuntime {
     random_fill: 0,
     write: 0,
     env_get: 0,
+    host_fact: 0,
+    stdin_read_line: 0,
+    stdin_cancel: 0,
     http_start: 0,
     http_pull: 0,
     http_abort: 0,
@@ -905,15 +928,12 @@ export class BamlRuntime {
 
   constructor(options = {}) {
     this.#opts = options;
-    const env = { ...(options.env ?? {}) };
-    if (env.TZ === undefined) {
-      try {
-        env.TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      } catch {
-        // Leave TZ unset if Intl timezone info is unavailable.
-      }
+    if (typeof options.env === "function") {
+      this.#env = options.env;
+    } else {
+      const env = { ...(options.env ?? {}) };
+      this.#env = (key) => (Object.prototype.hasOwnProperty.call(env, key) ? env[key] : undefined);
     }
-    this.#env = env;
     this.#stdoutSink = options.stdout
       ? { write: options.stdout, flush() {} }
       : makeDefaultSink(1);
@@ -1013,6 +1033,37 @@ export class BamlRuntime {
     return new Error(`the wasm runtime trapped: ${reason}`, { cause: err });
   }
 
+  /** Copies a string or bytes to `ptr` and returns its full length, or -1 if there is none. */
+  #putValue(value, ptr, cap) {
+    let bytes;
+    if (value instanceof Uint8Array) {
+      bytes = value;
+    } else if (typeof value === "string") {
+      // `TextEncoder` would replace a lone surrogate, so pass an invalid byte
+      // that the runtime reports instead.
+      bytes = value.isWellFormed?.() === false ? new Uint8Array([0xff]) : encoder.encode(value);
+    } else {
+      return -1;
+    }
+    this.#u8().set(bytes.subarray(0, Math.min(bytes.length, cap)), ptr);
+    return bytes.length;
+  }
+
+  #hostFact(fact) {
+    const { timeZone, stderr } = this.#opts;
+    switch (fact) {
+      case HostFact.TIMEZONE:
+        if (typeof timeZone === "function") return timeZone();
+        return timeZone ?? globalThis.Intl?.DateTimeFormat().resolvedOptions().timeZone;
+      case HostFact.PID:
+        return isNode ? String(process.pid) : undefined;
+      case HostFact.STDERR_IS_TERMINAL:
+        return isNode && !stderr && process.stderr.isTTY ? "1" : "0";
+      default:
+        return undefined;
+    }
+  }
+
   // ── Imports (`baml_host`) ──────────────────────────────────────────────
 
   #imports() {
@@ -1024,7 +1075,7 @@ export class BamlRuntime {
       },
       wall_time_ns() {
         self.stats.wall_time_ns++;
-        return BigInt(Date.now()) * 1000000n;
+        return wallTimeNs();
       },
       random_fill(ptr, len) {
         self.stats.random_fill++;
@@ -1053,13 +1104,37 @@ export class BamlRuntime {
         const op = optr >>> 0;
         const oc = ocap >>> 0;
         const key = decoder.decode(self.#u8().subarray(kp, kp + kl));
-        const value = Object.prototype.hasOwnProperty.call(self.#env, key)
-          ? self.#env[key]
-          : undefined;
-        if (value === undefined || value === null) return -1;
-        const bytes = typeof value === "string" ? encoder.encode(value) : value;
-        self.#u8().set(bytes.subarray(0, Math.min(bytes.length, oc)), op);
-        return bytes.length;
+        return self.#putValue(self.#env(key), op, oc);
+      },
+      host_fact(fact, optr, ocap) {
+        self.stats.host_fact++;
+        return self.#putValue(self.#hostFact(fact), optr >>> 0, ocap >>> 0);
+      },
+      stdin_read_line(op) {
+        self.stats.stdin_read_line++;
+        const stdin = self.#opts.stdin;
+        if (!stdin) return -1;
+        const id = op >>> 0;
+        const controller = new AbortController();
+        const entry = { kind: "stdin", abort: () => controller.abort() };
+        self.#ops.set(id, entry);
+        const finish = (status, data) => {
+          if (self.#ops.get(id) !== entry) return;
+          self.#ops.delete(id);
+          self.complete(id, status, data);
+        };
+        (async () => stdin.readLine({ signal: controller.signal }))().then(
+          (line) => finish(Status.End, line ?? new Uint8Array(0)),
+          (e) => finish(Status.Error, encoder.encode(e?.message ?? String(e))),
+        );
+        return 0;
+      },
+      stdin_cancel(op) {
+        self.stats.stdin_cancel++;
+        const id = op >>> 0;
+        const entry = self.#ops.get(id);
+        self.#ops.delete(id);
+        entry?.abort?.();
       },
       http_start(op, ptr, len) {
         self.stats.http_start++;

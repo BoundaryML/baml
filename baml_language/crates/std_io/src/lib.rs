@@ -47,13 +47,26 @@ impl crate::bindings::io::Rust for Natives {
     }
 }
 
+/// Decodes one line as read, dropping its `\n` or `\r\n`.
+fn decode_line(mut line: Vec<u8>) -> Result<String, String> {
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    String::from_utf8(line).map_err(|_| {
+        "Failed to read line from stdin: stream did not contain valid UTF-8".to_owned()
+    })
+}
+
 /// Standard I/O on the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
     use std::{
         collections::VecDeque,
         future::Future,
-        io::Write as _,
+        io::{BufRead as _, Write as _},
         pin::Pin,
         sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
         task::{Context, Poll, Waker},
@@ -180,6 +193,8 @@ mod os {
         }
 
         fn reader_loop(&self) {
+            // A line whose reader was cancelled, kept for the next one.
+            let mut unclaimed = Vec::new();
             loop {
                 let waiter = {
                     let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -194,27 +209,23 @@ mod os {
                     }
                 };
 
-                let mut line = String::new();
-                let res = std::io::stdin()
-                    .read_line(&mut line)
-                    .map(|_| {
-                        if line.ends_with('\n') {
-                            line.pop();
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                        }
-                        line
-                    })
-                    .map_err(|e| format!("Failed to read line from stdin: {e}"));
-
-                if !waiter.complete(res.clone()) {
-                    let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                    while let Some(next) = q.pop_front() {
-                        if next.complete(res.clone()) {
-                            break;
-                        }
-                    }
+                let mut line = std::mem::take(&mut unclaimed);
+                let read = if line.is_empty() {
+                    std::io::stdin().lock().read_until(b'\n', &mut line)
+                } else {
+                    Ok(line.len())
+                };
+                let res = match read {
+                    Ok(_) => super::decode_line(line.clone()),
+                    Err(e) => Err(format!("Failed to read line from stdin: {e}")),
+                };
+                if waiter.complete(res.clone()) {
+                    continue;
+                }
+                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                let claimed = std::iter::from_fn(|| q.pop_front()).any(|w| w.complete(res.clone()));
+                if !claimed {
+                    unclaimed = line;
                 }
             }
         }
@@ -254,12 +265,11 @@ mod os {
     }
 }
 
-/// On wasm, stdout/stderr go to the host's `write` import and `input` raises
-/// `HostUnavailable`.
-#[cfg(any(target_family = "wasm", test))]
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+/// Standard I/O through the wasm host. `input` raises `HostUnavailable` when the
+/// embedder supplies no standard input, as in a browser.
+#[cfg(target_family = "wasm")]
 mod web {
-    use baml_native_rt::host;
+    use baml_native_rt::host::{self, Status};
 
     use super::{IoPlatform, Stream};
 
@@ -274,20 +284,30 @@ mod web {
             host::write(fd, bytes);
         }
 
-        #[allow(clippy::unused_async)]
         async fn input(
-            _prompt: Option<String>,
+            prompt: Option<String>,
         ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>
         {
-            Err(crate::bindings::OwnedThrow::Panic(
-                crate::bindings::OwnedPanic::HostUnavailable(
-                    crate::bindings::panics::HostUnavailable::Owned {
-                        resource: "stdin".to_string(),
-                        message: "baml.io.input is not available in the WebAssembly runtime"
-                            .to_string(),
-                    },
-                ),
-            ))
+            let Some(mut op) = host::stdin_read_line() else {
+                return Err(crate::bindings::OwnedThrow::Panic(
+                    crate::bindings::OwnedPanic::HostUnavailable(
+                        crate::bindings::panics::HostUnavailable::Owned {
+                            resource: "stdin".to_string(),
+                            message: "baml.io.input is not available without a host stdin provider"
+                                .to_string(),
+                        },
+                    ),
+                ));
+            };
+            if let Some(p) = prompt {
+                Self::write_out(Stream::Stdout, p.as_bytes());
+            }
+            match op.next_message().await {
+                Some(msg) if msg.status == Status::End => super::decode_line(msg.data),
+                Some(msg) => Err(format!("Failed to read line from stdin: {}", msg.text())),
+                None => Err("Failed to read line from stdin: host closed operation".to_owned()),
+            }
+            .map_err(|message| crate::bindings::errors::Io::Owned { message }.into())
         }
     }
 }
@@ -308,6 +328,16 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.unpark();
         }
+    }
+
+    #[test]
+    fn lines_drop_only_their_terminator() {
+        let decode = |bytes: &[u8]| crate::decode_line(bytes.to_vec());
+        assert_eq!(decode(b"a\r\n").unwrap(), "a");
+        assert_eq!(decode(b"a\r\r\n").unwrap(), "a\r");
+        assert_eq!(decode(b"a\r").unwrap(), "a\r");
+        assert_eq!(decode(b"").unwrap(), "");
+        assert!(decode(b"\xff\n").is_err());
     }
 
     #[test]

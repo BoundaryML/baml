@@ -424,7 +424,7 @@ rust "std_sys" function argv() -> string[] throws never
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser).
-//rust:async
+//rust:allow_object_writes
 rust "std_sys" function pid() -> int throws never
 
 /// The program's working directory (the project directory for an embedded host).

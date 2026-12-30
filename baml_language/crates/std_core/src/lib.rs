@@ -107,19 +107,83 @@ fn hex_nibble(b: u8) -> Option<u8> {
 // `baml.path`
 // ============================================================================
 
-trait PathPlatform {
-    fn is_absolute(path: &str) -> bool;
-
-    async fn absolute(
-        path: String,
-        base: Option<String>,
-    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
+/// `Path::is_absolute`, which on wasm is always false because the target has no
+/// path rules of its own. Hosts of wasm programs use Unix paths.
+fn is_absolute(path: &Path) -> bool {
+    if cfg!(windows) {
+        path.is_absolute()
+    } else {
+        path.has_root()
+    }
 }
 
-#[cfg(not(target_family = "wasm"))]
-type Platform = os_path::Os;
-#[cfg(target_family = "wasm")]
-type Platform = web_path::Web;
+/// Makes `path` absolute without resolving symlinks, as `std::path::absolute`
+/// does. `.` components and repeated slashes are removed, `..` components, a
+/// trailing slash, and exactly two leading slashes are kept.
+#[cfg(windows)]
+async fn absolute_path(path: PathBuf) -> std::io::Result<PathBuf> {
+    std::path::absolute(path)
+}
+
+#[cfg(not(windows))]
+async fn absolute_path(path: PathBuf) -> std::io::Result<PathBuf> {
+    let path = if is_absolute(&path) {
+        path
+    } else {
+        Path::new(&baml_native_rt::host::current_dir().await?).join(path)
+    };
+    let text = path.to_string_lossy();
+    let mut out = String::with_capacity(text.len());
+    // A working directory without a root, such as `C:\dir` from a Windows host
+    // of a wasm program, stays as it is.
+    out.push_str(if text.starts_with("//") && !text.starts_with("///") {
+        "//"
+    } else if text.starts_with('/') {
+        "/"
+    } else {
+        ""
+    });
+    let mut separator = "";
+    for component in text.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        out.push_str(separator);
+        out.push_str(component);
+        separator = "/";
+    }
+    if text.ends_with('/') && !out.ends_with('/') {
+        out.push('/');
+    }
+    Ok(out.into())
+}
+
+/// Replaces a leading `~` component with the home directory, if there is one.
+fn expand_home(path: &str) -> std::io::Result<PathBuf> {
+    let Ok(rest) = Path::new(path).strip_prefix("~") else {
+        return Ok(path.into());
+    };
+    Ok(match baml_native_rt::host::home_dir()? {
+        Some(home) => Path::new(&home).join(rest),
+        None => path.into(),
+    })
+}
+
+async fn absolute(path: &str, base: Option<&str>) -> std::io::Result<String> {
+    let joined = Path::new(base.unwrap_or_default()).join(expand_home(path)?);
+    let absolute = if joined.as_os_str().is_empty() {
+        if base.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cannot make an empty path absolute",
+            ));
+        }
+        Path::new(&baml_native_rt::host::current_dir().await?).join("")
+    } else {
+        absolute_path(joined).await?
+    };
+    absolute
+        .into_os_string()
+        .into_string()
+        .map_err(|_| std::io::Error::other("Path is not valid UTF-8"))
+}
 
 impl crate::bindings::path::Rust for Natives {
     async fn join(parts: Vec<String>) -> String {
@@ -134,157 +198,28 @@ impl crate::bindings::path::Rust for Natives {
     }
 
     async fn is_absolute(path: String) -> bool {
-        Platform::is_absolute(&path)
+        is_absolute(Path::new(&path))
     }
 
     async fn _absolute(
         path: String,
         base: Option<String>,
     ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        Platform::absolute(path, base).await
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-mod os_path {
-    use std::path::{Path, PathBuf};
-
-    use super::PathPlatform;
-
-    pub(crate) struct Os;
-
-    impl PathPlatform for Os {
-        fn is_absolute(path: &str) -> bool {
-            Path::new(path).is_absolute()
-        }
-
-        #[allow(clippy::unused_async)]
-        async fn absolute(
-            path: String,
-            base: Option<String>,
-        ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>
-        {
-            let base_dir = match base {
-                Some(b) => PathBuf::from(b),
-                None => {
-                    std::env::current_dir().map_err(|e| crate::bindings::errors::Io::Owned {
-                        message: e.to_string(),
-                    })?
-                }
-            };
-            let mut expanded = PathBuf::from(&path);
-            if (expanded == Path::new("~") || expanded.starts_with("~/"))
-                && let Some(home) =
-                    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-            {
-                expanded =
-                    PathBuf::from(home).join(expanded.strip_prefix("~").unwrap_or(Path::new("")));
-            }
-            let abs = std::path::absolute(base_dir.join(expanded)).map_err(|e| {
+        absolute(&path, base.as_deref()).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::Unsupported {
+                crate::bindings::OwnedThrow::Panic(crate::bindings::OwnedPanic::HostUnavailable(
+                    crate::bindings::panics::HostUnavailable::Owned {
+                        resource: "filesystem".to_string(),
+                        message: format!("baml.path.absolute: {e}"),
+                    },
+                ))
+            } else {
                 crate::bindings::errors::Io::Owned {
                     message: e.to_string(),
                 }
-            })?;
-            abs.to_str().map(str::to_owned).ok_or_else(|| {
-                crate::bindings::errors::Io::Owned {
-                    message: "Path is not valid UTF-8".to_string(),
-                }
                 .into()
-            })
-        }
-    }
-}
-
-/// String-based `baml.path` helpers with the POSIX semantics of the native
-/// build, for the wasm runtime where `std::path` does not treat `/` as a root
-/// and the working directory comes from the host.
-#[cfg(any(target_family = "wasm", test))]
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-mod web_path {
-    use baml_native_rt::host::{self, Status, fs_proto};
-
-    use super::PathPlatform;
-
-    pub(crate) struct Web;
-
-    impl PathPlatform for Web {
-        fn is_absolute(path: &str) -> bool {
-            path.starts_with('/')
-        }
-
-        async fn absolute(
-            path: String,
-            base: Option<String>,
-        ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>
-        {
-            let env = |key| {
-                host::env_get(key).map_err(|e| {
-                    crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned {
-                        message: e.to_string(),
-                    })
-                })
-            };
-            let home = match env("HOME")? {
-                Some(bytes) => Some(bytes),
-                None => env("USERPROFILE")?,
             }
-            .and_then(|bytes| String::from_utf8(bytes).ok());
-
-            let cwd = match host::fs_op(fs_proto::CWD, &[]) {
-                Some(mut op) => match op.next_message().await {
-                    Some(msg) if msg.status == Status::End => {
-                        String::from_utf8(msg.data).unwrap_or_else(|_| "/".to_owned())
-                    }
-                    _ => "/".to_owned(),
-                },
-                None => "/".to_owned(),
-            };
-            Ok(absolute_with_env(
-                &path,
-                base.as_deref(),
-                &cwd,
-                home.as_deref(),
-            ))
-        }
-    }
-
-    /// Matches `std::path::absolute(base.join(path))` on POSIX: `~` expands
-    /// to `home`, `.` components and repeated slashes are removed, `..`
-    /// components and a trailing slash are kept. A relative `base` is taken
-    /// relative to `cwd`.
-    pub(crate) fn absolute_with_env(
-        path: &str,
-        base: Option<&str>,
-        cwd: &str,
-        home: Option<&str>,
-    ) -> String {
-        let expanded = match (home, path.strip_prefix('~')) {
-            (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
-                format!("{home}/{}", rest.trim_matches('/'))
-            }
-            _ => path.to_string(),
-        };
-        let mut full = String::new();
-        if !expanded.starts_with('/') {
-            let base = base.unwrap_or(cwd);
-            if !base.starts_with('/') {
-                full.push_str(cwd);
-                full.push('/');
-            }
-            full.push_str(base);
-            full.push('/');
-        }
-        full.push_str(&expanded);
-
-        let mut out = String::new();
-        for component in full.split('/').filter(|c| !c.is_empty() && *c != ".") {
-            out.push('/');
-            out.push_str(component);
-        }
-        if out.is_empty() || full.ends_with('/') {
-            out.push('/');
-        }
-        out
+        })
     }
 }
 
@@ -1009,6 +944,71 @@ mod tests {
         },
         from_rt_bigint, to_rt_bigint,
     };
+
+    /// `std::path::absolute` is the reference for the Unix rules, which wasm
+    /// programs share.
+    #[cfg(unix)]
+    #[test]
+    fn absolute_paths_match_std() {
+        use std::{
+            future::Future,
+            path::Path,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let absolute = |path: &str, base: Option<&str>| {
+            let mut fut = pin!(crate::absolute(path, base));
+            match fut.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(out) => out.map_err(|e| e.to_string()),
+                Poll::Pending => panic!("a native path needs no waiting"),
+            }
+        };
+        let cwd = std::env::current_dir().unwrap();
+        let paths = [
+            "",
+            ".",
+            "./",
+            "a",
+            "a/",
+            "a/.",
+            "a//b",
+            "./a/../b",
+            "..",
+            "/",
+            "//",
+            "///",
+            "//a/b",
+            "///a",
+            "/a/./b//c/",
+            "/..",
+            "a b/é",
+            "x~",
+            "~x",
+            "a/~",
+        ];
+        for base in [
+            None,
+            Some("/base"),
+            Some("/base/"),
+            Some("//net"),
+            Some("rel"),
+            Some(""),
+        ] {
+            for path in paths {
+                let joined = base.map_or(cwd.as_path(), Path::new).join(path);
+                let expected = std::path::absolute(joined)
+                    .map(|p| p.to_str().unwrap().to_owned())
+                    .map_err(|e| e.to_string());
+                assert_eq!(absolute(path, base), expected, "{path:?} on {base:?}");
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = home.to_str().unwrap().trim_end_matches('/').to_owned();
+            assert_eq!(absolute("~", Some("/b")).unwrap(), format!("{home}/"));
+            assert_eq!(absolute("~/a//b", None).unwrap(), format!("{home}/a/b"));
+        }
+    }
 
     #[test]
     fn bigint_math_and_parse() {

@@ -19,7 +19,8 @@ workspace = true
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 percent-encoding = { workspace = true }
-url = { workspace = true }
+serde = { workspace = true }
+url = { workspace = true, features = [ "serde" ] }
 
 [dev-dependencies]
 bex2_runtime = { workspace = true }
