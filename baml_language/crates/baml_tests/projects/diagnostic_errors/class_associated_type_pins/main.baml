@@ -64,3 +64,11 @@ interface Source {
 function valid(b: Box<int>, s: Source<Item = int>) -> int {
     0
 }
+
+// Two errors, one per pin, though the pattern is checked against each member
+// of the union.
+function two_pins_in_a_union(p: (Plain, int) | (Plain, string)) -> int {
+    match (p) {
+        (Plain<A = int, B = string> { x }, _) => x,
+    }
+}

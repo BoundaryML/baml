@@ -81,3 +81,19 @@ source: crates/baml_tests/src/generated_tests.rs
  55 │ function builtin(a: baml.iter.ArrayIterator<int, Item = int>) -> int {
     ·                     ────────────────────────────────────────
     ╰────
+
+  [type] E0002
+
+  × unresolved type: A
+    ╭─[main.baml:72:10]
+ 72 │         (Plain<A = int, B = string> { x }, _) => x,
+    ·          ────────────────────────────────
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: B
+    ╭─[main.baml:72:10]
+ 72 │         (Plain<A = int, B = string> { x }, _) => x,
+    ·          ────────────────────────────────
+    ╰────
