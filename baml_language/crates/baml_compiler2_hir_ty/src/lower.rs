@@ -2404,7 +2404,7 @@ pub fn function_generic_bounds<'db>(
 /// params, plus each generic param's declared bound. Associated types are
 /// not slots and contribute no env entries — a `Self.Member` projection
 /// reduces through the resolver, and the member's declared `extends` bound
-/// is consulted there (`assoc_bound_roots` / `realized_assoc_bound`). The
+/// is consulted there (`realized_assoc_bound`). The
 /// single env every interface-scoped lowering shares - member signatures
 /// via `function_generic_bounds`, required-method and field lowering, and
 /// associated-type bounds/defaults - so `Self.Member` projections resolve

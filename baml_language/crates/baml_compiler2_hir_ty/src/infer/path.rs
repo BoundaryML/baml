@@ -1387,12 +1387,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     pub(super) fn class_ref_for_ty(&self, ty: &Ty) -> Option<(ClassRef<'db>, Vec<Ty>)> {
-        if let Some((class, args)) = crate::method_resolution::receiver_class(&self.facts, ty, 8) {
-            return Some((DeclRef::Source(class), args));
-        }
-        let (qtn, args) = crate::method_resolution::external_class_for_type(&self.facts, ty, 8)?;
-        let class = mounted_class_loc(self.db, &qtn)?;
-        Some((DeclRef::External(class), args))
+        crate::method_resolution::receiver_class(self.db, &self.facts, ty)
     }
 
     /// A class's generic frame, wherever it is declared.

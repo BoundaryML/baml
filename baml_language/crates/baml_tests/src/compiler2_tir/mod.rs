@@ -14,6 +14,8 @@ mod inference;
 #[cfg(test)]
 mod list_map_spread;
 #[cfg(test)]
+mod member_lookup;
+#[cfg(test)]
 mod phase3a;
 mod phase3a_recursion;
 #[cfg(test)]

@@ -959,7 +959,7 @@ impl<'db> InferenceContext<'db> {
                 name,
                 true,
             )
-            .filter(|member| !member.is_method)
+            .filter(|member| member.method.is_none())
             .map(|member| self.reduced_for_pattern(&member.ty));
             match field_ty {
                 Some(field_ty) => {
