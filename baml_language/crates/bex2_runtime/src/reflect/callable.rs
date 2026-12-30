@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 use baml_type::{CallLayout, FunctionParamMode, Name, RealizedFunctionParamTy, RealizedTy};
 use bex2_abi::{
     OSWorker, PreparedCallArgs, TAG_OBJ_FUNCTION, value_as_raw_ptr, value_from_parts, value_layout,
+    write_out,
 };
 use bex2_heap_types::{
     BoundMethodObject, CalleeLayout, ClosureObject, FunctionIdentity, HostClosureObject, Object,
@@ -454,9 +455,7 @@ pub unsafe extern "C" fn reflect_signature(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let f_val = unsafe { arg_at(argv, 0) };
     let Ok(info) = extract_callable(w, f_val) else {
@@ -561,9 +560,7 @@ pub unsafe extern "C" fn reflect_signature(
     let sig_inst = alloc_instance_with_fields(w, sig_cls, &[], &sig_fields);
     w.pop_roots_to(mark);
 
-    if !out.is_null() {
-        unsafe { *out = sig_inst };
-    }
+    unsafe { write_out(out, sig_inst) };
 }
 
 // ============================================================================
@@ -744,14 +741,10 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     nta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let raw_fn = unsafe { ThinPtr::<RawFunctionObject>::from_addr(raw_nn) };
@@ -781,9 +774,7 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     }
     let val =
         unsafe { alloc_realized_fn_val(w, raw_fn.as_ref().entry, raw_fn, &type_args, bound_len) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Decodes a compact `CallLayout` byte blob (`baml_cranelift::reach::encode_call_layout`).
@@ -1156,9 +1147,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
     n_method_ta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_ty_val = value_from_parts(self_ty_hdr, self_ty_pay);
     let Some(self_ty) = read_type_ty(self_ty_val) else {
@@ -1209,9 +1198,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
     let expected_ta = usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
     if expected_ta == 0 {
         let val = unsafe { Value::object(TAG_OBJ_FUNCTION, raw_fn.cast::<Object>()) };
-        if !out.is_null() {
-            unsafe { *out = val };
-        }
+        unsafe { write_out(out, val) };
         return;
     }
 
@@ -1246,9 +1233,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
         )
     };
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Extracts the receiver's class/container type arguments (matching
@@ -1305,14 +1290,10 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     use_receiver_tas: u8,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let raw_fn = unsafe { ThinPtr::<RawFunctionObject>::from_addr(raw_nn) };
@@ -1365,9 +1346,7 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
         )
     };
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Resolves `Rvalue::MakeVirtualBoundMethod`: looks up `iface<iface_args>::method_idx`
@@ -1386,9 +1365,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     n_method_ta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let recv = value_from_parts(recv_hdr, recv_pay);
     let Some(self_ty) = value_concrete_ty(w, recv) else {
@@ -1474,9 +1451,7 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
         )
     };
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// `Rvalue::MakeGenericFunctionFromValue`: specializes a runtime callable value
@@ -1490,15 +1465,11 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
     nta: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let val = value_from_parts(val_hdr, val_pay);
     if nta == 0 || ta_ptr.is_null() {
-        if !out.is_null() {
-            unsafe { *out = val };
-        }
+        unsafe { write_out(out, val) };
         return;
     }
     let new_ta_slice = unsafe { std::slice::from_raw_parts(ta_ptr, nta) };
@@ -1622,7 +1593,5 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
     };
 
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }

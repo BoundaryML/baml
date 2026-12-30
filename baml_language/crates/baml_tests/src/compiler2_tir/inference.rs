@@ -12,7 +12,7 @@ use baml_compiler2_hir_ty::{
 use baml_type::{FunctionParamMode, Ty};
 use text_size::TextSize;
 
-use super::support::{expr_type_in_function, make_db, render_tir};
+use super::support::{expr_type_in_function, make_db, render_tir, tir_of};
 use crate::engine::TestDbExt;
 
 fn find_function_scope_id<'db>(
@@ -38,9 +38,7 @@ fn find_function_scope_id<'db>(
 
 #[test]
 fn literal_int() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> int { return 1; }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f() -> int { return 1; }"), @"
     function user.f() -> int throws never {
       { : never
         return 1 : 1
@@ -51,9 +49,7 @@ fn literal_int() {
 
 #[test]
 fn let_binding_widens() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> int { let x = 1; return x; }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f() -> int { let x = 1; return x; }"), @"
     function user.f() -> int throws never {
       { : never
         let x = 1 : 1 -> int
@@ -104,12 +100,9 @@ fn resolver_initializer_shadowing_uses_previous_binding() {
 
 #[test]
 fn class_field_access() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "class Foo { name: string }\nfunction f(x: Foo) -> string { return x.name; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("class Foo { name: string }\nfunction f(x: Foo) -> string { return x.name; }");
+    insta::assert_snapshot!(output, @"
     class user.Foo {
       name: string
     }
@@ -123,9 +116,7 @@ fn class_field_access() {
 
 #[test]
 fn type_mismatch() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> string { return 1; }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f() -> string { return 1; }"), @"
     function user.f() -> string throws never {
       { : never
         return 1 : 1
@@ -137,12 +128,9 @@ fn type_mismatch() {
 
 #[test]
 fn unresolved_field() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "class Foo { name: string }\nfunction f(x: Foo) -> string { return x.missing; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("class Foo { name: string }\nfunction f(x: Foo) -> string { return x.missing; }");
+    insta::assert_snapshot!(output, @"
     class user.Foo {
       name: string
     }
@@ -159,9 +147,7 @@ fn unresolved_field() {
 fn unresolved_field_chained_access() {
     // Test: in `data.inner.foo`, if `inner` doesn't exist on the class,
     // the squiggly should only cover "inner", not "data.inner".
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 class Data {
   name: string
@@ -170,7 +156,7 @@ function f(data: Data) -> string {
   return data.inner.foo;
 }",
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     class user.Data {
       name: string
     }
@@ -187,9 +173,7 @@ function f(data: Data) -> string {
 fn unresolved_field_span_should_narrow_to_member() {
     // Regression test: the diagnostic span for an unresolved member should cover
     // only the member name ("feelin"), not the entire expression ("user.Sentiment.feelin").
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 class Sentiment {
   feeling: string
@@ -198,7 +182,7 @@ function f(s: Sentiment) -> string {
   return s.feelin;
 }",
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     class user.Sentiment {
       feeling: string
     }
@@ -216,15 +200,13 @@ fn unresolved_dotted_root_span_should_narrow_to_root() {
     // B-539 regression: when the root of a dotted access (`o.value`) is an
     // unresolved name, the diagnostic should underline only `o`, not the whole
     // `o.value` expression.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 function f() -> string {
   return o.value;
 }",
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f() -> string throws never {
       { : never
         return o.value : !error
@@ -236,16 +218,12 @@ function f() -> string {
 
 #[test]
 fn unknown_field_access_uses_narrowing_diagnostic() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 function load(raw: unknown) -> string {
   return raw.email.to_lower_case();
 }",
     );
-
-    let output = render_tir(&db, file);
     assert!(
         output.contains("cannot access field `email` on `unknown`"),
         "expected unknown-specific field access diagnostic, got:\n{output}"
@@ -258,12 +236,7 @@ function load(raw: unknown) -> string {
 
 #[test]
 fn binary_op_int_add() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function f(a: int, b: int) -> int { return a + b; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f(a: int, b: int) -> int { return a + b; }"), @"
     function user.f(a: int, b: int) -> int throws never {
       { : never
         return a + b : int
@@ -274,12 +247,8 @@ fn binary_op_int_add() {
 
 #[test]
 fn if_else_joins_types() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function f(x: bool) -> int { return if (x) { 1 } else { 2 }; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output = tir_of("function f(x: bool) -> int { return if (x) { 1 } else { 2 }; }");
+    insta::assert_snapshot!(output, @"
     function user.f(x: bool) -> int throws never {
       { : never
         return : 1 | 2
@@ -302,12 +271,9 @@ fn if_else_joins_types() {
 
 #[test]
 fn enum_variant_resolution() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "enum Color { Red\nGreen\nBlue }\nfunction f() -> Color { return Color.Red; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("enum Color { Red\nGreen\nBlue }\nfunction f() -> Color { return Color.Red; }");
+    insta::assert_snapshot!(output, @"
     enum user.Color
     function user.f() -> user.Color throws never {
       { : never
@@ -319,12 +285,7 @@ fn enum_variant_resolution() {
 
 #[test]
 fn resolve_class_fields_query() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "class Point { x: int\ny: float\nlabel: string }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("class Point { x: int\ny: float\nlabel: string }"), @"
     class user.Point {
       x: int
       y: float
@@ -335,9 +296,7 @@ fn resolve_class_fields_query() {
 
 #[test]
 fn resolve_type_alias_query() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "type MyStr = string");
-    insta::assert_snapshot!(render_tir(&db, file), @"type user.MyStr = string");
+    insta::assert_snapshot!(tir_of("type MyStr = string"), @"type user.MyStr = string");
 }
 
 #[test]
@@ -346,9 +305,7 @@ fn class_field_bigint() {
     // `Ty::Bigint`, displayed as `bigint`.
     // Note: to_json returns `map<string, unknown>` for bigint until Phase 2
     // wires up the bigint.to_json() method.
-    let mut db = make_db();
-    let file = db.file("test.baml", "class Foo { x: bigint }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("class Foo { x: bigint }"), @"
     class user.Foo {
       x: bigint
     }
@@ -357,12 +314,9 @@ fn class_field_bigint() {
 
 #[test]
 fn two_functions_independent() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function ok() -> int { return 1; }\nfunction bad() -> string { return 42; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("function ok() -> int { return 1; }\nfunction bad() -> string { return 42; }");
+    insta::assert_snapshot!(output, @"
     function user.ok() -> int throws never {
       { : never
         return 1 : 1
@@ -381,13 +335,8 @@ fn two_functions_independent() {
 fn unresolved_path_after_valid_type() {
     // Test: when a path like `baml.media.Image.missing` fails, `missing` should be
     // reported as unresolved (not `Image`, which is a valid type in the media namespace).
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function f() -> int { return baml.media.Image.missing; }",
-    );
+    let output = tir_of("function f() -> int { return baml.media.Image.missing; }");
     // The error should mention `missing`, not `Image`
-    let output = render_tir(&db, file);
     assert!(
         output.contains("unresolved name: missing"),
         "Expected error to mention 'missing' as unresolved, got:\n{output}"
@@ -400,10 +349,7 @@ fn unresolved_path_after_valid_type() {
 
 #[test]
 fn io_input_requires_baml_prefix() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> string { io.input(\"x\") }");
-
-    let output = render_tir(&db, file);
+    let output = tir_of("function f() -> string { io.input(\"x\") }");
     assert!(
         output.contains("unresolved name: io"),
         "Expected bare io namespace to be rejected, got:\n{output}"
@@ -412,10 +358,7 @@ fn io_input_requires_baml_prefix() {
 
 #[test]
 fn env_builtin_calls_require_baml_prefix() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> string? { env.get(\"X\") }");
-
-    let output = render_tir(&db, file);
+    let output = tir_of("function f() -> string? { env.get(\"X\") }");
     assert!(
         output.contains("unresolved name: env"),
         "Expected bare env builtin call to be rejected, got:\n{output}"
@@ -883,9 +826,7 @@ fn map_indexed_by_int_key_is_rejected() {
 
 #[test]
 fn class_spread_requires_the_same_nominal_class_and_generic_arguments() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 class Left<T> { value: T }
 class Right<T> { value: T }
@@ -909,7 +850,6 @@ function wrong_type_argument() -> Left<int> {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(!tir.contains("cannot infer type parameter `T`"), "{tir}");
     assert!(
         !tir.contains("expected Wrapper<int, null>, got Wrapper<int, never>"),

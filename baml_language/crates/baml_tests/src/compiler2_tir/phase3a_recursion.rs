@@ -3,20 +3,7 @@
 //! Tests that invalid (unguarded) type alias cycles produce diagnostics,
 //! while valid recursive types (guarded by containers) are accepted.
 
-use super::support::{make_db, render_tir};
-use crate::engine::TestDbExt;
-
-fn render_labeled_cases(cases: &[(&str, &str)]) -> String {
-    cases
-        .iter()
-        .map(|(label, source)| {
-            let mut db = make_db();
-            let file = db.file("test.baml", source);
-            format!("=== {label} ===\n{}", render_tir(&db, file).trim_end())
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
+use super::support::render_labeled_cases;
 
 #[test]
 fn type_alias_unguarded_scc_matrix() {

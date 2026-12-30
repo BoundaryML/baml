@@ -5,11 +5,14 @@
 
 use std::{
     collections::BTreeMap,
+    convert::Infallible,
     fmt::Write as _,
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
 use anyhow::Result;
+use baml_bcu::mir::visit::MirVisitor;
 use baml_db::{
     CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
     baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::world_roots},
@@ -645,169 +648,10 @@ impl Stats {
                 _ => {}
             }
         }
+        let mut walk = StatsWalk { stats: self, body };
         for block in &body.blocks {
-            for statement in &block.statements {
-                match &statement.kind {
-                    StatementKind::Assign { value, .. } => self.rvalue(value),
-                    StatementKind::Intrinsic { op, args } => {
-                        *self.intrinsics.entry(intrinsic_name(*op)).or_default() += 1;
-                        let omitted = args.iter().filter(|arg| is_omitted(arg)).count();
-                        self.omitted += omitted;
-                        if omitted > 0 {
-                            self.intrinsics_with_omitted += 1;
-                        }
-                    }
-                    StatementKind::VirtualFieldStore {
-                        receiver, value, ..
-                    } => self.operands([receiver, value]),
-                    StatementKind::StoreGlobal { value, .. } => self.operands([value]),
-                    StatementKind::Drop(_)
-                    | StatementKind::FreshCell { .. }
-                    | StatementKind::Nop => {}
-                }
-            }
-            if let Some(terminator) = &block.terminator {
-                self.terminator(body, terminator);
-            }
+            let ControlFlow::Continue(()) = walk.visit_block(block);
         }
-    }
-
-    fn rvalue(&mut self, value: &Rvalue) {
-        match value {
-            Rvalue::Use(operand) => self.operands([operand]),
-            Rvalue::Narrow(operand) => {
-                self.narrows += 1;
-                self.operands([operand]);
-            }
-            Rvalue::Widen(operand) => {
-                self.widens += 1;
-                self.operands([operand]);
-            }
-            Rvalue::BinaryOp {
-                op,
-                kind,
-                left,
-                right,
-            } => {
-                if matches!(op, BinOp::Eq | BinOp::Ne) && (is_omitted(left) || is_omitted(right)) {
-                    self.omitted_compares += 1;
-                }
-                let name = op
-                    .typed_name(*kind)
-                    .map_or_else(|| format!("{kind} {op}"), str::to_string);
-                *self.binary_ops.entry(name).or_default() += 1;
-                self.operands([left, right]);
-            }
-            Rvalue::UnaryOp { op, operand } => {
-                *self.unary_ops.entry(op.to_string()).or_default() += 1;
-                self.operands([operand]);
-            }
-            Rvalue::Convert { from, to, operand } => {
-                *self
-                    .conversions
-                    .entry(format!("{from}_to_{to}"))
-                    .or_default() += 1;
-                self.operands([operand]);
-            }
-            Rvalue::IsType { operand, .. } if value.null_test().is_some() => {
-                self.null_tests += 1;
-                self.operands([operand]);
-            }
-            Rvalue::ConcatStrings(operands) | Rvalue::Array(_, operands) => {
-                self.operands(operands);
-            }
-            Rvalue::Map(_, _, entries) => {
-                for (key, value) in entries {
-                    self.operands([key, value]);
-                }
-            }
-            Rvalue::Aggregate { fields, .. } => self.operands(fields),
-            Rvalue::IsType { operand, .. }
-            | Rvalue::IsTypeTag { operand, .. }
-            | Rvalue::SatisfiesBound { ty: operand, .. }
-            | Rvalue::MakeBoundMethod {
-                receiver: operand, ..
-            }
-            | Rvalue::MakeVirtualBoundMethod {
-                receiver: operand, ..
-            }
-            | Rvalue::VirtualFieldAccess {
-                receiver: operand, ..
-            }
-            | Rvalue::MakeGenericFunctionFromValue { value: operand, .. } => {
-                self.operands([operand]);
-            }
-            Rvalue::MakeClosure { captures, .. } => self.operands(captures),
-            Rvalue::MakeVirtualFunction { type_args, .. } => {
-                self.make_virtual_function += 1;
-                self.operands(type_args);
-            }
-            Rvalue::Heap { args, .. } => {
-                self.operands(args);
-            }
-            Rvalue::TraceHookSettings { .. }
-            | Rvalue::Uint8Array(_)
-            | Rvalue::Discriminant(_)
-            | Rvalue::TypeTag(_)
-            | Rvalue::Len(_)
-            | Rvalue::IsOmitted(_)
-            | Rvalue::Take(_)
-            | Rvalue::MakeGenericFunction { .. }
-            | Rvalue::LoadType { .. }
-            | Rvalue::Site(_)
-            | Rvalue::PackageConst(_) => {}
-        }
-    }
-
-    fn terminator(&mut self, body: &MirFunctionBody, terminator: &Terminator) {
-        match terminator {
-            Terminator::VirtualCall {
-                args,
-                ntypeargs,
-                self_arg,
-                ..
-            } => {
-                let kind = args
-                    .get(ntypeargs + self_arg)
-                    .map_or("other", |operand| dispatch_kind(body, operand));
-                *self.virtual_calls.entry(kind).or_default() += 1;
-                self.operands(args);
-            }
-            Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
-                self.operands([callee]);
-                self.operands(args);
-            }
-            Terminator::Branch {
-                condition: operand, ..
-            }
-            | Terminator::NarrowBind {
-                source: operand, ..
-            }
-            | Terminator::Switch {
-                discriminant: operand,
-                ..
-            }
-            | Terminator::Spawn { plan: operand, .. }
-            | Terminator::Throw { value: operand } => self.operands([operand]),
-            Terminator::Rethrow { value, context } => self.operands([value, context]),
-            Terminator::HeapCall {
-                type_args, args, ..
-            } => {
-                self.operands(type_args);
-                self.operands(args);
-            }
-            Terminator::Goto { .. }
-            | Terminator::Return
-            | Terminator::Unreachable
-            | Terminator::Await { .. } => {}
-        }
-    }
-
-    fn operands<'o>(&mut self, operands: impl IntoIterator<Item = &'o Operand>) {
-        self.omitted += operands
-            .into_iter()
-            .filter(|operand| is_omitted(operand))
-            .count();
     }
 
     fn render(&self) -> String {
@@ -863,6 +707,86 @@ impl Stats {
             let _ = writeln!(text, "{label:<width$}  {count:>7}");
         }
         text
+    }
+}
+
+/// Counts what the blocks of `body` hold.
+struct StatsWalk<'a> {
+    stats: &'a mut Stats,
+    body: &'a MirFunctionBody,
+}
+
+impl MirVisitor<'_> for StatsWalk<'_> {
+    fn visit_statement_kind(&mut self, kind: &StatementKind) -> ControlFlow<Infallible> {
+        if let StatementKind::Intrinsic { op, args } = kind {
+            *self
+                .stats
+                .intrinsics
+                .entry(intrinsic_name(*op))
+                .or_default() += 1;
+            if args.iter().any(is_omitted) {
+                self.stats.intrinsics_with_omitted += 1;
+            }
+        }
+        self.super_statement_kind(kind)
+    }
+
+    fn visit_rvalue(&mut self, value: &Rvalue) -> ControlFlow<Infallible> {
+        let stats = &mut *self.stats;
+        match value {
+            Rvalue::Narrow(_) => stats.narrows += 1,
+            Rvalue::Widen(_) => stats.widens += 1,
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) && (is_omitted(left) || is_omitted(right)) {
+                    stats.omitted_compares += 1;
+                }
+                let name = op
+                    .typed_name(*kind)
+                    .map_or_else(|| format!("{kind} {op}"), str::to_string);
+                *stats.binary_ops.entry(name).or_default() += 1;
+            }
+            Rvalue::UnaryOp { op, .. } => {
+                *stats.unary_ops.entry(op.to_string()).or_default() += 1;
+            }
+            Rvalue::Convert { from, to, .. } => {
+                *stats
+                    .conversions
+                    .entry(format!("{from}_to_{to}"))
+                    .or_default() += 1;
+            }
+            Rvalue::IsType { .. } if value.null_test().is_some() => stats.null_tests += 1,
+            Rvalue::MakeVirtualFunction { .. } => stats.make_virtual_function += 1,
+            _ => {}
+        }
+        self.super_rvalue(value)
+    }
+
+    fn visit_terminator(&mut self, terminator: &Terminator) -> ControlFlow<Infallible> {
+        if let Terminator::VirtualCall {
+            args,
+            ntypeargs,
+            self_arg,
+            ..
+        } = terminator
+        {
+            let kind = args
+                .get(ntypeargs + self_arg)
+                .map_or("other", |operand| dispatch_kind(self.body, operand));
+            *self.stats.virtual_calls.entry(kind).or_default() += 1;
+        }
+        self.super_terminator(terminator)
+    }
+
+    fn visit_operand(&mut self, operand: &Operand) -> ControlFlow<Infallible> {
+        if is_omitted(operand) {
+            self.stats.omitted += 1;
+        }
+        ControlFlow::Continue(())
     }
 }
 
