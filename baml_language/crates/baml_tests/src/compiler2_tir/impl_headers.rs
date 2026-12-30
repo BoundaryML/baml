@@ -330,22 +330,21 @@ function call<T extends Only<{other}>>(x: T, other: {other}) -> bool throws neve
     );
 }
 
+/// The interface is at fault, so a block that overrides one of the two does
+/// not make it valid.
 #[test]
-fn defaults_that_select_each_other_are_an_error_unless_one_is_overridden() {
-    let source = |bindings: &str| {
-        format!(
-            r#"
-interface Conv<X> {{ type R }}
-interface Has requires Conv<Self.A>, Conv<Self.B> {{
+fn defaults_that_select_each_other_are_an_error() {
+    let rejected = messages(
+        r#"
+interface Conv<X> { type R }
+interface Has requires Conv<Self.A>, Conv<Self.B> {
     type A = (Self as Conv<Self.B>).R[]
     type B = (Self as Conv<Self.A>).R[]
-}}
-implement<X> Conv<X> for int {{ type R = X }}
-implement Has for int {{ {bindings} }}
-"#
-        )
-    };
-    let rejected = messages(&source(""));
+}
+implement<X> Conv<X> for int { type R = X }
+implement Has for int { type B = int }
+"#,
+    );
     assert_eq!(rejected.len(), 2, "{rejected:#?}");
     for (message, name) in rejected.iter().zip(["A", "B"]) {
         assert!(
@@ -355,7 +354,6 @@ implement Has for int {{ {bindings} }}
             "{rejected:#?}"
         );
     }
-    assert_eq!(messages(&source("type B = int")), [] as [String; 0]);
 }
 
 /// An associated type's default may name its own interface as long as the
