@@ -2610,26 +2610,34 @@ fn bridge_add_and_build_package_selector_e2e() {
 /// (`(T as Source).Item`) decodes as the type that `T` picks: the class
 /// instance is built, and a value of another type is rejected. Covers the
 /// projection as the whole field and nested in a list, a map, and a union.
+///
+/// The programs avoid `match` and `is`: those link the type algebra on their
+/// own, which would hide a projection that fails to ask for it.
 #[test]
 fn build_wasm_decodes_associated_type_fields_e2e() {
     if !wasm_e2e_ready() {
         return;
     }
     let user = r#"{"name":"Ada"}"#;
-    // (field type, how `show` reads the user, how the JSON wraps a value)
+    // (field type, body of `show`, how the JSON wraps a value)
     let cases: [(&str, &str, &str, &str); 4] = [
-        ("(T as Source).Item", "page.first", "", ""),
-        ("((T as Source).Item)[]", "page.first[0]", "[", "]"),
+        ("(T as Source).Item", "page.first.name", "", ""),
+        ("((T as Source).Item)[]", "page.first[0].name", "[", "]"),
         (
             "map<string, (T as Source).Item>",
-            r#"page.first["k"]"#,
+            r#"page.first["k"].name"#,
             r#"{"k":"#,
             "}",
         ),
-        ("(T as Source).Item | null", "page.first", "", ""),
+        (
+            "(T as Source).Item | null",
+            r#"page.first?.name ?? "none""#,
+            "",
+            "",
+        ),
     ];
     let tmp = tempfile::tempdir().expect("tempdir");
-    for (i, (field_ty, read, open, close)) in cases.into_iter().enumerate() {
+    for (i, (field_ty, show_body, open, close)) in cases.into_iter().enumerate() {
         let src = tmp.path().join(format!("app{i}.baml"));
         let program = r#"
 interface Source {
@@ -2652,19 +2660,12 @@ class Page<T extends Source> {
     first: FIELD_TY,
 }
 
-function kind(v: unknown) -> string {
-    match (v) {
-        let u: User => `User ${u.name}`,
-        _ => "not a User",
-    }
-}
-
 function show(page: Page<Users>) -> string {
-    kind(READ)
+    SHOW
 }
 "#
         .replace("FIELD_TY", field_ty)
-        .replace("READ", read);
+        .replace("SHOW", show_body);
         std::fs::write(&src, program).expect("write app.baml");
         let out_base = tmp.path().join(format!("app{i}"));
         let built = baml_cli_cmd()
@@ -2691,7 +2692,7 @@ function show(page: Page<Users>) -> string {
         let good = show(user);
         assert_eq!(
             String::from_utf8_lossy(&good.stdout).trim(),
-            "User Ada",
+            "Ada",
             "`{field_ty}`: stderr: {}",
             String::from_utf8_lossy(&good.stderr)
         );
