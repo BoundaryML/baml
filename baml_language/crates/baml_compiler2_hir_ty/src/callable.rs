@@ -42,10 +42,44 @@ fn callable_throws_cycle_initial<'db>(
     CallableThrows(baml_type::Ty::Never)
 }
 
+fn callable_throws_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    cycle: &salsa::Cycle<'_>,
+    last: &CallableThrows,
+    throws: CallableThrows,
+    _function: FunctionLoc<'db>,
+) -> CallableThrows {
+    CallableThrows(settle_throws(cycle, &last.0, throws.0))
+}
+
+/// What a recursive function throws after one more iteration of the
+/// signature/throws/inference fixpoint. A function that wraps what its own
+/// call threw (`f() catch (e) { _ => throw [e] }`) throws ever larger types,
+/// which only `unknown` bounds.
+pub(crate) fn settle_throws(
+    cycle: &salsa::Cycle<'_>,
+    last: &baml_type::Ty,
+    throws: baml_type::Ty,
+) -> baml_type::Ty {
+    /// Short of the 200 iterations salsa allows a fixpoint.
+    const MAX_ITERATIONS: u32 = 150;
+    if matches!(last, baml_type::Ty::Unknown)
+        || cycle.iteration() >= MAX_ITERATIONS
+        || crate::facts::node_count(&throws) > crate::facts::MAX_PLAIN_TY_NODES
+    {
+        return baml_type::Ty::Unknown;
+    }
+    throws
+}
+
 /// What `function` throws: the declared clause when written, else the
 /// union its body's effect channel infers. Mutual recursion iterates to
 /// fixpoint from `never`.
-#[salsa::tracked(returns(clone), cycle_initial = callable_throws_cycle_initial)]
+#[salsa::tracked(
+    returns(clone),
+    cycle_initial = callable_throws_cycle_initial,
+    cycle_fn = callable_throws_settle
+)]
 pub fn callable_throws<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,

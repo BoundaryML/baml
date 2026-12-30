@@ -15,7 +15,7 @@ use baml_type::{
     DeclName, Freshness, Literal, Name,
     interned::{ClosedTy, InferTy, Ty},
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::render::{Spell, Viewpoint};
 
@@ -189,7 +189,10 @@ pub struct MatchReport {
 
 /// Judges the unguarded arms of a match on a value of type `scrutinee`.
 pub fn check_match(cx: &dyn PatCtx, arms: &[DPat], scrutinee: &Ty) -> MatchReport {
-    let mut useful = vec![false; arms.len()];
+    let mut run = Run {
+        useful: vec![false; arms.len()],
+        checked: FxHashMap::default(),
+    };
     let mut missing = Vec::new();
     // With no value to match, nothing is missing and no arm is reached.
     if is_inhabited(cx, scrutinee) {
@@ -198,14 +201,14 @@ pub fn check_match(cx: &dyn PatCtx, arms: &[DPat], scrutinee: &Ty) -> MatchRepor
             let pats = vec![pat];
             Row { arm, pats }.push_to(&mut rows);
         }
-        missing = check_matrix(cx, std::slice::from_ref(scrutinee), rows, &mut useful)
+        missing = check_matrix(cx, std::slice::from_ref(scrutinee), rows, &mut run)
             .into_iter()
             .flatten()
             .collect();
     }
     MatchReport {
         missing,
-        unreachable: (0..arms.len()).filter(|&arm| !useful[arm]).collect(),
+        unreachable: (0..arms.len()).filter(|&arm| !run.useful[arm]).collect(),
     }
 }
 
@@ -294,6 +297,12 @@ impl<'p> Row<'p> {
         }
     }
 
+    /// The row's patterns by address, `None` for a wildcard.
+    fn identity(&self) -> Vec<Option<*const DPat>> {
+        let address = |pat: &&DPat| (!matches!(pat, DPat::Wildcard)).then_some(&raw const **pat);
+        self.pats.iter().map(address).collect()
+    }
+
     /// The row with its head replaced by `fields`.
     fn with_head(&self, mut fields: Vec<&'p DPat>) -> Row<'p> {
         fields.extend_from_slice(&self.pats[1..]);
@@ -304,6 +313,24 @@ impl<'p> Row<'p> {
     }
 }
 
+/// The state of one match's check.
+struct Run {
+    /// The arms found to match some value first.
+    useful: Vec<bool>,
+    /// What each matrix checked so far misses. Heads that rows do not tell
+    /// apart leave the same matrix, and checking it once for each would
+    /// double the work at every column.
+    checked: FxHashMap<Matrix, Vec<Vec<Witness>>>,
+}
+
+/// A matrix by identity: its columns, and each row's arm and patterns.
+type Matrix = (Vec<Ty>, Vec<(usize, Vec<Option<*const DPat>>)>);
+
+/// How many missing cases a match reports. A match on several fields misses
+/// a product of their cases, which nobody reads to the end:
+/// a list this long is cut there.
+pub(crate) const MAX_MISSING: usize = 100;
+
 /// The values of `cols` that no row matches, each as one witness per column
 /// in REVERSE column order. Marks the arm of every row that is the first to
 /// match some value.
@@ -311,12 +338,12 @@ fn check_matrix(
     cx: &dyn PatCtx,
     cols: &[Ty],
     mut rows: Vec<Row<'_>>,
-    useful: &mut [bool],
+    run: &mut Run,
 ) -> Vec<Vec<Witness>> {
     let Some((col, later_cols)) = cols.split_first() else {
         return match rows.first() {
             Some(row) => {
-                useful[row.arm] = true;
+                run.useful[row.arm] = true;
                 Vec::new()
             }
             None => vec![Vec::new()],
@@ -327,8 +354,15 @@ fn check_matrix(
         && cols.iter().all(|col| is_inhabited(cx, col))
     {
         // It takes everything, and leaves nothing for the rows after it.
-        useful[first.arm] = true;
+        run.useful[first.arm] = true;
         return Vec::new();
+    }
+    let matrix = (
+        cols.to_vec(),
+        rows.iter().map(|row| (row.arm, row.identity())).collect(),
+    );
+    if let Some(missing) = run.checked.get(&matrix) {
+        return missing.clone();
     }
     let members = cx.members(col);
     // A list, a class and so on is split by what it holds, a union by member.
@@ -354,13 +388,13 @@ fn check_matrix(
 
     let mut missing = Vec::new();
     for case in &split.alphabet {
-        missing.extend(check_case(cx, case, None, later_cols, &rows, useful));
+        missing.extend(check_case(cx, case, None, later_cols, &rows, run));
     }
     for (case, places) in &split.undecided {
         for place in places {
             let within = place.map(|index| &split.alphabet[index]);
             // What is missing here is missing from the alphabet too.
-            check_case(cx, case, within, later_cols, &rows, useful);
+            check_case(cx, case, within, later_cols, &rows, run);
         }
     }
     if !split.rest.is_empty() {
@@ -370,7 +404,7 @@ fn check_matrix(
                 row.with_head(Vec::new()).push_to(&mut sub_rows);
             }
         }
-        let sub_missing = check_matrix(cx, later_cols, sub_rows, useful);
+        let sub_missing = check_matrix(cx, later_cols, sub_rows, run);
         for head in &split.rest {
             missing.extend(sub_missing.iter().map(|witness| {
                 let mut witness = witness.clone();
@@ -379,6 +413,8 @@ fn check_matrix(
             }));
         }
     }
+    missing.truncate(MAX_MISSING);
+    run.checked.insert(matrix, missing.clone());
     missing
 }
 
@@ -390,7 +426,7 @@ fn check_case(
     within: Option<&Case>,
     later_cols: &[Ty],
     rows: &[Row<'_>],
-    useful: &mut [bool],
+    run: &mut Run,
 ) -> Vec<Vec<Witness>> {
     let arity = case.fields.len();
     let cols = [&case.fields, later_cols].concat();
@@ -403,7 +439,7 @@ fn check_case(
             row.with_head(fields).push_to(&mut sub_rows);
         }
     }
-    let mut missing = check_matrix(cx, &cols, sub_rows, useful);
+    let mut missing = check_matrix(cx, &cols, sub_rows, run);
     for witness in &mut missing {
         let fields = witness.split_off(witness.len() - arity);
         witness.push(Witness {
@@ -1282,6 +1318,29 @@ mod tests {
                 "OptionalPair { a: _, b: true }",
                 "OptionalPair { a: _, b: null }",
             ]);
+    }
+
+    /// A half-written match on many fields misses exponentially many cases.
+    /// The check stays linear in the fields, and the report is cut.
+    #[test]
+    fn many_optional_fields_report_a_bounded_list() {
+        const FIELDS: usize = 40;
+        let mut cx = TestCx::new();
+        let wide = cx.class("Wide", vec![opt_of(&bool_ty()); FIELDS]);
+        let arms: Vec<DPat> = (0..FIELDS)
+            .map(|named| {
+                wide.pat((0..FIELDS).map(|field| {
+                    if field == named {
+                        test(bool_lit(true))
+                    } else {
+                        any()
+                    }
+                }))
+            })
+            .collect();
+        let verdict = cx.check(&wide.ty, &arms);
+        assert_eq!(verdict.missing.len(), MAX_MISSING);
+        assert!(verdict.unreachable.is_empty());
     }
 
     /// Port of `test_empty`, over `Result<bool, !>`: a variant with a `never`

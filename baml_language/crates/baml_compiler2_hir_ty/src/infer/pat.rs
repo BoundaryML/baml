@@ -234,11 +234,14 @@ impl<'db> InferenceContext<'db> {
         }
         if !report.missing.is_empty() {
             let viewpoint = self.viewpoint();
-            let missing = report
+            let mut missing: Vec<String> = report
                 .missing
                 .iter()
                 .map(|witness| witness.render(self, &viewpoint))
                 .collect();
+            if missing.len() == crate::exhaustiveness::MAX_MISSING {
+                missing.push("...".to_string());
+            }
             self.report(PendingDiag::NonExhaustiveMatch {
                 expr: match_expr,
                 scrutinee: scrut,

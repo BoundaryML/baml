@@ -2045,7 +2045,11 @@ fn signature_lower_ctx<'db>(
 
 /// The signature firewall: a body edit that leaves the signature unchanged
 /// cuts off every caller's re-inference.
-#[salsa::tracked(returns(ref), cycle_initial = function_signature_cycle_initial)]
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = function_signature_cycle_initial,
+    cycle_fn = function_signature_settle
+)]
 pub fn function_signature<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -2067,6 +2071,17 @@ fn function_signature_cycle_initial<'db>(
     function: FunctionLoc<'db>,
 ) -> FunctionSignature {
     lower_function_signature(db, function, baml_type::Ty::never)
+}
+
+fn function_signature_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    cycle: &salsa::Cycle<'_>,
+    last: &FunctionSignature,
+    mut signature: FunctionSignature,
+    _function: FunctionLoc<'db>,
+) -> FunctionSignature {
+    signature.throws = crate::callable::settle_throws(cycle, &last.throws, signature.throws);
+    signature
 }
 
 /// Lowers a signature; an open `throws` clause (a `_` member, or none

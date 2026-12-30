@@ -111,3 +111,44 @@ test "a generic default method through default gets its own type arguments" {
     assert.equal(k.written("k"), dmv_expected<DmvKeyed<int>, float>());
     assert.equal(k.as_value("k"), dmv_expected<DmvKeyed<int>, int>())
 }
+
+// `default` in a lambda is the enclosing method's `self`, captured. A field
+// read through it is the interface's, wherever the class links it.
+class DmvPoint { x: int, ys: int[] }
+
+interface DmvNamed {
+    tag: string
+    at: DmvPoint
+    function label(self) -> string throws never { "default " + self.tag }
+    function place(self) -> string throws never
+}
+
+class DmvLinked {
+    n: string
+    tag: int
+    point: DmvPoint
+    implements DmvNamed {
+        tag as n
+        at as point
+        function label(self) -> string throws never {
+            let outer = () -> string {
+                let inner = () -> string {
+                    let m = default.label;
+                    m() + ", " + default.label() + ", " + default.tag
+                };
+                inner()
+            };
+            outer()
+        }
+        function place(self) -> string throws never {
+            let x = () -> int { default.at.x };
+            `${x()} ${default.at.x} ${default.at.ys.length()} ${default.tag}`
+        }
+    }
+}
+
+test "default in a nested lambda delegates and reads interface fields" {
+    let l = DmvLinked { n: "n", tag: 1, point: DmvPoint { x: 4, ys: [1] } };
+    assert.equal(l.label(), "default n, default n, n");
+    assert.equal(l.place(), "4 4 1 n")
+}
