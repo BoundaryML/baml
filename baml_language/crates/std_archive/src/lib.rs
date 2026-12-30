@@ -30,9 +30,7 @@ use crate::bindings::{OwnedThrow, archive::Format, errors::Io};
 pub struct Natives;
 
 trait ArchivePlatform {
-    /// Optional cap on cumulative path-trie metadata memory.
     const MAX_PATH_METADATA_BYTES: Option<usize>;
-    /// Optional cap on total expanded bytes read into memory.
     const MAX_EXPANDED_BYTES: Option<usize>;
 
     type TarReader<'a>: Read + 'a;
@@ -163,8 +161,6 @@ impl ArchivePaths {
     }
 }
 
-/// Rejects duplicate names and file/directory conflicts, including implicit parents.
-/// Returns `(normalized_path, trie_node_id)`.
 pub(crate) fn unique_archive_path_with_node(
     path: &Path,
     is_directory: bool,
@@ -221,7 +217,6 @@ pub(crate) fn unique_archive_path_with_node(
         }
     }
 
-    // Reached an existing node (including root node `0` when `parts.is_empty()`).
     match seen.nodes[cur].kind {
         PathNodeKind::ExplicitDir | PathNodeKind::File => {
             Err(format!("Duplicate archive path: {}", path.display()))
@@ -236,7 +231,6 @@ pub(crate) fn unique_archive_path_with_node(
     }
 }
 
-/// Rejects duplicate names and file/directory conflicts, including implicit parents.
 pub(crate) fn unique_archive_path(
     path: &Path,
     is_directory: bool,

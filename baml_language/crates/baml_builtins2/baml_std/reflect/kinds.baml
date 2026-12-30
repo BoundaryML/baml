@@ -18,8 +18,6 @@ class Class {
         Class._new(name, root._as_type_map(fields), implementations)
     }
 
-    /// (internal) Internal native backing `new`; all arguments have been
-    /// materialized and every field type is a `type` value.
     //rust:allow_object_writes
     rust function _new(
         name: string,
@@ -54,8 +52,6 @@ class Class {
         Class._extends<I>(name, root._as_type_map(fields))
     }
 
-    /// (internal) Internal native backing `extends`; every field type is a
-    /// `type` value.
     //rust:allow_object_writes
     rust function _extends<I>(name: string, fields: map<string, root.Type>) -> root.Class
         throws root.errors.CompilationError
@@ -119,7 +115,6 @@ class Class {
     rust function instantiate<T>(fields: map<string, unknown>) -> T
         throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -138,11 +133,9 @@ class Class {
     /// True iff this class carries a tag of class `T`. Allocates nothing.
     //rust:allow_object_writes
     rust function has_tag<T extends root.ClassTag>(self) -> bool throws never
-    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
     rust function _tag_builder<T extends root.ClassTag>(self) -> (() -> T throws never)?
         throws never
-    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes
     rust function _tag_builders(self) -> (() -> root.ClassTag throws never)[] throws never
     /// Returns a fresh instance of tag `T` attached to this class, or `null`.
@@ -188,12 +181,8 @@ class Class {
 /// An uninstantiated generic class declaration (e.g. `Box<T>` obtained from
 /// `reflect.Package` without type arguments). Users never construct this class.
 class GenericClass {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -222,11 +211,9 @@ class GenericClass {
     /// True iff this class carries a tag of class `T`. Allocates nothing.
     //rust:allow_object_writes
     rust function has_tag<T extends root.ClassTag>(self) -> bool throws never
-    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
     rust function _tag_builder<T extends root.ClassTag>(self) -> (() -> T throws never)?
         throws never
-    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes
     rust function _tag_builders(self) -> (() -> root.ClassTag throws never)[] throws never
     /// Returns a fresh instance of tag `T` attached to this class, or `null`.
@@ -253,9 +240,6 @@ class GenericClass {
 
 /// An enum-kind view of a `type` value. Users never construct this class.
 class Enum {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
     /// Construct one enum row for `reflect.Enum.new`.
@@ -308,7 +292,6 @@ class Enum {
     //rust:allow_object_writes
     rust function value_of<T>(name: string) -> T throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -326,10 +309,8 @@ class Enum {
     /// True iff this enum carries a tag of class `T`. Allocates nothing.
     //rust:allow_object_writes
     rust function has_tag<T extends root.EnumTag>(self) -> bool throws never
-    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
     rust function _tag_builder<T extends root.EnumTag>(self) -> (() -> T throws never)? throws never
-    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes
     rust function _tag_builders(self) -> (() -> root.EnumTag throws never)[] throws never
     /// Returns a fresh instance of tag `T` attached to this enum, or `null`.
@@ -358,12 +339,8 @@ class Enum {
 /// A single-enum-variant-kind view of a `type` value (e.g. `Color.Red`).
 /// Users never construct this class.
 class EnumVariant {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -388,9 +365,6 @@ class EnumVariant {
 
 /// A union-kind view of a `type` value. Users never construct this class.
 class Union {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
     /// Constructs the canonical union of `types`.
@@ -402,12 +376,9 @@ class Union {
         Union._new(root._as_types(types))
     }
 
-    /// (internal) Internal native backing `new`; every member is a `type`
-    /// value.
     //rust:allow_object_writes
     rust function _new(types: root.Type[]) -> root.Union throws root.errors.CompilationError
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -423,16 +394,12 @@ class Union {
 
 /// A literal-kind view of a `type` value. Users never construct this class.
 class Literal {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
     /// Constructs the literal type matching exactly a string, int, bigint, or bool value.
     //rust:allow_object_writes
     rust function new(value: string | int | bigint | bool) -> root.Literal throws never
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -449,12 +416,8 @@ class Literal {
 
 /// An array-kind view of a `type` value. Users never construct this class.
 class Array {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -470,9 +433,6 @@ class Array {
 
 /// A map-kind view of a `type` value. Users never construct this class.
 class Map {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
     /// Constructs the map type `map<key, value>`.
@@ -480,11 +440,9 @@ class Map {
         Map._new(key.as_type(), value.as_type())
     }
 
-    /// (internal) Internal native backing `new`; both types are `type` values.
     //rust:allow_object_writes
     rust function _new(key: root.Type, value: root.Type) -> root.Map throws never
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -503,9 +461,6 @@ class Map {
 
 /// An interface-kind view of a `type` value. Users never construct this class.
 class Interface {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
     /// Start a structural witness for a static interface.
@@ -513,7 +468,6 @@ class Interface {
     rust function implementation<I>() -> root.interface.Implementation
         throws root.errors.CompilationError
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -544,12 +498,8 @@ class Interface {
 /// interface with unbound type parameters or unpinned associated types
 /// obtained from `reflect.Package`). Users never construct this class.
 class GenericInterface {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -575,12 +525,8 @@ class GenericInterface {
 
 /// A primitive-kind view of a `type` value. Users never construct this class.
 class Primitive {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -596,12 +542,8 @@ class Primitive {
 
 /// A function-kind view of a `type` value.
 class Function {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -638,7 +580,6 @@ class Tuple {
     rust function get_element(value: unknown, index: int) -> unknown
         throws root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
@@ -653,12 +594,8 @@ class Tuple {
 
 /// A type-alias-kind view of a `type` value. Users never construct this class.
 class TypeAlias {
-    /// The wrapped `type` value. Private by invariant: reflection natives are
-    /// its only readers, and each kind method panics if the held type no longer
-    /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// (internal) The Rust implementation of `as_type`.
     //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 

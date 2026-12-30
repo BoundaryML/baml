@@ -1,27 +1,3 @@
-// root.ResponsesClient — one model turn against the OpenAI Responses API.
-//
-// The wire is modeled as typed BAML classes on BOTH sides (PLAN §1.5): a typed
-// request (`OaResponsesRequest` and its item/part/tool unions), typed response
-// envelopes whose fields are optional wherever the API may omit them, and typed
-// SSE event classes. `baml.json.json` appears only where the shape is genuinely
-// the caller's: a tool's `parameters` (an arbitrary JSON Schema), the
-// `request_body` passthrough, and the `args` of a `${cache(args)}` in the
-// prompt, carried as written onto a content part. All three are applied to the
-// SERIALIZED body, after the typed layer's null-prune, so none of them is
-// rewritten.
-//
-// Output mode is SAP (the schema rides in the prompt text, tools are native);
-// `text.format` is deliberately never set — see the research report's G15.
-
-// ---------------------------------------------------------------------------
-// Request — content parts.
-//
-// Role decides the text part's type: assistant content is `output_text`,
-// everything else is `input_text`. Media is user-only, and each kind has its
-// own part shape (`input_audio` nests `data`/`format` under an `input_audio`
-// object — the Responses API's own shape, which is what the engine sends and
-// what sys_llm got wrong by flattening them onto the part).
-
 class OaInputText {
     type: string,
     text: string,
@@ -36,7 +12,6 @@ class OaInputImage {
     type: string,
     image_url: string?,
     file_id: string?,
-    // "low" | "high" | "auto" | "original"; the API's own default is "auto".
     detail: string?,
 }
 
@@ -60,10 +35,6 @@ class OaInputFile {
 
 type OaInputPart = OaInputText | OaOutputText | OaInputImage | OaInputAudio | OaInputFile;
 
-// ---------------------------------------------------------------------------
-// Request — input items. The `input` array mixes chat messages with the
-// function-call replay items the journal lowers to.
-
 class OaMessageItem {
     role: string,
     content: OaInputPart[],
@@ -76,8 +47,6 @@ class OaFunctionCallItem {
     arguments: string,
 }
 
-/// `output` is the plain string for a text-only result and a list of input
-/// parts (text, image, file) when the result carries media.
 class OaFunctionCallOutputItem {
     type: string,
     call_id: string,
@@ -86,27 +55,20 @@ class OaFunctionCallOutputItem {
 
 type OaInputItem = OaMessageItem | OaFunctionCallItem | OaFunctionCallOutputItem;
 
-// ---------------------------------------------------------------------------
-// Request — tools and parameters.
-
 class OaFunctionTool {
     type: string,
     name: string,
     description: string,
-    // An arbitrary JSON Schema object: the one genuinely open-ended field.
     parameters: baml.json.json,
     strict: bool,
 }
 
-/// A provider-side tool the request only names, e.g. `{"type":"image_generation"}`.
 class OaBuiltinTool {
     type: string,
 }
 
 type OaTool = OaFunctionTool | OaBuiltinTool;
 
-/// `tool_choice` is either a mode string ("auto"/"none"/"required") or an object
-/// naming one tool.
 class OaToolChoiceObject {
     type: string,
 }
@@ -116,19 +78,15 @@ class OaReasoningParams {
     summary: string?,
 }
 
-/// `text.verbosity`, and `text.format` when the client sends Structured
-/// Outputs (`ResponsesClient.structured_output`).
 class OaTextParams {
     verbosity: string?,
     format: OaTextFormat?,
 }
 
-/// `text.format`: `{"type": "json_schema", "name", "strict", "schema"}`.
 class OaTextFormat {
     type: string,
     name: string,
     strict: bool,
-    // The strict JSON Schema of the output type (`StructuredOutput.schema`).
     schema: baml.json.json,
 }
 
@@ -147,11 +105,6 @@ class OaResponsesRequest {
     tool_choice: (string | OaToolChoiceObject)?,
 }
 
-// ---------------------------------------------------------------------------
-// Response envelopes. `from_string` ignores unknown fields, and every field the
-// API may omit is optional — a missing `usage.input_tokens` must not turn a
-// good response into ai.errors.InvalidResponse.
-
 class OaContentPart {
     type: string?,
     text: string?,
@@ -162,16 +115,12 @@ class OaOutputItem {
     type: string,
     id: string?,
     status: string?,
-    // function_call
     call_id: string?,
     name: string?,
     arguments: string?,
-    // message / reasoning
     content: OaContentPart[]?,
     summary: OaContentPart[]?,
-    // message: "commentary" or "final_answer" on models that split an answer
     phase: string?,
-    // image_generation_call
     result: string?,
     revised_prompt: string?,
     output_format: string?,
@@ -216,9 +165,6 @@ class OaResponse {
     incomplete_details: OaIncompleteDetails?,
     error: OaErrorBody?,
 }
-
-// ---------------------------------------------------------------------------
-// Serialization helpers.
 
 /// (internal) Drop every null-valued map entry, recursively. The typed request classes
 /// declare optional fields for everything the provider treats as absent, and
@@ -297,7 +243,6 @@ function _restore_tool_schemas(body: baml.json.json, tools: OaTool[]?) -> baml.j
     body
 }
 
-/// (internal) Percent-encode one query-string component (RFC 3986 unreserved set kept).
 function _percent_encode(raw: string) -> string {
     let out = "";
     for (let byte in raw.to_utf8().to_array()) {
@@ -317,11 +262,6 @@ function _percent_encode(raw: string) -> string {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Prompt lowering.
-
-/// (internal) The filename an `input_file` part carries. The API wants one alongside
-/// `file_data`, and the basename of the source is more useful than a constant.
 function _file_name(source: string?) -> string {
     if let raw: string = source {
         let without_query = raw.split("?").at(0) ?? raw;
@@ -334,9 +274,6 @@ function _file_name(source: string?) -> string {
     "document.pdf"
 }
 
-/// (internal) The Responses API's `input_audio.format`. mp3 and wav are the documented
-/// formats; the remaining mappings are carried over from sys_llm so a provider
-/// that widens the set keeps working.
 function _audio_format(mime_type: string) -> string {
     match (mime_type) {
         "audio/wav" | "audio/x-wav" => "wav",
@@ -418,7 +355,6 @@ function _lower_block(
                     if (!user_input) {
                         throw _media_role_error("audio", position);
                     }
-                    // audio has no URL form on the wire: always inline base64.
                     let resolved = if (preview) {
                         ai.wire.resolve_media_preview(audio)
                     } else {
@@ -493,28 +429,12 @@ function _lower_blocks(
     content
 }
 
-/// (internal) Where one `${cache(args)}` in the prompt lands on the wire: content part
-/// `part` of input item `item`, which gets `prompt_cache_breakpoint: args`.
 class OaCacheBreakpoint {
     item: int,
     part: int,
     args: baml.json.json,
 }
 
-/// Role-less content uses the ordinary user role; `tool` is not a valid
-/// free-standing Responses message role, so authored tool context is user
-/// content (actual tool outputs come from the journal path below).
-///
-/// A `${cache(args)}` in a message becomes a cache breakpoint on the content
-/// part before it: the Responses API places a breakpoint ON a part, while the
-/// delimiter sits BETWEEN parts, so everything up to and including that part
-/// is the cached prefix. The typed parts have no slot for it and `args` is
-/// sent as written, so the position is recorded in `breakpoints` and
-/// `_apply_cache_breakpoints` writes the key onto the serialized body. The text
-/// on either side is trimmed where it faces the delimiter
-/// (`ai.wire.prompt_parts`). A `${cache()}` carries `default_cache_args`.
-/// Nothing is recorded when no part precedes the delimiter in its message, or
-/// when the delimiter has no args and there is no default.
 function lower_prompt(
     prompt: ai.Prompt,
     breakpoints: OaCacheBreakpoint[],
@@ -614,8 +534,6 @@ function _apply_cache_breakpoints(
     body
 }
 
-/// (internal) A tool result's `output`: the plain string when the result is text
-/// only (one text part, or nothing), the part list otherwise.
 function _tool_output(parts: OaInputPart[]) -> string | OaInputPart[] {
     if (parts.length() == 0) {
         return "";
@@ -628,9 +546,6 @@ function _tool_output(parts: OaInputPart[]) -> string | OaInputPart[] {
     parts
 }
 
-/// ai.Journal -> Responses API input items. Only promptable events lower;
-/// ai.RunStarted, ai.ToolRequested, ai.Usage, and ai.FinalProduced are
-/// journal-only. Callers pass the SANITIZED journal (see _request).
 function lower_journal(j: ai.Journal, preview: bool = false) -> OaInputItem[] {
     let items: OaInputItem[] = [];
     for (let e in j.entries()) {
@@ -673,9 +588,6 @@ function lower_journal(j: ai.Journal, preview: bool = false) -> OaInputItem[] {
                 null
             },
             let c: ai.events.ToolCompleted => {
-                // `function_call_output.output` carries text, image and file
-                // parts inline; `ai.wire.degrade_tool_media` has already moved
-                // audio out of the result and behind the run of results.
                 items.push(OaFunctionCallOutputItem {
                     type: "function_call_output",
                     call_id: c.id,
@@ -701,14 +613,6 @@ function lower_journal(j: ai.Journal, preview: bool = false) -> OaInputItem[] {
     items
 }
 
-// ---------------------------------------------------------------------------
-// Request assembly.
-
-/// (internal) Does the declared output type ask for images? This is the port of sys_llm's
-/// `image_generation_mode` (lib.rs:465-508): every media shape that can hold an
-/// `image` enables the provider-side image_generation tool. sys_llm set
-/// `tool_choice` for both Required and Available, so the two modes only ever
-/// differed in that one is unreachable — one predicate is enough.
 function _wants_image(output_type: reflect.Type) -> bool {
     ai.internal._media_shape(output_type).ends_with(":image")
 }
@@ -781,8 +685,6 @@ function _text(c: root.ResponsesClient, structured: StructuredOutput?) -> OaText
     }
 }
 
-/// (internal) Put the output type's schema back over the pruned body, verbatim: the
-/// prune treats a `null` in it as an unset option, which it is not.
 function _restore_format_schema(
     body: baml.json.json,
     structured: StructuredOutput?,
@@ -799,8 +701,6 @@ function _restore_format_schema(
     body
 }
 
-/// (internal) The structured output a request carries: null unless the client turned
-/// structured outputs on.
 function _structured_output(
     c: root.ResponsesClient,
     input: ai.ModelTurnInput,
@@ -847,7 +747,6 @@ function _url(c: root.ResponsesClient) -> string {
     url
 }
 
-/// ai.ModelTurnInput -> one Responses API request.
 function render(c: root.ResponsesClient, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(
         c,
@@ -870,8 +769,6 @@ function preview(c: root.ResponsesClient, input: ai.ModelTurnInput) -> baml.http
     )
 }
 
-/// (internal) The shared request builder: identical body for both paths, plus the
-/// `stream: true` flag on the streaming one.
 function _request(
     c: root.ResponsesClient,
     input: ai.ModelTurnInput,
@@ -887,8 +784,6 @@ function _request(
         default_cache_args = c.default_cache_args(),
         preview = preview,
     );
-    // sanitize BEFORE lowering: foreign reasoning, empty turns and orphaned
-    // tool calls are everyone's problem, fixed once in ai.wire.
     let journal = ai.wire.degrade_tool_media(
         ai.wire.sanitize_for_client(input.journal, "openai", c.model),
         ["image", "pdf", "video"],
@@ -931,10 +826,6 @@ function _request(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Response parsing.
-
-/// (internal) The mime type of an image_generation_call payload.
 function _image_mime(output_format: string?) -> string {
     let format = (output_format ?? "").trim().to_lower_case();
     match (format) {
@@ -944,7 +835,6 @@ function _image_mime(output_format: string?) -> string {
     }
 }
 
-/// (internal) Preserve a valid provider-reported failure as structured data.
 function _error_failure(err: OaErrorBody) -> ai.errors.ProviderError {
     ai.errors.ProviderError {
         provider: "openai",
@@ -968,7 +858,6 @@ function _response_failure(resp: OaResponse) -> ai.errors.Failure {
     }
 }
 
-/// One decoded response -> canonical content blocks and a stop reason.
 function parse(resp: OaResponse) -> ai.ModelTurn {
     // A 200 whose response object failed (background mode, and every
     // `response.failed` stream event) is an error, not an empty turn.
@@ -1079,7 +968,6 @@ function parse(resp: OaResponse) -> ai.ModelTurn {
     }
 }
 
-/// One decoded response's usage, null when it reported none.
 function usage(resp: OaResponse) -> ai.events.Usage? {
     if let u: OaUsage = resp.usage {
         ai.events.Usage {
@@ -1100,9 +988,6 @@ function usage(resp: OaResponse) -> ai.events.Usage? {
     }
 }
 
-/// The one internal entry point: render, send, normalize — one model turn.
-/// Whether any text parses as `t`: `string`, or a union with a `string` member
-/// (`string?` included).
 function _accepts_any_text(t: reflect.Type) -> bool {
     let text = string.type();
     if (t == text) {
@@ -1114,8 +999,6 @@ function _accepts_any_text(t: reflect.Type) -> bool {
     false
 }
 
-/// `text` parsed into `output_type`, or null when it is blank or does not
-/// parse.
 function _parse_output(output_type: reflect.Type, text: string) -> ai.ParsedOutput? {
     if (text.trim().is_empty()) {
         return null;
@@ -1146,7 +1029,6 @@ function _commentary_output(resp: OaResponse, output_type: reflect.Type) -> ai.P
         return null;
     }
     let output: OaOutputItem[] = resp.output ?? [];
-    // With a native tool call, the commentary is the preamble to that call.
     if (output.some((item) -> { item.type == "function_call" })) {
         return null;
     }
@@ -1180,9 +1062,6 @@ function invoke(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.ModelTu
         capture_wire = c.capture_wire,
     );
     let turn = parse(sent.value);
-    // A structured answer is the JSON in the turn's last text, read strictly.
-    // Without one, a `commentary` message may hold the output (see
-    // `_commentary_output`).
     let answered = match (structured) {
         let plan: StructuredOutput => with_structured_output(turn, plan, c.provider()),
         null => {
@@ -1201,21 +1080,10 @@ function invoke(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.ModelTu
     )
 }
 
-// ---------------------------------------------------------------------------
-// Streaming (Responses API SSE).
-//
-// Every event carries `type`; the terminal ones carry the whole response object,
-// which yields the stop reason and usage through the same parse as the
-// non-streaming path. `response.failed` and a bare `error` event THROW the
-// classified failure instead of ending the turn.
-
 class OaStreamEvent {
     type: string?,
-    // output_text.delta / function_call_arguments.delta / reasoning deltas
     delta: string?,
-    // output_text.done
     text: string?,
-    // function_call_arguments.done
     arguments: string?,
     item_id: string?,
     output_index: int?,
@@ -1232,9 +1100,6 @@ class OaStreamEvent {
     error: OaErrorBody?,
 }
 
-/// What the decoder must remember ACROSS batches: which text items already
-/// streamed deltas (so a trailing `output_text.done` does not duplicate them),
-/// the assembled function-call arguments, and the model name the API resolved.
 class OaStreamState {
     model: string?,
     text_started: map<string, bool>,
@@ -1285,7 +1150,6 @@ function _stream_failure(event: OaStreamEvent) -> ai.errors.Failure {
     })
 }
 
-/// (internal) One decoded SSE event -> provider-agnostic stream events.
 function _stream_events(
     event: OaStreamEvent,
     sse_name: string?,
@@ -1332,9 +1196,6 @@ function _stream_events(
             null
         },
         "response.function_call_arguments.delta" => {
-            // ai.stream.Event cannot carry tool calls (PLAN §6), so the
-            // arguments accumulate here and the completed call is read from the
-            // terminal event's response object.
             if let delta: string = event.delta {
                 let key = _event_key(event);
                 let _ =
@@ -1345,7 +1206,6 @@ function _stream_events(
             };
             null
         },
-        // Reasoning and refusal text: content with no TextDelta.
         "response.reasoning_summary_text.delta"
         | "response.reasoning_text.delta"
         | "response.refusal.delta" => {
@@ -1378,7 +1238,6 @@ function _stream_events(
     out
 }
 
-/// (internal) One SseStream batch -> provider-agnostic stream events.
 function _decode_batch(batch: string, state: OaStreamState) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
@@ -1424,8 +1283,6 @@ function _stream_open_failure(
     }
 }
 
-/// The streaming entry point: the same request as `invoke` with `stream: true`,
-/// wrapped in an ai.TurnStream over the SSE connection.
 function invoke_stream(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
     if (c.structured_output) {
         throw _reject(

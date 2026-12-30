@@ -1,6 +1,3 @@
-// Claude Code CLI internals: prompt assembly, the outcome envelope, the
-// process run, and result normalization.
-
 /// The --json-schema contract: {outcome: T}, or {outcome: anyOf [T, calls]}
 /// when BAML tools are active so one CLI run can return either the final
 /// result or tool calls. The CLI hands this schema to the API as a tool input
@@ -36,7 +33,6 @@ function envelope_schema(output_type: reflect.Type, with_calls: bool) -> map<str
     envelope
 }
 
-/// {calls: [{id, name, args}]}: the tool-request arm of the envelope.
 function _calls_schema() -> map<string, unknown> {
     let call_props: map<string, unknown> = {};
     let _ = call_props.set("id", _type_schema("string"));
@@ -66,7 +62,6 @@ function _type_schema(t: string) -> map<string, unknown> {
     m
 }
 
-/// The envelope protocol, appended to the prompt when BAML tools are active.
 function tool_protocol(tb: ai.tools.Toolbox) -> string {
     ai.internal.tool_protocol(
         tb,
@@ -75,8 +70,6 @@ function tool_protocol(tb: ai.tools.Toolbox) -> string {
     )
 }
 
-/// (internal) Write the whole prompt to the CLI's stdin, then close it so the
-/// CLI sees EOF.
 function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
     let stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
     defer { stdin.close() }
@@ -84,8 +77,6 @@ function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
     null
 }
 
-/// (internal) Consume the live JSONL stream: log every event as it arrives, return the
-/// terminal result event. `content` lets the log show previews of model text.
 function _read_result(p: baml.sys.Subprocess, content: bool) -> json {
     let result: json = null;
     let raw_lines: string[] = [];
@@ -122,8 +113,6 @@ function _read_result(p: baml.sys.Subprocess, content: bool) -> json {
     result
 }
 
-/// (internal) One log line per Claude Code JSONL event: the harness's own
-/// transcript. Model text appears only as a preview, and only with `content`.
 function _log_cc_event(raw: json, content: bool) -> void {
     let kind = baml.json.path_or<string>(raw, ".type", "?");
     match (kind) {
@@ -147,15 +136,11 @@ function _log_cc_event(raw: json, content: bool) -> void {
             }
             log.info(`cc event: ${kind} [${parts.join(" | ")}]`);
         },
-        "result" => {
-            // logged separately with cost and session
-        },
+        "result" => {},
         _ => log.info(`cc event: ${kind}`),
     };
 }
 
-/// (internal) One content block in an event's log line: its kind, with a
-/// preview of text and thinking only when `content` is set.
 function _block_summary(b: json, content: bool) -> string {
     let kind = baml.json.path_or<string>(b, ".type", "?");
     match (kind) {
@@ -171,9 +156,6 @@ function _block_summary(b: json, content: bool) -> string {
     }
 }
 
-/// The client's mcp_servers as the --mcp-config file's JSON, or null when no
-/// server is attached. The map is read here, at render time, so a server
-/// added between turns rides the next turn's process.
 function mcp_config_json(c: root.ClaudeCodeClient) -> string? {
     if (c.mcp_servers.length() == 0) {
         null
@@ -184,8 +166,6 @@ function mcp_config_json(c: root.ClaudeCodeClient) -> string? {
     }
 }
 
-/// One mcp__<name> entry per attached server: the --allowedTools value that
-/// permits every tool the server provides.
 function allowed_mcp_tools(c: root.ClaudeCodeClient) -> string {
     c.mcp_servers
         .keys()
@@ -194,8 +174,6 @@ function allowed_mcp_tools(c: root.ClaudeCodeClient) -> string {
         .join(",")
 }
 
-/// (internal) The CLI's argv. `mcp_config` is the path of the --mcp-config
-/// file, or null when no server is attached.
 function command_args(c: root.ClaudeCodeClient, schema: json, mcp_config: string?) -> string[] {
     let args: string[] = [];
     args.push("-p");
@@ -230,7 +208,6 @@ function command_args(c: root.ClaudeCodeClient, schema: json, mcp_config: string
     args
 }
 
-/// One model turn = one CLI run: assemble the prompt, exec, normalize.
 function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     // the contract travels via --json-schema, so the prompt's schema slot
     // renders empty
@@ -290,9 +267,6 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
         },
     };
     defer { ai.internal.reap(p) }
-    // events stream LIVE: each JSONL line logs as it arrives, and the last
-    // relevant line is the result. Stderr inherits the parent process. A
-    // deadline surfaces as the original Timeout, which callers retry on.
     let input_error: string? = null;
     let result = baml.future
         .with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
@@ -328,7 +302,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
             provider: "claude-code",
             status_code: null,
             detail: `the Claude Code CLI exited with code ${exit.exit_code}`,
-            raw_body: null, // stderr inherits the parent and is not captured
+            raw_body: null,
         };
     }
 
@@ -412,7 +386,6 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
             text: baml.json.stringify(outcome),
         });
     }
-    // One CLI run is one model call, with no HTTP exchange to record.
     let call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),

@@ -294,7 +294,6 @@ class Uint8Array {
         }
     }
 
-    /// (internal) Native backing for the `to_string` implementation above.
     //baml:trust_me_bro
     function _to_string_impl(self) -> string throws never {
         `
@@ -305,8 +304,6 @@ class Uint8Array {
         `
     }
 
-    /// (internal) The Rust implementation of `baml.ops.Equals.eq`: whether
-    /// both arrays hold the same bytes.
     function _eq(self, other: uint8array) -> bool throws never {
         let len = self.length();
         if (len != other.length()) {
@@ -321,8 +318,6 @@ class Uint8Array {
         }
         true
     }
-
-    // rust function map<E>(self, f: (int) -> int throws E) -> uint8array throws E
 
     /// Sorts the bytes in place, ascending.
     //baml:trust_me_bro

@@ -1,30 +1,3 @@
-// root.AiGatewayImageClient — the Vercel AI Gateway image model endpoint
-// (POST {base_url}/image-model, base_url defaulting to
-// https://ai-gateway.vercel.sh/v4/ai).
-//
-// A port of sys_llm's `build_request/openai/images.rs` +
-// `parse_response/openai/images.rs`, which is where the ground truth lives: the
-// model rides in the `ai-model-id` HEADER rather than the body, the body is
-// `{prompt, n}` plus whatever the caller passed through, and the response is
-// `{images: [<base64>], providerMetadata}`.
-//
-// One deliberate divergence from that port: sys_llm hardcoded `image/png` for
-// every returned image, even when the request asked for jpeg. Here the MIME
-// type comes from the payload itself when it is a data URL, then from an
-// `outputFormat` in the response's `providerMetadata`, then from one in the
-// client's `providerOptions` passthrough, and only then defaults to png.
-
-// ---------------------------------------------------------------------------
-// Wire classes.
-
-/// The request body. `n` defaults to 1 (sys_llm's `entry("n").or_insert(1)`);
-/// everything else the gateway understands — `size`, `aspectRatio`, `seed`,
-/// `providerOptions` — is Vercel AI SDK image-model shape, not OpenAI shape, and
-/// rides through `request_body`.
-/// `size` / `aspectRatio` / `seed` are the AI SDK image-model call options; they
-/// are sent only when the client sets them, so the gateway's own defaults apply
-/// otherwise. sys_llm never had first-class fields for them — they went through
-/// the extra-body map, which still works and still wins (the merge is last).
 class GwImagesRequest {
     prompt: string,
     n: int?,
@@ -48,15 +21,11 @@ class GwImagesFile {
     url: string?,
 }
 
-/// The text + files pair a rendered prompt lowers to.
 class GwImagesInput {
     text: string,
     files: GwImagesFile[],
 }
 
-/// `usage` — the gateway's token accounting for the call. Absent for providers
-/// that do not report it, and every field is optional so a partial object still
-/// decodes.
 class GwImagesUsage {
     inputTokens: int?,
     outputTokens: int?,
@@ -85,12 +54,6 @@ class GwImagesResponse {
     usage: GwImagesUsage?,
 }
 
-// ---------------------------------------------------------------------------
-// Request construction.
-
-/// (internal) The client's canonical id, shared by `ai.Client.id` and the error paths.
-/// (internal) Drop every null-valued key, recursively: a typed request class serializes its
-/// unset options as explicit nulls, and the wire wants them absent.
 function _gw_images_drop_nulls(value: baml.json.json) -> baml.json.json {
     match (value) {
         let object: map<string, baml.json.json> => {
@@ -127,10 +90,6 @@ function _gw_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
     }
 }
 
-/// (internal) One image prompt part as a `files[]` element. Media is NOT fetched here: the
-/// protocol takes a `{type:"url"}` reference directly, so a remote image is
-/// handed to the gateway as a link and only local/base64/`data:` sources are
-/// inlined.
 function _gw_images_file(media: ai.MediaPart, preview: bool = false) -> GwImagesFile {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(media)
@@ -195,11 +154,6 @@ function _gw_images_collect(
     }
 }
 
-/// (internal) The rendered prompt lowered to the endpoint's two inputs.
-///
-/// Text: every text part, trimmed, blanks dropped, joined with a blank line —
-/// sys_llm's `prompt_to_text`, roles discarded. Journal user turns follow so
-/// a re-ask still reaches the model.
 function _gw_images_input(
     prompt: ai.Prompt,
     journal: ai.Journal,
@@ -242,7 +196,6 @@ function _gw_images_trim_slash(url: string) -> string {
     url
 }
 
-/// (internal) Percent-escape the characters that would otherwise change a URL's structure.
 function _gw_images_escape_query(raw: string) -> string {
     let escaped = raw
         .replace_all("%", "%25")
@@ -296,7 +249,6 @@ function _gw_images_headers(
     headers
 }
 
-/// ai.ModelTurnInput -> one gateway image-model request.
 function gateway_images_render(
     c: root.AiGatewayImageClient,
     input: ai.ModelTurnInput,
@@ -311,7 +263,6 @@ function gateway_images_render(
         };
     }
     let journal = ai.wire.sanitize_for_client(input.journal, "ai-gateway-images", c.model);
-    // No schema block: the only thing this endpoint can return is an image.
     let lowered = _gw_images_input(
         (input.prompt)(ai.internal.build_output_format(input.output_type)),
         journal,
@@ -343,9 +294,6 @@ function gateway_images_render(
         body: baml.json.stringify(merged),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Response parsing.
 
 /// (internal) The first `outputFormat` anywhere in a JSON blob. Gateway providers nest it
 /// under their own name (`providerOptions.blackForestLabs.outputFormat`), and
@@ -404,9 +352,6 @@ function _gw_images_value(encoded: string, fallback_mime: string) -> image {
     baml.media.Image.from_base64(encoded, fallback_mime)
 }
 
-/// One `warnings[]` entry as a log line. Every variant of the protocol's warning
-/// union names either a `feature`/`setting` or a free-text `message`, so this
-/// renders whichever the provider sent.
 function gateway_images_warning_text(warning: GwImagesWarning) -> string {
     let subject = warning.feature ?? warning.setting;
     let detail = warning.details ?? warning.message;
@@ -423,11 +368,6 @@ function gateway_images_warning_text(warning: GwImagesWarning) -> string {
     }
 }
 
-/// One decoded response -> one model turn of media blocks. The endpoint reports
-/// no finish reason, so the stop reason is always Complete (sys_llm's
-/// `FinishReason::Stop`); `usage` is carried through when the provider sent it
-/// (sys_llm dropped it). Any `warnings[]` — options the underlying provider
-/// ignored — are logged, since nothing else in the turn records them.
 function gateway_images_parse(
     c: root.AiGatewayImageClient,
     resp: GwImagesResponse,
@@ -464,7 +404,6 @@ function gateway_images_parse(
     }
 }
 
-/// One decoded response's usage, null when it reported none.
 function gateway_images_usage(resp: GwImagesResponse) -> ai.events.Usage? {
     if let reported: GwImagesUsage = resp.usage {
         ai.events.Usage {
@@ -478,13 +417,10 @@ function gateway_images_usage(resp: GwImagesResponse) -> ai.events.Usage? {
     }
 }
 
-/// The one internal entry point: render, send, normalize — one model turn. The
-/// endpoint does not stream, so there is no streaming counterpart.
 function gateway_images_invoke(
     c: root.AiGatewayImageClient,
     input: ai.ModelTurnInput,
 ) -> ai.ModelTurn {
-    // No streaming here: only the two transport deadlines apply.
     let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(
         gateway_images_render(c, input, preview = false),
     );

@@ -1,5 +1,3 @@
-// Internal helpers. Nothing here is part of the public ai surface.
-
 /// (internal) One JSON Schema object for a function's parameters, derived from the
 /// signature: every parameter typed via baml.json.schema, under the aliased
 /// names `sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
@@ -83,8 +81,6 @@ function _scope_schema_refs(schema: json, prefix: string) -> json {
     }
 }
 
-/// Bound as `ctx` inside a prompt template.
-/// `output_format` is the one placeholder the BEP allows.
 class SpecCtx {
     _output_format: root.OutputFormat,
 
@@ -141,8 +137,6 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
     };
 
     if (needs_system) {
-        // The reserved metadata key marks this role as assembler-inserted; the
-        // VM strips it and skips legacy edge-trimming for the message.
         let system = root.Role {
             name: "system",
             metadata: { "__baml_synthetic_role": "1" },
@@ -189,10 +183,6 @@ function uncached_input_tokens(total: int?, cached: int?, cache_write: int? = nu
     }
 }
 
-/// A client's turn from one model call of its own: `call`, which reported
-/// `usage` and answered as `resolved_model` (null when the response names no
-/// model). The client asked for `requested_model` (null when unknown).
-/// Streams finish through this too.
 function with_own_call(
     turn: root.ModelTurn,
     call: root.events.ModelCall,

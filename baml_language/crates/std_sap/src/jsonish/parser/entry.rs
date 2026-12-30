@@ -141,7 +141,6 @@ pub(super) fn parse_func(
                         .pop()
                         .unwrap_or_else(|| unreachable!("We just checked the length"));
                     match &first {
-                        // if the string is the same, then we can drop this condition.
                         Value::String(content, completion_state) if content == str => {}
                         _ => {
                             let ret = Value::AnyOf(
@@ -172,48 +171,37 @@ pub(super) fn parse_func(
 
     if options.allow_fixes {
         match fixing_parser::parse(str, &options) {
-            Ok(mut items) => {
-                match items.len() {
-                    0 => {}
-                    1 => {
-                        let (v, fixes) = items
-                            .pop()
-                            .unwrap_or_else(|| unreachable!("We just checked the length"));
-                        // drop the fix if the string is the same
-                        if fixes.is_empty()
-                            && matches!(&v, Value::String(content, ..) if content == str)
-                        {
-                        } else {
-                            return Ok(Value::AnyOf(
-                                vec![Value::FixedJson(v.into(), fixes)],
-                                str.to_string().into(),
-                            ));
-                        }
-                    }
-                    _ => {
-                        // In the case of multiple JSON objects:
-                        // Consider it as:
-                        // [item1, item2, ..., itemN, [item1, item2, ..., itemN], str]
-                        // AKA:
-                        //  - All the items individually
-                        //  - All the items as a list
-                        //  - The original string
-
-                        let items = items
-                            .into_iter()
-                            .map(|(v, fixes)| Value::FixedJson(v.into(), fixes))
-                            .collect::<Vec<_>>();
-
-                        let items_clone = Value::Array(items.clone(), CompletionState::Incomplete);
-
-                        let items = items
-                            .into_iter()
-                            .chain(std::iter::once(items_clone))
-                            .collect::<Vec<_>>();
-                        return Ok(Value::AnyOf(items, str.to_string().into()));
+            Ok(mut items) => match items.len() {
+                0 => {}
+                1 => {
+                    let (v, fixes) = items
+                        .pop()
+                        .unwrap_or_else(|| unreachable!("We just checked the length"));
+                    if fixes.is_empty()
+                        && matches!(&v, Value::String(content, ..) if content == str)
+                    {
+                    } else {
+                        return Ok(Value::AnyOf(
+                            vec![Value::FixedJson(v.into(), fixes)],
+                            str.to_string().into(),
+                        ));
                     }
                 }
-            }
+                _ => {
+                    let items = items
+                        .into_iter()
+                        .map(|(v, fixes)| Value::FixedJson(v.into(), fixes))
+                        .collect::<Vec<_>>();
+
+                    let items_clone = Value::Array(items.clone(), CompletionState::Incomplete);
+
+                    let items = items
+                        .into_iter()
+                        .chain(std::iter::once(items_clone))
+                        .collect::<Vec<_>>();
+                    return Ok(Value::AnyOf(items, str.to_string().into()));
+                }
+            },
             Err(JsonishError::DepthLimitReached) => return Err(JsonishError::DepthLimitReached),
             Err(_e) => {}
         }
@@ -244,11 +232,6 @@ pub fn parse(str: &str, options: ParseOptions, is_done: bool) -> Result<Value<'_
     Ok(res)
 }
 
-/// Strict RFC-8259 JSON parser used for the fast strict-JSON path.
-/// Delegates string decoding to `serde_json::from_str::<String>` and number
-/// storage to `serde_json::Number` so Unicode escapes and arbitrary-precision
-/// integers match `serde_json` exactly without misclassifying real objects
-/// whose key decodes to `$serde_json::private::Number`.
 fn parse_strict_json(input: &str) -> Option<Value<'static>> {
     struct Parser<'a> {
         src: &'a str,
@@ -378,7 +361,7 @@ fn parse_strict_json(input: &str) -> Option<Value<'static>> {
             if self.depth > Self::MAX_DEPTH {
                 return None;
             }
-            self.pos += 1; // '['
+            self.pos += 1;
             self.skip_ws();
             let mut items = Vec::new();
             if self.bytes.get(self.pos) == Some(&b']') {
@@ -406,7 +389,7 @@ fn parse_strict_json(input: &str) -> Option<Value<'static>> {
             if self.depth > Self::MAX_DEPTH {
                 return None;
             }
-            self.pos += 1; // '{'
+            self.pos += 1;
             self.skip_ws();
             let mut entries = Vec::new();
             if self.bytes.get(self.pos) == Some(&b'}') {

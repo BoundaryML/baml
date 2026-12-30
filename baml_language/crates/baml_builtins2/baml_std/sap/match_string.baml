@@ -1,19 +1,13 @@
-//! Fuzzy string matching for enum variants, string literals, booleans, and class field names.
-//! Mirrors `bex_sap/src/deserializer/coercer/match_string.rs`.
-
-/// (internal) One candidate for `_match_string`: canonical return name plus its valid match texts.
 class _StringCandidate {
     name: string,
     values: string[],
 }
 
-/// (internal) Result of `_match_string`.
 class _StringMatchResult {
     matched: string,
     score: int,
 }
 
-/// (internal) Keeps only Unicode alphanumeric characters, `-`, and `_`.
 function _without_punctuation(s: string) -> string throws never {
     let chars = s.chars();
     let out: string[] = [];
@@ -25,7 +19,6 @@ function _without_punctuation(s: string) -> string throws never {
     out.join("")
 }
 
-/// (internal) Heuristic field-key matcher (exact, unaccented, stripped-punctuation case-insensitive).
 function _matches_string_to_string(raw_value: string, target: string) -> bool throws never {
     let value_str = raw_value.trim();
     if (target == value_str) {
@@ -41,22 +34,18 @@ function _matches_string_to_string(raw_value: string, target: string) -> bool th
     stripped_value == stripped_target
 }
 
-/// (internal) Internal hit from `_string_match_strategy`.
 class _StrategyMatch {
     matched: string,
     extra_score: int,
     ambiguous: string[]?,
 }
 
-/// (internal) One substring occurrence `(start, end, candidate_name)`.
 class _SubMatch {
     start: int,
     end: int,
     variant: string,
 }
 
-/// (internal) Finds all non-overlapping-from-left indices where `needle` occurs in `haystack`.
-/// Mirrors Rust `str::match_indices` (codepoint offsets).
 function _match_indices(haystack: string, needle: string) -> int[] throws never {
     let out: int[] = [];
     let nlen = needle.length();
@@ -81,14 +70,11 @@ function _match_indices(haystack: string, needle: string) -> int[] throws never 
     out
 }
 
-/// (internal) Case-sensitive heuristic strategy: exact -> unaccented -> substring.
 function _string_match_strategy(
     value_str: string,
     candidates: _StringCandidate[],
     allow_substring_match: bool,
 ) -> _StrategyMatch? throws never {
-    // Strategy 1: exact match, preferring earliest position in each candidate's value list
-    // (rendered names come before descriptions), breaking ties by declaration order.
     let best_pos = -1;
     let best_name = "";
     for (let cand in candidates) {
@@ -112,7 +98,6 @@ function _string_match_strategy(
         };
     }
 
-    // Strategy 2: unaccented case-sensitive match. Collect all matches to detect ambiguity.
     let unaccented_value = _remove_accents(value_str);
     let unaccented_matches: string[] = [];
     for (let cand in candidates) {
@@ -150,7 +135,6 @@ function _string_match_strategy(
         return null;
     }
 
-    // Strategy 3: substring matches (raw first, then unaccented fallback).
     let all_matches: _SubMatch[] = [];
     for (let cand in candidates) {
         for (let valid_name in cand.values) {
@@ -191,7 +175,6 @@ function _string_match_strategy(
         return null;
     }
 
-    // Sort by start ascending, then end descending (longer match first).
     all_matches.sort_by(
         (a: _SubMatch, b: _SubMatch) -> baml.ops.Ordering throws never {
             if (a.start < b.start) {
@@ -210,7 +193,6 @@ function _string_match_strategy(
         },
     );
 
-    // Greedy non-overlapping filter.
     let variant_counts: map<string, int> = {};
     let last_end = 0;
     for (let m in all_matches) {
@@ -252,7 +234,6 @@ function _string_match_strategy(
     }
 }
 
-/// (internal) Full heuristic string matcher (raw -> without punctuation -> lowercase without punctuation).
 function _match_string(
     ctx: _ParsingContext,
     target_name: string,
@@ -271,16 +252,15 @@ function _match_string(
     let match_context = match (value.kind) {
         _JsonishKind.String => value.text.trim(),
         _JsonishKind.AnyOf => {
-            base_score += 2; // ObjectToString
+            base_score += 2;
             value.text.trim()
         },
         _ => {
-            base_score += 2; // ObjectToString
+            base_score += 2;
             _jsonish_display(value).trim()
         },
     };
 
-    // Attempt 1: case-sensitive with punctuation.
     if let hit: _StrategyMatch = _string_match_strategy(
         match_context,
         candidates,
@@ -289,7 +269,6 @@ function _match_string(
         return _finish_string_match(ctx, target_name, hit, base_score);
     }
 
-    // Attempt 2: case-sensitive without punctuation.
     let stripped_context = _without_punctuation(match_context);
     let stripped_candidates: _StringCandidate[] = [];
     for (let cand in candidates) {
@@ -310,7 +289,6 @@ function _match_string(
         return _finish_string_match(ctx, target_name, hit, base_score);
     }
 
-    // Attempt 3: case-insensitive without punctuation.
     let lower_context = stripped_context.to_lower_case();
     let lower_candidates: _StringCandidate[] = [];
     for (let cand in stripped_candidates) {

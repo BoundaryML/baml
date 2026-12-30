@@ -186,11 +186,6 @@ implement<T, E> Modifier<T, E> for CancelToken {
     }
 }
 
-/// (internal) The terminal a `spawn` expression compiles to, once its
-/// modifiers have been applied. Not a way to start a task: write
-/// `spawn ... { }`.
-///
-/// Starts `plan` and returns the new task's future. Never throws.
 builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> throws never
 
 /// An opaque, non-numeric identity for a running green thread.
@@ -228,7 +223,6 @@ rust "baml_runtime" class TaskId {
     }
 }
 
-/// (internal) Compares two `TaskId` handles by their underlying monotonic ID.
 //baml:trust_me_bro
 function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
     `
@@ -239,7 +233,6 @@ function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
     `
 }
 
-/// (internal) Returns domain-tagged hash bytes for a `TaskId`.
 //baml:trust_me_bro
 function _task_id_hash(id: TaskId) -> uint8array throws never {
     `
@@ -250,7 +243,6 @@ function _task_id_hash(id: TaskId) -> uint8array throws never {
     `
 }
 
-/// (internal) Formats a `TaskId` as `"TaskId(<n>)"`.
 //baml:trust_me_bro
 function _task_id_to_string(id: TaskId) -> string throws never {
     `

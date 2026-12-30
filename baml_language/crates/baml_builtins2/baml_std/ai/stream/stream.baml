@@ -65,8 +65,6 @@ function decode_sse_batch(batch: string) -> SseEvent[] {
     baml.json.decode<SseEvent[]>(batch)
 }
 
-// The provider-agnostic events a decoder yields from one SSE batch.
-
 /// One incremental piece of assistant text. The delta contract: the chunk is
 /// NOT the accumulated text so far, it is only the newly arrived piece.
 class TextDelta {
@@ -80,7 +78,6 @@ class TextDelta {
 class TurnMeta {
     stop_reason: root.content.StopReason?,
     usage: root.events.Usage?,
-    // The model the response names, when this event names it.
     resolved_model: string?,
 }
 
@@ -139,29 +136,18 @@ type EventSource = () -> Event[] | Done throws root.errors.InvokeError;
 /// turn: the accumulated text as one Text block, the folded stop_reason, and
 /// usage where the wire provided token counts.
 class TurnStream {
-    // callback-backed streams: composite clients use this to relay normalized
-    // events from a selected member without exposing provider wire details.
     _event_source: EventSource?,
-    // wire-backed streams: the SSE connection plus a per-provider decoder
-    // that turns one `SseStream.next()` batch into StreamEvents.
     _sse: baml.http.SseStream?,
     _decode: ((string) -> Event[] throws root.errors.InvokeError)?,
-    // scripted streams (tests): literal delta chunks, no network.
     _chunks: string[],
     _cursor: int,
-    // decoded events not yet delivered.
     _pending: Event[],
     _pcursor: int,
-    // folded state.
     _text: string,
     _stop_reason: root.content.StopReason?,
     _usage: root.events.Usage?,
     _done: bool,
-    // strict termination (see the contract at the top of this file): the
-    // provider id when this stream requires an explicit TurnDone, null when a
-    // socket close is allowed to complete the turn.
     _require_terminal: string?,
-    // whether a TurnDone was actually decoded before the stream ended.
     _saw_terminal: bool,
     // Surfaced by final_turn(). _wire_call is this stream's own call record,
     // which provider invoke_stream implementations set and ttft/duration
@@ -170,8 +156,6 @@ class TurnStream {
     // composite relay's member attempts, shared by reference with the relay.
     _wire_call: root.events.ModelCall?,
     _requested_model: string?,
-    // The model the response named, latest event winning; the call's
-    // resolved model when it names one.
     _resolved_model: string?,
     _child_turns: root.ModelTurn[],
     _settled: root.ModelTurn?,
@@ -186,7 +170,6 @@ class TurnStream {
     // run at the same time.
     _first_token_timeout: baml.time.Duration?,
     _stream_token_timeout: baml.time.Duration?,
-    // How many non-empty content deltas have been delivered.
     _content_deltas: int,
     // How long this stream has waited on the provider since the attempt was
     // dispatched (before the first content delta) or since the last content
@@ -225,7 +208,6 @@ class TurnStream {
         dispatched: baml.time.Instant? = null,
     ) -> TurnStream {
         let first_token_timeout = _token_limit(timeout_options?.first_token_timeout);
-        // Everything since dispatch was spent waiting on the provider.
         let waited = match (dispatched) {
             let at: baml.time.Instant => at.elapsed(),
             null => baml.time.Duration.from_nanoseconds(0),
@@ -343,7 +325,6 @@ class TurnStream {
         }
     }
 
-    /// (internal) Stamp time-to-first-token on this stream's wire record, once.
     function _stamp_first_delta(self) -> void {
         if let call: root.events.ModelCall = self._wire_call {
             if (call.timing.ttft == null) {
@@ -354,8 +335,6 @@ class TurnStream {
         }
     }
 
-    /// (internal) A non-empty content delta was delivered: the first-token
-    /// deadline is met, and the stream-token clock starts over.
     function _saw_content(self) -> void {
         self._content_deltas += 1;
         self._token_waited = baml.time.Duration.from_nanoseconds(0);
@@ -433,8 +412,6 @@ class TurnStream {
         }
     }
 
-    /// (internal) Marks the turn over and releases the SSE connection
-    /// behind it, if this stream has one.
     function _finish(self) -> void {
         self._done = true;
         if let sse: baml.http.SseStream = self._sse {
@@ -444,10 +421,6 @@ class TurnStream {
         let _ = self._settled_turn();
     }
 
-    /// (internal) The strict-termination check: a no-op unless this stream required an
-    /// explicit terminal event and the stream ended without one, in which case
-    /// the truncated turn is reported as the transport failure it is instead of
-    /// being passed off as complete. Called on every end-of-stream path.
     function _check_terminal(self) -> void {
         if let provider: string = self._require_terminal {
             if (!self._saw_terminal) {
@@ -482,7 +455,6 @@ class TurnStream {
             if (self._done) {
                 return Done {};
             }
-            // deliver every decoded event before pulling more from the wire
             while (self._pcursor < self._pending.length()) {
                 let e = self._pending.at(self._pcursor);
                 self._pcursor += 1;
@@ -515,8 +487,6 @@ class TurnStream {
                     let d: TurnDone => {
                         self._saw_terminal = true;
                         self._finish();
-                        // text decoded ahead of the terminal is delivered
-                        // now; Done follows on the next call (_done is set).
                         if (ready.length() > 0) {
                             return ready;
                         }
@@ -525,7 +495,6 @@ class TurnStream {
                     null => null,
                 };
             }
-            // never block on the wire while holding deliverable text
             if (ready.length() > 0) {
                 return ready;
             }
@@ -552,9 +521,6 @@ class TurnStream {
                 let sse: baml.http.SseStream => {
                     match (self._pull(sse)) {
                         null => {
-                            // end of connection. On a strict stream with no
-                            // TurnDone decoded this is a truncated turn, and
-                            // _check_terminal throws rather than completing it.
                             self._finish();
                             self._check_terminal();
                             return Done {};
@@ -577,7 +543,6 @@ class TurnStream {
                     null
                 },
                 null => {
-                    // scripted: each chunk is one delta
                     match (self._chunks.at(self._cursor)) {
                         let c: string => {
                             self._stamp_first_delta();
@@ -618,8 +583,6 @@ class TurnStream {
         self._settled_turn()
     }
 
-    /// (internal) The turn, settled once: when the stream finishes, or here when
-    /// it ended by another route.
     function _settled_turn(self) -> root.ModelTurn {
         match (self._settled) {
             let turn: root.ModelTurn => turn,
@@ -631,9 +594,6 @@ class TurnStream {
         }
     }
 
-    /// (internal) Fold the stream into its turn. Runs exactly once per stream
-    /// (`_settled_turn`): telemetry charges the usage of the turn's own calls
-    /// when it returns, as it does for `ai.Client.invoke`.
     function _settle(self) -> root.ModelTurn {
         let turn = root.ModelTurn {
             content: [root.content.Text { text: self._text }],
@@ -647,8 +607,6 @@ class TurnStream {
                     call.timing.duration = started.elapsed();
                 }
             }
-            // As a whole response finishes: the model it named, else the one
-            // asked for.
             return root.internal.with_own_call(
                 turn,
                 call,
@@ -657,7 +615,6 @@ class TurnStream {
                 self._resolved_model,
             );
         }
-        // A relay answers as the member attempt that succeeded, the last one.
         if (self._child_turns.length() > 0) {
             let answered = self._child_turns[self._child_turns.length() - 1];
             turn.resolved_model = answered.resolved_model;
@@ -667,8 +624,6 @@ class TurnStream {
     }
 }
 
-/// (internal) `base` with every count `next` reports replaced: a provider
-/// reports its counts across several events, the latest value of each winning.
 function _overlay_usage(base: root.events.Usage?, next: root.events.Usage) -> root.events.Usage {
     root.events.Usage {
         input_tokens: next.input_tokens ?? base?.input_tokens,
@@ -680,8 +635,6 @@ function _overlay_usage(base: root.events.Usage?, next: root.events.Usage) -> ro
     }
 }
 
-/// (internal) A configured token deadline, or null when there is none: a zero
-/// or negative duration means no limit.
 function _token_limit(limit: baml.time.Duration?) -> baml.time.Duration? {
     match (limit) {
         null => null,
@@ -695,8 +648,6 @@ function _token_limit(limit: baml.time.Duration?) -> baml.time.Duration? {
     }
 }
 
-/// (internal) The error for an elapsed token deadline. `timeout_type` is the
-/// `LlmTimeoutOptions` field that set it.
 function _token_timeout_error(
     limit: baml.time.Duration,
     timeout_type: string,
@@ -879,13 +830,10 @@ class Stream<T> {
     }
 }
 
-/// (internal) Run `body`; its `$trace` layers a context over the current one.
 function _in_context<T, E>(body: () -> T throws E) -> T throws E {
     body()
 }
 
-/// (internal) A patch that layers `caller`'s context over the span's, so work a
-/// stream does for a step keeps the context that step was called in.
 function _context_patch(caller: trace.Context) -> trace.Options throws never {
     let metadata: map<string, string | int | float | bool | null> = {};
     for (let (let key, let entry_value) in caller.metadata.entries()) {
@@ -954,10 +902,7 @@ function from_spec<T>(
             toolbox: spec.tools(),
             output_type: spec.output_type(),
         });
-        // A relay has no call of its own until a member answers.
         let provider = turns._wire_call?.resolved_model?.provider ?? "unknown";
-        // The host-facing stream is `ai.stream.Stream`. It is provider-agnostic:
-        // all it needs is a way to pull the next text delta from TurnStream.
         Stream {
             _provider: provider,
             _next_text: () -> {

@@ -1,20 +1,3 @@
-// The live Anthropic client: one Messages API call per turn, SAP output
-// mode (the schema rides in the prompt text; tools are native).
-// Mirrors _planv2/pages/02_guides/03_clients/05_the_built_in_clients.md.
-//
-// PLAN §1.5 — typed wire classes, not JSON blobs. Every request field, every
-// response field and every SSE event this client touches is a real BAML class.
-// `baml.json.json` shows up in exactly three places, all of them genuinely
-// open-ended: the `request_body` passthrough, a tool's `input_schema`, and the
-// `cache_control` directive (the `args` of a `${cache(args)}` in the prompt,
-// sent as written).
-//
-// Layering, so a future `vertex` package can reuse this: BODY construction
-// (`messages_request` / `messages_body`) is factored away
-// from URL/auth/header construction (`_request`). Vertex's
-// `rawPredict` sends the same body with `model` removed and `anthropic_version`
-// added — `BodyParams` + `request_body` express exactly that.
-
 // ---------------------------------------------------------------------------
 // Local rejections.
 
@@ -36,11 +19,6 @@ function _reject(detail: string) -> ai.errors.InvalidRequest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Request: the typed wire model of POST /v1/messages.
-
-/// A media payload source. `type` selects which of the other fields the API
-/// reads: "url" -> url; "base64" -> media_type + data.
 class AnthSource {
     type: string,
     media_type: string?,
@@ -57,8 +35,6 @@ class AnthTextBlock {
     cache_control: baml.json.json?,
 }
 
-/// "image" or "document": one {source} shape, different tags. (There is no
-/// audio block: the Messages API has no audio input modality at all.)
 class AnthMediaBlock {
     type: string,
     source: AnthSource,
@@ -69,13 +45,10 @@ class AnthToolUseBlock {
     type: string,
     id: string,
     name: string,
-    // The arguments object the model produced: arbitrary JSON by definition.
     input: baml.json.json,
     cache_control: baml.json.json?,
 }
 
-/// `content` is the plain string for a text-only result and a block list
-/// (text, image, document) when the result carries media.
 class AnthToolResultBlock {
     type: string,
     tool_use_id: string,
@@ -94,7 +67,6 @@ class AnthMessageParam {
 class AnthToolParam {
     name: string,
     description: string,
-    // JSON Schema for the argument object: arbitrary JSON by definition.
     input_schema: baml.json.json,
     cache_control: baml.json.json?,
 }
@@ -110,8 +82,6 @@ class AnthThinkingParam {
     budget_tokens: int?,
 }
 
-/// The complete request body. Optional fields are dropped before serialization
-/// (see _anth_drop_nulls), so an unset option never reaches the wire.
 class MessagesRequest {
     model: string,
     max_tokens: int,
@@ -136,18 +106,12 @@ class ContentBlock {
     type: string,
     text: string?,
     thinking: string?,
-    // Present on `thinking` blocks under extended thinking. Retained here for
-    // completeness; ai.content.Reasoning has no signature slot to carry it, so
-    // it is not replayable yet (see the report's shared-file requests).
     signature: string?,
     id: string?,
     name: string?,
     input: map<string, unknown>?,
 }
 
-/// `usage.output_tokens_details`: the breakdown of `output_tokens`. Under
-/// extended thinking (this client's own `ThinkingConfig`) `thinking_tokens` is
-/// the count the model generated as internal reasoning.
 class AnthOutputTokensDetails {
     thinking_tokens: int?,
 }
@@ -167,11 +131,7 @@ class Usage {
     input_tokens: int?,
     output_tokens: int?,
     output_tokens_details: AnthOutputTokensDetails?,
-    // Tokens served FROM the prompt cache (billed at a fraction of the input
-    // rate) — this is what `cached_input_tokens` means.
     cache_read_input_tokens: int?,
-    // Tokens WRITTEN to the prompt cache on this request. Decoded so the
-    // number is not silently lost; ai.events.Usage has no slot for it yet.
     cache_creation_input_tokens: int?,
 }
 
@@ -185,9 +145,6 @@ class Response {
     stop_sequence: string?,
     usage: Usage?,
 }
-
-// ---------------------------------------------------------------------------
-// Serialization helpers.
 
 /// (internal) Drop null-valued map entries, recursively. BAML serializes an unset optional
 /// field as an explicit `null`, which the Messages API rejects for several
@@ -246,19 +203,12 @@ function _anth_drop_nulls(j: baml.json.json) -> baml.json.json {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ai.Prompt lowering.
-
-/// An intermediate lowered message: role plus typed wire content blocks.
-/// tool_results marks a user message that is an open tool_result group.
 class Message {
     role: string,
     tool_results: bool,
     blocks: AnthBlock[],
 }
 
-/// Anthropic carries system content outside the alternating messages list.
-/// Keep that split provider-local while preserving the authored prompt roles.
 class Prompt {
     system: AnthBlock[],
     messages: Message[],
@@ -420,11 +370,6 @@ function _lower_blocks(
     out
 }
 
-/// (internal) One prompt message as Messages API blocks. Text and media lower
-/// exactly as they do for a journal turn; a `${cache(args)}` sets
-/// `cache_control` on the block before it (`_anth_apply_cache_control`), and
-/// the text on either side is trimmed where it faces the delimiter
-/// (`ai.wire.prompt_parts`). A `${cache()}` carries `default_cache_args`.
 function _prompt_blocks(
     message: ai.PromptMessage,
     position: string,
@@ -505,8 +450,6 @@ function _lower_prompt(
 // tool_result blocks in a user message immediately after the assistant
 // tool_use message, so consecutive tool results group into ONE user message.
 
-/// (internal) A tool result's `content`: the plain string when the result is
-/// text only (one text block, or nothing), the block list otherwise.
 function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
     if (blocks.length() == 0) {
         return "";
@@ -519,7 +462,6 @@ function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
     blocks
 }
 
-/// (internal) Append one tool_result block, extending the trailing group when open.
 function _push_tool_result(
     msgs: Message[],
     id: string,
@@ -533,7 +475,6 @@ function _push_tool_result(
         is_error: is_error,
         cache_control: null,
     };
-    // .at returns null on an empty list, covering the no-messages case.
     if let m: Message = msgs.at(msgs.length() - 1) {
         if (m.tool_results) {
             m.blocks.push(block);
@@ -667,8 +608,6 @@ function _render_messages(msgs: Message[]) -> AnthMessageParam[] {
 // Body construction, factored away from URL/auth so a Vertex `rawPredict`
 // client can reuse it verbatim.
 
-/// Everything the body builder needs that is not in ai.ModelTurnInput. A host
-/// that is not `anthropic.Client` (Vertex, Bedrock) builds one of these.
 class BodyParams {
     model: string,
     max_tokens: int,
@@ -679,16 +618,10 @@ class BodyParams {
     thinking: root.ThinkingConfig?,
     tool_choice: root.ToolChoice?,
     request_body: baml.json.json?,
-    // The provider journal sanitization compares against, with `model`.
     provider: string,
-    // What a `${cache()}` in the prompt sends as `cache_control` — the host
-    // client's `default_cache_args()`.
     default_cache_args: baml.json.json,
 }
 
-/// The `cache_control` a `${cache()}` sends on the Messages wire: an ephemeral
-/// breakpoint with the default 5-minute lifetime. Shared by every client that
-/// speaks that wire (`anthropic.Client`, Claude on `google.VertexClient`).
 function default_cache_control() -> baml.json.json throws never {
     { "type": "ephemeral" }
 }
@@ -724,7 +657,6 @@ function _tool_params(toolbox: ai.tools.Toolbox) -> AnthToolParam[] {
 
 function _tool_choice_param(choice: root.ToolChoice?) -> AnthToolChoiceParam {
     match (choice) {
-        // The API's own default, sent explicitly so the wire shape is stable.
         null => AnthToolChoiceParam {
             type: "auto",
             name: null,
@@ -752,8 +684,6 @@ function _thinking_param(thinking: root.ThinkingConfig?) -> AnthThinkingParam? {
     }
 }
 
-/// The typed Messages request for one model turn. Public so a Vertex/Bedrock
-/// client can build the identical body and re-target it.
 function messages_request(
     params: BodyParams,
     input: ai.ModelTurnInput,
@@ -824,8 +754,6 @@ function messages_request(
         };
     }
 
-    // Promoted system blocks are already the first user message; sending them
-    // twice would duplicate the instructions.
     let system_param: AnthBlock[]? = if (promote_system || system.length() == 0) {
         null
     } else {
@@ -859,8 +787,6 @@ function messages_request(
     }
 }
 
-/// The serialized request body: typed request -> json -> drop unset optionals
-/// -> deep-merge the caller's `request_body` passthrough (LAST, per P0.3).
 function messages_body(
     params: BodyParams,
     input: ai.ModelTurnInput,
@@ -872,11 +798,6 @@ function messages_body(
     baml.json.stringify(ai.wire.merge_request_body(base, params.request_body))
 }
 
-// ---------------------------------------------------------------------------
-// The client: URL, headers, auth.
-
-/// (internal) `?a=1&b=2` for the client's query_params, or "" when there are none.
-/// Values are used verbatim: the stdlib has no percent-encoder yet.
 function _query_suffix(query_params: map<string, string>?) -> string {
     match (query_params) {
         null => "",
@@ -914,8 +835,6 @@ function _headers(c: root.Client, preview: bool = false) -> map<string, string> 
     headers
 }
 
-/// (internal) The shared request builder: identical body for both paths, plus the
-/// `stream: true` flag on the streaming one.
 function _request(
     c: root.Client,
     input: ai.ModelTurnInput,
@@ -931,12 +850,10 @@ function _request(
     }
 }
 
-/// The request one `invoke` would send, for tests and for debugging.
 function render(c: root.Client, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(c, input, false, preview = false)
 }
 
-/// The request one `render` would send. URL media remains a URL reference.
 function preview(c: root.Client, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(c, input, false, preview = true)
 }
@@ -953,12 +870,10 @@ function _stop_reason(s: string) -> ai.content.StopReason {
         "end_turn" | "stop_sequence" => ai.content.StopReason.Complete,
         "tool_use" => ai.content.StopReason.ToolUse,
         "refusal" => ai.content.StopReason.Refused,
-        // max_tokens, pause_turn, model_context_window_exceeded, unknown.
         _ => ai.content.StopReason.MaxTokens,
     }
 }
 
-/// One decoded response -> canonical content blocks and stop reason.
 function parse(resp: Response) -> ai.ModelTurn {
     let content: ai.content.ModelBlock[] = [];
     for (let b in resp.content) {
@@ -982,8 +897,6 @@ function parse(resp: Response) -> ai.ModelTurn {
                 });
                 null
             },
-            // redacted_thinking and server-tool blocks: nothing canonical to
-            // build from them yet.
             _ => null,
         };
     }
@@ -1001,7 +914,6 @@ function parse(resp: Response) -> ai.ModelTurn {
     }
 }
 
-/// One decoded response's usage, null when it reported none.
 function usage(resp: Response) -> ai.events.Usage? {
     match (resp.usage) {
         let u: Usage => {
@@ -1017,8 +929,6 @@ function usage(resp: Response) -> ai.events.Usage? {
     }
 }
 
-/// (internal) Anthropic's counts, as a response or a stream event reports
-/// them, in `ai.events.Usage`'s terms.
 function _events_usage(
     input: int?,
     output: int?,
@@ -1027,21 +937,15 @@ function _events_usage(
     thinking: int?,
 ) -> ai.events.Usage {
     ai.events.Usage {
-        // Anthropic's input_tokens excludes both cache counts.
         input_tokens: ai.internal.total_input_tokens(input, cache_read, cache_creation),
         output_tokens: output,
-        // Cache READS are the cached-input tokens. Cache WRITES
-        // (cache_creation_input_tokens) are billed above the normal input
-        // rate, so they have their own count.
         cached_input_tokens: cache_read,
-        // Extended thinking: the reasoning share of output_tokens.
         reasoning_tokens: thinking,
         cache_write_input_tokens: cache_creation,
         uncached_input_tokens: input,
     }
 }
 
-/// The one internal entry point: render, send, normalize — one model turn.
 function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let req =
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(_request(c, input, false, preview = false));
@@ -1073,8 +977,6 @@ function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
 // the turn; `ping` is a keepalive; `error` is a MID-STREAM failure that must
 // not be mistaken for a short but successful turn.
 
-/// Streaming usage objects carry only some fields per event, so every field
-/// is optional (unlike the non-streaming Usage).
 class AnthStreamUsage {
     input_tokens: int?,
     output_tokens: int?,
@@ -1083,8 +985,6 @@ class AnthStreamUsage {
     output_tokens_details: AnthOutputTokensDetails?,
 }
 
-/// One event's usage, with the meanings a non-streamed turn's usage has, and
-/// the model it names.
 function _anth_stream_meta(
     stop: ai.content.StopReason?,
     usage: AnthStreamUsage?,
@@ -1111,7 +1011,6 @@ function _anth_stream_meta(
 class AnthStreamDelta {
     type: string?,
     text: string?,
-    // input_json_delta: one fragment of the tool's argument JSON.
     partial_json: string?,
     thinking: string?,
     signature: string?,
@@ -1119,7 +1018,6 @@ class AnthStreamDelta {
     stop_sequence: string?,
 }
 
-/// The block `content_block_start` opens.
 class AnthStreamContentBlock {
     type: string?,
     id: string?,
@@ -1140,7 +1038,6 @@ class AnthStreamError {
     message: string?,
 }
 
-/// The envelope of one SSE `data:` payload.
 class AnthStreamEvent {
     type: string?,
     index: int?,
@@ -1151,7 +1048,6 @@ class AnthStreamEvent {
     error: AnthStreamError?,
 }
 
-/// One tool call being assembled across `input_json_delta` events.
 class AnthStreamToolCall {
     index: int,
     id: string,
@@ -1159,10 +1055,6 @@ class AnthStreamToolCall {
     args_json: string,
 }
 
-/// What a stream carried that `ai.stream.Event` cannot yet express:
-/// tool calls, extended thinking and the raw stop reason. The decoder folds
-/// them here so nothing is silently dropped; wiring them to the consumer
-/// needs the stdlib extensions listed in the workstream report.
 class AnthStreamState {
     thinking: string,
     signature: string,
@@ -1214,7 +1106,6 @@ function _anth_stream_call_at(state: AnthStreamState, index: int?) -> AnthStream
     null
 }
 
-/// (internal) Preserve a valid in-band provider error and its native type.
 function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors.Failure {
     if let reported: AnthStreamError = error {
         ai.errors.ProviderError {
@@ -1235,8 +1126,6 @@ function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors
     }
 }
 
-/// One `SseStream.next()` batch -> provider-agnostic stream events, folding
-/// everything Event cannot carry into `state`.
 function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
@@ -1366,7 +1255,6 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                         out.push(ai.stream.TurnDone {});
                         null
                     },
-                    // content_block_stop and ping carry nothing to fold.
                     _ => null,
                 };
                 null
@@ -1388,8 +1276,6 @@ function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> ne
     }
 }
 
-/// The streaming entry point: the same request as `invoke` with
-/// `stream: true`, wrapped in an ai.TurnStream over the SSE connection.
 function invoke_stream(c: root.Client, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
     let limits = ai.LlmTimeoutOptions._resolve(c.timeout);
     let req = limits._apply(_request(c, input, true, preview = false));

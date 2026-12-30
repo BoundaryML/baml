@@ -1,29 +1,3 @@
-// The shared OpenAI **Chat Completions** core (`POST {base}/chat/completions`).
-//
-// One build/parse/SSE implementation serves the whole compatible family —
-// openai chat, openai-generic (vLLM / LM Studio / TGI / …), Azure OpenAI,
-// Ollama and OpenRouter. The public wrapper classes in `openai/{chat,generic,
-// azure,ollama,openrouter}.baml` are *config*: each one instantiates a typed
-// `ChatCompat` record and delegates here. Nothing in this file branches on a
-// provider NAME — the only per-provider inputs are the typed compat flags,
-// which is what keeps a new OpenAI-compatible endpoint a 20-line wrapper.
-//
-// Wire modelling follows PLAN §1.5: the request, the response envelope and the
-// SSE chunks are all real BAML classes. `baml.json.json` appears exactly three
-// times — the `request_body` passthrough, a tool's `parameters` schema (which is
-// arbitrary JSON Schema by definition), and the `args` of a `${cache(args)}`
-// in the prompt, carried as written onto a content part.
-//
-// One language constraint shapes the request/response classes: `function` is a
-// keyword, so it cannot be a BAML field name, and the chat-completions wire
-// format uses `{"type":"function","function":{…}}` for both tool declarations
-// and tool calls. Those classes therefore carry an `fn` field plus an explicit
-// `baml.ToJson` / `baml.FromJson` override that maps it to/from the `function`
-// key. Everything else is structural.
-
-// ---------------------------------------------------------------------------
-// Local rejections.
-
 /// (internal) Every LOCAL, pre-send rejection in the chat family throws ONE error
 /// identity: `ai.errors.InvalidRequest` with a null status code — the class
 /// `ResponsesClient`, `GeminiClient`, `ImageClient` and the Bedrock client
@@ -43,15 +17,9 @@ function _reject(provider: string, detail: string) -> ai.errors.InvalidRequest {
     }
 }
 
-/// (internal) `_reject` for the Azure wrapper, whose config errors are raised before a
-/// `ChatCompat` exists to name the provider.
 function _azure_reject(detail: string) -> ai.errors.InvalidRequest {
     _reject("azure", detail)
 }
-
-// ---------------------------------------------------------------------------
-// The default cache breakpoint. Shared by the Chat Completions and Responses
-// clients: the field and the models that take it are the same on both APIs.
 
 /// (internal) Whether `model` rejects `prompt_cache_breakpoint`. OpenAI added
 /// the field with GPT-5.6; every earlier model answers 400
@@ -114,37 +82,18 @@ function default_cache_breakpoint(model: string) -> baml.json.json throws never 
     }
 }
 
-// ---------------------------------------------------------------------------
-// Compat record + per-request parameters.
-
-/// How the endpoint authenticates. Sniffing the scheme from the key's shape (the
-/// pi-ai smell) is deliberately not an option: each wrapper states it.
 enum ChatAuth {
-    // `authorization: Bearer <key>` — openai, generic, ollama, openrouter.
     Bearer,
-    // `api-key: <key>` — Azure OpenAI, which sends no Authorization header.
     ApiKeyHeader,
-    // No credential is attached even when one is configured.
     NoAuth,
 }
 
-/// Everything that differs between OpenAI-compatible endpoints, as data.
-/// `base_url` arrives already resolved by the wrapper (explicit option, then the
-/// named env var, then the provider default), so the core never reads env for it.
 class ChatCompat {
-    // The wire identity: the `ai.errors.*` provider tag and the `id()` prefix.
     provider: string,
-    // Resolved origin + prefix, no trailing slash, e.g. "https://api.openai.com/v1".
     base_url: string,
-    // Appended to base_url. Azure carries the deployment in base_url instead.
     path: string,
     auth: ChatAuth,
-    // The canonical credential env var, used only to name it in the error when
-    // `api_key_required` is set and nothing resolved. Null when the endpoint has
-    // no canonical variable (generic, ollama).
     api_key_env: string?,
-    // Whether a missing credential is an error rather than an unauthenticated
-    // request. False for local/self-hosted endpoints.
     api_key_required: bool,
     // Send an all-text message as `content: "…"` instead of
     // `content: [{"type":"text",…}]`. Strict OpenAI-compatible servers reject
@@ -168,31 +117,19 @@ class ChatCompat {
     // Send `stream_options: {"include_usage": true}` on streaming requests.
     // Only first-party OpenAI documents it; other servers 400 on it.
     send_stream_options: bool,
-    // Which key the first-class `max_tokens` parameter lowers to:
-    // "max_tokens" or "max_completion_tokens".
     max_tokens_key: string,
     // A token ceiling injected when the caller set neither `max_tokens` nor
     // `max_completion_tokens` (Azure requires one). Null everywhere else.
     default_max_tokens: int?,
-    // The role a role-less prompt message is sent under. `user` everywhere, to
-    // match the shipped native clients (PLAN §5); sys_llm used `system`, which
-    // silently turned an unmarked prompt into a system instruction.
     default_role: string,
-    // Query parameters the endpoint itself requires (Azure `api-version`).
-    // User query params are merged over these.
     compat_query: map<string, string>,
     // Send a `${cache(args)}` in the prompt as `prompt_cache_breakpoint` on
     // the content part before it. OpenAI and Azure OpenAI document the field;
     // other OpenAI-compatible servers do not, so everywhere else the delimiter
     // is dropped and the request is the one the prompt would produce without it.
     cache_breakpoints: bool,
-    // What a `${cache()}` written with no args sends as the breakpoint: the
-    // wrapper's `default_cache_args()`. Null sends nothing for it. Read only
-    // when `cache_breakpoints` is set.
     default_cache_args: baml.json.json,
 
-    /// Every field defaults to the plain-OpenAI shape; a wrapper overrides the
-    /// handful that differ.
     function new(
         provider: string,
         base_url: string,
@@ -233,12 +170,8 @@ class ChatCompat {
     }
 }
 
-/// The per-request knobs a caller configured on the wrapper client. Typed
-/// parameters lower into the typed request only when non-null; `request_body` is
-/// the deep-merge escape hatch applied last (PLAN P0.3).
 class ChatParams {
     model: string,
-    // Already resolved by the wrapper's `resolved_api_key()`.
     api_key: string?,
     temperature: float?,
     max_tokens: int?,
@@ -249,9 +182,6 @@ class ChatParams {
     headers: map<string, string>?,
     query_params: map<string, string>?,
     request_body: baml.json.json?,
-    // Send OpenAI Structured Outputs (`response_format` with a strict JSON
-    // Schema of the output type) and read the answer strictly instead of with
-    // SAP. See `openai/internal/structured.baml`.
     structured_output: bool,
 
     function new(
@@ -285,9 +215,6 @@ class ChatParams {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Typed request wire classes.
-
 class ChatTextPart {
     type: string,
     text: string,
@@ -312,12 +239,6 @@ class ChatAudioPart {
     input_audio: ChatInputAudio,
 }
 
-/// A document part's `file` object. Inline: `{filename, file_data}`, a base64
-/// data URL plus a filename (the API requires one). By URL, only when the
-/// compat disables `inline_pdf_urls`:
-/// `{type: "input_file", file_url, filename}`. The unset members are null and
-/// `_chat_prune_nulls` keeps them off the wire, so each form carries exactly
-/// its own keys.
 class ChatFileData {
     type: string?,
     file_url: string?,
@@ -368,24 +289,19 @@ class ChatExtraPart {
     }
 }
 
-/// (internal) The reserved key `ChatExtraPart` parks its extra keys under between
-/// serialization and `_chat_apply_directives`. It exists only inside that
-/// window; nothing with this key is ever sent.
 function _chat_directives_key() -> string {
     "__baml_directives"
 }
 
 type ChatContentPart = ChatTextPart | ChatImagePart | ChatAudioPart | ChatFilePart | ChatExtraPart;
 
-/// Chat completions accepts either a bare string or an array of typed parts.
 type ChatMessageContent = string | ChatContentPart[];
 
 class ChatToolCallFunction {
     name: string,
-    arguments: string, // the arguments object, as a JSON *string*
+    arguments: string,
 }
 
-/// `{"id":…,"type":"function","function":{"name":…,"arguments":…}}`.
 class ChatToolCall {
     id: string,
     type: string,
@@ -412,8 +328,6 @@ class ChatMessage {
 class ChatToolFunction {
     name: string,
     description: string,
-    // JSON Schema for the arguments object: arbitrary by definition, one of the
-    // two sanctioned `json` uses (PLAN §1.5).
     parameters: baml.json.json,
 }
 
@@ -435,22 +349,17 @@ class ChatStreamOptions {
     include_usage: bool,
 }
 
-/// `response_format.json_schema`.
 class ChatJsonSchema {
     name: string,
     strict: bool,
-    // The strict JSON Schema of the output type (`StructuredOutput.schema`).
     schema: baml.json.json,
 }
 
-/// `{"type": "json_schema", "json_schema": {…}}`.
 class ChatResponseFormat {
     type: string,
     json_schema: ChatJsonSchema,
 }
 
-/// The complete request body. Null-valued fields are pruned before the body is
-/// serialized, so an unset option never reaches the wire as `"temperature": null`.
 class ChatRequest {
     model: string,
     messages: ChatMessage[],
@@ -467,11 +376,6 @@ class ChatRequest {
     response_format: ChatResponseFormat?,
 }
 
-// ---------------------------------------------------------------------------
-// Typed response wire classes. Every field is optional: OpenAI-compatible
-// servers omit freely, and a non-optional int is an InvalidResponse waiting to
-// happen (PLAN §1.5).
-
 class CcFunctionCall {
     name: string?,
     arguments: string?,
@@ -480,7 +384,6 @@ class CcFunctionCall {
 class CcToolCall {
     id: string?,
     type: string?,
-    // Present on streaming deltas; identifies which call a fragment extends.
     index: int?,
     fn: CcFunctionCall?,
 
@@ -500,15 +403,12 @@ class CcImageUrl {
     url: string?,
 }
 
-/// A response content part. Servers that return image output (Ollama,
-/// OpenRouter) use `image_url` parts alongside `text` ones.
 class CcContentPart {
     type: string?,
     text: string?,
     image_url: CcImageUrl?,
 }
 
-/// Ollama/OpenRouter also report generated images in a sibling `images` array.
 class CcMessageImage {
     type: string?,
     image_url: CcImageUrl?,
@@ -532,8 +432,6 @@ class CcMessage {
     content: (string | CcContentPart[])?,
     images: CcMessageImage[]?,
     audio: CcMessageAudio?,
-    // Some OpenAI-compatible servers (DeepSeek, vLLM reasoning models) split
-    // chain-of-thought out of `content`.
     reasoning_content: string?,
     refusal: string?,
     tool_calls: CcToolCall[]?,
@@ -595,17 +493,11 @@ class CcResponse {
     usage: CcUsage?,
 }
 
-// ---------------------------------------------------------------------------
-// Prompt lowering.
-
-/// One prompt message after role resolution, before the content encoding is
-/// chosen (string vs parts) — merging adjacent same-role messages happens here.
 class ChatPromptMessage {
     role: string,
     parts: ChatContentPart[],
 }
 
-/// (internal) `data:<mime>;base64,<data>` for inline payloads, the original URL otherwise.
 function _chat_media_url(resolved: ai.wire.ResolvedMedia) -> string {
     if let url: string = resolved.url {
         return url;
@@ -613,10 +505,6 @@ function _chat_media_url(resolved: ai.wire.ResolvedMedia) -> string {
     `data:${resolved.mime_type};base64,${resolved.base64 ?? ""}`
 }
 
-/// (internal) `input_audio.format` is the mime subtype, with the one alias the API needs.
-/// Unknown subtypes are forwarded rather than rejected: OpenAI documents wav/mp3
-/// but transcodes others, and a compatible server may accept more (this is the
-/// engine's behaviour; sys_llm hard-errored on anything but wav/mp3).
 function _chat_audio_format(mime_type: string) -> string {
     let subtype = if (mime_type.starts_with("audio/")) {
         mime_type.slice(6, mime_type.length())
@@ -630,12 +518,6 @@ function _chat_audio_format(mime_type: string) -> string {
     }
 }
 
-/// (internal) The mime type of an audio OUTPUT payload. The response's `message.audio`
-/// object carries the bytes but never says what they are — the format is
-/// whatever the request asked for, so it is read back out of the passthrough
-/// body (`{"audio":{"format":"wav"}}`). OpenAI accepts wav|mp3|flac|opus|pcm16
-/// and defaults to nothing, so wav is the assumption when the caller enabled the
-/// modality some other way.
 function _chat_audio_output_mime(request_body: baml.json.json?) -> string {
     let format = baml.json.path_or<string>(request_body, ".audio.format", "wav");
     match (format) {
@@ -645,9 +527,6 @@ function _chat_audio_output_mime(request_body: baml.json.json?) -> string {
     }
 }
 
-/// (internal) One media prompt part -> one typed content part. Media is allowed in any
-/// role: the chat endpoint imposes no role restriction (the engine imposes none
-/// either; sys_llm's hard error was stricter than the API).
 function _chat_media_part(
     media: ai.MediaPart,
     compat: ChatCompat,
@@ -676,8 +555,6 @@ function _chat_media_part(
         },
         "audio" => {
             let audio = media;
-            // `input_audio` has no URL form, so remote audio is fetched and
-            // inlined. The engine put the URL in `data`, which the API rejects.
             let resolved = if (preview) {
                 ai.wire.resolve_media_preview(audio)
             } else {
@@ -699,16 +576,8 @@ function _chat_media_part(
         },
         "pdf" => {
             let pdf = media;
-            // The API requires a filename; the basename of the source is more
-            // useful than a constant, and this is the same derivation the
-            // Responses client uses (query stripped, `document.pdf` when there
-            // is nothing to derive).
             let filename = _file_name(pdf.name() ?? pdf.url());
             if (!compat.inline_pdf_urls) {
-                // The client opted into URL passthrough: nothing is fetched, so
-                // a preview needs no special case, and a `gs://` URL passes
-                // through like any other. Inline content still goes as
-                // `file_data` below.
                 let passthrough = if (preview) {
                     ai.wire.resolve_media_preview(pdf)
                 } else {
@@ -726,14 +595,6 @@ function _chat_media_part(
                     };
                 }
             }
-            // First-party Chat Completions has NO document-by-URL part: the
-            // API's `file` object is `{filename, file_data, file_id}` and
-            // nothing else — `file_url` + a nested `type: "input_file"` belongs
-            // to the Responses API, and OpenAI's chat endpoint silently ignores
-            // it or 400s. So by default (`inline_pdf_urls`) a remote PDF is fetched
-            // and inlined, exactly like audio. A scheme the HTTP client cannot
-            // fetch (`gs://…`) surfaces as a media-resolution failure rather
-            // than a malformed request.
             let resolved = if (preview) {
                 ai.wire.resolve_media_preview(pdf)
             } else {
@@ -745,9 +606,6 @@ function _chat_media_part(
                     detail: "chat PDF input requires downloaded bytes during request preview",
                 };
             }
-            // `resolve_media` hands back a bare URL for a scheme it will not
-            // fetch (`gs://`). There is nowhere to put it, and an empty
-            // `file_data` would be a silently blank document, so say so.
             let data = match (resolved.base64) {
                 let inline: string => inline,
                 null => {
@@ -840,13 +698,6 @@ function _chat_apply_cache_delimiter(
     }
 }
 
-/// (internal) One prompt message as content parts. With `compat.cache_breakpoints` a
-/// `${cache(args)}` becomes a breakpoint on the part before it, with the text on
-/// either side trimmed where it faces the delimiter (`ai.wire.prompt_parts`);
-/// without, the
-/// delimiter is dropped and the text around it is one part again
-/// (`ai.wire.prompt_blocks`), so the request is the one the prompt would
-/// produce without it.
 function _chat_prompt_parts(
     message: ai.PromptMessage,
     compat: ChatCompat,
@@ -897,7 +748,6 @@ function _chat_all_text(parts: ChatContentPart[]) -> bool {
     all
 }
 
-/// (internal) Render the accumulated parts into the wire `content` value.
 function _chat_content(parts: ChatContentPart[], collapse: bool) -> ChatMessageContent {
     if (collapse && _chat_all_text(parts)) {
         let text = "";
@@ -915,13 +765,6 @@ function _chat_content(parts: ChatContentPart[], collapse: bool) -> ChatMessageC
     parts
 }
 
-/// A rendered structural prompt becomes chat-completions messages. A role-less
-/// message takes the compat's default role; an authored `tool` role becomes user
-/// content, because a wire `tool` message must answer a specific `tool_call_id`
-/// and only the journal path has one. Adjacent same-role messages merge, as both
-/// prior implementations did. A `${cache(args)}` in a message becomes a
-/// breakpoint on the part before it, when the endpoint takes one
-/// (`_chat_prompt_parts`).
 function chat_lower_prompt(
     prompt: ai.Prompt,
     compat: ChatCompat,
@@ -966,22 +809,6 @@ function chat_lower_prompt(
     out
 }
 
-// ---------------------------------------------------------------------------
-// Journal lowering.
-
-/// `ai.Journal` -> chat-completions messages. Assistant turns carry their text
-/// in `content` and their calls in `tool_calls`; each result comes back as its
-/// own `role: "tool"` message keyed by `tool_call_id`. Journal-only events
-/// (`RunStarted`, `ToolRequested`, `FinalProduced`) and reasoning
-/// blocks lower to nothing.
-///
-/// Callers pass the journal through `ai.wire.sanitize_for_client` first, so
-/// foreign reasoning, empty turns and unanswered tool calls are already handled.
-///
-/// A journal turn's text always collapses to a bare string (`_chat_content`
-/// with `collapse = true`): a text-only turn was always sent that way, and a
-/// bare string is the one content shape every compatible server accepts. A
-/// turn carrying media is a part list.
 function chat_lower_journal(
     j: ai.Journal,
     compat: ChatCompat,
@@ -1020,7 +847,6 @@ function chat_lower_journal(
                             });
                             null
                         },
-                        // Reasoning has no replayable wire form here.
                         let r: ai.content.Reasoning => null,
                     };
                 }
@@ -1041,8 +867,6 @@ function chat_lower_journal(
                 null
             },
             let completed: ai.events.ToolCompleted => {
-                // A `tool` message is text only: `ai.wire.degrade_tool_media`
-                // has already moved every media block out of the result.
                 out.push(ChatMessage {
                     role: "tool",
                     content: _chat_content(
@@ -1070,9 +894,6 @@ function chat_lower_journal(
     out
 }
 
-// ---------------------------------------------------------------------------
-// Request rendering.
-
 /// (internal) Keys whose value is a document AUTHORED BY THE CALLER rather than a wire
 /// field this file owns. Inside them a `null` is data, not an unset option:
 ///   * `parameters` — a tool's JSON Schema, where `{"default": null}` and
@@ -1084,9 +905,6 @@ function chat_lower_journal(
 /// The `request_body` passthrough needs no entry here: it is merged AFTER the
 /// prune (`chat_render_body`), so it is never walked.
 function _chat_is_opaque_key(key: string) -> bool {
-    // `parameters` is a caller-authored tool schema and `schema` the output
-    // type's; the directives subtree is caller-authored too, and all of them
-    // mean exactly what they say — including a deliberate `null`.
     key == "parameters" || key == "schema" || key == _chat_directives_key()
 }
 
@@ -1159,10 +977,6 @@ function _chat_body_mentions(overrides: baml.json.json?, key: string) -> bool {
     }
 }
 
-/// (internal) Percent-encode one query value per RFC 3986 (unreserved characters survive,
-/// everything else becomes %XX over its UTF-8 bytes). The stdlib has no URL
-/// encoder, and Azure's `api-version` plus arbitrary user query params both need
-/// one.
 function _chat_percent_encode(value: string) -> string {
     let unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~";
     let out = "";
@@ -1181,7 +995,6 @@ function _chat_percent_encode(value: string) -> string {
     out
 }
 
-/// (internal) Endpoint-required query params first, user params merged over them.
 function _chat_url(compat: ChatCompat, params: ChatParams) -> string {
     let query: map<string, string> = {};
     for (let (let key, let entry_value) in compat.compat_query.entries()) {
@@ -1243,7 +1056,6 @@ function _chat_headers(
     headers
 }
 
-/// (internal) The typed tool declarations for this turn, or null when the toolbox is empty.
 function _chat_tools(toolbox: ai.tools.Toolbox) -> ChatTool[]? {
     if (toolbox.is_empty()) {
         return null;
@@ -1262,8 +1074,6 @@ function _chat_tools(toolbox: ai.tools.Toolbox) -> ChatTool[]? {
     tools
 }
 
-/// The typed body for one turn. Separate from the HTTP framing so tests (and a
-/// future Azure/Vertex-style reuse) can assert on the request object itself.
 function chat_build_request(
     compat: ChatCompat,
     params: ChatParams,
@@ -1282,9 +1092,6 @@ function chat_build_request(
         messages.push(message);
     }
 
-    // `max_tokens` vs `max_completion_tokens`: the first-class parameter lowers
-    // to whichever key the endpoint wants, and an explicitly-set
-    // max_completion_tokens is always sent under its own name.
     let max_tokens: int? = if (compat.max_tokens_key == "max_completion_tokens") {
         null
     } else {
@@ -1295,10 +1102,6 @@ function chat_build_request(
     } else {
         params.max_completion_tokens
     };
-    // The endpoint's own floor (Azure), applied only when the caller said
-    // nothing about either key — including through the passthrough body. An
-    // explicit `{"max_tokens": null}` override still removes it, because the
-    // merge runs after this.
     if (
         max_tokens == null
             && max_completion_tokens == null
@@ -1354,8 +1157,6 @@ function chat_build_request(
     }
 }
 
-/// (internal) The structured output a chat request carries: null unless the client
-/// turned structured outputs on.
 function chat_structured_output(
     compat: ChatCompat,
     params: ChatParams,
@@ -1368,14 +1169,11 @@ function chat_structured_output(
     }
 }
 
-/// The serialized body: typed request -> json -> drop unset options -> apply the
-/// caller's `request_body` passthrough LAST (PLAN P0.3 / `ai.wire`).
 function chat_render_body(compat: ChatCompat, params: ChatParams, request: ChatRequest) -> string {
     let body = _chat_apply_directives(_chat_prune_nulls(baml.json.from(request)));
     baml.json.stringify(ai.wire.merge_request_body(body, params.request_body))
 }
 
-/// `ai.ModelTurnInput` -> one chat-completions HTTP request.
 function chat_render(
     compat: ChatCompat,
     params: ChatParams,
@@ -1392,8 +1190,6 @@ function chat_render(
     }
 }
 
-/// The request one chat `render` would send. Media is lowered through the
-/// preview-only resolver and never downloads URLs.
 function chat_preview(
     compat: ChatCompat,
     params: ChatParams,
@@ -1415,10 +1211,6 @@ function chat_preview(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Response parsing.
-
-/// One wire `finish_reason` -> the canonical stop reason.
 function chat_stop_reason(reason: string) -> ai.content.StopReason {
     match (reason) {
         "tool_calls" | "function_call" => ai.content.StopReason.ToolUse,
@@ -1428,8 +1220,6 @@ function chat_stop_reason(reason: string) -> ai.content.StopReason {
     }
 }
 
-/// (internal) A response image reference -> a media block. Data URLs become inline base64;
-/// everything else is kept as a URL so the caller can fetch it.
 function _chat_media_block(url: string) -> ai.content.Media {
     if (url.starts_with("data:")) {
         if let separator: int = url.index_of(";base64,") {
@@ -1481,15 +1271,6 @@ function _chat_push_tool_uses(
     }
 }
 
-/// One decoded response -> canonical content blocks and stop reason.
-///
-/// `raw` is the response text, used to populate `ai.errors.InvalidResponse`
-/// when the envelope carries no usable choice.
-///
-/// Divergence from both prior implementations, deliberate: more than one choice
-/// is not an error here. `n > 1` is reachable through the `request_body`
-/// passthrough, and rejecting the response the caller asked for would be
-/// hostile; the first choice is used and the rest ignored.
 function chat_parse(
     response: CcResponse,
     provider: string,
@@ -1553,15 +1334,12 @@ function chat_parse(
         },
         null => null,
     };
-    // Ollama / OpenRouter report generated images in a sibling array.
     let images: CcMessageImage[] = message.images ?? [];
     for (let image in images) {
         if let url: string = image.image_url?.url ?? image.url {
             content.push(_chat_media_block(url));
         }
     }
-    // Audio output: the transcript is text the model produced, the bytes are a
-    // media block. Both would otherwise be dropped on the floor.
     if let audio: CcMessageAudio = message.audio {
         if let transcript: string = audio.transcript {
             if (transcript != "") {
@@ -1602,7 +1380,6 @@ function chat_parse(
     }
 }
 
-/// A chat response's or stream chunk's usage, null when it reported none.
 function chat_usage(usage: CcUsage?) -> ai.events.Usage? {
     match (usage) {
         let u: CcUsage => {
@@ -1654,9 +1431,6 @@ function _chat_send(
         },
     };
     if (!response.ok()) {
-        // `headers` is what carries a 429's `Retry-After` / `retry-after-ms`
-        // into `RateLimited.retry_after_ms`, which `ai.clients.Backoff` honours
-        // over its own computed delay.
         throw ai.errors.classify_http(
             provider,
             response.status_code,
@@ -1712,7 +1486,6 @@ function _chat_send(
     )
 }
 
-/// The one internal entry point: render, send, normalize — one model turn.
 function chat_invoke(
     compat: ChatCompat,
     params: ChatParams,
@@ -1735,15 +1508,6 @@ function chat_invoke(
         null => turn,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Streaming (chat-completions SSE).
-//
-// Wire shape: every event is `data: {chunk}` with no `event:` name, terminated
-// by the literal `data: [DONE]`. Text arrives as `choices[0].delta.content`;
-// `choices[0].finish_reason` appears on the last content chunk; when
-// `stream_options.include_usage` was sent, a final choice-less chunk carries
-// `usage`.
 
 class CcDelta {
     role: string?,
@@ -1770,8 +1534,6 @@ class CcStreamChunk {
     usage: CcUsage?,
 }
 
-/// One tool call being assembled across chunks. The wire sends the id and name
-/// once, then the arguments JSON in fragments.
 class ChatToolCallBuffer {
     index: int,
     id: string,
@@ -1779,14 +1541,6 @@ class ChatToolCallBuffer {
     arguments: string,
 }
 
-/// The stateful SSE decoder for one streamed turn.
-///
-/// `ai.stream.Event` is `TextDelta | TurnMeta | TurnDone` and
-/// `TurnStream.final_turn()` only ever produces a single `Text` block, so
-/// streamed tool calls cannot reach the runner today (PLAN §6 — extending
-/// Event is its own stdlib change). They are still fully assembled here:
-/// `tool_uses()` returns them once the stream ends, which is what a future
-/// Event variant will emit and what the tests assert on.
 class ChatStreamDecoder {
     provider: string,
     calls: ChatToolCallBuffer[],
@@ -1798,7 +1552,6 @@ class ChatStreamDecoder {
         }
     }
 
-    /// (internal) Extend (or open) the buffer for one tool-call delta.
     function _absorb_call(self, delta: CcToolCall, position: int) -> void {
         let index = delta.index ?? position;
         let existing: ChatToolCallBuffer? = self.calls.find((call) -> { call.index == index });
@@ -1826,7 +1579,6 @@ class ChatStreamDecoder {
         }
     }
 
-    /// One `SseStream.next()` batch -> provider-agnostic stream events.
     function decode(self, batch: string) -> ai.stream.Event[] {
         let out: ai.stream.Event[] = [];
         for (let raw in ai.stream.decode_sse_batch(batch)) {
@@ -1869,8 +1621,6 @@ class ChatStreamDecoder {
                                 }
                             }
                             let deltas: CcToolCall[] = choice.delta?.tool_calls ?? [];
-                            // Reasoning and tool-input fragments are content
-                            // with no TextDelta of their own.
                             let other_content = (choice.delta?.reasoning_content ?? "") != "";
                             for (let (let position, let call) in deltas.enumerate()) {
                                 if ((call.fn?.arguments ?? "") != "") {
@@ -1903,7 +1653,6 @@ class ChatStreamDecoder {
         out
     }
 
-    /// The tool calls assembled from the stream, in wire order.
     function tool_uses(self) -> ai.content.ToolUse[] {
         let out: ai.content.ToolUse[] = [];
         for (let buffer in self.calls) {
@@ -1923,9 +1672,6 @@ class ChatStreamDecoder {
     }
 }
 
-/// (internal) The failure for a `baml.http.send_sse` that could not open the
-/// stream: timeouts, cancellation and a rejected argument keep their type, and
-/// only transport errors enter the provider failure taxonomy.
 function _chat_stream_open_failure(
     provider: string,
     error: baml.errors.Io
@@ -1941,8 +1687,6 @@ function _chat_stream_open_failure(
     }
 }
 
-/// The streaming entry point: the same request as `chat_invoke` with
-/// `stream: true`, wrapped in an `ai.stream.TurnStream` over the SSE connection.
 function chat_invoke_stream(
     compat: ChatCompat,
     params: ChatParams,

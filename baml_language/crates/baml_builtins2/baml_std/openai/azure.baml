@@ -131,8 +131,6 @@ class AzureClient {
     /// per-key spans; a BAML constructor can only report at request time, so
     /// the error names every source that was checked.
     function resolved_base_url(self) -> string {
-        // A `base_url = env.NAME` ref resolves here, at request time; an unset
-        // variable behaves exactly like no base_url at all.
         if let explicit: string = ai.wire.resolve_credential(self.base_url, null) {
             if (self.resource_name != null || self.deployment_id != null) {
                 throw root.internal._azure_reject(
