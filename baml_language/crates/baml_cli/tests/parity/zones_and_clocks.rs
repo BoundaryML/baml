@@ -12,7 +12,6 @@ function finer_than_a_millisecond() -> bool {
     false
 }
 "#,
-    own_hooks: true,
     rows: &[
         json!("zone", "{}", prints("America/New_York")).env(&[("TZ", "America/New_York")]),
         json!("zone", "{}", prints("America/New_York")).env(&[("TZ", ":America/New_York")]),
