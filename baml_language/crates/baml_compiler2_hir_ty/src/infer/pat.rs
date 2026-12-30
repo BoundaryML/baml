@@ -22,18 +22,22 @@ use super::{
 use crate::{
     diagnostics::{TirDiagnostic, TirTypeError},
     exhaustiveness::{Ctor, DPat, PatCtx, SliceShape, check_match},
-    extern_loc::{AliasRef, ClassRef, InterfaceRef},
+    extern_loc::{
+        AliasRef, ClassRef, EnumRef, InterfaceRef, mounted_alias_loc, mounted_class_loc,
+        mounted_enum_loc, mounted_interface_loc,
+    },
     layout,
     lower::ResolvedTypeDefinition,
     package_interface::ExportedType,
 };
 
-/// The declaration at the head of a destructure.
+/// The type a destructure's path names, declared in source or by a package
+/// served from its interface.
 enum PatternHead<'db> {
     Class(ClassRef<'db>),
     Interface(InterfaceRef<'db>),
     Alias(AliasRef<'db>),
-    Enum(DeclName),
+    Enum(EnumRef<'db>),
 }
 
 /// What lowering one pattern against a scrutinee found.
@@ -743,8 +747,7 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// What a destructure's path names: a declaration in source, or one of a
-    /// package served from its interface. A type parameter or scoped `type`
+    /// What a destructure's path names. A type parameter or scoped `type`
     /// binding at its head shadows every item, so it names none.
     fn pattern_head(&self, path: &[Name]) -> Option<PatternHead<'db>> {
         let head = self.lower.path_head(path);
@@ -758,22 +761,24 @@ impl<'db> InferenceContext<'db> {
                     PatternHead::Interface(DeclRef::Source(interface))
                 }
                 Definition::TypeAlias(alias) => PatternHead::Alias(DeclRef::Source(alias)),
-                Definition::Enum(def) => {
-                    PatternHead::Enum(layout::enum_head(self.db, DeclRef::Source(def)))
+                Definition::Enum(enm) => PatternHead::Enum(DeclRef::Source(enm)),
+                Definition::Function(_) | Definition::Let(_) => {
+                    unreachable!("a type path names a type")
                 }
-                _ => unreachable!("a type path names a type"),
             },
             ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::Class { qtn, .. } => {
-                    PatternHead::Class(layout::class_ref_of(self.db, qtn)?)
+                    PatternHead::Class(DeclRef::External(mounted_class_loc(self.db, qtn)?))
                 }
                 ExportedType::Interface { qtn, .. } => {
-                    PatternHead::Interface(layout::interface_ref_of(self.db, qtn)?)
+                    PatternHead::Interface(DeclRef::External(mounted_interface_loc(self.db, qtn)?))
                 }
                 ExportedType::TypeAlias { qtn, .. } => {
-                    PatternHead::Alias(layout::alias_ref_of(self.db, qtn)?)
+                    PatternHead::Alias(DeclRef::External(mounted_alias_loc(self.db, qtn)?))
                 }
-                ExportedType::Enum { qtn, .. } => PatternHead::Enum(qtn.clone()),
+                ExportedType::Enum { qtn, .. } => {
+                    PatternHead::Enum(DeclRef::External(mounted_enum_loc(self.db, qtn)?))
+                }
             },
         })
     }
@@ -881,7 +886,7 @@ impl<'db> InferenceContext<'db> {
         path: &[Name],
         scrut: &Ty,
     ) -> Option<(DeclName, Ty)> {
-        let Some(named) = self.pattern_head(path) else {
+        let Some(definition) = self.pattern_head(path) else {
             let segments: Vec<&str> = path.iter().map(Name::as_str).collect();
             self.report_error(
                 pat,
@@ -892,7 +897,7 @@ impl<'db> InferenceContext<'db> {
             );
             return None;
         };
-        let (name, head) = match named {
+        Some(match definition {
             PatternHead::Class(class) => {
                 let name = layout::class_head(self.db, class);
                 let args = self.class_pattern_args(pat, class, &name, scrut);
@@ -909,9 +914,11 @@ impl<'db> InferenceContext<'db> {
                 let head = self.aliased_head(pat, alias, &name)?;
                 (name, head)
             }
-            PatternHead::Enum(name) => (name.clone(), Ty::intern(InferTy::Enum(name))),
-        };
-        Some((name, head))
+            PatternHead::Enum(enm) => {
+                let name = layout::enum_head(self.db, enm);
+                (name.clone(), Ty::intern(InferTy::Enum(name)))
+            }
+        })
     }
 
     /// The type that an alias at the head of a class pattern stands for.
@@ -1026,8 +1033,11 @@ impl<'db> InferenceContext<'db> {
             if !written_args.is_empty() {
                 return None;
             }
-            let associated = declared.members.iter().map(|(name, _)| name.clone());
-            let associated: Vec<Name> = associated.collect();
+            let associated: Vec<Name> = declared
+                .members
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
             let mut provided = None;
             for member in &members {
                 let Some(instantiation) = self.implemented_instantiation(
@@ -1444,7 +1454,8 @@ impl<'db> InferenceContext<'db> {
                 crate::lower::class_ty(self.lang(), name, vec![Ty::error(); params.len()])
             }
             Some(PatternHead::Alias(alias)) => {
-                self.expand_alias_ty(&Ty::from_plain(&layout::alias_value(self.db, alias)))
+                let value = layout::alias_value(self.db, alias);
+                self.expand_alias_ty(&Ty::from_plain(&value))
             }
             Some(PatternHead::Interface(interface)) => {
                 let name = layout::interface_head(self.db, interface);
@@ -1473,6 +1484,12 @@ impl<'db> InferenceContext<'db> {
                 .into_ty(),
             Ok(_) | Err(OpenTy) => ty.clone(),
         }
+    }
+
+    fn interface_field_names(&self, name: &DeclName) -> Vec<Name> {
+        layout::interface_ref_of(self.db, name).map_or_else(Vec::new, |interface| {
+            layout::interface_field_names(self.db, interface)
+        })
     }
 }
 
@@ -1592,10 +1609,7 @@ impl PatCtx for InferenceContext<'_> {
                     )
                     .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
                 };
-                let Some(interface) = layout::interface_ref_of(self.db, name) else {
-                    return Vec::new();
-                };
-                layout::interface_field_names(self.db, interface)
+                self.interface_field_names(name)
                     .into_iter()
                     .map(|field| {
                         let ty = field_ty(&field);
@@ -1630,8 +1644,7 @@ impl PatCtx for InferenceContext<'_> {
         };
         let links = &baml_compiler2_hir::item_data::impl_block_data(self.db, block).field_links;
         let class_fields = &baml_compiler2_hir::item_data::class_data(self.db, class_loc).fields;
-        let interface = layout::interface_ref_of(self.db, name)?;
-        layout::interface_field_names(self.db, interface)
+        self.interface_field_names(name)
             .iter()
             .map(|field| {
                 let supplied_by = links

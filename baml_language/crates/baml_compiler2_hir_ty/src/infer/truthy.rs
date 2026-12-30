@@ -5,8 +5,8 @@
 //! `[]`, `{}` and an empty byte array. Everything else is truthy, `NaN`
 //! included.
 //!
-//! The checker records in `truthy_conditions` a condition that is not
-//! already a `bool`, and MIR lowers the coercion from it. A condition
+//! The checker records a condition that is not already a `bool` in
+//! `truthy_conditions`, and MIR lowers the coercion from it. A condition
 //! whose static type decides the branch is a warning, unless it is a written
 //! literal; the code that such a condition leaves dead is reported by
 //! [`super::reachability`].
@@ -112,7 +112,7 @@ impl<'db> InferenceContext<'db> {
 
     /// Types an expression tested for truthiness: a branch condition, an
     /// operand of `&&`/`||`, or the operand of `!`. The first two `coerce`:
-    /// they are recorded in `truthy_conditions`. `!` does not, since `OpCode::Not`
+    /// they are recorded for MIR. `!` is not, since `OpCode::Not`
     /// takes a value of any type.
     ///
     /// It is inferred with no expectation: expecting `bool` would wrongly
@@ -137,8 +137,9 @@ impl<'db> InferenceContext<'db> {
             self.pending_truthy_conditions.push(condition);
         } else {
             let is_literal = matches!(body.exprs[operand], Expr::Literal(_) | Expr::Null);
-            let coerced = self.decide_condition(&condition, resolved, is_literal);
-            self.result.truthy_conditions.extend(coerced);
+            if self.decide_condition(&condition, resolved, is_literal) {
+                self.result.truthy_conditions.insert(operand);
+            }
         }
         (ty, facts)
     }
@@ -151,29 +152,23 @@ impl<'db> InferenceContext<'db> {
             let Some(ty) = result.type_of_expr.get(&condition.expr).cloned() else {
                 continue;
             };
-            if !ty.has_error() {
-                // The type of a literal is never open.
-                let coerced = self.decide_condition(&condition, ty, false);
-                result.truthy_conditions.extend(coerced);
+            // The type of a literal is never open.
+            if !ty.has_error() && self.decide_condition(&condition, ty, false) {
+                result.truthy_conditions.insert(condition.expr);
             }
         }
     }
 
     /// Judges a condition of the closed type `ty`: warns if the type decides
-    /// it, and returns it if it is to be coerced. A `bool` need not be,
+    /// it, and returns whether to record it for MIR. A `bool` needs none,
     /// and neither does `never`, which has no value to coerce. A written
     /// literal is a deliberate constant, so it is no warning.
-    fn decide_condition(
-        &mut self,
-        condition: &PendingCondition,
-        ty: Ty,
-        is_literal: bool,
-    ) -> Option<ExprId> {
+    fn decide_condition(&mut self, condition: &PendingCondition, ty: Ty, is_literal: bool) -> bool {
         if matches!(
             self.expand_alias_ty(&ty).kind(),
             InferTy::Bool | InferTy::Literal(Literal::Bool(_), _) | InferTy::Never
         ) {
-            return None;
+            return false;
         }
         if !is_literal && let Some(always_true) = self.truthiness(&ty) {
             self.report(PendingDiag::ConditionAlwaysConst {
@@ -182,14 +177,14 @@ impl<'db> InferenceContext<'db> {
                 always_true,
             });
         }
-        condition.coerce.then_some(condition.expr)
+        condition.coerce
     }
 }
 
 /// An expression tested for truthiness whose type is still open.
 pub(crate) struct PendingCondition {
     expr: ExprId,
-    /// Whether to record it: see
+    /// Whether to record it for MIR: see
     /// [`InferenceContext::check_truthy_operand`].
     coerce: bool,
 }

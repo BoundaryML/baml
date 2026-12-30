@@ -351,12 +351,11 @@ impl InferenceContext<'_> {
         // `!` on a LITERAL constant-FOLDS through its truthiness,
         // freshness preserved.
         let resolved = self.table.resolve_completely(&ty);
-        let expanded = self.expand_alias_ty(&resolved);
-        let InferTy::Literal(literal, freshness) = expanded.kind() else {
-            return (Ty::bool(), facts);
-        };
-        let negated = Literal::Bool(!literal.is_truthy());
-        (Ty::intern(InferTy::Literal(negated, *freshness)), facts)
+        if let InferTy::Literal(literal, freshness) = self.expand_alias_ty(&resolved).kind() {
+            let negated = Literal::Bool(!literal.is_truthy());
+            return (Ty::intern(InferTy::Literal(negated, *freshness)), facts);
+        }
+        (Ty::bool(), facts)
     }
 
     pub(super) fn infer_unary(&mut self, body: &ExprBody, op: UnaryOp, operand: ExprId) -> Ty {
