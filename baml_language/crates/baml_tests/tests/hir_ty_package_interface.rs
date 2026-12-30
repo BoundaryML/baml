@@ -1341,6 +1341,40 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
     assert_mounted_blanket_impl_resolves_self_associated_binding_symbolically();
 }
 
+/// An enum takes no type arguments and no associated-type pins, whether it is
+/// declared in this package or comes from a mounted one: both report the same
+/// errors.
+#[test]
+fn enum_type_arguments_report_the_same_from_source_and_from_a_mount() {
+    let errors = |enum_path: &str| {
+        let mut db = ProjectDatabase::new();
+        db.workspace(std::path::Path::new("/hir-ty-enum-type-arguments"));
+        db.mount("app", library_blob());
+        db.file(
+            "main.baml",
+            &format!(
+                "enum Status {{ Active Retired }}
+function plain(s: {enum_path}) -> int throws never {{ 0 }}
+function args(s: {enum_path}<int>) -> int throws never {{ 0 }}
+function pin(s: {enum_path}<Item = int>) -> int throws never {{ 0 }}
+"
+            ),
+        );
+        collect_diagnostics(&db)
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+            .map(|diagnostic| format!("[{}] {}", diagnostic.code(), diagnostic.message))
+            .collect::<Vec<_>>()
+    };
+
+    let expected = vec![
+        "[E0001] type `Status` expects 0 type argument(s), got 1".to_string(),
+        "[E0002] unresolved type: Item".to_string(),
+    ];
+    assert_eq!(errors("app.Status"), expected);
+    assert_eq!(errors("Status"), expected);
+}
+
 #[test]
 fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     let mut library = ProjectDatabase::new();
