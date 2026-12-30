@@ -149,78 +149,6 @@ impl std::ops::Deref for PackageAliases {
 
 // ─── RuntimeTy → TyTemplate conversion for already-resolved RuntimeTy values ──────────────
 
-/// Lower a type reference with the `bindings` map's keys as the in-scope type
-/// variables, then substitute those bindings, for callers holding
-/// firewall data (`*_data(…).type_refs` + a `TypeRefId`) rather than an AST node.
-/// Identical behavior — lowers through `lower_type_ref` instead of `lower_type_expr`.
-fn lower_ref_with_bindings<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    id: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    bindings: &FxHashMap<ParamTy, Tir2Ty>,
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-) -> Tir2Ty {
-    let generic_params: Vec<ParamTy> = bindings.keys().cloned().collect();
-    let ctx =
-        baml_compiler2_hir_ty::lower::lower_ctx_for_package(db, pkg_items, namespace_path.to_vec())
-            .with_frame(generic_params)
-            .with_bounds(bounds.clone());
-    let lowered = baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref(store, id));
-    baml_type_runtime::substitute_ty(&lowered, bindings)
-}
-
-/// The IN-SCOPE twins of the binding wrappers above: explicit frame, no
-/// substitution - the same `hir_ty` road for sites that keep their type
-/// variables rigid (turbofish args, annotations, dispatch targets).
-#[allow(clippy::too_many_arguments)]
-fn lower_ref_in_scope<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    id: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    self_ty: Option<Tir2Ty>,
-) -> Tir2Ty {
-    lower_ref_in_scope_at(
-        db,
-        store,
-        id,
-        pkg_items,
-        namespace_path,
-        generic_params,
-        bounds,
-        self_ty,
-        baml_compiler2_hir_ty::lower::TypePosition::Existential,
-    )
-}
-
-/// [`lower_ref_in_scope`] at an explicit position - for `implements` /
-/// dispatch targets, which are constraint heads (written pins only, no
-/// existential completeness demands).
-#[allow(clippy::too_many_arguments)]
-fn lower_ref_in_scope_at<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    id: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    self_ty: Option<Tir2Ty>,
-    position: baml_compiler2_hir_ty::lower::TypePosition,
-) -> Tir2Ty {
-    let ctx =
-        baml_compiler2_hir_ty::lower::lower_ctx_for_package(db, pkg_items, namespace_path.to_vec())
-            .with_frame(generic_params.to_vec())
-            .with_bounds(bounds.clone())
-            .with_self_ty(self_ty);
-    baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref_at(store, id, position))
-}
-
 /// Literals widened to their bases REGARDLESS of freshness - impl
 /// dispatch is by base type (`hir_ty`'s operand-dispatch discipline; a
 /// `"x"`-typed receiver IS a string at runtime).
@@ -414,36 +342,6 @@ fn primitive_rendering(ty: &Tir2Ty) -> Option<PrimitiveRendering> {
                 .all(|member| primitive_rendering(member) == Some(rendering))
                 .then_some(rendering)
         }
-        _ => None,
-    }
-}
-
-/// Resolve a written interface reference to its declaration: the `hir_ty`
-/// lowering road (written pins only) plus the facts definition lookup.
-fn resolve_ref_to_interface_loc<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-) -> Option<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    let lowered = lower_ref_in_scope_at(
-        db,
-        store,
-        target,
-        pkg_items,
-        namespace_path,
-        &[],
-        &FxHashMap::default(),
-        None,
-        baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-    );
-    let Tir2Ty::Interface(qtn, ..) = lowered else {
-        return None;
-    };
-    match baml_compiler2_hir_ty::facts::Facts::judging(db, FxHashMap::default()).definition_of(&qtn)
-    {
-        Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => Some(loc),
         _ => None,
     }
 }
@@ -1732,7 +1630,7 @@ use baml_compiler2_hir::{
     body::{FunctionBody, LetBody, let_body, let_body_source_map},
     file_semantic_index,
     loc::{FunctionLoc, LetLoc},
-    package::{is_precompiled_stdlib, lang_roots, package_items},
+    package::{is_precompiled_stdlib, lang_roots},
     resolve::{ResolvedName, resolve_name_at_in_scope},
     scope::{FileScopeId, ScopeKind},
     semantic_index::{
@@ -1824,38 +1722,6 @@ struct FieldSlot {
     /// Whether the declaration names a type parameter of the class, so the
     /// class declares the slot as something other than `ty`.
     generic: bool,
-}
-
-/// Lower the generic arguments of an interface target held as a `TypeRefId` in
-/// `store` (e.g. the `<int>` in `implements Slot<int>`). Non-`Path` targets
-/// contribute no arguments.
-fn lower_ref_interface_target_args<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-) -> Vec<Tir2Ty> {
-    match &store[target].kind {
-        baml_compiler2_hir::type_ref::TypeRefKind::Path { generic_args, .. } => generic_args
-            .iter()
-            .map(|&arg| {
-                lower_ref_in_scope(
-                    db,
-                    store,
-                    arg,
-                    pkg_items,
-                    namespace_path,
-                    generic_params,
-                    bounds,
-                    None,
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// All package-invariant data needed to construct a [`LoweringContext`]: the
@@ -2446,211 +2312,49 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         ty.map_heads(&mut |decl| runtime.wire(decl))
     }
 
-    fn associated_binding_ty(bindings: &[(Name, Tir2Ty)], name: &str) -> Option<Tir2Ty> {
-        bindings
-            .iter()
-            .find(|(binding_name, _)| binding_name.as_str() == name)
-            .map(|(_, ty)| ty.clone())
-    }
-
-    fn substitute_class_params_in_interface_view(
-        view: InterfaceTypeView,
-        class_params: &[ParamTy],
-        class_args: &[Tir2Ty],
-    ) -> InterfaceTypeView {
-        if class_params.is_empty() {
-            return view;
-        }
-        let mut bindings = FxHashMap::default();
-        for (param, arg) in class_params.iter().zip(class_args.iter()) {
-            bindings.insert(param.clone(), arg.clone());
-        }
-        for param in class_params {
-            bindings
-                .entry(param.clone())
-                .or_insert_with(|| Tir2Ty::TypeVar(param.clone()));
-        }
-
-        let (tn, args, assoc) = view;
-        let args = args
-            .into_iter()
-            .map(|ty| baml_type_runtime::substitute_ty(&ty, &bindings))
-            .collect();
-        let assoc = assoc
-            .into_iter()
-            .map(|(name, ty)| (name, baml_type_runtime::substitute_ty(&ty, &bindings)))
-            .collect();
-        (tn, args, assoc)
-    }
-
-    fn interface_view_for_class_tir_ty(
-        &self,
-        class_qtn: &DeclName,
-        class_args: &[Tir2Ty],
-        target_tn: &DeclName,
-    ) -> Option<InterfaceTypeView> {
-        // In-body `implements` blocks are SOURCE data; a served class's
-        // witnesses are impl rows, read through the impl registry instead.
-        let DeclRef::Source(class_loc) = layout::class_ref_of(self.db, class_qtn)? else {
-            return None;
-        };
-        let class_params = baml_compiler2_hir_ty::lower::class_generic_frame(self.db, class_loc);
-
-        for &impl_loc in baml_compiler2_hir::item_data::class_impls(self.db, class_loc) {
-            let impl_block = baml_compiler2_hir::item_data::impl_block_data(self.db, impl_loc);
-            let view = self.resolve_implements_target_view(
-                &impl_block.type_refs,
-                impl_block.interface_target,
-                &impl_block.associated_type_bindings,
-                class_loc,
-            )?;
-            let views = self.interface_closure_type_name_views(&view.0, &view.1, &view.2)?;
-            for candidate in views {
-                if candidate.0 == *target_tn {
-                    return Some(Self::substitute_class_params_in_interface_view(
-                        candidate,
-                        &class_params,
-                        class_args,
-                    ));
-                }
-            }
-        }
-        None
-    }
-
-    /// The realized view of the `target_tn` interface a receiver of type `actual_ty`
-    /// provides — through its own `requires` closure for an interface-existential
-    /// receiver, or through one of its impls (own or `requires`-elaborated views) for
-    /// a concrete-headed receiver, enumerated via the canonical L1 substrate.
-    fn realized_interface_view_for(
-        &self,
-        actual_ty: &Tir2Ty,
-        target_tn: &DeclName,
-    ) -> Option<InterfaceTypeView> {
-        // An existential receiver carries its own view; `target_tn` may be the
-        // interface itself or a `requires` parent (e.g. an `Iterator` value's
-        // `Iterable` view).
-        if let Tir2Ty::Interface(qtn, args, assoc) = actual_ty {
-            return self
-                .interface_closure_type_name_views(&qtn.clone(), args, assoc)?
-                .into_iter()
-                .find(|(tn, _, _)| tn == target_tn);
-        }
-        for (name, generics, associated) in self.l1_impl_views_for_recv(actual_ty, target_tn) {
-            let Some(views) = self.interface_closure_type_name_views(&name, &generics, &associated)
-            else {
-                continue;
-            };
-            if let Some(view) = views.into_iter().find(|(tn, _, _)| tn == target_tn) {
-                return Some(view);
-            }
-        }
-        None
-    }
-
-    fn interface_view_for_tir_ty(
-        &self,
-        ty: &Tir2Ty,
-        target_tn: &DeclName,
-    ) -> Option<InterfaceTypeView> {
-        match ty {
-            Tir2Ty::Interface(qtn, args, assoc) => {
-                let iface_tn = qtn.clone();
-                self.interface_closure_type_name_views(&iface_tn, args, assoc)?
-                    .into_iter()
-                    .find(|(tn, _, _)| tn == target_tn)
-            }
-            Tir2Ty::Class(qtn, args) => self
-                .interface_view_for_class_tir_ty(qtn, args, target_tn)
-                .or_else(|| self.realized_interface_view_for(ty, target_tn)),
-            Tir2Ty::TypeAlias(qtn) if !self.resolved_aliases.recursive.contains(qtn) => self
-                .resolved_aliases
-                .aliases
-                .get(qtn)
-                .and_then(|target| self.interface_view_for_tir_ty(target, target_tn))
-                .or_else(|| self.realized_interface_view_for(ty, target_tn)),
-            Tir2Ty::TypeVar(name) => self
-                .facts
-                .bounds()
-                .get(name)
-                .into_iter()
-                .flatten()
-                .find_map(|bound| self.interface_view_for_tir_ty(&bound.to_ty(), target_tn)),
-            Tir2Ty::AssociatedTypeProjection { .. } => {
-                let resolved = self.resolve_ty_projections(ty);
-                if &resolved != ty {
-                    return self.interface_view_for_tir_ty(&resolved, target_tn);
-                }
-                self.resolve_projection_bounds(ty)
-                    .iter()
-                    .find_map(|bound| self.interface_view_for_tir_ty(bound, target_tn))
-            }
-            _ => self.realized_interface_view_for(ty, target_tn),
-        }
-    }
-
-    fn iterable_view_for_tir_ty(&self, ty: &Tir2Ty) -> Option<InterfaceTypeView> {
-        self.interface_view_for_tir_ty(ty, &self.baml_decl("iter", "Iterable"))
-    }
-
+    /// Lower a loop through `(collection as baml.iter.Iterable)`: the checker
+    /// typed the element as that projection's `Item` and proved the collection
+    /// iterable, so the projections are all lowering needs to know of it.
     fn lower_iterable_for_loop(
         &mut self,
         stmt_id: AstStmtId,
         binding: AstPatId,
         collection: AstExprId,
         body: AstExprId,
-        iterable_view: InterfaceTypeView,
     ) -> Lowered<()> {
         let coll_ty = self.expr_ty(collection)?;
         let coll_local = self.checked_temp(coll_ty);
         self.lower_expr(collection, Place::local(coll_local))?;
 
-        let (iterable_tn, iterable_args, iterable_assoc) = iterable_view;
-        // A bare `Iterable` view pins nothing — iterating a `T extends Iterable`
-        // or an unpinned existential reaches here with an empty binding list.
-        // The element is then the projection `(collection as Iterable).Item`,
-        // which the runtime resolves from the receiver.
-        let item_tir_ty = match Self::associated_binding_ty(&iterable_assoc, "Item") {
-            Some(item) => item,
-            None => Tir2Ty::AssociatedTypeProjection {
-                base: Box::new(self.tir_expr_type(collection)?.clone()),
+        // Dispatch is by base type: a literal's element is its base's.
+        let base = widen_literal_bases(self.tir_expr_type(collection)?);
+        let iterable_tn = self.baml_decl("iter", "Iterable");
+        let iterator_tn = self.baml_decl("iter", "Iterator");
+        // A projection no evidence reduces (`T extends Iterable`, a union of
+        // collections) stays the element's type, which the runtime resolves
+        // from the receiver; the views dispatched through pin only the others.
+        let [(error, error_pin), (item, item_pin)] = ["Error", "Item"].map(|member| {
+            let projection = Tir2Ty::AssociatedTypeProjection {
+                base: Box::new(base.clone()),
                 interface: Box::new(baml_type::Interface::new(
                     iterable_tn.clone(),
-                    iterable_args.clone(),
-                    iterable_assoc.clone(),
+                    Box::default(),
+                    Box::default(),
                 )),
-                member: Name::new("Item"),
-            },
-        };
-        let elem_ty = self.convert_tir_ty_for_runtime(&item_tir_ty);
-
-        let iterator_tn = self.baml_decl("iter", "Iterator");
+                member: Name::new(member),
+            };
+            let reduced = self.resolve_ty_projections(&projection);
+            let pin = (reduced != projection).then(|| (Name::new(member), reduced.clone()));
+            ((Name::new(member), reduced), pin)
+        });
+        let pins: Box<[(Name, Tir2Ty)]> = error_pin.into_iter().chain(item_pin).collect();
+        let elem_ty = self.convert_tir_ty_for_runtime(&item.1);
         let iter_method = Name::new("iter");
-        // The iterator `iter()` returns: `Iterator<Item = .., Error = ..>`
-        // with the bindings the view pins, and the collection's own
-        // projections for those it does not.
-        let iterator_assoc: Vec<(Name, Tir2Ty)> = ["Error", "Item"]
-            .into_iter()
-            .map(|member| {
-                let ty = match Self::associated_binding_ty(&iterable_assoc, member) {
-                    Some(ty) => ty,
-                    None => Tir2Ty::AssociatedTypeProjection {
-                        base: Box::new(self.tir_expr_type(collection)?.clone()),
-                        interface: Box::new(baml_type::Interface::new(
-                            iterable_tn.clone(),
-                            iterable_args.clone(),
-                            iterable_assoc.clone(),
-                        )),
-                        member: Name::new(member),
-                    },
-                };
-                Ok((Name::new(member), ty))
-            })
-            .collect::<Lowered<_>>()?;
+        // The iterator `iter()` returns: `Iterator<Item = .., Error = ..>`.
         let iter_ty = self.convert_tir_ty_for_runtime(&Tir2Ty::Interface(
             iterator_tn.clone(),
-            Box::new([]),
-            iterator_assoc.into_boxed_slice(),
+            Box::default(),
+            Box::new([error, item]),
         ));
         let iter_local = self.temp(iter_ty);
         let for_keep_alive_depth = self.keep_alive_stack.len();
@@ -2660,7 +2364,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // type is exact.
         self.emit_virtual_call(
             coll_local,
-            &(iterable_tn, iterable_args, iterable_assoc.clone()),
+            &(iterable_tn, Box::default(), pins.clone()),
             &iter_method,
             body,
             &[],
@@ -2696,7 +2400,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // its own `Iterator` impl at runtime.
         self.emit_virtual_call(
             iter_local,
-            &(iterator_tn, Box::default(), iterable_assoc),
+            &(iterator_tn, Box::default(), pins),
             &next_method,
             body,
             &[],
@@ -4596,57 +4300,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// BEP-044 wf3 #G7: for a *concrete* receiver whose
-    /// method is provided by a blanket / out-of-body `implements … for …` rule
-    /// (not an in-body block), find the single interface that provides `method`
-    /// so a direct `recv.method()` dispatches through the normal interface
-    /// switch. Returns the interface view. TIR has already rejected the
-    /// ambiguous (>1 interface) case with E0121, so the first declaring match
-    /// is unambiguous for a compiling program.
-    /// Every impl block applying to `recv` — a concrete-headed receiver, possibly
-    /// carrying the enclosing function's rigid type variables — enumerated through
-    /// the canonical L1 substrate, with each impl's generic bounds discharged by
-    /// the canonical algebra against this scope's bounds. Structural roots
-    /// are kept only when their `requires` closure reaches `target_tn`.
-    fn l1_impl_views_for_recv(
-        &self,
-        recv: &Tir2Ty,
-        target_tn: &DeclName,
-    ) -> Vec<InterfaceTypeView> {
-        // hir_ty's substrate: alias transparency and impl-bound discharge
-        // are internal to it (its own facts). Dispatch is by BASE type
-        // (hir_ty's operand-dispatch discipline) - a literal-typed
-        // receiver probes as its base primitive; realized view members
-        // reduce through the oracle before becoming dispatch types (the
-        // requires-closure rule).
-        let recv = widen_literal_bases(recv);
-        baml_compiler2_hir_ty::impls::impl_views_for_type(
-            self.db,
-            baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            &recv,
-            // Structural roots are bare names; keep those whose closure
-            // reaches the target.
-            |name| {
-                self.interface_closure_type_name_views(name, &[], &[])
-                    .is_some_and(|views| views.iter().any(|(tn, _, _)| tn == target_tn))
-            },
-        )
-        .into_iter()
-        .map(|view| {
-            (
-                view.name.clone(),
-                view.generics
-                    .iter()
-                    .map(|ty| self.resolve_ty_projections(ty))
-                    .collect(),
-                view.associated_types
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), self.resolve_ty_projections(ty)))
-                    .collect(),
-            )
-        })
-        .collect()
-    }
-
     /// Whether `tn` names an interface declaration, wherever it is declared.
     ///
     /// A direct question about the name, not a lookup in a set of known
@@ -12304,28 +11957,6 @@ impl<'db> LoweringContext<'_, 'db> {
         &self.facts
     }
 
-    /// The declared bounds of an *unreduced* (symbolic-base) projection
-    /// `(base as I).member` — interface `I`'s `type member extends J & K`, realized.
-    ///
-    /// A conjunction, like a generic parameter's: empty for a non-projection, an
-    /// unqualified projection, or an unbounded associated type.
-    fn resolve_projection_bounds(&self, ty: &Tir2Ty) -> Vec<Tir2Ty> {
-        use baml_type::normalize::TypeContext;
-        let Tir2Ty::AssociatedTypeProjection {
-            interface: iface,
-            member,
-            ..
-        } = ty
-        else {
-            return Vec::new();
-        };
-        self.hir_facts()
-            .associated_type_bound(iface, member.clone())
-            .iter()
-            .map(baml_type::Interface::to_ty)
-            .collect()
-    }
-
     fn interface_closure_type_name_views(
         &self,
         iface_tn: &DeclName,
@@ -12378,94 +12009,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }),
         );
         Some(views)
-    }
-
-    fn resolve_implements_target_view(
-        &self,
-        target_store: &baml_compiler2_hir::type_ref::TypeRefStore,
-        target: baml_compiler2_hir::type_ref::TypeRefId,
-        associated_type_bindings: &[baml_compiler2_hir::item_data::AssociatedTypeBindingData],
-        class_loc: baml_compiler2_hir::loc::ClassLoc<'db>,
-    ) -> Option<InterfaceTypeView> {
-        let class_file = class_loc.file(self.db);
-        let class_pkg = baml_compiler2_hir::file_package::file_package(self.db, class_file);
-        let class_pkg_items = package_items(self.db, class_pkg.root);
-        // `target` and the block's `associated_type_bindings` index the impl
-        // block's own arena (`target_store`); the interface's associated-type
-        // defaults index the interface's.
-        let target_loc = resolve_ref_to_interface_loc(
-            self.db,
-            target_store,
-            target,
-            class_pkg_items,
-            &class_pkg.namespace_path,
-        )?;
-        let target_data = baml_compiler2_hir::item_data::interface_data(self.db, target_loc);
-        let class_generic_params =
-            baml_compiler2_hir_ty::lower::class_generic_frame(self.db, class_loc);
-        let target_generic_params =
-            baml_compiler2_hir_ty::lower::interface_declared_params(self.db, target_loc);
-        let target_qtn = qualify_def(
-            self.db,
-            Definition::Interface(target_loc),
-            &target_data.name,
-        );
-        let target_args = lower_ref_interface_target_args(
-            self.db,
-            target_store,
-            target,
-            class_pkg_items,
-            &class_pkg.namespace_path,
-            &class_generic_params,
-            &baml_compiler2_hir_ty::lower::class_generic_bounds(self.db, class_loc),
-        );
-        let target_iface_pkg =
-            baml_compiler2_hir::file_package::file_package(self.db, target_loc.file(self.db));
-        let mut bindings = baml_type_runtime::bind_type_vars(&target_generic_params, &target_args);
-        for param in &class_generic_params {
-            bindings
-                .entry(param.clone())
-                .or_insert_with(|| Tir2Ty::TypeVar(param.clone()));
-        }
-        let associated_bindings = target_data
-            .associated_types
-            .iter()
-            .filter_map(|assoc| {
-                if let Some(binding) = associated_type_bindings
-                    .iter()
-                    .find(|binding| binding.name == assoc.name)
-                    && let Some(type_ref) = binding.type_ref
-                {
-                    // Associated types are not frame params: a sibling
-                    // reference in a binding value or default is a `Self.X`
-                    // projection, left symbolic here and reduced through the
-                    // impl's rule bindings at realization.
-                    let ty = lower_ref_with_bindings(
-                        self.db,
-                        target_store,
-                        type_ref,
-                        class_pkg_items,
-                        &class_pkg.namespace_path,
-                        &bindings,
-                        &baml_compiler2_hir_ty::lower::class_generic_bounds(self.db, class_loc),
-                    );
-                    return Some((assoc.name.clone(), ty));
-                }
-                assoc.default.map(|default| {
-                    let ty = lower_ref_with_bindings(
-                        self.db,
-                        &target_data.type_refs,
-                        default,
-                        class_pkg_items,
-                        &target_iface_pkg.namespace_path,
-                        &bindings,
-                        &baml_compiler2_hir_ty::lower::class_generic_bounds(self.db, class_loc),
-                    );
-                    (assoc.name.clone(), ty)
-                })
-            })
-            .collect();
-        Some((target_qtn, target_args.into(), associated_bindings))
     }
 }
 
@@ -12799,21 +12342,7 @@ impl LoweringContext<'_, '_> {
                 if matches!(coll_tir_ty, Tir2Ty::Never) {
                     return self.lower_dead_for_loop(stmt_id, binding, collection, body);
                 }
-                let iterable_view = self.iterable_view_for_tir_ty(coll_tir_ty);
-
-                if let Some(iterable_view) = iterable_view {
-                    self.lower_iterable_for_loop(
-                        stmt_id,
-                        binding,
-                        collection,
-                        body,
-                        iterable_view,
-                    )?;
-                } else {
-                    return Err(
-                        self.internal_error("for loop collection is not iterable", collection)
-                    );
-                }
+                self.lower_iterable_for_loop(stmt_id, binding, collection, body)?;
             }
 
             AstStmt::Return(expr) => {

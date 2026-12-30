@@ -410,3 +410,64 @@ function for_loops_c_style_header_capture_body_writes() -> int[] {
 test "c_for_header_binding_per_iteration_body_writes" {
     assert.equal(for_loops_c_style_header_capture_body_writes(), [1, 3, 5])
 }
+
+// A union of collections: the loop runs whichever one the value is.
+function for_loops_pick(b: bool) -> int[] | string[] {
+    if (b) { [1, 2] } else { ["a"] }
+}
+
+function for_loops_count_union(b: bool) -> int {
+    let n = 0;
+    for (let x in for_loops_pick(b)) {
+        n += 1;
+    }
+    n
+}
+
+function for_loops_render_union(b: bool) -> string {
+    let out = "";
+    for (let x in for_loops_pick(b)) {
+        match (x) {
+            let i: int => { out = out + "i" + i.to_string(); }
+            let s: string => { out = out + "s" + s; }
+            _ => { out = out + "?"; }
+        }
+    }
+    out
+}
+
+test "for_loop_over_a_union_of_arrays" {
+    assert.equal(for_loops_count_union(true), 2);
+    assert.equal(for_loops_count_union(false), 1);
+    assert.equal(for_loops_render_union(true), "i1i2");
+    assert.equal(for_loops_render_union(false), "sa")
+}
+
+class ForLoopsPair<T> {
+    a: T
+    b: T
+    implements baml.iter.Iterable {
+        type Item = T
+        function iter(self) -> baml.iter.Iterator<Item = T, Error = never> throws never {
+            [self.a, self.b].iter()
+        }
+    }
+}
+
+type ForLoopsSource = ForLoopsPair<string> | string[];
+
+function for_loops_join_alias(source: ForLoopsSource) -> string {
+    let out = "";
+    for (let s in source) {
+        match (s) {
+            let s: string => { out = out + s; }
+            _ => { out = out + "?"; }
+        }
+    }
+    out
+}
+
+test "for_loop_over_an_aliased_union_of_a_class_and_an_array" {
+    assert.equal(for_loops_join_alias(ForLoopsPair { a: "x", b: "y" }), "xy");
+    assert.equal(for_loops_join_alias(["p", "q", "r"]), "pqr")
+}
