@@ -13,6 +13,7 @@ use baml_type::{
     DeclName, Ty,
     json_tags::{Untagged, tag_tree},
 };
+use rustc_hash::FxHashSet;
 use text_size::TextRange;
 
 use crate::{
@@ -287,7 +288,13 @@ fn literal_of(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<Literal> {
 pub fn is_optional(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     let resolved = resolved(db, ty);
     let mut members = Vec::new();
-    members_of(db, &resolved, &mut Vec::new(), &mut members);
+    members_of(
+        db,
+        &resolved,
+        &mut Vec::new(),
+        &mut FxHashSet::default(),
+        &mut members,
+    );
     matches!(resolved, Ty::Union(_)) && members.contains(&Ty::Null)
 }
 
@@ -297,7 +304,13 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
     match ty {
         Ty::Union(members) => {
             let mut flat = Vec::new();
-            members_of(db, ty, &mut Vec::new(), &mut flat);
+            members_of(
+                db,
+                ty,
+                &mut Vec::new(),
+                &mut FxHashSet::default(),
+                &mut flat,
+            );
             fallback_union_error(db, &flat)
                 .or_else(|| members.iter().find_map(|member| union_error(db, member)))
         }
@@ -309,30 +322,44 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
 }
 
 /// The non-alias members of `ty`, unions flattened. `json` stays one member.
+///
+/// `done` holds the plain aliases whose members `out` has, or will once the
+/// ones being read are finished: aliases that share others would otherwise be
+/// read once for each path to them. It serves one list of applied generic
+/// aliases, since those decide what `unfold` leaves out.
 fn members_of(
     db: &dyn baml_compiler2_hir::Db,
     ty: &Ty,
     unfolding: &mut Vec<DeclName>,
+    done: &mut FxHashSet<DeclName>,
     out: &mut Vec<Ty>,
 ) {
     // An argument is flattened too, since `Id<Id<Fallback> | Other>` would
     // otherwise reach the inner `Id` inside the outer one.
     let flat_arg = |arg: &Ty, unfolding: &mut Vec<DeclName>| {
         let mut flat = Vec::new();
-        members_of(db, arg, unfolding, &mut flat);
+        members_of(db, arg, unfolding, &mut FxHashSet::default(), &mut flat);
         match flat.len() {
             0 => arg.clone(),
             1 => flat.remove(0),
             _ => Ty::Union(flat.into_boxed_slice()),
         }
     };
+    if let Ty::TypeAlias(head) = ty
+        && !done.insert(head.clone())
+    {
+        return;
+    }
     if let Ty::Union(members) = ty {
         for member in members {
-            members_of(db, member, unfolding, out);
+            members_of(db, member, unfolding, done, out);
         }
     } else if let Some((head, value)) = unfold(db, ty, unfolding, flat_arg) {
         unfolding.push(head.clone());
-        members_of(db, &value, unfolding, out);
+        match ty {
+            Ty::TypeAlias(_) => members_of(db, &value, unfolding, done, out),
+            _ => members_of(db, &value, unfolding, &mut FxHashSet::default(), out),
+        }
         unfolding.pop();
     } else if (!matches!(ty, Ty::TypeAlias(_) | Ty::GenericTypeAlias(..)) || is_json(db, ty))
         && !out.contains(ty)
@@ -424,4 +451,27 @@ fn fallback_union_error(db: &dyn baml_compiler2_hir::Db, members: &[Ty]) -> Opti
             }),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each level names both aliases of the one before, so there are 2^60
+    /// paths to the first.
+    #[test]
+    fn members_of_aliases_that_share_aliases_are_read_once() {
+        use std::fmt::Write as _;
+
+        let mut src = String::from("type A0 = int | string\ntype B0 = string | null\n");
+        for i in 1..=60 {
+            let below = i - 1;
+            let _ = writeln!(src, "type A{i} = A{below} | B{below}");
+            let _ = writeln!(src, "type B{i} = A{below} | B{below} | bool");
+        }
+        let (db, root) = crate::test_heads::make_test_db(&src);
+        let ty = Ty::TypeAlias(DeclName::in_root(root, Vec::new(), Name::new("A60")));
+        assert!(is_optional(&db, &ty));
+        assert!(union_error(&db, &ty).is_none());
+    }
 }
