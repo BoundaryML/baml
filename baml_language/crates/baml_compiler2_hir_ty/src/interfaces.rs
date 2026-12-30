@@ -792,7 +792,9 @@ impl<'db> GenericBoundWalk<'db> {
     }
 
     /// The arguments written for `head` against its declared bounds: each
-    /// conjunct is a separate requirement, reported independently.
+    /// conjunct is a separate requirement, reported independently. A bound that
+    /// names an interface's `Self` is judged where a type implements it
+    /// (`self_binding`), and any other reference relies on that.
     fn check_head_args(
         &mut self,
         head: &DeclName,
@@ -815,6 +817,11 @@ impl<'db> GenericBoundWalk<'db> {
                 Some((param, bounds.as_slice(), Ty::try_from(arg).ok()?))
             })
             .collect();
+        let names_self = |bound: &Ty| {
+            let own_self = Ty::TypeVar(ParamTy::new(0, Name::new("Self")));
+            baml_type::contains_ty_where(bound, &|node| *node == own_self)
+        };
+        let self_known = self_binding.is_some();
         // Bounds may reference sibling params (`class Pair<A, B extends Container<A>>`).
         let bindings: TypeBindings = closed
             .iter()
@@ -824,7 +831,11 @@ impl<'db> GenericBoundWalk<'db> {
         for (_, bounds, actual) in &closed {
             let arg = facts.normalize(actual);
             for bound in *bounds {
-                let bound = baml_type::unify::substitute_ty(&bound.to_ty(), &bindings);
+                let bound = bound.to_ty();
+                if !self_known && names_self(&bound) {
+                    continue;
+                }
+                let bound = baml_type::unify::substitute_ty(&bound, &bindings);
                 let Some(bound) = facts.normalize(&bound).as_interface() else {
                     continue;
                 };
