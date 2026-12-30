@@ -14,6 +14,7 @@ mod scan;
 
 use std::path::Path;
 
+use baml_native_rt::host::payload_fits;
 use std_rawfs::{Fs, spawn_blocking};
 
 use crate::{
@@ -29,39 +30,67 @@ fn io_err(message: String) -> OwnedThrow<Io::Owned> {
 }
 
 impl crate::bindings::archive::Rust for Natives {
-    async fn extract(
+    async fn _extract(
         data: Vec<u8>,
         format: Format,
         destination: String,
+        max_expanded_bytes: i64,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
         Ok(Fs::run("baml.archive.extract", move |fs| async move {
-            extract::extract(&fs, data, format, &destination).await
+            let limit = expansion_limit(max_expanded_bytes);
+            extract::extract(&fs, data, format, &destination, limit).await
         })
         .await?)
     }
 
-    async fn read_file(
+    async fn _read_file(
         data: Vec<u8>,
         format: Format,
         name: String,
+        max_expanded_bytes: i64,
     ) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
-        spawn_blocking(move || read_file(&data, format, &name))
+        let limit = expansion_limit(max_expanded_bytes);
+        let bytes = spawn_blocking(move || read_file(&data, format, &name, limit))
             .await
-            .map_err(io_err)
+            .map_err(io_err)?;
+        // Once more, because the archive may have stated a smaller size.
+        check_fits(bytes.len() as u64).map_err(io_err)?;
+        Ok(bytes)
     }
 
-    async fn entries(data: Vec<u8>, format: Format) -> Result<Vec<String>, OwnedThrow<Io::Owned>> {
-        spawn_blocking(move || entries(&data, format))
+    async fn _entries(
+        data: Vec<u8>,
+        format: Format,
+        max_expanded_bytes: i64,
+    ) -> Result<Vec<String>, OwnedThrow<Io::Owned>> {
+        let limit = expansion_limit(max_expanded_bytes);
+        spawn_blocking(move || entries(&data, format, limit))
             .await
             .map_err(io_err)
     }
 }
 
-fn read_file(data: &[u8], format: Format, name: &str) -> Result<Vec<u8>, String> {
+/// `max_expanded_bytes` as a size; a negative one allows nothing.
+fn expansion_limit(max_expanded_bytes: i64) -> u64 {
+    u64::try_from(max_expanded_bytes).unwrap_or(0)
+}
+
+/// Fails if a file is too big to return, which on wasm would end the program.
+fn check_fits(size: u64) -> Result<(), String> {
+    if usize::try_from(size).is_ok_and(payload_fits) {
+        return Ok(());
+    }
+    Err(format!(
+        "The archived file of {size} bytes does not fit in the heap; raise the `maxHeapBytes` option"
+    ))
+}
+
+fn read_file(data: &[u8], format: Format, name: &str, limit: u64) -> Result<Vec<u8>, String> {
     let wanted = archive_path(Path::new(name))?;
     let mut found = None;
-    scan(data, format, |member, body| {
+    scan(data, format, limit, |member, body| {
         if member.kind == Kind::File && member.is_utf8 && member.path == wanted {
+            check_fits(member.size)?;
             let mut bytes = Vec::new();
             append(body, &mut bytes)?;
             found = Some(bytes);
@@ -71,9 +100,9 @@ fn read_file(data: &[u8], format: Format, name: &str) -> Result<Vec<u8>, String>
     found.ok_or_else(|| format!("Archive does not contain file {name}"))
 }
 
-fn entries(data: &[u8], format: Format) -> Result<Vec<String>, String> {
+fn entries(data: &[u8], format: Format, limit: u64) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
-    scan(data, format, |member, _| {
+    scan(data, format, limit, |member, _| {
         match member.kind {
             Kind::File if !member.is_utf8 => return Err("Path is not valid UTF-8".to_owned()),
             Kind::File => names.push(member.path.to_string_lossy().replace('\\', "/")),

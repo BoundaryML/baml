@@ -31,6 +31,8 @@ pub(crate) struct Member {
     /// Its place in the [`ArchivePaths`] that [`scan`] returns.
     pub(crate) node: usize,
     pub(crate) kind: Kind,
+    /// How long the archive says the contents are.
+    pub(crate) size: u64,
     pub(crate) mode: Option<u32>,
     pub(crate) modified_ms: Option<i64>,
     pub(crate) body: Location,
@@ -52,17 +54,55 @@ pub(crate) enum Location {
     },
 }
 
+/// What an archive may still expand to.
+pub(crate) struct Allowance {
+    limit: u64,
+    left: u64,
+}
+
+impl Allowance {
+    pub(crate) fn new(limit: u64) -> Self {
+        Self { limit, left: limit }
+    }
+
+    fn take(&mut self, bytes: u64) -> Result<(), String> {
+        self.left = self.left.checked_sub(bytes).ok_or_else(|| {
+            format!(
+                "The archive expands to more than the limit of {} bytes; raise `max_expanded_bytes`",
+                self.limit
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// Takes what is read from `inner` out of `allowance`.
+struct Limited<'a, R> {
+    inner: R,
+    allowance: &'a mut Allowance,
+}
+
+impl<R: Read> Read for Limited<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.allowance.take(n as u64).map_err(io::Error::other)?;
+        Ok(n)
+    }
+}
+
 /// Calls `visit` with each member and its contents, in archive order. Fails if
-/// any name is unsafe, repeated, or in conflict with another.
+/// any name is unsafe, repeated, or in conflict with another, or if the members
+/// expand to more than `limit` bytes, by their stated sizes or in fact.
 pub(crate) fn scan(
     data: &[u8],
     format: Format,
+    limit: u64,
     mut visit: impl FnMut(Member, &mut dyn Read) -> Result<(), String>,
 ) -> Result<ArchivePaths, String> {
     let mut paths = ArchivePaths::new();
     match format {
-        Format::Zip => scan_zip(data, &mut paths, &mut visit)?,
-        Format::TarGz => scan_tar(data, &mut paths, &mut visit).map_err(|e| match e {
+        Format::Zip => scan_zip(data, limit, &mut paths, &mut visit)?,
+        Format::TarGz => scan_tar(data, limit, &mut paths, &mut visit).map_err(|e| match e {
             TarError::Io(e) => e.to_string(),
             TarError::Member(e) => e,
         })?,
@@ -72,10 +112,18 @@ pub(crate) fn scan(
 
 type Visit<'a> = &'a mut dyn FnMut(Member, &mut dyn Read) -> Result<(), String>;
 
-fn scan_zip(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(), String> {
+fn scan_zip(
+    data: &[u8],
+    limit: u64,
+    paths: &mut ArchivePaths,
+    visit: Visit<'_>,
+) -> Result<(), String> {
+    let mut stated = Allowance::new(limit);
+    let mut expanded = Allowance::new(limit);
     let mut archive = open_zip_without_duplicates(data)?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        stated.take(file.size())?;
         let is_dir = file.is_dir();
         let (path, node) = paths.add(Path::new(file.name()), is_dir)?;
         let member = Member {
@@ -87,6 +135,7 @@ fn scan_zip(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
                 0 | 0o100_000 => Kind::File,
                 _ => Kind::Link,
             },
+            size: file.size(),
             mode: file.unix_mode(),
             modified_ms: None,
             body: Location::Zip {
@@ -97,7 +146,12 @@ fn scan_zip(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
                 crc: file.crc32(),
             },
         };
-        visit(member, &mut file)?;
+        // The stated size may be wrong.
+        let mut contents = Limited {
+            inner: &mut file,
+            allowance: &mut expanded,
+        };
+        visit(member, &mut contents)?;
     }
     Ok(())
 }
@@ -136,17 +190,40 @@ impl<R: Read> Read for Budget<R> {
     }
 }
 
-fn scan_tar(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(), TarError> {
+fn scan_tar(
+    data: &[u8],
+    limit: u64,
+    paths: &mut ArchivePaths,
+    visit: Visit<'_>,
+) -> Result<(), TarError> {
+    // A tar has no contents beyond the sizes it states.
+    let mut allowance = Allowance::new(limit);
+    // What `budget` started from, and how much of that is not for headers.
+    let mut budgeted = MAX_TAR_HEADER_BYTES;
+    let mut skipped = 0;
     let budget = Rc::new(Cell::new(MAX_TAR_HEADER_BYTES));
     let mut archive = tar::Archive::new(Budget {
         inner: GzDecoder::new(data),
         left: Rc::clone(&budget),
     });
     for entry in archive.entries()? {
+        // Extended headers count too, or many could take forever to expand. The
+        // header that every member has does not, nor the padding before it.
+        let headers = (budgeted - budget.get()).saturating_sub(skipped);
+        allowance
+            .take(headers.saturating_sub(1024))
+            .map_err(TarError::Member)?;
         budget.set(u64::MAX);
         let mut entry = entry?;
         let header = entry.header();
         let entry_type = header.entry_type();
+        // Holes in a sparse member are never expanded.
+        let size = if entry_type.is_gnu_sparse() {
+            header.entry_size()?
+        } else {
+            entry.size()
+        };
+        allowance.take(size).map_err(TarError::Member)?;
         // Before ustar, a folder was a file whose name ends with a slash.
         let is_dir = entry_type.is_dir()
             || (entry_type.is_file()
@@ -172,6 +249,7 @@ fn scan_tar(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
             } else {
                 Kind::Other
             },
+            size,
             mode: header.mode().ok(),
             modified_ms: header.mtime().ok().map(|seconds| {
                 // Some tools mishandle files from 1970, so `tar` avoids them.
@@ -189,12 +267,13 @@ fn scan_tar(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
         if entry_type.is_gnu_sparse() {
             // A few bytes can describe any length of zeros, which reading would
             // produce one by one. The archive skips what is really there.
-            let stored = entry.header().entry_size()?.saturating_add(512);
-            budget.set(stored.saturating_add(MAX_TAR_HEADER_BYTES));
+            skipped = size;
         } else {
             io::copy(&mut entry, &mut io::sink())?;
-            budget.set(MAX_TAR_HEADER_BYTES);
+            skipped = 0;
         }
+        budgeted = skipped.saturating_add(MAX_TAR_HEADER_BYTES);
+        budget.set(budgeted);
     }
     Ok(())
 }
@@ -206,6 +285,7 @@ pub(crate) struct Bodies<'a> {
     kept: &'a [u8],
     tar: GzDecoder<&'a [u8]>,
     tar_position: u64,
+    allowance: Allowance,
     current: Body<'a>,
 }
 
@@ -219,12 +299,13 @@ enum Body<'a> {
 }
 
 impl<'a> Bodies<'a> {
-    pub(crate) fn new(data: &'a [u8], kept: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8], kept: &'a [u8], limit: u64) -> Self {
         Self {
             data,
             kept,
             tar: GzDecoder::new(data),
             tar_position: 0,
+            allowance: Allowance::new(limit),
             current: Body::None,
         }
     }
@@ -287,6 +368,7 @@ impl<'a> Bodies<'a> {
             if n == 0 {
                 break;
             }
+            self.allowance.take(n as u64).map_err(io::Error::other)?;
             filled += n;
         }
         Ok(filled)

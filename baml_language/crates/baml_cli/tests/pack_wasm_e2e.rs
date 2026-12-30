@@ -1511,6 +1511,11 @@ function files_in_new_folders() -> string {
   return names.join(",") + "|" + baml.fs.read("/out/dir/x.txt");
 }
 
+function read_archived(data: uint8array) -> string {
+    `${baml.archive.read_file(data, "tar.gz", "a").length()}`
+        catch (e) { baml.errors.Io => e.message }
+}
+
 function extract_only() -> string {
   let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
   baml.archive.extract(zip, "zip", "/out");
@@ -1589,6 +1594,8 @@ function echo_val(v: int) -> int {
             "--function",
             "extract_only",
             "--function",
+            "read_archived",
+            "--function",
             "sleep_zero_loop",
             "--function",
             "throw_dag_explosion",
@@ -1656,6 +1663,7 @@ function echo_val(v: int) -> int {
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import {{ pathToFileURL }} from "node:url";
+import {{ gzipSync }} from "node:zlib";
 const mod = await import(pathToFileURL({mjs_json}).href);
 const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
 
@@ -1768,6 +1776,31 @@ const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
       () => rt.call("try_node_lock", {{ path: {lock_file_json} }}),
       (e) => e instanceof mod.BamlError && /HostUnavailable|advisory|not available/i.test(e.message),
     );
+  }} finally {{
+    rt.close();
+  }}
+}}
+
+// An archived file that is too big for the heap throws, and the program goes on.
+{{
+  const tarOf = (size) => {{
+    const tar = Buffer.alloc(512 + size + 1024);
+    tar.write("a");
+    tar.write("0000644\0", 100);
+    tar.write(size.toString(8).padStart(11, "0"), 124);
+    tar.write("        0", 148);
+    tar.write("ustar\x0000", 257);
+    const sum = tar.subarray(0, 512).reduce((a, b) => a + b, 0);
+    tar.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    return new Uint8Array(gzipSync(tar));
+  }};
+  const rt = await mod.instantiate({{ maxHeapBytes: 16 * 1024 * 1024 }});
+  try {{
+    assert.equal(
+      await rt.call("read_archived", {{ data: tarOf(64 * 1024 * 1024) }}),
+      "The archived file of 67108864 bytes does not fit in the heap; raise the `maxHeapBytes` option",
+    );
+    assert.equal(await rt.call("read_archived", {{ data: tarOf(1000) }}), "1000");
   }} finally {{
     rt.close();
   }}

@@ -76,9 +76,15 @@ fn files(entries: &[(&str, &[u8])]) -> Vec<u8> {
     make_tar(&entries)
 }
 
+const NO_LIMIT: u64 = u64::MAX;
+
 fn extract_to(data: &[u8], format: Format, out: &Path) -> Result<(), String> {
+    extract_up_to(i64::MAX, data, format, out)
+}
+
+fn extract_up_to(limit: i64, data: &[u8], format: Format, out: &Path) -> Result<(), String> {
     let out = out.to_str().unwrap().to_owned();
-    match futures::executor::block_on(Natives::extract(data.to_vec(), format, out)) {
+    match futures::executor::block_on(Natives::_extract(data.to_vec(), format, out, limit)) {
         Ok(()) => Ok(()),
         Err(OwnedThrow::Error(io)) => Err(io.message),
         Err(OwnedThrow::Panic(_)) => panic!("the filesystem is available"),
@@ -113,8 +119,8 @@ fn unsafe_and_ambiguous_names_are_rejected_before_writing() {
         ] {
             let out = dir.path().join("out");
             for error in [
-                super::entries(&data, format).unwrap_err(),
-                read_file(&data, format, "good").unwrap_err(),
+                super::entries(&data, format, NO_LIMIT).unwrap_err(),
+                read_file(&data, format, "good", NO_LIMIT).unwrap_err(),
                 extract_to(&data, format, &out).unwrap_err(),
             ] {
                 assert!(error.starts_with(expected), "{names:?}: {error}");
@@ -154,7 +160,7 @@ fn extracts_bodies_of_every_size() {
         extract_to(&data, format, dir.path()).unwrap();
         for (name, body) in entries {
             assert!(std::fs::read(dir.path().join(name)).unwrap() == *body);
-            assert!(read_file(&data, format, name).unwrap() == *body);
+            assert!(read_file(&data, format, name, NO_LIMIT).unwrap() == *body);
         }
     }
 
@@ -181,7 +187,7 @@ fn links_are_not_extracted() {
     assert!(dir.path().join("file").exists());
     assert!(dir.path().join("link").symlink_metadata().is_err());
     assert_eq!(
-        super::entries(&data, Format::TarGz).unwrap_err(),
+        super::entries(&data, Format::TarGz, NO_LIMIT).unwrap_err(),
         "Unsafe archive link"
     );
 }
@@ -192,7 +198,11 @@ fn an_old_tar_names_a_folder_with_a_trailing_slash() {
     folder.as_mut_bytes()[257..265].fill(0); // Not ustar.
     folder.set_cksum();
     let data = make_tar(&[(folder, b"")]);
-    assert!(super::entries(&data, Format::TarGz).unwrap().is_empty());
+    assert!(
+        super::entries(&data, Format::TarGz, NO_LIMIT)
+            .unwrap()
+            .is_empty()
+    );
     let dir = tempfile::tempdir().unwrap();
     extract_to(&data, Format::TarGz, dir.path()).unwrap();
     assert!(dir.path().join("folder").is_dir());
@@ -207,8 +217,12 @@ fn extended_tar_headers_are_limited() {
     long.set_size(name.len() as u64);
     long.set_cksum();
     let file = tar_header("file", tar::EntryType::Regular, 0);
-    let error =
-        super::entries(&make_tar(&[(long, &name), (file, b"")]), Format::TarGz).unwrap_err();
+    let error = super::entries(
+        &make_tar(&[(long, &name), (file, b"")]),
+        Format::TarGz,
+        NO_LIMIT,
+    )
+    .unwrap_err();
     assert!(error.contains("tar headers of one member"), "{error}");
 
     // Bodies have no limit.
@@ -220,7 +234,10 @@ fn extended_tar_headers_are_limited() {
         dir.path().join("zeros").metadata().unwrap().len(),
         body.len() as u64
     );
-    assert_eq!(read_file(&data, Format::TarGz, "after").unwrap(), b"1");
+    assert_eq!(
+        read_file(&data, Format::TarGz, "after", NO_LIMIT).unwrap(),
+        b"1"
+    );
 }
 
 /// A sparse member can claim any length without storing it.
@@ -242,10 +259,13 @@ fn sparse_members_are_skipped_without_reading_their_holes() {
     let file = tar_header("file", tar::EntryType::Regular, 1);
     let data = make_tar(&[(sparse, b""), (file, b"1")]);
     assert_eq!(
-        super::entries(&data, Format::TarGz).unwrap(),
+        super::entries(&data, Format::TarGz, NO_LIMIT).unwrap(),
         ["file".to_owned()]
     );
-    assert_eq!(read_file(&data, Format::TarGz, "file").unwrap(), b"1");
+    assert_eq!(
+        read_file(&data, Format::TarGz, "file", NO_LIMIT).unwrap(),
+        b"1"
+    );
 }
 
 /// Only what needs the name of a member fails for a name that is not UTF-8.
@@ -256,9 +276,87 @@ fn names_that_are_not_utf8() {
     odd.set_cksum();
     let file = tar_header("file", tar::EntryType::Regular, 1);
     let data = make_tar(&[(odd, b"1"), (file, b"2")]);
-    assert_eq!(read_file(&data, Format::TarGz, "file").unwrap(), b"2");
     assert_eq!(
-        super::entries(&data, Format::TarGz).unwrap_err(),
+        read_file(&data, Format::TarGz, "file", NO_LIMIT).unwrap(),
+        b"2"
+    );
+    assert_eq!(
+        super::entries(&data, Format::TarGz, NO_LIMIT).unwrap_err(),
         "Path is not valid UTF-8"
     );
+}
+
+/// The limit is on all files together, whichever of them is asked for.
+#[test]
+fn expansion_is_limited_before_writing() {
+    let entries: &[(&str, &[u8])] = &[("a", &[0; 60_000]), ("b", &[0; 40_000])];
+    for (data, format) in [
+        (files(entries), Format::TarGz),
+        (make_zip(entries), Format::Zip),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for error in [
+            super::entries(&data, format, 99_999).unwrap_err(),
+            read_file(&data, format, "a", 99_999).unwrap_err(),
+            extract_up_to(99_999, &data, format, dir.path()).unwrap_err(),
+            extract_up_to(-1, &data, format, dir.path())
+                .unwrap_err()
+                .replace("limit of 0 ", "limit of 99999 "),
+        ] {
+            assert!(error.contains("limit of 99999 bytes"), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        assert_eq!(super::entries(&data, format, 100_000).unwrap().len(), 2);
+        assert_eq!(
+            read_file(&data, format, "b", 100_000).unwrap().len(),
+            40_000
+        );
+        extract_up_to(100_000, &data, format, dir.path()).unwrap();
+    }
+}
+
+/// A ZIP that says its file is 10 bytes long, with 100,000.
+#[test]
+fn a_false_size_does_not_get_past_the_limit() {
+    let mut zip = Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut zip);
+    writer
+        .start_file("a", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(&[0; 100_000]).unwrap();
+    writer.finish().unwrap();
+    let mut data = zip.into_inner();
+    let real = 100_000_u32.to_le_bytes();
+    let mut found = 0;
+    for at in 0..data.len() - 4 {
+        if data[at..at + 4] == real {
+            data[at..at + 4].copy_from_slice(&10_u32.to_le_bytes());
+            found += 1;
+        }
+    }
+    assert_eq!(found, 2, "the local and the central header");
+
+    let dir = tempfile::tempdir().unwrap();
+    for error in [
+        read_file(&data, Format::Zip, "a", 50_000).unwrap_err(),
+        extract_up_to(50_000, &data, Format::Zip, dir.path()).unwrap_err(),
+    ] {
+        assert!(error.contains("limit of 50000 bytes"), "{error}");
+    }
+    assert_eq!(dir.path().join("a").metadata().unwrap().len(), 0);
+}
+
+/// Long names, which are stored as members of their own, count as well.
+#[test]
+fn extended_tar_headers_count_towards_the_limit() {
+    let name = vec![b'a'; 200_000];
+    let mut long = tar::Header::new_gnu();
+    long.set_entry_type(tar::EntryType::GNULongName);
+    long.set_size(name.len() as u64);
+    long.set_cksum();
+    let file = tar_header("file", tar::EntryType::Regular, 0);
+    let data = make_tar(&[(long, &name), (file, b"")]);
+    let error = super::entries(&data, Format::TarGz, 100_000).unwrap_err();
+    assert!(error.contains("limit of 100000 bytes"), "{error}");
 }

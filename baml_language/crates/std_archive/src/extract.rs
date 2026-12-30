@@ -17,7 +17,7 @@ use crate::{
 const CHUNK: usize = 256 * 1024;
 
 /// How much of a tar's contents to keep from checking it until writing it.
-/// Anything beyond that is decompressed again, so size is not limited.
+/// Anything beyond that is decompressed again, so this limits nothing else.
 const MAX_KEPT: u64 = 64 * 1024 * 1024;
 
 /// An archive that is safe to extract.
@@ -29,10 +29,15 @@ struct Checked {
     kept: Vec<u8>,
 }
 
-fn check(data: Vec<u8>, format: Format, needs_utf8: bool) -> std::result::Result<Checked, String> {
+fn check(
+    data: Vec<u8>,
+    format: Format,
+    limit: u64,
+    needs_utf8: bool,
+) -> std::result::Result<Checked, String> {
     let mut members = Vec::new();
     let mut kept = Vec::new();
-    let paths = scan(&data, format, |mut member, contents| {
+    let paths = scan(&data, format, limit, |mut member, contents| {
         if needs_utf8 && !member.is_utf8 {
             return Err("Path is not valid UTF-8".to_owned());
         }
@@ -71,6 +76,7 @@ pub(crate) async fn extract(
     data: Vec<u8>,
     format: Format,
     destination: &str,
+    limit: u64,
 ) -> Result<()> {
     let destination = empty_dir(fs, destination).await?;
 
@@ -82,7 +88,7 @@ pub(crate) async fn extract(
         members,
         kept,
     } = fs
-        .compute(move || check(data, format, needs_utf8))
+        .compute(move || check(data, format, limit, needs_utf8))
         .await
         .map_err(Error::other)?;
 
@@ -92,7 +98,7 @@ pub(crate) async fn extract(
         paths,
         created: HashSet::from([ROOT]),
     };
-    let mut bodies = Bodies::new(&data, &kept);
+    let mut bodies = Bodies::new(&data, &kept, limit);
     let mut chunk = vec![0; CHUNK];
     for (node, file) in members {
         let Some((body, attributes)) = file else {
