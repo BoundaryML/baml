@@ -60,3 +60,47 @@ implement<T> baml.ops.Add<Local> for Same<T> {
     assert!(orphans[0].contains("can only be implemented for a local type"));
     assert!(orphans[1].contains("before the uncovered parameter `T`"));
 }
+
+#[test]
+fn a_header_argument_meets_the_bound_of_the_parameter_it_fills() {
+    let messages = messages(
+        r#"
+interface Show { function show(self) -> string throws never }
+interface Named { function name(self) -> string throws never }
+interface Conv<X extends Show> {
+    function conv(self, x: X) -> string throws never { x.show() }
+}
+class Holder<T extends Show> { v: T }
+class Plain<T> { v: T }
+class Silent {}
+
+implement Show for int { function show(self) -> string throws never { "int" } }
+
+class Good { implements Conv<int> {} }
+implement<T extends Show> Conv<T> for Holder<T> {}
+implement<T extends Show> Named for Holder<T> {
+    function name(self) -> string throws never { "holder" }
+}
+
+class Bad { implements Conv<string> {} }
+class Many { implements Conv<int | bool> {} }
+implement<T> Conv<T> for Plain<T> {}
+implement Conv<int> for Holder<Silent> {}
+"#,
+    );
+    let expected = [
+        "expected Show, got string",
+        "type argument `int | bool` is not concrete",
+        "expected Show, got T",
+        "expected Show, got Silent",
+    ];
+    assert_eq!(messages.len(), expected.len(), "{messages:#?}");
+    for text in expected {
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.starts_with("E0001") && message.contains(text)),
+            "missing `{text}` in {messages:#?}"
+        );
+    }
+}

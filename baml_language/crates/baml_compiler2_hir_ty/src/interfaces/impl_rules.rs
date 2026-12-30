@@ -666,7 +666,8 @@ pub fn validate_impl_signatures<'db>(
     // reads them at its arguments, with the for-type for `Self`.
     let decls = layout::interface_assoc_decls(db, data.interface);
     let mut realization = baml_type::unify::bind_type_vars(&decls.params, &data.interface_args);
-    realization.insert(decls.self_param, for_ty.clone());
+    let self_param = decls.self_param;
+    realization.insert(self_param.clone(), for_ty.clone());
 
     if let Some(class) = in_body_class(db, impl_loc) {
         // ── E0116: field-type conformance. ──
@@ -750,6 +751,29 @@ pub fn validate_impl_signatures<'db>(
                     .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
             );
         }
+    }
+
+    // ── A type parameter with a bound is filled by a type that meets it, in a
+    // header as in any written type. An in-body block's for-target is the class
+    // at its own parameters. ──
+    let scope: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
+    diags.extend(
+        super::implemented_interface_bound_errors(
+            db,
+            &scope,
+            &interface,
+            &data.interface_args,
+            (self_param, for_ty.clone()),
+        )
+        .into_iter()
+        .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
+    );
+    if block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody {
+        diags.extend(
+            super::type_generic_bound_errors(db, &scope, for_ty.as_lowering_ty())
+                .into_iter()
+                .map(|error| (error, ImplDiagnosticLocation::ForTarget)),
+        );
     }
 
     for &method in &block.methods {

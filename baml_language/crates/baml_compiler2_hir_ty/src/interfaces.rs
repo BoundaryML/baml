@@ -620,13 +620,27 @@ pub fn type_generic_bound_errors(
     scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
     ty: &baml_type::LoweringTy,
 ) -> Vec<TirTypeError> {
-    let mut walk = GenericBoundWalk {
-        db,
-        facts: crate::facts::Facts::judging(db, scope_bounds.clone()),
-        open_aliases: FxHashSet::default(),
-        errors: Vec::new(),
-    };
+    let mut walk = GenericBoundWalk::new(db, scope_bounds);
     walk.visit(ty);
+    walk.errors
+}
+
+/// [`type_generic_bound_errors`] for the `interface<args>` that `self_ty`
+/// implements: its parameters' bounds may name `Self`.
+pub(crate) fn implemented_interface_bound_errors(
+    db: &dyn baml_compiler2_hir::Db,
+    scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
+    interface: &DeclName,
+    args: &[Ty],
+    self_binding: (ParamTy, Ty),
+) -> Vec<TirTypeError> {
+    let mut walk = GenericBoundWalk::new(db, scope_bounds);
+    let args: Vec<baml_type::LoweringTy> = args
+        .iter()
+        .map(|arg| arg.as_lowering_ty().clone())
+        .collect();
+    walk.visit_all(&args);
+    walk.check_head_args(interface, &args, Some(self_binding));
     walk.errors
 }
 
@@ -638,18 +652,30 @@ struct GenericBoundWalk<'db> {
     errors: Vec<TirTypeError>,
 }
 
-impl GenericBoundWalk<'_> {
+impl<'db> GenericBoundWalk<'db> {
+    fn new(
+        db: &'db dyn baml_compiler2_hir::Db,
+        scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
+    ) -> GenericBoundWalk<'db> {
+        GenericBoundWalk {
+            db,
+            facts: crate::facts::Facts::judging(db, scope_bounds.clone()),
+            open_aliases: FxHashSet::default(),
+            errors: Vec::new(),
+        }
+    }
+
     fn visit(&mut self, ty: &baml_type::LoweringTy) {
         use baml_type::{LoweringTy, normalize::TypeContext as _};
         match ty {
             LoweringTy::Class(name, args) | LoweringTy::GenericTypeAlias(name, args) => {
                 self.visit_all(args);
-                self.check_head_args(name, args);
+                self.check_head_args(name, args, None);
             }
             LoweringTy::Interface(name, args, pins) => {
                 self.visit_all(args);
                 self.visit_all(pins.iter().map(|(_, pin)| pin));
-                self.check_head_args(name, args);
+                self.check_head_args(name, args, None);
             }
             LoweringTy::List(inner) => self.visit(inner),
             LoweringTy::Map { key, value, .. } => self.visit_all([&**key, &**value]),
@@ -684,7 +710,12 @@ impl GenericBoundWalk<'_> {
 
     /// The arguments written for `head` against its declared bounds: each
     /// conjunct is a separate requirement, reported independently.
-    fn check_head_args(&mut self, head: &DeclName, args: &[baml_type::LoweringTy]) {
+    fn check_head_args(
+        &mut self,
+        head: &DeclName,
+        args: &[baml_type::LoweringTy],
+        self_binding: Option<(ParamTy, Ty)>,
+    ) {
         use baml_type::normalize::TypeContext as _;
         if args.is_empty() {
             return;
@@ -705,6 +736,7 @@ impl GenericBoundWalk<'_> {
         let bindings: TypeBindings = closed
             .iter()
             .map(|(param, _, arg)| ((*param).clone(), arg.clone()))
+            .chain(self_binding)
             .collect();
         for (_, bounds, actual) in &closed {
             let arg = facts.normalize(actual);
