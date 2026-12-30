@@ -30,37 +30,37 @@
         box-sizing: border-box;
       }
       body {
-        margin: 0;
-        height: 100vh;
         display: flex;
         flex-direction: column;
-        background: var(--bg);
-        color: var(--fg);
+        height: 100vh;
+        margin: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--fg);
+        background: var(--bg);
       }
       header {
+        display: flex;
+        flex: 0 0 auto;
+        gap: 12px;
+        align-items: center;
         padding: 8px 16px;
         font-size: 12px;
         color: var(--muted);
         border-bottom: 1px solid var(--border);
-        flex: 0 0 auto;
-        display: flex;
-        align-items: center;
-        gap: 12px;
       }
       .app-title {
-        color: var(--fg);
-        font-weight: 600;
         margin-right: auto;
+        font-weight: 600;
+        color: var(--fg);
       }
       button,
       select {
-        border: 1px solid var(--border);
-        background: var(--control-bg);
-        color: var(--fg);
-        border-radius: 4px;
-        font: inherit;
         padding: 4px 8px;
+        font: inherit;
+        color: var(--fg);
+        background: var(--control-bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
       }
       .theme-select {
         max-width: 180px;
@@ -71,8 +71,8 @@
       }
       .status {
         padding: 3px 8px;
-        border-radius: 999px;
         border: 1px solid var(--border);
+        border-radius: 999px;
       }
       .status.same {
         color: #7ee787;
@@ -81,52 +81,52 @@
         color: #ffa657;
       }
       .workspace {
-        flex: 1 1 auto;
-        min-height: 0;
         display: grid;
+        flex: 1 1 auto;
         grid-template-columns: 280px minmax(0, 1fr);
+        min-height: 0;
       }
       .fixture-sidebar {
+        display: flex;
+        flex-direction: column;
         min-width: 0;
         min-height: 0;
         border-right: 1px solid var(--border);
-        display: flex;
-        flex-direction: column;
       }
       .sidebar-title {
         flex: 0 0 auto;
         padding: 8px 12px;
-        border-bottom: 1px solid var(--border);
-        color: var(--muted);
         font-size: 12px;
+        color: var(--muted);
+        border-bottom: 1px solid var(--border);
       }
       .fixture-list {
         flex: 1 1 auto;
         min-height: 0;
-        overflow: auto;
         padding: 6px;
+        overflow: auto;
       }
       .fixture-row {
-        width: 100%;
-        min-height: 34px;
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
         gap: 8px;
-        margin: 0;
+        align-items: center;
+        width: 100%;
+        min-height: 34px;
         padding: 6px 8px;
-        border: 1px solid transparent;
-        background: transparent;
+        margin: 0;
         color: var(--fg);
         text-align: left;
         cursor: default;
+        background: transparent;
+        border: 1px solid transparent;
       }
       .fixture-row:hover {
         background: var(--hover-bg);
       }
       .fixture-row.selected {
-        border-color: var(--selected-border);
         background: var(--selected-bg);
+        border-color: var(--selected-border);
       }
       .fixture-name {
         min-width: 0;
@@ -137,11 +137,11 @@
       .fixture-badge {
         min-width: 56px;
         padding: 2px 6px;
-        border: 1px solid var(--border);
-        border-radius: 999px;
+        font-size: 11px;
         color: var(--muted);
         text-align: center;
-        font-size: 11px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
       }
       .fixture-badge.same {
         color: #7ee787;
@@ -153,24 +153,24 @@
         color: #ff7b72;
       }
       .viewer-shell {
-        min-width: 0;
-        min-height: 0;
         display: flex;
         flex-direction: column;
-      }
-      .comparison {
-        flex: 1 1 auto;
         min-width: 0;
         min-height: 0;
+      }
+      .comparison {
         display: grid;
+        flex: 1 1 auto;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        min-width: 0;
+        min-height: 0;
       }
       .left-pane,
       .snapshot-pane {
-        min-width: 0;
-        min-height: 0;
         display: flex;
         flex-direction: column;
+        min-width: 0;
+        min-height: 0;
       }
       .left-pane {
         border-right: 1px solid var(--border);
@@ -178,31 +178,31 @@
       .panel-title {
         flex: 0 0 auto;
         padding: 6px 12px;
-        border-bottom: 1px solid var(--border);
-        color: var(--muted);
         font-size: 12px;
+        color: var(--muted);
+        border-bottom: 1px solid var(--border);
       }
       .source-frame {
         position: relative;
+        display: flex;
         flex: 1 1 auto;
         min-height: 0;
-        display: flex;
       }
       .source-view {
         flex: 1 1 auto;
         min-height: 0;
-        margin: 0;
         padding: var(--pad);
+        margin: 0;
         overflow: auto;
-        white-space: pre;
         font: var(--font);
-        border: 0;
-        background: transparent;
+        white-space: pre;
         cursor: default;
+        background: transparent;
+        border: 0;
       }
       .source-view pre {
-        margin: 0;
         padding: 0;
+        margin: 0;
         background: transparent !important;
       }
       .diff-ruler {
@@ -210,9 +210,9 @@
         top: 0;
         right: 3px;
         bottom: 0;
+        z-index: 2;
         width: 12px;
         pointer-events: none;
-        z-index: 2;
       }
       .diff-ruler.has-diffs {
         background: rgba(139, 148, 158, 0.08);
@@ -224,12 +224,12 @@
         width: 8px;
         height: 3px;
         min-height: 2px;
-        margin: 0;
         padding: 0;
-        border: 0;
-        border-radius: 2px;
+        margin: 0;
         pointer-events: auto;
         cursor: pointer;
+        border: 0;
+        border-radius: 2px;
         transform: translateY(-1px);
       }
       .diff-ruler-marker.different {
@@ -239,13 +239,13 @@
         background: #d2a8ff;
       }
       .diff-ruler-marker:hover {
-        width: 10px;
         right: 1px;
+        width: 10px;
       }
       .span-mark {
-        border-radius: 2px;
-        background: rgba(255, 166, 87, 0.28);
         outline: 1px solid rgba(255, 166, 87, 0.75);
+        background: rgba(255, 166, 87, 0.28);
+        border-radius: 2px;
       }
       .diff-mark {
         background: rgba(248, 81, 73, 0.2);
@@ -259,25 +259,25 @@
       #inspect {
         flex: 0 0 auto;
         max-height: 30vh;
-        overflow: auto;
         padding: 8px 16px;
-        border-top: 1px solid var(--border);
+        overflow: auto;
         font-size: 12px;
         line-height: 1.6;
+        border-top: 1px solid var(--border);
       }
       #inspect .loc {
-        color: var(--muted);
         display: flex;
-        align-items: center;
         gap: 8px;
+        align-items: center;
         margin-bottom: 4px;
+        color: var(--muted);
       }
       #inspect .swatch {
         display: inline-block;
         width: 11px;
         height: 11px;
-        border-radius: 2px;
         border: 1px solid var(--border);
+        border-radius: 2px;
       }
       #inspect .scope {
         color: var(--fg);
@@ -298,9 +298,9 @@
   <body>
     <header>
       <div class="app-title">BAML grammar snapshots</div>
-      <select id="themeSelect" class="theme-select" aria-label="Theme"></select>
-      <span id="snapshotStatus" class="status">No fixture</span>
-      <button id="acceptSnapshot" type="button" disabled>Accept snapshot</button>
+      <select aria-label="Theme" class="theme-select" id="themeSelect" ></select>
+      <span class="status" id="snapshotStatus" >No fixture</span>
+      <button disabled id="acceptSnapshot" type="button" >Accept snapshot</button>
     </header>
     <div class="workspace">
       <aside class="fixture-sidebar">
@@ -327,6 +327,6 @@
         <footer id="inspect"></footer>
       </section>
     </div>
-    <script type="module" src="./main.ts"></script>
+    <script src="./main.ts" type="module" ></script>
   </body>
 </html>

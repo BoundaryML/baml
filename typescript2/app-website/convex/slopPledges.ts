@@ -1,5 +1,5 @@
-import { mutation, query } from './_generated/server';
 import { v } from 'convex/values';
+import { mutation, query } from './_generated/server';
 
 const MAX_NAME = 80;
 const MAX_EMAIL = 200;
@@ -14,21 +14,24 @@ const COOLDOWN_MS = 20 * 1000; // min gap between two pledges from one email
 // Strip control characters and any HTML, then collapse whitespace. Keeps stored
 // pledges plain-text and safe to render anywhere.
 function clean(input: string): string {
-  return input
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x1F\x7F]/g, ' ') // control chars
-    .replace(/<[^>]*>/g, '') // strip any HTML
-    .replace(/\s+/g, ' ') // collapse whitespace
-    .trim();
+  return (
+    input
+      // eslint-disable-next-line no-control-regex
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally strips control characters from input
+      .replace(/[\x00-\x1F\x7F]/g, ' ') // control chars
+      .replace(/<[^>]*>/g, '') // strip any HTML
+      .replace(/\s+/g, ' ') // collapse whitespace
+      .trim()
+  );
 }
 
 // Submit a pledge. `website` is a hidden honeypot — real users never fill it.
 // New pledges land with approved=0 and stay hidden until manually approved.
 export const submit = mutation({
   args: {
-    name: v.string(),
-    email: v.string(),
     description: v.string(),
+    email: v.string(),
+    name: v.string(),
     website: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -57,25 +60,36 @@ export const submit = mutation({
       .withIndex('by_email', (q) => q.eq('email', email))
       .collect();
 
-    const recent = priorByEmail.filter((r) => now - r.createdAt < RATE_WINDOW_MS);
+    const recent = priorByEmail.filter(
+      (r) => now - r.createdAt < RATE_WINDOW_MS,
+    );
     if (recent.length >= RATE_MAX_PER_WINDOW) {
-      throw new Error("You've pledged a few times already — please try again later.");
+      throw new Error(
+        "You've pledged a few times already — please try again later.",
+      );
     }
-    const lastAt = priorByEmail.reduce((max, r) => Math.max(max, r.createdAt), 0);
+    const lastAt = priorByEmail.reduce(
+      (max, r) => Math.max(max, r.createdAt),
+      0,
+    );
     if (now - lastAt < COOLDOWN_MS) {
       throw new Error('Hang on a moment before pledging again.');
     }
     // Drop exact duplicates from the same person.
-    if (priorByEmail.some((r) => r.description.toLowerCase() === description.toLowerCase())) {
+    if (
+      priorByEmail.some(
+        (r) => r.description.toLowerCase() === description.toLowerCase(),
+      )
+    ) {
       throw new Error('Looks like you already shared that one.');
     }
 
     await ctx.db.insert('slopPledges', {
-      name,
-      email,
-      description,
-      createdAt: now,
       approved: 0, // pending manual review
+      createdAt: now,
+      description,
+      email,
+      name,
     });
   },
 });
@@ -90,10 +104,10 @@ export const list = query({
       .order('desc')
       .take(100);
     return rows.map((r) => ({
+      createdAt: r.createdAt,
+      description: r.description,
       id: r._id,
       name: r.name,
-      description: r.description,
-      createdAt: r.createdAt,
     }));
   },
 });

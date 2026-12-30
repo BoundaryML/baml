@@ -1,11 +1,10 @@
 'use client';
 
-import { FileIcon, PlayIcon } from 'lucide-react';
+import { FileIcon } from 'lucide-react';
 import { type MotionProps, motion } from 'motion/react';
 import { type PropsWithChildren, useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { Button } from '../ui/button';
 
 interface AnimatedSpanProps extends MotionProps {
   delay?: number;

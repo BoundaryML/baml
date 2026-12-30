@@ -4,7 +4,7 @@
 import { exec } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
-import { WebSocketServer } from 'ws';
+import { type WebSocket, WebSocketServer } from 'ws';
 
 const execAsync = promisify(exec);
 
@@ -44,7 +44,7 @@ fs.watch(
 
 const wss = new WebSocketServer({ port: 3201 });
 
-const clients = new Set<any>();
+const clients = new Set<WebSocket>();
 
 wss.on('connection', function connection(ws) {
   clients.add(ws);

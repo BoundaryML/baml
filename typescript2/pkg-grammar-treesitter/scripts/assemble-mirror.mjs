@@ -13,8 +13,23 @@
 // matches grammar.js.
 
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -62,7 +77,10 @@ const canonical = (path) => {
 };
 const overlaps = (a, b) => {
   const rel = relative(a, b);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
 };
 const realOut = canonical(out);
 const realRepo = canonical(repoRoot);
@@ -70,19 +88,24 @@ if (overlaps(realRepo, realOut) || overlaps(realOut, realRepo)) {
   console.error(`--out must not overlap the repository: ${out}`);
   process.exit(1);
 }
-rmSync(out, { recursive: true, force: true });
+rmSync(out, { force: true, recursive: true });
 mkdirSync(out, { recursive: true });
 
 // Grammar sources and the generated parser.
 cpSync(resolve(pkgRoot, 'grammar.js'), resolve(out, 'grammar.js'));
 cpSync(resolve(pkgRoot, 'tree-sitter.json'), resolve(out, 'tree-sitter.json'));
-cpSync(resolve(pkgRoot, 'queries'), resolve(out, 'queries'), { recursive: true });
+cpSync(resolve(pkgRoot, 'queries'), resolve(out, 'queries'), {
+  recursive: true,
+});
 cpSync(resolve(pkgRoot, 'src'), resolve(out, 'src'), { recursive: true });
 cpSync(resolve(pkgRoot, 'test'), resolve(out, 'test'), { recursive: true });
 
 // Keep the generated parser from drowning out real changes in mirror diffs
 // and language stats.
-writeFileSync(resolve(out, '.gitattributes'), 'src/** linguist-generated=true\n');
+writeFileSync(
+  resolve(out, '.gitattributes'),
+  'src/** linguist-generated=true\n',
+);
 
 // Repo scaffolding. The package.json is private: the mirror is consumed as a
 // git repo (nvim-treesitter revisions, Zed grammar pins), not from npm.
@@ -92,12 +115,13 @@ writeFileSync(
   resolve(out, 'package.json'),
   `${JSON.stringify(
     {
-      name: '@boundaryml/baml-treesitter',
-      version: '0.0.0-dev',
-      private: true,
-      description: 'tree-sitter grammar for BAML (read-only mirror of typescript2/pkg-grammar-treesitter in BoundaryML/baml)',
+      description:
+        'tree-sitter grammar for BAML (read-only mirror of typescript2/pkg-grammar-treesitter in BoundaryML/baml)',
       license: 'Apache-2.0',
+      name: '@boundaryml/baml-treesitter',
+      private: true,
       repository: 'github:BoundaryML/baml-treesitter',
+      version: '0.0.0-dev',
     },
     null,
     2,

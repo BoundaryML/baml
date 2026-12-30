@@ -1,14 +1,14 @@
 'use client';
 
-import {
-  ResizableHandle,
-  ResizablePanelGroup,
-} from '@/components/ui/resizable';
-import { ResizablePanel } from '@/components/ui/resizable';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { useAtomValue } from 'jotai';
 import { useEffect, useRef } from 'react';
-import { type ImperativePanelHandle } from 'react-resizable-panels';
+import type { ImperativePanelHandle } from 'react-resizable-panels';
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@/components/ui/resizable';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { areTestsRunningAtom } from '../atoms';
 import PreviewToolbar from '../preview-toolbar';
 import SideBar from '../side-bar';
@@ -46,12 +46,12 @@ const PromptPreview = () => {
       >
         <ResizablePanelGroup
           autoSaveId={'prompt-preview'}
-          direction="vertical"
           className="h-full py-2"
+          direction="vertical"
         >
           <ResizablePanel
-            defaultSize={areTestsRunning ? 40 : 80}
             className="flex flex-col gap-4 px-4"
+            defaultSize={areTestsRunning ? 40 : 80}
           >
             <PreviewToolbar />
             <ScrollArea className="h-full w-full" type="always">
@@ -60,9 +60,9 @@ const PromptPreview = () => {
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel
-            ref={ref}
-            defaultSize={areTestsRunning ? 60 : 20}
             className="px-2"
+            defaultSize={areTestsRunning ? 60 : 20}
+            ref={ref}
           >
             <ScrollArea className="h-full w-full" type="always">
               <TestPanel />

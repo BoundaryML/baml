@@ -1,6 +1,15 @@
 'use client';
 import { BAML } from '@boundaryml/baml-lezer';
+import { autocompletion } from '@codemirror/autocomplete';
+import { javascript } from '@codemirror/lang-javascript';
 import { linter } from '@codemirror/lint';
+import {
+  createDefaultMapFromCDN,
+  createSystem,
+  createVirtualTypeScriptEnvironment,
+} from '@typescript/vfs';
+import { hyperLink } from '@uiw/codemirror-extensions-hyper-link';
+import { langs } from '@uiw/codemirror-extensions-langs';
 import { vscodeLightInit } from '@uiw/codemirror-theme-vscode';
 import CodeMirror, {
   Compartment,
@@ -8,17 +17,6 @@ import CodeMirror, {
   type Extension,
   type ReactCodeMirrorRef,
 } from '@uiw/react-codemirror';
-import { inlineCopilot } from 'codemirror-copilot';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-
-import { hyperLink } from '@uiw/codemirror-extensions-hyper-link';
-import { langs } from '@uiw/codemirror-extensions-langs';
-import { useStore } from 'jotai';
-import { CodeMirrorDiagnosticsAtom } from '../atoms';
-import { type ICodeBlock } from '../types';
-
-import { autocompletion } from '@codemirror/autocomplete';
-import { javascript } from '@codemirror/lang-javascript';
 import {
   tsAutocomplete,
   tsFacet,
@@ -26,21 +24,20 @@ import {
   tsLinter,
   tsSync,
 } from '@valtown/codemirror-ts';
-
-import {
-  createDefaultMapFromCDN,
-  createSystem,
-  createVirtualTypeScriptEnvironment,
-} from '@typescript/vfs';
+import { inlineCopilot } from 'codemirror-copilot';
+import { useStore } from 'jotai';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ts from 'typescript';
+import { CodeMirrorDiagnosticsAtom } from '../atoms';
+import type { ICodeBlock } from '../types';
 
 const extensionMap = {
+  baml: [BAML()],
   js: [langs.javascript()],
+  json: [langs.json()],
   jsx: [langs.jsx()],
   py: [langs.python()],
   python: [langs.python()],
-  json: [langs.json()],
-  baml: [BAML()],
 };
 
 export interface GeneratedFile {
@@ -77,10 +74,10 @@ export const CodeMirrorViewer = ({
             return diags.map((d) => {
               return {
                 from: d.from,
+                message: d.message,
+                severity: d.severity,
                 // seems to be off by one after adding the copilot extension?
                 to: d.to - 1,
-                severity: d.severity,
-                message: d.message,
               };
             });
           } catch (e) {
@@ -90,7 +87,8 @@ export const CodeMirrorViewer = ({
         },
         { delay: 200 },
       );
-    } else if (lang === 'python') {
+    }
+    if (lang === 'python') {
       // use ruff wasm here
       // return linter(
       //   (view) => {
@@ -114,13 +112,11 @@ export const CodeMirrorViewer = ({
       const line = ref.current.view.state.doc.lineAt(
         ref.current.view.state.doc.length,
       );
-      if (line) {
-        if (shouldScrollDown) {
-          ref.current.view?.dispatch({
-            selection: { anchor: line.from, head: undefined },
-            scrollIntoView: true,
-          });
-        }
+      if (line && shouldScrollDown) {
+        ref.current.view?.dispatch({
+          scrollIntoView: true,
+          selection: { anchor: line.from, head: undefined },
+        });
       }
 
       // // Scroll to the bottom of the container
@@ -212,8 +208,8 @@ export const CodeMirrorViewer = ({
           return '';
         }
         const res = await fetch('/api/completion', {
+          body: JSON.stringify({ language: lang, prefix, suffix }),
           method: 'POST',
-          body: JSON.stringify({ prefix, suffix, language: lang }),
         });
         const { prediction } = await res.json();
         return prediction;
@@ -225,12 +221,12 @@ export const CodeMirrorViewer = ({
   const theme = vscodeLightInit({
     settings: {
       fontSize: '11px',
+      gutterActiveForeground: '#808080',
+      gutterBackground: '#fff',
+      gutterBorder: '#fff',
+      gutterForeground: '#808080',
       // this must be a transparent color or selection will be invisible
       lineHighlight: '#c7c7c76e',
-      gutterBackground: '#fff',
-      gutterForeground: '#808080',
-      gutterActiveForeground: '#808080',
-      gutterBorder: '#fff',
     },
   });
 
@@ -269,20 +265,20 @@ export const CodeMirrorViewer = ({
         }}
       >
         <CodeMirror
-          ref={ref}
-          key={lang}
+          className="border-none text-xs"
+          extensions={[...extensions, ...inlineCopilotExtension]}
+          height="100%"
           id={lang}
-          value={fileContent.code}
+          key={lang}
           onChange={(value) => {
             onContentChange?.(value);
           }}
           readOnly={false}
-          extensions={[...extensions, ...inlineCopilotExtension]}
+          ref={ref}
+          style={{ height: '100%', width: '100%' }}
           theme={theme}
-          className="border-none text-xs"
-          height="100%"
+          value={fileContent.code}
           width="100%"
-          style={{ width: '100%', height: '100%' }}
         />
         {/* {modified && (
           <>

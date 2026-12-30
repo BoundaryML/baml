@@ -1,7 +1,6 @@
 {
   "fileTypes": ["baml"],
   "name": "baml",
-  "scopeName": "source.baml",
   "patterns": [
     { "include": "#comments" },
     { "include": "#class-block" },
@@ -20,35 +19,68 @@
     { "include": "#punctuation" }
   ],
   "repository": {
-    "comments": {
+    "arrow-return-type": {
+      "begin": "(->)",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.arrow.baml" }
+      },
+      "end": "(?=\\{)",
       "patterns": [
+        { "include": "#comments" },
         {
-          "name": "comment.block.baml",
-          "begin": "/\\*",
-          "end": "\\*/",
-          "beginCaptures": {
-            "0": { "name": "punctuation.definition.comment.begin.baml" }
-          },
-          "endCaptures": {
-            "0": { "name": "punctuation.definition.comment.end.baml" }
-          }
+          "match": "\\b(throws)\\b",
+          "name": "keyword.other.throws.baml"
+        },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" }
+      ]
+    },
+
+    "attribute-args": {
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.arguments.begin.baml" }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.arguments.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#jinja-expression" },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.baml"
         },
         {
-          "name": "comment.line.documentation.baml",
-          "match": "(///)(.*)$",
-          "captures": {
-            "1": { "name": "punctuation.definition.comment.baml" },
-            "2": { "name": "comment.line.documentation.baml" }
-          }
-        },
-        {
-          "name": "comment.line.double-slash.baml",
-          "match": "(//)(.*)$",
-          "captures": {
-            "1": { "name": "punctuation.definition.comment.baml" },
-            "2": { "name": "comment.line.double-slash.baml" }
-          }
+          "match": "[A-Za-z_][A-Za-z0-9_-]*",
+          "name": "variable.other.baml"
         }
+      ]
+    },
+
+    "block-attribute": {
+      "begin": "(@@)([A-Za-z_][A-Za-z0-9_.]*)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.decorator.baml" },
+        "2": { "name": "entity.name.function.decorator.baml" }
+      },
+      "end": "(?<=\\))|(?=$)",
+      "patterns": [{ "include": "#attribute-args" }]
+    },
+
+    "catch-block": {
+      "begin": "\\b(catch_all|catch)\\s*\\(",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.baml" }
+      },
+      "end": "(?<=\\})",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#match-body" },
+        { "include": "#expression-body" }
       ]
     },
 
@@ -90,6 +122,150 @@
       ]
     },
 
+    "client-block": {
+      "begin": "\\b(client)(?:(<)(llm)(>))?\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.client.baml" },
+        "2": { "name": "keyword.operator.baml" },
+        "3": { "name": "support.type.primitive.baml" },
+        "4": { "name": "keyword.operator.baml" },
+        "5": { "name": "entity.name.type.struct.baml" },
+        "6": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "name": "meta.client.baml",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#config-contents" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "begin": "/\\*",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.comment.begin.baml" }
+          },
+          "end": "\\*/",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.comment.end.baml" }
+          },
+          "name": "comment.block.baml"
+        },
+        {
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.baml" },
+            "2": { "name": "comment.line.documentation.baml" }
+          },
+          "match": "(///)(.*)$",
+          "name": "comment.line.documentation.baml"
+        },
+        {
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.baml" },
+            "2": { "name": "comment.line.double-slash.baml" }
+          },
+          "match": "(//)(.*)$",
+          "name": "comment.line.double-slash.baml"
+        }
+      ]
+    },
+
+    "config-array": {
+      "begin": "\\[",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.array.begin.baml" }
+      },
+      "end": "\\]",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.array.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#config-value" },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.baml"
+        }
+      ]
+    },
+
+    "config-block-field": {
+      "begin": "^\\s*([A-Za-z_][A-Za-z0-9_-]*)(:?)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "variable.other.property.baml" },
+        "2": { "name": "punctuation.separator.colon.baml" },
+        "3": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "comment": "Config field with nested block: options { ... }, options: { ... }",
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#config-contents" }
+      ]
+    },
+
+    "config-contents": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#block-attribute" },
+        { "include": "#type-builder-block" },
+        { "include": "#config-block-field" },
+        { "include": "#config-field" },
+        { "include": "#config-value" }
+      ]
+    },
+
+    "config-field": {
+      "begin": "^\\s*(?!(?:let|if|else|for|while|match|catch|return|break|continue|throw|watch|assert|function|class|enum|dynamic)\\b)([A-Za-z_][A-Za-z0-9_-]*)(:?)(?!\\s*[({.])(?=\\s+\\S)",
+      "beginCaptures": {
+        "1": { "name": "variable.other.property.baml" },
+        "2": { "name": "punctuation.separator.colon.baml" }
+      },
+      "end": "$",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#field-attribute" },
+        { "include": "#config-value" }
+      ]
+    },
+
+    "config-nested-map": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#config-contents" }
+      ]
+    },
+
+    "config-value": {
+      "patterns": [
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#namespace-path" },
+        { "include": "#config-nested-map" },
+        { "include": "#config-array" },
+        {
+          "match": "[A-Za-z_][A-Za-z0-9_./-]*",
+          "name": "string.unquoted.baml"
+        }
+      ]
+    },
+
     "enum-block": {
       "begin": "\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\{)",
       "beginCaptures": {
@@ -121,117 +297,6 @@
       ]
     },
 
-    "function-block": {
-      "begin": "\\b(function)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\()",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.function.baml" },
-        "2": { "name": "entity.name.function.baml" },
-        "3": { "name": "punctuation.definition.parameters.begin.baml" }
-      },
-      "end": "(?<=\\})",
-      "name": "meta.function.baml",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#function-params" },
-        { "include": "#arrow-return-type" },
-        { "include": "#function-body" }
-      ]
-    },
-
-    "function-params": {
-      "begin": "(?<=\\()",
-      "end": "\\)",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.parameters.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#parameter" },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" },
-        {
-          "match": ",",
-          "name": "punctuation.separator.comma.baml"
-        }
-      ]
-    },
-
-    "parameter": {
-      "patterns": [
-        {
-          "comment": "self parameter",
-          "match": "\\b(self)\\b",
-          "captures": {
-            "1": { "name": "variable.language.self.baml" }
-          }
-        },
-        {
-          "comment": "Typed parameter: name: Type",
-          "match": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(:)",
-          "captures": {
-            "1": { "name": "variable.other.baml" },
-            "2": { "name": "punctuation.separator.colon.baml" }
-          }
-        },
-        {
-          "comment": "Untyped parameter: name after ( or , and before , or )",
-          "match": "(?<=[(,]\\s*)([A-Za-z_][A-Za-z0-9_-]*)(?=\\s*[,)])",
-          "captures": {
-            "1": { "name": "variable.other.baml" }
-          }
-        }
-      ]
-    },
-
-    "arrow-return-type": {
-      "begin": "(->)",
-      "beginCaptures": {
-        "1": { "name": "keyword.operator.arrow.baml" }
-      },
-      "end": "(?=\\{)",
-      "patterns": [
-        { "include": "#comments" },
-        {
-          "match": "\\b(throws)\\b",
-          "name": "keyword.other.throws.baml"
-        },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" }
-      ]
-    },
-
-    "function-body": {
-      "begin": "\\{",
-      "beginCaptures": {
-        "0": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "name": "meta.function.body.baml",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#block-attribute" },
-        { "include": "#llm-function-config-field" },
-        { "include": "#expression-body" }
-      ]
-    },
-
-    "llm-function-config-field": {
-      "comment": "Known config fields in LLM function bodies: client, prompt, retry_policy",
-      "begin": "^\\s*(client|prompt|retry_policy)\\b",
-      "beginCaptures": {
-        "1": { "name": "variable.other.property.baml" }
-      },
-      "end": "$",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#field-attribute" },
-        { "include": "#config-value" }
-      ]
-    },
-
     "expression-body": {
       "patterns": [
         { "include": "#comments" },
@@ -256,67 +321,89 @@
       ]
     },
 
-    "match-block": {
-      "begin": "\\b(match)\\s*\\(",
-      "beginCaptures": {
-        "1": { "name": "keyword.control.match.baml" }
-      },
-      "end": "(?<=\\})",
+    "field-access": {
       "patterns": [
-        { "include": "#comments" },
-        { "include": "#match-body" },
-        { "include": "#expression-body" }
+        {
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.baml" },
+            "2": { "name": "entity.name.function.baml" }
+          },
+          "comment": "Method call: .method()",
+          "match": "(\\.)([A-Za-z_][A-Za-z0-9_-]*)(?=\\s*\\()"
+        },
+        {
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.baml" },
+            "2": { "name": "variable.other.property.baml" }
+          },
+          "comment": "Field access: .field",
+          "match": "(\\.)([A-Za-z_][A-Za-z0-9_-]*)"
+        }
       ]
     },
 
-    "catch-block": {
-      "begin": "\\b(catch_all|catch)\\s*\\(",
+    "field-attribute": {
+      "begin": "(@)([A-Za-z_][A-Za-z0-9_.]*)",
       "beginCaptures": {
-        "1": { "name": "keyword.control.baml" }
+        "1": { "name": "entity.name.function.decorator.baml" },
+        "2": { "name": "entity.name.function.decorator.baml" }
       },
-      "end": "(?<=\\})",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#match-body" },
-        { "include": "#expression-body" }
-      ]
+      "end": "(?<=\\))|(?=\\s+@)|(?=$)|(?=\\})",
+      "patterns": [{ "include": "#attribute-args" }]
     },
 
-    "match-body": {
-      "begin": "\\{",
+    "field-definition": {
+      "begin": "^\\s*(?!(?:function|class|enum|let|if|else|for|while|match|catch|return|break|continue|throw|watch|assert|dynamic|@@)\\b)([A-Za-z_][A-Za-z0-9_-]*)\\s*(:?)\\s*(?=\\S)",
       "beginCaptures": {
-        "0": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#match-arm-typed" },
-        { "include": "#expression-body" }
-      ]
-    },
-
-    "match-arm-typed": {
-      "comment": "Typed match arm: variable: Type =>",
-      "begin": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(:)(?!:)(?=.*=>)",
-      "beginCaptures": {
-        "1": { "name": "variable.other.baml" },
+        "1": { "name": "variable.other.property.baml" },
         "2": { "name": "punctuation.separator.colon.baml" }
       },
-      "end": "(=>)",
-      "endCaptures": {
-        "1": { "name": "keyword.operator.fat-arrow.baml" }
-      },
+      "end": "$",
       "patterns": [
         { "include": "#comments" },
+        { "include": "#field-attribute" },
         { "include": "#namespace-path" },
         { "include": "#type-expression" }
       ]
     },
 
-    "nested-block": {
+    "fn-type-params": {
+      "begin": "(?<=\\()",
+      "comment": "Parameters inside a function type: (name: Type, ...) closing paren",
+      "end": "\\)",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.parameters.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#parameter" },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.baml"
+        },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" }
+      ]
+    },
+
+    "function-block": {
+      "begin": "\\b(function)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.function.baml" },
+        "2": { "name": "entity.name.function.baml" },
+        "3": { "name": "punctuation.definition.parameters.begin.baml" }
+      },
+      "end": "(?<=\\})",
+      "name": "meta.function.baml",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#function-params" },
+        { "include": "#arrow-return-type" },
+        { "include": "#function-body" }
+      ]
+    },
+
+    "function-body": {
       "begin": "\\{",
       "beginCaptures": {
         "0": { "name": "punctuation.definition.block.begin.baml" }
@@ -325,45 +412,37 @@
       "endCaptures": {
         "0": { "name": "punctuation.definition.block.end.baml" }
       },
-      "patterns": [{ "include": "#expression-body" }]
-    },
-
-    "client-block": {
-      "begin": "\\b(client)(?:(<)(llm)(>))?\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\{)",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.client.baml" },
-        "2": { "name": "keyword.operator.baml" },
-        "3": { "name": "support.type.primitive.baml" },
-        "4": { "name": "keyword.operator.baml" },
-        "5": { "name": "entity.name.type.struct.baml" },
-        "6": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "name": "meta.client.baml",
+      "name": "meta.function.body.baml",
       "patterns": [
         { "include": "#comments" },
-        { "include": "#config-contents" }
+        { "include": "#block-attribute" },
+        { "include": "#llm-function-config-field" },
+        { "include": "#expression-body" }
       ]
     },
 
-    "test-block": {
-      "begin": "\\b(test)\\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\\s*\\(\\s*\\))?\\s*(\\{)",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.test.baml" },
-        "2": { "name": "entity.name.type.struct.baml" },
-        "3": { "name": "punctuation.definition.block.begin.baml" }
+    "function-call": {
+      "captures": {
+        "1": { "name": "entity.name.function.baml" }
       },
-      "end": "\\}",
+      "match": "\\b([A-Za-z_][A-Za-z0-9_-]*)\\s*(?=\\()"
+    },
+
+    "function-params": {
+      "begin": "(?<=\\()",
+      "end": "\\)",
       "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
+        "0": { "name": "punctuation.definition.parameters.end.baml" }
       },
-      "name": "meta.test.baml",
       "patterns": [
         { "include": "#comments" },
-        { "include": "#config-contents" }
+        { "include": "#parameter" },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.baml"
+        }
       ]
     },
 
@@ -385,578 +464,13 @@
       ]
     },
 
-    "retry-policy-block": {
-      "begin": "\\b(retry_policy)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\{)",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.retry-policy.baml" },
-        "2": { "name": "entity.name.type.struct.baml" },
-        "3": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "name": "meta.retry-policy.baml",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#config-contents" }
-      ]
-    },
-
-    "template-string": {
-      "begin": "\\b(template_string)\\s+([A-Za-z_][A-Za-z0-9_-]*)",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.template.baml" },
-        "2": { "name": "entity.name.function.baml" }
-      },
-      "end": "(?<=\"#)|(?<=\"##)|(?<=\"###)|(?<=\"####)|(?<=\"#####)",
-      "patterns": [
-        { "include": "#comments" },
-        {
-          "match": "=",
-          "name": "keyword.operator.assignment.baml"
-        },
-        { "include": "#template-params" },
-        { "include": "#raw-string-5" },
-        { "include": "#raw-string-4" },
-        { "include": "#raw-string-3" },
-        { "include": "#raw-string-2" },
-        { "include": "#raw-string-1" }
-      ]
-    },
-
-    "template-params": {
-      "begin": "\\(",
-      "beginCaptures": {
-        "0": { "name": "punctuation.definition.parameters.begin.baml" }
-      },
-      "end": "\\)",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.parameters.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#parameter" },
-        {
-          "match": ",",
-          "name": "punctuation.separator.comma.baml"
-        },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" }
-      ]
-    },
-
-    "type-alias": {
-      "begin": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(=)",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.type.baml" },
-        "2": { "name": "entity.name.type.baml" },
-        "3": { "name": "keyword.operator.assignment.baml" }
-      },
-      "end": "(?=;|$|\\{|\\})",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" }
-      ]
-    },
-
-    "top-level-let": {
-      "match": "\\b(let)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\b",
-      "captures": {
-        "1": { "name": "keyword.declaration.let.baml" },
-        "2": { "name": "variable.other.baml" }
-      }
-    },
-
-    "let-declaration": {
-      "comment": "Let statement with optional type: let name: Type = ...",
-      "begin": "\\b(let)\\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\\s*(:))?",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.let.baml" },
-        "2": { "name": "variable.other.baml" },
-        "3": { "name": "punctuation.separator.colon.baml" }
-      },
-      "end": "(?=\\s*=)|(?=\\s*\\bin\\b)|(?=;)|$",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" }
-      ]
-    },
-
-    "field-definition": {
-      "begin": "^\\s*(?!(?:function|class|enum|let|if|else|for|while|match|catch|return|break|continue|throw|watch|assert|dynamic|@@)\\b)([A-Za-z_][A-Za-z0-9_-]*)\\s*(:?)\\s*(?=\\S)",
-      "beginCaptures": {
-        "1": { "name": "variable.other.property.baml" },
-        "2": { "name": "punctuation.separator.colon.baml" }
-      },
-      "end": "$",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#field-attribute" },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" }
-      ]
-    },
-
-    "config-contents": {
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#strings" },
-        { "include": "#block-attribute" },
-        { "include": "#type-builder-block" },
-        { "include": "#config-block-field" },
-        { "include": "#config-field" },
-        { "include": "#config-value" }
-      ]
-    },
-
-    "config-block-field": {
-      "comment": "Config field with nested block: options { ... }, options: { ... }",
-      "begin": "^\\s*([A-Za-z_][A-Za-z0-9_-]*)(:?)\\s*(\\{)",
-      "beginCaptures": {
-        "1": { "name": "variable.other.property.baml" },
-        "2": { "name": "punctuation.separator.colon.baml" },
-        "3": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#config-contents" }
-      ]
-    },
-
-    "type-builder-block": {
-      "begin": "\\b(type_builder)\\s*(\\{)",
-      "beginCaptures": {
-        "1": { "name": "keyword.declaration.type-builder.baml" },
-        "2": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#class-block" },
-        { "include": "#enum-block" },
-        { "include": "#type-alias" }
-      ]
-    },
-
-    "config-field": {
-      "begin": "^\\s*(?!(?:let|if|else|for|while|match|catch|return|break|continue|throw|watch|assert|function|class|enum|dynamic)\\b)([A-Za-z_][A-Za-z0-9_-]*)(:?)(?!\\s*[({.])(?=\\s+\\S)",
-      "beginCaptures": {
-        "1": { "name": "variable.other.property.baml" },
-        "2": { "name": "punctuation.separator.colon.baml" }
-      },
-      "end": "$",
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#field-attribute" },
-        { "include": "#config-value" }
-      ]
-    },
-
-    "config-value": {
-      "patterns": [
-        { "include": "#strings" },
-        { "include": "#numbers" },
-        { "include": "#namespace-path" },
-        { "include": "#config-nested-map" },
-        { "include": "#config-array" },
-        {
-          "match": "[A-Za-z_][A-Za-z0-9_./-]*",
-          "name": "string.unquoted.baml"
-        }
-      ]
-    },
-
-    "config-nested-map": {
-      "begin": "\\{",
-      "beginCaptures": {
-        "0": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#config-contents" }
-      ]
-    },
-
-    "config-array": {
-      "begin": "\\[",
-      "beginCaptures": {
-        "0": { "name": "punctuation.definition.array.begin.baml" }
-      },
-      "end": "\\]",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.array.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#config-value" },
-        {
-          "match": ",",
-          "name": "punctuation.separator.comma.baml"
-        }
-      ]
-    },
-
-    "type-expression": {
-      "patterns": [
-        { "include": "#strings" },
-        { "include": "#numbers" },
-        {
-          "comment": "Function type: (params) -> ReturnType",
-          "begin": "(\\()",
-          "beginCaptures": {
-            "1": { "name": "punctuation.definition.parameters.begin.baml" }
-          },
-          "end": "(?<=\\))",
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#fn-type-params" }
-          ]
-        },
-        {
-          "comment": "Arrow in function type",
-          "begin": "(->)",
-          "beginCaptures": {
-            "1": { "name": "keyword.operator.arrow.baml" }
-          },
-          "end": "(?=[,)\\]}>|?]|\\[\\]|$)",
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#type-expression" }
-          ]
-        },
-        {
-          "comment": "Generic type: map<K, V> or TypeName<T>",
-          "begin": "\\b(int|float|string|bool|image|audio|map|unknown|never|null)\\s*(<)",
-          "beginCaptures": {
-            "1": { "name": "support.type.primitive.baml" },
-            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
-          },
-          "end": ">",
-          "endCaptures": {
-            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
-          },
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#type-expression" },
-            { "match": ",", "name": "punctuation.separator.comma.baml" }
-          ]
-        },
-        { "include": "#namespaced-type" },
-        {
-          "comment": "User-defined generic type: MyType<T>",
-          "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(<)",
-          "beginCaptures": {
-            "1": { "name": "entity.name.type.baml" },
-            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
-          },
-          "end": ">",
-          "endCaptures": {
-            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
-          },
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#type-expression" },
-            { "match": ",", "name": "punctuation.separator.comma.baml" }
-          ]
-        },
-        {
-          "match": "\\b(int|float|string|bool|image|audio|map|unknown|never|null)\\b",
-          "name": "support.type.primitive.baml"
-        },
-        {
-          "match": "\\[\\]",
-          "name": "punctuation.definition.array-type.baml"
-        },
-        {
-          "match": "\\?",
-          "name": "keyword.operator.optional.baml"
-        },
-        {
-          "match": "\\|",
-          "name": "keyword.operator.union.baml"
-        },
-        {
-          "comment": "User-defined type reference in type position",
-          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
-          "name": "entity.name.type.baml"
-        }
-      ]
-    },
-
-    "fn-type-params": {
-      "comment": "Parameters inside a function type: (name: Type, ...) closing paren",
-      "begin": "(?<=\\()",
-      "end": "\\)",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.parameters.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#parameter" },
-        {
-          "match": ",",
-          "name": "punctuation.separator.comma.baml"
-        },
-        { "include": "#namespace-path" },
-        { "include": "#type-expression" }
-      ]
-    },
-
-    "field-attribute": {
-      "begin": "(@)([A-Za-z_][A-Za-z0-9_.]*)",
-      "beginCaptures": {
-        "1": { "name": "entity.name.function.decorator.baml" },
-        "2": { "name": "entity.name.function.decorator.baml" }
-      },
-      "end": "(?<=\\))|(?=\\s+@)|(?=$)|(?=\\})",
-      "patterns": [{ "include": "#attribute-args" }]
-    },
-
-    "block-attribute": {
-      "begin": "(@@)([A-Za-z_][A-Za-z0-9_.]*)",
-      "beginCaptures": {
-        "1": { "name": "entity.name.function.decorator.baml" },
-        "2": { "name": "entity.name.function.decorator.baml" }
-      },
-      "end": "(?<=\\))|(?=$)",
-      "patterns": [{ "include": "#attribute-args" }]
-    },
-
-    "attribute-args": {
-      "begin": "\\(",
-      "beginCaptures": {
-        "0": { "name": "punctuation.definition.arguments.begin.baml" }
-      },
-      "end": "\\)",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.arguments.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#strings" },
-        { "include": "#numbers" },
-        { "include": "#jinja-expression" },
-        {
-          "match": ",",
-          "name": "punctuation.separator.comma.baml"
-        },
-        {
-          "match": "[A-Za-z_][A-Za-z0-9_-]*",
-          "name": "variable.other.baml"
-        }
-      ]
-    },
-
-    "jinja-expression": {
-      "begin": "\\{\\{",
-      "beginCaptures": {
-        "0": { "name": "punctuation.section.embedded.begin.baml" }
-      },
-      "end": "\\}\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.section.embedded.end.baml" }
-      },
-      "name": "meta.embedded.jinja.baml",
-      "contentName": "source.baml-jinja"
-    },
-
-    "namespaced-object-literal": {
-      "comment": "Namespaced constructor: ns.Type { field: value }",
-      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)(?=(?:[A-Za-z_][A-Za-z0-9_]*\\.)*[A-Za-z_][A-Za-z0-9_]*\\s*\\{)",
-      "beginCaptures": {
-        "1": { "name": "entity.name.namespace.baml" },
-        "2": { "name": "punctuation.accessor.namespace.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "patterns": [
-        {
-          "match": "(\\.)(?=[A-Za-z_])",
-          "name": "punctuation.accessor.namespace.baml"
-        },
-        {
-          "comment": "Intermediate namespace segment",
-          "match": "[A-Za-z_][A-Za-z0-9_]*(?=\\.)",
-          "name": "entity.name.namespace.baml"
-        },
-        {
-          "comment": "Type name followed by opening brace",
-          "begin": "([A-Za-z_][A-Za-z0-9_]*)\\s*(\\{)",
-          "beginCaptures": {
-            "1": { "name": "entity.name.type.baml" },
-            "2": { "name": "punctuation.definition.block.begin.baml" }
-          },
-          "end": "(?=\\})",
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#object-field" },
-            { "include": "#expression-body" }
-          ]
-        }
-      ]
-    },
-
-    "object-literal": {
-      "comment": "Constructor: TypeName { field: value }",
-      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\{)",
-      "beginCaptures": {
-        "1": { "name": "entity.name.type.baml" },
-        "2": { "name": "punctuation.definition.block.begin.baml" }
-      },
-      "end": "\\}",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.block.end.baml" }
-      },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#object-field" },
-        { "include": "#expression-body" }
-      ]
-    },
-
-    "object-field": {
-      "comment": "Object field: name: value (not ::)",
-      "match": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(:)(?!:)",
-      "captures": {
-        "1": { "name": "variable.other.property.baml" },
-        "2": { "name": "punctuation.separator.colon.baml" }
-      }
-    },
-
-    "field-access": {
-      "patterns": [
-        {
-          "comment": "Method call: .method()",
-          "match": "(\\.)([A-Za-z_][A-Za-z0-9_-]*)(?=\\s*\\()",
-          "captures": {
-            "1": { "name": "punctuation.accessor.dot.baml" },
-            "2": { "name": "entity.name.function.baml" }
-          }
-        },
-        {
-          "comment": "Field access: .field",
-          "match": "(\\.)([A-Za-z_][A-Za-z0-9_-]*)",
-          "captures": {
-            "1": { "name": "punctuation.accessor.dot.baml" },
-            "2": { "name": "variable.other.property.baml" }
-          }
-        }
-      ]
-    },
-
-    "namespaced-type": {
-      "comment": "Namespaced type reference: ns.Type, a.b.Type, ns.Type<T>",
-      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)(?=[A-Za-z_])",
-      "beginCaptures": {
-        "1": { "name": "entity.name.namespace.baml" },
-        "2": { "name": "punctuation.accessor.namespace.baml" }
-      },
-      "end": "(?<=[A-Za-z0-9_>])(?!\\.|<)",
-      "patterns": [
-        {
-          "match": "\\.",
-          "name": "punctuation.accessor.namespace.baml"
-        },
-        {
-          "comment": "Intermediate namespace segment (followed by dot)",
-          "match": "[A-Za-z_][A-Za-z0-9_]*(?=\\.)",
-          "name": "entity.name.namespace.baml"
-        },
-        {
-          "comment": "Generic type: ns.Type<T>",
-          "begin": "([A-Za-z_][A-Za-z0-9_]*)\\s*(<)",
-          "beginCaptures": {
-            "1": { "name": "entity.name.type.baml" },
-            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
-          },
-          "end": ">",
-          "endCaptures": {
-            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
-          },
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#type-expression" },
-            { "match": ",", "name": "punctuation.separator.comma.baml" }
-          ]
-        },
-        {
-          "comment": "Final type name",
-          "match": "[A-Za-z_][A-Za-z0-9_]*",
-          "name": "entity.name.type.baml"
-        }
-      ]
-    },
-
-    "namespace-path": {
-      "comment": "Dotted paths starting with env., baml., or root. are namespace accesses",
-      "begin": "\\b(env|baml|root)(?=\\.)",
-      "beginCaptures": {
-        "1": { "name": "entity.name.namespace.baml" }
-      },
-      "end": "(?=[^A-Za-z0-9_.\\-<>,\\s]|$)(?<!>)",
-      "patterns": [
-        {
-          "match": "\\.",
-          "name": "punctuation.accessor.namespace.baml"
-        },
-        {
-          "comment": "Intermediate namespace segment (followed by another dot)",
-          "match": "[A-Za-z_][A-Za-z0-9_-]*(?=\\.)",
-          "name": "entity.name.namespace.baml"
-        },
-        {
-          "comment": "Generic function call: name<Type>()",
-          "begin": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(<)",
-          "beginCaptures": {
-            "1": { "name": "entity.name.function.baml" },
-            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
-          },
-          "end": ">",
-          "endCaptures": {
-            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
-          },
-          "patterns": [
-            { "include": "#comments" },
-            { "include": "#type-expression" },
-            { "match": ",", "name": "punctuation.separator.comma.baml" }
-          ]
-        },
-        {
-          "comment": "Final segment: function (followed by open paren)",
-          "match": "[A-Za-z_][A-Za-z0-9_-]*(?=\\s*\\()",
-          "name": "entity.name.function.baml"
-        },
-        {
-          "comment": "Final segment: type",
-          "match": "[A-Za-z_][A-Za-z0-9_]*",
-          "name": "entity.name.type.baml"
-        }
-      ]
-    },
-
     "generic-function-call": {
-      "comment": "Generic function call: name<Type>()",
       "begin": "\\b([A-Za-z_][A-Za-z0-9_-]*)(<)(?![-=])",
       "beginCaptures": {
         "1": { "name": "entity.name.function.baml" },
         "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
       },
+      "comment": "Generic function call: name<Type>()",
       "end": ">",
       "endCaptures": {
         "0": { "name": "punctuation.definition.typeparameters.end.baml" }
@@ -968,11 +482,22 @@
       ]
     },
 
-    "function-call": {
-      "match": "\\b([A-Za-z_][A-Za-z0-9_-]*)\\s*(?=\\()",
-      "captures": {
-        "1": { "name": "entity.name.function.baml" }
-      }
+    "identifier": {
+      "match": "\\b[A-Za-z_][A-Za-z0-9_-]*\\b",
+      "name": "variable.other.baml"
+    },
+
+    "jinja-expression": {
+      "begin": "\\{\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.embedded.begin.baml" }
+      },
+      "contentName": "source.baml-jinja",
+      "end": "\\}\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.section.embedded.end.baml" }
+      },
+      "name": "meta.embedded.jinja.baml"
     },
 
     "keywords": {
@@ -1012,110 +537,255 @@
       ]
     },
 
-    "strings": {
+    "let-declaration": {
+      "begin": "\\b(let)\\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\\s*(:))?",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.let.baml" },
+        "2": { "name": "variable.other.baml" },
+        "3": { "name": "punctuation.separator.colon.baml" }
+      },
+      "comment": "Let statement with optional type: let name: Type = ...",
+      "end": "(?=\\s*=)|(?=\\s*\\bin\\b)|(?=;)|$",
       "patterns": [
-        { "include": "#raw-string-5" },
-        { "include": "#raw-string-4" },
-        { "include": "#raw-string-3" },
-        { "include": "#raw-string-2" },
-        { "include": "#raw-string-1" },
-        { "include": "#quoted-string" }
+        { "include": "#comments" },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" }
       ]
     },
 
-    "raw-string-5": {
-      "begin": "#####\"",
+    "llm-function-config-field": {
+      "begin": "^\\s*(client|prompt|retry_policy)\\b",
       "beginCaptures": {
-        "0": { "name": "punctuation.definition.string.begin.baml" }
+        "1": { "name": "variable.other.property.baml" }
       },
-      "end": "\"#####",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.string.end.baml" }
-      },
-      "name": "string.quoted.raw.baml",
-      "contentName": "string.quoted.block.baml.prompt",
-      "patterns": [{ "include": "source.baml-jinja" }]
+      "comment": "Known config fields in LLM function bodies: client, prompt, retry_policy",
+      "end": "$",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#field-attribute" },
+        { "include": "#config-value" }
+      ]
     },
 
-    "raw-string-4": {
-      "begin": "####\"",
+    "match-arm-typed": {
+      "begin": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(:)(?!:)(?=.*=>)",
       "beginCaptures": {
-        "0": { "name": "punctuation.definition.string.begin.baml" }
+        "1": { "name": "variable.other.baml" },
+        "2": { "name": "punctuation.separator.colon.baml" }
       },
-      "end": "\"####",
+      "comment": "Typed match arm: variable: Type =>",
+      "end": "(=>)",
       "endCaptures": {
-        "0": { "name": "punctuation.definition.string.end.baml" }
+        "1": { "name": "keyword.operator.fat-arrow.baml" }
       },
-      "name": "string.quoted.raw.baml",
-      "contentName": "string.quoted.block.baml.prompt",
-      "patterns": [{ "include": "source.baml-jinja" }]
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" }
+      ]
     },
 
-    "raw-string-3": {
-      "begin": "###\"",
+    "match-block": {
+      "begin": "\\b(match)\\s*\\(",
       "beginCaptures": {
-        "0": { "name": "punctuation.definition.string.begin.baml" }
+        "1": { "name": "keyword.control.match.baml" }
       },
-      "end": "\"###",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.string.end.baml" }
-      },
-      "name": "string.quoted.raw.baml",
-      "contentName": "string.quoted.block.baml.prompt",
-      "patterns": [{ "include": "source.baml-jinja" }]
+      "end": "(?<=\\})",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#match-body" },
+        { "include": "#expression-body" }
+      ]
     },
 
-    "raw-string-2": {
-      "begin": "##\"",
+    "match-body": {
+      "begin": "\\{",
       "beginCaptures": {
-        "0": { "name": "punctuation.definition.string.begin.baml" }
+        "0": { "name": "punctuation.definition.block.begin.baml" }
       },
-      "end": "\"##",
+      "end": "\\}",
       "endCaptures": {
-        "0": { "name": "punctuation.definition.string.end.baml" }
+        "0": { "name": "punctuation.definition.block.end.baml" }
       },
-      "name": "string.quoted.raw.baml",
-      "contentName": "string.quoted.block.baml.prompt",
-      "patterns": [{ "include": "source.baml-jinja" }]
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#match-arm-typed" },
+        { "include": "#expression-body" }
+      ]
     },
 
-    "raw-string-1": {
-      "begin": "#\"",
+    "namespace-path": {
+      "begin": "\\b(env|baml|root)(?=\\.)",
       "beginCaptures": {
-        "0": { "name": "punctuation.definition.string.begin.baml" }
+        "1": { "name": "entity.name.namespace.baml" }
       },
-      "end": "\"#",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.string.end.baml" }
-      },
-      "name": "string.quoted.raw.baml",
-      "contentName": "string.quoted.block.baml.prompt",
-      "patterns": [{ "include": "source.baml-jinja" }]
-    },
-
-    "quoted-string": {
-      "begin": "\"",
-      "beginCaptures": {
-        "0": { "name": "punctuation.definition.string.begin.baml" }
-      },
-      "end": "\"|$",
-      "endCaptures": {
-        "0": { "name": "punctuation.definition.string.end.baml" }
-      },
-      "name": "string.quoted.double.baml",
+      "comment": "Dotted paths starting with env., baml., or root. are namespace accesses",
+      "end": "(?=[^A-Za-z0-9_.\\-<>,\\s]|$)(?<!>)",
       "patterns": [
         {
-          "match": "\\\\(?:[\"\\\\/bfnrt]|u[0-9A-Fa-f]{4})",
-          "name": "constant.character.escape.baml"
+          "match": "\\.",
+          "name": "punctuation.accessor.namespace.baml"
+        },
+        {
+          "comment": "Intermediate namespace segment (followed by another dot)",
+          "match": "[A-Za-z_][A-Za-z0-9_-]*(?=\\.)",
+          "name": "entity.name.namespace.baml"
+        },
+        {
+          "begin": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(<)",
+          "beginCaptures": {
+            "1": { "name": "entity.name.function.baml" },
+            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
+          },
+          "comment": "Generic function call: name<Type>()",
+          "end": ">",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#type-expression" },
+            { "match": ",", "name": "punctuation.separator.comma.baml" }
+          ]
+        },
+        {
+          "comment": "Final segment: function (followed by open paren)",
+          "match": "[A-Za-z_][A-Za-z0-9_-]*(?=\\s*\\()",
+          "name": "entity.name.function.baml"
+        },
+        {
+          "comment": "Final segment: type",
+          "match": "[A-Za-z_][A-Za-z0-9_]*",
+          "name": "entity.name.type.baml"
         }
       ]
     },
 
+    "namespaced-object-literal": {
+      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)(?=(?:[A-Za-z_][A-Za-z0-9_]*\\.)*[A-Za-z_][A-Za-z0-9_]*\\s*\\{)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.namespace.baml" },
+        "2": { "name": "punctuation.accessor.namespace.baml" }
+      },
+      "comment": "Namespaced constructor: ns.Type { field: value }",
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "patterns": [
+        {
+          "match": "(\\.)(?=[A-Za-z_])",
+          "name": "punctuation.accessor.namespace.baml"
+        },
+        {
+          "comment": "Intermediate namespace segment",
+          "match": "[A-Za-z_][A-Za-z0-9_]*(?=\\.)",
+          "name": "entity.name.namespace.baml"
+        },
+        {
+          "begin": "([A-Za-z_][A-Za-z0-9_]*)\\s*(\\{)",
+          "beginCaptures": {
+            "1": { "name": "entity.name.type.baml" },
+            "2": { "name": "punctuation.definition.block.begin.baml" }
+          },
+          "comment": "Type name followed by opening brace",
+          "end": "(?=\\})",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#object-field" },
+            { "include": "#expression-body" }
+          ]
+        }
+      ]
+    },
+
+    "namespaced-type": {
+      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)(?=[A-Za-z_])",
+      "beginCaptures": {
+        "1": { "name": "entity.name.namespace.baml" },
+        "2": { "name": "punctuation.accessor.namespace.baml" }
+      },
+      "comment": "Namespaced type reference: ns.Type, a.b.Type, ns.Type<T>",
+      "end": "(?<=[A-Za-z0-9_>])(?!\\.|<)",
+      "patterns": [
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.namespace.baml"
+        },
+        {
+          "comment": "Intermediate namespace segment (followed by dot)",
+          "match": "[A-Za-z_][A-Za-z0-9_]*(?=\\.)",
+          "name": "entity.name.namespace.baml"
+        },
+        {
+          "begin": "([A-Za-z_][A-Za-z0-9_]*)\\s*(<)",
+          "beginCaptures": {
+            "1": { "name": "entity.name.type.baml" },
+            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
+          },
+          "comment": "Generic type: ns.Type<T>",
+          "end": ">",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#type-expression" },
+            { "match": ",", "name": "punctuation.separator.comma.baml" }
+          ]
+        },
+        {
+          "comment": "Final type name",
+          "match": "[A-Za-z_][A-Za-z0-9_]*",
+          "name": "entity.name.type.baml"
+        }
+      ]
+    },
+
+    "nested-block": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "patterns": [{ "include": "#expression-body" }]
+    },
+
     "numbers": {
-      "match": "(?<![A-Za-z_])(-?\\d+(\\.\\d+)?)\\b",
       "captures": {
         "1": { "name": "constant.numeric.baml" }
-      }
+      },
+      "match": "(?<![A-Za-z_])(-?\\d+(\\.\\d+)?)\\b"
+    },
+
+    "object-field": {
+      "captures": {
+        "1": { "name": "variable.other.property.baml" },
+        "2": { "name": "punctuation.separator.colon.baml" }
+      },
+      "comment": "Object field: name: value (not ::)",
+      "match": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(:)(?!:)"
+    },
+
+    "object-literal": {
+      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.type.baml" },
+        "2": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "comment": "Constructor: TypeName { field: value }",
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#object-field" },
+        { "include": "#expression-body" }
+      ]
     },
 
     "operators": {
@@ -1159,6 +829,33 @@
       ]
     },
 
+    "parameter": {
+      "patterns": [
+        {
+          "captures": {
+            "1": { "name": "variable.language.self.baml" }
+          },
+          "comment": "self parameter",
+          "match": "\\b(self)\\b"
+        },
+        {
+          "captures": {
+            "1": { "name": "variable.other.baml" },
+            "2": { "name": "punctuation.separator.colon.baml" }
+          },
+          "comment": "Typed parameter: name: Type",
+          "match": "([A-Za-z_][A-Za-z0-9_-]*)\\s*(:)"
+        },
+        {
+          "captures": {
+            "1": { "name": "variable.other.baml" }
+          },
+          "comment": "Untyped parameter: name after ( or , and before , or )",
+          "match": "(?<=[(,]\\s*)([A-Za-z_][A-Za-z0-9_-]*)(?=\\s*[,)])"
+        }
+      ]
+    },
+
     "punctuation": {
       "patterns": [
         { "match": ";", "name": "punctuation.terminator.baml" },
@@ -1169,9 +866,311 @@
       ]
     },
 
-    "identifier": {
-      "match": "\\b[A-Za-z_][A-Za-z0-9_-]*\\b",
-      "name": "variable.other.baml"
+    "quoted-string": {
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.baml" }
+      },
+      "end": "\"|$",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.baml" }
+      },
+      "name": "string.quoted.double.baml",
+      "patterns": [
+        {
+          "match": "\\\\(?:[\"\\\\/bfnrt]|u[0-9A-Fa-f]{4})",
+          "name": "constant.character.escape.baml"
+        }
+      ]
+    },
+
+    "raw-string-1": {
+      "begin": "#\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.baml" }
+      },
+      "contentName": "string.quoted.block.baml.prompt",
+      "end": "\"#",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.baml" }
+      },
+      "name": "string.quoted.raw.baml",
+      "patterns": [{ "include": "source.baml-jinja" }]
+    },
+
+    "raw-string-2": {
+      "begin": "##\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.baml" }
+      },
+      "contentName": "string.quoted.block.baml.prompt",
+      "end": "\"##",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.baml" }
+      },
+      "name": "string.quoted.raw.baml",
+      "patterns": [{ "include": "source.baml-jinja" }]
+    },
+
+    "raw-string-3": {
+      "begin": "###\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.baml" }
+      },
+      "contentName": "string.quoted.block.baml.prompt",
+      "end": "\"###",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.baml" }
+      },
+      "name": "string.quoted.raw.baml",
+      "patterns": [{ "include": "source.baml-jinja" }]
+    },
+
+    "raw-string-4": {
+      "begin": "####\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.baml" }
+      },
+      "contentName": "string.quoted.block.baml.prompt",
+      "end": "\"####",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.baml" }
+      },
+      "name": "string.quoted.raw.baml",
+      "patterns": [{ "include": "source.baml-jinja" }]
+    },
+
+    "raw-string-5": {
+      "begin": "#####\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.baml" }
+      },
+      "contentName": "string.quoted.block.baml.prompt",
+      "end": "\"#####",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.baml" }
+      },
+      "name": "string.quoted.raw.baml",
+      "patterns": [{ "include": "source.baml-jinja" }]
+    },
+
+    "retry-policy-block": {
+      "begin": "\\b(retry_policy)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.retry-policy.baml" },
+        "2": { "name": "entity.name.type.struct.baml" },
+        "3": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "name": "meta.retry-policy.baml",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#config-contents" }
+      ]
+    },
+
+    "strings": {
+      "patterns": [
+        { "include": "#raw-string-5" },
+        { "include": "#raw-string-4" },
+        { "include": "#raw-string-3" },
+        { "include": "#raw-string-2" },
+        { "include": "#raw-string-1" },
+        { "include": "#quoted-string" }
+      ]
+    },
+
+    "template-params": {
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.parameters.begin.baml" }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.parameters.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#parameter" },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.baml"
+        },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" }
+      ]
+    },
+
+    "template-string": {
+      "begin": "\\b(template_string)\\s+([A-Za-z_][A-Za-z0-9_-]*)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.template.baml" },
+        "2": { "name": "entity.name.function.baml" }
+      },
+      "end": "(?<=\"#)|(?<=\"##)|(?<=\"###)|(?<=\"####)|(?<=\"#####)",
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "match": "=",
+          "name": "keyword.operator.assignment.baml"
+        },
+        { "include": "#template-params" },
+        { "include": "#raw-string-5" },
+        { "include": "#raw-string-4" },
+        { "include": "#raw-string-3" },
+        { "include": "#raw-string-2" },
+        { "include": "#raw-string-1" }
+      ]
+    },
+
+    "test-block": {
+      "begin": "\\b(test)\\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\\s*\\(\\s*\\))?\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.test.baml" },
+        "2": { "name": "entity.name.type.struct.baml" },
+        "3": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "name": "meta.test.baml",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#config-contents" }
+      ]
+    },
+
+    "top-level-let": {
+      "captures": {
+        "1": { "name": "keyword.declaration.let.baml" },
+        "2": { "name": "variable.other.baml" }
+      },
+      "match": "\\b(let)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\b"
+    },
+
+    "type-alias": {
+      "begin": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_-]*)\\s*(=)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.type.baml" },
+        "2": { "name": "entity.name.type.baml" },
+        "3": { "name": "keyword.operator.assignment.baml" }
+      },
+      "end": "(?=;|$|\\{|\\})",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#namespace-path" },
+        { "include": "#type-expression" }
+      ]
+    },
+
+    "type-builder-block": {
+      "begin": "\\b(type_builder)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.type-builder.baml" },
+        "2": { "name": "punctuation.definition.block.begin.baml" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.block.end.baml" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#class-block" },
+        { "include": "#enum-block" },
+        { "include": "#type-alias" }
+      ]
+    },
+
+    "type-expression": {
+      "patterns": [
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        {
+          "begin": "(\\()",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.parameters.begin.baml" }
+          },
+          "comment": "Function type: (params) -> ReturnType",
+          "end": "(?<=\\))",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#fn-type-params" }
+          ]
+        },
+        {
+          "begin": "(->)",
+          "beginCaptures": {
+            "1": { "name": "keyword.operator.arrow.baml" }
+          },
+          "comment": "Arrow in function type",
+          "end": "(?=[,)\\]}>|?]|\\[\\]|$)",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#type-expression" }
+          ]
+        },
+        {
+          "begin": "\\b(int|float|string|bool|image|audio|map|unknown|never|null)\\s*(<)",
+          "beginCaptures": {
+            "1": { "name": "support.type.primitive.baml" },
+            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
+          },
+          "comment": "Generic type: map<K, V> or TypeName<T>",
+          "end": ">",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#type-expression" },
+            { "match": ",", "name": "punctuation.separator.comma.baml" }
+          ]
+        },
+        { "include": "#namespaced-type" },
+        {
+          "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(<)",
+          "beginCaptures": {
+            "1": { "name": "entity.name.type.baml" },
+            "2": { "name": "punctuation.definition.typeparameters.begin.baml" }
+          },
+          "comment": "User-defined generic type: MyType<T>",
+          "end": ">",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.typeparameters.end.baml" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#type-expression" },
+            { "match": ",", "name": "punctuation.separator.comma.baml" }
+          ]
+        },
+        {
+          "match": "\\b(int|float|string|bool|image|audio|map|unknown|never|null)\\b",
+          "name": "support.type.primitive.baml"
+        },
+        {
+          "match": "\\[\\]",
+          "name": "punctuation.definition.array-type.baml"
+        },
+        {
+          "match": "\\?",
+          "name": "keyword.operator.optional.baml"
+        },
+        {
+          "match": "\\|",
+          "name": "keyword.operator.union.baml"
+        },
+        {
+          "comment": "User-defined type reference in type position",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "name": "entity.name.type.baml"
+        }
+      ]
     }
-  }
+  },
+  "scopeName": "source.baml"
 }
