@@ -165,7 +165,7 @@ test "ambiguous_typevar_projection_across_required_interfaces_errors" {
                 }
             `,
         },
-        "ambiguous associated type projection",
+        "disambiguate with one of: `(S as Iterator).Item`, `(S as Reader).Item`",
     )
 }
 

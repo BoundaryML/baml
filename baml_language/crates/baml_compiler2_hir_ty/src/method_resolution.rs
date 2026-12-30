@@ -66,7 +66,7 @@ pub fn lookup_method<'db>(
 }
 
 /// The method `name` the class itself declares.
-fn class_method<'db>(
+pub(crate) fn class_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
     name: &Name,
@@ -79,24 +79,6 @@ fn class_method<'db>(
         ),
         DeclRef::External(class) => {
             extern_class_method(db, class.head(db), name).map(DeclRef::External)
-        }
-    }
-}
-
-/// The method `name` the interface itself declares, required or default.
-fn interface_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceRef<'db>,
-    name: &Name,
-) -> Option<FunctionRef<'db>> {
-    match interface {
-        DeclRef::Source(interface) => source_method_named(
-            db,
-            &baml_compiler2_hir::item_data::interface_data(db, interface).methods,
-            name,
-        ),
-        DeclRef::External(interface) => {
-            extern_interface_method(db, interface.head(db), name).map(DeclRef::External)
         }
     }
 }
@@ -371,7 +353,7 @@ pub fn lookup_interface_member<'db>(
                     push(declarers, root, member);
                     continue;
                 }
-                for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+                for required in crate::impls::direct_requires_closure(db, root, receiver) {
                     if concrete_type(&required) {
                         continue;
                     }
@@ -397,7 +379,7 @@ pub fn lookup_interface_member<'db>(
                 restricted_root = Some((root.clone(), position));
                 break;
             }
-            for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+            for required in crate::impls::direct_requires_closure(db, root, receiver) {
                 if let Some(position) = declared_method_self_restriction(db, &required, name) {
                     restricted_root = Some((required, position));
                     break 'check_restricted;
@@ -422,7 +404,7 @@ pub fn lookup_interface_member<'db>(
         declarers.retain(|(target, _)| {
             !heads.iter().any(|other| {
                 other.name != target.name
-                    && crate::impls::interface_requires(db, other, target, receiver, 8)
+                    && crate::impls::interface_requires(db, other, target, receiver)
             })
         });
     }
@@ -472,7 +454,7 @@ pub(crate) fn declared_method_self_restriction(
     target: &InferInterface,
     name: &Name,
 ) -> Option<crate::diagnostics::SelfCallPosition> {
-    let callable = interface_method(db, interface_ref_of(db, &target.name)?, name)?;
+    let callable = crate::layout::interface_method(db, interface_ref_of(db, &target.name)?, name)?;
     match crate::callable::callable_self_dispatch(db, callable) {
         crate::callable::SelfDispatch::Breaks(position) => Some(position),
         crate::callable::SelfDispatch::OnParam(_) | crate::callable::SelfDispatch::NoSelfParam => {
@@ -756,7 +738,7 @@ fn lookup_impl_member<'db>(
         providers.retain(|(target, _)| {
             !heads.iter().any(|other| {
                 other.name != target.name
-                    && crate::impls::interface_requires(db, other, target, receiver, 8)
+                    && crate::impls::interface_requires(db, other, target, receiver)
             })
         });
     }
@@ -957,7 +939,7 @@ fn env_proves<'db>(
     let eq = crate::impls::AliasOnlyFacts::new(db);
     for bound in baml_type::normalize::TypeContext::type_var_bound(facts, param) {
         let root = InferInterface::from_constraint(&bound);
-        let heads = crate::impls::requires_heads(db, &root, actual, 8);
+        let heads = crate::impls::requires_heads(db, &root, actual);
         if heads
             .iter()
             .any(|head| crate::impls::head_matches(head, goal, &eq))
@@ -1106,7 +1088,7 @@ pub(crate) fn member_on_interface<'db>(
     // Methods - default and required alike: ONE item kind, one
     // signature road (r-a's shape; `body: None` is body lowering's
     // business, never resolution's).
-    let callable = interface_method(db, interface, name)?;
+    let callable = crate::layout::interface_method(db, interface, name)?;
     if existential && callable_breaks_one_self(db, callable) {
         return None;
     }
@@ -1270,7 +1252,7 @@ pub fn member_candidates<'db>(
         Some((roots, existential)) => {
             for root in &roots {
                 extend_from_interface(db, facts, &mut out, root, existential);
-                for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+                for required in crate::impls::direct_requires_closure(db, root, receiver) {
                     extend_from_interface(db, facts, &mut out, &required, existential);
                 }
             }
@@ -1376,14 +1358,7 @@ fn class_type_members<'db>(
     // an empty param env and from the VIEWER package's viewpoint so BEP-104
     // `default implements` visibility matches typechecking (direct
     // dependencies of `viewer`, never transitive or sibling packages).
-    let self_ty = crate::lower::reject_holes(&crate::lower::class_lowering_ty(
-        baml_compiler2_hir::package::lang_roots(db),
-        crate::layout::class_head(db, class),
-        crate::layout::class_generic_params(db, class)
-            .into_iter()
-            .map(baml_type::LoweringTy::TypeVar)
-            .collect(),
-    ));
+    let self_ty = crate::layout::class_self_ty(db, class);
     extend_from_impls(db, viewer, &mut out, &self_ty);
     out
 }
@@ -1730,7 +1705,7 @@ pub fn lookup_union_member<'db>(
         declarers.retain(|(target, _)| {
             !heads.iter().any(|other| {
                 other.name != target.name
-                    && crate::impls::interface_requires(db, other, target, union_ty, 8)
+                    && crate::impls::interface_requires(db, other, target, union_ty)
             })
         });
     }
@@ -1937,7 +1912,7 @@ fn union_arm_interfaces<'db>(
         InferTy::Interface(qtn, args, pins) => {
             let root = InferInterface::new(qtn.clone(), args.clone(), pins.clone());
             let mut out = vec![root.clone()];
-            for required in crate::impls::direct_requires_closure(db, &root, arm, 8) {
+            for required in crate::impls::direct_requires_closure(db, &root, arm) {
                 if !out.contains(&required) {
                     out.push(required);
                 }
@@ -1951,7 +1926,7 @@ fn union_arm_interfaces<'db>(
                 if !out.contains(&root) {
                     out.push(root.clone());
                 }
-                for required in crate::impls::direct_requires_closure(db, &root, arm, 8) {
+                for required in crate::impls::direct_requires_closure(db, &root, arm) {
                     if !out.contains(&required) {
                         out.push(required);
                     }

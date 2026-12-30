@@ -2025,6 +2025,7 @@ impl<'db> ProjectDiagnostics<'db> {
 mod tests {
     use std::path::Path;
 
+    use baml_base::Name;
     use baml_compiler_diagnostics::Severity;
     use baml_compiler2_hir_ty::diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic};
     use text_size::{TextRange, TextSize};

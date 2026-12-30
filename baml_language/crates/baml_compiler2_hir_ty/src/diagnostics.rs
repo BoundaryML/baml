@@ -724,6 +724,7 @@ pub enum TirTypeError {
     /// one interface that declares `member`; it must be disambiguated with an
     /// explicit `(Base as Interface).member` qualifier.
     AmbiguousAssociatedTypeProjection {
+        base: Ty,
         member: Name,
         candidates: Vec<DeclName>,
     },
@@ -2163,17 +2164,26 @@ impl TirTypeError {
                         container.spell(vp)
                     )
                 }
-                TirTypeError::AmbiguousAssociatedTypeProjection { member, candidates } => {
+                TirTypeError::AmbiguousAssociatedTypeProjection {
+                    base,
+                    member,
+                    candidates,
+                } => {
                     let names = candidates
                         .iter()
                         .map(|c| format!("`{}`", c.spell(vp)))
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let base = base.spell(vp);
+                    let spellings = candidates
+                        .iter()
+                        .map(|c| format!("`({base} as {}).{member}`", c.spell(vp)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     write!(
                         f,
                         "ambiguous associated type `{member}`: declared by multiple interfaces \
-                     ({names}); this is an ambiguous associated type projection: \
-                     qualify the projection with `(... as Interface).{member}`"
+                     ({names}); disambiguate with one of: {spellings}"
                     )
                 }
                 TirTypeError::UnresolvedType { name, suggestions } => {

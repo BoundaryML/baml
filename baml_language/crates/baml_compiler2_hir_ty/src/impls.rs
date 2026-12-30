@@ -43,7 +43,7 @@ use baml_type::{
     },
     normalize::{TypeContext, equivalent_interned},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     extern_loc::{
@@ -1067,24 +1067,16 @@ pub fn impl_views_for_type(
     views
 }
 
-/// The `requires`-closure budget of a consumer that needs every ancestor: no
-/// limit. A walk ends by itself, because it never follows a clause back to an
-/// interface on its own path. A smaller budget silently sees fewer ancestors
-/// of a source interface than of a served one, whose row lists its closure
-/// flattened.
-pub const REQUIRES_CLOSURE_FUEL: u32 = u32::MAX;
-
 /// [`direct_requires_closure`]'s PLAIN entry, same boundary discipline as
 /// [`impl_views_for_type`].
 pub fn direct_requires_closure_plain(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
     self_ty: &baml_type::Ty,
-    fuel: u32,
 ) -> Vec<baml_type::Interface> {
     let root = InferInterface::from_constraint(root);
     let self_ty = interned_ty(self_ty);
-    direct_requires_closure(db, &root, &self_ty, fuel)
+    direct_requires_closure(db, &root, &self_ty)
         .into_iter()
         .map(|reference| {
             baml_type::Interface::try_from(&reference)
@@ -2130,8 +2122,7 @@ pub(crate) fn derived_tuple_compare(
         let ty = expand_alias_head(ty, &eq);
         let proves = |bound: &baml_type::Interface| {
             let bound = InferInterface::from_constraint(bound);
-            head_matches(&bound, compare, &eq)
-                || interface_requires(db, &bound, compare, &ty, REQUIRES_CLOSURE_FUEL)
+            head_matches(&bound, compare, &eq) || interface_requires(db, &bound, compare, &ty)
         };
         match ty.kind() {
             InferTy::Tuple(slots) => {
@@ -3340,10 +3331,9 @@ pub(crate) fn requires_heads(
     db: &dyn baml_compiler2_hir::Db,
     root: &InferInterface,
     self_ty: &Ty,
-    fuel: u32,
 ) -> Vec<InferInterface> {
     let mut heads = vec![root.clone()];
-    heads.extend(direct_requires_closure(db, root, self_ty, fuel));
+    heads.extend(direct_requires_closure(db, root, self_ty));
     heads
 }
 
@@ -3418,8 +3408,9 @@ pub(crate) fn head_satisfies(
 }
 
 /// The realized DIRECT-plus-transitive `requires` closure of an
-/// interface reference (excluding itself), visiting at most `fuel`
-/// interfaces ([`REQUIRES_CLOSURE_FUEL`] for all of them). `self_ty` is
+/// interface reference, excluding itself. It has no size limit: a limit
+/// would silently see fewer ancestors of a source interface than of a
+/// served one, whose row lists its closure flattened. `self_ty` is
 /// the SUBJECT the closure is elaborated for (the rigid var, the
 /// existential, the concrete receiver) - rustc's elaboration
 /// instantiates super-predicates with the subject's `Self`, which is
@@ -3432,21 +3423,16 @@ pub fn direct_requires_closure(
     db: &dyn baml_compiler2_hir::Db,
     root: &InferInterface,
     self_ty: &Ty,
-    fuel: u32,
 ) -> Vec<InferInterface> {
     let mut out = Vec::new();
+    let mut seen = FxHashSet::default();
     // Each interface with the heads on the path to it: a clause leading back
     // to one of those is a cycle (reported where it is declared), and its
     // arguments could otherwise grow for ever.
     let mut queue = vec![(root.clone(), vec![root.name.clone()])];
-    let mut budget = fuel;
     while let Some((current, path)) = queue.pop() {
-        if budget == 0 {
-            break;
-        }
-        budget -= 1;
         for required in direct_requires(db, &current, self_ty) {
-            if !path.contains(&required.name) && !out.contains(&required) {
+            if !path.contains(&required.name) && seen.insert(required.clone()) {
                 out.push(required.clone());
                 let mut path = path.clone();
                 path.push(required.name.clone());
@@ -3584,9 +3570,9 @@ pub(crate) fn owed_requires(
         .filter(|target| {
             !required.iter().any(|other| {
                 other != *target
-                    && interface_requires(db, other, target, &self_ty, REQUIRES_CLOSURE_FUEL)
+                    && interface_requires(db, other, target, &self_ty)
                     // Mutually-requiring targets (E0118) imply each other: keep both.
-                    && !interface_requires(db, target, other, &self_ty, REQUIRES_CLOSURE_FUEL)
+                    && !interface_requires(db, target, other, &self_ty)
             })
         })
         .map(|target| {
@@ -3598,21 +3584,19 @@ pub(crate) fn owed_requires(
 
 /// The transitive `requires` closure: whether interface `sub` (with its
 /// realized args) requires `sup`, for subject `self_ty` (heads compare
-/// by name + args; pins are outputs, not part of the relation), looking at
-/// most `fuel` clauses deep ([`REQUIRES_CLOSURE_FUEL`] for all of them).
+/// by name + args; pins are outputs, not part of the relation).
 pub fn interface_requires(
     db: &dyn baml_compiler2_hir::Db,
     sub: &InferInterface,
     sup: &InferInterface,
     self_ty: &Ty,
-    fuel: u32,
 ) -> bool {
     let eq = AliasOnlyFacts::new(db);
     // Level by level, each interface once: a served row lists its whole
     // closure, so following every path would revisit the deep ones endlessly.
-    let mut seen = vec![sub.clone()];
+    let mut seen = FxHashSet::from_iter([sub.clone()]);
     let mut level = vec![(sub.clone(), vec![sub.name.clone()])];
-    for _ in 0..fuel {
+    while !level.is_empty() {
         let mut next = Vec::new();
         for (current, path) in &level {
             for required in direct_requires(db, current, self_ty) {
@@ -3626,16 +3610,12 @@ pub fn interface_requires(
                 }
                 // A clause leading back to a head on its own path is a cycle,
                 // as in `direct_requires_closure`.
-                if !path.contains(&required.name) && !seen.contains(&required) {
-                    seen.push(required.clone());
+                if !path.contains(&required.name) && seen.insert(required.clone()) {
                     let mut path = path.clone();
                     path.push(required.name.clone());
                     next.push((required, path));
                 }
             }
-        }
-        if next.is_empty() {
-            return false;
         }
         level = next;
     }
@@ -3995,15 +3975,13 @@ interface ConcreteSubWriter requires Writer<int> {}
             &db,
             &iface0("SubWriter"),
             &w_int,
-            &my_writer,
-            8
+            &my_writer
         ));
         assert!(interface_requires(
             &db,
             &iface0("ConcreteSubWriter"),
             &w_alias,
-            &my_writer,
-            8
+            &my_writer
         ));
     }
 

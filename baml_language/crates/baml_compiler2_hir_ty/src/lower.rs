@@ -1198,27 +1198,7 @@ impl<'db> LowerCtx<'db> {
                     .map(|assoc| assoc.name.clone())
                     .collect();
                 let bindings =
-                    self.lower_interface_pins(&qtn, &args, &declared, bindings, position, || {
-                        let iface_params = interface_declared_params(self.db, interface_loc);
-                        let self_param = interface_frame(self.db, interface_loc)
-                            .into_iter()
-                            .next()
-                            .expect("interface frame starts with Self");
-                        let assocs = data
-                            .associated_types
-                            .iter()
-                            .map(|assoc| {
-                                let default = crate::interfaces::interface_associated_type_default(
-                                    self.db,
-                                    interface_loc,
-                                    assoc.name.clone(),
-                                )
-                                .map(|(d, _)| d);
-                                (assoc.name.clone(), default)
-                            })
-                            .collect();
-                        (self_param, iface_params, assocs)
-                    });
+                    self.lower_interface_pins(&qtn, &args, &declared, bindings, position);
                 LoweringTy::Interface(qtn, args.into(), bindings.into())
             }
             Definition::Enum(_) => LoweringTy::Enum(self.qualify(def, short)),
@@ -1270,7 +1250,6 @@ impl<'db> LowerCtx<'db> {
             } => self.lower_type_alias_use(qtn, short, &generic_params, args, bindings, position),
             ExportedType::Interface {
                 qtn,
-                self_param,
                 generic_params,
                 associated_types,
                 ..
@@ -1281,14 +1260,7 @@ impl<'db> LowerCtx<'db> {
                     .iter()
                     .map(|assoc| assoc.name.clone())
                     .collect();
-                let checked =
-                    self.lower_interface_pins(&qtn, &args, &declared, bindings, position, || {
-                        let assocs = associated_types
-                            .iter()
-                            .map(|assoc| (assoc.name.clone(), assoc.default.clone()))
-                            .collect();
-                        (self_param.clone(), generic_params.clone(), assocs)
-                    });
+                let checked = self.lower_interface_pins(&qtn, &args, &declared, bindings, position);
                 LoweringTy::Interface(qtn, args.into_boxed_slice(), checked.into_boxed_slice())
             }
         }
@@ -1296,7 +1268,6 @@ impl<'db> LowerCtx<'db> {
 
     /// Validates written associated-type pins and, in existential position,
     /// fills defaulted members and diagnoses missing required ones.
-    /// `load_existential_meta` is only called when existential completion runs.
     fn lower_interface_pins(
         &self,
         qtn: &DeclName,
@@ -1304,11 +1275,6 @@ impl<'db> LowerCtx<'db> {
         declared: &[Name],
         bindings: Vec<(Name, LoweringTy)>,
         position: InnerPosition,
-        load_existential_meta: impl FnOnce() -> (
-            ParamTy,
-            Vec<ParamTy>,
-            Vec<(Name, Option<baml_type::Ty>)>,
-        ),
     ) -> Vec<(Name, LoweringTy)> {
         let mut errors = Vec::new();
         let mut pins = validate_interface_pins(qtn, declared, bindings, &mut errors);
@@ -1334,12 +1300,12 @@ impl<'db> LowerCtx<'db> {
                     .any(|name| !pins.iter().any(|(n, _)| n == name));
             if defer_for_holes {
                 pins.sort_by(|(a, _), (b, _)| a.cmp(b));
-            } else {
-                let (self_param, generic_params, assocs) = load_existential_meta();
+            } else if let Some(meta) = interface_assoc_meta(self.db, qtn) {
                 let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
                 complete_existential_pins(
+                    self.db,
                     qtn,
-                    &assocs,
+                    &meta,
                     &mut pins,
                     LoweringTy::error,
                     |default, so_far| {
@@ -1353,9 +1319,9 @@ impl<'db> LowerCtx<'db> {
                         );
                         crate::interfaces::realize_associated_default(
                             default,
-                            &generic_params,
+                            &meta.generic_params,
                             &plain_args,
-                            &self_param,
+                            &meta.self_param,
                             &self_ty,
                         )
                         .into()
@@ -3901,19 +3867,38 @@ pub(crate) fn validate_interface_pins<T>(
 }
 
 pub(crate) fn complete_existential_pins<T>(
+    db: &dyn baml_compiler2_hir::Db,
     interface: &DeclName,
-    assocs: &[(Name, Option<baml_type::Ty>)],
+    meta: &InterfaceAssocMeta,
     pins: &mut Vec<(Name, T)>,
     error_ty: impl Fn() -> T,
     realize_default: impl Fn(&baml_type::Ty, &[(Name, T)]) -> T,
     errors: &mut Vec<crate::diagnostics::TirTypeError>,
 ) {
+    // A default that projects reads another member, perhaps one a required
+    // interface defaults. The others are already what they say.
+    let projects = meta.associated_types.iter().any(|(name, default)| {
+        !pins.iter().any(|(pinned, _)| pinned == name)
+            && default
+                .as_ref()
+                .is_some_and(|default| crate::impls::interned_ty(default).has_projection())
+    });
+    let read_through = if projects {
+        let written: Vec<Name> = pins.iter().map(|(name, _)| name.clone()).collect();
+        crate::interfaces::existential_defaults(db, interface, meta, &written)
+    } else {
+        Vec::new()
+    };
     let mut missing = Vec::new();
-    for (assoc_name, default) in assocs {
+    for (assoc_name, default) in &meta.associated_types {
         if pins.iter().any(|(n, _)| n == assoc_name) {
             continue;
         }
-        if let Some(default) = default {
+        let read = read_through
+            .iter()
+            .find(|(name, _)| name == assoc_name)
+            .map(|(_, ty)| ty);
+        if let Some(default) = read.or(default.as_ref()) {
             let realized = realize_default(default, pins);
             pins.push((assoc_name.clone(), realized));
         } else {

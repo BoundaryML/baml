@@ -441,7 +441,6 @@ impl TypeContext for Facts<'_> {
             &sub,
             &InferInterface::from_constraint(sup),
             &subject,
-            8,
         )
     }
 
@@ -527,7 +526,7 @@ impl TypeContext for Facts<'_> {
             let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();
             for bound in self.type_var_bound(param) {
                 let have = InferInterface::from_constraint(&bound);
-                for head in crate::impls::requires_heads(self.db, &have, &base_interned, 8) {
+                for head in crate::impls::requires_heads(self.db, &have, &base_interned) {
                     if !crate::impls::head_matches(&head, &target, &eq) {
                         continue;
                     }
@@ -594,7 +593,7 @@ impl TypeContext for Facts<'_> {
             // opaque projection (never the declared default, which the
             // conflicting requirements have both overridden).
             let mut inherited = Vec::new();
-            for head in crate::impls::requires_heads(self.db, &base_target, &base_interned, 8) {
+            for head in crate::impls::requires_heads(self.db, &base_target, &base_interned) {
                 if !crate::impls::head_matches(&head, &target, &eq) {
                     continue;
                 }

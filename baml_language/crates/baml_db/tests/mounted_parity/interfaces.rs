@@ -226,33 +226,47 @@ function i<T extends Both>(t: T) -> (T as app.ItB).Item throws never { t.one() }
 }
 
 #[test]
-fn a_required_default_stays_open_under_a_bound() {
+fn a_default_is_a_fact_only_through_a_requires_clause() {
     let library = r#"
 interface Er { type Err = never function go(self) -> int throws Self.Err }
 interface Er2 requires Er { }
 interface Es { type Err = string function z(self) -> Self.Err throws never }
-interface Es2 requires Es { }
+interface Es2 requires Es { function y(self) -> Self.Err throws never }
 interface Eg<T> { type Err = T }
 interface Eg2<T> requires Eg<T> { function z(self) -> Self.Err throws never }
 "#;
+    // `requires Es` promises `Es` as it is written, default included.
     accepts(
         library,
         r#"
-interface L requires app.Es2 { }
-function a<T extends app.Er2>(t: T) -> int throws T.Err { t.go() }
-function b<T extends app.Es2>(t: T) -> T.Err throws never { t.z() }
-function c<T extends app.Eg2<string>>(t: T) -> T.Err throws never { t.z() }
-function d<T extends L>(t: T) -> T.Err throws never { t.z() }
+interface L requires app.Es2 { function l(self) -> Self.Err throws never { "" } }
+interface M requires app.Es { function m(self) -> (Self as app.Es).Err throws never { "" } }
+function a<T extends app.Es2>(t: T, x: T.Err) -> string throws never { x + t.y() }
+function b<T extends app.Eg2<string>>(t: T) -> string throws never { t.z() }
+function c<T extends L>(t: T, x: (T as app.Es).Err) -> T.Err throws never { x + t.l() }
+function d(l: L, m: M) -> string throws never { l.l() + m.m() }
 "#,
     );
-    // An implementor may pick another type, so the default is not a fact.
+    // The declaring interface's own implementors may pick another type, so a
+    // bound on it, or a call of its own method, leaves the member open.
     rejects(
         library,
         r#"
 function a<T extends app.Er2>(t: T) -> int throws never { t.go() }
-function b<T extends app.Es2>(t: T) -> string throws never { t.z() }
+function b<T extends app.Es>(t: T, x: T.Err) -> string throws never { x }
+function c<T extends app.Es2>(t: T) -> string throws never { t.z() }
 "#,
-        &["E0096", "E0001"],
+        &["E0096", "E0001", "E0001"],
+    );
+    rejects(
+        library,
+        r#"
+class C {
+    implements app.Es { type Err = int  function z(self) -> int throws never { 1 } }
+    implements app.Es2 { function y(self) -> int throws never { 1 } }
+}
+"#,
+        &["E0120"],
     );
     // The bound's subject, not the bound itself, is what the required
     // interface's pins project from.
@@ -332,22 +346,14 @@ function i(x: (app.G2<Q = bool> as app.G).Out) -> int throws never { x }
 function j(x: (M as app.S).Q) -> float[] throws never { x }
 "#,
     );
-    // The spelling without a qualifier is available under a bound, whose
-    // implementor may override every one of them.
+    // Under a bound, too, with or without a qualifier.
     accepts(
         declarations,
         r#"
 interface L requires app.G2 { }
-function f<T extends L>(t: T, x: T.Q) -> (T as app.G2).Q throws never { x }
-"#,
-    );
-    rejects(
-        declarations,
-        r#"
-interface L requires app.G2 { }
 function f<T extends L>(t: T, x: T.Q) -> (int?)[] throws never { x }
+function g<T extends L>(t: T, x: T.Q) -> (T as app.G2).Q throws never { x }
 "#,
-        &["E0001"],
     );
 }
 
@@ -407,9 +413,117 @@ fn an_ambiguous_projection_says_so_and_how_to_resolve_it() {
     };
     for phrase in [
         "ambiguous associated type `Item`",
-        "ambiguous associated type projection",
-        "qualify the projection",
+        "disambiguate with one of: `(S as app.Iter).Item`, `(S as app.Reader).Item`",
     ] {
         assert!(message.contains(phrase), "{message}");
     }
+}
+
+#[test]
+fn every_required_interface_gives_its_members() {
+    // A long chain: a value, a type parameter, and a bound all reach the end.
+    let link = |i: usize| {
+        let base = i - 1;
+        format!("interface I{i} requires I{base} {{ }}\nimplement I{i} for C {{ }}\n")
+    };
+    let links: String = (1..=12).map(link).collect();
+    accepts(
+        &format!(
+            r#"
+interface I0 {{ function deep(self) -> int throws never }}
+class C {{ }}
+implement I0 for C {{ function deep(self) -> int throws never {{ 1 }} }}
+{links}"#
+        ),
+        r#"
+function a(x: app.I12) -> int throws never { x.deep() }
+function b<T extends app.I12>(x: T) -> int throws never { x.deep() }
+function need<T extends app.I0>(x: T) -> int throws never { x.deep() }
+function c<T extends app.I12>(x: T) -> int throws never { need(x) }
+function main() -> int throws never { a(app.C {}) + b(app.C {}) + c(app.C {}) }
+"#,
+    );
+    // Many of them, each requiring one more.
+    let pair = |i: usize| {
+        format!(
+            "interface D{i} {{ function m{i}(self) -> int throws never }}\ninterface R{i} requires D{i} {{ }}\n"
+        )
+    };
+    let wide: String = (0..12).map(pair).collect();
+    let all: Vec<String> = (0..12).map(|i| format!("R{i}")).collect();
+    accepts(
+        &format!("{wide}interface Top requires {} {{ }}", all.join(", ")),
+        r#"
+function a(x: app.Top) -> int throws never { x.m0() + x.m11() }
+function b<T extends app.Top>(x: T) -> int throws never { x.m0() + x.m11() }
+"#,
+    );
+}
+
+#[test]
+fn a_default_over_a_required_default_is_what_implementors_bind() {
+    // Each default reads one that the required interface only defaults.
+    let library = r#"
+interface Src<T> { type Item = T  function get(self) -> Self.Item throws never }
+interface Mid<T> requires Src<T> {
+    type Wrapped = Self.Item[]
+    type Twice = Self.Wrapped[]
+    function many(self) -> Self.Wrapped throws never
+}
+class G<T> {
+    v: T
+    implements Src<T> { function get(self) -> T throws never { self.v } }
+    implements Mid<T> { function many(self) -> T[] throws never { [self.v] } }
+}
+interface Has { type V = int  v: Self.V }
+interface Has2 requires Has { type U = Self.V?  u: Self.U  function both(self) -> Self.U throws never { self.u } }
+class F { a: int, b: int?, implements Has { v as a } implements Has2 { u as b } }
+"#;
+    accepts(
+        library,
+        r#"
+function up<T>(g: app.G<T>) -> app.Mid<T> throws never { g }
+function many(x: app.Mid<int>) -> int[] throws never { x.many() }
+function same(x: app.Mid<int>) -> app.Mid<int, Wrapped = int[], Twice = int[][]> throws never { x }
+function written(x: app.Mid<int, Wrapped = string>) -> app.Mid<int, Wrapped = string, Twice = string[]> throws never { x }
+function in_a_body() -> int throws never {
+    let all: app.Mid<int>[] = [app.G<int> { v: 1 }]
+    all.length() + many(app.G<int> { v: 1 }).length()
+}
+function a(f: app.F) -> int? throws never { f.both() }
+function b(f: app.F) -> int? throws never { f.upcast<app.Has2>().u }
+"#,
+    );
+    accepts(
+        library,
+        r#"
+interface Local requires app.Mid<int> { type L = Self.Item?  function l(self) -> Self.L throws never }
+class C {
+    implements app.Src<int> { function get(self) -> int throws never { 1 } }
+    implements app.Mid<int> { function many(self) -> int[] throws never { [1] } }
+    implements Local { function l(self) -> int? throws never { null } }
+}
+function up(c: C) -> Local throws never { c }
+function l(x: Local) -> int? throws never { x.l() }
+"#,
+    );
+}
+
+#[test]
+fn a_required_default_is_read_by_the_interface_that_requires_it() {
+    accepts(
+        r#"
+interface Src { type Item = int  function get(self) -> Self.Item throws never }
+interface Top requires Src { function top(self) -> Self.Item throws never }
+class S {
+    implements Src { function get(self) -> int throws never { 1 } }
+    implements Top { function top(self) -> int throws never { 2 } }
+}
+"#,
+        r#"
+function up(s: app.S) -> app.Top throws never { s }
+function a(t: app.Top) -> int throws never { t.top() }
+function b<T extends app.Top>(t: T) -> int throws never { t.top() }
+"#,
+    );
 }

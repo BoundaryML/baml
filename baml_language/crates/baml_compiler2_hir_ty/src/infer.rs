@@ -67,8 +67,8 @@ use crate::{
         ImplicitUnitForm, LoopHeaderSlot, ScopedTypeEscapeKind, SpreadContainer, UnitContext,
     },
     extern_loc::{
-        ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_method,
-        extern_class_row, extern_function_row, extern_interface_method, mounted_class_loc,
+        ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_row,
+        extern_function_row, extern_interface_method, mounted_class_loc,
     },
     facts::Facts,
     infer::unify::InferenceTable,
@@ -6955,9 +6955,7 @@ impl<'db> InferenceContext<'db> {
             let root =
                 baml_type::interned::InferInterface::new(qtn.clone(), args.clone(), pins.clone());
             let mut heads = vec![root.clone()];
-            heads.extend(crate::impls::direct_requires_closure(
-                self.db, &root, lhs, 8,
-            ));
+            heads.extend(crate::impls::direct_requires_closure(self.db, &root, lhs));
             let head = heads.into_iter().find(|head| {
                 self.lang()
                     .is(baml_base::LangPackage::Baml, head.name.root())
@@ -8725,9 +8723,7 @@ impl<'db> InferenceContext<'db> {
                     baml_compiler2_hir::item_data::interface_data(self.db, interface)
                         .generic_params
                         .len(),
-                    crate::interfaces::interface_loc_qtn(self.db, interface).unwrap_or_else(|| {
-                        unreachable!("a resolved interface item has a source QTN")
-                    }),
+                    crate::layout::interface_head(self.db, DeclRef::Source(interface)),
                 )
             }
             DeclRef::External(interface) => {
@@ -9116,15 +9112,15 @@ impl<'db> InferenceContext<'db> {
         ) && self.lower.resolve_type(head, prefix).is_none()
             && self.lower.resolve_value(head, prefix).is_some();
         if static_only
-            && self
-                .class_method_ref(class, member)
+            && crate::method_resolution::class_method(self.db, class, member)
                 .is_some_and(|method| crate::callable::callable_takes_self(self.db, method))
         {
             return None;
         }
-        let inherent = self.class_method_ref(class, member).map(|method| {
-            self.inherent_static_value(method, pinned.clone(), member, own, anchor, record_at)
-        });
+        let inherent =
+            crate::method_resolution::class_method(self.db, class, member).map(|method| {
+                self.inherent_static_value(method, pinned.clone(), member, own, anchor, record_at)
+            });
         if inherent.is_some() {
             return inherent;
         }
@@ -9135,27 +9131,6 @@ impl<'db> InferenceContext<'db> {
         // it is declared - the bare spelling of the `(C as I).item` projection
         // with the interface INFERRED.
         self.class_impl_static_value(class, pinned, member, own, anchor, record_at)
-    }
-
-    /// The inherent method `member` that `class` declares.
-    fn class_method_ref(
-        &self,
-        class: ClassRef<'db>,
-        member: &baml_type::Name,
-    ) -> Option<FunctionRef<'db>> {
-        match class {
-            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
-                .methods
-                .iter()
-                .copied()
-                .find(|&method| {
-                    baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
-                })
-                .map(DeclRef::Source),
-            DeclRef::External(class) => {
-                extern_class_method(self.db, class.head(self.db), member).map(DeclRef::External)
-            }
-        }
     }
 
     /// The inherent tier of [`Self::class_static_value`]: `method` of the
@@ -9681,12 +9656,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn interface_has_method(&self, interface: InterfaceRef<'db>, member: &baml_type::Name) -> bool {
-        match interface {
-            DeclRef::Source(interface) => self.interface_method_loc(interface, member).is_some(),
-            DeclRef::External(interface) => {
-                extern_interface_method(self.db, interface.head(self.db), member).is_some()
-            }
-        }
+        crate::layout::interface_method(self.db, interface, member).is_some()
     }
 
     /// The interface (and any alias-carried generic arguments / associated-type
@@ -11322,7 +11292,7 @@ impl<'db> InferenceContext<'db> {
                     .iter()
                     .position(|bound| {
                         bound == source
-                            || crate::impls::interface_requires(self.db, bound, source, receiver, 8)
+                            || crate::impls::interface_requires(self.db, bound, source, receiver)
                     })
                     .unwrap_or(bounds.len());
                 (written, self.qualified_interface_display(source))
@@ -12437,8 +12407,9 @@ impl<'db> InferenceContext<'db> {
             raw_pins
         };
         crate::lower::complete_existential_pins(
+            self.db,
             &iface_qtn,
-            &meta.associated_types,
+            &meta,
             &mut pins,
             Ty::error,
             |default, so_far| {

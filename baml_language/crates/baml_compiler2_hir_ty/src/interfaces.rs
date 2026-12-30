@@ -1,7 +1,5 @@
 //! Interface resolution substrate (BEP-044): path→interface resolution and identity, the
-//! transitive `requires` closure and associated-type binding lowering. Relocated from TIR
-//! during the S17 retirement; the declaration lowering now rides `hir_ty`'s one `LowerCtx`
-//! road.
+//! transitive `requires` closure and associated-type binding lowering.
 //!
 //! Nominal subtyping is decided by the impl registry ([`crate::impls`]), not here:
 //! `Class T <: Interface I` iff `T` has an `implements I` block, and interface `A <: B` iff `B` is in `A`'s `requires` closure — there is no
@@ -10,7 +8,7 @@
 mod impl_rules;
 
 use baml_base::Name;
-use baml_compiler2_hir::contributions::Definition;
+use baml_compiler2_hir::{contributions::Definition, loc::DeclRef};
 use baml_type::{DeclName, ParamTy, Ty, pattern_overlap::TypeVarBoundsMap, unify::TypeBindings};
 pub use impl_rules::*;
 use rustc_hash::FxHashSet;
@@ -315,14 +313,6 @@ pub enum InterfaceImplOrigin {
     /// `implement<…> I for <for_target>` — any out-of-body impl (concrete class, generic, or
     /// non-class target).
     OutOfBody,
-}
-
-/// An interface declaration resolved from a written reference: its `InterfaceLoc` plus its
-/// fully qualified identity. Produced by [`resolve_ref_to_interface_identity`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedInterface<'db> {
-    pub loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    pub qtn: DeclName,
 }
 
 /// Whether `arg` (already [normalized](baml_type::normalize::TypeContext::normalize)) implements
@@ -724,20 +714,6 @@ pub enum PatternMatch {
 /// guarded cycles (`Loop<T> = Loop<T>[]`).
 pub(crate) const MAX_ALIAS_STEPS: usize = 512;
 
-/// Resolve a written `requires` / `implements` target to an interface
-/// declaration and its fully qualified identity. Returns `None` when it does
-/// not resolve to one.
-pub fn resolve_ref_to_interface_identity<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    current_ns: &[Name],
-) -> Option<ResolvedInterface<'db>> {
-    let qtn = resolve_ref_to_interface_name(db, store, target, pkg_items, current_ns)?;
-    resolved_interface_from_ty(db, Ty::Interface(qtn, Box::new([]), Box::new([])))
-}
-
 /// The interface a written reference NAMES, whichever lane declares it —
 /// the head alone, with no source item required. `None` when the reference
 /// does not lower to an interface.
@@ -769,35 +745,6 @@ pub fn resolve_ref_to_interface_name(
     }
 }
 
-/// The source declaration of the interface a lowered reference names.
-fn resolved_interface_from_ty(
-    db: &dyn baml_compiler2_hir::Db,
-    ty: Ty,
-) -> Option<ResolvedInterface<'_>> {
-    let Ty::Interface(qtn, _, _) = ty else {
-        return None;
-    };
-    let pkg_id = qtn.root();
-    let resolved_pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
-    let Definition::Interface(loc) = resolved_pkg_items.lookup_type(qtn.namespace(), qtn.name())?
-    else {
-        return None;
-    };
-    Some(ResolvedInterface { loc, qtn })
-}
-
-/// Resolve a `TypeRef`-arena entry to an interface declaration.
-pub fn resolve_ref_to_interface<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    current_ns: &[Name],
-) -> Option<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    resolve_ref_to_interface_identity(db, store, target, pkg_items, current_ns)
-        .map(|resolved| resolved.loc)
-}
-
 /// If `root`'s transitive `requires` graph cycles back to `root`, return the name chain
 /// `[root, …, root]` witnessing it; else `None`. The user-facing detector (E0118) for the
 /// cycle that a `requires` closure walk skips silently.
@@ -819,7 +766,14 @@ pub fn interface_requires_cycle<'db>(
                 .requires
                 .iter()
                 .filter_map(|&p| {
-                    resolve_ref_to_interface(db, &iface.type_refs, p, pkg_items, &pkg.namespace_path)
+                    let head = resolve_ref_to_interface_name(
+                        db, &iface.type_refs, p, pkg_items, &pkg.namespace_path,
+                    )?;
+                    // A served interface cannot require one of this package.
+                    match crate::layout::interface_ref_of(db, &head)? {
+                        DeclRef::Source(loc) => Some(loc),
+                        DeclRef::External(_) => None,
+                    }
                 })
                 .collect()
         };
@@ -1244,6 +1198,7 @@ pub fn lower_projection(
         }
         Determination::Ambiguous(candidates) => {
             diagnostics.push(TirTypeError::AmbiguousAssociatedTypeProjection {
+                base,
                 member,
                 candidates: candidates.into_iter().map(|iface| iface.name).collect(),
             });
@@ -1398,21 +1353,23 @@ fn determine_interface<'db>(
                     .iter()
                     .any(|(name, _)| name == member) =>
         {
-            Determination::Determined(without_default_pins(db, interface))
+            Determination::Determined(without_default_pins(db, interface, &base))
         }
         determination => determination,
     }
 }
 
-/// `interface` without the pins that only restate a declared default.
+/// `interface`, as `subject` implements it, without the pins that only restate
+/// a declared default.
 ///
-/// A `requires` edge arrives with its defaults filled in at the interface
-/// itself. On the qualifier of a rigid base such a pin is a claim about the
-/// implementor, who may override the default, and one that mentions `Self`
-/// would never equal what the implementor binds.
+/// A `requires` edge arrives with its defaults filled in. On the qualifier of
+/// a projection of some other member such a pin says nothing the projection
+/// needs, and one that mentions `Self` would never equal what the implementor
+/// binds.
 fn without_default_pins(
     db: &dyn baml_compiler2_hir::Db,
     interface: baml_type::Interface,
+    subject: &Ty,
 ) -> baml_type::Interface {
     let pins = &interface.associated_types;
     let written = pins
@@ -1427,7 +1384,7 @@ fn without_default_pins(
                     .cloned()
                     .collect(),
             };
-            !elaborated_root(db, &others, &others.to_ty(), true)
+            !elaborated_root(db, &others, subject, true)
                 .iter()
                 .filter(|given| given.name == others.name && given.generics == others.generics)
                 .flat_map(|given| &given.associated_types)
@@ -1552,14 +1509,7 @@ fn drop_required_declarers(
         .collect();
     let mut required = heads.iter().map(|head| {
         heads.iter().any(|other| {
-            other.name != head.name
-                && crate::impls::interface_requires(
-                    db,
-                    other,
-                    head,
-                    subject,
-                    crate::impls::REQUIRES_CLOSURE_FUEL,
-                )
+            other.name != head.name && crate::impls::interface_requires(db, other, head, subject)
         })
     });
     declarers.retain(|_| !required.next().expect("one verdict per declarer"));
@@ -1571,9 +1521,10 @@ fn drop_required_declarers(
 /// (`requires Base<Item = Self.Item>` under `Sub<Item = int>`, or a default
 /// `type Items = Self.Item[]` over a required `Item`) reads as that pin.
 ///
-/// `fill_defaults` also gives each interface the declared default of every
-/// member left unpinned. Rigid roots pass `false`: their eventual implementor
-/// may override a default, so only written pins are facts.
+/// A required interface also gives the declared default of every member its
+/// clause leaves unpinned: `requires Base` promises `Base` as it is written.
+/// `fill_defaults` does the same for `root` itself. A rigid root passes
+/// `false`, because whoever implements it may override a default there.
 fn elaborated_root(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
@@ -1583,20 +1534,17 @@ fn elaborated_root(
     // Pins are collapsed only once every interface is known: a default may
     // project through what its interface requires, as a `requires` pin does
     // through what requires it.
-    let given: Vec<baml_type::Interface> = std::iter::once(root.clone())
-        .chain(crate::impls::direct_requires_closure_plain(
-            db,
-            root,
-            subject,
-            crate::impls::REQUIRES_CLOSURE_FUEL,
-        ))
-        .map(|interface| {
-            if fill_defaults {
-                with_associated_defaults(db, interface, subject)
-            } else {
-                interface
-            }
-        })
+    let root_view = if fill_defaults {
+        with_associated_defaults(db, root.clone(), subject)
+    } else {
+        root.clone()
+    };
+    let given: Vec<baml_type::Interface> = std::iter::once(root_view)
+        .chain(
+            crate::impls::direct_requires_closure_plain(db, root, subject)
+                .into_iter()
+                .map(|required| with_associated_defaults(db, required, subject)),
+        )
         .collect();
     let mut out: Vec<baml_type::Interface> = Vec::new();
     for interface in &given {
@@ -1652,6 +1600,48 @@ fn collapse_through_given<'a>(
         open.pop();
         Some(collapsed)
     })
+}
+
+/// The defaults that complete a written `interface` which pins only `written`,
+/// over its symbolic `Self`: what each reads from another default, its own
+/// interface's or a required one's, is filled in, so `type Items = Self.Item[]`
+/// over a required `type Item = int` is `int[]`. A `written` member stays a
+/// projection of `Self`, for the caller's pin to answer.
+pub(crate) fn existential_defaults(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    meta: &crate::lower::InterfaceAssocMeta,
+    written: &[Name],
+) -> Vec<(Name, Ty)> {
+    let self_ty = Ty::TypeVar(meta.self_param.clone());
+    let bare = baml_type::Interface::new(
+        interface.clone(),
+        meta.generic_params
+            .iter()
+            .cloned()
+            .map(Ty::TypeVar)
+            .collect(),
+        Box::new([]),
+    );
+    let pins: Vec<(Name, Ty)> = written
+        .iter()
+        .map(|member| {
+            let projection = Ty::AssociatedTypeProjection {
+                base: Box::new(self_ty.clone()),
+                interface: Box::new(bare.clone()),
+                member: member.clone(),
+            };
+            (member.clone(), projection)
+        })
+        .collect();
+    let root = baml_type::Interface {
+        associated_types: pins.into(),
+        ..bare
+    };
+    elaborated_root(db, &root, &self_ty, true)
+        .swap_remove(0)
+        .associated_types
+        .into_vec()
 }
 
 /// Whether `base` is `subject`, or the same existential with fewer pins:

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use baml_base::{Name, Span};
-use baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::lang_roots};
+use baml_compiler2_hir::{loc::DeclRef, package::lang_roots};
 use baml_type::{
     DeclName, ParamTy, Ty,
     normalize::TypeContext,
@@ -11,14 +11,13 @@ use baml_type::{
 
 use super::{
     InterfaceImplOrigin, LowerScope, lower_associated_bindings, lower_ref_in, lower_ref_in_at,
-    normalized_arg_implements_bound, resolve_ref_to_interface_name,
+    normalized_arg_implements_bound,
 };
 use crate::{
     callable::{callable_signature, callable_throws_of, callable_user_generic_params},
     diagnostics::TirTypeError,
     extern_loc::{FunctionRef, InterfaceRef},
     layout,
-    lower::qualify_def,
 };
 
 /// Fully-resolved data for one `implements` block, keyed by its stable
@@ -103,21 +102,6 @@ pub struct ImplDataSourceMap {
     pub class_field_link_spans: HashMap<Name, Vec<Span>>,
     /// Associated-binding name → the name span of *every* `type Name = …` binding.
     pub associated_binding_spans: HashMap<Name, Vec<Span>>,
-}
-
-/// The qualified name of a source interface loc (head identity for building a
-/// `Ty::Interface`). Always `Some` for a genuine loc; the `Option` shape is kept
-/// for its many callers.
-pub fn interface_loc_qtn<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-) -> Option<DeclName> {
-    let data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
-    Some(qualify_def(
-        db,
-        Definition::Interface(iface_loc),
-        &data.name,
-    ))
 }
 
 /// Why [`impl_data`] could not produce an [`ImplData`].
@@ -316,9 +300,12 @@ pub fn impl_data<'db>(
 
     // Resolve the interface head to its declaration *after* lowering, so a bad
     // interface target still surfaces its diagnostics.
-    let resolved_interface =
-        resolve_ref_to_interface_name(db, &block.type_refs, block.interface_target, pkg_items, ns)
-            .and_then(|head| Some((layout::interface_ref_of(db, &head)?, head)));
+    let resolved_interface = match &lowered_interface {
+        Ty::Interface(head, ..) => {
+            layout::interface_ref_of(db, head).map(|interface| (interface, head.clone()))
+        }
+        _ => None,
+    };
     let Some((interface, iface_qtn)) = resolved_interface else {
         let head_diags: Vec<_> = match &lowered_interface {
             Ty::Class(qtn, ..) | Ty::Enum(qtn, ..) => vec![(
