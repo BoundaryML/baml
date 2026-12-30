@@ -4,9 +4,9 @@
 //! success, error prefixes, archive checks) once, written against [`Fs`]. This
 //! crate only makes the calls, in one of two ways:
 //!
-//! - [`os`]: `std::fs`, on native targets. A whole operation runs on one
+//! - `os`: `std::fs`, on native targets. A whole operation runs on one
 //!   blocking-pool thread, where each call completes immediately.
-//! - [`host`]: `baml_host.fs_op` (see `baml_native_rt::host::fs_proto`), on
+//! - `host`: `baml_host.fs_op` (see `baml_native_rt::host::fs_proto`), on
 //!   wasm and in native programs whose embedder supplies the filesystem.
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.

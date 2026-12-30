@@ -1,6 +1,6 @@
 //! `baml.archive`. Every call runs in an empty directory of its own.
 
-use crate::{Program, json, prints, throws};
+use crate::{Program, json, prints};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
