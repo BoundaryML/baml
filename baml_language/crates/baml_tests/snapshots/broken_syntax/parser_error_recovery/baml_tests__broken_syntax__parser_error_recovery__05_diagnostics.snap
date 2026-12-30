@@ -134,12 +134,13 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                      ╰── expected `':'`, found `identifier`
    ╰────
 
-  [type] E0002
+  [parse] E0010
 
-  × unresolved type: closed
-   ╭─[unclosed_string.baml:6:19]
+  × unexpected token
+   ╭─[unclosed_string.baml:6:26]
  6 │   @alias("another closed string")  // Should still parse this
-   ·                   ──────
+   ·                          ───┬──
+   ·                             ╰── expected `':'`, found `identifier`
    ╰────
 
   [parse] E0010
@@ -158,5 +159,5 @@ source: crates/baml_tests/src/generated_tests.rs
    ╭─[unclosed_string.baml:8:2]
  8 │ }
    ·  ▲
-   ·  ╰── expected `Unclosed string literal`, found end of file
+   ·  ╰── expected `'}'`, found end of file
    ╰────

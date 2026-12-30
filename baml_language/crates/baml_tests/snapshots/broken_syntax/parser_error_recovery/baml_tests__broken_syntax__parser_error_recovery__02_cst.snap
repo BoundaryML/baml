@@ -232,7 +232,7 @@ SourceFile@0..179
       ty: PathType@49..55
         head: Name@49..55
           token: Word "string" @49..55
-    members: Field@58..123
+    members: Field@58..116
       docs: Attribute@58..109
         at: At "@" @58..59
         path: DottedName@59..64
@@ -247,18 +247,23 @@ SourceFile@0..179
       name: Name@109..116
         token: Word "another" @109..116
       colon: <missing @117>
-      ty: PathType@117..123
-        head: Name@117..123
-          token: Word "closed" @117..123
-    members: Field@124..179
+      ty: <missing @117>
+    members: Field@117..123
+      name: Name@117..123
+        token: Word "closed" @117..123
+      colon: <missing @124>
+      ty: <missing @124>
+    members: Field@124..130
       name: Name@124..130
         token: Word "string" @124..130
       colon: <missing @130>
-      ty: LiteralType@130..179
-        value: UnclosedString "\")  // Should still parse this\n  field3: string\n}" @130..179
+      ty: <missing @130>
+    members: Bogus@130..179
+      tokens: UnclosedString "\")  // Should still parse this\n  field3: string\n}" @130..179
     r: <missing @179>
 error @109..116: expected ')', found identifier
 error @117..123: expected ':', found identifier
+error @124..130: expected ':', found identifier
 error @130..179: expected ':', found '"'
-error @179..179: expected Unclosed string literal, found EOF
+error @130..179: expected Unexpected token in class body, found '"'
 error @179..179: expected '}', found EOF
