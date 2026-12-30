@@ -301,6 +301,8 @@ pub enum SelfCallPosition {
     /// `Self` nested inside an invariant constructor in the return or throws type
     /// (e.g. `-> Self[]`, `-> Box<Self>`); a bare top-level `-> Self` is allowed.
     NestedInReturn,
+    /// `Self` in the bound of a generic parameter (`<U extends Same<Self>>`).
+    GenericBound,
 }
 
 /// The declaration whose type parameter a method's generic shadows.
@@ -2211,6 +2213,7 @@ impl TirTypeError {
                     SelfCallPosition::NestedInReturn => {
                         "its return/throws type, nested in a container (e.g. `Self[]`)"
                     }
+                    SelfCallPosition::GenericBound => "the bound of a generic parameter",
                 };
                 format!(
                     "method `{method_name}` on interface `{interface_name}` uses `Self` in \

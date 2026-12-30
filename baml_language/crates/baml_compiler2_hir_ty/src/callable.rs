@@ -367,9 +367,10 @@ pub fn instantiate_callable_signature<'db>(
 /// receiver treated as what it is: a parameter named `self` whose type is
 /// `Self`. A method is object-safe when exactly one REQUIRED parameter is
 /// typed bare `Self`, wherever it is declared, and `Self` occurs nowhere
-/// else — not in a second parameter, not nested in any parameter, not
-/// nested inside an invariant constructor in the return/throws type (a bare
-/// top-level `-> Self` collapses covariantly and stays legal). The
+/// else — not in a second parameter, not nested in any parameter, not in
+/// the bound of a generic parameter, not nested inside an invariant
+/// constructor in the return/throws type (a bare top-level `-> Self`
+/// collapses covariantly and stays legal). The
 /// parameter must be required because a call may omit a defaulted one, and
 /// an omitted argument carries no value to derive `Self` from. `Self.Assoc`
 /// projections are exempt: the existential's pins make them one concrete
@@ -441,6 +442,16 @@ pub fn callable_self_dispatch(
         || self_occurs(callable_throws_of(db, callable), true)
     {
         return SelfDispatch::Breaks(SelfCallPosition::NestedInReturn);
+    }
+    // An argument that meets `Same<I>` for the existential need not meet the
+    // `Same<int>` the dispatched implementation relies on.
+    if callable_generic_frame(db, callable)
+        .bounds
+        .iter()
+        .flatten()
+        .any(|bound| self_occurs(&bound.to_ty(), false))
+    {
+        return SelfDispatch::Breaks(SelfCallPosition::GenericBound);
     }
     dispatch_param.map_or(SelfDispatch::NoSelfParam, SelfDispatch::OnParam)
 }
