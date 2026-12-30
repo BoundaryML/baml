@@ -613,16 +613,6 @@ pub enum WrittenSegment<'a, 'db, T> {
 }
 
 impl<'db, T> ResolvedPath<'db, T> {
-    /// The members, when every one of them resolved: a partially resolved
-    /// path still types each segment, but its members cannot be consumed
-    /// positionally.
-    fn resolved_members(&self) -> Option<&[ResolvedPathSegment<'db, T>]> {
-        self.members
-            .iter()
-            .all(|segment| segment.resolution.is_some())
-            .then_some(&self.members[..])
-    }
-
     /// The type of the value after each step: the base, then every member.
     pub fn tys(&self) -> impl DoubleEndedIterator<Item = &T> {
         std::iter::once(&self.base_ty).chain(self.members.iter().map(|member| &member.ty))
@@ -660,18 +650,9 @@ impl<'db, T> ResolvedPath<'db, T> {
     }
 
     /// The resolution of member `member_index` (0 = the first segment after
-    /// the base), or `None` when any member is unresolved.
+    /// the base), or `None` when it has none.
     pub fn member_resolution(&self, member_index: usize) -> Option<&MemberResolution<'db, T>> {
-        self.resolved_members()?
-            .get(member_index)?
-            .resolution
-            .as_ref()
-    }
-
-    /// The final member's resolution, or `None` when any member is
-    /// unresolved.
-    pub fn final_member_resolution(&self) -> Option<&MemberResolution<'db, T>> {
-        self.resolved_members()?.last()?.resolution.as_ref()
+        self.members.get(member_index)?.resolution.as_ref()
     }
 }
 
@@ -1433,9 +1414,6 @@ enum PendingDiag<'db> {
         expr: ExprId,
     },
     FunctionFieldNeedsParens {
-        expr: ExprId,
-    },
-    ExplicitCleanupCall {
         expr: ExprId,
     },
     TupleIndexOutOfRange {
@@ -7869,26 +7847,20 @@ impl<'db> InferenceContext<'db> {
                 }
                 crate::method_resolution::InterfaceMemberLookup::NotFound => {}
             }
-            // The var-carrying probe resolves through an impl candidate
-            // whose block loc `ImplFacts` does not carry yet, so its
-            // declarer would mislabel concrete dispatch as virtual -
-            // no recorded entry rather than a wrong one (S16 follow-up:
-            // thread the block loc through `ImplFacts`).
+            // The probe names the interface the one applying impl provides, not
+            // the function it runs: which that is can depend on the variables the
+            // receiver still carries. The call is recorded as virtual, and becomes
+            // direct in lowering where the solved receiver type decides it.
             if resolved.has_infer()
                 && let Some(interface_member) = self.probe_impl_member(&resolved, member, call)
             {
-                // This fallback intentionally omits recording a member resolution
-                // (see above), so check the explicit-cleanup ban here before
-                // returning `None`.
-                if !self.suppressed(Suppress::MemberProbe)
-                    && self
-                        .declarer_resolution(&interface_member.declarer, member, Receiver::Bound)
-                        .is_some_and(|res| is_cleanup_method_resolution(self.db, &res))
-                {
-                    self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
+                if self.reject_selfless_instance_member(&interface_member, member, member_expr) {
+                    return (Ty::error(), false, None);
                 }
+                let resolution =
+                    self.declarer_resolution(&interface_member.declarer, member, Receiver::Bound);
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
-                return (ty, bound, None);
+                return (ty, bound, resolution);
             }
             let (field, field_resolution) = self.with_suppressed(Suppress::MemberProbe, |this| {
                 this.field_access_resolved(call, &resolved, member)
@@ -14845,9 +14817,6 @@ impl<'db> InferenceContext<'db> {
                     ),
                     PendingDiag::FunctionFieldNeedsParens { expr } => {
                         (TirTypeError::FunctionFieldNeedsParens, expr)
-                    }
-                    PendingDiag::ExplicitCleanupCall { expr } => {
-                        (TirTypeError::ExplicitCleanupCall, expr)
                     }
                     PendingDiag::TupleElementAssign { expr } => {
                         (TirTypeError::TupleElementNotAssignable, expr)

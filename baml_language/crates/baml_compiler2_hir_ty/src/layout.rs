@@ -25,8 +25,8 @@ use baml_type::{DeclName, Interface, ParamTy, Ty};
 use crate::extern_loc::{
     AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_loc,
     extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row, extern_impl_row,
-    extern_interface_loc, extern_interface_row, mounted_alias_loc, mounted_class_loc,
-    mounted_enum_loc, mounted_interface_loc,
+    extern_interface_row, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
+    mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -230,24 +230,6 @@ pub fn package_classes(
         },
         |row| matches!(row, ExportedType::Class { .. }),
         extern_class_loc,
-    )
-}
-
-/// Every interface `root` declares.
-pub fn package_interfaces(
-    db: &dyn baml_compiler2_hir::Db,
-    root: SourceRoot,
-) -> impl Iterator<Item = InterfaceRef<'_>> + '_ {
-    use crate::package_interface::ExportedType;
-    package_declarations(
-        db,
-        root,
-        |def| match def {
-            Definition::Interface(interface) => Some(interface),
-            _ => None,
-        },
-        |row| matches!(row, ExportedType::Interface { .. }),
-        extern_interface_loc,
     )
 }
 
@@ -991,33 +973,6 @@ pub fn interface_member<'db>(
                 .iter()
                 .position(|(name, ..)| name == member)
                 .map(field_index)
-        }
-    }
-}
-
-/// Every method name `interface`'s own declaration carries, required and
-/// default alike.
-pub fn interface_method_names<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceRef<'db>,
-) -> Vec<Name> {
-    match interface {
-        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
-            .methods
-            .iter()
-            .map(|&method| {
-                baml_compiler2_hir::item_data::function_data(db, method)
-                    .name
-                    .clone()
-            })
-            .collect(),
-        DeclRef::External(interface) => {
-            let row = extern_interface_row(db, interface);
-            row.required_methods
-                .iter()
-                .chain(row.default_methods)
-                .map(|method| method.name.clone())
-                .collect()
         }
     }
 }
