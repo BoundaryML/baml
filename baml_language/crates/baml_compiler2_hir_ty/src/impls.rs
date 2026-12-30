@@ -1500,7 +1500,7 @@ pub(crate) fn default_root_applies(
     interface: &InferInterface,
 ) -> bool {
     if is_compare_interface(db, &interface.name) {
-        derived_tuple_compare(db, facts, receiver, interface) == Some(true)
+        derived_tuple_compare(facts, receiver, interface) == Some(true)
     } else {
         true
     }
@@ -1543,37 +1543,46 @@ pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<
 /// Whether the tuple `ty` implements `compare`, which holds when every element
 /// does: no block can say so for every arity. `None` for any other question.
 pub(crate) fn derived_tuple_compare(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     ty: &Ty,
     compare: &InferInterface,
 ) -> Option<bool> {
-    fn slot(
-        facts: &crate::facts::Facts<'_>,
-        ty: &Ty,
-        compare: &InferInterface,
-        depth: u32,
-    ) -> bool {
-        if ty.has_infer() || ty.has_error() {
-            return false;
-        }
-        let ty = expand_alias_head(ty, &AliasOnlyFacts::new(facts.db));
-        match ty.kind() {
-            InferTy::Tuple(slots) => {
-                depth > 0
-                    && slots
-                        .iter()
-                        .all(|inner| slot(facts, inner, compare, depth - 1))
-            }
-            _ => meets_bound(facts, &ty, compare) == BoundCheck::Holds,
-        }
-    }
+    tuple_elements_compare(
+        facts.db,
+        RigidBounds::Judge(facts),
+        ty,
+        compare,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    )
+    .map(|check| check == BoundCheck::Holds)
+}
+
+/// [`derived_tuple_compare`], as one step of a longer proof.
+fn tuple_elements_compare<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
+    ty: &Ty,
+    compare: &InferInterface,
+    depth: u32,
+    in_progress: &mut Vec<(Ty, InferInterface)>,
+) -> Option<BoundCheck> {
     if ty.has_infer() || ty.has_error() || !is_compare_interface(db, &compare.name) {
         return None;
     }
-    let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
-    matches!(ty.kind(), InferTy::Tuple(_))
-        .then(|| slot(facts, &ty, compare, BLANKET_IMPL_BOUND_DEPTH))
+    let aliases = AliasOnlyFacts::new(db);
+    let ty = expand_alias_head(ty, &aliases);
+    let InferTy::Tuple(elements) = ty.kind() else {
+        return None;
+    };
+    if depth == 0 {
+        return Some(BoundCheck::Exhausted);
+    }
+    // A literal is compared as its base type.
+    Some(BoundCheck::all(elements.iter().map(|element| {
+        let element = expand_alias_head(element, &aliases).widen_literal();
+        bound_holds(db, rigid, &element, compare, depth - 1, in_progress)
+    })))
 }
 
 /// What to make of a bound on an `implements` block's own parameter when the
@@ -1636,16 +1645,15 @@ pub fn resolve_implementation<'db>(
     if let Some(default_impl) = interface_default_impl(db, &interface.name) {
         return Some(ResolvedImplementation::DefaultImpl(default_impl));
     }
-    let ground;
-    let scope = match rigid {
-        RigidBounds::Judge(scope) => scope,
-        RigidBounds::Assume => {
-            ground = crate::facts::Facts::judging(db, FxHashMap::default());
-            &ground
-        }
-    };
-    (derived_tuple_compare(db, scope, concrete, interface) == Some(true))
-        .then_some(ResolvedImplementation::DerivedTupleCompare)
+    let compares = tuple_elements_compare(
+        db,
+        rigid,
+        concrete,
+        interface,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    );
+    (compares == Some(BoundCheck::Holds)).then_some(ResolvedImplementation::DerivedTupleCompare)
 }
 
 /// Three-valued impl resolution outcome distinguishing a proved absence of any
@@ -2523,6 +2531,22 @@ pub(crate) enum BoundCheck {
     Exhausted,
 }
 
+impl BoundCheck {
+    /// Whether every one of `checks` holds. One that fails decides it, even
+    /// after one that was not decided.
+    fn all(checks: impl IntoIterator<Item = BoundCheck>) -> BoundCheck {
+        let mut all = BoundCheck::Holds;
+        for check in checks {
+            match check {
+                BoundCheck::Holds => {}
+                BoundCheck::Failed => return BoundCheck::Failed,
+                BoundCheck::Exhausted => all = BoundCheck::Exhausted,
+            }
+        }
+        all
+    }
+}
+
 /// Whether a matched impl's declared bounds hold at the match's bindings. A
 /// bound that falls on a type parameter in scope is judged or assumed as
 /// `rigid` says; the others recurse with the budget.
@@ -2534,25 +2558,16 @@ fn bounds_hold<'db>(
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
 ) -> BoundCheck {
-    let mut saw_exhausted = false;
-    for (param, bounds) in &facts.generic_params {
-        let Some(actual) = bindings.get(param) else {
-            continue;
-        };
-        for bound in bounds {
-            let bound = bound.as_reference().substitute_bindings(bindings);
-            match bound_holds(db, rigid, actual, &bound, depth, in_progress) {
-                BoundCheck::Holds => {}
-                BoundCheck::Failed => return BoundCheck::Failed,
-                BoundCheck::Exhausted => saw_exhausted = true,
-            }
-        }
-    }
-    if saw_exhausted {
-        BoundCheck::Exhausted
-    } else {
-        BoundCheck::Holds
-    }
+    let bounds = facts.generic_params.iter().flat_map(|(param, bounds)| {
+        let actual = bindings.get(param);
+        actual
+            .into_iter()
+            .flat_map(move |actual| bounds.iter().map(move |bound| (actual, bound)))
+    });
+    BoundCheck::all(bounds.map(|(actual, bound)| {
+        let bound = bound.as_reference().substitute_bindings(bindings);
+        bound_holds(db, rigid, actual, &bound, depth, in_progress)
+    }))
 }
 
 /// Whether `actual` meets one instantiated `bound`.
@@ -2582,8 +2597,8 @@ fn bound_holds<'db>(
             &ground
         }
     };
-    if let Some(eligible) = derived_tuple_compare(db, scope, actual, bound) {
-        return verdict(eligible);
+    if let Some(check) = tuple_elements_compare(db, rigid, actual, bound, depth, in_progress) {
+        return check;
     }
     if has_unconditional_default(db, bound) {
         return BoundCheck::Holds;

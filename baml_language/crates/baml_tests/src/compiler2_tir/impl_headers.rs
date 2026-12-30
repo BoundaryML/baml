@@ -173,3 +173,116 @@ fn a_bound_in_an_implement_header_is_an_interface() {
     assert_eq!(messages.len(), 1, "{messages:#?}");
     assert!(messages[0].starts_with("E0145"), "{messages:#?}");
 }
+
+#[test]
+fn a_tuple_compares_its_literal_elements_as_their_base_type() {
+    let messages = messages(
+        r#"
+enum Level { Low High }
+implement baml.ops.Compare for Level {
+    function cmp(self, other: Self) -> baml.ops.Ordering throws never { 1.cmp(2) }
+}
+class Box<T> { v: T }
+implement<T extends baml.ops.Compare> baml.ops.Compare for Box<T> {
+    function cmp(self, other: Self) -> baml.ops.Ordering throws never { self.v.cmp(other.v) }
+}
+type Tag = "tag"
+type Nested = (int, Box<Nested>)
+
+function literals(a: ("a", int), b: ("a", int)) -> bool { a < b }
+function aliased(a: (Tag, int), b: (Tag, int)) -> bool { a < b }
+function variants(a: (Level.Low, int), b: (Level.Low, int)) -> bool { a < b }
+function nested(a: Box<(int, "x")>, b: Box<(int, "x")>) -> bool { a < b }
+function endless(a: Nested, b: Nested) -> bool { a < b }
+"#,
+    );
+    // Only `Nested` has no proof: it compares if it compares.
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(messages[0].starts_with("E0004"), "{messages:#?}");
+}
+
+#[test]
+fn an_interface_is_required_through_the_argument_of_an_alias() {
+    let messages = messages(
+        r#"
+type Id<T> = T
+type Twice<T> = Id<Id<T>>
+interface Named { function name(self) -> string throws never { "n" } }
+interface Sub requires Id<Named> {}
+interface Deep requires Twice<Id<Named>> {}
+
+class Good { implements Named {} implements Sub {} implements Deep {} }
+class NoSub { implements Sub {} }
+class NoDeep { implements Deep {} }
+
+function bound<T extends Sub>(t: T) -> string { t.name() }
+function value(s: Deep) -> Named { s }
+"#,
+    );
+    assert_eq!(messages.len(), 2, "{messages:#?}");
+    assert!(
+        messages.iter().all(|message| message.starts_with("E0125")),
+        "{messages:#?}"
+    );
+}
+
+#[test]
+fn a_required_interface_at_self_is_met_by_the_type_parameter() {
+    let messages = messages(
+        r#"
+interface Like<X> { function like(self) -> string throws never { "like" } }
+interface Sub requires Like<Self> {}
+interface Marked { function mark(self) -> string throws never { "mark" } }
+interface Conv<X extends Like<X>> {}
+class Box<T> { v: T }
+class Strict<T extends Like<T>> { v: T }
+implement<T extends Like<T>> Marked for Box<T> {}
+implement<T extends Sub> Conv<T> for Box<T> {}
+
+function through_impl<T extends Sub>(b: Box<T>) -> string throws never { b.mark() }
+function through_class<T extends Sub>(b: Strict<T>) -> int throws never { 1 }
+function too_weak<T>(b: Strict<T>) -> int throws never { 1 }
+"#,
+    );
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(
+        messages[0].contains("expected `Like<T>`, found `T`"),
+        "{messages:#?}"
+    );
+}
+
+#[test]
+fn an_associated_type_that_selects_its_own_implementation_is_an_error() {
+    let own_default = messages(
+        r#"
+interface Conv<X> { type R }
+interface Has requires Conv<Self.Out> { type Out = (Self as Conv<Self.Out>).R }
+implement<T extends Has> Conv<T.Out> for T { type R = int }
+implement Has for int {}
+"#,
+    );
+    let own_binding = messages(
+        r#"
+interface Conv<X> { type R }
+interface Has requires Conv<Self.Out> { type Out }
+implement<X> Conv<X> for int { type R = X }
+implement Has for int { type Out = (Self as Conv<Self.Out>).R }
+"#,
+    );
+    for messages in [own_default, own_binding] {
+        assert_eq!(messages.len(), 1, "{messages:#?}");
+        assert!(
+            messages[0].contains("`Self` does not implement interface `Conv<(Self as Has).Out>`"),
+            "{messages:#?}"
+        );
+    }
+    let another_member = messages(
+        r#"
+interface Conv<X> { type R }
+interface Has requires Conv<Self.K> { type K  type Out = (Self as Conv<Self.K>).R[] }
+implement<X> Conv<X> for int { type R = X }
+implement Has for int { type K = string }
+"#,
+    );
+    assert_eq!(another_member, [] as [String; 0]);
+}

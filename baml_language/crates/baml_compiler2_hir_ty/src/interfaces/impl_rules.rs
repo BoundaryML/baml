@@ -864,11 +864,11 @@ fn override_violations<'db>(
             .flat_map(|(_, bounds)| bounds)
             .map(|bound| bound.map_tys(|ty| substitute_ty(ty, &realization)))
             .collect();
+        let subject = Ty::TypeVar(param.clone());
         for bound in bounds {
-            let entailed = declared_bounds.iter().any(|declared| {
-                super::carried_bound_satisfies(ctx, declared, &bound)
-                    || ctx.interface_requires(declared, &bound)
-            });
+            let entailed = declared_bounds
+                .iter()
+                .any(|declared| super::carried_bound_entails(ctx, &subject, declared, &bound));
             if !entailed {
                 errors.push(TirTypeError::InterfaceMethodAddsGenericBound {
                     interface: interface.clone(),

@@ -466,16 +466,49 @@ impl TypeContext for Facts<'_> {
                     }),
             );
         }
-        step(
-            crate::impls::resolve_impl(self.db, &base_interned, &target).and_then(|resolved| {
-                crate::impls::resolved_pin(
-                    self.db,
-                    resolved.facts,
-                    &resolved.bindings,
-                    &base_interned,
-                    member,
-                )
-            }),
-        )
+        match impl_pin(self.db, base.clone(), interface.clone(), member.clone()) {
+            Some(value) => ProjectionStep::Reduced(value),
+            None => ProjectionStep::Opaque,
+        }
     }
+}
+
+/// What the implementation of `interface` for `base` gives for `member`.
+///
+/// A member can be defined by itself: selecting the implementation of
+/// `Conv<Self.Out>` in `type Out = (Self as Conv<Self.Out>).R` takes `Out`. Such
+/// a member has no value. Reaching the same question again is a cycle of this
+/// query; a definition that asks a larger one each time stops at
+/// [`MAX_PROJECTION_NESTING`].
+#[allow(clippy::needless_pass_by_value)]
+#[salsa::tracked(
+    returns(clone),
+    cycle_initial = |_db, _id, _base, _interface, _member| None,
+    cycle_fn = |_db, _cycle, _last, _value, _base, _interface, _member| None,
+)]
+fn impl_pin(
+    db: &dyn baml_compiler2_hir::Db,
+    base: Ty,
+    interface: Interface,
+    member: Name,
+) -> Option<Ty> {
+    let nesting = interface.generics.iter().map(projection_nesting).max();
+    if nesting.unwrap_or(0).max(projection_nesting(&base)) > MAX_PROJECTION_NESTING {
+        return None;
+    }
+    let base = crate::impls::interned_ty(&base);
+    let target = InferInterface::from_constraint(&interface);
+    let resolved = crate::impls::resolve_impl(db, &base, &target)?;
+    let value = crate::impls::resolved_pin(db, resolved.facts, &resolved.bindings, &base, &member)?;
+    let value = baml_type::interned::ClosedTy::try_from(&value).ok()?;
+    Some(value.to_plain())
+}
+
+const MAX_PROJECTION_NESTING: usize = 8;
+
+/// How many projections contain one another in `ty`.
+fn projection_nesting(ty: &Ty) -> usize {
+    let mut deepest = 0;
+    ty.visit_children(&mut |child| deepest = deepest.max(projection_nesting(child)));
+    deepest + usize::from(matches!(ty, Ty::AssociatedTypeProjection { .. }))
 }

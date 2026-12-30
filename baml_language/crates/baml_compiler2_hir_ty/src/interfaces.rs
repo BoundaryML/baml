@@ -167,11 +167,12 @@ pub fn normalized_alias_map(
 /// or associated-type projection is filled by a concrete type satisfying its own carried bound, so
 /// it satisfies `bound` iff one of those bounds is, or transitively requires, `bound`. An error
 /// sentinel is treated as satisfying it (its own diagnostic covers it — no cascade).
-pub fn normalized_arg_implements_bound(
-    ctx: &impl baml_type::normalize::TypeContext,
+pub(crate) fn normalized_arg_implements_bound(
+    ctx: &crate::facts::Facts<'_>,
     arg: &Ty,
     bound: &baml_type::Interface,
 ) -> bool {
+    use baml_type::normalize::TypeContext as _;
     let carried_bounds = match arg {
         Ty::Error => return true,
         Ty::TypeVar(name) => ctx.type_var_bound(name),
@@ -181,9 +182,24 @@ pub fn normalized_arg_implements_bound(
         // A concrete argument implements the bound directly through its impls.
         _ => return ctx.implements_interface(arg, bound),
     };
-    carried_bounds.iter().any(|have| {
-        carried_bound_satisfies(ctx, have, bound) || ctx.interface_requires(have, bound)
-    }) || ctx.implements_interface(arg, bound)
+    carried_bounds
+        .iter()
+        .any(|have| carried_bound_entails(ctx, arg, have, bound))
+        || ctx.implements_interface(arg, bound)
+}
+
+/// Whether `subject`, a type variable or projection that carries the bound
+/// `have`, meets `bound` through it: directly, or through what `have`
+/// requires of `subject`.
+pub(crate) fn carried_bound_entails(
+    ctx: &crate::facts::Facts<'_>,
+    subject: &Ty,
+    have: &baml_type::Interface,
+    bound: &baml_type::Interface,
+) -> bool {
+    realized_requires_closure(ctx.db, have, subject, &|head| *head == bound.name)
+        .iter()
+        .any(|have| carried_bound_satisfies(ctx, have, bound))
 }
 
 /// Whether a bound `have` carried by a type variable (or projection) discharges a
@@ -300,6 +316,8 @@ pub(crate) fn lower_impl_associated_bindings<'db>(
                 TypePosition::Existential,
                 diagnostics,
             );
+            let lowered =
+                reject_defined_by_itself(&lowered, self_param, interface_name, name, diagnostics);
             Some(baml_type::unify::substitute_ty(&lowered, &self_binding))
         },
     )
@@ -411,7 +429,54 @@ pub fn interface_associated_type_default<'db>(
         TypePosition::Existential,
         &mut diagnostics,
     );
+    let interface = crate::lower::interface_qualified_name(db, iface_loc);
+    let lowered = reject_defined_by_itself(
+        &lowered,
+        &ParamTy::new(0, Name::new("Self")),
+        &interface,
+        &name,
+        &mut diagnostics,
+    );
     Some((lowered, diagnostics))
+}
+
+/// `ty`, written for the associated type `member` of `interface`, unless it has
+/// to be known to say what it is: `type Out = (Self as Conv<Self.Out>).R` picks
+/// the implementation to read `R` from by `Out`. Nothing implements an interface
+/// at an argument without a value.
+fn reject_defined_by_itself(
+    ty: &Ty,
+    self_param: &ParamTy,
+    interface: &DeclName,
+    member: &Name,
+    diagnostics: &mut Vec<TirTypeError>,
+) -> Ty {
+    let names_member = |ty: &Ty| {
+        baml_type::contains_ty_where(ty, &|node| {
+            matches!(node, Ty::AssociatedTypeProjection { base, interface: of, member: name }
+                if name == member
+                    && of.name == *interface
+                    && matches!(&**base, Ty::TypeVar(param) if param == self_param))
+        })
+    };
+    baml_type::unify::rewrite_ty(ty, &mut |node| {
+        let Ty::AssociatedTypeProjection {
+            base,
+            interface: of,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if !names_member(base) && !of.generics.iter().any(names_member) {
+            return None;
+        }
+        diagnostics.push(TirTypeError::TypeDoesNotImplementInterface {
+            value_type: (**base).clone(),
+            interface: of.to_ty(),
+        });
+        Some(Ty::Error)
+    })
 }
 
 /// An interface's declared fields with their types lowered in the interface's
@@ -477,13 +542,15 @@ pub fn resolve_ref_to_interface_name(
 
     use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
 
-    let baml_compiler2_hir::type_ref::TypeRefKind::Path { path, .. } = &store.get(target).kind
+    let baml_compiler2_hir::type_ref::TypeRefKind::Path {
+        path, generic_args, ..
+    } = &store.get(target).kind
     else {
         return None;
     };
     let ctx = crate::lower::lower_ctx_for_package(db, pkg_items, current_ns.to_vec());
     let head = ctx.type_path_head(path.origin(), path.segments());
-    let mut alias = match ctx.resolve_type(head, path.segments())? {
+    let alias = match ctx.resolve_type(head, path.segments())? {
         ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
             return Some(crate::lower::interface_qualified_name(db, interface));
         }
@@ -495,14 +562,46 @@ pub fn resolve_ref_to_interface_name(
         },
         ResolvedTypeDefinition::Source(_) => return None,
     };
-    // Bounded: a cyclic alias is rejected at its declaration (E0068).
-    for _ in 0..64 {
-        match crate::layout::alias_value(db, alias) {
-            Ty::Interface(name, ..) => return Some(name),
-            Ty::TypeAlias(name) | Ty::GenericTypeAlias(name, _) => {
-                alias = crate::layout::alias_ref_of(db, &name)?;
+    match alias_names_interface(db, alias, 64)? {
+        AliasedInterface::Named(name) => Some(name),
+        AliasedInterface::Argument(index) => {
+            let argument = *generic_args.get(index)?;
+            resolve_ref_to_interface_name(db, store, argument, pkg_items, current_ns)
+        }
+    }
+}
+
+/// The interface an alias stands for.
+enum AliasedInterface {
+    Named(DeclName),
+    /// The one its argument at this position names (`type Id<T> = T`).
+    Argument(usize),
+}
+
+/// `fuel` bounds the aliases followed: a cyclic one is rejected at its
+/// declaration (E0068).
+fn alias_names_interface(
+    db: &dyn baml_compiler2_hir::Db,
+    alias: crate::extern_loc::AliasRef<'_>,
+    fuel: u32,
+) -> Option<AliasedInterface> {
+    let mut value = crate::layout::alias_value(db, alias);
+    for fuel in (0..fuel).rev() {
+        let (name, args) = match value {
+            Ty::Interface(name, ..) => return Some(AliasedInterface::Named(name)),
+            Ty::TypeVar(param) => {
+                let params = crate::layout::alias_generic_params(db, alias);
+                let index = params.iter().position(|other| *other == param)?;
+                return Some(AliasedInterface::Argument(index));
             }
+            Ty::TypeAlias(name) => (name, Box::default()),
+            Ty::GenericTypeAlias(name, args) => (name, args),
             _ => return None,
+        };
+        let next = crate::layout::alias_ref_of(db, &name)?;
+        match alias_names_interface(db, next, fuel)? {
+            AliasedInterface::Argument(index) => value = args.get(index)?.clone(),
+            named @ AliasedInterface::Named(_) => return Some(named),
         }
     }
     None

@@ -472,7 +472,7 @@ impl<'db> InferenceContext<'db> {
                 if purpose == GoalPurpose::Bound
                     && is_abstract_head(bound_subject.kind())
                     && !crate::impls::has_unconditional_default(self.db, &interface)
-                    && crate::impls::derived_tuple_compare(self.db, &self.facts, &ty, &interface)
+                    && crate::impls::derived_tuple_compare(&self.facts, &ty, &interface)
                         != Some(true)
                 {
                     // Named as the user wrote it: the judgment widened.
@@ -642,7 +642,7 @@ impl<'db> InferenceContext<'db> {
                 if goal.has_infer() || interface_has_infer(interface) {
                     return Err(Selection::Unresolved);
                 }
-                if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
+                if crate::impls::derived_tuple_compare(&self.facts, subject, interface)
                     == Some(true)
                 {
                     return Ok(None);
@@ -1314,9 +1314,7 @@ impl<'db> InferenceContext<'db> {
         if crate::impls::has_unconditional_default(self.db, interface) {
             return true;
         }
-        if let Some(eligible) =
-            crate::impls::derived_tuple_compare(self.db, &self.facts, ty, interface)
-        {
+        if let Some(eligible) = crate::impls::derived_tuple_compare(&self.facts, ty, interface) {
             return eligible;
         }
         let target = interface.clone();
