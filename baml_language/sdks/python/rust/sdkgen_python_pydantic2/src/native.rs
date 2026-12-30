@@ -2819,8 +2819,7 @@ mod tests {
 
     #[test]
     fn default_back_end_is_untouched() {
-        let files =
-            crate::to_source_code_with_bytecode(&pool(), b"", NamingConvention::PreserveCase);
+        let files = crate::to_source_code(&pool(), &[], NamingConvention::PreserveCase);
         assert!(!files.contains_key(std::path::Path::new("_baml_native.py")));
         assert!(!files.contains_key(std::path::Path::new("_baml_codecs.py")));
         let root = &files[std::path::Path::new("__init__.py")];

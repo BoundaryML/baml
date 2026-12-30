@@ -1,6 +1,6 @@
 //! Shared TypeScript SDK emitter. Produces a structurally correct
 //! `baml_sdk/` tree from a `SymbolPool`: one `index.ts` per namespace
-//! directory, plus `_inlinedbaml.ts` and `_typemap.ts` at the SDK root.
+//! directory, plus the native runtime and codec modules at the SDK root.
 //!
 //! Every BAML top renders to real TS: `export class` with a typed
 //! constructor, `export enum`, `export type` aliases, and
@@ -34,7 +34,7 @@ pub use baml_sdkgen_types::{Backend, NamingConvention, OutputType, SkipWarning};
 use baml_sdkgen_types::{Name, RuntimeImport, SymbolPool, public_interface_tokens};
 
 use crate::{
-    emit::{build_emitted, typemap_file::render_typemap_module},
+    emit::build_emitted,
     leaf::{LeafBody, group_and_sort, render_index_ts_with},
     routing::{LeafPath, route},
 };
@@ -102,34 +102,6 @@ fn banner(runtime_package: &str) -> String {
     )
 }
 
-/// Build a TypeScript SDK output tree for `pool`. Returned
-/// paths are relative to the `baml_sdk/` output root.
-pub fn to_source_code(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    naming_convention: NamingConvention,
-    config: GeneratorConfig,
-) -> HashMap<PathBuf, String> {
-    to_source_code_with_metadata(pool, baml_bytecode, None, naming_convention, config)
-}
-
-pub fn to_source_code_with_metadata(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
-    naming_convention: NamingConvention,
-    config: GeneratorConfig,
-) -> HashMap<PathBuf, String> {
-    generate(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        naming_convention,
-        config,
-    )
-    .files
-}
-
 /// Generated TypeScript file tree, plus the functions the native back end
 /// left to a throwing binding.
 pub struct GeneratedTypeScriptSdk {
@@ -137,11 +109,10 @@ pub struct GeneratedTypeScriptSdk {
     pub skipped: Vec<SkipWarning>,
 }
 
-/// Build the TypeScript SDK with any back end (`config.with_backend`).
+/// Build the TypeScript SDK with any back end (`config.with_backend`). The
+/// returned paths are relative to the `baml_sdk/` output root.
 pub fn generate(
     pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: Option<&str>,
     naming_convention: NamingConvention,
     config: GeneratorConfig,
 ) -> GeneratedTypeScriptSdk {
@@ -295,20 +266,6 @@ pub fn generate(
             PathBuf::from("_baml_codecs.ts"),
             native::render_codecs(ctx, &bodies),
         );
-    } else {
-        out.insert(
-            PathBuf::from("_inlinedbaml.ts"),
-            render_inlinedbaml(baml_bytecode, embedded_baml_toml),
-        );
-        out.insert(
-            PathBuf::from("_typemap.ts"),
-            render_typemap_module(
-                &bodies,
-                "baml_sdk",
-                config.runtime_package,
-                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-            ),
-        );
     }
 
     // Prepend the do-not-edit banner to every `.ts` file.
@@ -349,28 +306,6 @@ fn init_ts_path(dir: &[String]) -> PathBuf {
     }
     path.push("index.ts");
     path
-}
-
-fn render_inlinedbaml(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
-    // The bytecode ships as one line of encoded bytecode (see
-    // `baml_sdkgen_types::embedded_bytecode_base64`) rather than a decimal
-    // `new Uint8Array([...])` literal, which cost up to 5 source characters
-    // per byte (~3.8 on average, measured). BYTECODE is passed to
-    // `initializeRuntimeFromBlob` as a string, and the bridge decodes it
-    // natively.
-    //
-    // Size matters here beyond disk: bundlers and the Cloudflare Workers test
-    // pool move this module around as a unit, and workerd caps a single
-    // WebSocket message at 1 MiB — a large enough program made the pool drop
-    // the connection with a 1009 "Message is too large".
-    let encoded = baml_sdkgen_types::embedded_bytecode_base64(bytecode);
-    let mut out = String::with_capacity(encoded.len() + 512);
-    let _ = writeln!(out, "export const BYTECODE = \"{encoded}\";");
-    let manifest = embedded_baml_toml
-        .map(ts_string)
-        .unwrap_or_else(|| "undefined".to_string());
-    let _ = writeln!(out, "export const BAML_TOML = {manifest};");
-    out
 }
 
 /// Render `s` as a TypeScript double-quoted string literal. JS escaping

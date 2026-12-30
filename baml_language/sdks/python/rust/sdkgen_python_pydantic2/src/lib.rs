@@ -2,11 +2,8 @@
 //! tree from a `SymbolPool`: one `__init__.py` (and `.pyi` companion)
 //! per directory, plus `_inlinedbaml.py`, `_typemap.py`, and the PEP 561
 //! `py.typed` marker — all at the SDK root. `_inlinedbaml.py` carries
-//! the runtime payload: generated SDKs should pass serialized bytecode so
-//! Python import can skip parsing/compilation, while the source-file form is
-//! kept for small unit tests and compatibility. Each leaf that routes at
-//! least one symbol carries stub Python definitions and an `__all__`
-//! trailer.
+//! the BAML source files. Each leaf that routes at least one symbol carries
+//! stub Python definitions and an `__all__` trailer.
 //!
 //! The tree never names its own package: imports are relative and the
 //! root-level data modules derive the package name from their own
@@ -162,21 +159,14 @@ pub struct GeneratedPythonSdk {
 #[derive(Clone, Copy)]
 enum RuntimePayload<'a> {
     SourceFiles(&'a [UserBamlFile]),
-    Bytecode(&'a [u8], Option<&'a str>, &'a [UserBamlFile]),
     /// The native back end: the program is a shared library built apart
     /// (`baml pack --native --shared`), so the SDK embeds no program.
     Native(&'a [UserBamlFile]),
 }
 impl<'a> RuntimePayload<'a> {
-    fn is_bytecode(self) -> bool {
-        matches!(self, RuntimePayload::Bytecode(_, _, _))
-    }
-
     fn source_files(self) -> &'a [UserBamlFile] {
         match self {
-            RuntimePayload::SourceFiles(files)
-            | RuntimePayload::Bytecode(_, _, files)
-            | RuntimePayload::Native(files) => files,
+            RuntimePayload::SourceFiles(files) | RuntimePayload::Native(files) => files,
         }
     }
 
@@ -198,54 +188,6 @@ pub fn to_source_code(
         naming_convention,
     )
     .files
-}
-
-/// Build the Python SDK output tree using precompiled BAML bytecode as the
-/// runtime payload.
-pub fn to_source_code_with_bytecode(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    naming_convention: NamingConvention,
-) -> HashMap<PathBuf, String> {
-    to_source_code_internal(
-        pool,
-        RuntimePayload::Bytecode(baml_bytecode, None, &[]),
-        naming_convention,
-    )
-    .files
-}
-
-pub fn to_source_code_with_bytecode_and_metadata_and_source_files(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: &str,
-    user_baml_files: &[UserBamlFile],
-    naming_convention: NamingConvention,
-) -> HashMap<PathBuf, String> {
-    generate_with_bytecode_and_metadata_and_source_files(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        user_baml_files,
-        naming_convention,
-    )
-    .files
-}
-
-/// Report-producing counterpart of
-/// [`to_source_code_with_bytecode_and_metadata_and_source_files`].
-pub fn generate_with_bytecode_and_metadata_and_source_files(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: &str,
-    user_baml_files: &[UserBamlFile],
-    naming_convention: NamingConvention,
-) -> GeneratedPythonSdk {
-    to_source_code_internal(
-        pool,
-        RuntimePayload::Bytecode(baml_bytecode, Some(embedded_baml_toml), user_baml_files),
-        naming_convention,
-    )
 }
 
 /// Build the Python SDK for the native back end (`backend = "native"`): the
@@ -384,7 +326,7 @@ fn to_source_code_internal(
             }
             init
         } else if dir.is_empty() {
-            render_root_init(&kids, runtime_payload.is_bytecode())
+            render_root_init(&kids)
         } else {
             render_package_init(&kids)
         };
@@ -484,7 +426,7 @@ fn to_source_code_internal(
     if native.is_none() {
         out.insert(
             PathBuf::from("_inlinedbaml.py"),
-            render_inlinedbaml(runtime_payload),
+            INLINED_BAML_PY.to_string(),
         );
     }
     out.insert(
@@ -510,13 +452,7 @@ fn to_source_code_internal(
         );
         native::extend_public_surface(&mut out);
     } else {
-        out.insert(
-            PathBuf::from("_typemap.py"),
-            render_typemap_module(
-                &bodies,
-                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-            ),
-        );
+        out.insert(PathBuf::from("_typemap.py"), render_typemap_module(&bodies));
     }
 
     // Emit PEP 561 marker. Stays empty — type checkers only check for
@@ -671,19 +607,15 @@ fn append_lazy_children_block(out: &mut String, children: &BTreeSet<String>, is_
 /// accesses in `<top>.<intermediate>.<bare>` annotations still works
 /// because every intermediate package has its own `__getattr__` that
 /// resolves children via `importlib`.
-fn render_root_init(top_children: &BTreeSet<String>, use_bytecode: bool) -> String {
+fn render_root_init(top_children: &BTreeSet<String>) -> String {
     let mut out = String::new();
     out.push_str("from __future__ import annotations\n\n");
     out.push_str("from baml_bridge import BamlRuntime, set_type_map\n");
     out.push_str("from . import _inlinedbaml\n");
     out.push_str("from ._typemap import _TYPE_MAP\n\n");
-    if use_bytecode {
-        out.push_str("BamlRuntime.initialize_runtime_from_blob(_inlinedbaml.BYTECODE, _inlinedbaml.EMBEDDED_BAML_TOML)\n\n");
-    } else {
-        out.push_str("BamlRuntime.initialize_runtime(\n");
-        out.push_str("    \"baml_src\", _inlinedbaml.FILES\n");
-        out.push_str(")\n\n");
-    }
+    out.push_str("BamlRuntime.initialize_runtime(\n");
+    out.push_str("    \"baml_src\", _inlinedbaml.FILES\n");
+    out.push_str(")\n\n");
     out.push_str("def get_baml_source_files() -> dict[str, str]:\n");
     out.push_str("    from ._baml_sources import FILES\n");
     out.push_str("    return FILES\n\n");
@@ -763,16 +695,9 @@ struct InlinedEntry {
     contents: String,
 }
 
-fn render_inlinedbaml(payload: RuntimePayload<'_>) -> String {
-    match payload {
-        RuntimePayload::SourceFiles(_) | RuntimePayload::Native(_) => {
-            "from __future__ import annotations\n\nfrom ._baml_sources import FILES\n".to_string()
-        }
-        RuntimePayload::Bytecode(bytecode, embedded_baml_toml, _) => {
-            render_inlinedbaml_bytecode(bytecode, embedded_baml_toml)
-        }
-    }
-}
+/// `_inlinedbaml.py`: the source files the root init starts the runtime from.
+const INLINED_BAML_PY: &str =
+    "from __future__ import annotations\n\nfrom ._baml_sources import FILES\n";
 
 fn render_inlinedbaml_source(files: &[UserBamlFile]) -> String {
     let mut out = String::from("from __future__ import annotations\n\n");
@@ -800,21 +725,6 @@ fn render_baml_source_files(files: &[UserBamlFile]) -> String {
         .strip_prefix("from __future__ import annotations\n\n")
         .expect("inlinedbaml template must start with its future import")
         .to_string();
-    out.push('\n');
-    out
-}
-
-fn render_inlinedbaml_bytecode(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
-    // One line of encoded bytecode (ASCII), passed to the bridge as bytes; the
-    // bridge decodes it natively.
-    let mut out = String::from("from __future__ import annotations\n\nBYTECODE: bytes = b\"");
-    out.push_str(&baml_sdkgen_types::embedded_bytecode_base64(bytecode));
-    out.push_str("\"\nEMBEDDED_BAML_TOML: str | None = ");
-    out.push_str(
-        &embedded_baml_toml
-            .map(py_string)
-            .unwrap_or_else(|| "None".to_string()),
-    );
     out.push('\n');
     out
 }
@@ -1068,20 +978,6 @@ mod tests {
         assert!(out.contains_key(&PathBuf::from("_typemap.py")));
         assert!(!out.contains_key(&PathBuf::from("baml/_inlinedbaml.py")));
         assert!(out.contains_key(&PathBuf::from("py.typed")));
-
-        // The typemap carries the program descriptor the bridge encodes
-        // arguments against, embedded the same way as the bytecode.
-        let typemap = &out[&PathBuf::from("_typemap.py")];
-        let embedded = typemap
-            .lines()
-            .find_map(|line| line.strip_prefix("_DESCRIPTOR: bytes = b\""))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .expect("typemap embeds the descriptor on one line");
-        assert_eq!(
-            baml_sdkgen_types::ProgramDescriptor::decode_embedded(embedded.as_bytes()).unwrap(),
-            baml_sdkgen_types::ProgramDescriptor::describe(&pool)
-        );
-        assert!(typemap.contains("    descriptor=_DESCRIPTOR,\n)"));
 
         let root = &out[&PathBuf::from("__init__.py")];
         assert!(root.contains("from baml_bridge import BamlRuntime, set_type_map"));
@@ -2036,32 +1932,7 @@ mod tests {
     }
 
     #[test]
-    fn bytecode_payload_initializes_runtime_from_bytecode() {
-        let pool: SymbolPool = HashMap::new();
-        let bytecode = b"\x00BAML\"\n\xff";
-        let out = to_source_code_with_bytecode(&pool, bytecode, NamingConvention::PreserveCase);
-
-        let root = &out[&PathBuf::from("__init__.py")];
-        assert!(
-            root.contains("BamlRuntime.initialize_runtime_from_blob(_inlinedbaml.BYTECODE, _inlinedbaml.EMBEDDED_BAML_TOML)")
-        );
-        assert!(!root.contains("BamlRuntime.initialize_runtime("));
-        assert!(root.contains("def get_baml_source_files() -> dict[str, str]:"));
-
-        let inl = &out[&PathBuf::from("_inlinedbaml.py")];
-        assert!(inl.starts_with(HEADER));
-        assert!(inl.contains(&format!(
-            "BYTECODE: bytes = b\"{}\"\n",
-            baml_sdkgen_types::embedded_bytecode_base64(bytecode)
-        )));
-        assert!(!inl.contains("FILES: dict[str, str]"));
-
-        let sources = &out[&PathBuf::from("_baml_sources.py")];
-        assert!(sources.contains("FILES: dict[str, str] = {\n}"));
-    }
-
-    #[test]
-    fn bytecode_payload_retains_sorted_user_sources() {
+    fn user_sources_are_sorted_and_reachable_from_the_root() {
         let pool: SymbolPool = HashMap::new();
         let files = vec![
             (
@@ -2073,17 +1944,9 @@ mod tests {
                 "function a() -> int { 2 }\n".to_string(),
             ),
         ];
-        let out = to_source_code_with_bytecode_and_metadata_and_source_files(
-            &pool,
-            b"bytecode",
-            "[package]\nname = \"test\"\n",
-            &files,
-            NamingConvention::PreserveCase,
-        );
+        let out = to_source_code(&pool, &files, NamingConvention::PreserveCase);
 
         let inlined = &out[&PathBuf::from("_inlinedbaml.py")];
-        assert!(inlined.contains("BYTECODE: bytes = b\""));
-        assert!(inlined.contains("EMBEDDED_BAML_TOML: str | None = "));
         assert!(!inlined.contains("function a()"));
 
         let sources = &out[&PathBuf::from("_baml_sources.py")];

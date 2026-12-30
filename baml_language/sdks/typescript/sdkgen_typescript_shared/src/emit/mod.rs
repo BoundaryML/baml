@@ -9,7 +9,6 @@ pub(crate) mod enum_;
 pub(crate) mod function;
 pub(crate) mod method;
 pub(crate) mod type_alias;
-pub(crate) mod typemap_file;
 
 use std::collections::{HashMap, HashSet};
 
@@ -146,7 +145,6 @@ pub(crate) fn build_emitted(
                     leaf,
                     EmittedSymbol::TypeAlias(TypeScriptTypeAlias {
                         name: bare,
-                        source: key.clone(),
                         resolves_to: t.resolves_to.clone(),
                         recursive: t.recursive,
                     }),
