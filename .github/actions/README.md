@@ -52,16 +52,6 @@ Exports `BAML_GIT_SHA`, the checked-out commit that `baml_artifact` stamps into 
 - uses: ./.github/actions/export-build-fingerprint
 ```
 
-### setup-ruby
-Sets up Ruby for BAML Language workflows.
-
-```yaml
-- name: Setup Ruby
-  uses: ./.github/actions/setup-ruby
-  with:
-    ruby-version: '3.4'                          # Optional, default: '3.4'
-```
-
 ### setup-python
 Sets up Python with optional uv package manager.
 
