@@ -365,7 +365,7 @@ impl<'db> InferenceContext<'db> {
         self.report_missing_required_object_fields(
             object,
             &class_name,
-            &field_types,
+            field_types,
             &instantiation,
             fields,
             !spreads.is_empty(),

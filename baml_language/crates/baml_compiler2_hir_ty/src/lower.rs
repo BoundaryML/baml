@@ -133,9 +133,9 @@ pub struct LowerCtx<'db> {
     /// The flattened generic frame, innermost params last (lookup searches
     /// in reverse so inner frames shadow outer ones).
     generic_params: Vec<ParamTy>,
-    /// The concrete `Self` an enclosing impl provides: set for class-owned and free-impl method signatures/bodies, `None` for interface owners
-    /// (there `Self` is the frame's universal slot 0, found by the
-    /// param fallback first).
+    /// The concrete `Self` an enclosing class or impl provides; `None` for
+    /// interface owners, where `Self` is the frame's universal slot 0 and is
+    /// found as a parameter first.
     self_ty: Option<LoweringTy>,
     /// The impl's written interface target when this scope is an
     /// implements-block (or free-impl) method: the qualifier `Self.Member`
@@ -2208,8 +2208,9 @@ pub fn interface_assoc_default<'db>(
 }
 
 /// The declared BOUND of associated type `member` on `interface` (`type
-/// member extends J`), lowered once in the interface frame:
-/// what a still-rigid projection is provable against. `None` when `member` is undeclared or unbounded.
+/// member extends J`), lowered once in the interface frame: what a
+/// still-rigid projection is provable against. `None` when `member` is
+/// undeclared or unbounded.
 #[salsa::tracked(returns(ref))]
 // A salsa query key must be owned; the by-value `Name` is the contract.
 #[allow(clippy::needless_pass_by_value)]
@@ -2227,6 +2228,17 @@ pub fn interface_assoc_bound<'db>(
     )
 }
 
+/// What an interface's member declarations lower against: its frame, whose
+/// slot 0 is `Self`, and its bounds.
+fn interface_lower_ctx<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceLoc<'db>,
+) -> LowerCtx<'db> {
+    lower_ctx_for_file(db, interface.file(db))
+        .with_frame(interface_frame(db, interface))
+        .with_bounds(interface_scope_bounds(db, interface))
+}
+
 fn lower_assoc_type_ref<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceLoc<'db>,
@@ -2240,9 +2252,7 @@ fn lower_assoc_type_ref<'db>(
         .iter()
         .find(|assoc| assoc.name == *member)?;
     let type_ref = select(assoc)?;
-    let ctx = lower_ctx_for_file(db, interface.file(db))
-        .with_frame(interface_frame(db, interface))
-        .with_bounds(interface_scope_bounds(db, interface));
+    let ctx = interface_lower_ctx(db, interface);
     Some(reject_holes(&ctx.lower_type_ref_at(
         &data.type_refs,
         type_ref,
@@ -2676,9 +2686,7 @@ pub fn interface_lowering_diagnostics<'db>(
 ) -> SpannedErrors {
     let data = interface_data(db, interface);
     let source_map = interface_source_map(db, interface);
-    let ctx = lower_ctx_for_file(db, interface.file(db))
-        .with_frame(interface_frame(db, interface))
-        .with_bounds(interface_scope_bounds(db, interface));
+    let ctx = interface_lower_ctx(db, interface);
     let mut out = Vec::new();
     let mut check = DeclCheck {
         ctx: &ctx,
@@ -2954,9 +2962,7 @@ fn alias_graph<'a>(
                     .iter()
                     .filter_map(|param| bounds.get(param))
                     .flatten();
-                let bounds = bounds.cloned().map(|bound| {
-                    baml_type::Ty::Interface(bound.name, bound.generics, bound.associated_types)
-                });
+                let bounds = bounds.map(baml_type::Interface::to_ty);
                 searched =
                     baml_type::Ty::Tuple(std::iter::once(value.clone()).chain(bounds).collect());
             }
