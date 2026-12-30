@@ -1375,6 +1375,41 @@ function pin(s: {enum_path}<Item = int>) -> int throws never {{ 0 }}
     assert_eq!(errors("Status"), expected);
 }
 
+/// A class declares no associated types, so a pin on one is an error, whether
+/// the class is declared in this package or comes from a mounted one. Its type
+/// arguments are still checked on their own.
+#[test]
+fn class_pins_report_the_same_from_source_and_from_a_mount() {
+    let errors = |class_path: &str| {
+        let mut db = ProjectDatabase::new();
+        db.workspace(std::path::Path::new("/hir-ty-class-pins"));
+        db.mount("app", library_blob());
+        db.file(
+            "main.baml",
+            &format!(
+                "class Box<T> {{ value: T }}
+function plain(s: {class_path}<app.Entry>) -> int throws never {{ 0 }}
+function pin(s: {class_path}<app.Entry, Item = int>) -> int throws never {{ 0 }}
+function pins(s: {class_path}<app.Entry, First = int, Second = int>) -> int throws never {{ 0 }}
+"
+            ),
+        );
+        collect_diagnostics(&db)
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+            .map(|diagnostic| format!("[{}] {}", diagnostic.code(), diagnostic.message))
+            .collect::<Vec<_>>()
+    };
+
+    let expected = vec![
+        "[E0002] unresolved type: Item".to_string(),
+        "[E0002] unresolved type: First".to_string(),
+        "[E0002] unresolved type: Second".to_string(),
+    ];
+    assert_eq!(errors("app.Box"), expected);
+    assert_eq!(errors("Box"), expected);
+}
+
 #[test]
 fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     let mut library = ProjectDatabase::new();

@@ -1183,6 +1183,7 @@ impl<'db> LowerCtx<'db> {
             Definition::Class(class_loc) => {
                 let data = baml_compiler2_hir::item_data::class_data(self.db, class_loc);
                 self.record_arity(short, args.len(), data.generic_params.len());
+                self.reject_non_interface_bindings(bindings);
                 enforce_arity(&mut args, data.generic_params.len());
                 let qtn = self.qualify(def, short);
                 class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
@@ -1252,6 +1253,7 @@ impl<'db> LowerCtx<'db> {
                 ..
             } => {
                 self.record_arity(short, args.len(), generic_params.len());
+                self.reject_non_interface_bindings(bindings);
                 enforce_arity(&mut args, generic_params.len());
                 // Through `class_lowering_ty`, exactly like the source-backed
                 // lane: the builtin bridgings (B-1080 carriers,

@@ -1412,6 +1412,17 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .map(|&type_ref| self.lower_body_annotation(type_ref))
             .collect();
+        // A class declares no associated types, so every written pin is an
+        // error, as in a type position. Its type is lowered for its own errors.
+        let pins = self.type_refs.pattern_assoc_bindings.get(&pat).cloned();
+        for (name, type_ref) in pins.iter().flatten() {
+            self.report(super::PendingDiag::UnresolvedPatternName {
+                pat,
+                name: name.clone(),
+                suggestions: Box::new([]),
+            });
+            self.lower_body_annotation(*type_ref);
+        }
         let args: Vec<Ty> = if !written.is_empty() || generic_count == 0 {
             written
         } else {
