@@ -60,14 +60,12 @@ impl<'db> InferenceContext<'db> {
     ) {
         self.journals
             .pending_diags
-            .extend(
-                diagnostics
-                    .into_iter()
-                    .map(|diagnostic| PendingDiag::BodyAnnot {
-                        type_ref: self.type_refs.diagnostic_id(diagnostic.type_ref),
-                        kind: diagnostic.kind,
-                    }),
-            );
+            .extend(diagnostics.into_iter().map(|diagnostic| {
+                PendingDiag::Final(TirDiagnostic::error(
+                    self.type_refs.diagnostic_id(diagnostic.type_ref),
+                    diagnostic.error,
+                ))
+            }));
     }
 
     /// Lower a body type reference at `position`; `holes` says whether the
@@ -192,7 +190,7 @@ impl<'db> InferenceContext<'db> {
             std::borrow::Cow::Owned(env)
         };
         for error in crate::interfaces::type_generic_bound_errors(self.db, &env, lowered) {
-            self.report(PendingDiag::AnnotWf { type_ref, error });
+            self.report_error(type_ref, error);
         }
     }
 
@@ -366,16 +364,12 @@ impl<'db> InferenceContext<'db> {
         type_ref: baml_compiler2_hir::body_type_refs::BodyTypeRefId,
     ) -> Option<Ty> {
         let meta = crate::lower::interface_assoc_meta(self.db, &iface_qtn)?;
-        if !validate_written_pins && meta.associated_types.is_empty() {
+        if !validate_written_pins && meta.members.is_empty() {
             return None;
         }
         let mut errors = Vec::new();
         let mut pins = if validate_written_pins {
-            let declared: Vec<Name> = meta
-                .associated_types
-                .iter()
-                .map(|(n, _)| n.clone())
-                .collect();
+            let declared: Vec<Name> = meta.members.iter().map(|(n, _)| n.clone()).collect();
             let validated =
                 crate::lower::validate_interface_pins(&iface_qtn, &declared, raw_pins, &mut errors);
             if !validated.is_empty() {
@@ -408,7 +402,7 @@ impl<'db> InferenceContext<'db> {
         };
         crate::lower::complete_existential_pins(
             &iface_qtn,
-            &meta.associated_types,
+            &meta.members,
             &mut pins,
             Ty::error,
             |default, so_far| {
@@ -418,7 +412,7 @@ impl<'db> InferenceContext<'db> {
                     so_far.to_vec().into(),
                 ));
                 let mut bindings: FxHashMap<baml_type::ParamTy, Ty> = meta
-                    .generic_params
+                    .params
                     .iter()
                     .cloned()
                     .zip(iface_args.iter().cloned())
@@ -429,7 +423,7 @@ impl<'db> InferenceContext<'db> {
             &mut errors,
         );
         for error in errors {
-            self.report(PendingDiag::AnnotWf { type_ref, error });
+            self.report_error(type_ref, error);
         }
         Some(Ty::intern(InferTy::Interface(
             iface_qtn,
@@ -470,7 +464,7 @@ impl<'db> InferenceContext<'db> {
                 {
                     if idx == 0 || !reported.contains(&error) {
                         reported.push(error.clone());
-                        self.report(PendingDiag::AnnotWf { type_ref, error });
+                        self.report_error(type_ref, error);
                     }
                 }
             }
@@ -506,7 +500,7 @@ impl<'db> InferenceContext<'db> {
                     var_ty
                 }
                 IngestHoles::ExprPosition(expr) => {
-                    self.report(PendingDiag::ExprPositionHole { expr });
+                    self.report_error(expr, TirTypeError::CannotInferType);
                     // The report above owns the class, whatever it merges
                     // into: nothing it leaves undetermined reports again.
                     let var_ty = self.table.new_var_ty();

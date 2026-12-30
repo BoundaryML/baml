@@ -69,9 +69,9 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 pub(crate) use self::result::WorkingResult;
 pub use self::result::{
-    Adjust, Adjustment, CallPlan, CallTypeArgPlan, InferenceResult, MemberResolution, MethodCallee,
-    ParamBinding, PathBase, Receiver, RecordedSite, ResolvedPath, ResolvedPathSegment,
-    ScopedTypeBinding, WrittenSegment,
+    CallPlan, CallTypeArgPlan, InferenceResult, MemberResolution, MethodCallee, ParamBinding,
+    PathBase, Receiver, RecordedSite, ResolvedPath, ResolvedPathSegment, ScopedTypeBinding,
+    WrittenSegment,
 };
 use self::{
     const_fold::{const_fold_binary, negate_literal},
@@ -87,7 +87,8 @@ use crate::{
         instantiate_callable_signature,
     },
     diagnostics::{
-        ImplicitUnitForm, LoopHeaderSlot, ScopedTypeEscapeKind, SpreadContainer, UnitContext,
+        ImplicitUnitForm, LoopHeaderSlot, ScopedTypeEscapeKind, SpreadContainer, TirDiagnostic,
+        TirTypeError, UnitContext,
     },
     extern_loc::{
         ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_method,
@@ -207,14 +208,6 @@ pub(crate) const PROJECTION_FINALIZE_FUEL: u32 = 32;
 /// Depth budget for the role-marker walk over an interpolated type; a
 /// recursive alias (`baml.json.json`) would otherwise never bottom out.
 const ROLE_MARKER_FUEL: u8 = 16;
-
-/// Which rule a tagged template's tag broke.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum TaggedTagIssue {
-    NotAFunction,
-    NotMarked,
-    BadBodyParam,
-}
 
 /// What the lowering→inference ingestion does with a written `_` hole.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -789,12 +782,11 @@ fn infer_body_impl<'db>(
             .map(|param| crate::impls::interned_ty(&param.ty))
             .collect();
         let frame = function_generic_frame(db, function);
-        let impl_target = crate::lower::owner_impl_target(db, function, &frame);
         lower = lower
             .with_frame(frame)
             .with_bounds(owner_declared_bounds(db, owner))
             .with_self_ty(body_self_ty(db, function))
-            .with_impl_target(impl_target);
+            .with_impl_target(crate::lower::owner_impl_target(db, function));
     }
     let (return_ty, clause) = match owner {
         BodyOwnerId::Function(function) => (
@@ -1385,7 +1377,7 @@ impl<'db> InferenceContext<'db> {
                     ty.has_error()
                 })
             {
-                self.report(PendingDiag::TagArgNotConstant { expr: root });
+                self.report_error(root, TirTypeError::TagArgNotConstant);
             }
         }
         self.check_tag_values(arena);
@@ -1509,8 +1501,11 @@ fn function_param_pairs(
 fn effect_only_params(
     db: &dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'_>,
+    frame: &crate::callable::CallableFrame<'_>,
 ) -> Vec<baml_type::ParamTy> {
-    let frame = callable_generic_frame(db, callable);
+    if frame.own_start == frame.params.len() {
+        return Vec::new();
+    }
     let signature = callable_signature(db, callable);
     let throws = crate::impls::interned_ty(callable_throws_of(db, callable));
     let values: Vec<Ty> = signature
@@ -1972,42 +1967,6 @@ fn is_cleanup_method_resolution<'db, T>(
                 && crate::layout::impl_is_cleanup(db, *impl_block)
         }
         _ => false,
-    }
-}
-
-/// Finalize every type a recorded member resolution carries. Both writeback
-/// sites (the expression table and each path-ladder segment) go through this,
-/// so a resolution variant that gains a type-carrying field is finalized in
-/// one place rather than two that can drift.
-fn finalize_member_resolution(
-    ctx: &mut InferenceContext<'_>,
-    resolution: &mut MemberResolution<'_, Ty>,
-) {
-    match resolution {
-        MemberResolution::InterfaceVirtualField { view, .. }
-        | MemberResolution::Method {
-            callee: MethodCallee::Virtual { view, .. },
-            ..
-        } => {
-            *view = ctx.finalize_ty(view).into_ty();
-        }
-        MemberResolution::Method {
-            callee: MethodCallee::Concrete {
-                frame_type_args, ..
-            },
-            ..
-        } => {
-            for ty in frame_type_args.iter_mut() {
-                *ty = ctx.finalize_ty(ty).into_ty();
-            }
-        }
-        MemberResolution::Method {
-            callee: MethodCallee::Inherent(_),
-            ..
-        }
-        | MemberResolution::Field { .. }
-        | MemberResolution::Variant { .. }
-        | MemberResolution::Free { .. } => {}
     }
 }
 

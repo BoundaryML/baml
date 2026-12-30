@@ -28,7 +28,7 @@
 //!
 //! Deliberately NOT replicated from TIR (survey-recorded defects): the
 //! single-bound conjunction asymmetry (bounds are `Vec` end to end
-//! here). Method frames are computed at `lookup_impl_member` from the
+//! here). Method frames are computed at `ResolvedImpl::method_with_frame` from the
 //! match's bindings, where an unbound impl param is unreachable, never a
 //! stand-in type.
 
@@ -912,9 +912,7 @@ pub(crate) fn realized_assoc_default(
         ));
     }
     let (interface, data) = assoc_realization_env(db, target)?;
-    let lowered = crate::lower::interface_assoc_default(db, interface, member.clone())
-        .0
-        .as_ref()?;
+    let lowered = crate::lower::interface_assoc_default(db, interface, member.clone()).as_ref()?;
     let instantiation = crate::method_resolution::interface_instantiation(
         self_ty,
         target,
@@ -1001,9 +999,7 @@ pub(crate) fn realized_assoc_bound(
         return Some(crate::lower::substitute_params(&bound_ty, &instantiation));
     }
     let (interface, data) = assoc_realization_env(db, target)?;
-    let lowered = crate::lower::interface_assoc_bound(db, interface, member.clone())
-        .0
-        .as_ref()?;
+    let lowered = crate::lower::interface_assoc_bound(db, interface, member.clone()).as_ref()?;
     let instantiation = crate::method_resolution::interface_instantiation(
         self_ty,
         target,
@@ -1132,7 +1128,7 @@ pub fn direct_requires_closure_plain(
 /// `self: RbeBox<T>` inside the impl's own body matches the impl with the
 /// placeholder as an opaque constant. Bounds the match places on rigid
 /// bindings are the CALLER's to discharge against its param env
-/// (`lookup_impl_member` does).
+/// (member lookup does).
 pub fn impls_for_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -1475,10 +1471,10 @@ fn source_impl_index_key<'db>(
                         Some(ResolvedTypeDefinition::Source(Definition::Interface(loc))) => {
                             Some(crate::lower::interface_qualified_name(db, loc))
                         }
-                        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
-                            ExportedType::Interface { qtn, .. } => Some(qtn),
-                            _ => None,
-                        },
+                        Some(ResolvedTypeDefinition::Exported(ExportedType::Interface {
+                            qtn,
+                            ..
+                        })) => Some(qtn.clone()),
                         _ => None,
                     }
                 }
@@ -1521,16 +1517,15 @@ fn source_impl_index_key<'db>(
                         Some(ResolvedTypeDefinition::Source(def @ Definition::Enum(_))) => {
                             Some(ImplForHead::Enum(crate::lower::qualify_def(db, def, short)))
                         }
-                        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
+                        Some(ResolvedTypeDefinition::Exported(exported)) => match exported {
                             ExportedType::Class { qtn, .. } => {
-                                if baml_type::compiler_aliases::by_definition(lang, &qtn).is_some()
-                                {
+                                if baml_type::compiler_aliases::by_definition(lang, qtn).is_some() {
                                     None
                                 } else {
-                                    Some(ImplForHead::Class(qtn))
+                                    Some(ImplForHead::Class(qtn.clone()))
                                 }
                             }
-                            ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn)),
+                            ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn.clone())),
                             _ => None,
                         },
                         _ => None,
@@ -2108,21 +2103,6 @@ pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<
         Box::new([]),
         Box::new([]),
     ))
-}
-
-/// The interface implemented by an explicit impl block (source or mounted).
-pub(crate) fn impl_ref_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    block: crate::extern_loc::ImplRef<'_>,
-) -> Option<InferInterface> {
-    match block {
-        baml_compiler2_hir::loc::DeclRef::Source(loc) => impl_facts(db, loc)
-            .resolved()
-            .map(|f| f.interface.as_reference().clone()),
-        baml_compiler2_hir::loc::DeclRef::External(ext) => {
-            Some(extern_impl_facts(db, ext).interface.as_reference().clone())
-        }
-    }
 }
 
 pub(crate) fn tuple_compare_verdict(
@@ -3241,7 +3221,7 @@ pub(crate) fn requires_heads(
 pub(crate) fn head_matches(
     have: &InferInterface,
     want: &InferInterface,
-    eq: &AliasOnlyFacts<'_>,
+    eq: &impl TypeContext,
 ) -> bool {
     have.name == want.name
         && have.generics.len() == want.generics.len()
@@ -3249,7 +3229,7 @@ pub(crate) fn head_matches(
             .generics
             .iter()
             .zip(&want.generics)
-            .all(|(a, b)| eq_admitted(a, b, eq))
+            .all(|(a, b)| a == b || eq_admitted(a, b, eq))
 }
 
 /// Whether `have` SATISFIES `want`: the shared head relation, plus the

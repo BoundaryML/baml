@@ -12,11 +12,8 @@ use baml_compiler2_hir::body::BodyOwnerId;
 use baml_type::interned::Ty;
 use rustc_hash::FxHashMap;
 
-use super::{
-    Diverges, ExprId, FileScopeId, InferenceContext, StmtId, UnitSite, flow::LoopFrame,
-    pending::PendingDiag,
-};
-use crate::diagnostics::{DiagnosticLocation, LoopControlBarrier, ReturnContext};
+use super::{Diverges, ExprId, FileScopeId, InferenceContext, UnitSite, flow::LoopFrame};
+use crate::diagnostics::{LoopControlBarrier, ReturnContext, TirTypeError};
 
 /// One frame of control state; see the module doc.
 pub(super) struct ControlFrame {
@@ -171,22 +168,19 @@ impl<'db> InferenceContext<'db> {
             .unwrap_or_else(|| unreachable!("the owner frame is a callable"))
     }
 
-    /// Why the `return` at `at` is rejected, if it is: it would leave a
+    /// Why a `return` here is rejected, if it is: it would leave a
     /// construct that is not a function body.
     /// The innermost frame decides: a `defer` body or template interpolation
     /// is left before any callable around it, a lambda's `return` is its
     /// own, and with no frame nested in the owner's the owner itself may be
     /// an expression (a global's initializer, a parameter default), whose
     /// value is its last expression.
-    pub(super) fn return_escape(&self, at: &DiagnosticLocation) -> Option<PendingDiag<'db>> {
+    pub(super) fn return_escape(&self) -> Option<TirTypeError> {
         let (_, nested) = self.frames.split_first();
         let context = match nested.last().map(|frame| &frame.kind) {
             Some(FrameKind::Callable { .. }) => return None,
             Some(FrameKind::Defer) => {
-                return Some(PendingDiag::DeferEscape {
-                    at: at.clone(),
-                    keyword: "return",
-                });
+                return Some(TirTypeError::DeferControlFlowEscape { keyword: "return" });
             }
             Some(FrameKind::Template { .. }) => ReturnContext::TemplateInterpolation,
             None => match self.owner {
@@ -198,41 +192,27 @@ impl<'db> InferenceContext<'db> {
                 },
             },
         };
-        Some(PendingDiag::ReturnOutsideFunctionBody {
-            at: at.clone(),
-            context,
-        })
+        Some(TirTypeError::ReturnOutsideFunctionBody { context })
     }
 
-    /// Why the `break`/`continue` at `stmt` is rejected, if it is. It binds to
+    /// Why a `break`/`continue` here is rejected, if it is. It binds to
     /// the innermost loop of its own frame, and leaves it from the body only:
     /// one in a header slot is refused. With no loop open
     /// in any frame there is simply none; otherwise the innermost frame's
     /// construct is what stands between the statement and the loop around it.
-    pub(super) fn loop_control_escape(
-        &self,
-        stmt: StmtId,
-        keyword: &'static str,
-    ) -> Option<PendingDiag<'db>> {
+    pub(super) fn loop_control_escape(&self, keyword: &'static str) -> Option<TirTypeError> {
         let frame = self.control_frame();
         if !frame.loops.is_empty() {
             return self
                 .loop_header()
-                .map(|slot| PendingDiag::LoopControlInLoopHeader {
-                    stmt,
-                    keyword,
-                    slot,
-                });
+                .map(|slot| TirTypeError::LoopControlInLoopHeader { keyword, slot });
         }
         let barrier = if self.frames.iter().all(|frame| frame.loops.is_empty()) {
             LoopControlBarrier::NoLoop
         } else {
             match &frame.kind {
                 FrameKind::Defer => {
-                    return Some(PendingDiag::DeferEscape {
-                        at: DiagnosticLocation::Stmt(stmt),
-                        keyword,
-                    });
+                    return Some(TirTypeError::DeferControlFlowEscape { keyword });
                 }
                 FrameKind::Template { .. } => LoopControlBarrier::Template,
                 // A loop is open in some outer frame, so this callable is a
@@ -240,11 +220,7 @@ impl<'db> InferenceContext<'db> {
                 FrameKind::Callable { .. } => LoopControlBarrier::Lambda,
             }
         };
-        Some(PendingDiag::LoopControlOutsideLoop {
-            stmt,
-            keyword,
-            barrier,
-        })
+        Some(TirTypeError::LoopControlOutsideLoop { keyword, barrier })
     }
 
     /// The type of a tagged-template body parameter in scope, innermost

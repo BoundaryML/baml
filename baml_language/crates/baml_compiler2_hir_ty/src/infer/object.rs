@@ -44,12 +44,44 @@ impl<'db> InferenceContext<'db> {
             }
         }
         if !missing.is_empty() {
-            self.report(PendingDiag::MissingRequiredObjectFields {
+            self.report_error(
                 object,
-                class_name: class_name.clone(),
-                field_names: missing,
-            });
+                TirTypeError::MissingRequiredClassFields {
+                    class_name: class_name.clone(),
+                    field_names: missing,
+                },
+            );
         }
+    }
+
+    /// An entry naming no field of the constructed class, anchored at the
+    /// written name.
+    fn report_unknown_object_field<'a>(
+        &mut self,
+        object: ExprId,
+        field: &ObjectExprField,
+        class_name: baml_type::DeclName,
+        declared: impl IntoIterator<Item = &'a baml_type::Name>,
+    ) {
+        let name = field.name.clone();
+        let suggestions = crate::diagnostics::similar_name_suggestions(&name, declared);
+        let error = if field.syntax == PropertySyntax::Shorthand {
+            TirTypeError::UnknownClassPropertyShorthand {
+                class_name,
+                name,
+                suggestions,
+            }
+        } else {
+            TirTypeError::UnknownClassField {
+                class_name,
+                field_name: name,
+                suggestions,
+            }
+        };
+        self.report_error(
+            crate::diagnostics::DiagnosticLocation::ObjectFieldName(object, field.value),
+            error,
+        );
     }
 
     /// Object-constructor typing: resolve the written head to the class it
@@ -82,17 +114,19 @@ impl<'db> InferenceContext<'db> {
                 let name = || dotted(&segments);
                 match miss {
                     ConstructorMiss::Unresolved if !segments.is_empty() => {
-                        self.report(PendingDiag::UnresolvedCtor {
-                            expr: object,
-                            name: name(),
-                            suggestions: self.lower.type_suggestions(&segments),
-                        });
+                        self.report_error(
+                            object,
+                            TirTypeError::UnresolvedType {
+                                name: name(),
+                                suggestions: self.lower.type_suggestions(&segments),
+                            },
+                        );
                     }
                     ConstructorMiss::TypeParameter => {
-                        self.report(PendingDiag::ConstructedTypeParameter {
-                            expr: object,
-                            name: name(),
-                        });
+                        self.report_error(
+                            object,
+                            TirTypeError::ConstructedTypeParameter { name: name() },
+                        );
                     }
                     // `Unresolved` with no segments is parse recovery's
                     // shape, and the parse error is its report.
@@ -146,9 +180,7 @@ impl<'db> InferenceContext<'db> {
         if let ResolvedTypeDefinition::Source(Definition::Class(class)) = resolved {
             return Ok((DeclRef::Source(class), None));
         }
-        if let ResolvedTypeDefinition::Exported(ref exported) = resolved
-            && let ExportedType::Class { qtn, .. } = exported.as_ref()
-        {
+        if let ResolvedTypeDefinition::Exported(ExportedType::Class { qtn, .. }) = resolved {
             return mounted_class_loc(db, qtn)
                 .map(|class| (DeclRef::External(class), None))
                 .ok_or(ConstructorMiss::Unresolved);
@@ -170,11 +202,14 @@ impl<'db> InferenceContext<'db> {
                 .get(&object)
                 .map_or(0, |args| args.len());
             if written > 0 {
-                self.report(PendingDiag::AliasTakesNoTypeArgs {
-                    expr: object,
-                    name: short.clone(),
-                    got: written,
-                });
+                self.report_error(
+                    object,
+                    TirTypeError::WrongNumberOfTypeArgs {
+                        type_name: short.clone(),
+                        expected: 0,
+                        got: written,
+                    },
+                );
             }
             Vec::new()
         } else {
@@ -199,11 +234,13 @@ impl<'db> InferenceContext<'db> {
             let denotes = ClosedTy::try_from(&substituted)
                 .map(|closed| closed.to_plain())
                 .unwrap_or(alias_value);
-            self.report(PendingDiag::AliasNotConstructible {
-                expr: object,
-                name: short,
-                denotes,
-            });
+            self.report_error(
+                object,
+                TirTypeError::CannotConstructAlias {
+                    name: short,
+                    denotes,
+                },
+            );
             return Err(ConstructorMiss::Reported);
         };
         let pinned = Some(pinned);
@@ -251,10 +288,10 @@ impl<'db> InferenceContext<'db> {
             for spread in spreads {
                 self.infer_expr(body, spread.expr, &Expectation::None);
             }
-            self.report(PendingDiag::CannotConstructReflectionKind {
-                expr: object,
-                class_name,
-            });
+            self.report_error(
+                object,
+                TirTypeError::CannotConstructReflectionKind { class_name },
+            );
             return Ty::error();
         }
         if let Some(companion) =
@@ -266,18 +303,20 @@ impl<'db> InferenceContext<'db> {
             for spread in spreads {
                 self.infer_expr(body, spread.expr, &Expectation::None);
             }
-            self.report(PendingDiag::CannotConstructBuiltinCompanion {
-                expr: object,
-                class_name,
-                companion,
-            });
+            self.report_error(
+                object,
+                TirTypeError::CannotConstructBuiltinCompanion {
+                    class_name,
+                    companion,
+                },
+            );
             return Ty::error();
         }
         let class_data = baml_compiler2_hir::item_data::class_data(db, class);
         if class_data.rust_type.is_some() {
             return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
         }
-        let field_types = crate::lower::class_field_types(db, class);
+        let field_types = crate::lower::resolve_class_fields(db, class);
         let generic_count = class_data.generic_params.len();
         let generic_names: Vec<baml_type::ParamTy> = crate::lower::class_generic_frame(db, class);
         let through_alias = pinned.is_some();
@@ -324,11 +363,13 @@ impl<'db> InferenceContext<'db> {
                     // the value against it so a wrong value ALSO reports
                     // (both diagnostics carry signal).
                     if let Some(class_field) = self.constructor_interface_field_link(class, name) {
-                        self.report(PendingDiag::InterfaceFieldInConstruction {
+                        self.report_error(
                             object,
-                            name: name.clone(),
-                            class_field: class_field.clone(),
-                        });
+                            TirTypeError::InterfaceFieldRequiresQualifiedConstruction {
+                                field_name: name.clone(),
+                                qualified_name: class_field.clone(),
+                            },
+                        );
                         match field_types.iter().find(|(field, _)| *field == class_field) {
                             Some((_, field_ty)) => {
                                 let field_ty = crate::impls::interned_ty(field_ty);
@@ -347,27 +388,24 @@ impl<'db> InferenceContext<'db> {
                         continue;
                     }
                     self.infer_expr(body, value, &Expectation::None);
-                    let shorthand = field.syntax == PropertySyntax::Shorthand;
                     let class_name = crate::lower::qualify_def(
                         db,
                         baml_compiler2_hir::contributions::Definition::Class(class),
                         &baml_compiler2_hir::item_data::class_data(db, class).name,
                     );
-                    self.report(PendingDiag::UnknownObjectField {
+                    self.report_unknown_object_field(
                         object,
-                        value,
+                        field,
                         class_name,
-                        declared: field_types.iter().map(|(field, _)| field.clone()).collect(),
-                        name: name.clone(),
-                        shorthand,
-                    });
+                        field_types.iter().map(|(field, _)| field),
+                    );
                 }
             }
         }
         self.report_missing_required_object_fields(
             object,
             &class_name,
-            &field_types,
+            field_types,
             &instantiation,
             fields,
             !spreads.is_empty(),
@@ -400,10 +438,10 @@ impl<'db> InferenceContext<'db> {
         for spread in spreads {
             self.infer_expr(body, spread.expr, &Expectation::None);
         }
-        self.report(PendingDiag::CannotConstructOpaqueClass {
-            expr: object,
-            class_name,
-        });
+        self.report_error(
+            object,
+            TirTypeError::CannotConstructOpaqueClass { class_name },
+        );
         Ty::error()
     }
 
@@ -433,10 +471,10 @@ impl<'db> InferenceContext<'db> {
             for spread in spreads {
                 self.infer_expr(body, spread.expr, &Expectation::None);
             }
-            self.report(PendingDiag::CannotConstructReflectionKind {
-                expr: object,
-                class_name,
-            });
+            self.report_error(
+                object,
+                TirTypeError::CannotConstructReflectionKind { class_name },
+            );
             return Ty::error();
         }
         if let Some(companion) =
@@ -448,11 +486,13 @@ impl<'db> InferenceContext<'db> {
             for spread in spreads {
                 self.infer_expr(body, spread.expr, &Expectation::None);
             }
-            self.report(PendingDiag::CannotConstructBuiltinCompanion {
-                expr: object,
-                class_name,
-                companion,
-            });
+            self.report_error(
+                object,
+                TirTypeError::CannotConstructBuiltinCompanion {
+                    class_name,
+                    companion,
+                },
+            );
             return Ty::error();
         }
         let exported_fields = match row.body {
@@ -509,15 +549,12 @@ impl<'db> InferenceContext<'db> {
                 self.check_object_field(body, value, field_ty, &instantiation, hints.as_deref());
             } else {
                 self.infer_expr(body, value, &Expectation::None);
-                let shorthand = field.syntax == PropertySyntax::Shorthand;
-                self.report(PendingDiag::UnknownObjectField {
+                self.report_unknown_object_field(
                     object,
-                    value,
-                    class_name: class_name.clone(),
-                    declared: field_types.iter().map(|(field, _)| field.clone()).collect(),
-                    name: name.clone(),
-                    shorthand,
-                });
+                    field,
+                    class_name.clone(),
+                    field_types.iter().map(|(field, _)| field),
+                );
             }
         }
         let plain_field_types: Vec<(baml_type::Name, baml_type::Ty)> = exported_fields

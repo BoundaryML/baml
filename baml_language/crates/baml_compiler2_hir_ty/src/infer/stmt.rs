@@ -16,10 +16,10 @@ impl InferenceContext<'_> {
                 else_branch,
             } => {
                 if !bounds.is_empty() && else_branch.is_none() {
-                    self.report(PendingDiag::BoundedLetTypeRequiresElse {
+                    self.report_error(
                         stmt,
-                        name: name.clone(),
-                    });
+                        TirTypeError::BoundedLetTypeRequiresElse { name: name.clone() },
+                    );
                 }
                 self.bind_scoped_type(body, stmt, name.clone(), *operand, *else_branch);
             }
@@ -57,9 +57,9 @@ impl InferenceContext<'_> {
                 // A rejected jump still ends the flow as written, but records
                 // no edge, and the reachability pass does not report the
                 // code after it: the rejection is the only report it gets.
-                match self.loop_control_escape(stmt, edge.keyword()) {
+                match self.loop_control_escape(edge.keyword()) {
                     Some(rejection) => {
-                        self.report(rejection);
+                        self.report_error(stmt, rejection);
                         self.loop_verdicts.rejected_jumps.insert(stmt);
                         self.mark_rejected_jump();
                     }
@@ -176,10 +176,12 @@ impl InferenceContext<'_> {
             && !element.has_error()
             && !element.has_infer()
         {
-            self.report(PendingDiag::RefutableLet {
-                pat: binding,
-                context: crate::diagnostics::IrrefutableContextKind::ForLet,
-            });
+            self.report_error(
+                binding,
+                TirTypeError::RefutablePatternInLet {
+                    context: crate::diagnostics::IrrefutableContextKind::ForLet,
+                },
+            );
         }
         // A collection that never completes leaves the body dead.
         let entry_edge = self.reaching_flow();
@@ -362,7 +364,9 @@ impl InferenceContext<'_> {
             let (lowered, diagnostics) = self.lower_body_type_ref_at(
                 type_ref,
                 crate::lower::TypePosition::ConstraintHead,
-                crate::lower::HolePolicy::Forbidden(crate::lower::NoInferReason::TypeBinding),
+                // The statement checks the bound at run time, from the
+                // written type alone.
+                crate::lower::HolePolicy::Forbidden,
             );
             self.queue_body_lowering_diagnostics(diagnostics);
             let diagnosed = lowered.contains_error();
@@ -377,21 +381,19 @@ impl InferenceContext<'_> {
                         "AnyFunction",
                     ) =>
                 {
-                    self.report(PendingDiag::AnnotWf {
+                    self.report_error(
                         type_ref,
-                        error: crate::diagnostics::TirTypeError::BuiltinInterfaceNotABound {
+                        TirTypeError::BuiltinInterfaceNotABound {
                             interface: bound.name,
                         },
-                    });
+                    );
                 }
                 Some(bound) => bounds.push(bound),
                 None if diagnosed => {}
-                None => self.report(PendingDiag::AnnotWf {
+                None => self.report_error(
                     type_ref,
-                    error: crate::diagnostics::TirTypeError::GenericBoundNotInterface {
-                        bound: lowered,
-                    },
-                }),
+                    TirTypeError::GenericBoundNotInterface { bound: lowered },
+                ),
             }
         }
         bounds
@@ -798,7 +800,7 @@ impl InferenceContext<'_> {
         {
             self.infer_expr(body, target, &Expectation::None);
             self.infer_expr(body, value, &Expectation::None);
-            self.report(PendingDiag::TupleElementAssign { expr: target });
+            self.report_error(target, TirTypeError::TupleElementNotAssignable);
             return;
         }
         let binding = self.narrowable_binding(body, target);
@@ -944,7 +946,7 @@ impl InferenceContext<'_> {
                 | Expr::QualifiedPath { member, .. } => member.clone(),
                 other => unreachable!("only a member access resolves to a method, not {other:?}"),
             };
-            self.report(PendingDiag::InvalidAssignmentTarget { expr: target, path });
+            self.report_error(target, TirTypeError::InvalidAssignmentTarget { path });
             return;
         }
         let Expr::Path(segments) = &body.exprs[target] else {
@@ -973,7 +975,7 @@ impl InferenceContext<'_> {
                         }
                         DeclRef::External(binding) => binding.head(self.db).name().clone(),
                     };
-                    self.report(PendingDiag::AssignmentToGlobal { target, name });
+                    self.report_error(target, TirTypeError::AssignmentToGlobal { name });
                 }
                 return;
             }
@@ -995,7 +997,7 @@ impl InferenceContext<'_> {
             return;
         }
         let path = dotted(segments);
-        self.report(PendingDiag::InvalidAssignmentTarget { expr: target, path });
+        self.report_error(target, TirTypeError::InvalidAssignmentTarget { path });
     }
 
     /// The TYPE a binding's `:`-ascribed sub-pattern denotes, when it is

@@ -182,8 +182,8 @@ impl InferenceContext<'_> {
         value: Option<ExprId>,
         at: crate::diagnostics::DiagnosticLocation,
     ) {
-        if let Some(rejection) = self.return_escape(&at) {
-            self.report(rejection);
+        if let Some(rejection) = self.return_escape() {
+            self.report_error(at.clone(), rejection);
         }
         let frame = self.return_frame();
         let (expected, floor) = (frame.expected.clone(), frame.scoped_bindings_floor);
@@ -648,7 +648,13 @@ impl InferenceContext<'_> {
         tag: ExprId,
         tag_ty: &Ty,
     ) -> Option<(Ty, FxHashMap<baml_type::Name, Ty>)> {
-        let (func, kind) = match tag_ty.kind() {
+        let name = match &body.exprs[tag] {
+            Expr::Path(segments) => segments.last().cloned(),
+            _ => None,
+        }
+        .unwrap_or_else(|| baml_type::Name::new("<tag>"));
+        // What is wrong, and the remedy to note at the function.
+        let (func, error, remedy) = match tag_ty.kind() {
             InferTy::Function { params, ret, .. } => {
                 let func = match self.result.member_resolutions.get(&tag) {
                     Some(MemberResolution::Free {
@@ -676,8 +682,16 @@ impl InferenceContext<'_> {
                     })
                     .map(|(params, _)| params);
                 match body_params {
-                    _ if !is_tagged => (func, TaggedTagIssue::NotMarked),
-                    None => (func, TaggedTagIssue::BadBodyParam),
+                    _ if !is_tagged => (
+                        func,
+                        TirTypeError::TaggedTagNotMarked { name },
+                        "add a `//baml:tagged_string` marker comment above this function",
+                    ),
+                    None => (
+                        func,
+                        TirTypeError::TaggedTagBadBodyParam { name },
+                        "the first parameter must be `body: (...) -> baml.TaggedString`",
+                    ),
                     Some(body_params) => {
                         let named = body_params
                             .iter()
@@ -689,19 +703,19 @@ impl InferenceContext<'_> {
             }
             // An unresolved tag has reported already.
             _ if tag_ty.has_error() => return None,
-            _ => (None, TaggedTagIssue::NotAFunction),
+            _ => {
+                self.report_error(tag, TirTypeError::TaggedTagNotAFunction { name });
+                return None;
+            }
         };
-        let name = match &body.exprs[tag] {
-            Expr::Path(segments) => segments.last().cloned(),
-            _ => None,
+        let mut diag = TirDiagnostic::error(tag, error);
+        if let Some(func) = func {
+            diag = diag.with_related(crate::diagnostics::RelatedNote::new(
+                crate::diagnostics::RelatedLocation::Item(Definition::Function(func)),
+                remedy,
+            ));
         }
-        .unwrap_or_else(|| baml_type::Name::new("<tag>"));
-        self.report(PendingDiag::TaggedTagInvalid {
-            at: tag,
-            name,
-            func,
-            kind,
-        });
+        self.report(PendingDiag::Final(diag));
         None
     }
 

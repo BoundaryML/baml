@@ -1145,25 +1145,6 @@ pub fn mounted_function_named<'db>(
     served(db, root).then(|| extern_function_named(db, root, namespace, name))?
 }
 
-/// [`extern_class_method`] for a class of a package served from its interface.
-pub fn mounted_class_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    class: &DeclName,
-    name: &Name,
-) -> Option<ExternFunctionLoc<'db>> {
-    served(db, class.root()).then(|| extern_class_method(db, class, name))?
-}
-
-/// [`extern_interface_method`] for an interface of a package served from its
-/// interface.
-pub fn mounted_interface_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: &DeclName,
-    name: &Name,
-) -> Option<ExternFunctionLoc<'db>> {
-    served(db, interface.root()).then(|| extern_interface_method(db, interface, name))?
-}
-
 /// The free function `namespace.name` of `root`, if exported — by the
 /// identity of its defining row, which a re-export names in another package.
 pub fn extern_function_named<'db>(
