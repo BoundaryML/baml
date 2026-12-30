@@ -14,12 +14,23 @@ function _quote(file: string, hash: string, texts: string[], splices: Splice[]) 
         let text = texts[i];
         if (i > 0) {
             let code = _spliced(splices[i - 1], text);
+            // `if (a) { b() } (c)` would call what is before the parenthesis.
+            if (
+                code.length() > 0
+                    && code[0].text.starts_with("(")
+                    && texts[i - 1].trim().ends_with("}")
+            ) {
+                out.push(_made_up("\n"));
+            }
             for (let piece in code) {
                 out.push(piece);
             }
             // The comma after a list of nothing: `f($args, 1)`.
-            if (code.is_empty() && text.trim().starts_with(",")) {
-                text = text.replace(",", " ");
+            if (code.is_empty()) {
+                let start = _start_of_code(text);
+                if (text.slice(start, start + 1) == ",") {
+                    text = text.slice(0, start) + " " + text.slice(start + 1, text.length());
+                }
             }
         }
         out.push(_Piece {
@@ -30,6 +41,34 @@ function _quote(file: string, hash: string, texts: string[], splices: Splice[]) 
         });
     }
     Block { _pieces: out }
+}
+
+/// (internal) Where the first code in `text` is, after blanks and comments.
+function _start_of_code(text: string) -> int throws never {
+    let at = 0;
+    while (at < text.length()) {
+        let end = if (" \t\r\n".includes(text.slice(at, at + 1))) {
+            at + 1
+        } else if (text.slice(at, at + 2) == "//") {
+            _after_text(text, "\n", at + 2)
+        } else if (text.slice(at, at + 2) == "/*") {
+            _after_text(text, "*/", at + 2)
+        } else {
+            return at;
+        };
+        at = end;
+    }
+    at
+}
+
+/// (internal) Where the first `end` from `at` on ends in `text`, or the end of it.
+function _after_text(text: string, end: string, at: int) -> int throws never {
+    let parts = text.slice(at, text.length()).split(end);
+    if (parts.length() < 2) {
+        text.length()
+    } else {
+        at + parts[0].length() + end.length()
+    }
 }
 
 /// (internal) The code that stands where a splice was, before `next`.
@@ -83,6 +122,9 @@ function _in_parens(expr: Expr) -> _Piece[] throws never {
 /// (internal) `block` with a `;` after its `{`. Without one, `{ }` is a map where
 /// an expression stands.
 function _statements(block: Block) -> _Piece[] throws never {
+    if (block._pieces.is_empty()) {
+        root.sys.panic("a function without a body has no code to put into a quote");
+    }
     let first = block._pieces[0];
     let rest = _Piece {
         ...first,
@@ -122,18 +164,14 @@ class _Err {
     Err: string,
 }
 
-/// (internal) `main` for the standard input, as the `baml` command reads it. Each
-/// answer is sent when it is there, since the next macro can end this program. A
-/// line in the errors says whose they are.
+/// (internal) `main` for the `baml` command that started this program. Each answer is
+/// sent when it is there, since the next macro can end this program.
 function _serve(main: (requests: string) -> string throws unknown) -> null throws unknown {
-    // The command can be killed while a macro runs.
-    root.io._end_with_input();
-    for (let request in root.json.decode<_Request[]>(root.io.input(null))) {
-        let answer = main(root.json.stringify([request]));
-        root.io.eprint("\n@@baml-macro-next@@\n");
-        root.io.print(`\n@@baml-macro-answer@@${answer}\n`);
+    for (let request in root.json.decode<_Request[]>(_reply("ready") ?? "[]")) {
+        _reply(`answer ${main(root.json.stringify([request]))}`);
     }
-    root.io.print("\n@@baml-macro-end@@\n");
+    _reply("end");
+    null
 }
 
 /// (internal) Runs the macros that the compiler asks for. The answer to each is an
@@ -150,12 +188,30 @@ function _answers(
             answer
         } catch_all_panics (e) {
             // The program that this runs in was told to stop.
-            let end: root.panics.Cancelled => throw end,
-            let panic: root.panics.UserPanic => _Err { Err: panic.message },
-            _ => _Err { Err: `${e}` },
+            root.panics.Cancelled => {
+                _end_if_cancelled();
+                _Err { Err: _message(e) }
+            },
+            _ => _Err { Err: _message(e) },
         }
     });
     root.json.stringify(answers)
+}
+
+/// (internal) Throws if the task that runs this was told to stop. A macro can also
+/// wait for another task that was.
+function _end_if_cancelled() -> void throws never {
+    root.sys.sleep(root.time.Duration.from_milliseconds(1));
+}
+
+/// (internal) What to say about `error`, which a macro threw.
+function _message(error: unknown) -> string throws never {
+    if let panic: root.panics.UserPanic = error {
+        return panic.message;
+    }
+    { `${error}` } catch_all_panics (e) {
+        _ => "it threw an error that has no text",
+    }
 }
 
 /// (internal) The text of what a macro returned.

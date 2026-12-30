@@ -38,7 +38,7 @@ pub fn compile_scion(request: &CompilerRequest) -> ScionCompileResponse {
             &TargetTriple::host(),
             &opts,
         )
-        .map_err(|error| UnitDiagnostic::error("E_NATIVE_EMIT", error.to_string()))?;
+        .map_err(|error| vec![UnitDiagnostic::error("E_NATIVE_EMIT", error.to_string())])?;
         scion.diagnostics = compiled.warnings;
         Ok(Box::new(scion))
     })
@@ -151,7 +151,8 @@ pub use c_abi::baml_native_compiler_init;
 #[cfg(test)]
 mod tests {
     use bex2_abi::{
-        CompilerRequest, DynamicCompileRequest, MacroRuns, ScionCode, ScionCompileResponse,
+        CompilerRequest, DynamicCompileRequest, MacroRuns, MountedPackageNode, ScionCode,
+        ScionCompileResponse,
     };
 
     use super::compile_scion;
@@ -208,5 +209,45 @@ mod tests {
             bex2_abi::DiagnosticSeverity::Warning
         );
         assert_eq!(scion.diagnostics[0].annotations.len(), 2);
+    }
+
+    #[test]
+    fn code_links_to_the_macro_of_a_mounted_package() {
+        let nodes = baml_db::dynamic::language_nodes(1);
+        let tools_id = 1 + nodes.len() as u64;
+        let mut request = DynamicCompileRequest {
+            package_name: "tools".to_owned(),
+            files: vec![(
+                "main.baml".to_owned(),
+                "macro function logged(f: baml.ast.Function) -> baml.ast.Item[] { [f] }".to_owned(),
+            )],
+            nodes,
+            direct_mounts: Vec::new(),
+            macros: MacroRuns::default(),
+        };
+        let texts = |request: &DynamicCompileRequest| {
+            let resp = compile_scion(&CompilerRequest::Compile(request.clone()));
+            let ScionCompileResponse::Ok(scion) = resp else {
+                panic!("expected Ok scion, got {resp:?}");
+            };
+            scion.image.contents.texts
+        };
+        // The package lists its macro by name.
+        assert!(texts(&request).contains(&"logged".to_owned()));
+
+        let tools = baml_db::dynamic::compile_dynamic_package(&request, baml_db::OptLevel::One)
+            .expect("tools compiles");
+        request.nodes.push(MountedPackageNode {
+            id: tools_id,
+            name: "tools".to_owned(),
+            lang_name: None,
+            interface_bytes: tools.surface_bytes,
+            edges: Vec::new(),
+        });
+        request.package_name = "app".to_owned();
+        request.files[0].1 =
+            "function run(f: baml.ast.Function) -> int { tools.logged(f).length() }".to_owned();
+        request.direct_mounts = vec![("tools".to_owned(), tools_id)];
+        assert!(texts(&request).contains(&"logged".to_owned()));
     }
 }

@@ -175,7 +175,8 @@ class Type {
 class Expr {
     _pieces: _Piece[],
 
-    /// The expression written as `text`.
+    /// The expression written as `text`. The text of other code does not say which
+    /// of two variables with one name it means: splice the code itself instead.
     function new(text: string) -> Expr throws never {
         Expr {
             _pieces: _code(text),
@@ -250,8 +251,10 @@ class Block {
         self.node().with_lines(lines).to_block()
     }
 
-    /// A copy in which the variable `from` is called `to`. Panics when that would
-    /// make some code mean something else.
+    /// A copy in which the variable `from` is called `to`. This is for the variables
+    /// from outside of the block, like a parameter: those that it declares itself,
+    /// and those of a quote, stay as they are. Panics when that would make some code
+    /// mean something else.
     function rename(self, from: string | Name, to: string | Name) -> Block throws never {
         _renamed(self.node(), _name(from), _name(to)).to_block()
     }
@@ -778,14 +781,9 @@ class Implements {
     function new(
         interface_type: Type,
         target: Type?,
-        members: Function[] | AssocType[] | (Function | AssocType)[],
+        members: (Function | AssocType)[],
     ) -> Implements throws never {
-        let printed = match (members) {
-            let functions: Function[] => functions.flat_map(_function),
-            let types: AssocType[] => types.flat_map((one) -> { _print_item(one).pieces }),
-            let both: (Function | AssocType)[] =>
-                both.flat_map((one) -> { _print_item(one).pieces }),
-        };
+        let printed = members.flat_map((one) -> { _print_item(one).pieces });
         Implements {
             interface_type: interface_type,
             target: target,

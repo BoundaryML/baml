@@ -145,7 +145,9 @@ The compiler of a running program keeps nothing between two requests. So when a 
 
 A macro can do what any program can, files and the network included, for as long as it needs: one that never ends hangs the check, as in Rust. The executable is cached, but its answers are not, so a macro runs again on every check. A macro that needs the Rust of its own package runs after all other macros of that package, since the Rust can use what those make.
 
-Code is text in `baml.ast` until a macro looks into it. Then the parser of the compiler answers with its tree (`baml_macros::tree`): directly in a running program (`baml.ast._code_tree`), and otherwise over the standard streams. So the standard input of the `baml` command's macros is not for the macros themselves.
+Code is text in `baml.ast` until a macro looks into it. Then the parser of the compiler answers with its tree (`baml_macros::tree`): directly in a running program, and otherwise by the command that started the program (both `baml.ast._reply`).
+
+A program that the command starts talks to it over its standard input and output. Before any BAML code runs, the runtime moves both to where only it has them (`bex2_runtime::macro_pipe`), so nothing that a macro prints or starts can get in between. A macro has an empty standard input, and what it prints goes to the standard error of the command. When the command ends, so does the program.
 
 The input `SourceFile::text` is then not what the user wrote. `SourceFile::expansion` leads back: **whatever shows a place in a file to a person must use `SourceFile::written_text` and `SourceFile::written_range`.** `check_file` does that for diagnostics.
 

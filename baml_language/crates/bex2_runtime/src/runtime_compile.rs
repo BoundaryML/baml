@@ -818,20 +818,6 @@ fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>
     Some(out)
 }
 
-/// Reads a `string[]`.
-fn read_strings(w: &mut OSWorker, array: Value) -> Vec<String> {
-    let mark = w.root_mark();
-    let r_array = w.push_root(array);
-    let n = unsafe { array_len(array) };
-    let mut out = Vec::new();
-    for i in 0..n {
-        let text = unsafe { array_get(w, w.get_root(r_array), i) };
-        out.extend(unsafe { read_str(text) }.map(str::to_owned));
-    }
-    w.pop_roots_to(mark);
-    out
-}
-
 /// Reads `map<string, Package>` into pairs of `(alias, ThinPtr<PackageObject>)`.
 fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr<PackageObject>)>> {
     let mark = w.root_mark();
@@ -883,7 +869,7 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr
 // `_compile`
 // ============================================================================
 
-/// `reflect.Package._compile(files, packages, programs, answers) -> CompileArtifact
+/// `reflect.Package._compile(files, packages, answers) -> CompileArtifact
 /// throws reflect.errors.CompilationError`. Completes synchronously.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile")]
 pub unsafe extern "C" fn reflect_package_compile(
@@ -893,13 +879,11 @@ pub unsafe extern "C" fn reflect_package_compile(
     let w = unsafe { &mut *worker };
     let mark = w.root_mark();
     // Reading one can move the others.
-    let [files, packages, programs, answers] =
-        [0, 1, 2, 3].map(|at| w.push_root(unsafe { arg_at(argv, at) }));
-    let loaded = read_strings(w, w.get_root(programs));
+    let [files, packages, answers] = [0, 1, 2].map(|at| w.push_root(unsafe { arg_at(argv, at) }));
     let input = read_string_map(w, w.get_root(files)).and_then(|files| {
         let answers = read_string_map(w, w.get_root(answers))?;
         let mounts = read_package_map(w, w.get_root(packages))?;
-        Some((files, MacroRuns { loaded, answers }, mounts))
+        Some((files, MacroRuns { answers }, mounts))
     });
     w.pop_roots_to(mark);
     let Some((files, macros, mounts)) = input else {
@@ -1035,10 +1019,9 @@ fn compile_job(
     });
     let (scion, macro_step) = match ask_compiler(w, hooks, &request) {
         ScionCompileResponse::Ok(scion) => (Some(*scion), None),
-        ScionCompileResponse::Macros(step) => (
-            step.package.map(|package| *package),
-            Some([step.program, step.requests]),
-        ),
+        ScionCompileResponse::Macros(step) => {
+            (Some(*step.package), Some([step.program, step.requests]))
+        }
         ScionCompileResponse::Err(diags) => {
             return Err(diags.into_iter().map(Into::into).collect());
         }
@@ -1114,16 +1097,25 @@ pub unsafe extern "C" fn reflect_package_macro_step(
     }
 }
 
-/// `baml.ast._code_tree(question) -> string? throws never`. Completes synchronously.
-#[unsafe(export_name = "__baml_rust_F_4_baml_1_3_ast_12__ucode_utree")]
-pub unsafe extern "C" fn ast_code_tree(worker: *mut OSWorker, argv: *const Value) -> *mut c_void {
+/// `baml.ast._reply(message) -> string? throws never`. Completes synchronously.
+#[unsafe(export_name = "__baml_rust_F_4_baml_1_3_ast_7__ureply")]
+pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) -> *mut c_void {
     let w = unsafe { &mut *worker };
-    let question = unsafe { read_str(arg_at(argv, 0)) }.map(str::to_owned);
+    let message = unsafe { read_str(arg_at(argv, 0)) }
+        .unwrap_or_default()
+        .to_owned();
+    #[cfg(not(target_family = "wasm"))]
+    let mut reply = crate::macro_pipe::reply(&message);
+    #[cfg(target_family = "wasm")]
+    let mut reply = None;
+    // The compiler of this program answers only questions about code.
+    let question = message.strip_prefix("parse ").map(str::to_owned);
     let hooks = *lock(&COMPILER);
-    let mut tree = None;
-    if let Some((question, hooks)) = question.zip(hooks) {
+    if reply.is_none()
+        && let Some((question, hooks)) = question.zip(hooks)
+    {
         match ask_compiler(w, hooks, &CompilerRequest::Tree(question)) {
-            ScionCompileResponse::Tree(answer) => tree = Some(answer),
+            ScionCompileResponse::Tree(answer) => reply = Some(answer),
             // A web page can leave the compiler out.
             ScionCompileResponse::Err(errors)
                 if errors
@@ -1135,7 +1127,7 @@ pub unsafe extern "C" fn ast_code_tree(worker: *mut OSWorker, argv: *const Value
             }
         }
     }
-    let value = tree.map_or(Value::NULL, |tree| w.alloc_string_val(&tree));
+    let value = reply.map_or(Value::NULL, |reply| w.alloc_string_val(&reply));
     unsafe { baml_native_rt_set_async_fast_result(worker, &raw const value) }
 }
 

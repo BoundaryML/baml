@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::Context as _;
-use baml_db::{CheckedWorld, ProjectDatabase, SourceRoot, SourceRootKind};
+use baml_db::{
+    CheckedWorld, ProjectDatabase, SourceRoot, SourceRootKind,
+    baml_compiler2_hir::package::visible_packages,
+};
 use baml_macros::{Answers, Entry, Host};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -40,7 +43,15 @@ pub(crate) fn expand(db: &mut ProjectDatabase) {
 /// [`expand`], which stops when `is_cancelled`, also in a macro that never ends. The
 /// database is then not fit to be used.
 pub(crate) fn expand_until(db: &mut ProjectDatabase, is_cancelled: &AtomicBool) {
-    let cache = baml_release::baml_home().join("cache").join("macros");
+    let mut cache = baml_release::baml_home().join("cache").join("macros");
+    // Without a folder to keep the programs in, they are made each time.
+    let is_writable = std::fs::create_dir_all(&cache)
+        .and_then(|()| tempfile::tempfile_in(&cache))
+        .is_ok();
+    let temporary = (!is_writable).then(tempfile::tempdir);
+    if let Some(Ok(folder)) = &temporary {
+        cache = folder.path().to_path_buf();
+    }
     let mut processes = Processes {
         cache,
         compiler: compiler_id(),
@@ -119,9 +130,9 @@ impl Host for Processes<'_> {
         key: &str,
     ) -> Result<Program, String> {
         let mut folder = tempfile::Builder::new();
-        let folder = std::fs::create_dir_all(&self.cache)
-            .and_then(|()| folder.prefix(BUILD).tempdir_in(&self.cache))
-            .or_else(|_| tempfile::tempdir())
+        let folder = folder
+            .prefix(BUILD)
+            .tempdir_in(&self.cache)
             .map_err(|error| format!("cannot make a folder: {error}"))?;
         let path = folder
             .path()
@@ -289,9 +300,30 @@ fn write_manifest(db: &ProjectDatabase, root: SourceRoot) -> anyhow::Result<()> 
     manifest.insert("dependencies".to_string(), dependencies.into());
     std::fs::create_dir_all(folder)
         .and_then(|()| std::fs::write(folder.join("baml.toml"), manifest.to_string()))
+        .and_then(|()| match users_lockfile(db, root) {
+            Some(path) => std::fs::copy(path, folder.join("Cargo.lock")).map(drop),
+            None => Ok(()),
+        })
         // What nothing has used for long is removed.
         .and_then(|()| set_used(folder))
         .with_context(|| format!("cannot write to {}", folder.display()))
+}
+
+/// The `Cargo.lock` with the versions that the user has for the Rust libraries of the
+/// package whose macros are in the program at `root`: its own, or that of a project
+/// which uses it.
+fn users_lockfile(db: &ProjectDatabase, root: SourceRoot) -> Option<PathBuf> {
+    let used = root.dependencies(db);
+    let own = used.iter().map(|edge| edge.root);
+    let all = db.source_roots();
+    let users = (all.into_iter()).filter(|other| {
+        let visible = visible_packages(db, *other);
+        *other != root && (used.iter()).any(|edge| visible.contains(&edge.root))
+    });
+    own.chain(users)
+        .filter(|package| package.kind(db) == SourceRootKind::Workspace)
+        .map(|package| rust::home_of(db, package).dir.join("Cargo.lock"))
+        .find(|path| path.is_file())
 }
 
 /// Creates the Rust files of the user's packages that `root` depends on and that

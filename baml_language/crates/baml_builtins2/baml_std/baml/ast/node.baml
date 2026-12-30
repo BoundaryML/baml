@@ -454,15 +454,17 @@ function _codes(code: Code | Code[]) -> Code[] throws never {
     }
 }
 
-/// (internal) What `code` is where `old` was. Only a line can become several.
-function _placed(code: Code, old: Node) -> Node[] throws never {
+/// (internal) What `code` is where `old` was in a node of the kind `owner`. Only a
+/// line can become several.
+function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
     if let same: Node = code {
         if (same._id != 0 && same._id == old._id) {
             return [same];
         }
     }
-    // A block in place of a block keeps its variables to itself.
-    if (old.is_line() && old.kind != "Block") {
+    // A block in place of a block keeps its variables to itself. After a `${`, a
+    // `for` is another one.
+    if (old.is_line() && old.kind != "Block" && owner != "TemplateInterp") {
         if let block: Block = code {
             let lines = block.node().lines().map((n) -> { _fitted(n, old) });
             // The comments before `old` go before the first.
@@ -481,7 +483,15 @@ function _placed(code: Code, old: Node) -> Node[] throws never {
 function _fitted(n: Node, old: Node) -> Node throws never {
     let is_line = old.is_line();
     let parentheses = _parentheses(n, old.part);
-    let fitted = if (old.kind == "Name" && n.kind != "Name") {
+    let is_template = ["Token", "TemplateInterp", "TemplateFor", "TemplateIf"].includes(n.kind);
+    let fitted = if (!is_template && ["parts", "then_parts"].includes(old.part ?? "")) {
+        let value = if (parentheses == null) {
+            n
+        } else {
+            _around(parentheses, "(", "inner", n, ")")
+        };
+        _around("TemplateInterp", "${", "tail", value, "}")
+    } else if (old.kind == "Name" && n.kind != "Name") {
         root.sys.panic(
             `\`${n}\` cannot stand for the name \`${old}\`: replace all of the code that the name is in`,
         )
@@ -663,14 +673,18 @@ function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, cod
             };
         let is_value = at.is_line() && i == codes.length() - 1;
         for (
-            let one in _placed(codes[i], if (is_value) {
-                Node {
-                    ...at,
-                    part: "tail",
-                }
-            } else {
-                at
-            })
+            let one in _placed(
+                codes[i],
+                if (is_value) {
+                    Node {
+                        ...at,
+                        part: "tail",
+                    }
+                } else {
+                    at
+                },
+                n.kind,
+            )
         ) {
             placed.push(one);
         }
@@ -714,7 +728,7 @@ function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, ski
                 root.sys.panic(`\`${n}\` cannot be removed: its value is used`)
             }
         },
-        let code: Code => _placed(code, n),
+        let code: Code => _placed(code, n, owner),
     }
 }
 
@@ -851,37 +865,10 @@ class _Question {
     pieces: _Piece[],
 }
 
-/// (internal) The answer of the compiler to the question `id`. Two tasks can ask at
-/// once, and one that gets the answer of the other asks for it to be sent again.
-function _answer_to(id: int) -> string throws root.errors.Io {
-    let start = `${id} `;
-    let line = root.io.input(null);
-    while (!line.starts_with(start)) {
-        root.io.print(`\n@@baml-macro-again@@${line}\n`);
-        line = root.io.input(null);
-    }
-    line.slice(start.length(), line.length())
-}
-
-/// (internal) The answer of the compiler that this program has, or null without one.
+/// (internal) What the compiler that runs this macro replies to `message`, or null
+/// without one: the `baml` command that started this program, or the compiler in it.
 //rust:async
-rust function _code_tree(question: string) -> string? throws never
-
-/// (internal) The answer to `question`: from the compiler of this program, if it has
-/// one, or else from the `baml` command that runs it.
-function _answer(question: string) -> string throws root.errors.Io | root.errors.ParseError {
-    if let answer: string = _code_tree(question) {
-        return answer;
-    }
-    if (root.env.get("BAML_MACRO") == null) {
-        root.sys.panic(
-            "only a macro can look into code, while the compiler runs it",
-        );
-    }
-    let id = root.random.SystemRandom.get().random_int();
-    root.io.print(`\n@@baml-macro-parse@@${id} ${question}\n`);
-    _answer_to(id)
-}
+rust function _reply(message: string) -> string? throws never
 
 /// (internal) The tree of `pieces`. The program of a macro has no parser: it asks
 /// a compiler.
@@ -892,14 +879,27 @@ function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) 
         wanted: wanted,
         pieces: pieces,
     };
-    let tree = { root.json.decode<_Tree>(_answer(root.json.stringify(question))) } catch (e) {
+    let tree = {
+        let reply: string = _reply(`parse ${root.json.stringify(question)}`) else {
+            root.sys.panic(
+                "only a macro can look into code, while the compiler runs it",
+            )
+        };
+        root.json.decode<_Tree>(reply)
+    } catch (e) {
         _ => root.sys.panic(`the compiler did not answer: ${e}`),
     };
     if let error: string = tree.error {
         root.sys.panic(`\`${_text(pieces)}\` is not ${wanted}: ${error}`);
     }
-    // At random, so no other tree has these numbers, and too small to overflow.
-    let first = (root.random.SystemRandom.get().random_int() >> 2 & (1 << 61) - 1) + 1;
+    // Two trees of the same code have the same numbers, which other trees do not
+    // have. They are too small to overflow.
+    let state = root.hash.DefaultHasher.new();
+    wanted.hash(state);
+    for (let piece in pieces) {
+        `${piece.file}:${piece.at}:${piece.text}`.hash(state);
+    }
+    let first = (state.finish() >> 2 & (1 << 61) - 1) + 1;
     let nodes: Node[] = [];
     for (let i = 0; i < tree.nodes.length(); i += 3) {
         let node = Node {

@@ -597,11 +597,11 @@ fn classify_builtin(
             if ln.namespace().len() == 1
                 && ln.namespace()[0].as_str() == "internal"
                 && matches!(ln.name().as_str(), "_sanitize_text" | "_sanitize_request_header"));
-    let is_code_tree = kind == PackageKind::Language(LangPackage::Baml)
+    let is_ast_reply = kind == PackageKind::Language(LangPackage::Baml)
         && matches!(&lf.key, FuncKey::Free(ln)
             if ln.namespace().len() == 1
                 && ln.namespace()[0].as_str() == "ast"
-                && ln.name().as_str() == "_code_tree");
+                && ln.name().as_str() == "_reply");
     let reflect_free = |names: &[&str]| {
         is_reflect
             && matches!(&lf.key, FuncKey::Free(ln)
@@ -631,7 +631,7 @@ fn classify_builtin(
             Bep092Dispatch::NotBep092
         }
         (_, Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
-        _ if is_trace || is_ai_internal_sanitize || is_code_tree => Bep092Dispatch::RuntimeBuiltin,
+        _ if is_trace || is_ai_internal_sanitize || is_ast_reply => Bep092Dispatch::RuntimeBuiltin,
         _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {

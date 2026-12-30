@@ -235,6 +235,55 @@ test "changed code means what it says" {
     ]);
 }
 
+function starred(text: string) -> string {
+    "*" + text + "*"
+}
+
+/// Puts other code in the places of a template.
+macro function stars(f: baml.ast.Function) -> baml.ast.Item[] {
+    let nothing: baml.ast.Expr[] = [];
+    let first = f.body.map((n) -> {
+        if (n.kind == "TemplateInterp") {
+            let value = n.get("tail")?.to_expr() ?? baml.ast.Expr.new("0");
+            quote { starred($value) }
+        } else if (n.kind == "BacktickString") {
+            n.with("parts", [
+                ...n.list("parts"),
+                quote { [$nothing /* none, */, "end"][0] },
+            ])
+        } else {
+            n
+        }
+    });
+    let looped = f.body.map((n) -> {
+        if (n.kind == "PathExpr") {
+            quote {
+                for (let _ in [1]) {}
+                $n
+            }
+        } else {
+            n
+        }
+    });
+    [
+        f.with_body(quote {
+            if (true) {
+                let _ = 1;
+            }
+            $first + $looped
+        }),
+    ]
+}
+
+#[stars]
+function greets(name: string) -> string {
+    `hello ${name}!`
+}
+
+test "a macro changes the parts of a template" {
+    assert.equal(greets("bob"), "hello *bob*!endhello bob!");
+}
+
 test "a macro makes every kind of declaration" {
     let thing: ThingAlias = Thing.make();
     assert.equal(thing.total(THING_COUNT), 10);

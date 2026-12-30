@@ -44,8 +44,6 @@ pub struct DynamicCompileRequest {
 /// answer each time, until it needs none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct MacroRuns {
-    /// The [`MacroStep::program`] of each that is loaded.
-    pub loaded: Vec<String>,
     /// What each [`MacroStep`] returned, by its program and its requests in a row.
     pub answers: Vec<(String, String)>,
 }
@@ -75,9 +73,8 @@ pub enum CompilerResponse<S> {
 pub struct MacroStep<S> {
     /// Which program this is.
     pub program: String,
-    /// The program, unless it is loaded. It is a package with the mounts of the one
-    /// that is compiled.
-    pub package: Option<S>,
+    /// The program, a package with the mounts of the one that is compiled.
+    pub package: S,
     /// The argument for the entry point of the program.
     pub requests: String,
 }

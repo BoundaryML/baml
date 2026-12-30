@@ -846,8 +846,9 @@ impl<H: Host> Expander<'_, H> {
                             |name| format!("the package `{name}`"),
                         );
                         let path = file.path(db);
+                        let line = file.text(db)[..at].matches('\n').count() + 1;
                         return BuildError::Other(format!(
-                            "{owner} has an error in `{path}`: {message}"
+                            "{owner} has an error in `{path}`, line {line}: {message}"
                         ));
                     }
                     None => return BuildError::Other(message),

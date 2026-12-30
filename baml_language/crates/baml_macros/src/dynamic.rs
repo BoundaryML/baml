@@ -26,7 +26,7 @@ use crate::{
 pub fn respond<S>(
     request: &CompilerRequest,
     opt: OptLevel,
-    emit: impl Fn(CompiledDynamicPackage) -> Result<S, UnitDiagnostic>,
+    emit: impl Fn(CompiledDynamicPackage) -> Result<S, Vec<UnitDiagnostic>>,
 ) -> CompilerResponse<S> {
     match request {
         CompilerRequest::Tree(question) => CompilerResponse::Tree(tree::answer(question)),
@@ -39,7 +39,7 @@ pub fn respond<S>(
 fn compile<S>(
     request: &DynamicCompileRequest,
     opt: OptLevel,
-    emit: &dyn Fn(CompiledDynamicPackage) -> Result<S, UnitDiagnostic>,
+    emit: &dyn Fn(CompiledDynamicPackage) -> Result<S, Vec<UnitDiagnostic>>,
 ) -> Result<CompilerResponse<S>, Vec<UnitDiagnostic>> {
     let mut package = DynamicPackage::load(request)?;
     let (db, linker) = package.parts();
@@ -53,27 +53,28 @@ fn compile<S>(
     if let Some(step) = replay.step {
         return Ok(CompilerResponse::Macros(step));
     }
-    let compiled = emit(package.compile(opt)?).map_err(|error| vec![error])?;
+    let compiled = emit(package.compile(opt)?)?;
     Ok(CompilerResponse::Ok(compiled))
 }
 
 /// Runs macros by looking up what they returned.
 struct Replay<'a, S> {
     linker: DynamicLinker<'a>,
-    emit: &'a dyn Fn(CompiledDynamicPackage) -> Result<S, UnitDiagnostic>,
+    emit: &'a dyn Fn(CompiledDynamicPackage) -> Result<S, Vec<UnitDiagnostic>>,
     runs: &'a MacroRuns,
     /// The first run without an answer.
     step: Option<MacroStep<S>>,
 }
 
-/// A program by its key, with its code when it is not loaded.
-struct Program<S> {
+/// A program by its key. It is not emitted before it has to run, and starts anew for
+/// each run, so that macros keep nothing from one to the next.
+struct Program {
     key: String,
-    package: std::cell::Cell<Option<S>>,
+    package: CompiledDynamicPackage,
 }
 
 impl<S> Host for Replay<'_, S> {
-    type Program = Program<S>;
+    type Program = Program;
 
     /// Each package that is mounted has its place in the program that is running
     /// already, so the macros keep the mounts of the package they are in.
@@ -81,15 +82,8 @@ impl<S> Host for Replay<'_, S> {
         None
     }
 
-    fn kept(&mut self, key: &str) -> Option<Self::Program> {
-        self.runs
-            .loaded
-            .iter()
-            .any(|loaded| loaded == key)
-            .then(|| Program {
-                key: key.to_string(),
-                package: std::cell::Cell::new(None),
-            })
+    fn kept(&mut self, _key: &str) -> Option<Program> {
+        None
     }
 
     fn build(
@@ -98,25 +92,21 @@ impl<S> Host for Replay<'_, S> {
         package: SourceRoot,
         world: &CheckedWorld<'_>,
         key: &str,
-    ) -> Result<Self::Program, String> {
-        let linked = self
+    ) -> Result<Program, String> {
+        let package = self
             .linker
             // It runs once.
             .link(db, package, world, OptLevel::Zero)
-            .and_then(|linked| (self.emit)(linked).map_err(|error| vec![error]))
-            .map_err(|errors| {
-                let errors: Vec<&str> = errors.iter().map(|error| &*error.message).collect();
-                errors.join("; ")
-            })?;
+            .map_err(|errors| message(&errors))?;
         Ok(Program {
             key: key.to_string(),
-            package: std::cell::Cell::new(Some(linked)),
+            package,
         })
     }
 
     fn run(
         &mut self,
-        program: &Self::Program,
+        program: &Program,
         _folder: &Path,
         requests: &str,
     ) -> Result<Answers, String> {
@@ -124,9 +114,10 @@ impl<S> Host for Replay<'_, S> {
         if let Some((_, answer)) = (self.runs.answers.iter()).find(|(other, _)| *other == asked) {
             return Answers::read(answer);
         }
+        let package = (self.emit)(program.package.clone()).map_err(|errors| message(&errors))?;
         self.step = Some(MacroStep {
             program: program.key.clone(),
-            package: program.package.take(),
+            package,
             requests: requests.to_string(),
         });
         Err("it has not run yet".to_string())
@@ -135,4 +126,9 @@ impl<S> Host for Replay<'_, S> {
     fn is_stopped(&self) -> bool {
         self.step.is_some()
     }
+}
+
+fn message(errors: &[UnitDiagnostic]) -> String {
+    let errors: Vec<&str> = errors.iter().map(|error| &*error.message).collect();
+    errors.join("; ")
 }

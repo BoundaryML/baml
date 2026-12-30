@@ -40,49 +40,85 @@ namespace baml.archive:
   function extract
   function read_file
 namespace baml.ast:
-  class AssocType { methods: [with_docs] }
-  class Block { methods: [] }
+  class AssocType { methods: [new, with_name, with_docs, with_bound, with_type] }
+  class Block { methods: [node, lines, all, map, with_lines, rename] }
   class Class { methods: [new, with_name, with_docs, with_generics, with_fields, with_methods, with_implements, with_tags] }
+  type Code
   class Enum { methods: [new, with_name, with_docs, with_variants, with_tags] }
-  class Expr { methods: [new] }
+  class Expr { methods: [new, node] }
   class Field { methods: [new, with_name, with_type, with_docs, with_tags] }
-  class Function { methods: [with_name, with_docs, with_params, with_returns, with_throws, with_body] }
+  class Function { methods: [new, with_name, with_docs, with_params, with_returns, with_throws, with_body] }
   class Generic { methods: [] }
-  class Implements { methods: [with_docs] }
-  class Interface { methods: [with_name, with_docs] }
+  class Implements { methods: [new, with_docs] }
+  class Interface { methods: [new, with_name, with_docs] }
   type Item
-  class Let { methods: [with_name, with_docs, with_value] }
+  type Kind
+  class Let { methods: [new, with_name, with_docs, with_value] }
   class Name { methods: [new] }
+  class Node { methods: [get, list, children, all, is_line, lines, is_call, with_callee, with, with_lines, map, to_expr, to_type, to_block] }
   class Param { methods: [new, with_name, with_type, with_default] }
+  type Part
+  type Splice
   class Tag { methods: [new] }
   class TagArg { methods: [] }
-  class Test { methods: [with_docs, with_body] }
-  class Type { methods: [new] }
-  class TypeAlias { methods: [with_name, with_docs, with_type] }
+  class Test { methods: [new, with_docs, with_body] }
+  class Type { methods: [new, of, node] }
+  class TypeAlias { methods: [new, with_name, with_docs, with_type] }
   class Variant { methods: [new, with_name, with_docs, with_tags] }
+  class _Err { methods: [] }
+  class _Ok { methods: [] }
   class _Output { methods: [] }
   class _Piece { methods: [] }
-  type _Splice
-  function _add
-  function _add_separated
-  function _as_written
-  function _braced
-  function _grouped
+  class _Question { methods: [] }
+  class _Request { methods: [] }
+  class _Tree { methods: [] }
+  function _after
+  function _after_text
+  function _answers
+  function _around
+  function _ask
+  function _code
+  function _codes
+  function _declares
+  function _docs
+  function _end_if_cancelled
+  function _find
+  function _fitted
+  function _function
+  function _generics
+  function _implements
+  function _in_braces
+  function _in_parens
+  function _is_name
+  function _is_open
+  function _list
+  function _made
   function _made_up
+  function _mapped<E>
+  function _message
   function _name
+  function _node_for
+  function _parentheses
+  function _pieces_of
+  function _placed
   function _print
-  function _print_class
-  function _print_docs
-  function _print_function
-  function _print_generics
-  function _print_implements
   function _print_item
-  function _print_tags
-  function _print_type
   function _quote
+  function _rebuilt
+  function _renamed
+  function _reply
+  function _separated
+  function _separator
+  function _serve
+  function _shown
   function _spliced
+  function _start_of_code
+  function _statements
   function _string_literal
+  function _tags
   function _text
+  function _with_all
+  function _write
   function optional
 namespace baml.crypto:
   type Aead

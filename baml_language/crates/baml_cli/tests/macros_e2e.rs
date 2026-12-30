@@ -178,6 +178,40 @@ class C {
 }
 
 #[test]
+fn a_macro_says_what_it_takes_and_returns() {
+    check_reports(
+        r#"macro function none() -> baml.ast.Item[] { [] }
+macro function text(f: string) -> baml.ast.Item[] { [] }
+macro function one(f: baml.ast.Function) -> baml.ast.Function { f }
+macro function sized(f: baml.ast.Function | baml.ast.Class, n: int) -> baml.ast.Item[] { [f] }
+
+#[sized]
+function a() -> int { 1 }
+#[sized 2]
+function b() -> int { 1 }
+"#,
+        &[
+            "1: a macro needs a parameter for the declaration that it is on, like \
+             `f: baml.ast.Function`",
+            "2: the first parameter of a macro is the declaration that it is on, like \
+             `baml.ast.Function`",
+            "3: a macro returns a list of declarations, like `baml.ast.Item[]`",
+            "6: `sized` failed: its package has an error in `baml_src/main.baml`, line 1: a macro \
+             needs a parameter for the declaration that it is on, like `f: baml.ast.Function`",
+            "8: this macro has a syntax error: expected ']', found integer",
+        ],
+    );
+    check_reports(
+        r#"macro function sized(f: baml.ast.Function, n: int) -> baml.ast.Item[] { [f] }
+
+#[sized]
+function a() -> int { 1 }
+"#,
+        &["3: `sized` failed: expected 1 argument(s), got 0"],
+    );
+}
+
+#[test]
 fn a_macro_cannot_use_what_a_macro_changes() {
     check_reports(
         r#"macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
@@ -346,7 +380,7 @@ function f() -> int { 1 }
     fs::write(&main, source.replace("inner.calls", "root.inner.calls")).unwrap();
     let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
     assert!(
-        printed.contains("uses `helper`, which is declared here but not where the macro is"),
+        printed.contains("unresolved name: `root.inner.helper` in the code that this macro made"),
         "{printed}"
     );
 }
@@ -482,6 +516,32 @@ function a() -> int { 1 }
     let output = run(folder.path(), &["check"]);
     assert!(output.status.success(), "{}", text(&output));
     assert!(start.elapsed() < Duration::from_secs(110), "it waited");
+}
+
+/// The programs that a macro starts read and print something else than what it sends
+/// to the command.
+#[cfg(unix)]
+#[test]
+fn what_a_macro_starts_cannot_disturb_it() {
+    let folder = project(
+        r#"macro function starts(f: baml.ast.Function) -> baml.ast.Item[] {
+    baml.sys.subprocess("sh", args = ["-c", "for i in $(seq 3000); do echo .; done"]);
+    baml.sys.shell("cat; echo from the shell");
+    baml.io.println("from the macro");
+    let read = baml.io.input(null);
+    let text = "x".repeat(200000);
+    [f.with_body(quote { $text.length() + $read.length() })]
+}
+
+#[starts]
+function main() -> int { 1 }
+"#,
+    );
+    let output = run(folder.path(), &["run", "main"]);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(printed.trim(), "200000", "{shown}");
+    assert!(shown.contains("from the macro\n"), "{shown}");
 }
 
 #[cfg(unix)]
@@ -754,11 +814,8 @@ function empty() -> OrderPatch {
     editor.set_text(&wrong.replace("\"none\"", "null"));
     editor.shows(&[]);
     editor.set_text(&wrong.replace("#[patch]", "#[match_all]"));
-    editor.shows(&[
-        "11: unresolved type: OrderPatch",
-        "12: unresolved type: OrderPatch",
-        "6: there is no macro `match_all`",
-    ]);
+    // It is the reason that `OrderPatch` is missing.
+    editor.shows(&["6: there is no macro `match_all`"]);
 }
 
 #[test]
@@ -773,7 +830,7 @@ fn the_editor_stops_macros_that_never_end() {
         "#[ticks]\nfunction a() -> int { 1 }",
         "function a() -> int { x }",
     ));
-    editor.shows(&["9: unresolved name: x"]);
+    editor.shows(&["9: unresolved name: `x`"]);
     ticks_end(&ticks);
     editor.set_text(source);
     ticks_start(&ticks);

@@ -434,9 +434,12 @@ function _run_macros(program: Package | _MacroError, requests: string) -> string
 function _macro_error(error: unknown) -> _MacroError throws never {
     match (error) {
         // It ended this program too.
-        let end: baml.panics.Cancelled | baml.panics.Exit => throw end,
-        let panic: baml.panics.UserPanic => _MacroError { Err: panic.message },
-        _ => _MacroError { Err: `${error}` },
+        let end: baml.panics.Exit => throw end,
+        baml.panics.Cancelled => baml.ast._end_if_cancelled(),
+        _ => {},
+    }
+    _MacroError {
+        Err: baml.ast._message(error),
     }
 }
 
@@ -496,43 +499,37 @@ class Package {
         // The macros take time, and someone else can change these meanwhile.
         let files = { ...files };
         let packages = { ...packages };
-        // The programs of its macros. One that cannot start is its error.
-        let programs: map<string, Package | _MacroError> = {};
         let answers: map<string, string> = {};
         while (true) {
             // The compiler keeps nothing between two calls. It gets as far as the
             // next run of macros that `answers` does not have.
-            let artifact = Package._compile(files, packages, programs.keys().collect(), answers);
+            let artifact = Package._compile(files, packages, answers);
             let step: string[] = Package._macro_step(artifact) else {
                 return Package._finish(artifact, packages);
             };
-            let program = programs.get(step[0]) ?? {
-                {
-                    let started: Package | _MacroError = Package._finish(artifact, packages);
-                    started
-                } catch_all_panics (e) {
-                    _ => _macro_error(e),
-                }
+            // One that cannot start is its error.
+            let program = {
+                let started: Package | _MacroError = Package._finish(artifact, packages);
+                started
+            } catch_all_panics (e) {
+                _ => _macro_error(e),
             };
-            programs.set(step[0], program);
             answers.set(step[0] + step[1], _run_macros(program, step[1]));
         }
     }
 
     /// (internal) The compiler's output for `files`, whose macros returned `answers`
-    /// so far, each by the name of its program and the argument in a row. `programs`
-    /// are the names of those that have started.
+    /// so far, each by the name of its program and the argument in a row.
     //rust:async
     rust function _compile(
         files: map<string, string>,
         packages: map<string, Package>,
-        programs: string[],
         answers: map<string, string>,
     ) -> CompileArtifact throws root.errors.CompilationError
 
     /// (internal) The name of a program of macros to run before the rest can be
     /// compiled, and the argument for it, or `null` when `artifact` is the package.
-    /// `artifact` has the program when `_compile` was not given its name.
+    /// `artifact` is the program then.
     //rust:allow_object_writes
     rust function _macro_step(artifact: CompileArtifact) -> string[]? throws never
 

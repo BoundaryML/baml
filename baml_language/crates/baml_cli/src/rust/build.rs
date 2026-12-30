@@ -50,7 +50,7 @@ pub(crate) fn build(
     // Two builds of one program write the same crate and lockfiles. Cargo locks
     // only what it compiles.
     let files = lock(home)?;
-    let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
+    let versions = project_lockfile(&cargo, home, &manifest, &config.rust)?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
         RustDirs::of(home).versions()
@@ -441,12 +441,12 @@ fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
     manifest: &HomeManifest,
-    locked: bool,
+    options: &RustOptions,
 ) -> Result<String> {
     if manifest.generated.is_empty() {
-        return lock_without_rust(cargo, home, locked);
+        return lock_without_rust(cargo, home, options);
     }
-    complete_lockfile(cargo, home, locked)?;
+    complete_lockfile(cargo, home, options.locked)?;
     read(&home.join(CARGO_LOCK))
 }
 
@@ -478,7 +478,7 @@ fn lock_program(
 
 /// The `Cargo.lock` of a project that has no Rust, but uses packages that do.
 /// Cargo cannot write it, because there is no `Cargo.toml` for it.
-fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String> {
+fn lock_without_rust(cargo: &Cargo, home: &Path, options: &RustOptions) -> Result<String> {
     let path = home.join(CARGO_LOCK);
     let before = if path.is_file() {
         read(&path)?
@@ -489,6 +489,20 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
     copy_lockfile(&before, &versions)?;
     complete_lockfile(cargo, &versions, false)?;
     let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);
+    let locked = options.locked;
+    if options.for_macros {
+        // The lockfile is a copy of the one that the user has.
+        let added = added_libraries(&before, &after)?;
+        if locked && !added.is_empty() {
+            bail!(
+                "`--locked` is set, and the macros need Rust libraries that are not in the \
+                 {CARGO_LOCK} of the project: {}",
+                added.join(", ")
+            );
+        }
+        write_inside(home, &path, &after)?;
+        return Ok(after);
+    }
     if home.join(CARGO_TOML).is_file() {
         // The lockfile is of something else, so baml leaves it alone. It still
         // has to have every library for `--locked`.

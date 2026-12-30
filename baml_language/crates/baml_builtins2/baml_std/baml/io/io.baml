@@ -13,11 +13,6 @@
 //rust:async
 rust "std_io" function input(prompt: string?) -> string throws root.errors.Io
 
-/// (internal) Reads the input ahead of `input` from here on, and ends this process,
-/// whatever it does, when the input ends.
-//rust:async
-rust "std_io" function _end_with_input() -> null throws never
-
 /// Write `s` to stdout with no trailing newline. Flushes immediately so the
 /// bytes are visible before the next sysop or await suspends the thread.
 ///

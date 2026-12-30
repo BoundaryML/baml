@@ -520,14 +520,6 @@ fn run_stdio_loop(
     }
 
     runtime.close_session(stdio_session);
-    // A macro can run forever, and would go on without the server.
-    let (stopped, is_stopped) = std::sync::mpsc::channel::<()>();
-    runtime
-        .owner()
-        .post(OwnerEvent::Call(Box::new(move |state| {
-            state.stop_macros(move || drop(stopped));
-        })));
-    let _ = is_stopped.recv_timeout(Duration::from_secs(2));
 
     if abnormal_exit {
         // Lifecycle rule: `exit` before a completed shutdown is an abnormal

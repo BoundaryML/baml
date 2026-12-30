@@ -125,7 +125,8 @@ pub struct Executors {
     pub diagnostics: Arc<dyn Executor>,
     /// Diagnostics of roots that use macros. Never hold a snapshot, and can
     /// take seconds: on the diagnostics lane, a job with a snapshot would wait
-    /// for them, and every mutation for that job.
+    /// for them, and every mutation for that job. A macro that never ends holds
+    /// its worker until its root is edited, so other roots need others.
     pub macros: Arc<dyn Executor>,
     /// Filesystem jobs (discovery walks, disk reloads). Never hold a
     /// snapshot, so a stall here can delay freshness but never a mutation.
@@ -149,12 +150,12 @@ impl Executors {
     }
 
     /// The native default: a request pool sized to the machine, one
-    /// diagnostics worker, one for macros, and two filesystem workers.
+    /// diagnostics worker, a pool for macros, and two filesystem workers.
     pub fn native_default() -> Self {
         Self {
             requests: Arc::new(ThreadPool::new(ThreadPool::default_size())),
             diagnostics: Arc::new(ThreadPool::new(1)),
-            macros: Arc::new(ThreadPool::new(1)),
+            macros: Arc::new(ThreadPool::new(ThreadPool::default_size())),
             io: Arc::new(ThreadPool::new(2)),
         }
     }

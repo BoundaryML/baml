@@ -1850,7 +1850,7 @@ fn runs_natively(
                     baml_db::LangPackage::Baml => matches!(&lf.key, FuncKey::Free(ln)
                         if ln.namespace().len() == 1
                             && ln.namespace()[0].as_str() == "ast"
-                            && ln.name().as_str() == "_code_tree"),
+                            && ln.name().as_str() == "_reply"),
                     baml_db::LangPackage::Ai => match &lf.key {
                         FuncKey::Free(ln) => {
                             ln.namespace().len() == 1

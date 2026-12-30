@@ -227,6 +227,59 @@ test "a macro is not a function of the package" {
     assert.equal(package.functions().keys().collect(), ["root.one"]);
 }
 
+test "macros keep nothing for the next ones" {
+    let source = `
+        const SEEN: string[] = [];
+        macro function counts(f: baml.ast.Function) -> baml.ast.Item[] {
+            SEEN.push("x");
+            let seen = SEEN.length();
+            let body = f.body;
+            [f.with_body(quote { $body + $seen.to_string() })]
+        }
+        #[counts]
+        #[counts]
+        function main() -> string { "" }
+    `;
+    assert.equal(run(source), "11");
+}
+
+test "a package can have any name" {
+    let item = reflect.Package.compile({
+        "main.baml": "macro function same(f: baml.ast.Function) -> baml.ast.Item[] { [f] }",
+    });
+    let source = `
+        #[item.same]
+        function main() -> string { "ok" }
+    `;
+    assert.equal(run(source, packages = { "item": item }), "ok");
+}
+
+test "a macro that fails in an odd way stops only itself" {
+    let found = errors(`
+        class Odd {
+            n: int,
+            implements baml.ToString {
+                function to_string(self) -> string throws never { baml.sys.panic("no text") }
+            }
+        }
+        macro function odd(f: baml.ast.Function) -> baml.ast.Item[] { throw Odd { n: 1 } }
+        macro function cancels(f: baml.ast.Function) -> baml.ast.Item[] {
+            let task = spawn { baml.sys.sleep(baml.time.Duration.from_seconds(5)); 1 };
+            task.cancel();
+            let _ = await task;
+            [f]
+        }
+        macro function same(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
+        #[same]
+        function a() -> int { 1 }
+        #[odd]
+        function b() -> int { 1 }
+        #[cancels]
+        function c() -> int { 1 }
+    `);
+    assert.equal(found.length(), 2);
+}
+
 test "many are compiled at once" {
     let source = (n: int) -> string throws never { `
         macro function plus(f: baml.ast.Function, n: int) -> baml.ast.Item[] {

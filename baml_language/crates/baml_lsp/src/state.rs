@@ -465,14 +465,6 @@ impl GlobalState {
         self.macros = Some(expander);
     }
 
-    /// Stops the macros that are running, and calls `done` when they have.
-    pub fn stop_macros(&mut self, done: impl FnOnce() + Send + 'static) {
-        for root in self.root_state.values_mut() {
-            root.diagnostics_pass = None;
-        }
-        self.macros_executor().spawn_job(Box::new(done));
-    }
-
     pub(crate) fn macro_expander(&self) -> Option<&MacroExpander> {
         self.macros.as_ref()
     }
