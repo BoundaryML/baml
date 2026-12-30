@@ -1342,10 +1342,6 @@ struct InferenceContext<'db> {
     /// the overlap aliases.
     wf_scope_env:
         std::cell::OnceCell<rustc_hash::FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>>,
-    /// The pattern-reachability oracle's pre-folded alias map, built once
-    /// per inference on first use (TIR's `normalized_overlap_aliases`).
-    overlap_aliases:
-        std::cell::OnceCell<std::collections::HashMap<baml_type::DeclName, baml_type::Ty>>,
     /// A binding's runtime operand can be reached by more than one inference
     /// road (for example the claim and body passes over a catch arm). Its
     /// expression effects and diagnostics must still be inferred once.
@@ -1412,7 +1408,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            overlap_aliases: std::cell::OnceCell::new(),
             wf_scope_env: std::cell::OnceCell::new(),
             validated_runtime_operands: rustc_hash::FxHashSet::default(),
             result: WorkingResult::default(),
