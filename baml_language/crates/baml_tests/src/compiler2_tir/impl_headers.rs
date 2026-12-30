@@ -305,3 +305,27 @@ function f(x: A | B<int>) -> string throws never { x.conv() }
     assert_eq!(messages.len(), 1, "{messages:#?}");
     assert!(messages[0].starts_with("E0007"), "{messages:#?}");
 }
+
+#[test]
+fn a_parameter_bound_naming_self_is_judged_where_the_interface_is_implemented() {
+    let source = |other: &str| {
+        format!(
+            r#"
+interface Cmp<T> {{ function cmp(self, other: T) -> bool throws never }}
+interface Only<U extends Cmp<Self>> {{ function only(self, other: U) -> bool throws never }}
+class C {{
+    implements Cmp<C> {{ function cmp(self, other: C) -> bool throws never {{ true }} }}
+    implements Only<{other}> {{ function only(self, other: {other}) -> bool throws never {{ true }} }}
+}}
+function call<T extends Only<{other}>>(x: T, other: {other}) -> bool throws never {{ x.only(other) }}
+"#
+        )
+    };
+    assert_eq!(messages(&source("C")), [] as [String; 0]);
+    let rejected = messages(&source("int"));
+    assert_eq!(rejected.len(), 1, "{rejected:#?}");
+    assert!(
+        rejected[0].contains("expected Cmp<C>, got int"),
+        "{rejected:#?}"
+    );
+}
