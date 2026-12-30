@@ -561,11 +561,18 @@ fn every_stdlib_panic_and_error_class_is_in_the_table() {
 
     let missing: Vec<&String> = declared.iter().filter(|c| !listed.contains(c)).collect();
     let stale: Vec<&String> = listed.iter().filter(|c| !declared.contains(c)).collect();
+    let repeated: Vec<&String> = listed
+        .iter()
+        .enumerate()
+        .filter(|&(index, class)| listed[..index].contains(class))
+        .map(|(_, class)| class)
+        .collect();
     assert!(
-        missing.is_empty() && stale.is_empty(),
+        missing.is_empty() && stale.is_empty() && repeated.is_empty(),
         "`PANIC_AND_ERROR_CLASSES` in `baml_compiler2_mir/src/bcu/lower.rs` does not match the stdlib\n\
          stdlib classes missing from the table: {missing:?}\n\
-         table entries with no stdlib class: {stale:?}"
+         table entries with no stdlib class: {stale:?}\n\
+         classes listed more than once: {repeated:?}"
     );
 }
 
