@@ -134,9 +134,6 @@ impl InferenceContext<'_> {
     }
 
     pub(super) fn validate_runtime_type_operand(&mut self, body: &ExprBody, operand: ExprId) {
-        if !self.validated_runtime_operands.insert(operand) {
-            return;
-        }
         let got = self.infer_expr(body, operand, &Expectation::None);
         // A diagnosed operand stays quiet. Nothing else is exempt: an
         // `unknown` must be narrowed to a type with `match` or `is` before it

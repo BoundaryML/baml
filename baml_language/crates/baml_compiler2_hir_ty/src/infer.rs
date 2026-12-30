@@ -1273,10 +1273,6 @@ struct InferenceContext<'db> {
     /// overlap oracle's alias map enumerates its package plus the
     /// dependency closure).
     owner_file: baml_base::SourceFile,
-    /// A binding's runtime operand can be reached by more than one inference
-    /// road (for example the claim and body passes over a catch arm). Its
-    /// expression effects and diagnostics must still be inferred once.
-    validated_runtime_operands: FxHashSet<ExprId>,
     result: WorkingResult<'db>,
 }
 
@@ -1341,7 +1337,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            validated_runtime_operands: FxHashSet::default(),
             result: WorkingResult::default(),
         }
     }
