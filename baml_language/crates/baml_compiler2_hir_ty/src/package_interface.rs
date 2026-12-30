@@ -1310,7 +1310,7 @@ fn external_target<'db>(
     }
 }
 
-fn exported_field_attrs(
+pub(crate) fn exported_field_attrs(
     tags: &crate::tags::StdlibFieldTags,
     docstring: Option<&str>,
 ) -> ExportedFieldAttrs {
@@ -1321,6 +1321,7 @@ fn exported_field_attrs(
         json_rename: tags.json_rename.clone(),
         json_flatten: tags.json_flatten,
         json_fallback: tags.json_fallback,
+        skip: tags.skip,
     }
 }
 
@@ -1471,12 +1472,14 @@ fn exported_function<'db>(
     } else {
         None
     };
+    let callable = baml_compiler2_hir::loc::DeclRef::Source(func_loc);
     ExportedFunction {
         name: name.clone(),
         docstring: func_data.docstring.clone(),
         params,
         return_type: crate::impls::reduce_ground_projections_plain(db, &sig.ret, 8),
         callable_throws,
+        default_throws: crate::callable::callable_default_throws(db, callable).clone(),
         generic_param_bounds: plain_bounds(&own_generic_params, &all_bounds),
         generic_params: own_generic_params,
         builtin_kind,
@@ -1487,6 +1490,8 @@ fn exported_function<'db>(
             ExternalLinkability::Linkable
         },
         is_language_internal: func_data.metadata.is_language_internal,
+        is_tagged_template_tag: func_data.is_tagged_template_tag,
+        unknown_throws_param: crate::callable::callable_unknown_throws_param(db, callable).cloned(),
         origin: map_function_origin(func_data.metadata.origin),
         inline,
     }

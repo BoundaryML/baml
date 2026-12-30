@@ -810,6 +810,9 @@ enum TaggedTagIssue {
     NotAFunction,
     NotMarked,
     BadBodyParam,
+    /// A parameter after `body` has no default. A template passes only
+    /// `body`, so the call could not be made.
+    RequiredParam(usize),
 }
 
 /// What the lowering→inference ingestion does with a written `_` hole.
@@ -1153,7 +1156,7 @@ enum PendingDiag<'db> {
     TaggedTagInvalid {
         at: ExprId,
         name: baml_type::Name,
-        func: Option<baml_compiler2_hir::loc::FunctionLoc<'db>>,
+        func: Option<FunctionRef<'db>>,
         kind: TaggedTagIssue,
     },
     /// E0147: a written `_` in an expression-position type argument.
@@ -1645,6 +1648,9 @@ enum PendingDiag<'db> {
     },
     TagArgNotConstant {
         expr: ExprId,
+        /// The constant of a served package whose value the interface does
+        /// not carry, when that is the reason.
+        unread: Option<baml_type::DeclName>,
     },
 }
 
@@ -2579,10 +2585,15 @@ fn infer_body_impl<'db>(
                         ctx.infer_expr(arena, *expr_id, &Expectation::None);
                     }
                 }
-                if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
-                    ty.has_error()
-                }) {
-                    ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });
+                if let Err(crate::tags::NotConstant { unread }) =
+                    crate::tags::const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
+                        ty.has_error()
+                    })
+                {
+                    ctx.report(PendingDiag::TagArgNotConstant {
+                        expr: *expr_id,
+                        unread,
+                    });
                 }
             }
             ctx.check_tag_values(arena);
@@ -3808,14 +3819,11 @@ impl<'db> InferenceContext<'db> {
                     let (result, template_params) = match resolved.kind() {
                         InferTy::Function { params, ret, .. } => {
                             let func = match self.result.member_resolutions.get(tag) {
-                                Some(MemberResolution::Free {
-                                    func: DeclRef::Source(func),
-                                }) => Some(*func),
+                                Some(MemberResolution::Free { func }) => Some(*func),
                                 _ => None,
                             };
                             let is_tagged = func.is_some_and(|func| {
-                                baml_compiler2_hir::item_data::function_data(self.db, func)
-                                    .is_tagged_template_tag
+                                crate::callable::callable_is_tagged_template_tag(self.db, func)
                             });
                             let body_param_ok = params.first().is_some_and(|param| {
                                 param.name.as_ref().is_some_and(|n| n.as_str() == "body")
@@ -3846,6 +3854,17 @@ impl<'db> InferenceContext<'db> {
                                 });
                                 (Ty::error(), FxHashMap::default())
                             } else {
+                                let required = params.iter().skip(1).position(|param| {
+                                    param.mode == baml_type::FunctionParamMode::Required
+                                });
+                                if let Some(index) = required {
+                                    self.report(PendingDiag::TaggedTagInvalid {
+                                        at: *tag,
+                                        name: tag_name,
+                                        func,
+                                        kind: TaggedTagIssue::RequiredParam(index + 1),
+                                    });
+                                }
                                 let mut template_params = FxHashMap::default();
                                 if let Some(first) = params.first()
                                     && let InferTy::Function {
@@ -9084,27 +9103,16 @@ impl<'db> InferenceContext<'db> {
             [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
         ) && self.lower.resolve_type(head, prefix).is_none()
             && self.lower.resolve_value(head, prefix).is_some();
-        if static_only && self.class_method_takes_self(class, member) {
+        if static_only
+            && self
+                .class_method_ref(class, member)
+                .is_some_and(|method| crate::callable::callable_takes_self(self.db, method))
+        {
             return None;
         }
-        let inherent = match class {
-            DeclRef::Source(class) => self.source_class_static_value(
-                class,
-                pinned.clone(),
-                member,
-                own,
-                anchor,
-                record_at,
-            ),
-            DeclRef::External(class) => self.extern_class_static_value(
-                class,
-                pinned.clone(),
-                member,
-                own,
-                anchor,
-                record_at,
-            ),
-        };
+        let inherent = self.class_method_ref(class, member).map(|method| {
+            self.inherent_static_value(method, pinned.clone(), member, own, anchor, record_at)
+        });
         if inherent.is_some() {
             return inherent;
         }
@@ -9117,8 +9125,12 @@ impl<'db> InferenceContext<'db> {
         self.class_impl_static_value(class, pinned, member, own, anchor, record_at)
     }
 
-    /// Whether inherent method `member` on `class` takes a `self` receiver.
-    fn class_method_takes_self(&self, class: ClassRef<'db>, member: &baml_type::Name) -> bool {
+    /// The inherent method `member` that `class` declares.
+    fn class_method_ref(
+        &self,
+        class: ClassRef<'db>,
+        member: &baml_type::Name,
+    ) -> Option<FunctionRef<'db>> {
         match class {
             DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
                 .methods
@@ -9127,123 +9139,62 @@ impl<'db> InferenceContext<'db> {
                 .find(|&method| {
                     baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
                 })
-                .is_some_and(|method| {
-                    function_signature(self.db, method)
-                        .params
-                        .first()
-                        .is_some_and(|p| p.name.as_str() == "self")
-                }),
-            DeclRef::External(class) => extern_class_method(self.db, class.head(self.db), member)
-                .is_some_and(|method| {
-                    extern_function_row(self.db, method)
-                        .params
-                        .first()
-                        .is_some_and(|p| p.name.as_deref() == Some("self"))
-                }),
+                .map(DeclRef::Source),
+            DeclRef::External(class) => {
+                extern_class_method(self.db, class.head(self.db), member).map(DeclRef::External)
+            }
         }
     }
 
-    /// The inherent tier of [`Self::class_static_value`] for a class served
-    /// from its package's interface: the method's exported row.
-    fn extern_class_static_value(
+    /// The inherent tier of [`Self::class_static_value`]: `method` of the
+    /// class, unbound.
+    fn inherent_static_value(
         &mut self,
-        class: crate::extern_loc::ExternClassLoc<'db>,
+        method: FunctionRef<'db>,
         pinned: Option<Vec<Ty>>,
         member: &baml_type::Name,
         own: OwnArgs,
         anchor: ExprId,
         record_at: Option<ExprId>,
-    ) -> Option<Ty> {
-        let method = extern_class_method(self.db, class.head(self.db), member)?;
-        let callable = DeclRef::External(method);
-        let row = extern_function_row(self.db, method);
-        let frame = callable_generic_frame(self.db, callable).params;
-        let position = if self.is_reflect_package_function_lookup(callable) {
+    ) -> Ty {
+        let frame = callable_generic_frame(self.db, method);
+        let position = if self.is_reflect_package_function_lookup(method) {
             crate::lower::TypePosition::ExtractionContract
         } else {
             crate::lower::TypePosition::Existential
         };
-        let (instantiation, own_offset) = match (own, pinned) {
-            (OwnArgs::Call(call), Some(owner_args)) => {
-                let own_args = self.instantiation_args_at_offset(
-                    call,
-                    0,
-                    &row.generic_params,
-                    Some(member),
-                    position,
-                );
-                let own_offset = owner_args.len();
-                let mut instantiation = owner_args;
-                instantiation.extend(own_args);
-                (instantiation, own_offset)
-            }
-            (OwnArgs::CallSkip(call, skip), Some(owner_args)) => {
-                let own_args = self.instantiation_args_at_offset(
-                    call,
-                    skip,
-                    &row.generic_params,
-                    Some(member),
-                    position,
-                );
-                let own_offset = owner_args.len();
-                let mut instantiation = owner_args;
-                instantiation.extend(own_args);
-                (instantiation, own_offset)
-            }
-            (OwnArgs::Call(call), None) => {
-                let instantiation =
-                    self.instantiation_args_at(call, &frame, Some(member), position);
-                (instantiation, 0)
-            }
-            (OwnArgs::CallSkip(call, skip), None) => {
-                let instantiation =
-                    self.instantiation_args_at_offset(call, skip, &frame, Some(member), position);
-                (instantiation, 0)
-            }
-            (OwnArgs::Fresh, Some(mut owner_args)) => {
-                owner_args.extend(
-                    row.generic_params
-                        .iter()
-                        .map(|param| self.fresh_required_arg(param, anchor)),
-                );
-                let offset = owner_args.len() - row.generic_params.len();
-                (owner_args, offset)
-            }
-            (OwnArgs::Fresh, None) => (
-                frame
-                    .iter()
-                    .map(|param| self.fresh_required_arg(param, anchor))
-                    .collect(),
-                0,
-            ),
-        };
-        let instantiation = if let Some((call, skip)) = own.call_with_skip() {
-            let instantiation =
+        // An unbound/static class method supplies the whole declared frame at
+        // the call site: owner params first, then function params (TIR's
+        // `UnboundMethod` rule). An alias-qualified class already pins the
+        // owner prefix, so only the method suffix remains writable.
+        let own_offset = if pinned.is_some() { frame.own_start } else { 0 };
+        let mut instantiation = pinned.unwrap_or_default();
+        instantiation.extend(self.own_instantiation_with_bounds(
+            own,
+            &frame.params[own_offset..],
+            member,
+            anchor,
+            position,
+        ));
+        if let Some((call, skip)) = own.call_with_skip() {
+            instantiation =
                 self.write_call_type_args_with_skip(call, &instantiation, own_offset, skip);
-            self.register_callable_instantiation(callable, &instantiation, anchor);
-            instantiation
-        } else {
-            if !instantiation.is_empty() {
-                // As for a source static method value: the whole frame
-                // rides with the value.
-                self.write_call_type_args(anchor, &instantiation, 0);
-            }
-            instantiation
-        };
+        } else if !instantiation.is_empty() {
+            // A static method VALUE has no receiver and no call site: its
+            // whole frame (owner prefix included) rides with the value.
+            self.write_call_type_args(anchor, &instantiation, 0);
+        }
+        self.register_callable_instantiation(method, &instantiation, anchor);
         if let Some(record_at) = record_at {
             self.write_member_resolution(
                 record_at,
                 MemberResolution::Method {
-                    callee: MethodCallee::Inherent(callable),
+                    callee: MethodCallee::Inherent(method),
                     receiver: Receiver::Unbound,
                 },
             );
         }
-        Some(instantiate_callable_signature(
-            self.db,
-            callable,
-            &instantiation,
-        ))
+        instantiate_callable_signature(self.db, method, &instantiation)
     }
 
     /// The impl tier of [`Self::class_static_value`]: `C.item` /
@@ -9387,94 +9338,6 @@ impl<'db> InferenceContext<'db> {
             anchor,
             record_at,
         )
-    }
-
-    fn source_class_static_value(
-        &mut self,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
-        pinned: Option<Vec<Ty>>,
-        member: &baml_type::Name,
-        own: OwnArgs,
-        anchor: ExprId,
-        record_at: Option<ExprId>,
-    ) -> Option<Ty> {
-        let method = baml_compiler2_hir::item_data::class_data(self.db, class)
-            .methods
-            .iter()
-            .copied()
-            .find(|&method| {
-                baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
-            })?;
-        let signature = function_signature(self.db, method);
-        let frame = crate::lower::class_generic_frame(self.db, class);
-        let position = if self.is_reflect_package_function_lookup(DeclRef::Source(method)) {
-            crate::lower::TypePosition::ExtractionContract
-        } else {
-            crate::lower::TypePosition::Existential
-        };
-        // An unbound/static class method supplies the whole declared frame at
-        // the call site: owner params first, then function params (TIR's
-        // `UnboundMethod` rule). An alias-qualified class already pins the
-        // owner prefix, so only the method suffix remains writable.
-        let (instantiation, own_offset) = match pinned {
-            Some(owner_args) => {
-                let own_params = &signature.generic_params[frame.len()..];
-                let mut instantiation = owner_args;
-                instantiation.extend(
-                    self.own_instantiation_with_bounds(own, own_params, member, anchor, position),
-                );
-                (instantiation, frame.len())
-            }
-            None => (
-                self.own_instantiation_with_bounds(
-                    own,
-                    &signature.generic_params,
-                    member,
-                    anchor,
-                    position,
-                ),
-                0,
-            ),
-        };
-        if let Some((call, skip)) = own.call_with_skip() {
-            let instantiation =
-                self.write_call_type_args_with_skip(call, &instantiation, own_offset, skip);
-            self.register_callable_instantiation(DeclRef::Source(method), &instantiation, anchor);
-            if let Some(record_at) = record_at {
-                self.write_member_resolution(
-                    record_at,
-                    MemberResolution::Method {
-                        callee: MethodCallee::Inherent(DeclRef::Source(method)),
-                        receiver: Receiver::Unbound,
-                    },
-                );
-            }
-            return Some(instantiate_callable_signature(
-                self.db,
-                DeclRef::Source(method),
-                &instantiation,
-            ));
-        }
-        self.register_callable_instantiation(DeclRef::Source(method), &instantiation, anchor);
-        if !instantiation.is_empty() {
-            // A static method VALUE has no receiver and no call site: its
-            // whole frame (owner prefix included) rides with the value.
-            self.write_call_type_args(anchor, &instantiation, 0);
-        }
-        if let Some(record_at) = record_at {
-            self.write_member_resolution(
-                record_at,
-                MemberResolution::Method {
-                    callee: MethodCallee::Inherent(DeclRef::Source(method)),
-                    receiver: Receiver::Unbound,
-                },
-            );
-        }
-        Some(instantiate_callable_signature(
-            self.db,
-            DeclRef::Source(method),
-            &instantiation,
-        ))
     }
 
     /// TIER: an enum variant value (`Shape.Rectangle`) - the singleton
@@ -13874,8 +13737,8 @@ impl<'db> InferenceContext<'db> {
 
     /// The function-typed parameter whose WRITTEN `throws unknown` is where
     /// the `unknown` thrown by calling `callee` enters: a parameter of the
-    /// enclosing function called directly, or a parameter of the source
-    /// function `callee` names. An omitted clause is an effect variable
+    /// enclosing function called directly, or a parameter of the function
+    /// `callee` names. An omitted clause is an effect variable
     /// solved per call, never `unknown`, so only a written one matches; a
     /// parameter typed through an alias is skipped because an alias body
     /// must keep its clause. Asked while the walk is at the call, where the
@@ -13884,15 +13747,6 @@ impl<'db> InferenceContext<'db> {
         &self,
         callee: ExprId,
     ) -> Option<crate::diagnostics::UnknownThrowsParam> {
-        fn writes_unknown_throws(ty: &baml_type::Ty) -> bool {
-            match ty {
-                baml_type::Ty::Function { throws, .. } => {
-                    matches!(**throws, baml_type::Ty::Unknown)
-                }
-                baml_type::Ty::Union(members) => members.iter().any(writes_unknown_throws),
-                _ => false,
-            }
-        }
         if let Some(PathResolution::Local(binding)) = self.path_resolution(callee)
             && let BindingKind::Parameter(index) = binding.kind
             && Some(binding.scope) == self.owner_scope
@@ -13912,26 +13766,11 @@ impl<'db> InferenceContext<'db> {
         // Its parameter is named only when the callee's own inference traced
         // every `unknown` it throws to that parameter: an unused parameter
         // that writes `throws unknown` is not where the effect enters.
-        let DeclRef::Source(function) = self.result.callee_resolution(callee)?.callable(self.db)?
-        else {
-            return None;
-        };
-        let traced = infer_function_body(self.db, function)
-            .unknown_throws_param
-            .as_ref()?;
-        let param = callable_signature(self.db, DeclRef::Source(function))
-            .params
-            .iter()
-            .find(|param| {
-                param.name.as_ref() == Some(traced) && writes_unknown_throws(&param.ty)
-            })?;
+        let function = self.result.callee_resolution(callee)?.callable(self.db)?;
+        let param = crate::callable::callable_unknown_throws_param(self.db, function)?;
         Some(crate::diagnostics::UnknownThrowsParam {
-            param: param.name.clone()?,
-            callee: Some(
-                baml_compiler2_hir::item_data::function_data(self.db, function)
-                    .name
-                    .clone(),
-            ),
+            param: param.clone(),
+            callee: Some(crate::callable::callable_display_name(self.db, function).clone()),
         })
     }
 
@@ -15097,14 +14936,36 @@ impl<'db> InferenceContext<'db> {
                                     "the first parameter must be `body: (...) -> baml.TaggedString`",
                                 ),
                             ),
+                            TaggedTagIssue::RequiredParam(index) => (
+                                TirTypeError::TaggedTagRequiredParam {
+                                    name,
+                                    param: func
+                                        .and_then(|func| {
+                                            callable_signature(self.db, func)
+                                                .params
+                                                .get(index)?
+                                                .name
+                                                .clone()
+                                        })
+                                        .unwrap_or_else(|| {
+                                            baml_type::Name::new(format!("#{}", index + 1))
+                                        }),
+                                },
+                                Some("every parameter after `body` must have a default"),
+                            ),
                         };
+                        // A served package's tag has no location to point at.
                         let related = match (func, note) {
-                            (Some(func), Some(note)) => vec![crate::diagnostics::RelatedNote::new(
-                                crate::diagnostics::RelatedLocation::Item(
-                                    baml_compiler2_hir::contributions::Definition::Function(func),
-                                ),
-                                note,
-                            )],
+                            (Some(DeclRef::Source(func)), Some(note)) => {
+                                vec![crate::diagnostics::RelatedNote::new(
+                                    crate::diagnostics::RelatedLocation::Item(
+                                        baml_compiler2_hir::contributions::Definition::Function(
+                                            func,
+                                        ),
+                                    ),
+                                    note,
+                                )]
+                            }
                             _ => Vec::new(),
                         };
                         diags.push(TirDiagnostic {
@@ -16105,9 +15966,9 @@ impl<'db> InferenceContext<'db> {
                         });
                         continue;
                     }
-                    PendingDiag::TagArgNotConstant { expr } => {
+                    PendingDiag::TagArgNotConstant { expr, unread } => {
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::TagArgNotConstant,
+                            error: TirTypeError::TagArgNotConstant { unread },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),

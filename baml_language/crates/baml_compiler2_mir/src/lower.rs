@@ -6399,94 +6399,66 @@ impl<'db> LoweringContext<'_, 'db> {
         segments: &[baml_compiler2_ast::TemplateSegment],
         dest: Place,
     ) -> Lowered<()> {
-        // ── Resolve the tag function. TIR (M4d.3) already validated it is a
-        //    //baml:tagged_string fn whose first param is
-        //    `body: (...) -> baml.TaggedString`; resolve again for its callee
-        //    + signature (the body-lambda param names/types). ──
-        let tag_span_start = self
-            .source_map
-            .as_ref()
-            .map(|sm| sm.expr_span(tag).start())
-            .unwrap_or_default();
-        // Prefer the resolution TIR recorded for the tag expression. A qualified
-        // tag like `ai.prompt` is a multi-segment path whose `func_loc`
-        // lives in `resolutions` (`infer_multi_segment_path`); resolving only
-        // the bare last segment (`prompt`) in the user's scope would miss it.
-        // Fall back to bare-name resolution for unqualified, in-file tags.
-        let tag_func_loc = self
+        // ── The tag function TIR recorded for the tag expression. It already
+        //    validated that it is a //baml:tagged_string fn whose first param
+        //    is `body: (...) -> baml.TaggedString`. ──
+        let Some(tag_callee) = self
             .tir_resolution(tag)
-            .and_then(|r| resolution_func_loc(r))
-            .or_else(|| {
-                let tag_name = match &self.body.exprs[tag] {
-                    AstExpr::Path(segs) => segs.last().cloned(),
-                    _ => None,
-                };
-                match tag_name.as_ref().map(|n| {
-                    resolve_name_at_in_scope(
-                        self.db,
-                        self.file,
-                        tag_span_start,
-                        n,
-                        self.scope_func_name.as_ref(),
-                    )
-                }) {
-                    Some(
-                        ResolvedName::Item(Definition::Function(fl))
-                        | ResolvedName::Builtin(Definition::Function(fl)),
-                    ) => Some(fl),
-                    _ => None,
-                }
-            });
-        let Some(tag_func_loc) = tag_func_loc else {
+            .and_then(|resolution| resolution.callable(self.db))
+        else {
             // Unreachable in well-typed programs (TIR rejects non-function
             // tags); guard so codegen never proceeds on a malformed tag.
             return Err(
                 self.internal_error("tagged-template tag did not resolve to a function", expr_id)
             );
         };
-        let tag_callee = DeclRef::Source(tag_func_loc);
 
         // ── Body-lambda params + closure type from the tag's `body` param. ──
-        let tag_sig = baml_compiler2_hir::signature::function_signature(self.db, tag_func_loc);
-        let tag_pkg_info = file_package(self.db, tag_func_loc.file(self.db));
-        let tag_pkg_items = package_items(self.db, tag_pkg_info.root);
-        let mut body_params: Vec<(Name, RuntimeTy)> = Vec::new();
-        let closure_ty = match tag_sig.params.first().map(|p| &*p.ty) {
-            Some(
-                body_te @ baml_compiler2_ast::TypeExpr {
-                    kind: baml_compiler2_ast::TypeExprKind::Function { params, .. },
-                    ..
-                },
-            ) => {
-                for (i, p) in params.iter().enumerate() {
-                    let name = p
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| Name::new(format!("__arg{i}")));
-                    let tir_ty = lower_expr_in_scope(
-                        self.db,
-                        &p.ty,
-                        tag_pkg_items,
-                        &tag_pkg_info.namespace_path,
-                        &[],
-                        &FxHashMap::default(),
-                        None,
-                    );
-                    body_params.push((name, self.runtime().convert(&tir_ty)));
-                }
-                let tir_ty = lower_expr_in_scope(
-                    self.db,
-                    body_te,
-                    tag_pkg_items,
-                    &tag_pkg_info.namespace_path,
-                    &[],
-                    &FxHashMap::default(),
-                    None,
-                );
-                self.runtime().convert(&tir_ty)
-            }
-            _ => RuntimeTy::Null,
+        // The checker accepts only a tag whose frame is all effects of its
+        // callback parameters: a tag with type parameters of its own needs
+        // explicit arguments, which a template cannot write. No effect is
+        // kept for a template's closure, and every other parameter is
+        // omitted, so each slot is `never`.
+        let frame = callable_generic_frame(self.db, tag_callee).params;
+        if !frame
+            .iter()
+            .all(|param| baml_type::is_synthetic_effect_param(param.name()))
+        {
+            return Err(self.internal_error(
+                "a tagged-template tag with a type parameter the template does not determine",
+                expr_id,
+            ));
+        }
+        let frame_tys = vec![Tir2Ty::Never; frame.len()];
+        let declared =
+            &baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee).params;
+        let closure = declared
+            .first()
+            .map(|param| baml_type::substitute_params(&param.ty, &frame, &frame_tys));
+        let Some(
+            closure @ Tir2Ty::Function {
+                params: closure_params,
+                ..
+            },
+        ) = &closure
+        else {
+            return Err(self.internal_error(
+                "tagged-template tag has no function-typed `body` parameter",
+                expr_id,
+            ));
         };
+        let body_params: Vec<(Name, RuntimeTy)> = closure_params
+            .iter()
+            .enumerate()
+            .map(|(i, param)| {
+                let name = param
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| Name::new(format!("__arg{i}")));
+                (name, self.runtime().convert(&param.ty))
+            })
+            .collect();
+        let closure_ty = self.runtime().convert(closure);
 
         // ── Static segment layout (text + interp only) → fixed-array fast path
         //    (M4e.1a). `None` ⇒ a `${for}`/`${if}` block is present, so the
@@ -6498,41 +6470,17 @@ impl<'db> LoweringContext<'_, 'db> {
         let closure_op =
             self.build_tagged_body_closure(expr_id, body, &body_params, closure_ty, static_layout)?;
 
-        // ── Emit `tag(closure)` → dest. The result is the template's value. ──
-        // The checker accepts only a tag whose frame is the effect of its
-        // `body` parameter (a tag with type parameters of its own needs
-        // explicit arguments, which a template cannot write); that effect is
-        // the body closure's.
-        let frame = callable_generic_frame(self.db, tag_callee).params;
-        let body_throws =
-            match baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
-                .params
-                .first()
-                .map(|param| &param.ty)
-            {
-                Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
-                _ => None,
-            };
-        let closure_throws =
-            match crate::dispatch::operand_ty(self.interner, self.builder.declared(), &closure_op)
-                .map(Tir2Ty::from)
-            {
-                Some(Tir2Ty::Function { throws, .. }) => *throws,
-                _ => Tir2Ty::Never,
-            };
-        let mut frame_tys = Vec::with_capacity(frame.len());
-        for param in frame.iter() {
-            if body_throws.as_ref() != Some(&Tir2Ty::TypeVar(param.clone())) {
-                return Err(self.internal_error(
-                    "a tagged-template tag with a type parameter the template does not determine",
-                    expr_id,
-                ));
-            }
-            frame_tys.push(closure_throws.clone());
-        }
+        // ── Emit `tag(closure)` → dest, every parameter after `body` left to
+        //    its default. The result is the template's value. ──
         let mut args = self.emit_frame_type_arg_ops(&frame_tys);
         let ntypeargs = args.len();
         args.push(closure_op);
+        args.extend(
+            declared
+                .iter()
+                .skip(1)
+                .map(|_| Operand::Constant(Constant::OmittedArg)),
+        );
         let tag_callee_id = self.interner.intern_func(tag_callee);
         let callee = Operand::Constant(Constant::Function(tag_callee_id));
         let target = self.builder.create_block();

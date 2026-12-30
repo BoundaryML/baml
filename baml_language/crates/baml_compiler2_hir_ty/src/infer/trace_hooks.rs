@@ -243,15 +243,14 @@ fn checked_declaration<'db>(
     // callable's body throws type. This synthetic call omits every optional
     // argument, so their effects must also satisfy the hook's `throws never`.
     let mut default_effect = None;
-    if let Some(DeclRef::Source(hook)) = hook {
-        let defaults = super::infer_body(db, BodyOwnerId::ParameterDefaults(hook));
+    if let Some(hook) = hook {
         let type_args = context
             .result
             .call_plans
             .get(&call)
             .map_or(&[][..], |plan| plan.type_args.as_slice());
         let throws = crate::lower::substitute_params(
-            &crate::impls::interned_ty(&defaults.throws),
+            &crate::impls::interned_ty(crate::callable::callable_default_throws(db, hook)),
             type_args,
         );
         context.record_throw(call, &throws);

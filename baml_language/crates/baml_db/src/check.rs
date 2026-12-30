@@ -1685,9 +1685,9 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::NullCoalesceWithNull { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::NullableMemberAccess { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::TaggedTagNotAFunction { .. } => DiagnosticId::NotCallable,
-        TirTypeError::TaggedTagNotMarked { .. } | TirTypeError::TaggedTagBadBodyParam { .. } => {
-            DiagnosticId::TypeMismatch
-        }
+        TirTypeError::TaggedTagNotMarked { .. }
+        | TirTypeError::TaggedTagBadBodyParam { .. }
+        | TirTypeError::TaggedTagRequiredParam { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::InterpolatedValueMaybeNull { .. }
         | TirTypeError::RoleMarkerInUntaggedTemplate { .. }
         | TirTypeError::OutputFormatNotCalled => DiagnosticId::TypeMismatch,
@@ -1750,7 +1750,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::TagGenericClassNotAllowed { .. }
         | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
         TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
-        TirTypeError::TagArgNotConstant => DiagnosticId::InvalidAttributeArg,
+        TirTypeError::TagArgNotConstant { .. } => DiagnosticId::InvalidAttributeArg,
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,

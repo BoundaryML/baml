@@ -1061,6 +1061,12 @@ pub enum TirTypeError {
     TaggedTagBadBodyParam {
         name: Name,
     },
+    /// BEP-049 §10: a `//baml:tagged_string` tag has a parameter after `body`
+    /// with no default, which a template has no way to pass.
+    TaggedTagRequiredParam {
+        name: Name,
+        param: Name,
+    },
     /// BEP-049 §11: an untagged `${expr}` interpolates a nullable value. The
     /// implicit `.to_string()` can't run on a possibly-null value; the user
     /// must coalesce (`${x ?? "…"}`) or unwrap first.
@@ -1556,8 +1562,12 @@ pub enum TirTypeError {
         tag: DeclName,
         member: Option<Name>,
     },
-    /// Tag argument expression is not a compile-time constant.
-    TagArgNotConstant,
+    /// Tag argument expression is not a compile-time constant, or reads
+    /// `unread`, a constant of a compiled package, whose value the package's
+    /// interface does not carry.
+    TagArgNotConstant {
+        unread: Option<DeclName>,
+    },
     /// `@json.flatten` or `@json.fallback` on a field that is not
     /// `map<string, json>`.
     JsonRestFieldType {
@@ -2676,6 +2686,10 @@ impl TirTypeError {
                     f,
                     "the first parameter of tagged-string function `{name}` must be `body: (...) -> baml.TaggedString`"
                 ),
+                TirTypeError::TaggedTagRequiredParam { name, param } => write!(
+                    f,
+                    "`{name}` cannot be used as a tagged-template tag: a template passes only `body`, and parameter `{param}` has no default"
+                ),
                 // A value that is only ever `null` has nothing to coalesce:
                 // it is a unit expression, written for its effect.
                 TirTypeError::InterpolatedValueMaybeNull { ty: Ty::Null } => write!(
@@ -3342,9 +3356,16 @@ impl TirTypeError {
                     }
                     None => write!(f, "duplicate tag `{}`", tag.spell(vp)),
                 },
-                TirTypeError::TagArgNotConstant => {
+                TirTypeError::TagArgNotConstant { unread: None } => {
                     write!(f, "tag arguments must be compile-time constants")
                 }
+                TirTypeError::TagArgNotConstant {
+                    unread: Some(constant),
+                } => write!(
+                    f,
+                    "`{}` cannot be used in a tag argument: it comes from a compiled package, which does not carry the values of its constants; write the value here instead",
+                    constant.spell(vp)
+                ),
                 TirTypeError::JsonAttributeSkipped { field } => write!(
                     f,
                     "`@sap.Skip` leaves `{field}` out of JSON, which its `@baml.json` role needs"

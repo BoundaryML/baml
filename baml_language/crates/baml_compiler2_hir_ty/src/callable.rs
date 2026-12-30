@@ -217,6 +217,86 @@ pub fn callable_throws_of<'db>(
     }
 }
 
+/// What evaluating the callable's default expressions for omitted arguments
+/// can throw, over its whole generic frame ([`callable_generic_frame`]):
+/// `never` when no parameter has a default. [`callable_throws_of`] does not
+/// count it.
+pub fn callable_default_throws<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'db>,
+) -> &'db baml_type::Ty {
+    match callable {
+        DeclRef::Source(function) => {
+            let has_default = function_signature_ty(db, function)
+                .params
+                .iter()
+                .any(|param| param.mode == baml_type::FunctionParamMode::Optional);
+            if !has_default {
+                return &baml_type::Ty::Never;
+            }
+            &crate::infer::infer_body(
+                db,
+                baml_compiler2_hir::body::BodyOwnerId::ParameterDefaults(function),
+            )
+            .throws
+        }
+        DeclRef::External(function) => &extern_function_row(db, function).default_throws,
+    }
+}
+
+/// Whether `//baml:tagged_string` marks the callable, so it can be the tag of
+/// a tagged template.
+pub fn callable_is_tagged_template_tag(
+    db: &dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'_>,
+) -> bool {
+    match callable {
+        DeclRef::Source(function) => {
+            baml_compiler2_hir::item_data::function_data(db, function).is_tagged_template_tag
+        }
+        DeclRef::External(function) => extern_function_row(db, function).is_tagged_template_tag,
+    }
+}
+
+/// The parameter whose written `throws unknown` is where every `unknown` in
+/// the callable's inferred effect comes from. A parameter that writes it but
+/// is not the origin (an unused one) is never named.
+pub fn callable_unknown_throws_param<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'db>,
+) -> Option<&'db Name> {
+    fn writes_unknown_throws(ty: &baml_type::Ty) -> bool {
+        match ty {
+            baml_type::Ty::Function { throws, .. } => matches!(**throws, baml_type::Ty::Unknown),
+            baml_type::Ty::Union(members) => members.iter().any(writes_unknown_throws),
+            _ => false,
+        }
+    }
+    match callable {
+        DeclRef::Source(function) => {
+            // Only a parameter that writes the clause can be the answer, so a
+            // function without one costs its caller no body inference.
+            let mut candidates = function_signature_ty(db, function)
+                .params
+                .iter()
+                .filter(|param| writes_unknown_throws(&param.ty))
+                .filter_map(|param| param.name.as_ref())
+                .peekable();
+            candidates.peek()?;
+            let traced = crate::infer::infer_body(
+                db,
+                baml_compiler2_hir::body::BodyOwnerId::Function(function),
+            )
+            .unknown_throws_param
+            .as_ref()?;
+            candidates.find(|name| *name == traced)
+        }
+        DeclRef::External(function) => extern_function_row(db, function)
+            .unknown_throws_param
+            .as_ref(),
+    }
+}
+
 /// Whether the callable declares a `self` receiver — an instance method
 /// rather than a static one. The receiver is an ordinary first parameter
 /// named `self` (there is no separate receiver slot), so this is the whole

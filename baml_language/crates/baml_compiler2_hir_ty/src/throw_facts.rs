@@ -13,13 +13,13 @@ use baml_base::{Name, PathOrigin};
 use baml_compiler2_ast::{AstSourceMap, BodyNode, Expr, ExprBody, Literal};
 use baml_compiler2_hir::{
     contributions::Definition,
-    package::{PackageItems, PathHead, path_head_for},
+    package::{PathHead, path_head_for},
 };
 use baml_type::{Ty, throw_facts::FunctionThrowFacts};
 
 use crate::{
-    lower::qualify_def,
-    package_interface::{ThrowFact, throw_set_key},
+    lower::{LowerCtx, ResolvedTypeDefinition, qualify_def},
+    package_interface::{ExportedType, ThrowFact, throw_set_key},
 };
 
 /// Per-file extraction output, memoized by reference with `PartialEq` for
@@ -59,9 +59,6 @@ pub fn file_throw_facts(
         return FileThrowFacts(facts);
     }
 
-    let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_info.root);
-    let func_ns = pkg_info.namespace_path;
-
     // Class methods, interface default methods, and `implements`-block
     // methods are not top-level solver entries under their own names.
     let mut member_ids = std::collections::HashSet::new();
@@ -98,14 +95,8 @@ pub fn file_throw_facts(
         let short_name = &func_data.name;
         let key = function_key(db, func_loc, short_name);
 
-        let (direct, has_declared_contract) = extract_direct_and_declared(
-            db,
-            pkg_items,
-            &func_ns,
-            func_loc,
-            &func_data.type_refs,
-            &func_data.params,
-        );
+        let (direct, has_declared_contract) =
+            extract_direct_and_declared(db, func_loc, &func_data.type_refs, &func_data.params);
 
         let body = baml_compiler2_hir::body::function_body(db, func_loc);
         let call_edges =
@@ -135,8 +126,6 @@ pub fn file_throw_facts(
 
             let (direct, has_declared_contract) = extract_direct_and_declared(
                 db,
-                pkg_items,
-                &func_ns,
                 func_loc,
                 &method_data.type_refs,
                 &method_data.params,
@@ -175,8 +164,6 @@ pub fn file_throw_facts(
 /// which differ only in which item supplies `params`.
 fn extract_direct_and_declared<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    pkg_items: &PackageItems<'db>,
-    ns_context: &[Name],
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
     type_refs: &baml_compiler2_hir::type_ref::TypeRefStore,
     params: &[baml_compiler2_hir::item_data::FunctionParamData],
@@ -207,7 +194,7 @@ fn extract_direct_and_declared<'db>(
         declared
     } else if let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() {
         let param_types = lower_param_types(&scope_ctx(), type_refs, params);
-        collect_direct_throws(db, pkg_items, ns_context, func_loc, expr_body, &param_types)
+        collect_direct_throws(db, func_loc, expr_body, &param_types)
     } else {
         BTreeSet::new()
     };
@@ -227,13 +214,18 @@ fn function_key<'db>(
 
 pub fn collect_direct_throws<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    pkg_items: &PackageItems<'db>,
-    ns_context: &[Name],
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
     body: &ExprBody,
     param_types: &[(Name, Ty)],
 ) -> BTreeSet<ThrowFact> {
     let mut facts = BTreeSet::new();
+    let file = func_loc.file(db);
+    let ctx = crate::lower::lower_ctx_for_file(db, file);
+    let package = baml_compiler2_hir::file_package::file_package(db, file);
+    let resolve = |origin: PathOrigin, segments: &[Name]| {
+        let head = path_head_for(db, package.root, &package.namespace_path, origin, segments);
+        resolve_path_to_ty(db, &ctx, head, segments)
+    };
     let catch_arm_bodies = collect_catch_arm_bodies(body);
     // Rethrow detection is scoped by source span (a `throw e` rethrows only
     // inside the `catch (e)` arm that binds it), so fetch the span-bearing
@@ -258,14 +250,7 @@ pub fn collect_direct_throws<'db>(
             },
         };
         if !is_catch_rethrow(value, body, source_map.as_ref(), &catch_arm_bodies) {
-            facts.insert(throw_fact_from_expr(
-                db,
-                pkg_items,
-                ns_context,
-                param_types,
-                value,
-                body,
-            ));
+            facts.insert(throw_fact_from_expr(&resolve, param_types, value, body));
         }
     }
 
@@ -340,12 +325,10 @@ pub fn collect_call_targets(body: &ExprBody) -> BTreeSet<Name> {
     targets
 }
 
-/// Convert a thrown expression to a `Ty` directly, using `pkg_items` to resolve
+/// Convert a thrown expression to a `Ty` directly, using `resolve` to resolve
 /// paths to their actual types (enum variants, classes, etc).
-fn throw_fact_from_expr<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_items: &PackageItems<'db>,
-    ns_context: &[Name],
+fn throw_fact_from_expr(
+    resolve: &dyn Fn(PathOrigin, &[Name]) -> Option<Ty>,
     param_types: &[(Name, Ty)],
     expr_id: baml_compiler2_ast::ExprId,
     body: &ExprBody,
@@ -364,15 +347,15 @@ fn throw_fact_from_expr<'db>(
             {
                 Some(ty.clone())
             } else {
-                resolve_path_to_ty(db, pkg_items, ns_context, path.origin(), path)
+                resolve(path.origin(), path)
             }
         }
-        Expr::MemberAccess { .. } => expr_to_path(expr_id, body).and_then(|segments| {
-            resolve_path_to_ty(db, pkg_items, ns_context, PathOrigin::Written, &segments)
-        }),
+        Expr::MemberAccess { .. } => {
+            expr_to_path(expr_id, body).and_then(|segments| resolve(PathOrigin::Written, &segments))
+        }
         Expr::Object {
             type_name: path, ..
-        } => resolve_path_to_ty(db, pkg_items, ns_context, path.origin(), path.segments()),
+        } => resolve(path.origin(), path.segments()),
         _ => None,
     };
     // This lightweight, cycle-avoiding pass can't statically name every thrown
@@ -398,69 +381,53 @@ fn rewrite_self_target(target: &Name, class_name: &Name) -> Name {
 
 /// Resolve a path like `["Status", "HttpError"]` or `["ns", "Status", "HttpError"]`
 /// or `["Status"]` to a `Ty`, or `None` when the path names nothing this pass
-/// can see (or names a non-type definition).
-fn resolve_path_to_ty<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_items: &PackageItems<'db>,
-    ns_context: &[Name],
-    origin: PathOrigin,
+/// can see (or names a non-type definition). A type of another package resolves
+/// alike whether the package is checked from source or served from its interface.
+fn resolve_path_to_ty(
+    db: &dyn baml_compiler2_hir::Db,
+    ctx: &LowerCtx<'_>,
+    head: PathHead,
     segments: &[Name],
 ) -> Option<Ty> {
-    let head = path_head_for(db, pkg_items.root, ns_context, origin, segments);
     // Try treating the last segment as an enum variant and the prefix as
     // the enum path (e.g. `Status.HttpError` or `root.Status.Failed`).
     if let [enum_path @ .., variant] = segments
         && !enum_path.is_empty()
-        && let Some(def @ Definition::Enum(_)) =
-            lookup_type_in_scope(db, pkg_items, ns_context, head, enum_path)
+        && let Some(Ty::Enum(qtn)) = named_type(db, ctx, head, enum_path)
     {
-        let enum_name = enum_path.last().expect("enum_path is non-empty");
-        let qtn = qualify_def(db, def, enum_name);
         return Some(Ty::EnumVariant(qtn, variant.clone()));
     }
 
     // Otherwise resolve the full path as a type.
-    let name = segments.last().expect("segments is non-empty");
-    let def = lookup_type_in_scope(db, pkg_items, ns_context, head, segments)?;
-    match def {
-        Definition::Class(_) => Some(Ty::Class(qualify_def(db, def, name), Box::new([]))),
-        Definition::Enum(_) => Some(Ty::Enum(qualify_def(db, def, name))),
-        Definition::TypeAlias(_) => Some(Ty::TypeAlias(qualify_def(db, def, name))),
-        // `lookup_type_in_scope` searches the type namespace, so these are
-        // unreachable for its results; either way they are not nameable as a
-        // thrown type. Spelled out rather than wildcarded so a new
-        // `Definition` variant has to be classified here.
-        Definition::Interface(_) | Definition::Function(_) | Definition::Let(_) => None,
-    }
+    named_type(db, ctx, head, segments)
 }
 
-/// The type `path` names, read from `head`, by the rule declaration path
-/// lowering applies (`LowerCtx::resolve_type`), so throw-set recovery
-/// resolves a path identically whether it appears as an enum-variant prefix
-/// or a plain type: a bare name is an item of the namespace it is written in
-/// (`ns_context`) and nothing else; a `Package` head reads the rest of the
-/// path as `<namespaces>.<Item>` in that package — `root.` in this one.
-fn lookup_type_in_scope<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_items: &PackageItems<'db>,
-    ns_context: &[Name],
+/// The class, enum or alias `path` names, without arguments.
+fn named_type(
+    db: &dyn baml_compiler2_hir::Db,
+    ctx: &LowerCtx<'_>,
     head: PathHead,
     path: &[Name],
-) -> Option<Definition<'db>> {
-    if let PathHead::Package(package) | PathHead::Lang(package) = head
-        && let Some((type_name, namespace)) = path[1..].split_last()
-    {
-        let items = if package == pkg_items.root {
-            pkg_items
-        } else {
-            baml_compiler2_hir::package::package_items(db, package)
-        };
-        return items.lookup_type(namespace, type_name);
+) -> Option<Ty> {
+    let name = path.last().expect("a type path is non-empty");
+    match ctx.resolve_type(head, path)? {
+        ResolvedTypeDefinition::Source(def) => match def {
+            Definition::Class(_) => Some(Ty::Class(qualify_def(db, def, name), Box::new([]))),
+            Definition::Enum(_) => Some(Ty::Enum(qualify_def(db, def, name))),
+            Definition::TypeAlias(_) => Some(Ty::TypeAlias(qualify_def(db, def, name))),
+            // `resolve_type` searches the type namespace, so a function or a
+            // binding is unreachable here; an interface is not nameable as a
+            // thrown type. Spelled out rather than wildcarded so a new
+            // `Definition` variant has to be classified here.
+            Definition::Interface(_) | Definition::Function(_) | Definition::Let(_) => None,
+        },
+        ResolvedTypeDefinition::Exported(exported) => match *exported {
+            ExportedType::Class { qtn, .. } => Some(Ty::Class(qtn, Box::new([]))),
+            ExportedType::Enum { qtn, .. } => Some(Ty::Enum(qtn)),
+            ExportedType::TypeAlias { qtn, .. } => Some(Ty::TypeAlias(qtn)),
+            ExportedType::Interface { .. } => None,
+        },
     }
-    let [type_name] = path else {
-        return None;
-    };
-    pkg_items.lookup_type(ns_context, type_name)
 }
 
 /// Collect, for each `catch` clause binding, the `(binding-name, arm-body-expr)`

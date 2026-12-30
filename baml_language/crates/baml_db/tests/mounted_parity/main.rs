@@ -28,6 +28,7 @@ use baml_db::{
 };
 
 mod methods;
+mod tags;
 
 static STDLIB: LazyLock<BTreeMap<String, Vec<u8>>> = LazyLock::new(|| {
     let mut db = ProjectDatabase::new();

@@ -5,6 +5,8 @@
 //! override the attributes never reach, a key held by the wrong field, or a
 //! union whose members can't be told apart by their tags.
 
+use std::borrow::Cow;
+
 use baml_base::{Literal, Name, SourceRoot};
 use baml_compiler2_hir::loc::{ClassLoc, DeclRef};
 use baml_type::{
@@ -15,7 +17,9 @@ use text_size::TextRange;
 
 use crate::{
     diagnostics::TirTypeError,
-    tags::{StdlibFieldTags, checked_class_tags, stdlib_class_tags, stdlib_field_tags},
+    extern_loc::{ClassRef, extern_class_row},
+    package_interface::{ExportedFieldAttrs, exported_field_attrs},
+    tags::{checked_class_tags, stdlib_class_tags, stdlib_field_tags},
 };
 
 /// The interface each class or enum in `package` overrides, by its name and
@@ -90,18 +94,7 @@ pub fn class_errors<'db>(
     let source_map = baml_compiler2_hir::item_data::class_source_map(db, class);
     let checked = checked_class_tags(db, class);
     let class_st = stdlib_class_tags(db, &checked.class_tags);
-    let fields: Vec<(Name, Ty, StdlibFieldTags)> = crate::lower::resolve_class_fields(db, class)
-        .iter()
-        .enumerate()
-        .map(|(idx, (name, ty))| {
-            let st = checked
-                .field_tags
-                .get(idx)
-                .map(|tags| stdlib_field_tags(db, tags))
-                .unwrap_or_default();
-            (name.clone(), ty.clone(), st)
-        })
-        .collect();
+    let fields = class_json_fields(db, DeclRef::Source(class));
     let mut errors = Vec::new();
 
     let mut held_rest = false;
@@ -198,7 +191,7 @@ pub fn class_errors<'db>(
     errors
 }
 
-fn rest_attribute(attrs: &StdlibFieldTags) -> &'static str {
+fn rest_attribute(attrs: &ExportedFieldAttrs) -> &'static str {
     if attrs.json_fallback {
         "@baml.json.Fallback"
     } else {
@@ -349,31 +342,28 @@ fn members_of(
     }
 }
 
-/// The class `ty` names, with what the union check needs to know about it: a
-/// class from another package is taken at its word.
-fn source_fields(
-    db: &dyn baml_compiler2_hir::Db,
-    head: &DeclName,
-) -> Option<Vec<(Name, Ty, StdlibFieldTags)>> {
-    match crate::layout::class_ref_of(db, head)? {
+/// The fields of `class`, each with its attributes, wherever it is declared.
+fn class_json_fields<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+) -> Cow<'db, [(Name, Ty, ExportedFieldAttrs)]> {
+    match class {
         DeclRef::Source(class) => {
             let checked = checked_class_tags(db, class);
-            Some(
-                crate::lower::resolve_class_fields(db, class)
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (name, ty))| {
-                        let st = checked
-                            .field_tags
-                            .get(idx)
-                            .map(|tags| stdlib_field_tags(db, tags))
-                            .unwrap_or_default();
-                        (name.clone(), ty.clone(), st)
-                    })
-                    .collect(),
-            )
+            crate::lower::resolve_class_fields(db, class)
+                .iter()
+                .enumerate()
+                .map(|(idx, (name, ty))| {
+                    let tags = checked
+                        .field_tags
+                        .get(idx)
+                        .map(|tags| stdlib_field_tags(db, tags))
+                        .unwrap_or_default();
+                    (name.clone(), ty.clone(), exported_field_attrs(&tags, None))
+                })
+                .collect()
         }
-        DeclRef::External(_) => None,
+        DeclRef::External(class) => Cow::Borrowed(extern_class_row(db, class).body.fields()),
     }
 }
 
@@ -381,7 +371,7 @@ fn source_fields(
 /// aliased names.
 fn literals(
     db: &dyn baml_compiler2_hir::Db,
-    fields: &[(Name, Ty, StdlibFieldTags)],
+    fields: &[(Name, Ty, ExportedFieldAttrs)],
     aliased: bool,
 ) -> Vec<(String, Literal)> {
     fields
@@ -426,10 +416,11 @@ fn tag_error(
                 untagged.push(member);
             }
             Ty::Class(head, _) => {
-                // A class this check can't see is taken at its word.
-                let Some(fields) = source_fields(db, head) else {
+                // A name that resolves to no class was already reported.
+                let Some(class) = crate::layout::class_ref_of(db, head) else {
                     continue;
                 };
+                let fields = class_json_fields(db, class);
                 let is_fallback = fields.iter().any(|(_, _, attrs)| attrs.json_fallback);
                 if is_fallback && fallback.is_none() {
                     fallback = Some((head.clone(), literals(db, &fields, aliased)));

@@ -845,26 +845,38 @@ fn match_tag_args(
 /// of constants.
 ///
 /// Expressions that already recorded an inference error sentinel (or
-/// `Expr::Missing`) return `true` so we do not stack a secondary
+/// `Expr::Missing`) are accepted so we do not stack a secondary
 /// `TagArgNotConstant` on top of an unresolved-name or syntax error.
-pub(crate) fn is_const_tag_expr<'db, T>(
+pub(crate) fn const_tag_expr<'db, T>(
     db: &'db dyn baml_compiler2_hir::Db,
     body: &ExprBody,
     expr_id: ExprId,
     inference: &InferenceResult<'db, T>,
     is_error_ty: impl Copy + Fn(&T) -> bool,
-) -> bool {
-    let mut active_lets = FxHashSet::default();
-    let mut validated_lets = FxHashSet::default();
-    is_const_tag_expr_inner(
-        db,
-        body,
-        expr_id,
-        inference,
-        is_error_ty,
-        &mut active_lets,
-        &mut validated_lets,
-    )
+) -> Result<(), NotConstant> {
+    let mut lets = ConstLets::default();
+    if is_const_tag_expr_inner(db, body, expr_id, inference, is_error_ty, &mut lets) {
+        Ok(())
+    } else {
+        Err(NotConstant {
+            unread: lets.unread,
+        })
+    }
+}
+
+/// Why a tag argument is refused: it reads `unread`, a constant whose value
+/// its package's interface does not carry, or else it is not constant at all.
+pub(crate) struct NotConstant {
+    pub(crate) unread: Option<DeclName>,
+}
+
+/// The top-level bindings one [`const_tag_expr`] walk has met.
+#[derive(Default)]
+struct ConstLets<'db> {
+    active: FxHashSet<LetLoc<'db>>,
+    validated: FxHashSet<LetLoc<'db>>,
+    /// The walk stops at the first binding it cannot read.
+    unread: Option<DeclName>,
 }
 
 fn is_const_tag_expr_inner<'db, T>(
@@ -873,8 +885,7 @@ fn is_const_tag_expr_inner<'db, T>(
     expr_id: ExprId,
     inference: &InferenceResult<'db, T>,
     is_error_ty: impl Copy + Fn(&T) -> bool,
-    active_lets: &mut FxHashSet<LetLoc<'db>>,
-    validated_lets: &mut FxHashSet<LetLoc<'db>>,
+    lets: &mut ConstLets<'db>,
 ) -> bool {
     if inference
         .type_of_expr
@@ -889,15 +900,7 @@ fn is_const_tag_expr_inner<'db, T>(
         Expr::Unary {
             op: UnaryOp::Neg | UnaryOp::Not,
             expr,
-        } => is_const_tag_expr_inner(
-            db,
-            body,
-            *expr,
-            inference,
-            is_error_ty,
-            active_lets,
-            validated_lets,
-        ),
+        } => is_const_tag_expr_inner(db, body, *expr, inference, is_error_ty, lets),
         Expr::Template {
             tag: TemplateTag::Default { .. },
             segments,
@@ -917,13 +920,17 @@ fn is_const_tag_expr_inner<'db, T>(
                 if !trailing_ok {
                     return false;
                 }
-                let DeclRef::Source(let_loc) = binding else {
-                    return false;
+                let let_loc = match binding {
+                    DeclRef::Source(let_loc) => let_loc,
+                    DeclRef::External(constant) => {
+                        lets.unread = Some(constant.head(db).clone());
+                        return false;
+                    }
                 };
-                if validated_lets.contains(&let_loc) {
+                if lets.validated.contains(&let_loc) {
                     return true;
                 }
-                if !active_lets.insert(let_loc) {
+                if !lets.active.insert(let_loc) {
                     return false;
                 }
                 let ok = (|| {
@@ -941,13 +948,12 @@ fn is_const_tag_expr_inner<'db, T>(
                         root_expr,
                         let_inference,
                         baml_type::contains_error,
-                        active_lets,
-                        validated_lets,
+                        lets,
                     )
                 })();
-                active_lets.remove(&let_loc);
+                lets.active.remove(&let_loc);
                 if ok {
-                    validated_lets.insert(let_loc);
+                    lets.validated.insert(let_loc);
                 }
                 ok
             } else {
@@ -959,106 +965,43 @@ fn is_const_tag_expr_inner<'db, T>(
         }
         Expr::MemberAccess { base, .. } => match inference.member_resolutions.get(&expr_id) {
             Some(MemberResolution::Variant { .. }) => true,
-            Some(MemberResolution::Field { .. }) => is_const_tag_expr_inner(
-                db,
-                body,
-                *base,
-                inference,
-                is_error_ty,
-                active_lets,
-                validated_lets,
-            ),
+            Some(MemberResolution::Field { .. }) => {
+                is_const_tag_expr_inner(db, body, *base, inference, is_error_ty, lets)
+            }
             _ => false,
         },
         Expr::Array { elements } => elements.iter().all(|elem| match elem {
-            ArrayExprElement::Item(id) | ArrayExprElement::Spread(id) => is_const_tag_expr_inner(
-                db,
-                body,
-                *id,
-                inference,
-                is_error_ty,
-                active_lets,
-                validated_lets,
-            ),
+            ArrayExprElement::Item(id) | ArrayExprElement::Spread(id) => {
+                is_const_tag_expr_inner(db, body, *id, inference, is_error_ty, lets)
+            }
         }),
-        Expr::Tuple { elements } => elements.iter().all(|&id| {
-            is_const_tag_expr_inner(
-                db,
-                body,
-                id,
-                inference,
-                is_error_ty,
-                active_lets,
-                validated_lets,
-            )
-        }),
+        Expr::Tuple { elements } => elements
+            .iter()
+            .all(|&id| is_const_tag_expr_inner(db, body, id, inference, is_error_ty, lets)),
         Expr::Map { members } => members.iter().all(|member| match member {
             MapExprMember::Entry(entry) => {
-                is_const_tag_expr_inner(
-                    db,
-                    body,
-                    entry.key,
-                    inference,
-                    is_error_ty,
-                    active_lets,
-                    validated_lets,
-                ) && is_const_tag_expr_inner(
-                    db,
-                    body,
-                    entry.value,
-                    inference,
-                    is_error_ty,
-                    active_lets,
-                    validated_lets,
-                )
+                is_const_tag_expr_inner(db, body, entry.key, inference, is_error_ty, lets)
+                    && is_const_tag_expr_inner(db, body, entry.value, inference, is_error_ty, lets)
             }
-            MapExprMember::Spread(id) => is_const_tag_expr_inner(
-                db,
-                body,
-                *id,
-                inference,
-                is_error_ty,
-                active_lets,
-                validated_lets,
-            ),
+            MapExprMember::Spread(id) => {
+                is_const_tag_expr_inner(db, body, *id, inference, is_error_ty, lets)
+            }
         }),
         Expr::Object {
             fields, spreads, ..
         } => {
             fields.iter().all(|field| {
-                is_const_tag_expr_inner(
-                    db,
-                    body,
-                    field.value,
-                    inference,
-                    is_error_ty,
-                    active_lets,
-                    validated_lets,
-                )
+                is_const_tag_expr_inner(db, body, field.value, inference, is_error_ty, lets)
             }) && spreads.iter().all(|spread| {
-                is_const_tag_expr_inner(
-                    db,
-                    body,
-                    spread.expr,
-                    inference,
-                    is_error_ty,
-                    active_lets,
-                    validated_lets,
-                )
+                is_const_tag_expr_inner(db, body, spread.expr, inference, is_error_ty, lets)
             })
         }
         Expr::Block {
             stmts,
             tail_expr: Some(inner),
-        } if stmts.is_empty() => is_const_tag_expr_inner(
-            db,
-            body,
-            *inner,
-            inference,
-            is_error_ty,
-            active_lets,
-            validated_lets,
-        ),
+        } if stmts.is_empty() => {
+            is_const_tag_expr_inner(db, body, *inner, inference, is_error_ty, lets)
+        }
         _ => false,
     }
 }
