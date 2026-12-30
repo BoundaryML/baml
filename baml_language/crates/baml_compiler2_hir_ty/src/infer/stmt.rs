@@ -807,19 +807,18 @@ impl InferenceContext<'_> {
             // MIR resolves the store's field slot through them.
             (None, _) => self.infer_expr(body, target, &Expectation::None),
         };
+        // A `?.` target (`a?.f = v`) stores only when the chain reaches the
+        // place, so what is stored checks against the place's own type: the
+        // `null` the chain adds for a skipped link is not a value the place
+        // admits. It is read from the place, not peeled off the chain's type,
+        // because a nullable field does admit null.
+        let admitted = if place == target {
+            target_ty.clone()
+        } else {
+            self.result.type_of_expr[&place].clone()
+        };
         let assigned = match op {
             None => {
-                // A `?.` target (`a?.f = v`) stores only when the chain
-                // reaches the place, so the value checks against the place's
-                // own type: the `null` the chain adds for a skipped link is
-                // not a value the place admits. It is read from the place,
-                // not peeled off the chain's type, because a nullable field
-                // does admit null.
-                let admitted = if place == target {
-                    target_ty.clone()
-                } else {
-                    self.result.type_of_expr[&place].clone()
-                };
                 // An erroneous element leaves the value without a context,
                 // so the value still reports what is wrong with itself.
                 let expected = (!is_index || !admitted.has_error()).then_some(&admitted);
@@ -847,15 +846,10 @@ impl InferenceContext<'_> {
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
                 let result = self.compound_op_result(value, op, &lhs, &rhs);
-                // Only a narrowable binding and an index place judge the
-                // result; a member or a captured local does not.
-                if (binding.is_some() || is_index)
-                    && !target_ty.has_error()
-                    && !self.sub(&result, &target_ty)
-                {
+                if !admitted.has_error() && !self.sub(&result, &admitted) {
                     self.result
                         .type_mismatches
-                        .insert(value, (target_ty.clone(), result.clone()));
+                        .insert(value, (admitted, result.clone()));
                 }
                 result
             }
