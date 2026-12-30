@@ -26,7 +26,10 @@ use baml_compiler2_hir::{
 use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_db::{
     ProjectDatabase, SourceRootSpec, collect_diagnostics,
-    dynamic::{DynamicCompileRequest, MountedPackageNode, compile_dynamic_package, language_nodes},
+    dynamic::{
+        DynamicPackage,
+        testing::{request, request_mounting},
+    },
     testing::TestDbExt,
 };
 
@@ -35,8 +38,6 @@ static STDLIB: LazyLock<BTreeMap<String, Vec<u8>>> = LazyLock::new(|| {
     db.ensure_stdlib_sources();
     baml_db::stdlib_prefix::stdlib_interfaces(&db)
 });
-
-static LANGUAGE: LazyLock<Vec<MountedPackageNode>> = LazyLock::new(|| language_nodes(1));
 
 const ROOT: &str = "/mounted-parity";
 
@@ -137,29 +138,12 @@ fn shapes(library: &str, consumer: &str) -> Shapes {
 /// Compiles the library and then the consumer the way a running program does,
 /// down to linked MIR.
 fn compile(library: &str, consumer: &str) -> Result<(), String> {
-    let package = |name: &str, text: &str, nodes: Vec<MountedPackageNode>, mounts| {
-        compile_dynamic_package(
-            &DynamicCompileRequest {
-                package_name: name.to_owned(),
-                files: vec![("main.baml".to_owned(), text.to_owned())],
-                nodes,
-                direct_mounts: mounts,
-            },
-            OptLevel::One,
-        )
-        .map_err(|errors| format!("`{name}` does not compile: {errors:#?}"))
-    };
-    let mut nodes = LANGUAGE.clone();
-    let app = package("app", library, nodes.clone(), Vec::new())?;
-    let id = 1 + nodes.len() as u64;
-    nodes.push(MountedPackageNode {
-        id,
-        name: "app".to_owned(),
-        lang_name: None,
-        interface_bytes: app.surface_bytes,
-        edges: Vec::new(),
-    });
-    package("consumer", consumer, nodes, vec![("app".to_owned(), id)]).map(|_| ())
+    let app = request("app", &[("main.baml", library)]);
+    let consumer = request_mounting("app", &app, "consumer", &[("main.baml", consumer)]);
+    DynamicPackage::load(&consumer)
+        .and_then(|package| package.compile(OptLevel::One))
+        .map(|_| ())
+        .map_err(|errors| format!("the consumer does not compile: {errors:#?}"))
 }
 
 fn assert_same(library: &str, consumer: &str) -> Shapes {

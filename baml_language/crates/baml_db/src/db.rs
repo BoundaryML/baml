@@ -27,7 +27,7 @@ use baml_base::{
     SourceRootKind, SourceRootTable,
 };
 use baml_compiler2_hir::{
-    inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
+    inputs::{LangRootsInput, SeededStdlibInterface},
     package::package_dependency_closure,
 };
 use baml_parser::names::{Position, why_refused};
@@ -181,16 +181,6 @@ pub struct ProjectDatabase {
     /// a query memoized while it was `None` would record no dependency and a
     /// later root on a reused database would be invisible to the memo.
     source_roots: Option<SourceRootTable>,
-    /// Per-file throw facts seeded from a previous compile.
-    ///
-    /// Same present-from-construction discipline as `source_roots`: a real
-    /// `#[salsa::input]` handle created **once** (empty) in
-    /// [`Self::from_storage`] and thereafter mutated *in place* by
-    /// [`Self::set_seeded_throw_facts`] via its Salsa setter, so it is always
-    /// `Some`. That is what makes `throw_inference::file_throw_facts` read the
-    /// seed map through a **tracked** dependency: mutating via the setter bumps
-    /// the revision and correctly invalidates dependents.
-    seeded_throw_facts: Option<SeededThrowFacts>,
     /// The switches this database compiles with. Present from construction
     /// like `source_roots`, so a query that reads one is recompiled when
     /// [`Self::set_compiler_flags`] changes it.
@@ -203,16 +193,11 @@ pub struct ProjectDatabase {
     lang_roots: Option<LangRootsInput>,
     /// Stdlib packages' typed interfaces seeded from a precomputed prefix.
     /// Same present-from-construction discipline as
-    /// `seeded_throw_facts`, so `package_interface::package_interface` reads
+    /// `source_roots`, so `package_interface::package_interface` reads
     /// the seed through a **tracked** dependency (an absent-then-added handle
     /// would leave a stale memo on a reused database, e.g. the LSP's
     /// long-lived `ProjectDatabase`).
     seeded_stdlib_interface: Option<SeededStdlibInterface>,
-    /// Per-function `callable_throws` values seeded from a previous compile.
-    /// Same present-from-construction discipline as the
-    /// other seeds, so `callable::callable_throws` reads the seed through a
-    /// **tracked** dependency.
-    seeded_callable_throws: Option<SeededCallableThrows>,
     /// The stdlib packages every non-`Stdlib` root implicitly depends on,
     /// under their own names — the `[package] prelude = true` packages of
     /// the embedded stdlib manifests. Filled by the stdlib installer, which
@@ -263,16 +248,8 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
         self.table()
     }
 
-    fn seeded_throw_facts(&self) -> Option<SeededThrowFacts> {
-        self.seeded_throw_facts
-    }
-
     fn seeded_stdlib_interface(&self) -> Option<SeededStdlibInterface> {
         self.seeded_stdlib_interface
-    }
-
-    fn seeded_callable_throws(&self) -> Option<SeededCallableThrows> {
-        self.seeded_callable_throws
     }
 
     fn lang_roots_input(&self) -> Option<LangRootsInput> {
@@ -479,22 +456,20 @@ impl ProjectDatabase {
     }
 
     /// Build a database over `storage`, installing the source-root table and
-    /// the seed inputs empty from construction. Holding each
+    /// the seed input empty from construction. Holding each
     /// `#[salsa::input]` handle present (not `None`) from the start is what
     /// lets the reading queries record a *tracked* dependency on the
     /// initially-empty values, so a later mutation on a reused database
     /// reliably invalidates their memos; an empty map means "no seeds" and
-    /// every file derives honestly. See the field docs.
+    /// every package derives honestly. See the field docs.
     fn from_storage(storage: salsa::Storage<Self>) -> Self {
         let mut db = Self {
             storage,
             next_file_id: Arc::new(AtomicU32::new(0)),
             source_roots: None,
-            seeded_throw_facts: None,
             compiler_flags: None,
             lang_roots: None,
             seeded_stdlib_interface: None,
-            seeded_callable_throws: None,
             stdlib_prelude: Arc::from(Vec::new()),
             file_map: Arc::new(HashMap::new()),
             file_id_to_path: Arc::new(HashMap::new()),
@@ -504,13 +479,11 @@ impl ProjectDatabase {
             removed_root_tombstones: Arc::new(HashMap::new()),
         };
         db.source_roots = Some(SourceRootTable::new(&db, Vec::new()));
-        db.seeded_throw_facts = Some(SeededThrowFacts::new(&db, HashMap::new()));
         db.compiler_flags = Some(baml_compiler2_mir::CompilerFlagsInput::new(
             &db,
             process_compiler_flags(),
         ));
         db.seeded_stdlib_interface = Some(SeededStdlibInterface::new(&db, BTreeMap::new()));
-        db.seeded_callable_throws = Some(SeededCallableThrows::new(&db, HashMap::new()));
         db
     }
 
@@ -1459,33 +1432,12 @@ impl ProjectDatabase {
 
     // ── Seeds and mounts ─────────────────────────────────────────────────────
 
-    /// Seed per-file throw facts from a previous compile of identical file
-    /// content; heads are located by
-    /// edge path from the file's own package.
-    ///
-    /// This mutates the always-present `SeededThrowFacts` input (created in
-    /// `new`) through its Salsa setter, so it bumps the revision and correctly
-    /// invalidates any already-computed `file_throw_facts` memo — it is safe to
-    /// call before *or* after queries have run.
     /// Compile with `flags` from here on.
     pub fn set_compiler_flags(&mut self, flags: baml_compiler2_mir::CompilerFlags) {
         let held = self
             .compiler_flags
             .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
         held.set_flags(self).to(flags);
-    }
-
-    pub fn set_seeded_throw_facts(
-        &mut self,
-        by_file: HashMap<
-            SourceFile,
-            Vec<baml_type::throw_facts::FunctionThrowFacts<baml_type::PathName>>,
-        >,
-    ) {
-        let seeds = self.seeded_throw_facts.unwrap_or_else(|| {
-            unreachable!("SeededThrowFacts input is created in ProjectDatabase::new")
-        });
-        seeds.set_by_file(self).to(by_file);
     }
 
     /// Seed the stdlib packages' typed interfaces from a previous compile;
@@ -1502,26 +1454,6 @@ impl ProjectDatabase {
             unreachable!("SeededStdlibInterface input is created in ProjectDatabase::new")
         });
         seeds.set_by_package(self).to(by_package);
-    }
-
-    /// Seed per-function `callable_throws` values from a previous compile of
-    /// identical file content; the inner key is an item-tree `LocalItemId::as_u32`.
-    ///
-    /// Mutates the always-present `SeededCallableThrows` input (created in `new`)
-    /// through its Salsa setter, so it bumps the revision and correctly
-    /// invalidates any already-computed `callable_throws` memo — safe to call
-    /// before *or* after queries have run. Only functions the reuse plan proved
-    /// clean (unchanged body and unchanged transitive throw contributors) ever
-    /// appear, so a dirty or throws-tainted function is never seeded and always
-    /// infers honestly.
-    pub fn set_seeded_callable_throws(
-        &mut self,
-        by_file: HashMap<SourceFile, BTreeMap<u32, baml_type::Ty<baml_type::PathName>>>,
-    ) {
-        let seeds = self.seeded_callable_throws.unwrap_or_else(|| {
-            unreachable!("SeededCallableThrows input is created in ProjectDatabase::new")
-        });
-        seeds.set_by_file(self).to(by_file);
     }
 
     // ── Bytecode ─────────────────────────────────────────────────────────────
@@ -2120,6 +2052,7 @@ mod tests {
                     reexports: indexmap::IndexMap::default(),
                 },
                 inline_mir: baml_bcu::InlineMirSection::default(),
+                quote_files: Vec::new(),
             },
         )
         .unwrap();

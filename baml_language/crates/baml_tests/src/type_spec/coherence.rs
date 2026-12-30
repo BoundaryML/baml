@@ -56,6 +56,28 @@ fn check_orphans(source: &str, expected: &[Option<&str>]) {
     assert_eq!(got, expected, "orphan outcomes mismatch");
 }
 
+/// `Label` is implemented for every concrete type, so the generic block below
+/// also covers a box of a tuple or of a function.
+#[test]
+fn bound_met_by_a_blanket_impl_overlaps_a_tuple_or_function_instance() {
+    for arg in ["int", "(int, int)", "(int) -> int throws never"] {
+        check_coherence(
+            &format!(
+                r#"
+interface Label {{ function label(self) -> string throws never; }}
+implements<T> Label for T {{ function label(self) -> string throws never {{ "" }} }}
+class Box<T> {{ item: T }}
+interface Pick {{ function pick(self) -> string throws never; }}
+implements<T extends Label> Pick for Box<T> {{ function pick(self) -> string throws never {{ "" }} }}
+implements Pick for Box<{arg}> {{ function pick(self) -> string throws never {{ "" }} }}
+"#
+            ),
+            1,
+            0,
+        );
+    }
+}
+
 #[test]
 fn duplicate_in_body_impls_overlap() {
     // A duplicate block is a degenerate overlap (rustc's

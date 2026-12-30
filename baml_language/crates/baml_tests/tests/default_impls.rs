@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
+use baml_base::{Name, SourceRoot, SourceRootKind};
 use baml_bcu::{FuncId, FuncKey, LocalTypeDecl, mir::OptLevel};
 use baml_compiler_diagnostics::{Diagnostic, DiagnosticId, Severity};
 use baml_compiler2_hir::loc::DeclRef;
@@ -13,6 +13,10 @@ use baml_db::{
     CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRootSpec, collect_diagnostics,
 };
 use baml_tests::engine::TestDbExt;
+
+#[path = "common/packages.rs"]
+mod packages;
+use packages::add_pkg;
 
 fn error_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
     collect_diagnostics(db)
@@ -34,34 +38,6 @@ fn assert_clean(db: &ProjectDatabase) {
         errs.is_empty(),
         "expected zero error diagnostics, got:\n{errs:#?}"
     );
-}
-
-fn add_pkg(
-    db: &mut ProjectDatabase,
-    name: &str,
-    kind: SourceRootKind,
-    deps: Vec<(&str, SourceRoot)>,
-    file_name: &str,
-    source: &str,
-) -> SourceRoot {
-    let dir = Path::new("/pkgs").join(name);
-    let root = db
-        .add_source_root(
-            SourceRootSpec::new(&dir, kind)
-                .named(Name::new(name))
-                .depending_on(
-                    deps.into_iter()
-                        .map(|(n, r)| Dependency {
-                            name: Name::new(n),
-                            root: r,
-                        })
-                        .collect(),
-                ),
-        )
-        .expect("add_source_root");
-    db.add_or_update_file_in(root, &dir.join(file_name), source)
-        .expect("add_or_update_file_in");
-    root
 }
 
 fn assert_has_code(errs: &[Diagnostic], id: DiagnosticId) {

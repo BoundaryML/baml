@@ -1111,7 +1111,7 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if let InferTy::TypeVar(param) = facts.for_ty_pattern.kind()
             && facts.generic_params.iter().any(|(p, _)| p == param)
-            && !crate::impls::is_concrete_receiver(goal)
+            && !goal.kind().is_concrete()
         {
             return None;
         }
@@ -1149,7 +1149,7 @@ impl<'db> InferenceContext<'db> {
         name: &baml_type::Name,
         at: ExprId,
     ) -> Option<crate::method_resolution::InterfaceMember<'db>> {
-        if !crate::impls::is_concrete_receiver(receiver) {
+        if !receiver.kind().is_concrete() {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);

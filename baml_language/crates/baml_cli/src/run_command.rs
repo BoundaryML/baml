@@ -466,6 +466,7 @@ impl RunArgs {
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
         self.native_flags.validate(true)?;
+        crate::macros::configure(self.native_flags.rust, false);
         if self.recipe.is_some() && self.expression.is_some() {
             crate::usage_bail!("`--recipe` cannot be combined with `-e`/`--expression`.");
         }
@@ -1334,6 +1335,7 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSourc
 
     let (mut db, package) = workspace_db(parent);
     db.add_or_update_file_in(package, &canonical, &content)?;
+    crate::macros::expand(&mut db);
     Ok(StandaloneSource {
         db,
         package,

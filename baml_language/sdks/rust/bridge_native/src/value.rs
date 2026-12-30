@@ -7,7 +7,7 @@
 use num_bigint::BigInt;
 use serde_json::Value as Json;
 
-use crate::{
+use super::{
     error::{DecodeError, EncodeError},
     function::Handle,
     host::HostValue,

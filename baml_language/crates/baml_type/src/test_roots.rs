@@ -103,3 +103,38 @@ pub(crate) fn alias_ctx(aliases: &std::collections::HashMap<DeclName, Ty>) -> Al
         lang: lang(),
     }
 }
+
+/// One type holding `$child` in every position a type can hold another, with
+/// a projection's pins named `$pins` in that order. `$ty` is a family member.
+macro_rules! in_every_position {
+    ($ty:ident, $param:ident, $interface:ident, $head:expr, $pins:expr, $child:expr) => {{
+        let head = || $head;
+        let one = || Box::new([$child]);
+        let boxed = || Box::new($child);
+        $ty::Tuple(Box::new([
+            $ty::Class(head(), one()),
+            $ty::Interface(head(), one(), Box::new([(Name::new("Item"), $child)])),
+            $ty::List(boxed()),
+            $ty::Map {
+                key: boxed(),
+                value: boxed(),
+            },
+            $ty::Future(boxed(), boxed()),
+            $ty::Function {
+                params: Box::new([crate::$param::optional(Some(Name::new("x")), $child)]),
+                ret: boxed(),
+                throws: boxed(),
+            },
+            $ty::AssociatedTypeProjection {
+                base: boxed(),
+                interface: Box::new(crate::$interface {
+                    name: head(),
+                    generics: one(),
+                    associated_types: Box::new($pins.map(|pin| (Name::new(pin), $child))),
+                }),
+                member: Name::new("Out"),
+            },
+        ]))
+    }};
+}
+pub(crate) use in_every_position;

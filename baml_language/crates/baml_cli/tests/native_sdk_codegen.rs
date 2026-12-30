@@ -29,6 +29,7 @@ name = "native_stress"
 [bridge.rust]
 language = "rust"
 naming_convention = "preserve-case"
+client_mode = "async"
 backend = "native"
 destination = "sdk"
 "#;
@@ -711,23 +712,10 @@ fn generate_native(name: &str, sources: &[(&str, &str)]) -> (PathBuf, String) {
     let krate = dir.join("sdk").join("baml_sdk");
     let manifest = krate.join("Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    let runtime = workspace_root().join("sdks/rust/bridge_native");
-    let patched = text
-        .lines()
-        .map(|line| {
-            if line.starts_with("baml_bridge = { package = \"baml_native\"") {
-                format!(
-                    "baml_bridge = {{ package = \"baml_native\", path = \"{}\" }}",
-                    runtime.display()
-                )
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_ne!(text, patched, "no baml_native dependency in:\n{text}");
-    fs::write(&manifest, patched).unwrap();
+    assert!(
+        !text.contains("baml_native") && !text.contains("baml_bridge"),
+        "generated native SDK must not depend on an external BAML runtime crate:\n{text}"
+    );
     fs::copy(
         workspace_root().join("Cargo.lock"),
         krate.join("Cargo.lock"),
@@ -771,8 +759,12 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "generic_arg",
     ] {
         assert!(
-            lib.contains(&format!("pub fn {f}_sync")),
+            lib.contains(&format!("pub async fn {f}")),
             "`{f}` was not generated:\n{log}"
+        );
+        assert!(
+            !lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}_sync` must not be generated:\n{log}"
         );
     }
     // The root names the native crate root declares itself are taken by
@@ -839,9 +831,13 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     ] {
         // A function with a callback is generic over the closure.
         assert!(
-            lib.contains(&format!("pub fn {f}_sync("))
-                || lib.contains(&format!("pub fn {f}_sync<")),
+            lib.contains(&format!("pub async fn {f}("))
+                || lib.contains(&format!("pub async fn {f}<")),
             "`{f}` was not generated:\n{log}"
+        );
+        assert!(
+            !lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}_sync` must not be generated:\n{log}"
         );
     }
     cargo_check(&krate, &[&["--all-features"], &[]]);

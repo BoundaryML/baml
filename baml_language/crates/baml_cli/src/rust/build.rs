@@ -50,7 +50,7 @@ pub(crate) fn build(
     // Two builds of one program write the same crate and lockfiles. Cargo locks
     // only what it compiles.
     let files = lock(home)?;
-    let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
+    let versions = project_lockfile(&cargo, home, &manifest, config)?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
         RustDirs::of(home).versions()
@@ -125,6 +125,10 @@ pub(crate) fn build(
             .flatten()
             .map(|hint| format!("\n{hint}"))
             .unwrap_or_default();
+        if config.for_macros {
+            let stderr = with_real_paths(all, home, &stderr);
+            bail!("the Rust code does not compile\n\n{}", stderr.trim());
+        }
         let outside = outside_hint(all, home, &stderr);
         bail!(
             "the Rust code does not compile\n\n{}{hint}{outside}",
@@ -405,6 +409,15 @@ fn with_absolute_paths(patch: &toml::Value, home: &Path) -> toml::Value {
     patch
 }
 
+/// Names the files of packages outside the project by where they were copied from.
+fn with_real_paths(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
+    let outside = RustDirs::of(home).outside();
+    packages.iter().fold(stderr.to_owned(), |text, package| {
+        let folder = outside.join(suffixed(&package.name, package.suffix.as_deref()));
+        text.replace(&slashes(&folder), &slashes(&package.dir))
+    })
+}
+
 /// Says which of the packages in an error are not the user's to fix.
 fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
     let stderr = stderr.replace('\\', "/");
@@ -428,12 +441,12 @@ fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
     manifest: &HomeManifest,
-    locked: bool,
+    config: &NativeBuildConfig<'_>,
 ) -> Result<String> {
     if manifest.generated.is_empty() {
-        return lock_without_rust(cargo, home, locked);
+        return lock_without_rust(cargo, home, config);
     }
-    complete_lockfile(cargo, home, locked)?;
+    complete_lockfile(cargo, home, config.rust.locked)?;
     read(&home.join(CARGO_LOCK))
 }
 
@@ -465,7 +478,7 @@ fn lock_program(
 
 /// The `Cargo.lock` of a project that has no Rust, but uses packages that do.
 /// Cargo cannot write it, because there is no `Cargo.toml` for it.
-fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String> {
+fn lock_without_rust(cargo: &Cargo, home: &Path, config: &NativeBuildConfig<'_>) -> Result<String> {
     let path = home.join(CARGO_LOCK);
     let before = if path.is_file() {
         read(&path)?
@@ -476,6 +489,20 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
     copy_lockfile(&before, &versions)?;
     complete_lockfile(cargo, &versions, false)?;
     let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);
+    let locked = config.rust.locked;
+    if config.for_macros {
+        // The lockfile is a copy of the one that the user has.
+        let added = added_libraries(&before, &after)?;
+        if locked && !added.is_empty() {
+            bail!(
+                "`--locked` is set, and the macros need Rust libraries that are not in the \
+                 {CARGO_LOCK} of the project: {}",
+                added.join(", ")
+            );
+        }
+        write_inside(home, &path, &after)?;
+        return Ok(after);
+    }
     if home.join(CARGO_TOML).is_file() {
         // The lockfile is of something else, so baml leaves it alone. It still
         // has to have every library for `--locked`.

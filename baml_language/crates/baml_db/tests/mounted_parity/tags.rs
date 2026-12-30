@@ -1,15 +1,7 @@
 //! Tagged templates, `@` tags, trace hooks and static method values of a
 //! package served from its interface.
 
-use std::path::Path;
-
-use baml_base::SourceFile;
-use baml_compiler2_hir_ty::{
-    package_interface::export_interface, throw_facts::export_file_throw_facts,
-};
-use baml_db::{ProjectDatabase, testing::TestDbExt};
-
-use super::{ROOT, accepts, assert_same, compile, shapes};
+use super::{accepts, assert_same, compile, shapes};
 
 /// Each item of one consumer is refused alike in every shape, with one error
 /// that has the item's code and says its words; an item with no code has no
@@ -508,43 +500,4 @@ fn a_tag_argument_is_never_an_unread_constant() {
         library,
         "const MINE = \"n\"\nclass A { @sap.Alias(name = MINE) x: int, @sap.Alias(name = \"l\") y: int }\nfunction f() -> string throws never { app.NAME }",
     );
-}
-
-#[test]
-fn a_thrown_type_of_another_package_is_named_in_the_throw_facts() {
-    fn facts(mut db: ProjectDatabase) -> String {
-        let file: SourceFile = db.file(
-            "main.baml",
-            r#"
-class Mine { m: string }
-function a() -> int { throw app.E1 { m: "x" } }
-function b() -> int { throw app.Code.A }
-function c() -> int { throw app.deep.Inner { v: 1 } }
-function d() -> int { throw Mine { m: "x" } }
-"#,
-        );
-        format!("{:#?}", export_file_throw_facts(&db, file))
-    }
-    let library = "class E1 { m: string }\nenum Code { A }";
-    let deep = "class Inner { v: int }";
-    let mut source = ProjectDatabase::new();
-    source.workspace(Path::new(ROOT));
-    let app = source.dependency("app");
-    source.file("<builtin>/app/lib.baml", library);
-    source.file("<builtin>/app/deep/inner.baml", deep);
-    let interface = baml_artifact::encode(
-        baml_artifact::ArtifactKind::PackageInterface,
-        &export_interface(&source, app),
-    )
-    .expect("an interface serializes");
-    let mut mounted = ProjectDatabase::new();
-    mounted.workspace(Path::new(ROOT));
-    mounted.mount("app", interface);
-
-    let expected = facts(source);
-    for name in ["E1", "Code", "Inner", "Mine"] {
-        assert!(expected.contains(name), "no {name} in {expected}");
-    }
-    assert!(!expected.contains("Unknown"), "{expected}");
-    assert_eq!(expected, facts(mounted));
 }

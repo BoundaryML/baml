@@ -586,29 +586,6 @@ impl TypeContext for AliasOnlyFacts<'_> {
     }
 }
 
-/// A concrete receiver: a value whose runtime type pins a single static
-/// impl. A bare blanket `implement<T> I for T` applies ONLY to these.
-pub(crate) fn is_concrete_receiver(ty: &Ty) -> bool {
-    matches!(
-        ty.kind(),
-        InferTy::Class(..)
-            | InferTy::Enum(..)
-            | InferTy::Int
-            | InferTy::Bigint
-            | InferTy::Float
-            | InferTy::String
-            | InferTy::Bool
-            | InferTy::Null
-            | InferTy::Uint8Array
-            | InferTy::List(..)
-            | InferTy::Map { .. }
-            | InferTy::Future(..)
-            | InferTy::Type
-            | InferTy::Resource
-            | InferTy::PromptAst
-    )
-}
-
 /// Resolution-relevant impl facts in a location-free shape shared by source
 /// blocks ([`ImplFacts`]) and mounted export rows. Closed for the same
 /// reason as [`ImplFacts`].
@@ -1300,7 +1277,7 @@ fn impls_for_type_cached<'db>(
             // Bare-blanket guard, as in `match_impl_head`.
             if let InferTy::TypeVar(param) = pattern.kind()
                 && params.contains(param)
-                && !is_concrete_receiver(&concrete)
+                && !concrete.kind().is_concrete()
             {
                 continue;
             }
@@ -2574,7 +2551,7 @@ fn match_impl_head(
     // concrete receivers - never existentials, unions, or vars.
     if let InferTy::TypeVar(param) = pattern.kind()
         && facts.generic_params.iter().any(|(p, _)| p == param)
-        && !is_concrete_receiver(concrete)
+        && !concrete.kind().is_concrete()
     {
         return HeadMatch::Mismatch;
     }

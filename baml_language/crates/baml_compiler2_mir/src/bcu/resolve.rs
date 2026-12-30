@@ -255,6 +255,15 @@ pub(super) fn resolve_func_key_with<'db>(
             member: *member,
             index: *index,
         }),
+        FuncKey::FunctionTagThunk { function, index } => {
+            match resolve_func_key_with(lookup, resolve_slot, function)? {
+                ResolvedFunc::Function(function) => Some(ResolvedFunc::FunctionTagThunk {
+                    function,
+                    index: *index,
+                }),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -546,6 +555,8 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                                 index: *index,
                             });
                         }
+                        // Its function's own key names it.
+                        FuncKey::FunctionTagThunk { .. } => {}
                         FuncKey::GlobalInit(_) => {
                             let base =
                                 super::lower::bcu_declared_functions(self.db, self.root).len();

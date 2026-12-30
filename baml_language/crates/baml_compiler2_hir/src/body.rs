@@ -167,6 +167,8 @@ pub enum BodyOwnerId<'db> {
     /// An enum's and its variants' typed tag argument expressions, sharing one
     /// arena (`EnumTags.exprs`).
     EnumTags(EnumLoc<'db>),
+    /// A function's typed tag argument expressions (`FunctionTags.exprs`).
+    FunctionTags(FunctionLoc<'db>),
 }
 
 impl<'db> BodyOwnerId<'db> {
@@ -177,7 +179,16 @@ impl<'db> BodyOwnerId<'db> {
             BodyOwnerId::ParameterDefaults(function) => function.file(db),
             BodyOwnerId::ClassTags(class) => class.file(db),
             BodyOwnerId::EnumTags(enm) => enm.file(db),
+            BodyOwnerId::FunctionTags(function) => function.file(db),
         }
+    }
+
+    /// Whether this owner is the `@` tag arguments of a declaration.
+    pub fn is_tags(self) -> bool {
+        matches!(
+            self,
+            BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_)
+        )
     }
 }
 
@@ -202,6 +213,7 @@ pub enum OwnerBody {
     ParameterDefaults(Arc<crate::signature::FunctionParameterDefaults>),
     ClassTags(Arc<crate::item_data::ClassTags>),
     EnumTags(Arc<crate::item_data::EnumTags>),
+    FunctionTags(Arc<crate::item_data::FunctionTags>),
 }
 
 impl OwnerBody {
@@ -220,6 +232,7 @@ impl OwnerBody {
             OwnerBody::ParameterDefaults(defaults) => Some(&defaults.defaults.exprs),
             OwnerBody::ClassTags(tags) => Some(&tags.exprs.exprs),
             OwnerBody::EnumTags(tags) => Some(&tags.exprs.exprs),
+            OwnerBody::FunctionTags(tags) => Some(&tags.exprs.exprs),
         }
     }
 }
@@ -236,6 +249,9 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
             OwnerBody::ClassTags(crate::item_data::class_tags(db, class))
         }
         BodyOwnerId::EnumTags(enm) => OwnerBody::EnumTags(crate::item_data::enum_tags(db, enm)),
+        BodyOwnerId::FunctionTags(function) => {
+            OwnerBody::FunctionTags(crate::item_data::function_tags(db, function))
+        }
     }
 }
 
@@ -265,6 +281,12 @@ pub fn body_source_map<'db>(
                 .source_map
                 .clone(),
         ),
+        BodyOwnerId::FunctionTags(function) => Some(
+            crate::item_data::function_tags(db, function)
+                .exprs
+                .source_map
+                .clone(),
+        ),
     }
 }
 
@@ -283,6 +305,7 @@ pub fn body_scope<'db>(
         // (`ExprMetadataScope::TagArg`).
         BodyOwnerId::ClassTags(class) => crate::item_data::class_scope(db, class),
         BodyOwnerId::EnumTags(enm) => crate::item_data::enum_scope(db, enm),
+        BodyOwnerId::FunctionTags(function) => crate::item_data::function_tags_scope(db, function),
     }
 }
 

@@ -3171,10 +3171,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .name
                     .clone()
             }
-            _ => unreachable!("new_for_tag_owner only accepts ClassTags or EnumTags"),
+            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
+                baml_compiler2_hir::item_data::function_data(db, function)
+                    .name
+                    .clone()
+            }
+            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
         };
         let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every item-tree class/enum has a recorded scope")
+            .expect("every tagged declaration has a recorded tag scope")
             .file_scope_id(db);
 
         let inference = tables.body();
@@ -6110,6 +6115,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Declare return place _0, then parameter locals _1..=_n.
         let ret = self.declare_local(Some(Name::new("_0")), ret_local_ty);
 
+        // Labels, as in the type: a variable that a macro declares has another name.
+        let sig_param_names: Vec<String> = (param_types.iter())
+            .map(|param| param.name.as_ref().map(ToString::to_string))
+            .map(Option::unwrap_or_default)
+            .collect();
         let mut sig_param_types = Vec::with_capacity(func_def.params.len());
         let mut sig_display_param_types = Vec::with_capacity(func_def.params.len());
         let mut takes_never = false;
@@ -6147,7 +6157,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 generic_param_bounds: Vec::new(),
                 display_param_types: sig_display_param_types,
                 display_return_type: sig_display_return_type,
-                param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+                param_names: sig_param_names,
                 param_has_default: func_def
                     .params
                     .iter()
@@ -6399,12 +6409,11 @@ impl<'db> LoweringContext<'_, 'db> {
         segments: &[baml_compiler2_ast::TemplateSegment],
         dest: Place,
     ) -> Lowered<()> {
-        // ── The tag function TIR recorded for the tag expression. It already
-        //    validated that it is a //baml:tagged_string fn whose first param
-        //    is `body: (...) -> baml.TaggedString`. ──
-        let Some(tag_callee) = self
-            .tir_resolution(tag)
-            .and_then(|resolution| resolution.callable(self.db))
+        // ── The tag function, as the checker resolved it: marked
+        //    `//baml:tagged_string`, with a first parameter
+        //    `body: (...) -> baml.TaggedString`. ──
+        let Some(&crate::inference_provider::MemberResolution::Free { func: tag_callee }) =
+            self.tir_resolution(tag)
         else {
             // Unreachable in well-typed programs (TIR rejects non-function
             // tags); guard so codegen never proceeds on a malformed tag.
@@ -6414,51 +6423,28 @@ impl<'db> LoweringContext<'_, 'db> {
         };
 
         // ── Body-lambda params + closure type from the tag's `body` param. ──
-        // The checker accepts only a tag whose frame is all effects of its
-        // callback parameters: a tag with type parameters of its own needs
-        // explicit arguments, which a template cannot write. No effect is
-        // kept for a template's closure, and every other parameter is
-        // omitted, so each slot is `never`.
+        let tag_sig = baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee);
+        // An effect that `body` does not write is a type parameter of the tag, which
+        // this function does not have: the closure can throw anything.
         let frame = callable_generic_frame(self.db, tag_callee).params;
-        if !frame
-            .iter()
-            .all(|param| baml_type::is_synthetic_effect_param(param.name()))
-        {
-            return Err(self.internal_error(
-                "a tagged-template tag with a type parameter the template does not determine",
-                expr_id,
-            ));
-        }
-        let frame_tys = vec![Tir2Ty::Never; frame.len()];
-        let declared =
-            &baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee).params;
-        let closure = declared
-            .first()
-            .map(|param| baml_type::substitute_params(&param.ty, &frame, &frame_tys));
-        let Some(
-            closure @ Tir2Ty::Function {
-                params: closure_params,
-                ..
-            },
-        ) = &closure
-        else {
-            return Err(self.internal_error(
-                "tagged-template tag has no function-typed `body` parameter",
-                expr_id,
-            ));
+        let any_effect = baml_type_runtime::bind_type_vars(
+            &frame,
+            &frame.iter().map(|_| Tir2Ty::Unknown).collect::<Vec<_>>(),
+        );
+        let body_ty = (tag_sig.params.first())
+            .map(|param| baml_type_runtime::substitute_ty(&param.ty, &any_effect));
+        let mut body_params: Vec<(Name, RuntimeTy)> = Vec::new();
+        let closure_ty = match &body_ty {
+            Some(ty @ Tir2Ty::Function { params, .. }) => {
+                for (i, param) in params.iter().enumerate() {
+                    let name =
+                        (param.name.clone()).unwrap_or_else(|| Name::new(format!("__arg{i}")));
+                    body_params.push((name, self.runtime().convert(&param.ty)));
+                }
+                self.runtime().convert(ty)
+            }
+            _ => RuntimeTy::Null,
         };
-        let body_params: Vec<(Name, RuntimeTy)> = closure_params
-            .iter()
-            .enumerate()
-            .map(|(i, param)| {
-                let name = param
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| Name::new(format!("__arg{i}")));
-                (name, self.runtime().convert(&param.ty))
-            })
-            .collect();
-        let closure_ty = self.runtime().convert(closure);
 
         // ── Static segment layout (text + interp only) → fixed-array fast path
         //    (M4e.1a). `None` ⇒ a `${for}`/`${if}` block is present, so the
@@ -6472,11 +6458,42 @@ impl<'db> LoweringContext<'_, 'db> {
 
         // ── Emit `tag(closure)` → dest, every parameter after `body` left to
         //    its default. The result is the template's value. ──
+        // The checker accepts only a tag whose frame is all effects of its
+        // callback parameters (a tag with type parameters of its own needs
+        // explicit arguments, which a template cannot write). The effect of
+        // `body` is the closure's; any other callback is omitted.
+        let body_throws = match tag_sig.params.first().map(|param| &param.ty) {
+            Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
+            _ => None,
+        };
+        let closure_throws =
+            match crate::dispatch::operand_ty(self.interner, self.builder.declared(), &closure_op)
+                .map(Tir2Ty::from)
+            {
+                Some(Tir2Ty::Function { throws, .. }) => *throws,
+                _ => Tir2Ty::Never,
+            };
+        let mut frame_tys = Vec::with_capacity(frame.len());
+        for param in frame.iter() {
+            frame_tys.push(
+                if body_throws.as_ref() == Some(&Tir2Ty::TypeVar(param.clone())) {
+                    closure_throws.clone()
+                } else if baml_type::is_synthetic_effect_param(param.name()) {
+                    Tir2Ty::Never
+                } else {
+                    return Err(self.internal_error(
+                        "a tagged-template tag with a type parameter the template does not determine",
+                        expr_id,
+                    ));
+                },
+            );
+        }
         let mut args = self.emit_frame_type_arg_ops(&frame_tys);
         let ntypeargs = args.len();
         args.push(closure_op);
         args.extend(
-            declared
+            tag_sig
+                .params
                 .iter()
                 .skip(1)
                 .map(|_| Operand::Constant(Constant::OmittedArg)),
@@ -7126,13 +7143,14 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::SiteToken(site) => {
                 let mir_site = match site {
-                    baml_compiler2_ast::SiteToken::File => SiteToken::File,
+                    baml_compiler2_ast::SiteToken::File
+                    | baml_compiler2_ast::SiteToken::QuoteFile => SiteToken::File,
                     baml_compiler2_ast::SiteToken::Line => SiteToken::Line,
                     baml_compiler2_ast::SiteToken::Column => SiteToken::Column,
                     baml_compiler2_ast::SiteToken::Function => SiteToken::Function,
                     baml_compiler2_ast::SiteToken::PackageName => SiteToken::PackageName,
                 };
-                if self.is_inline_lowering {
+                if self.is_inline_lowering && site != baml_compiler2_ast::SiteToken::QuoteFile {
                     self.builder.assign(dest, Rvalue::Site(mir_site));
                 } else {
                     let rvalue = self.materialize_site_token(mir_site, expr_id);
@@ -10309,10 +10327,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 Rvalue::Use(Operand::Constant(Constant::String(path)))
             }
             SiteToken::Line | SiteToken::Column => {
-                let text = self.file.text(self.db);
+                let text = self.file.written_text(self.db);
                 let byte_offset = self
                     .span_for_expr(expr_id)
-                    .map_or(0usize, |s| usize::from(s.range.start()))
+                    .map_or(0usize, |s| {
+                        usize::from(self.file.written_range(self.db, s.range).start())
+                    })
                     .min(text.len());
                 let (line, col) = byte_offset_to_line_col(text, byte_offset);
                 let value = if matches!(token, SiteToken::Line) {

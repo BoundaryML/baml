@@ -77,6 +77,25 @@ fn render_mir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
     output
 }
 
+/// The rendered MIR of `source` as the only file of a fresh database, after
+/// asserting that `source` has no error diagnostics.
+#[track_caller]
+fn checked_mir_of(source: &str) -> String {
+    let mut db = make_db();
+    let file = db.file("test.baml", source);
+    assert_no_diagnostic_errors(&db);
+    render_mir(&db, file)
+}
+
+/// [`checked_mir_of`] without the check: error diagnostics in `source` go
+/// unnoticed.
+#[track_caller]
+fn unchecked_mir_of(source: &str) -> String {
+    let mut db = make_db();
+    let file = db.file("test.baml", source);
+    render_mir(&db, file)
+}
+
 #[test]
 fn map_operations_lower_to_yielding_calls() {
     let mut db = make_db();
@@ -139,9 +158,7 @@ function generic<T>(value: T) -> map<string, T> {
 /// the snapshot).
 #[test]
 fn a_spread_reads_its_operand_in_one_native_call() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 function merge(source: map<string, int>) -> map<string, int> {
   { "a": 0, ...source, "z": 1 }
@@ -151,8 +168,6 @@ function append(source: int[]) -> int[] {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     // A statement or terminator that names the parameter `source`, local `_1`
     // (and not `_10`, `_11`, ...). Its declaration is not a use.
     let mentions_source = |line: &str| {
@@ -192,9 +207,7 @@ function append(source: int[]) -> int[] {
 
 #[test]
 fn primitive_template_holes_skip_the_generic_renderer() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 class Point { x: int }
 function holes(a: string, k: int, f: float, b: bool, tag: "x" | "y") -> string {
@@ -208,8 +221,6 @@ function structural(p: Point) -> string { `${p}` }
 function mixed(v: int | string) -> string { `${v}` }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     for name in ["holes", "explicit"] {
         let mir = function_mir(&output, name);
         assert!(!mir.contains("String.from"), "{mir}");
@@ -237,9 +248,7 @@ function mixed(v: int | string) -> string { `${v}` }
 
 #[test]
 fn primitive_to_string_calls_skip_the_generic_renderer() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 class Point { x: int }
 class Holder { k: int }
@@ -252,8 +261,6 @@ function structural(p: Point) -> string { p.to_string() }
 function mixed(v: int | string) -> string { v.to_string() }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     for name in ["methods", "literal"] {
         let mir = function_mir(&output, name);
         assert!(!mir.contains("_to_string_default"), "{mir}");
@@ -286,9 +293,7 @@ function mixed(v: int | string) -> string { v.to_string() }
 
 #[test]
 fn string_plus_chains_join_in_one_step() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 class Point { x: int }
 function template(a: string, b: string, k: int) -> string {
@@ -302,8 +307,6 @@ function structural(p: Point) -> string { `<${p}>` }
 function ints(a: int, b: int, c: int) -> int { a + b + c }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     let joins = |name: &str| function_mir(&output, name).matches("concat(").count();
     for (name, count) in [
         ("template", 1),
@@ -345,9 +348,7 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
 
 #[test]
 fn a_next_result_goes_straight_into_a_place_the_program_declares_unknown() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 function tail(it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
 function returned(it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
@@ -358,10 +359,8 @@ function bound(it: baml.iter.Iterator<Item = unknown>) -> bool {
 function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
     // Rendering verifies each function: a `next` written into a return place
     // or a named local declared `unknown` is the program's `unknown`.
-    let output = render_mir(&db, file);
     for (name, destination) in [("tail", "_0"), ("returned", "_0"), ("bound", "_2")] {
         let mir = function_mir(&output, name);
         assert!(
@@ -403,9 +402,7 @@ function aliased(rows: Rows) -> int throws never {
 
 #[test]
 fn a_value_call_of_a_never_returning_function_continues_nowhere() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let mir = checked_mir_of(
         r#"
 function boom() -> never throws string { throw "x" }
 function through_a_value() -> int throws string {
@@ -414,11 +411,9 @@ function through_a_value() -> int throws string {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
     // The value's type says `int`; the function called returns `never`.
     // Rendering verifies the direct call made of it, which the inliner then
     // replaces with the body: nothing follows the throw.
-    let mir = render_mir(&db, file);
     let mir = function_mir(&mir, "through_a_value");
     assert!(mir.contains("throw const \"x\";"), "{mir}");
     assert!(!mir.contains("return;"), "{mir}");
@@ -426,9 +421,7 @@ function through_a_value() -> int throws string {
 
 #[test]
 fn a_function_taking_never_is_never_entered() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let mir = checked_mir_of(
         r#"
 function probe(x: never) -> int { x }
 function through_a_lambda(x: never) -> int {
@@ -437,9 +430,7 @@ function through_a_lambda(x: never) -> int {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
     // No call passes a value of `never`, so neither body reads one.
-    let mir = render_mir(&db, file);
     for function in ["probe", "through_a_lambda"] {
         let mir = function_mir(&mir, function);
         assert!(mir.contains("unreachable;"), "{mir}");
@@ -449,9 +440,7 @@ function through_a_lambda(x: never) -> int {
 
 #[test]
 fn a_bound_method_of_a_field_holds_its_receiver_at_the_receivers_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let mir = checked_mir_of(
         r#"
 interface Describe { function tag<U>(self, u: U) -> string throws never }
 class Box<T> { value: T }
@@ -464,17 +453,13 @@ function bind(holder: Holder) -> (u: string) -> string throws never {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let mir = render_mir(&db, file);
     let mir = function_mir(&mir, "bind");
     assert!(!mir.contains("narrow"), "{mir}");
 }
 
 #[test]
 fn a_replaced_generic_field_bound_to_unknown_is_the_programs_unknown() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 class Box<T> { value: T }
 function either(x: unknown, y: unknown, c: bool) -> unknown[] {
@@ -494,10 +479,8 @@ function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
     // Rendering verifies each function: the slot that replaces `value` is
     // declared `unknown` because `Box<unknown>` declares it so.
-    let output = render_mir(&db, file);
     for name in ["either", "reassigned"] {
         let mir = function_mir(&output, name);
         assert!(mir.contains("// checked unknown"), "{name}:\n{mir}");
@@ -506,9 +489,7 @@ function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
 
 #[test]
 fn structural_defaults_call_native_helpers_directly() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 function roundtrip(value: int) -> bool {
   let decoded = int.from_json(value.to_json());
@@ -517,8 +498,6 @@ function roundtrip(value: int) -> bool {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     // An `int` renders through the primitive formatter rather than the
     // structural renderer (no package can override how it renders).
     for native in [
@@ -535,9 +514,7 @@ function roundtrip(value: int) -> bool {
 
 #[test]
 fn structural_defaults_keep_unresolved_receivers_virtual() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 class Box<T> {
   value: T
@@ -553,17 +530,13 @@ function erased(value: unknown) -> string {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     assert_eq!(output.matches("virtual_call").count(), 3, "{output}");
     assert!(!output.contains("_to_string_default"), "{output}");
 }
 
 #[test]
 fn structural_defaults_are_direct_for_nominal_receivers() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 class Record { value: int }
 enum Choice { A B }
@@ -580,8 +553,6 @@ function map_value(value: map<string, Record>) -> string { value.to_string() }
 function map_key(value: map<Record, int>) -> string { value.to_string() }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     // The orphan rule keeps every impl of a structural interface for these
     // types in the package that declares them, so no later load adds one.
     assert!(!output.contains("virtual_call"), "{output}");
@@ -770,9 +741,7 @@ function main() -> reflect.Type {
 
 #[test]
 fn narrowed_union_field_access_recovers_shared_interface_view() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 interface HasValue { value: string }
 class Ok { value: string implements HasValue {} }
@@ -788,8 +757,6 @@ function f(result: Ok | Warn | Err) -> string {
 }
 "#,
     );
-    assert_no_diagnostic_errors(&db);
-    let output = render_mir(&db, file);
     // Canonical rendering spells every package, the unnamed root under its
     // stand-in label.
     assert!(output.contains(".value#0 as user.HasValue"), "{output}");
@@ -859,9 +826,7 @@ implements SfxConv for int {
 
 #[test]
 fn optional_default_prologue_and_source_omission() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function add(base: int, amount: int = base + 2) -> int {
           base + amount
@@ -872,17 +837,12 @@ fn optional_default_prologue_and_source_omission() {
         }
         "#,
     );
-    mir_snapshot!(
-        "optional_default_prologue_and_source_omission",
-        render_mir(&db, file)
-    );
+    mir_snapshot!("optional_default_prologue_and_source_omission", output);
 }
 
 #[test]
 fn optional_named_gap_and_explicit_null() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function score(query: string, max_results: int = 10, filter: string? = null) -> int {
           if filter == null {
@@ -905,17 +865,12 @@ fn optional_named_gap_and_explicit_null() {
         }
         "#,
     );
-    mir_snapshot!(
-        "optional_named_gap_and_explicit_null",
-        render_mir(&db, file)
-    );
+    mir_snapshot!("optional_named_gap_and_explicit_null", output);
 }
 
 #[test]
 fn optional_named_reordered_args_evaluate_in_source_order() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function text(value: string) -> string {
           value
@@ -936,15 +891,13 @@ fn optional_named_reordered_args_evaluate_in_source_order() {
     );
     mir_snapshot!(
         "optional_named_reordered_args_evaluate_in_source_order",
-        render_mir(&db, file)
+        output
     );
 }
 
 #[test]
 fn optional_dropping_function_value() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function combine(x: int, a: int = 10, b: int = 100) -> int {
           x + a + b
@@ -956,14 +909,12 @@ fn optional_dropping_function_value() {
         }
         "#,
     );
-    mir_snapshot!("optional_dropping_function_value", render_mir(&db, file));
+    mir_snapshot!("optional_dropping_function_value", output);
 }
 
 #[test]
 fn generic_class_destructure_field_projection_uses_instantiated_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         class Box<T> {
             value: T
@@ -975,7 +926,6 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
         }
         "#,
     );
-    let output = render_mir(&db, file);
     // The destructured field's local carries the field type at the
     // instantiation the pattern names, `int`, not the declaration's `T`.
     let f_body = function_mir(&output, "f");
@@ -993,9 +943,7 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
 /// scrutinee).
 #[test]
 fn json_container_arms_test_only_the_runtime_tag() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function size(value: json) -> int {
             match (value) {
@@ -1006,7 +954,6 @@ fn json_container_arms_test_only_the_runtime_tag() {
         }
         "#,
     );
-    let output = render_mir(&db, file);
     let body = function_mir(&output, "size");
     assert!(
         body.contains(", MAP);") && body.contains(", LIST);"),
@@ -1022,11 +969,9 @@ fn json_container_arms_test_only_the_runtime_tag() {
 /// list member is `json[]`, so the `LIST` tag alone cannot prove `int[]`.
 #[test]
 fn element_specific_list_arms_stay_structural() {
-    let mut db = make_db();
     // An `unknown` scrutinee may hold a list of any element type, so only an
     // element-precise test tells an `int[]` from a `string[]`.
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function ints(value: unknown) -> int {
             match (value) {
@@ -1036,7 +981,6 @@ fn element_specific_list_arms_stay_structural() {
         }
         "#,
     );
-    let output = render_mir(&db, file);
     let body = function_mir(&output, "ints");
     assert!(
         body.lines().any(|line| is_structural_container_test(line)
@@ -1051,9 +995,7 @@ fn element_specific_list_arms_stay_structural() {
 
 #[test]
 fn match_or_mixed_array_class_binding_uses_branch_local_rest_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         class NumberBag {
             field: int[]
@@ -1069,15 +1011,13 @@ fn match_or_mixed_array_class_binding_uses_branch_local_rest_type() {
     );
     mir_snapshot!(
         "match_or_mixed_array_class_binding_uses_branch_local_rest_type",
-        render_mir(&db, file)
+        output
     );
 }
 
 #[test]
 fn source_param_interface_dispatch_respects_shadowed_local_binding() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         class Shadow {
             function iter(self) -> string {
@@ -1091,7 +1031,6 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
         }
         "#,
     );
-    let output = render_mir(&db, file);
     let f_body = output
         .split("fn user.f(")
         .nth(1)
@@ -1113,16 +1052,14 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
 /// `reflect.Type.of<int[]>()` — concrete array type.
 #[test]
 fn reflect_type_of_array() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function f() -> reflect.Type {
             reflect.Type.of<int[]>()
         }
         "#,
     );
-    mir_snapshot!("reflect_type_of_array", render_mir(&db, file));
+    mir_snapshot!("reflect_type_of_array", output);
 }
 
 // ─── Phase 5: reflect.Type.of with generic type params ───────────────────────
@@ -1131,16 +1068,14 @@ fn reflect_type_of_array() {
 /// Should lower to `_N = load_type(Array(TypeArgRef(0)))`.
 #[test]
 fn reflect_type_of_array_of_typevar() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function f<T>() -> reflect.Type {
             reflect.Type.of<T[]>()
         }
         "#,
     );
-    mir_snapshot!("reflect_type_of_array_of_typevar", render_mir(&db, file));
+    mir_snapshot!("reflect_type_of_array_of_typevar", output);
 }
 
 /// A scoped runtime type is consumed from hir_ty's durable plan: bind the
@@ -1148,9 +1083,7 @@ fn reflect_type_of_array_of_typevar() {
 /// downcast, the generic call's type argument, and `is T`.
 #[test]
 fn runtime_type_plan_operations_are_explicit() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 function accept<T>(value: T) -> T { value }
 
@@ -1163,11 +1096,7 @@ function f(t: reflect.Type, value: unknown) -> bool {
 }
 "#,
     );
-    baml_db::testing::assert_no_diagnostic_errors(&db);
-    mir_snapshot!(
-        "runtime_type_plan_operations_are_explicit",
-        render_mir(&db, file)
-    );
+    mir_snapshot!("runtime_type_plan_operations_are_explicit", output);
 }
 
 /// A `let type` binding stores its operand in the binding's slot, and every
@@ -1179,9 +1108,7 @@ function f(t: reflect.Type, value: unknown) -> bool {
 /// a bounded binding must have.
 #[test]
 fn bounded_type_binding_checks_its_bounds_after_binding_the_slot() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = checked_mir_of(
         r#"
 interface Named { name: string }
 interface Tagged { tag: string }
@@ -1200,10 +1127,9 @@ function guarded(t: reflect.Type) -> bool {
 }
 "#,
     );
-    baml_db::testing::assert_no_diagnostic_errors(&db);
     mir_snapshot!(
         "bounded_type_binding_checks_its_bounds_after_binding_the_slot",
-        render_mir(&db, file)
+        output
     );
 }
 
@@ -1256,9 +1182,7 @@ function f(t: reflect.Type, value: unknown) -> unknown {
 /// guard.
 #[test]
 fn array_rest_binding_with_suffix_slices_middle() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
@@ -1268,18 +1192,13 @@ fn array_rest_binding_with_suffix_slices_middle() {
         }
         "#,
     );
-    mir_snapshot!(
-        "array_rest_binding_with_suffix_slices_middle",
-        render_mir(&db, file)
-    );
+    mir_snapshot!("array_rest_binding_with_suffix_slices_middle", output);
 }
 
 /// With no suffix the slice end is the array length directly; no subtraction.
 #[test]
 fn array_rest_binding_no_suffix_slices_to_len() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
@@ -1289,10 +1208,7 @@ fn array_rest_binding_no_suffix_slices_to_len() {
         }
         "#,
     );
-    mir_snapshot!(
-        "array_rest_binding_no_suffix_slices_to_len",
-        render_mir(&db, file)
-    );
+    mir_snapshot!("array_rest_binding_no_suffix_slices_to_len", output);
 }
 
 /// `.._` binds nothing, so it must lower exactly like bare `..`: no
@@ -1300,9 +1216,7 @@ fn array_rest_binding_no_suffix_slices_to_len() {
 /// ungated implementation, not a snapshot of current behavior.
 #[test]
 fn array_rest_wildcard_skips_slice_projection() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = unchecked_mir_of(
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
@@ -1312,7 +1226,6 @@ fn array_rest_wildcard_skips_slice_projection() {
         }
         "#,
     );
-    let output = render_mir(&db, file);
     assert!(
         !output.contains("baml.Array.slice"),
         "wildcard rest must not pay for a slice copy:\n{output}"

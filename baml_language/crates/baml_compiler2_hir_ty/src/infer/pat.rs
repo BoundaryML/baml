@@ -36,11 +36,12 @@ use super::{
 use crate::{
     exhaustiveness::{Ctor, DPat, PatCtx, compute_match_usefulness},
     extern_loc::{ClassRef, DefinitionRef, ExternDefinition, InterfaceRef},
+    layout,
 };
 
 /// What a destructure's written head names.
 #[derive(Clone, Copy)]
-enum PatternHead<'db> {
+enum DestructuredHead<'db> {
     Class(ClassRef<'db>),
     Interface(InterfaceRef<'db>),
     /// A type a destructure cannot be spelled with: an enum or an alias.
@@ -481,11 +482,15 @@ impl<'db> InferenceContext<'db> {
             }
             Pattern::Class { class, .. } => {
                 let class = class.clone();
-                let Some(PatternHead::Class(class)) = self.pattern_head(&class) else {
+                let segments: Vec<baml_type::Name> = class
+                    .iter()
+                    .map(|s| baml_type::Name::new(s.as_str()))
+                    .collect();
+                let Some(DestructuredHead::Class(class)) = self.destructured_head(&segments) else {
                     return None;
                 };
-                let qtn = crate::layout::class_head(self.db, class);
-                let generic_count = crate::layout::class_generic_params(self.db, class).len();
+                let qtn = layout::class_head(self.db, class);
+                let generic_count = layout::class_generic_params(self.db, class).len();
                 let written = self.type_refs.pattern_class_args.get(&pat).cloned();
                 let args: Vec<Ty> = match written {
                     Some(written) => written
@@ -786,8 +791,8 @@ impl<'db> InferenceContext<'db> {
         field_pats: &[(baml_type::Name, PatId)],
         scrut: &Ty,
     ) -> PatternOutcome {
-        let qtn = crate::layout::interface_head(self.db, interface);
-        let decls = crate::layout::interface_assoc_decls(self.db, interface);
+        let frame = layout::interface_assoc_decls(self.db, interface);
+        let qtn = layout::interface_head(self.db, interface);
 
         let mut written_args: Vec<Ty> = self
             .type_refs
@@ -800,14 +805,14 @@ impl<'db> InferenceContext<'db> {
             .collect();
         // The rest reads the interface's declaration through these arguments,
         // so they take its declared arity, as a written type's do.
-        if !written_args.is_empty() && written_args.len() != decls.params.len() {
+        if !written_args.is_empty() && written_args.len() != frame.params.len() {
             self.report(super::PendingDiag::WrongPatternTypeArgCount {
                 pat,
                 name: qtn.name().clone(),
-                expected: decls.params.len(),
+                expected: frame.params.len(),
                 got: written_args.len(),
             });
-            written_args.resize(decls.params.len(), Ty::error());
+            written_args.resize(frame.params.len(), Ty::error());
         }
         let written_pins: Vec<(baml_type::Name, Ty)> = self
             .type_refs
@@ -857,11 +862,11 @@ impl<'db> InferenceContext<'db> {
                 return None;
             }
             let associated: Vec<baml_type::Name> =
-                decls.members.iter().map(|(name, _)| name.clone()).collect();
+                frame.members.iter().map(|(name, _)| name.clone()).collect();
             let mut provided: Option<super::obligations::InterfaceInstantiation> = None;
             for member in scrut_members(scrut) {
                 let Some(instantiation) =
-                    self.implemented_instantiation(member, &qtn, decls.params.len(), &associated)
+                    self.implemented_instantiation(member, &qtn, frame.params.len(), &associated)
                 else {
                     continue;
                 };
@@ -883,7 +888,7 @@ impl<'db> InferenceContext<'db> {
                 && !scrut.has_error()
                 && !self.open_classes_owned(scrut)
             {
-                for param in &decls.params {
+                for param in &frame.params {
                     self.report(super::PendingDiag::UninferredPatternTypeParam {
                         pat,
                         name: param.name().clone(),
@@ -891,7 +896,7 @@ impl<'db> InferenceContext<'db> {
                 }
             }
             let adopted = adopted.unwrap_or_else(|| super::obligations::InterfaceInstantiation {
-                args: (0..decls.params.len()).map(|_| Ty::error()).collect(),
+                args: (0..frame.params.len()).map(|_| Ty::error()).collect(),
                 pins: Vec::new(),
             });
             super::obligations::InterfaceInstantiation {
@@ -914,7 +919,7 @@ impl<'db> InferenceContext<'db> {
         // field typed by it (`value: Self.Item`) is the sentinel rather than
         // a projection nothing can reduce.
         let mut pins = pins;
-        for (assoc, _) in &decls.members {
+        for (assoc, _) in &frame.members {
             if pins.iter().any(|(name, _)| name == assoc) {
                 continue;
             }
@@ -937,7 +942,7 @@ impl<'db> InferenceContext<'db> {
             pins.into_boxed_slice(),
         );
 
-        let declared = crate::layout::interface_field_names(self.db, interface);
+        let declared = layout::interface_field_names(self.db, interface);
         let mut field_covers = true;
         let mut sub_dpats: Vec<Option<DPat>> = vec![None; declared.len()];
         for (name, field_pat) in field_pats {
@@ -1337,18 +1342,21 @@ impl<'db> InferenceContext<'db> {
                 consumes_matched: false,
             };
         }
-        let head = self.pattern_head(class_path);
+        let head = self.destructured_head(class_path);
         // Destructure spelled with an INTERFACE name: the existential's
         // declared FIELDS destructure like a class's.
-        if let Some(PatternHead::Interface(interface)) = head {
+        if let Some(DestructuredHead::Interface(interface)) = head {
             return self.lower_interface_pattern(body, pat, interface, field_pats, scrut);
         }
-        let Some(PatternHead::Class(class)) = head else {
+        let Some(DestructuredHead::Class(class)) = head else {
             // The destructured name resolves nowhere: E0002 at the pattern, as
             // for a type pattern; fields lower against the sentinel. A
             // served enum or alias reports too, because the sentinel does
             // not survive code generation. A source one stays unreported.
-            if matches!(head, None | Some(PatternHead::Other(DeclRef::External(_)))) {
+            if matches!(
+                head,
+                None | Some(DestructuredHead::Other(DeclRef::External(_)))
+            ) {
                 self.report(super::PendingDiag::UnresolvedPatternName {
                     pat,
                     name: baml_type::Name::new(
@@ -1372,8 +1380,8 @@ impl<'db> InferenceContext<'db> {
                 consumes_matched: false,
             };
         };
-        let qtn = crate::layout::class_head(self.db, class);
-        let generic_count = crate::layout::class_generic_params(self.db, class).len();
+        let qtn = layout::class_head(self.db, class);
+        let generic_count = layout::class_generic_params(self.db, class).len();
         // A generic class destructure must WRITE its type arguments (the
         // ratified rule; inference from the scrutinee is not offered).
         if generic_count > 0 && !self.type_refs.pattern_class_args.contains_key(&pat) {
@@ -1413,7 +1421,7 @@ impl<'db> InferenceContext<'db> {
         };
 
         let head = crate::lower::class_ty(self.lang(), qtn.clone(), args.clone());
-        let declared = crate::layout::class_fields(self.db, class);
+        let declared = layout::class_fields(self.db, class);
         let mut field_covers = true;
         let mut sub_dpats: Vec<Option<DPat>> = vec![None; declared.len()];
         for (name, field_pat) in field_pats {
@@ -2003,58 +2011,57 @@ impl<'db> InferenceContext<'db> {
     /// unless no implementation of the interface is visible from it. A
     /// head that resolves to nothing fits - the lowering reports it.
     fn class_head_fits(&mut self, class_path: &[baml_type::Name], ty: &Ty) -> bool {
-        match self.pattern_head(class_path) {
-            Some(PatternHead::Class(class)) => match ty.kind() {
-                InferTy::Class(qtn, ..) => *qtn == crate::layout::class_head(self.db, class),
+        match self.destructured_head(class_path) {
+            Some(DestructuredHead::Class(class)) => match ty.kind() {
+                InferTy::Class(qtn, ..) => *qtn == layout::class_head(self.db, class),
                 _ => false,
             },
-            Some(PatternHead::Interface(interface)) => {
+            Some(DestructuredHead::Interface(interface)) => {
                 if matches!(ty.kind(), InferTy::Interface(..)) {
                     return true;
                 }
-                let qtn = crate::layout::interface_head(self.db, interface);
+                let qtn = layout::interface_head(self.db, interface);
                 crate::impls::interface_default_impl(self.db, &qtn).is_some()
                     || crate::impls::is_compare_interface(self.db, &qtn)
                     || !crate::impls::impl_candidates(self.db, ty, &qtn).is_empty()
             }
-            Some(PatternHead::Other(_)) | None => true,
+            Some(DestructuredHead::Other(_)) | None => true,
         }
     }
 
     /// The declaration a destructure's written head names, or `None` when it
     /// names no type. A type parameter or scoped `type` binding at the head
     /// shadows every item, as it does for a type pattern.
-    fn pattern_head(&self, path: &[baml_type::Name]) -> Option<PatternHead<'db>> {
+    fn destructured_head(&self, path: &[baml_type::Name]) -> Option<DestructuredHead<'db>> {
         let head = self.lower.path_head(path);
         if self.scoped_type_param_heads(head, path) {
             return None;
         }
         Some(match self.lower.resolve_type_definition(head, path)? {
-            DeclRef::Source(Definition::Class(class)) => PatternHead::Class(DeclRef::Source(class)),
+            DeclRef::Source(Definition::Class(class)) => {
+                DestructuredHead::Class(DeclRef::Source(class))
+            }
             DeclRef::External(ExternDefinition::Class(class)) => {
-                PatternHead::Class(DeclRef::External(class))
+                DestructuredHead::Class(DeclRef::External(class))
             }
             DeclRef::Source(Definition::Interface(interface)) => {
-                PatternHead::Interface(DeclRef::Source(interface))
+                DestructuredHead::Interface(DeclRef::Source(interface))
             }
             DeclRef::External(ExternDefinition::Interface(interface)) => {
-                PatternHead::Interface(DeclRef::External(interface))
+                DestructuredHead::Interface(DeclRef::External(interface))
             }
-            other => PatternHead::Other(other),
+            other => DestructuredHead::Other(other),
         })
     }
 
     fn class_pattern_field_types(&self, qtn: &baml_type::DeclName, args: &[Ty]) -> Vec<Ty> {
-        crate::layout::class_ref_of(self.db, qtn)
-            .map(|class| {
-                crate::layout::class_fields(self.db, class)
-                    .iter()
-                    .map(|(_, field_ty)| {
-                        self.pattern_field_ty(&crate::impls::interned_ty(field_ty), args)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Some(class) = layout::class_ref_of(self.db, qtn) else {
+            return Vec::new();
+        };
+        layout::class_fields(self.db, class)
+            .iter()
+            .map(|(_, field_ty)| self.pattern_field_ty(&crate::impls::interned_ty(field_ty), args))
+            .collect()
     }
 
     /// A declared field's type at a pattern's class arguments, as the
@@ -2264,8 +2271,8 @@ impl PatCtx for HirPatCtx<'_, '_> {
             return None;
         };
         let db = self.infer.db;
-        let class = crate::layout::class_ref_of(db, class_qtn)?;
-        let interface = crate::layout::interface_ref_of(db, iface_qtn)?;
+        let class = layout::class_ref_of(db, class_qtn)?;
+        let interface = layout::interface_ref_of(db, iface_qtn)?;
         // The impl by which THIS realized class type implements THIS realized
         // interface — selected like every other impl goal, so a class that
         // implements one interface at several argument lists (`Foo<int>` and
@@ -2279,10 +2286,10 @@ impl PatCtx for HirPatCtx<'_, '_> {
             &baml_type::Interface::new(iface_qtn.clone(), iface_args.clone(), iface_assoc.clone()),
         );
         let resolved = crate::impls::resolve_impl(db, &concrete, &goal)?;
-        crate::layout::impl_field_links(db, resolved.facts.block(), interface)
+        layout::impl_field_links(db, resolved.facts.block(), interface)
             .iter()
             .map(|(_, class_field)| {
-                crate::layout::class_field_index(db, class, class_field)
+                layout::class_field_index(db, class, class_field)
                     .map(|index| usize::try_from(index).expect("u32 fits usize"))
             })
             .collect()
@@ -2334,10 +2341,10 @@ impl PatCtx for HirPatCtx<'_, '_> {
         let baml_type::Ty::Interface(qtn, args, pins) = iface_ty else {
             return Vec::new();
         };
-        let Some(interface) = crate::layout::interface_ref_of(self.infer.db, qtn) else {
+        let Some(interface) = layout::interface_ref_of(self.infer.db, qtn) else {
             return Vec::new();
         };
-        let field_names = crate::layout::interface_field_names(self.infer.db, interface);
+        let field_names = layout::interface_field_names(self.infer.db, interface);
         let head = Ty::from_plain(iface_ty);
         let target = InferInterface::new(
             qtn.clone(),

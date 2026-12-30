@@ -3800,9 +3800,11 @@ function hereDir(): string {
   return process.cwd();
 }
 
+const DEFAULT_LIB_STEM = "baml_program";
+
 function defaultLibraryPath(): string {
   const ext = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so";
-  return path.join(hereDir(), `baml_program.${ext}`);
+  return path.join(hereDir(), `${DEFAULT_LIB_STEM}.${ext}`);
 }
 
 /** Loads the program's library. Optional: the first call loads it with the

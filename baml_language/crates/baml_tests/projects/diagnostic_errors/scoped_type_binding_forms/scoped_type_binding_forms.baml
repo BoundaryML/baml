@@ -87,3 +87,40 @@ function bound_check_does_not_throw(t: reflect.Type) -> int throws never {
     let type T extends Named = t else { return 0 };
     1
 }
+
+interface Source { type Item extends Named }
+
+class Label {
+    name: string
+
+    implements Named {}
+}
+
+// A pin must meet the bound the interface declares on that associated type,
+// as on a generic parameter: `string` is not a `Named`, so no type can be a
+// `Source<Item = string>`. Each bad pin is reported once, at its bound (E0001).
+function pins_meet_the_associated_bound(t: reflect.Type) -> int {
+    let type A extends Source<Item = string> = t else { return 0 };
+    let type B extends Named & Source<Item = int> = t else { return 0 };
+    1
+}
+
+// The generic-parameter form of the same mistake, for the same error.
+function generic_pin_misses_the_associated_bound<T extends Source<Item = string>>() -> int { 1 }
+
+// A body inferred more than once still reports its pin once.
+function pins_are_judged_once(ts: reflect.Type[]) -> int[] {
+    ts.map((t) -> {
+        let type A extends Source<Item = string> = t else { return 0 };
+        1
+    })
+}
+
+// Pins that meet the bound, an unpinned associated type, and a pin whose
+// type variable is only known when the statement runs are all fine.
+function good_pins<U>(t: reflect.Type) -> int {
+    let type A extends Source<Item = Label> = t else { return 0 };
+    let type B extends Source = t else { return 0 };
+    let type C extends Source<Item = U> = t else { return 0 };
+    1
+}

@@ -435,32 +435,7 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             members.iter().map(|m| nf(m, enum_variants)).collect(),
             enum_variants,
         ),
-        Ty::List(inner) => Ty::List(Box::new(nf(inner, enum_variants))),
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| nf(e, enum_variants)).collect()),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(nf(key, enum_variants)),
-            value: Box::new(nf(value, enum_variants)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(nf(value, enum_variants)),
-            Box::new(nf(error, enum_variants)),
-        ),
-        Ty::Class(name, args) => Ty::Class(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-        ),
-        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-        ),
-        Ty::Interface(name, args, bindings) => Ty::Interface(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-            bindings
-                .iter()
-                .map(|(n, t)| (n.clone(), nf(t, enum_variants)))
-                .collect(),
-        ),
+        // Not left to `map_children`: `map_tys` also puts the pins in name order.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -470,23 +445,7 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             interface: Box::new(interface.map_tys(|t| nf(t, enum_variants))),
             member: member.clone(),
         },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|p| FunctionParamTy {
-                    name: p.name.clone(),
-                    ty: nf(&p.ty, enum_variants),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(nf(ret, enum_variants)),
-            throws: Box::new(nf(throws, enum_variants)),
-        },
-        _ => ty.clone(),
+        _ => ty.map_children(&mut |child| nf(child, enum_variants)),
     }
 }
 
@@ -1054,15 +1013,10 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
         return replacement;
     }
     match ty {
-        Ty::List(inner) => Ty::List(Box::new(rewrite_ty(inner, rewrite))),
-        Ty::Map { key: k, value: v } => Ty::Map {
-            key: Box::new(rewrite_ty(k, rewrite)),
-            value: Box::new(rewrite_ty(v, rewrite)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(rewrite_ty(value, rewrite)),
-            Box::new(rewrite_ty(error, rewrite)),
-        ),
+        Ty::Union(members) => {
+            normalize_union_members(members.iter().map(|m| rewrite_ty(m, rewrite)))
+        }
+        // Not left to `map_children`: `map_tys` also puts the pins in name order.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -1072,52 +1026,10 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
             interface: Box::new(interface.map_tys(|t| rewrite_ty(t, rewrite))),
             member: member.clone(),
         },
-        Ty::Union(members) => {
-            normalize_union_members(members.iter().map(|m| rewrite_ty(m, rewrite)))
-        }
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| rewrite_ty(e, rewrite)).collect()),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            // Function values are realized: a function type carries no generics of
-            // its own, only free typevars from the enclosing context — so there is
-            // nothing to shadow and the rewrite recurses uniformly.
-            Ty::Function {
-                params: params
-                    .iter()
-                    .map(|param| FunctionParamTy {
-                        name: param.name.clone(),
-                        ty: rewrite_ty(&param.ty, rewrite),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(rewrite_ty(ret, rewrite)),
-                throws: Box::new(rewrite_ty(throws, rewrite)),
-            }
-        }
-        Ty::Class(name, type_args) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            Ty::Class(name.clone(), rebuilt_args)
-        }
-        Ty::GenericTypeAlias(name, type_args) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            Ty::GenericTypeAlias(name.clone(), rebuilt_args)
-        }
-        Ty::Interface(name, type_args, associated_bindings) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            let rebuilt_bindings = associated_bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), rewrite_ty(ty, rewrite)))
-                .collect();
-            Ty::Interface(name.clone(), rebuilt_args, rebuilt_bindings)
-        }
-        // All other types are leaves (primitives, enums, etc.) — pass through.
-        _ => ty.clone(),
+        // Function values are realized: a function type carries no generics of
+        // its own, only free typevars from the enclosing context, so there is
+        // nothing to shadow and the rewrite recurses into it like the rest.
+        _ => ty.map_children(&mut |child| rewrite_ty(child, rewrite)),
     }
 }
 
@@ -2655,6 +2567,61 @@ mod tests {
         assert_eq!(
             bind_unify_var(&u, &boom_list, &vars, &ctx, &mut b, 0),
             Overlap::Unknown
+        );
+    }
+
+    /// `child` in every position of a `Ty`.
+    fn everywhere(child: &Ty, pins: [&str; 2]) -> Ty {
+        let head = || crate::test_roots::local(Name::new("Head"));
+        Ty::GenericTypeAlias(
+            head(),
+            Box::new([crate::test_roots::in_every_position!(
+                Ty,
+                FunctionParamTy,
+                Interface,
+                head(),
+                pins,
+                child.clone()
+            )]),
+        )
+    }
+
+    // In both tests below, rebuilding puts a projection's pins in name order.
+
+    #[test]
+    fn nf_reaches_every_position() {
+        let redundant = Ty::Union(Box::new([Ty::Int, int_literal(1), Ty::Never]));
+        assert_eq!(
+            nf(&everywhere(&redundant, ["B", "A"]), &stub_enum_variants),
+            everywhere(&Ty::Int, ["A", "B"])
+        );
+    }
+
+    #[test]
+    fn substitution_reaches_every_position_and_normalizes_unions() {
+        // `T | never | (int | 1)` at `T = int` is `int | 1`: flat and without
+        // repeats, but only `nf` drops a literal beside its base.
+        let int_or_one = Ty::Union(Box::new([Ty::Int, int_literal(1)]));
+        let union = Ty::Union(Box::new([
+            Ty::TypeVar(param("T")),
+            Ty::Never,
+            int_or_one.clone(),
+        ]));
+        let bindings = std::iter::once((param("T"), Ty::Int)).collect();
+        assert_eq!(
+            substitute_ty(&everywhere(&union, ["B", "A"]), &bindings),
+            everywhere(&int_or_one, ["A", "B"])
+        );
+    }
+
+    #[test]
+    fn a_rewrite_answer_is_not_rewritten_again() {
+        // `T = T[]`: the answer holds `T`, and is taken as it is.
+        let t: Ty = Ty::TypeVar(param("T"));
+        let bindings = std::iter::once((param("T"), Ty::list(t.clone()))).collect();
+        assert_eq!(
+            substitute_ty(&Ty::list(t.clone()), &bindings),
+            Ty::list(Ty::list(t))
         );
     }
 }

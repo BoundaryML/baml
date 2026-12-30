@@ -2,11 +2,8 @@
 //! tree from a `SymbolPool`: one `__init__.py` (and `.pyi` companion)
 //! per directory, plus `_inlinedbaml.py`, `_typemap.py`, and the PEP 561
 //! `py.typed` marker — all at the SDK root. `_inlinedbaml.py` carries
-//! the runtime payload: generated SDKs should pass serialized bytecode so
-//! Python import can skip parsing/compilation, while the source-file form is
-//! kept for small unit tests and compatibility. Each leaf that routes at
-//! least one symbol carries stub Python definitions and an `__all__`
-//! trailer.
+//! the BAML source files. Each leaf that routes at least one symbol carries
+//! stub Python definitions and an `__all__` trailer.
 //!
 //! The tree never names its own package: imports are relative and the
 //! root-level data modules derive the package name from their own
@@ -29,8 +26,8 @@ use std::{
     rc::Rc,
 };
 
+pub use baml_sdkgen_types::{ClientMode, NamingConvention, OutputType};
 use baml_sdkgen_types::{Name, RuntimeImport, Symbol, SymbolPool, public_interface_tokens};
-pub use baml_sdkgen_types::{NamingConvention, OutputType};
 pub use names::{IdentifierRename, IdentifierRenameReason};
 
 use crate::{
@@ -162,21 +159,14 @@ pub struct GeneratedPythonSdk {
 #[derive(Clone, Copy)]
 enum RuntimePayload<'a> {
     SourceFiles(&'a [UserBamlFile]),
-    Bytecode(&'a [u8], Option<&'a str>, &'a [UserBamlFile]),
     /// The native back end: the program is a shared library built apart
     /// (`baml pack --native --shared`), so the SDK embeds no program.
     Native(&'a [UserBamlFile]),
 }
 impl<'a> RuntimePayload<'a> {
-    fn is_bytecode(self) -> bool {
-        matches!(self, RuntimePayload::Bytecode(_, _, _))
-    }
-
     fn source_files(self) -> &'a [UserBamlFile] {
         match self {
-            RuntimePayload::SourceFiles(files)
-            | RuntimePayload::Bytecode(_, _, files)
-            | RuntimePayload::Native(files) => files,
+            RuntimePayload::SourceFiles(files) | RuntimePayload::Native(files) => files,
         }
     }
 
@@ -196,56 +186,9 @@ pub fn to_source_code(
         pool,
         RuntimePayload::SourceFiles(user_baml_files),
         naming_convention,
+        ClientMode::Async,
     )
     .files
-}
-
-/// Build the Python SDK output tree using precompiled BAML bytecode as the
-/// runtime payload.
-pub fn to_source_code_with_bytecode(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    naming_convention: NamingConvention,
-) -> HashMap<PathBuf, String> {
-    to_source_code_internal(
-        pool,
-        RuntimePayload::Bytecode(baml_bytecode, None, &[]),
-        naming_convention,
-    )
-    .files
-}
-
-pub fn to_source_code_with_bytecode_and_metadata_and_source_files(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: &str,
-    user_baml_files: &[UserBamlFile],
-    naming_convention: NamingConvention,
-) -> HashMap<PathBuf, String> {
-    generate_with_bytecode_and_metadata_and_source_files(
-        pool,
-        baml_bytecode,
-        embedded_baml_toml,
-        user_baml_files,
-        naming_convention,
-    )
-    .files
-}
-
-/// Report-producing counterpart of
-/// [`to_source_code_with_bytecode_and_metadata_and_source_files`].
-pub fn generate_with_bytecode_and_metadata_and_source_files(
-    pool: &SymbolPool,
-    baml_bytecode: &[u8],
-    embedded_baml_toml: &str,
-    user_baml_files: &[UserBamlFile],
-    naming_convention: NamingConvention,
-) -> GeneratedPythonSdk {
-    to_source_code_internal(
-        pool,
-        RuntimePayload::Bytecode(baml_bytecode, Some(embedded_baml_toml), user_baml_files),
-        naming_convention,
-    )
 }
 
 /// Build the Python SDK for the native back end (`backend = "native"`): the
@@ -256,18 +199,46 @@ pub fn generate_native(
     pool: &SymbolPool,
     user_baml_files: &[UserBamlFile],
     naming_convention: NamingConvention,
+    client_mode: ClientMode,
 ) -> GeneratedPythonSdk {
-    to_source_code_internal(
+    generate_native_with_lib_stem(pool, user_baml_files, naming_convention, client_mode, None)
+}
+
+/// Like [`generate_native`], with an optional library filename stem (without
+/// extension) baked into `_baml_native.py` so multiple generated SDKs in the
+/// same process load distinct library filenames on every OS (including
+/// Windows, where `LoadLibraryW` matches loaded DLLs by basename).
+pub fn generate_native_with_lib_stem(
+    pool: &SymbolPool,
+    user_baml_files: &[UserBamlFile],
+    naming_convention: NamingConvention,
+    client_mode: ClientMode,
+    lib_stem: Option<&str>,
+) -> GeneratedPythonSdk {
+    let mut generated = to_source_code_internal(
         pool,
         RuntimePayload::Native(user_baml_files),
         naming_convention,
-    )
+        client_mode,
+    );
+    if let Some(stem) = lib_stem
+        && let Some(runtime) = generated.files.get_mut(&PathBuf::from("_baml_native.py"))
+    {
+        let marker = "_DEFAULT_LIB_STEM = \"baml_program\"";
+        assert!(
+            runtime.contains(marker),
+            "native_runtime.py missing _DEFAULT_LIB_STEM marker"
+        );
+        *runtime = runtime.replace(marker, &format!("_DEFAULT_LIB_STEM = {stem:?}"));
+    }
+    generated
 }
 
 fn to_source_code_internal(
     pool: &SymbolPool,
     runtime_payload: RuntimePayload<'_>,
     naming_convention: NamingConvention,
+    client_mode: ClientMode,
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let projected = pool;
@@ -345,7 +316,7 @@ fn to_source_code_internal(
     // Build the populated-leaf bodies. Every directory that gets
     // at least one routed symbol ends up with a `LeafBody` here; all
     // others render with G1-identical content.
-    let triples = build_emitted(pool, &names);
+    let triples = build_emitted(pool, &names, client_mode);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
     let native = runtime_payload
         .is_native()
@@ -384,7 +355,7 @@ fn to_source_code_internal(
             }
             init
         } else if dir.is_empty() {
-            render_root_init(&kids, runtime_payload.is_bytecode())
+            render_root_init(&kids)
         } else {
             render_package_init(&kids)
         };
@@ -394,10 +365,20 @@ fn to_source_code_internal(
                 leaf::py_runtime_module(&runtime_import, dir.len(), Some("_execution_context"));
             let instr =
                 leaf::py_runtime_module(&runtime_import, dir.len(), Some("_instrumentation"));
-            let _ = write!(
-                content,
-                "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as current_context_sync, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\nasync def current_context():\n    return current_context_sync()\n"
-            );
+            match client_mode {
+                ClientMode::Async => {
+                    let _ = write!(
+                        content,
+                        "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as _current_context, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\nasync def current_context():\n    return _current_context()\n"
+                    );
+                }
+                ClientMode::Sync => {
+                    let _ = write!(
+                        content,
+                        "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as current_context, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n"
+                    );
+                }
+            }
         }
         content.push_str(&render_interface_tokens(
             interface_tokens
@@ -464,17 +445,26 @@ fn to_source_code_internal(
             .replace("from baml_bridge import", &format!("from {root_rt} import")),
     );
     let exp_inv = leaf::py_runtime_module(&runtime_import, 1, Some("_invocation"));
-    out.insert(
-        PathBuf::from("experimental/__init__.py"),
-        include_str!("experimental_facade.py").replace(
+    let exp_py = match client_mode {
+        ClientMode::Async => include_str!("experimental_facade.py").replace(
             "from baml_bridge._invocation import",
             &format!("from {exp_inv} import"),
         ),
-    );
-    out.insert(
-        PathBuf::from("experimental/__init__.pyi"),
-        include_str!("experimental_facade.pyi").into(),
-    );
+        ClientMode::Sync => include_str!("experimental_facade.py")
+            .replace(
+                "from baml_bridge._invocation import",
+                &format!("from {exp_inv} import"),
+            )
+            .replace("invoke as invoke", "invoke_sync as invoke"),
+    };
+    let exp_pyi = match client_mode {
+        ClientMode::Async => include_str!("experimental_facade.pyi").into(),
+        ClientMode::Sync => {
+            include_str!("experimental_facade.pyi").replace("async def invoke(", "def invoke(")
+        }
+    };
+    out.insert(PathBuf::from("experimental/__init__.py"), exp_py);
+    out.insert(PathBuf::from("experimental/__init__.pyi"), exp_pyi);
 
     // `_inlinedbaml.py` lives at the SDK root so the root init can
     // `from . import _inlinedbaml` without loading the `baml/` subpackage
@@ -484,7 +474,7 @@ fn to_source_code_internal(
     if native.is_none() {
         out.insert(
             PathBuf::from("_inlinedbaml.py"),
-            render_inlinedbaml(runtime_payload),
+            INLINED_BAML_PY.to_string(),
         );
     }
     out.insert(
@@ -510,13 +500,7 @@ fn to_source_code_internal(
         );
         native::extend_public_surface(&mut out);
     } else {
-        out.insert(
-            PathBuf::from("_typemap.py"),
-            render_typemap_module(
-                &bodies,
-                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-            ),
-        );
+        out.insert(PathBuf::from("_typemap.py"), render_typemap_module(&bodies));
     }
 
     // Emit PEP 561 marker. Stays empty — type checkers only check for
@@ -671,19 +655,15 @@ fn append_lazy_children_block(out: &mut String, children: &BTreeSet<String>, is_
 /// accesses in `<top>.<intermediate>.<bare>` annotations still works
 /// because every intermediate package has its own `__getattr__` that
 /// resolves children via `importlib`.
-fn render_root_init(top_children: &BTreeSet<String>, use_bytecode: bool) -> String {
+fn render_root_init(top_children: &BTreeSet<String>) -> String {
     let mut out = String::new();
     out.push_str("from __future__ import annotations\n\n");
     out.push_str("from baml_bridge import BamlRuntime, set_type_map\n");
     out.push_str("from . import _inlinedbaml\n");
     out.push_str("from ._typemap import _TYPE_MAP\n\n");
-    if use_bytecode {
-        out.push_str("BamlRuntime.initialize_runtime_from_blob(_inlinedbaml.BYTECODE, _inlinedbaml.EMBEDDED_BAML_TOML)\n\n");
-    } else {
-        out.push_str("BamlRuntime.initialize_runtime(\n");
-        out.push_str("    \"baml_src\", _inlinedbaml.FILES\n");
-        out.push_str(")\n\n");
-    }
+    out.push_str("BamlRuntime.initialize_runtime(\n");
+    out.push_str("    \"baml_src\", _inlinedbaml.FILES\n");
+    out.push_str(")\n\n");
     out.push_str("def get_baml_source_files() -> dict[str, str]:\n");
     out.push_str("    from ._baml_sources import FILES\n");
     out.push_str("    return FILES\n\n");
@@ -763,16 +743,9 @@ struct InlinedEntry {
     contents: String,
 }
 
-fn render_inlinedbaml(payload: RuntimePayload<'_>) -> String {
-    match payload {
-        RuntimePayload::SourceFiles(_) | RuntimePayload::Native(_) => {
-            "from __future__ import annotations\n\nfrom ._baml_sources import FILES\n".to_string()
-        }
-        RuntimePayload::Bytecode(bytecode, embedded_baml_toml, _) => {
-            render_inlinedbaml_bytecode(bytecode, embedded_baml_toml)
-        }
-    }
-}
+/// `_inlinedbaml.py`: the source files the root init starts the runtime from.
+const INLINED_BAML_PY: &str =
+    "from __future__ import annotations\n\nfrom ._baml_sources import FILES\n";
 
 fn render_inlinedbaml_source(files: &[UserBamlFile]) -> String {
     let mut out = String::from("from __future__ import annotations\n\n");
@@ -800,21 +773,6 @@ fn render_baml_source_files(files: &[UserBamlFile]) -> String {
         .strip_prefix("from __future__ import annotations\n\n")
         .expect("inlinedbaml template must start with its future import")
         .to_string();
-    out.push('\n');
-    out
-}
-
-fn render_inlinedbaml_bytecode(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
-    // One line of encoded bytecode (ASCII), passed to the bridge as bytes; the
-    // bridge decodes it natively.
-    let mut out = String::from("from __future__ import annotations\n\nBYTECODE: bytes = b\"");
-    out.push_str(&baml_sdkgen_types::embedded_bytecode_base64(bytecode));
-    out.push_str("\"\nEMBEDDED_BAML_TOML: str | None = ");
-    out.push_str(
-        &embedded_baml_toml
-            .map(py_string)
-            .unwrap_or_else(|| "None".to_string()),
-    );
     out.push('\n');
     out
 }
@@ -1068,20 +1026,6 @@ mod tests {
         assert!(out.contains_key(&PathBuf::from("_typemap.py")));
         assert!(!out.contains_key(&PathBuf::from("baml/_inlinedbaml.py")));
         assert!(out.contains_key(&PathBuf::from("py.typed")));
-
-        // The typemap carries the program descriptor the bridge encodes
-        // arguments against, embedded the same way as the bytecode.
-        let typemap = &out[&PathBuf::from("_typemap.py")];
-        let embedded = typemap
-            .lines()
-            .find_map(|line| line.strip_prefix("_DESCRIPTOR: bytes = b\""))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .expect("typemap embeds the descriptor on one line");
-        assert_eq!(
-            baml_sdkgen_types::ProgramDescriptor::decode_embedded(embedded.as_bytes()).unwrap(),
-            baml_sdkgen_types::ProgramDescriptor::describe(&pool)
-        );
-        assert!(typemap.contains("    descriptor=_DESCRIPTOR,\n)"));
 
         let root = &out[&PathBuf::from("__init__.py")];
         assert!(root.contains("from baml_bridge import BamlRuntime, set_type_map"));
@@ -1361,9 +1305,9 @@ mod tests {
     }
 
     #[test]
-    fn callable_child_collision_covers_the_sync_twin() {
-        // `id`'s blocking twin `id_sync` shares its name with an `id_sync`
-        // child namespace: it gets the same callable-namespace surface.
+    fn no_sync_twin_means_id_does_not_collide_with_id_sync_child() {
+        // Without synthesized `_sync` twins, function `id` does not collide
+        // with an `id_sync` child namespace.
         let mut pool: SymbolPool = HashMap::new();
         pool.insert(
             cg_name("factory", &[], "id"),
@@ -1376,25 +1320,10 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("vendor/factory/__init__.py")];
-        assert!(leaf.contains(
-            "_baml_callable = id_sync\n_baml_namespace = importlib.import_module(\".id_sync\", __name__)\nid_sync = _baml_callable\n"
-        ), "{leaf}");
+        assert!(!leaf.contains("_baml_callable = id_sync"), "{leaf}");
 
         let pyi = &out[&PathBuf::from("vendor/factory/__init__.pyi")];
-        assert!(
-            pyi.contains("class _BamlCallableNamespace_id_sync(typing.Protocol):\n"),
-            "{pyi}"
-        );
-        assert!(
-            pyi.contains(
-                "    def __call__(self, *, _baml: _BamlOptions | None = None) -> str: ...\n"
-            ),
-            "{pyi}"
-        );
-        assert!(
-            pyi.contains("\nid_sync: _BamlCallableNamespace_id_sync\n"),
-            "{pyi}"
-        );
+        assert!(!pyi.contains("_BamlCallableNamespace_id_sync"), "{pyi}");
         assert!(
             pyi.contains("async def id(*, _baml: _BamlOptions | None = None) -> str: ..."),
             "{pyi}"
@@ -1823,19 +1752,10 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        let sync_line = "extract_resume_sync = _define_function(\"user.lorem.extract_resume\", \"sync\",  [\"x\"]";
         let async_line = "extract_resume      = _define_function(\"user.lorem.extract_resume\", \"async\", [\"x\"]";
-        assert!(leaf.contains(sync_line), "missing sync line in:\n{leaf}");
         assert!(leaf.contains(async_line), "missing async line in:\n{leaf}");
+        assert!(!leaf.contains("extract_resume_sync"));
         assert!(!leaf.contains("extract_resume_stream"));
-
-        // Fan-out siblings should be adjacent (no blank between): the async
-        // plain name first, then its `_sync` twin.
-        let idx_async = leaf.find(async_line).unwrap();
-        let idx_sync = leaf.find(sync_line).unwrap();
-        let async_end = idx_async + leaf[idx_async..].find('\n').unwrap() + 1;
-        let between = &leaf[async_end..idx_sync];
-        assert_eq!(between, "");
     }
 
     #[test]
@@ -2036,32 +1956,7 @@ mod tests {
     }
 
     #[test]
-    fn bytecode_payload_initializes_runtime_from_bytecode() {
-        let pool: SymbolPool = HashMap::new();
-        let bytecode = b"\x00BAML\"\n\xff";
-        let out = to_source_code_with_bytecode(&pool, bytecode, NamingConvention::PreserveCase);
-
-        let root = &out[&PathBuf::from("__init__.py")];
-        assert!(
-            root.contains("BamlRuntime.initialize_runtime_from_blob(_inlinedbaml.BYTECODE, _inlinedbaml.EMBEDDED_BAML_TOML)")
-        );
-        assert!(!root.contains("BamlRuntime.initialize_runtime("));
-        assert!(root.contains("def get_baml_source_files() -> dict[str, str]:"));
-
-        let inl = &out[&PathBuf::from("_inlinedbaml.py")];
-        assert!(inl.starts_with(HEADER));
-        assert!(inl.contains(&format!(
-            "BYTECODE: bytes = b\"{}\"\n",
-            baml_sdkgen_types::embedded_bytecode_base64(bytecode)
-        )));
-        assert!(!inl.contains("FILES: dict[str, str]"));
-
-        let sources = &out[&PathBuf::from("_baml_sources.py")];
-        assert!(sources.contains("FILES: dict[str, str] = {\n}"));
-    }
-
-    #[test]
-    fn bytecode_payload_retains_sorted_user_sources() {
+    fn user_sources_are_sorted_and_reachable_from_the_root() {
         let pool: SymbolPool = HashMap::new();
         let files = vec![
             (
@@ -2073,17 +1968,9 @@ mod tests {
                 "function a() -> int { 2 }\n".to_string(),
             ),
         ];
-        let out = to_source_code_with_bytecode_and_metadata_and_source_files(
-            &pool,
-            b"bytecode",
-            "[package]\nname = \"test\"\n",
-            &files,
-            NamingConvention::PreserveCase,
-        );
+        let out = to_source_code(&pool, &files, NamingConvention::PreserveCase);
 
         let inlined = &out[&PathBuf::from("_inlinedbaml.py")];
-        assert!(inlined.contains("BYTECODE: bytes = b\""));
-        assert!(inlined.contains("EMBEDDED_BAML_TOML: str | None = "));
         assert!(!inlined.contains("function a()"));
 
         let sources = &out[&PathBuf::from("_baml_sources.py")];
@@ -2481,8 +2368,8 @@ mod tests {
         insert_parent_only(&mut pool, "user", &["lorem"], "ping", &[], "x.baml", 0);
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        assert!(leaf.contains("ping_sync = _define_function(\"user.lorem.ping\", \"sync\",  []"));
         assert!(leaf.contains("ping      = _define_function(\"user.lorem.ping\", \"async\", []"));
+        assert!(!leaf.contains("ping_sync"));
     }
 
     #[test]
@@ -2500,11 +2387,9 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(leaf.contains(
-            "make_sync = _define_function(\"user.lorem.make\", \"sync\",  [\"a\", \"b\", \"c\"]"
-        ));
-        assert!(leaf.contains(
             "make      = _define_function(\"user.lorem.make\", \"async\", [\"a\", \"b\", \"c\"]"
         ));
+        assert!(!leaf.contains("make_sync"));
     }
 
     #[test]
@@ -2572,11 +2457,9 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(py.contains(
-            "search_sync = _define_function(\"user.lorem.search\", \"sync\",  [\"query\"], [\"max_results\", \"filter\", \"tags\", \"metadata\", \"fallback\"]"
-        ));
-        assert!(py.contains(
             "search      = _define_function(\"user.lorem.search\", \"async\", [\"query\"], [\"max_results\", \"filter\", \"tags\", \"metadata\", \"fallback\"]"
         ));
+        assert!(!py.contains("search_sync"));
 
         let pyi = &out[&PathBuf::from("lorem/__init__.pyi")];
         assert!(pyi.contains(
@@ -2649,8 +2532,9 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("vendor/aws/s3/__init__.py")];
         assert!(leaf.contains(
-            "create_bucket_sync = _define_function(\"aws.s3.create_bucket\", \"sync\",  []"
+            "create_bucket      = _define_function(\"aws.s3.create_bucket\", \"async\", []"
         ));
+        assert!(!leaf.contains("create_bucket_sync"));
     }
 
     #[test]
@@ -2661,9 +2545,10 @@ mod tests {
         let leaf = &out[&PathBuf::from("baml/http/__init__.py")];
         assert!(
             leaf.contains(
-                "fetch_sync = _define_function(\"baml.http.fetch\", \"sync\",  [\"url\"]"
+                "fetch      = _define_function(\"baml.http.fetch\", \"async\", [\"url\"]"
             )
         );
+        assert!(!leaf.contains("fetch_sync"));
     }
 
     #[test]
@@ -2673,9 +2558,10 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let root = &out[&PathBuf::from("__init__.py")];
         assert!(
-            root.contains("ping_sync = _define_function(\"user.ping\", \"sync\",  []"),
+            root.contains("ping      = _define_function(\"user.ping\", \"async\", []"),
             "missing root binding in:\n{root}"
         );
+        assert!(!root.contains("ping_sync"));
     }
 
     #[test]
@@ -2776,17 +2662,17 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
         for line in [
-            "foo           = _define_function(\"user.lorem.foo\", \"async\"",
-            "foo_sync_     = _define_function(\"user.lorem.foo\", \"sync\"",
-            "foo_sync      = _define_function(\"user.lorem.foo_sync\", \"async\"",
-            "foo_sync_sync = _define_function(\"user.lorem.foo_sync\", \"sync\"",
-            "bump_sync_ = _define_function(\"user.lorem.Counter.bump\", \"sync\"",
-            "bump_sync_sync = _define_function(\"user.lorem.Counter.bump_sync\", \"sync\"",
+            "foo = _define_function(\"user.lorem.foo\", \"async\"",
+            "foo_sync = _define_function(\"user.lorem.foo_sync\", \"async\"",
+            "bump = _define_function(\"user.lorem.Counter.bump\", \"async\"",
+            "bump_sync = _define_function(\"user.lorem.Counter.bump_sync\", \"async\"",
         ] {
             let flat = line.split_whitespace().collect::<Vec<_>>().join(" ");
             let leaf_flat = leaf.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(leaf_flat.contains(&flat), "missing `{line}`:\n{leaf}");
         }
+        assert!(!leaf.contains("foo_sync_sync"));
+        assert!(!leaf.contains("bump_sync_sync"));
     }
 
     #[test]
@@ -2870,16 +2756,11 @@ mod tests {
         );
         assert!(
             leaf.contains(
-                "    zero_sync = staticmethod(_define_function(\"user.lorem.Counter.zero\", \"sync\",  []"
-            ),
-            "missing static method sync line in:\n{leaf}"
-        );
-        assert!(
-            leaf.contains(
                 "    zero      = staticmethod(_define_function(\"user.lorem.Counter.zero\", \"async\", []"
             ),
             "missing static method async line in:\n{leaf}"
         );
+        assert!(!leaf.contains("zero_sync"));
     }
 
     #[test]
@@ -2909,16 +2790,11 @@ mod tests {
         );
         assert!(
             leaf.contains(
-                "    bump_sync = _define_function(\"user.lorem.Counter.bump\", \"sync\",  [\"self\", \"by\"]"
-            ),
-            "missing instance method sync line in:\n{leaf}"
-        );
-        assert!(
-            leaf.contains(
                 "    bump      = _define_function(\"user.lorem.Counter.bump\", \"async\", [\"self\", \"by\"]"
             ),
             "missing instance method async line in:\n{leaf}"
         );
+        assert!(!leaf.contains("bump_sync"));
         // Critical: instance methods must NOT be wrapped in
         // `staticmethod(...)` — that breaks descriptor-protocol binding.
         assert!(
@@ -3191,15 +3067,11 @@ mod tests {
         // 12b method-bearing class: body is the method block, not `...`.
         assert!(leaf.contains("class Counter(pydantic.BaseModel):\n"));
         assert!(!leaf.contains("class Counter(pydantic.BaseModel): ..."));
-        // Each fan-out gets its own @staticmethod decorator.
-        assert!(
-            leaf.contains("    @staticmethod\n    def zero_sync(*, _baml: _BamlOptions | None = None) -> int: ...\n"),
-            "missing static sync sig in:\n{leaf}"
-        );
         assert!(
             leaf.contains("    @staticmethod\n    async def zero(*, _baml: _BamlOptions | None = None) -> int: ...\n"),
             "missing static async sig in:\n{leaf}"
         );
+        assert!(!leaf.contains("zero_sync"));
     }
 
     #[test]
@@ -3222,15 +3094,10 @@ mod tests {
 
         // Instance methods: `self` (no annotation) + typed remaining params.
         assert!(
-            leaf.contains(
-                "    def bump_sync(self, by: int, *, _baml: _BamlOptions | None = None) -> int: ...\n"
-            ),
-            "missing instance sync sig in:\n{leaf}"
-        );
-        assert!(
             leaf.contains("    async def bump(self, by: int, *, _baml: _BamlOptions | None = None) -> int: ...\n"),
             "missing instance async sig in:\n{leaf}"
         );
+        assert!(!leaf.contains("bump_sync"));
         // No `@staticmethod` decorator on instance methods.
         assert!(!leaf.contains("@staticmethod\n    def bump"));
     }
@@ -4336,6 +4203,7 @@ mod tests {
             &pool,
             RuntimePayload::SourceFiles(&[]),
             NamingConvention::Language,
+            ClientMode::Async,
         );
         let py = &generated.files[&PathBuf::from("deployment_groups/__init__.py")];
         let pyi = &generated.files[&PathBuf::from("deployment_groups/__init__.pyi")];
@@ -4355,10 +4223,11 @@ mod tests {
         assert!(py.contains("NotFound = \"NotFound\""), "{py}");
         assert!(
             py.contains(
-                "create_token_sync = _define_function(\"user.deploymentGroups.createToken\""
+                "create_token      = _define_function(\"user.deploymentGroups.createToken\""
             ),
             "{py}"
         );
+        assert!(!py.contains("create_token_sync"));
         assert!(
             py.contains("param_aliases={\"group_id\": \"groupId\", \"class_\": \"Class\"}"),
             "{py}"
@@ -4488,6 +4357,7 @@ mod tests {
             &pool,
             RuntimePayload::SourceFiles(&[]),
             NamingConvention::PreserveCase,
+            ClientMode::Async,
         );
         let py = &generated.files[&PathBuf::from("__init__.py")];
         let pyi = &generated.files[&PathBuf::from("__init__.pyi")];
@@ -4507,7 +4377,8 @@ mod tests {
             "{py}"
         );
         assert!(py.contains("None__ = \"None\""), "{py}");
-        assert!(py.contains("from__sync = _define_function"), "{py}");
+        assert!(py.contains("from_      = _define_function"), "{py}");
+        assert!(!py.contains("from__sync"));
         assert!(
             py.contains(
                 "binding_name=\"from_\", binding_qualname=\"from_\", binding_module=__name__"

@@ -245,11 +245,10 @@ struct MemberPosition<'db> {
     target: Option<SymbolTarget<'db>>,
 }
 
-/// One member-position claim: the owning function (and its body scope),
-/// the claiming expression, the claimed span, and the path segment index.
+/// One member-position claim: the owning body, the claiming expression, the
+/// claimed span, and the path segment index.
 type Claim<'db> = (
     baml_compiler2_hir::body::BodyOwnerId<'db>,
-    baml_compiler2_hir::scope::ScopeId<'db>,
     baml_compiler2_ast::ExprId,
     TextRange,
     Option<usize>,
@@ -282,7 +281,6 @@ fn member_position_at(
         let Some(owner_scope) = enclosing_body_scope(index, scope_id) else {
             continue;
         };
-        let func_owner = index.scope_ids[owner_scope.index() as usize];
         let Some(func_loc) = scope_body_owner(db, index, owner_scope) else {
             continue;
         };
@@ -301,9 +299,9 @@ fn member_position_at(
             |expr_id: baml_compiler2_ast::ExprId, span: TextRange, seg: Option<usize>| {
                 if claim
                     .as_ref()
-                    .is_none_or(|(_, _, _, previous, _)| span.len() < previous.len())
+                    .is_none_or(|(_, _, previous, _)| span.len() < previous.len())
                 {
-                    claim = Some((func_loc, func_owner, expr_id, span, seg));
+                    claim = Some((func_loc, expr_id, span, seg));
                 }
             };
         for (expr_id, expr) in expr_body.exprs.iter() {
@@ -347,18 +345,17 @@ fn member_position_at(
         }
     }
 
-    let (func_loc, func_owner, expr_id, _, segment_idx) = claim?;
+    let (func_loc, expr_id, _, segment_idx) = claim?;
     let body = baml_compiler2_hir::body::body(db, func_loc);
     let expr_body = body.expr_body()?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, func_loc)?;
-    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, func_owner);
+    let inference = baml_compiler2_hir_ty::infer::infer_body(db, func_loc);
     let target = match &expr_body.exprs[expr_id] {
-        Expr::Object { .. } => constructor_field_at(db, offset, expr_body, &source_map, inference?),
+        Expr::Object { .. } => constructor_field_at(db, offset, expr_body, &source_map, inference),
         Expr::MemberAccess { .. }
         | Expr::OptionalMemberAccess { .. }
         | Expr::QualifiedPath { .. }
         | Expr::Path(_) => {
-            let inference = inference?;
             // A qualifier of a global — a segment before the one that names
             // it — is a namespace.
             if let Some(idx) = segment_idx
@@ -447,7 +444,6 @@ pub fn receiver_at_dot<'db>(
         let Some(owner_scope) = enclosing_body_scope(index, scope_id) else {
             continue;
         };
-        let func_owner = index.scope_ids[owner_scope.index() as usize];
         let Some(func_loc) = scope_body_owner(db, index, owner_scope) else {
             continue;
         };
@@ -462,9 +458,7 @@ pub fn receiver_at_dot<'db>(
         let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, func_loc) else {
             continue;
         };
-        let Some(inference) = baml_compiler2_hir_ty::ide::infer_for_scope(db, func_owner) else {
-            continue;
-        };
+        let inference = baml_compiler2_hir_ty::infer::infer_body(db, func_loc);
         for (expr_id, expr) in expr_body.exprs.iter() {
             let found = match expr {
                 Expr::MemberAccess { base, .. } => reaches(source_map.expr_span(*base).end())
@@ -502,12 +496,11 @@ pub fn receiver_at_dot<'db>(
                 _ => None,
             };
             if let Some((ty, span)) = found
-                && let Some(owner) = baml_compiler2_hir_ty::ide::owner_for_scope(db, func_owner)
                 && best
                     .as_ref()
                     .is_none_or(|(_, _, previous)| span.len() < previous.len())
             {
-                best = Some((owner, ty, span));
+                best = Some((func_loc, ty, span));
             }
         }
     }
@@ -544,16 +537,13 @@ fn visit_bodies_at<'db>(
         }
         seen.push(owner);
         let body = baml_compiler2_hir::body::body(db, owner);
-        let (Some(expr_body), Some(source_map), Some(inference)) = (
+        let (Some(expr_body), Some(source_map)) = (
             body.expr_body(),
             baml_compiler2_hir::body::body_source_map(db, owner),
-            baml_compiler2_hir_ty::ide::infer_for_scope(
-                db,
-                index.scope_ids[owner_scope.index() as usize],
-            ),
         ) else {
             continue;
         };
+        let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
         visit(owner, expr_body, &source_map, inference);
     }
 }
@@ -844,10 +834,7 @@ fn body_at<'db>(
     seen.push(owner);
     let body = baml_compiler2_hir::body::body(db, owner);
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
-    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(
-        db,
-        index.scope_ids[owner_scope.index() as usize],
-    )?;
+    let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
     Some((body, source_map, inference))
 }
 
@@ -900,6 +887,11 @@ fn local_in_scope<'db>(
 
     let owner_scope = enclosing_body_scope(index, scope_id)?;
     let owner = scope_body_owner(db, index, owner_scope)?;
+    // A tag argument is a constant: the only local it can spell belongs to a
+    // lambda the checker rejects.
+    if owner.is_tags() {
+        return None;
+    }
 
     Some(SymbolTarget::Local {
         owner,
@@ -935,8 +927,9 @@ fn scope_candidates_at(
     out
 }
 
-/// The nearest enclosing scope that owns a body — a function's, or a
-/// global variable's initializer (inclusive walk from `scope_id`'s
+/// The nearest enclosing scope that owns a body — a function's, a global
+/// variable's initializer, or the arguments of an item's `@` tags, which a
+/// class or enum keys under its own scope (inclusive walk from `scope_id`'s
 /// ancestors). Lambda scopes nest below it and share its arena.
 pub(crate) fn enclosing_body_scope(
     index: &FileSemanticIndex<'_>,
@@ -948,14 +941,17 @@ pub(crate) fn enclosing_body_scope(
         .find(|ancestor_id| {
             matches!(
                 index.scopes[ancestor_id.index() as usize].kind,
-                ScopeKind::Function | ScopeKind::Let
+                ScopeKind::Function | ScopeKind::Let | ScopeKind::Class | ScopeKind::Enum
+            ) || matches!(
+                index.scope_owner(*ancestor_id),
+                Some(baml_compiler2_hir::scope::ItemScopeOwner::FunctionTags(_))
             )
         })
 }
 
 /// The body owner of `owner_scope` (as [`enclosing_body_scope`] returns it):
-/// a function, or a global variable. The recorded item↔scope link, not a
-/// span match.
+/// a function, a global variable, or the arguments of an item's `@` tags. The
+/// recorded item↔scope link, not a span match.
 pub(crate) fn scope_body_owner<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &FileSemanticIndex<'db>,
@@ -965,7 +961,12 @@ pub(crate) fn scope_body_owner<'db>(
     match item_data::scope_owner(db, index.scope_ids[owner_scope.index() as usize])? {
         item_data::ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
         item_data::ScopeOwner::Let(binding) => Some(BodyOwnerId::Let(binding)),
-        _ => None,
+        item_data::ScopeOwner::FunctionTags(function) => Some(BodyOwnerId::FunctionTags(function)),
+        item_data::ScopeOwner::Class(class) => Some(BodyOwnerId::ClassTags(class)),
+        item_data::ScopeOwner::Enum(enm) => Some(BodyOwnerId::EnumTags(enm)),
+        item_data::ScopeOwner::Interface(_)
+        | item_data::ScopeOwner::TypeAlias(_)
+        | item_data::ScopeOwner::Impl(_) => None,
     }
 }
 
@@ -999,10 +1000,9 @@ fn member_at<'db>(
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(offset, None);
     let owner_scope = enclosing_body_scope(index, scope_id)?;
-    let func_owner = index.scope_ids[owner_scope.index() as usize];
     let owner = scope_body_owner(db, index, owner_scope)?;
 
-    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, func_owner)?;
+    let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
     let body = baml_compiler2_hir::body::body(db, owner);
     let expr_body = body.expr_body()?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;

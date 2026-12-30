@@ -34,30 +34,22 @@ pub(crate) const LEAF_HELPER_NAMES: &[&str] = &[
     "enum",
 ];
 
-/// One async or sync Python binding for a concrete BAML callable. The plain
-/// name is the async binding; its blocking twin carries a `_sync` suffix.
+/// One Python binding for a concrete BAML callable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum BindingRole {
     Direct,
-    DirectSync,
 }
 
 impl BindingRole {
-    pub(crate) const fn is_async(self) -> bool {
-        matches!(self, Self::Direct)
-    }
-
     fn candidate(self, direct_name: &str) -> String {
         match self {
             Self::Direct => direct_name.to_string(),
-            Self::DirectSync => format!("{direct_name}_sync"),
         }
     }
 
     fn report_label(self) -> &'static str {
         match self {
             Self::Direct => "direct binding",
-            Self::DirectSync => "sync binding",
         }
     }
 }
@@ -937,7 +929,7 @@ fn view_name_candidate(class_py_name: &str, interface_text: &str) -> String {
 
 fn secondary_roles(function: &baml_sdkgen_types::Function) -> Vec<BindingRole> {
     let _ = function;
-    vec![BindingRole::DirectSync]
+    Vec::new()
 }
 
 fn allocate(

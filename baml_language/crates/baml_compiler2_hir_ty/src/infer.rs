@@ -2281,6 +2281,21 @@ fn infer_enum_tags<'db>(
     infer_body_impl(db, BodyOwnerId::EnumTags(enm))
 }
 
+/// TRACKED: a function's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_function_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_function_tags(db, function)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::FunctionTags(function))
+}
+
 /// The bounds the owner declared — the param env a body owner's inference
 /// runs in (each rigid type variable's declared bound conjunction), in the
 /// declaration side's own plain vocabulary (the lowering ctx and the fact
@@ -2293,9 +2308,10 @@ pub(crate) fn owner_declared_bounds<'db>(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::function_generic_bounds(db, function)
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
-            FxHashMap::default()
-        }
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => FxHashMap::default(),
     }
 }
 
@@ -2315,6 +2331,7 @@ pub fn infer_body<'db>(
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
         BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
+        BodyOwnerId::FunctionTags(function) => infer_function_tags(db, function),
     }
 }
 
@@ -2373,6 +2390,7 @@ pub fn checked_body<'db>(
         BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
         BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
+        BodyOwnerId::FunctionTags(function) => checked_function_tags_body(db, function),
     }
     .as_ref()
 }
@@ -2415,6 +2433,14 @@ fn checked_enum_tags_body<'db>(
     enm: baml_compiler2_hir::loc::EnumLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     checked_body_impl(db, infer_enum_tags(db, enm))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_function_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_function_tags(db, function))
 }
 
 fn checked_body_impl<'db>(
@@ -2499,7 +2525,7 @@ fn infer_body_impl<'db>(
                 .map(crate::impls::interned_ty),
             None,
         ),
-        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
             (Vec::new(), Vec::new(), None, None)
         }
     };
@@ -2523,13 +2549,19 @@ fn infer_body_impl<'db>(
                 _ => crate::lower::owner_self_ty(db, function),
             }
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => None,
     };
     let impl_target = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::owner_impl_target(db, function, &frame)
         }
-        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+        BodyOwnerId::Let(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_)
+        | BodyOwnerId::FunctionTags(_) => None,
     };
     let lower = lower_ctx_for_file(db, owner.file(db))
         .with_frame(frame)
@@ -2568,13 +2600,16 @@ fn infer_body_impl<'db>(
             ctx.check_tag_values(arena);
             ctx.backfill_untyped_patterns(arena);
         }
-    } else if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_)) {
+    } else if owner.is_tags() {
         // The tag arena has no single root: each matched tag argument checks
         // against its `build_tag` parameter's declared type and must satisfy
         // the compile-time constant expression gate.
         let arg_checks: &[(ExprId, Option<baml_type::Ty>)] = match owner {
             BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
             BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+            BodyOwnerId::FunctionTags(function) => {
+                &crate::tags::checked_function_tags(db, function).arg_checks
+            }
             _ => unreachable!(),
         };
         if let Some(arena) = body.expr_body() {
@@ -3024,9 +3059,9 @@ impl<'db> InferenceContext<'db> {
         let metadata_scope = if Some(scope) == self.owner_scope {
             match self.owner {
                 BodyOwnerId::ParameterDefaults(_) => ExprMetadataScope::ParameterDefault(scope),
-                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
-                    ExprMetadataScope::TagArg(scope)
-                }
+                BodyOwnerId::ClassTags(_)
+                | BodyOwnerId::EnumTags(_)
+                | BodyOwnerId::FunctionTags(_) => ExprMetadataScope::TagArg(scope),
                 BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
             }
         } else {
@@ -3545,7 +3580,10 @@ impl<'db> InferenceContext<'db> {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 Some(function)
             }
-            BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
+            BodyOwnerId::Let(_)
+            | BodyOwnerId::ClassTags(_)
+            | BodyOwnerId::EnumTags(_)
+            | BodyOwnerId::FunctionTags(_) => None,
         }
     }
 
@@ -3582,6 +3620,7 @@ impl<'db> InferenceContext<'db> {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
             Expr::SiteToken(token) => match token {
                 baml_compiler2_ast::SiteToken::File
+                | baml_compiler2_ast::SiteToken::QuoteFile
                 | baml_compiler2_ast::SiteToken::Function
                 | baml_compiler2_ast::SiteToken::PackageName => Ty::intern(InferTy::String),
                 baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column => {
@@ -4625,9 +4664,10 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The written `extends` bounds of a `let type` statement as interface
-    /// constraints. Each is judged like a generic parameter's bound: an
-    /// unresolved name or a `_` reports at the bound, and a type that is not
-    /// an interface (or is `reflect.AnyFunction`) reports and is left out.
+    /// constraints. Each is judged by the rules of a generic parameter's bound:
+    /// an unresolved name, a `_`, or a pin that misses its associated type's
+    /// own bound reports at the bound, and a type that is not an interface (or
+    /// is `reflect.AnyFunction`) reports and is left out.
     fn scoped_type_bounds(&mut self, stmt: StmtId) -> Vec<baml_type::Interface> {
         let Some(type_refs) = self.type_refs.stmt_type_binding_bounds.get(&stmt).cloned() else {
             return Vec::new();
@@ -4640,34 +4680,11 @@ impl<'db> InferenceContext<'db> {
                 crate::lower::HolePolicy::Forbidden(crate::lower::NoInferReason::TypeBinding),
             );
             self.queue_body_lowering_diagnostics(diagnostics);
-            let diagnosed = lowered.contains_error();
-            let lowered = crate::lower::reject_holes(&lowered);
-            match lowered.as_interface() {
-                // As for a generic parameter, the reflection-only function
-                // interface is not a bound.
-                Some(bound)
-                    if bound.name.is_lang_root_type(
-                        self.lang(),
-                        baml_base::LangPackage::Reflect,
-                        "AnyFunction",
-                    ) =>
-                {
-                    self.report(PendingDiag::AnnotWf {
-                        type_ref,
-                        error: crate::diagnostics::TirTypeError::BuiltinInterfaceNotABound {
-                            interface: bound.name,
-                        },
-                    });
-                }
-                Some(bound) => bounds.push(bound),
-                None if diagnosed => {}
-                None => self.report(PendingDiag::AnnotWf {
-                    type_ref,
-                    error: crate::diagnostics::TirTypeError::GenericBoundNotInterface {
-                        bound: lowered,
-                    },
-                }),
+            let (bound, errors) = crate::lower::judge_lowered_constraint_head(self.db, &lowered);
+            for error in errors {
+                self.report(PendingDiag::AnnotWf { type_ref, error });
             }
+            bounds.extend(bound);
         }
         bounds
     }
@@ -5307,39 +5324,34 @@ impl<'db> InferenceContext<'db> {
             },
             Some(op) => {
                 // Compound assignment: `target op value` through the same
-                // operator machinery, the result checked against declared.
-
-                let lhs = binding
-                    .map(|binding| self.binding_flow_ty(binding))
-                    .unwrap_or_else(|| self.infer_expr(body, target, &Expectation::None));
-                // An optional-chain place (`user?.id += 1`) SKIPS on
-                // null - the op only runs when the chain produces a
-                // value, so it dispatches on the peeled type (the
-                // corpus pins the skip semantics).
-                let lhs = if matches!(body.exprs[target], Expr::OptionalChain { .. }) {
-                    // Outside the chain's own frame, so the null is removed
-                    // here; MIR reads the place at this type.
-                    let resolved = self.structurally_resolve(&lhs);
-                    let present = self.remove_null(&resolved);
-                    self.result.present_types.insert(target, present.clone());
-                    present
-                } else {
-                    // The place is recorded at its declared type, the one it
+                // operator machinery, the result checked against the type
+                // the target is declared at: the binding's, or the place's.
+                let (lhs, contract) = if let Some(binding) = binding {
+                    // The binding is recorded at its declared type, the one it
                     // is written at; MIR reads it at this one.
-                    if binding.is_some() {
-                        self.result.present_types.insert(target, lhs.clone());
-                    }
-                    lhs
+                    let lhs = self.binding_flow_ty(binding);
+                    self.result.present_types.insert(target, lhs.clone());
+                    (lhs, declared.clone())
+                } else {
+                    // An optional-chain place (`user?.id += 1`) SKIPS when a
+                    // link is null, so the op only ever sees the place's own
+                    // type. It is read from the place, not peeled off the
+                    // chain's type: a nullable field's own null does reach
+                    // the op.
+                    let target_ty = self.infer_expr(body, target, &Expectation::None);
+                    let lhs = if place == target {
+                        target_ty
+                    } else {
+                        self.result.type_of_expr[&place].clone()
+                    };
+                    (lhs.clone(), Some(lhs))
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
                 let result = self.compound_op_result(value, op, &lhs, &rhs);
-                if let Some(declared) = &declared
-                    && !declared.has_error()
-                    && !self.sub(&result, declared)
+                if let Some(contract) = &contract
+                    && !contract.has_error()
                 {
-                    self.result
-                        .type_mismatches
-                        .insert(value, (declared.clone(), result.clone()));
+                    self.check_fits(value, &result, contract);
                 }
                 result
             }
@@ -10017,7 +10029,8 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .zip(&param_tys)
             .map(|(param, ty)| baml_type::interned::InferFunctionParamTy {
-                name: Some(param.name.clone()),
+                // A label in quoted code has no mark.
+                name: Some(baml_base::without_variable_marks(param.name.as_str()).into()),
                 ty: ty.clone(),
                 mode: if param.default.is_some() {
                     baml_type::FunctionParamMode::Optional
@@ -10288,10 +10301,7 @@ impl<'db> InferenceContext<'db> {
         let name = &path[0];
         let is_value = self.local_binding_names_at(site).contains(name)
             || self.lower.resolve_value(PathHead::Plain, path).is_some();
-        let is_type = self
-            .lower
-            .resolve_type_definition(PathHead::Plain, path)
-            .is_some()
+        let is_type = self.lower.resolve_type(PathHead::Plain, path).is_some()
             || self.scoped_type_param(name).is_some()
             || self
                 .lower
