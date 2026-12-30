@@ -17453,16 +17453,16 @@ pub fn is_model_invoke<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) 
         return false;
     }
     let namespace: Vec<&str> = owner.namespace().iter().map(Name::as_str).collect();
-    match (
-        namespace.as_slice(),
-        owner.name().as_str(),
-        callable_display_name(db, function).as_str(),
-    ) {
-        // The interface's own `invoke` is abstract, so only implementations
-        // reach codegen.
-        ([], "Client", "invoke") | (["stream"], "TurnStream", "_settle") => true,
-        _ => false,
-    }
+    // The interface's own `invoke` is abstract, so only implementations
+    // reach codegen.
+    matches!(
+        (
+            namespace.as_slice(),
+            owner.name().as_str(),
+            callable_display_name(db, function).as_str(),
+        ),
+        ([], "Client", "invoke") | (["stream"], "TurnStream", "_settle")
+    )
 }
 
 /// The synthetic trailing value slots a call to the I/O function
