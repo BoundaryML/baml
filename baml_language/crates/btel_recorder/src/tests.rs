@@ -77,241 +77,52 @@ fn completion_variants_roundtrip_without_losing_wire_semantics() {
     let mut batches = Vec::new();
     let mut publisher = ProtobufPublisher::new(|batch| batches.push(batch));
     let mut expected = Vec::new();
+    macro_rules! record {
+        ($captured:ident; $($variant:ident: $outcome:ident, $reentry:literal, $dependency:literal, $late:literal;)*) => {$(
+            publisher.span(
+                parent_id,
+                &mut SpanRecord::$variant {
+                    id,
+                    parent_id,
+                    call_path,
+                    entered_at,
+                    exited_at,
+                    await_time,
+                    captured_value: $captured.then(snapshot),
+                },
+            );
+            expected.push((InvocationOutcome::$outcome, $reentry, $dependency, $late, $captured));
+        )*};
+    }
     for captured in [false, true] {
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, false, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, false, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, true, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionOkReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, true, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, false, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, false, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, true, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionErroredReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, true, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, false, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, false, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, true, false, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::FunctionSpanCompletionCancelledReentryNeedsAnnouncement {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, true, true, false, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionOk {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, false, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionOkReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Ok, true, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionErrored {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, false, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionErroredReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Errored, true, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionCancelled {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, false, false, true, captured));
-        publisher.span(
-            parent_id,
-            &mut SpanRecord::LateFunctionSpanCompletionCancelledReentry {
-                id,
-                parent_id,
-                call_path,
-                entered_at,
-                exited_at,
-                await_time,
-                captured_value: captured.then(snapshot),
-            },
-        );
-        expected.push((InvocationOutcome::Cancelled, true, false, true, captured));
+        // Variant: outcome, reentry, announcement dependency, late.
+        record! {
+            captured;
+            FunctionSpanCompletionOk: Ok, false, false, false;
+            FunctionSpanCompletionOkNeedsAnnouncement: Ok, false, true, false;
+            FunctionSpanCompletionOkReentry: Ok, true, false, false;
+            FunctionSpanCompletionOkReentryNeedsAnnouncement: Ok, true, true, false;
+            FunctionSpanCompletionErrored: Errored, false, false, false;
+            FunctionSpanCompletionErroredNeedsAnnouncement: Errored, false, true, false;
+            FunctionSpanCompletionErroredReentry: Errored, true, false, false;
+            FunctionSpanCompletionErroredReentryNeedsAnnouncement: Errored, true, true, false;
+            FunctionSpanCompletionCancelled: Cancelled, false, false, false;
+            FunctionSpanCompletionCancelledNeedsAnnouncement: Cancelled, false, true, false;
+            FunctionSpanCompletionCancelledReentry: Cancelled, true, false, false;
+            FunctionSpanCompletionCancelledReentryNeedsAnnouncement: Cancelled, true, true, false;
+            FunctionSpanCompletionPanicked: Panicked, false, false, false;
+            FunctionSpanCompletionPanickedNeedsAnnouncement: Panicked, false, true, false;
+            FunctionSpanCompletionPanickedReentry: Panicked, true, false, false;
+            FunctionSpanCompletionPanickedReentryNeedsAnnouncement: Panicked, true, true, false;
+            LateFunctionSpanCompletionOk: Ok, false, false, true;
+            LateFunctionSpanCompletionOkReentry: Ok, true, false, true;
+            LateFunctionSpanCompletionErrored: Errored, false, false, true;
+            LateFunctionSpanCompletionErroredReentry: Errored, true, false, true;
+            LateFunctionSpanCompletionCancelled: Cancelled, false, false, true;
+            LateFunctionSpanCompletionCancelledReentry: Cancelled, true, false, true;
+            LateFunctionSpanCompletionPanicked: Panicked, false, false, true;
+            LateFunctionSpanCompletionPanickedReentry: Panicked, true, false, true;
+        }
     }
     publisher.flush();
     publisher.flush(); // No duplicate contribution from an empty flush.
@@ -331,6 +142,7 @@ fn completion_variants_roundtrip_without_losing_wire_semantics() {
         };
         let flags = CompletionFlags::from_wire(completion.completion_flags, is_late).unwrap();
         assert_eq!(flags.outcome(), crate::flags::outcome(outcome));
+        assert_eq!(completion.panicked, outcome == InvocationOutcome::Panicked);
         assert_eq!(completion.value_cas_id.is_some(), captured);
         assert_eq!(flags.requires_announcement(), dependency);
         assert_eq!(is_late, late);
@@ -352,7 +164,11 @@ fn completion_variants_roundtrip_without_losing_wire_semantics() {
         );
         // Field 7 + a one-byte varint: explicit format assertion independent of
         // Rust enum layout and prost decoding's interpretation of the value.
-        let bytes = completion.encode_to_vec();
+        let bytes = proto::FunctionCompletion {
+            panicked: false, // Encoded after the flags.
+            ..completion.clone()
+        }
+        .encode_to_vec();
         assert_eq!(
             &bytes[bytes.len()
                 - completion
