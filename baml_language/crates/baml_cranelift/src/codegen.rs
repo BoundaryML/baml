@@ -627,7 +627,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     // 2. Compile every function.
     let compiled_units = compile_functions(&FunctionInputs {
         program,
-        reach: reach,
+        reach,
         symbols: &symbols,
         sharing: &sharing,
         isa: isa.as_ref(),
