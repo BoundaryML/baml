@@ -396,73 +396,12 @@ fn read_known_fields(
 pub(crate) fn release_cells(function: &mut MirFunction) -> bool {
     let mut released = false;
     if let MirFunctionKind::Bytecode(body) = &mut function.kind {
-        released |= release_body_cells(body);
+        released |= baml_bcu::mir::passes::cleanup::release_body_cells(body);
     }
     for lambda in &mut function.lambdas {
         released |= release_cells(lambda);
     }
     released
-}
-
-/// Rewrite a place that goes through the cell of a local in `plain` to name
-/// the local itself.
-fn value_place(place: &mut Place, plain: &[bool]) {
-    match place {
-        Place::Deref(CellId::Local(local)) if plain[local.0] => {
-            *place = Place::Local(*local);
-        }
-        Place::Field { base, .. } | Place::Index { base, .. } => value_place(base, plain),
-        Place::Local(_) | Place::Capture(_) | Place::Deref(_) => {}
-    }
-}
-
-fn release_body_cells(body: &mut MirFunctionBody) -> bool {
-    // A cell is shared exactly where a `MakeClosure` names its local bare.
-    let mut plain: Vec<bool> = body.locals.iter().map(|local| local.is_captured).collect();
-    for block in &body.blocks {
-        for statement in &block.statements {
-            if let StatementKind::Assign {
-                value: Rvalue::MakeClosure { captures, .. },
-                ..
-            } = &statement.kind
-            {
-                for capture in captures {
-                    if let Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) =
-                        capture
-                    {
-                        plain[local.0] = false;
-                    }
-                }
-            }
-        }
-    }
-    if !plain.contains(&true) {
-        return false;
-    }
-    for block in &mut body.blocks {
-        // Every read is dominated by a write of the binding, so the cell a
-        // `FreshCell` would have made holds nothing a read can see.
-        block.statements.retain(|statement| {
-            !matches!(
-                &statement.kind,
-                StatementKind::FreshCell { local, .. } if plain[local.0]
-            )
-        });
-        for statement in &mut block.statements {
-            super::for_each_place_in_statement(statement, &mut |place| value_place(place, &plain));
-        }
-        if let Some(terminator) = &mut block.terminator {
-            super::for_each_place_in_terminator(terminator, &mut |place| {
-                value_place(place, &plain);
-            });
-        }
-    }
-    for (local, plain) in body.locals.iter_mut().zip(&plain) {
-        if *plain {
-            local.is_captured = false;
-        }
-    }
-    true
 }
 
 /// The body of a candidate callee, kept un-remapped until `splice` commits
