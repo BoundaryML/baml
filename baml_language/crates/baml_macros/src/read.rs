@@ -209,7 +209,7 @@ impl<'t> Reader<'t> {
         head.push(self.piece(TextRange::new(self.token(first).start(), name.start())));
         parts["name"] = self.code(name);
         parts["docs"] = self.docs(docs);
-        parts["_head"] = source(head);
+        parts["_head"] = source(&head);
         Ok(parts)
     }
 
@@ -286,14 +286,14 @@ impl<'t> Reader<'t> {
             }
             _ => class,
         };
-        let body = one.body.iter().map(|body| self.piece(*body)).collect();
+        let body: Vec<Value> = one.body.iter().map(|body| self.piece(*body)).collect();
         let parts = json!({
             "class_name": self.optional(class, Ok)?,
             "generics": self.generics(one.generics)?,
             "params": params,
             "returns": self.part(tree.get(present(one.ret)?).ty)?,
             "throws": self.optional(one.throws, |throws| tree.get(throws).ty)?,
-            "body": { "_source": source(body) },
+            "body": { "_source": source(&body) },
         });
         self.named(one.docs, one.first, Ok(one.name), parts)
     }
@@ -349,7 +349,7 @@ impl<'t> Reader<'t> {
             "type": self.part(field.ty)?,
             "docs": self.docs(field.docs),
             "tags": self.tags(field.docs)?,
-            "_head": source(self.other_lines(field.docs, false)),
+            "_head": source(&self.other_lines(field.docs, false)),
         }))
     }
 
@@ -365,7 +365,7 @@ impl<'t> Reader<'t> {
                 "name": self.part(Ok(variant.name))?,
                 "docs": self.docs(variant.docs),
                 "tags": self.tags(variant.docs)?,
-                "_head": source(self.other_lines(variant.docs, false)),
+                "_head": source(&self.other_lines(variant.docs, false)),
             }));
         }
         let parts = json!({
@@ -480,7 +480,7 @@ impl<'t> Reader<'t> {
             "types": types,
             "links": links,
             "methods": methods,
-            "_head": source(head),
+            "_head": source(&head),
         }))
     }
 
@@ -493,7 +493,7 @@ impl<'t> Reader<'t> {
 
     /// An object whose only field is `_source`: a name, a type, code.
     fn code(&self, range: TextRange) -> Value {
-        json!({ "_source": source(vec![self.piece(range)]) })
+        json!({ "_source": source(&[self.piece(range)]) })
     }
 
     fn part(&self, node: Result<impl NodeUnionOrId, Missing>) -> Read<Value> {
@@ -573,7 +573,7 @@ impl<'t> Reader<'t> {
 }
 
 /// `_Source` of the `ast` package.
-fn source(pieces: Vec<Value>) -> Value {
+fn source(pieces: &[Value]) -> Value {
     json!({ "pieces": pieces })
 }
 

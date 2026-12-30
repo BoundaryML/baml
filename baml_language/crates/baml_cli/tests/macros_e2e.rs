@@ -64,10 +64,7 @@ fn project(source: &str) -> tempfile::TempDir {
 
 /// What `baml check` reports, each as `line: message`.
 fn errors(project: &Path) -> Vec<String> {
-    let printed = text(&run(project, &["check", "--output-preset", "agent"]));
-    // Shown when the test fails.
-    println!("{printed}");
-    printed
+    text(&run(project, &["check", "--output-preset", "agent"]))
         .lines()
         .filter_map(|line| {
             let (place, message) = line.split_once(" error[")?;

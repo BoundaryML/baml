@@ -29,9 +29,9 @@ interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml
 class            reflect.Signature                <builtin>/reflect/reflect.baml:381
 class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:404
 class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:412
-class            reflect.Package                  <builtin>/reflect/reflect.baml:460
-function         reflect.signature                <builtin>/reflect/reflect.baml:759
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:774
+class            reflect.Package                  <builtin>/reflect/reflect.baml:423
+function         reflect.signature                <builtin>/reflect/reflect.baml:722
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:737
 interface        reflect.Tag                      <builtin>/reflect/tags.baml:7
 interface        reflect.ClassTag                 <builtin>/reflect/tags.baml:11
 interface        reflect.FieldTag                 <builtin>/reflect/tags.baml:17
