@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: b1608309 own fuel = [1, 2];
+// doc: c531e1cd own prices = [1, 2];
 struct Defer(Vec<i32>);
 impl Drop for Defer { fn drop(&mut self) { archive(std::mem::take(&mut self.0)); } }
 fn f() {

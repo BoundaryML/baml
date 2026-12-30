@@ -3391,8 +3391,8 @@ example : ∃ σ, Safe strict 11 worker 7 σ ∧ σ.st 1 = .done ∧ σ.st 5 = .
   ⟨after strict (upToSpawn ++ on 1 5 2 ++ on 2 5 6 ++ on 3 5 10 ++ on 0 1 26) worker 7,
     ⟨strict_ok, by decide +kernel, after_reach (by decide +kernel)⟩, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
-/-- A function that loans out something it locked: `borrow mut crew = board(airlock)`. Its guard (2) stays
-    behind the loan (3), and `drop crew` ends both, in that order. -/
+/-- A function that loans out something it locked: `borrow mut items = open_cart(shared)`. Its guard (2) stays
+    behind the loan (3), and `drop items` ends both, in that order. -/
 example : accepts strict 4 (.new 0 ;; mkMutex 1 0 ;; lockM 2 1 ;; .borrow .mut 3 2 ;; change 3 ;;
     .drop 3 ;; .drop 2 ;; .drop 1 ;; .new 0) 0 = true := by decide +kernel
 /-- the guard can't end first -/

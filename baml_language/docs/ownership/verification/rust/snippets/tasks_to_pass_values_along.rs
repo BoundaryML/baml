@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 5bcd467f own radio = Channel.new();
+// doc: 87cb2395 own inbox = Channel.new();
 fn f() {
     let (tx, rx) = std::sync::mpsc::channel::<Vec<i32>>();
     std::thread::scope(|s| {

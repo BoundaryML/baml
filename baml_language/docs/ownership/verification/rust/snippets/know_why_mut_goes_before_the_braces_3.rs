@@ -1,11 +1,11 @@
 include!("../prelude.rs");
-// doc: c8a25590 class Boosters {
+// doc: d8c59555 class Halves {
 // A literal needs both fields, so the passing version fills `right` from another list.
-struct Boosters<'a> { left: &'a mut Vec<i32>, right: &'a mut Vec<i32> }
-fn f(mut fuel: Vec<i32>, mut spare: Vec<i32>) {
-    let t = Boosters {
-        left: &mut fuel,
-        right: &mut fuel, //~ ERR E0499 ELSE right: &mut spare,
+struct Halves<'a> { left: &'a mut Vec<i32>, right: &'a mut Vec<i32> }
+fn f(mut prices: Vec<i32>, mut sale: Vec<i32>) {
+    let t = Halves {
+        left: &mut prices,
+        right: &mut prices, //~ ERR E0499 ELSE right: &mut sale,
     };
     end(t);
 }

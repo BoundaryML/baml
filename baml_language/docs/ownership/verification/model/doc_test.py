@@ -4,8 +4,8 @@ from checker import Checker
 from syntax import P
 H = os.path.dirname(os.path.abspath(__file__))
 PRE = open(H + '/prelude.baml').read()
-A, C = ('arr', ('int',)), ('arr', ('Lamb',))
-GLOBALS = dict(fuel=A, spare=A, lamb=('Lamb',), lambs=C, rocket=('Rocket',), stage=('int',), thrust=('int',))
+A, C = ('arr', ('int',)), ('arr', ('Item',))
+GLOBALS = dict(prices=A, sale=A, item=('Item',), new_items=C, cart=('Cart',), quantity=('int',), total=('int',))
 
 def blocks():
     sec, out, cur, start = '', [], None, 0

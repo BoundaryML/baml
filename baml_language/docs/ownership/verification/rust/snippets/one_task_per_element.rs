@@ -1,3 +1,3 @@
 include!("../prelude.rs");
-// doc: 317ea961 scope {
+// doc: 5514d481 scope {
 fn f(cars: Vec<Car>) { std::thread::scope(|s| { for car in cars { s.spawn(move || { print(&car); }); } }); }

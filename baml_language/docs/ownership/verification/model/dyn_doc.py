@@ -2,9 +2,9 @@
 import sys
 from doc_test import blocks, PRE
 from interp import execute
-L = lambda n: {'_': 'Lamb', 'name': n}
-G = lambda: dict(fuel=[1, 2, 3], spare=[4, 5], lamb=L('a'), lambs=[L('b'), L('c')],
-                 rocket={'_': 'Rocket', 'crew': [L('d'), L('e')], 'name': 'g'}, stage=2, thrust=0)
+L = lambda n: {'_': 'Item', 'name': n}
+G = lambda: dict(prices=[1, 2, 3], sale=[4, 5], item=L('a'), new_items=[L('b'), L('c')],
+                 cart={'_': 'Cart', 'items': [L('d'), L('e')], 'customer': 'g'}, quantity=2, total=0)
 def main():
     bad = real = err = 0
     for sec, line, src in blocks():

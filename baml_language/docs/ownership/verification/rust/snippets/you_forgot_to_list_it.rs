@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 23b03674 fuel.for_each((x) -> { thrust += x; });  // error: write `|mut thrust|`
+// doc: ba5dad33 prices.for_each((x) -> { total += x; });  // error: write `|mut total|`
 // "Anything not listed is a look": the capture is `&total`.
 fn f(xs: Vec<i32>) {
     let mut total = 0;

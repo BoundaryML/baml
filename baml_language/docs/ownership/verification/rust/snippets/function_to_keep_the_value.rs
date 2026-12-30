@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: f2b2eeba own lamb = Lamb { name: "Dolly" };
+// doc: 4cd90147 own item = Item { name: "Mug" };
 fn f() {
     let car = Car { name: "kai" };
     let foo = Foo::new(car);

@@ -1,16 +1,19 @@
 include!("../prelude.rs");
-// doc: 0c7332da class Hatch {
+// doc: 42921f08 class Settings {
 // `defer` after a loan is a guard's Drop.
-struct Hatch { open: bool, crew: Vec<Car> }
-struct Out<'a>(&'a mut Hatch);
-impl<'a> std::ops::Deref for Out<'a> { type Target = Vec<Car>; fn deref(&self) -> &Vec<Car> { &self.0.crew } }
-impl<'a> std::ops::DerefMut for Out<'a> { fn deref_mut(&mut self) -> &mut Vec<Car> { &mut self.0.crew } }
-impl<'a> Drop for Out<'a> { fn drop(&mut self) { self.0.open = false; } }
-fn spacewalk(hatch: &mut Hatch) -> Out<'_> { hatch.open = true; Out(hatch) }
-fn f(lamb: Car) {
-    let mut hatch = Hatch { open: false, crew: vec![lamb] };
-    let mut outside = spacewalk(&mut hatch);
-    outside[0].name = "Baaz";
-    drop(outside);
-    print(&hatch.open);
+struct Settings { currency: Str }
+struct ConfigFile { settings: Settings, saved: Str }
+impl ConfigFile { fn save(&mut self) { self.saved = self.settings.currency; } }
+struct Editing<'a>(&'a mut ConfigFile);
+impl<'a> std::ops::Deref for Editing<'a> { type Target = Settings; fn deref(&self) -> &Settings { &self.0.settings } }
+impl<'a> std::ops::DerefMut for Editing<'a> { fn deref_mut(&mut self) -> &mut Settings { &mut self.0.settings } }
+impl<'a> Drop for Editing<'a> { fn drop(&mut self) { self.0.save(); } }
+fn edit(file: &mut ConfigFile) -> Editing<'_> { Editing(file) }
+fn f() {
+    let mut file = ConfigFile { settings: Settings { currency: "USD" }, saved: "USD" };
+    let mut settings = edit(&mut file);
+    settings.currency = "EUR";
+    print(&settings.currency);
+    drop(settings);
+    print(&file.saved);
 }

@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 7c442965 scope {
+// doc: 869e2438 scope {
 fn f() {
     std::thread::scope(|s| {
         let part = vec![1, 2];

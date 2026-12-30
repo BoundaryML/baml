@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 88b7f8e3 own spare = fuel;
+// doc: d1552ff1 own sale = prices;
 fn f(xs: Vec<i32>) {
     let ys = xs;
     print(&xs); //~ ERR E0382

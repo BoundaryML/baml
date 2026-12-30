@@ -1,8 +1,8 @@
 include!("../prelude.rs");
-// doc: dca3877e function hook_up(mut fuel: int[]) -> Pump lends mut { fuel } {
-// Rust has no clause to get wrong: `&'a mut` in the parameter always means `loans { mut fuel }`.
+// doc: 3fae8f59 function open_writer(mut prices: int[]) -> Writer lends mut { prices } {
+// Rust has no clause to get wrong: `&'a mut` in the parameter always means `loans { mut prices }`.
 // So the body passes, and a caller who trusts "only a look" is the one rejected: see adversarial/b04.
-fn hook_up<'a>(fuel: &'a mut Vec<i32>) -> CursorV<'a> {
-    let pump = CursorV { items: fuel, at: 0 };
-    pump //~ ERR accepted:no-clause ELSE panic!()
+fn open_writer<'a>(prices: &'a mut Vec<i32>) -> CursorV<'a> {
+    let writer = CursorV { items: prices, at: 0 };
+    writer //~ ERR accepted:no-clause ELSE panic!()
 }

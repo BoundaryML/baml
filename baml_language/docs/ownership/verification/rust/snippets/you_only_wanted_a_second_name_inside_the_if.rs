@@ -1,3 +1,3 @@
 include!("../prelude.rs");
-// doc: 02480ae6 if (stage > 3) {
-fn f(stage: i32, fuel: Vec<i32>) { if stage > 3 { let spare = &fuel; print(spare); } print(&fuel); }
+// doc: 6136bf54 if (quantity > 3) {
+fn f(quantity: i32, prices: Vec<i32>) { if quantity > 3 { let sale = &prices; print(sale); } print(&prices); }

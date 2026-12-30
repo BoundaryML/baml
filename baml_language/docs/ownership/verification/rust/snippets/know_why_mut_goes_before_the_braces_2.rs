@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 07789017 class Boosters {
+// doc: 40bb3119 class Halves {
 // "The result can change" = both fields are `&mut` in the result type.
 struct Two<'a> { left: &'a mut Vec<i32>, right: &'a mut Vec<i32> }
 struct TwoLooks<'a> { left: &'a Vec<i32>, right: &'a Vec<i32> }

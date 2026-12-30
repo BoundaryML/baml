@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 83fa49d0 own airlock = Mutex.new(Rocket { crew: [lamb], name: "Baa-pollo 11" });
+// doc: cf811d71 own shared = Mutex.new(Cart { items: [item], customer: "Ada" });
 fn f(foo: Foo) {
     let q = Mutex::new(foo);
     let peek = {

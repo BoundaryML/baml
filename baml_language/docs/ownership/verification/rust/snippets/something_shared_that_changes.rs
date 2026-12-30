@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: bfaafb40 const launches = Mutex.new(0);
+// doc: ba8bd5e8 const sold = Mutex.new(0);
 static LAUNCHES: Mutex<i32> = Mutex::new(0);
-fn launch() { let mut n = LAUNCHES.lock().unwrap(); *n += 1; }
-fn f() { std::thread::spawn(|| launch()); launch(); }
+fn sell() { let mut n = LAUNCHES.lock().unwrap(); *n += 1; }
+fn f() { std::thread::spawn(|| sell()); sell(); }

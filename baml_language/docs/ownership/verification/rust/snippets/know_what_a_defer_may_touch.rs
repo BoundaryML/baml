@@ -1,9 +1,9 @@
 include!("../prelude.rs");
-// doc: 844e1edb class Hatch {
-// The clause names only `crew`, so only `crew` is borrowed for 'a.
-struct Out<'a> { open: &'a mut bool, crew: &'a mut Vec<Car> }
-impl<'a> Drop for Out<'a> { fn drop(&mut self) { *self.open = false; } }
-fn spacewalk<'a>(open: &mut bool, crew: &'a mut Vec<Car>) -> Out<'a> {
-    *open = true;
-    Out { open, crew } //~ ERR E0621 ELSE panic!()
+// doc: d0bf042a class Settings {
+// The clause names only `settings`, so only `settings` is borrowed for 'a.
+struct Settings { currency: Str }
+struct Editing<'a> { settings: &'a mut Settings, saved: &'a mut Str }
+impl<'a> Drop for Editing<'a> { fn drop(&mut self) { *self.saved = self.settings.currency; } }
+fn edit<'a>(settings: &'a mut Settings, saved: &mut Str) -> Editing<'a> {
+    Editing { settings, saved } //~ ERR E0621 ELSE panic!()
 }

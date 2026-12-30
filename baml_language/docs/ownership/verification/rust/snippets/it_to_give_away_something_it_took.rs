@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: b0bdebf8 own eject = () -> |own fuel| { jettison(own fuel); };
+// doc: e0951123 own finish = () -> |own prices| { archive(own prices); };
 fn f(xs: Vec<i32>) {
     let finish = move || { archive(xs); };
     finish();

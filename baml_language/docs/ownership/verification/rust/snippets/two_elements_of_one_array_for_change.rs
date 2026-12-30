@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: da8b881a borrow mut a = rocket.crew[0];
+// doc: aafdb142 borrow mut a = cart.items[0];
 fn f(mut foo: Foo) {
     let a = &mut foo.items[0];
     let b = &mut foo.items[1]; //~ ERR E0499

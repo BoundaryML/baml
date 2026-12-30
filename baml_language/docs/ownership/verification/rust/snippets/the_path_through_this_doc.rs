@@ -1,3 +1,3 @@
 include!("../prelude.rs");
-// doc: 035ec3a9 class Lamb {
+// doc: e21e0164 class Item {
 impl Foo { fn get(&mut self, index: usize) -> &mut Car { &mut self.items[index] } }

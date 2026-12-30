@@ -1,3 +1,3 @@
 include!("../prelude.rs");
-// doc: b0003cd6 fuel.for_each((x) -> { print(rocket, x); });  // looks at `rocket`
+// doc: f0332325 prices.for_each((x) -> { print(cart, x); });  // looks at `cart`
 fn f(xs: Vec<i32>, foo: Foo) { for_each(&xs, |x| { print(&foo); print(&x); }); }

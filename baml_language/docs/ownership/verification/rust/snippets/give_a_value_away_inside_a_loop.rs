@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 07fb8b44 while (stage > 0) {
+// doc: 255b6ec2 while (quantity > 0) {
 fn f(mut n: i32, xs: Vec<i32>) {
     while n > 0 {
         archive(xs); //~ ERR E0382

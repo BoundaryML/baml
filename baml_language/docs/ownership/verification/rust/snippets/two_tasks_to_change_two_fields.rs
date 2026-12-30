@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 2d325ed7 class Base {
+// doc: 8ed792be class Warehouse {
 struct World { cars: Vec<i32>, people: Vec<i32> }
 fn f() {
     let mut w = World { cars: vec![], people: vec![] };

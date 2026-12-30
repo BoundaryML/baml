@@ -7014,7 +7014,7 @@ end Ex3
 
 namespace Ex4
 /-- `class View { borrow mut h: Flag;  function drop(self) { h.set(false); } }`
-    `function f(mut hatch) loans { mut hatch.items } { borrow v = View { h: mut hatch.open };  loan hatch.items }`
+    `function f(mut file) loans { mut file.items } { borrow v = View { h: mut file.open };  loan file.items }`
     The clause doesn't count the drop body of the view that is waiting. -/
 def P : Prog := { sg := one { ps := [(3, .mut)], ow := none, cl := [(3, ([0], .mut))], rm := .mut }
                   body := fun _ => .bor 5 .mut 3 [7] (some 0) (.loan 3 [0]), dtor := fun _ x => .acc .mut x [] .done }
@@ -7026,7 +7026,7 @@ theorem bad (pol) : Disturbed P pol main :=
     after_ok rfl, after_ok rfl, rfl, rfl, ⟨_, _, 1, [7], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, outside_owner (n := _) rfl rfl (by decide),
     ⟨_, _, 5, [], rfl, rfl, .acc, rfl, rfl, rfl, rfl⟩, by decide⟩
 theorem rejected : ¬ WfProg P main := (bad firstKeepsGoing).rejected
-/-- the same with the honest clause `loans { mut hatch.items, mut hatch.open }`, and a caller that stays away from `foo.open` -/
+/-- the same with the honest clause `loans { mut file.items, mut file.open }`, and a caller that stays away from `foo.open` -/
 def P' : Prog := { P with sg := one { ps := [(3, .mut)], ow := none, cl := [(3, ([0], .mut)), (3, ([7], .mut))], rm := .mut } }
 theorem ok : WfProg P' (.own 1 none (.call 2 0 [⟨3, 1, [], .mut⟩] none (.acc .mut 2 [] .done))) := accepted 40 1 one_end rfl rfl
 end Ex4

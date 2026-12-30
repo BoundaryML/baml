@@ -1,3 +1,3 @@
 include!("../prelude.rs");
-// doc: e5e37583 rocket.rename(0, "Baaz");         // ok: you own `rocket`
+// doc: 71d5dc38 cart.rename(0, "Lamp");           // ok: you own `cart`
 fn f(mut foo: Foo) { foo.register(0, "sam"); }

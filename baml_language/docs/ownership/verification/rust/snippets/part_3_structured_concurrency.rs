@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 6812aeab scope {
+// doc: 8f18ab7c scope {
 fn f(foo: Foo) {
     std::thread::scope(|s| {
         let a = s.spawn(|| foo.car_counts());

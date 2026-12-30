@@ -1,3 +1,3 @@
 include!("../prelude.rs");
-// doc: 1c89b2f9 for (borrow lamb in rocket.crew) {
+// doc: d38f4bfc for (borrow item in cart.items) {
 fn f(foo: Foo) { for car in &foo.items { print(car.name); } }

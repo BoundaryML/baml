@@ -1,8 +1,8 @@
 include!("../prelude.rs");
-// doc: c2aca39d scope {
-// Fine in Rust because `go` captures `rocket` itself. With `rocket` as a parameter, E0521: see adversarial/b01.
-fn f(rocket: Foo) {
+// doc: d072f3e9 scope {
+// Fine in Rust because `go` captures `cart` itself. With `cart` as a parameter, E0521: see adversarial/b01.
+fn f(cart: Foo) {
     std::thread::scope(|s| {
-        let go = || { s.spawn(|| { print(&rocket); }); }; //~ ERR accepted:doc-stricter
+        let go = || { s.spawn(|| { print(&cart); }); }; //~ ERR accepted:doc-stricter
     });
 }

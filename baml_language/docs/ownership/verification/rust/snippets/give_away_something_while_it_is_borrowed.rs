@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 106d6b3a borrow crew = rocket.crew;
+// doc: ce3539f9 borrow items = cart.items;
 fn f(foo: Foo) {
     let items = &foo.items;
     let other = foo; //~ ERR E0505

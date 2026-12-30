@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 7aa2d79a borrow report = () -> { print(rocket); };
+// doc: 383d46af borrow report = () -> { print(cart); };
 fn f(mut foo: Foo) {
     let show = || { print(&foo); };
     show();

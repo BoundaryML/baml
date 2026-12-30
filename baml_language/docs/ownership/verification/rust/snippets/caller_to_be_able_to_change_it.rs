@@ -1,7 +1,7 @@
 include!("../prelude.rs");
-// doc: 7a4b3404 function first_seat(mut rocket: Rocket) -> Lamb lends mut { mut rocket.crew } {
-fn first_seat(foo: &mut Foo) -> &mut Car { &mut foo.items[0] }
+// doc: e18c95dc function first_item(mut cart: Cart) -> Item lends mut { mut cart.items } {
+fn first_item(foo: &mut Foo) -> &mut Car { &mut foo.items[0] }
 fn f(mut foo: Foo) {
-    let car = first_seat(&mut foo);
+    let car = first_item(&mut foo);
     car.name = "vw";
 }

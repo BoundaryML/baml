@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: 5e4eb7a1 scope {
+// doc: 81f3f614 scope {
 fn f(mut xs: Vec<i32>) {
     std::thread::scope(|s| {
         s.spawn(|| { xs.push(1); });

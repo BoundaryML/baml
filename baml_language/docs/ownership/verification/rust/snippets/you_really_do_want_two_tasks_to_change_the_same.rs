@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: b7d25172 own launches = Mutex.new(0);
+// doc: fa26b6ad own sold = Mutex.new(0);
 fn f() {
     let hits = Mutex::new(0);
     std::thread::scope(|s| {

@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: eda080b1 own fuel = [1, 2];
+// doc: 3c283b43 own prices = [1, 2];
 struct Defer(Vec<i32>);
 impl Drop for Defer { fn drop(&mut self) { print(&self.0); } }
 fn f() {
