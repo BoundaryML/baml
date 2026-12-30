@@ -406,7 +406,7 @@ fn unknown_throws_violation_help(
 }
 
 /// What went wrong. It holds no location; [`TirDiagnostic`] adds one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub enum TirTypeError {
     /// A declaration trace hook is invalid.
     InvalidTraceHook {
@@ -1316,8 +1316,7 @@ pub enum TirTypeError {
     },
     /// An impl header contains a concrete associated-type projection (`implement I for C.Item`, or
     /// an interface argument `I<X = C.Item>`) whose resolution enumerates this very impl set, so it
-    /// cycles. The `impl_data` cycle fallback can't carry a diagnostic, so it is re-detected and
-    /// reported here. Impl header.
+    /// cycles. Impl header.
     CyclicImplHeader,
     /// An interface method (required or default) omits its `throws` clause,
     /// which is never inferred there (`TYPE_SYSTEM.md` rule 1).
