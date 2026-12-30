@@ -738,8 +738,15 @@ pub fn validate_impl_signatures<'db>(
             }
             diags.extend(default_impl_target_violation(&interface, data));
         } else {
+            // An alias is the type it denotes.
+            let args: Vec<Ty> = data
+                .interface_args
+                .iter()
+                .map(|arg| ctx.unfold_alias(arg.clone(), 64))
+                .collect();
+            let subject = ctx.unfold_alias(for_ty.clone(), 64);
             diags.extend(
-                orphan_violation(current_package, &interface, &data.interface_args, for_ty)
+                orphan_violation(current_package, &interface, &args, &subject)
                     .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
             );
         }

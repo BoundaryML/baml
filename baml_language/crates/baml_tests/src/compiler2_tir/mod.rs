@@ -10,6 +10,8 @@ mod array_rest;
 #[cfg(test)]
 mod explicit_type_args;
 #[cfg(test)]
+mod impl_headers;
+#[cfg(test)]
 mod inference;
 #[cfg(test)]
 mod list_map_spread;
