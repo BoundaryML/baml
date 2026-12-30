@@ -2118,24 +2118,20 @@ impl TirTypeError {
                  provide context"
             ),
             Self::UnnecessaryOptionalChaining { expr, base } => {
-                // Rewrite from the base/suffix boundary so we strip the diagnosed `?.`, not the
-                // first one in the string (which may be inside a nested sub-expression like
-                // `foo(bar?.baz)?.qux`).
-                let suffix = &expr[base.len()..];
-                let dotted = if let Some(rest) = suffix.strip_prefix("?.(") {
-                    format!("{base}({rest}")
-                } else if let Some(rest) = suffix.strip_prefix("?.[") {
-                    format!("{base}[{rest}")
-                } else if let Some(rest) = suffix.strip_prefix("?.") {
-                    format!("{base}.{rest}")
-                } else {
-                    // Should not happen, but be safe.
-                    expr.replacen("?.", ".", 1)
+                // The link is what follows `base`: an earlier `?.` in the text belongs to a
+                // nested expression, as in `foo(bar?.baz)?.qux`. A deep expression is shown
+                // elided, at a different place in each text, and then there is no rewrite to show.
+                let link = expr
+                    .strip_prefix(base.as_str())
+                    .and_then(|link| link.strip_prefix("?."));
+                let suggestion = match link {
+                    Some(link) if link.starts_with(['(', '[']) => {
+                        format!("did you mean `{base}{link}`? ")
+                    }
+                    Some(link) => format!("did you mean `{base}.{link}`? "),
+                    None => String::new(),
                 };
-                format!(
-                    "did you mean `{dotted}`? `{expr}` is unnecessary, because `{base}` cannot be \
-                     null"
-                )
+                format!("{suggestion}`{expr}` is unnecessary, because `{base}` cannot be null")
             }
             Self::TaggedTagNotAFunction { name } => format!(
                 "`{name}` is not a function — a tagged-template tag must be a function marked \
@@ -3062,5 +3058,32 @@ impl fmt::Display for RenderedTirDiagnostic {
         let start = u32::from(self.range.start());
         let end = u32::from(self.range.end());
         write!(f, "{start}..{end}: {}", self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_heads;
+
+    #[test]
+    fn needless_optional_link_on_an_elided_expression_offers_no_rewrite() {
+        let render = |expr: &str, base: &str| {
+            TirTypeError::UnnecessaryOptionalChaining {
+                expr: expr.to_string(),
+                base: base.to_string(),
+            }
+            .render(&test_heads::viewpoint())
+        };
+        assert_eq!(
+            render("f(a?.b)?.c", "f(a?.b)"),
+            "did you mean `f(a?.b).c`? `f(a?.b)?.c` is unnecessary, because `f(a?.b)` cannot be null"
+        );
+        // `ExprBody::display_expr` elides below a fixed depth, which cuts
+        // `expr` one level sooner than `base`.
+        assert_eq!(
+            render("....next()?.value", "...(..., ...).next()"),
+            "`....next()?.value` is unnecessary, because `...(..., ...).next()` cannot be null"
+        );
     }
 }
