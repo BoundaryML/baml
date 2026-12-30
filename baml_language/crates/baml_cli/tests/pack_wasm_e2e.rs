@@ -293,6 +293,27 @@ fn json_args_match_native() {
     json_args_cases::check_all(run);
 }
 
+/// The same table as `pack_native_e2e::pack_native_json_args_hooks`.
+#[test]
+fn json_args_hooks_match_native() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mjs = build_json_args_wasm(
+        tmp.path(),
+        json_args_cases::HOOKS_SOURCE,
+        json_args_cases::HOOKS_FUNCTIONS,
+    );
+    json_args_cases::check_hooks(|function, json| {
+        Command::new("node")
+            .arg(&mjs)
+            .args([function, "--json-args", json])
+            .output()
+            .expect("run app.mjs")
+    });
+}
+
 /// A bigint argument with more digits than any bigint can have is refused at
 /// once. Converting it first would take days, so the call runs in a worker
 /// that is stopped after a deadline.
@@ -2808,7 +2829,7 @@ function show(page: Page<Users>) -> string {
         let bad = show("42");
         let bad_stderr = String::from_utf8_lossy(&bad.stderr);
         assert!(
-            !bad.status.success() && bad_stderr.contains("field `first`"),
+            !bad.status.success() && bad_stderr.contains(": .first"),
             "`{field_ty}`: 42 is not a User, but got stdout {:?}, stderr {bad_stderr:?}",
             String::from_utf8_lossy(&bad.stdout)
         );
