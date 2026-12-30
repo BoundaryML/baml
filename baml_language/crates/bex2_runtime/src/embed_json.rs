@@ -57,7 +57,7 @@ static REDUCE_FIELD_PROJECTION: Mutex<Option<SubstituteFn>> =
         Some(try_substitute)
     });
 
-/// Lets [`substitute_field_ty`] reduce associated types.
+/// Lets the decoder reduce associated types in class fields.
 pub fn install_field_projections() {
     *REDUCE_FIELD_PROJECTION
         .lock()
