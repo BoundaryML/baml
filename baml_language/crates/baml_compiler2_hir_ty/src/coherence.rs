@@ -25,7 +25,7 @@ use baml_type::{
 };
 
 use crate::{
-    impls::{BoundCheck, ImplHeader, impl_facts, package_impl_locs},
+    impls::{Exhausted, ImplHeader, impl_facts, package_impl_locs},
     interfaces::{impl_span, normalized_alias_map},
 };
 
@@ -329,9 +329,9 @@ fn bounds_hold_at_common_instance(
                 &crate::impls::interned_ty(witness),
                 &InferInterface::from_constraint(&bound),
             ) {
-                BoundCheck::Failed => return Overlap::No,
-                BoundCheck::Exhausted => outcome = Overlap::Unknown,
-                BoundCheck::Holds => {}
+                Ok(false) => return Overlap::No,
+                Err(Exhausted) => outcome = Overlap::Unknown,
+                Ok(true) => {}
             }
         }
     }

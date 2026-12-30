@@ -340,9 +340,7 @@ fn reached_interfaces<'db>(
 ) -> Vec<(InferInterface, Option<ResolvedImpl<'db>>)> {
     if let Some(mut roots) = bound_roots(db, facts, receiver) {
         if !matches!(receiver.kind(), InferTy::Interface(..)) {
-            roots.extend(applicable_default_interface_roots(
-                db, viewer, facts, receiver,
-            ));
+            roots.extend(applicable_default_interface_roots(viewer, facts, receiver));
         }
         return with_required(db, facts, receiver, roots, wanted, hides)
             .into_iter()
@@ -543,7 +541,7 @@ fn declarers<'db>(
         (InferTy::TypeVar(_) | InferTy::AssociatedTypeProjection { .. }, _) => {}
         (InferTy::Interface(..), Declaring::Nearest) => {
             if found.is_empty() {
-                let defaults = applicable_default_interface_roots(db, viewer, facts, receiver);
+                let defaults = applicable_default_interface_roots(viewer, facts, receiver);
                 found = with_required(db, facts, receiver, defaults, declares, hides)
                     .into_iter()
                     .map(|interface| (interface, None))
@@ -558,7 +556,7 @@ fn declarers<'db>(
                 // type graph.
                 if declares(&interface)
                     && !found.iter().any(|(seen, _)| *seen == interface)
-                    && default_root_applies(db, facts, receiver, &interface)
+                    && default_root_applies(facts, receiver, &interface)
                 {
                     found.push((interface, None));
                 }
@@ -1247,7 +1245,6 @@ impl<'db> Members<'db> {
             is_concrete_type_member(facts.lang(), &interface.name, &Name::new("type"))
         });
         interfaces.extend(applicable_default_interface_roots(
-            self.db,
             viewer,
             &facts,
             &Ty::from_plain(self_ty),
@@ -1284,7 +1281,7 @@ pub(crate) fn member_candidates<'db>(
     let reached = reached_interfaces(db, viewer, facts, receiver, |_| true, |_| false)
         .into_iter()
         .map(|(interface, _)| interface);
-    let defaults = applicable_default_interface_roots(db, viewer, facts, receiver);
+    let defaults = applicable_default_interface_roots(viewer, facts, receiver);
     for interface in reached.chain(defaults) {
         members.value_interface(facts, &interface, existential);
     }

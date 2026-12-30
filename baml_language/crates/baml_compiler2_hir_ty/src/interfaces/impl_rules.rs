@@ -950,7 +950,7 @@ fn missing_required_interfaces(
                 ctx,
                 &concrete,
                 &InferInterface::from_constraint(&required),
-            ) == crate::impls::BoundCheck::Holds;
+            ) == Ok(true);
             (!holds).then(|| {
                 (
                     TirTypeError::MissingRequiredInterface {
@@ -1160,7 +1160,7 @@ implement CyclicMarker for Box<int> {{}}
                 &loop_int,
                 &cyclic_iface
             ),
-            crate::impls::ImplResolution::Exhausted
+            Err(crate::impls::Exhausted)
         ));
     }
 }

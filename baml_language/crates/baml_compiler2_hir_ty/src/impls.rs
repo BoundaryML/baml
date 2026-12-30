@@ -81,7 +81,7 @@ pub fn try_interned_ty(ty: &baml_type::Ty) -> Option<Ty> {
 /// resolver that asks for it.
 fn subject_head_is_implementor(ty: &baml_type::Ty, aliases: &impl TypeContext) -> bool {
     let mut steps = MAX_ALIAS_STEPS;
-    let Some(head) = expand_alias_head_checked(&interned_ty(ty), aliases, &mut steps) else {
+    let Ok(head) = expand_alias_head_checked(&interned_ty(ty), aliases, &mut steps) else {
         return false;
     };
     // Only the head counts, and its arguments can be exponentially larger
@@ -705,7 +705,7 @@ pub(crate) fn realized_assoc_bound_plain(
 /// closed receiver are closed; rigid type variables are not inference
 /// variables).
 ///
-/// `structural` selects the structural roots worth proving: deciding `Hash`
+/// `include_default` selects the default roots worth proving: deciding `Compare`
 /// walks the receiver's whole type graph, so a caller after one interface or
 /// member should reject roots that cannot lead to it.
 pub fn impl_views_for_type(
@@ -730,8 +730,7 @@ pub fn impl_views_for_type(
         .collect();
     let facts = crate::facts::Facts::new(db, viewer);
     for interface in visible_default_interface_candidates(db, viewer) {
-        if !include_default(&interface.name)
-            || !default_root_applies(db, &facts, &interned, &interface)
+        if !include_default(&interface.name) || !default_root_applies(&facts, &interned, &interface)
         {
             continue;
         }
@@ -747,8 +746,7 @@ pub fn impl_views_for_type(
 /// `requires` cycle is rejected where it is declared.
 const REQUIRES_CLOSURE_FUEL: u32 = 64;
 
-/// [`direct_requires_closure`]'s PLAIN entry, same boundary discipline as
-/// [`impl_views_for_type`].
+/// [`direct_requires_closure`] over plain references.
 pub fn direct_requires_closure_plain(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
@@ -775,6 +773,8 @@ pub(crate) fn requires_leading_to(
     })
 }
 
+/// [`requires_closure_where`] over plain references: closed inputs realize to
+/// closed targets.
 fn plain_requires_closure(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
@@ -963,9 +963,7 @@ fn impls_for_type_cached<'db>(
                 continue;
             }
             let mut bindings = FxHashMap::default();
-            if match_pattern(&pattern, &concrete, &params, &mut bindings, &eq)
-                != PatternMatch::Matched
-            {
+            if match_pattern(&pattern, &concrete, &params, &mut bindings, &eq) != Ok(true) {
                 continue;
             }
             if bounds_hold(
@@ -975,7 +973,7 @@ fn impls_for_type_cached<'db>(
                 &bindings,
                 BLANKET_IMPL_BOUND_DEPTH,
                 &mut Vec::new(),
-            ) != BoundCheck::Holds
+            ) != Ok(true)
             {
                 continue;
             }
@@ -1497,11 +1495,11 @@ pub(crate) fn visible_default_interface_candidates(
 
 /// Whether `receiver` implements a root from [`visible_default_interface_candidates`].
 pub(crate) fn default_root_applies(
-    db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     receiver: &Ty,
     interface: &InferInterface,
 ) -> bool {
+    let db = facts.db;
     if is_compare_interface(db, &interface.name) {
         derived_tuple_compare(facts, receiver, interface) == Some(true)
     } else {
@@ -1512,14 +1510,14 @@ pub(crate) fn default_root_applies(
 /// All default-impl interface roots applicable to `receiver` and directly
 /// visible to `viewer`.
 pub(crate) fn applicable_default_interface_roots(
-    db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     receiver: &Ty,
 ) -> Vec<InferInterface> {
+    let db = facts.db;
     visible_default_interface_candidates(db, viewer)
         .into_iter()
-        .filter(|interface| default_root_applies(db, facts, receiver, interface))
+        .filter(|interface| default_root_applies(facts, receiver, interface))
         .collect()
 }
 
@@ -1558,7 +1556,7 @@ pub(crate) fn derived_tuple_compare(
         BLANKET_IMPL_BOUND_DEPTH,
         &mut Vec::new(),
     )
-    .map(|check| check == BoundCheck::Holds)
+    .map(|check| check == Ok(true))
 }
 
 /// [`derived_tuple_compare`], as one step of a longer proof.
@@ -1569,7 +1567,7 @@ fn tuple_elements_compare<'db>(
     compare: &InferInterface,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
-) -> Option<BoundCheck> {
+) -> Option<Result<bool, Exhausted>> {
     if ty.has_infer() || ty.has_error() || !is_compare_interface(db, &compare.name) {
         return None;
     }
@@ -1579,10 +1577,10 @@ fn tuple_elements_compare<'db>(
         return None;
     };
     if depth == 0 {
-        return Some(BoundCheck::Exhausted);
+        return Some(Err(Exhausted));
     }
     // A literal is compared as its base type.
-    Some(BoundCheck::all(elements.iter().map(|element| {
+    Some(all_hold(elements.iter().map(|element| {
         let element = expand_alias_head(element, &aliases).widen_literal();
         bound_holds(db, rigid, &element, compare, depth - 1, in_progress)
     })))
@@ -1631,12 +1629,8 @@ pub fn resolve_implementation<'db>(
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImplementation<'db>> {
-    match resolve_impl_checked(db, rigid, concrete, interface) {
-        ImplResolution::Resolved(implementation) => {
-            return Some(ResolvedImplementation::Explicit(implementation));
-        }
-        ImplResolution::Exhausted => return None,
-        ImplResolution::NotFound => {}
+    if let Some(implementation) = resolve_impl_checked(db, rigid, concrete, interface).ok()? {
+        return Some(ResolvedImplementation::Explicit(implementation));
     }
     if concrete.has_infer()
         || concrete.has_error()
@@ -1656,26 +1650,22 @@ pub fn resolve_implementation<'db>(
         BLANKET_IMPL_BOUND_DEPTH,
         &mut Vec::new(),
     );
-    (compares == Some(BoundCheck::Holds)).then_some(ResolvedImplementation::DerivedTupleCompare)
+    (compares == Some(Ok(true))).then_some(ResolvedImplementation::DerivedTupleCompare)
 }
 
-/// Three-valued impl resolution outcome distinguishing a proved absence of any
-/// matching impl from alias-expansion exhaustion (cycle or depth limit).
-#[derive(Clone, PartialEq)]
-pub(crate) enum ImplResolution<'db> {
-    Resolved(ResolvedImpl<'db>),
-    NotFound,
-    Exhausted,
-}
+/// A search ran out of its budget (or met an alias that is its own head)
+/// before it was decided. Not the same as an answer of "no".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Exhausted;
 
-/// Three-valued [`resolve_impl`] distinguishing proved non-existence from
-/// alias-expansion exhaustion.
+/// [`resolve_impl`], under `rigid`, distinguishing proved non-existence from
+/// exhaustion.
 pub(crate) fn resolve_impl_checked<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
-) -> ImplResolution<'db> {
+) -> Result<Option<ResolvedImpl<'db>>, Exhausted> {
     // RIGID vars (skolems) are legal in goals: rustc proves
     // `Arr<T>: Iter<T>` inside a generic body by matching impls with
     // the placeholder as an opaque constant, and `match_pattern` binds
@@ -1690,13 +1680,10 @@ pub(crate) fn resolve_impl_checked<'db>(
             .iter()
             .all(|(_, ty)| admissible(ty))
     {
-        return ImplResolution::NotFound;
+        return Ok(None);
     }
-    let Some(concrete) =
-        expand_alias_head_checked(concrete, &AliasOnlyFacts::new(db), &mut { MAX_ALIAS_STEPS })
-    else {
-        return ImplResolution::Exhausted;
-    };
+    let concrete =
+        expand_alias_head_checked(concrete, &AliasOnlyFacts::new(db), &mut { MAX_ALIAS_STEPS })?;
     // A literal-typed value implements what its base primitive does
     // (the receiver-class rule applied to impl goals): `1` proves
     // `GrptChild<int>` through `implements GrptChild<int> for int`. An enum
@@ -1721,62 +1708,55 @@ pub fn resolve_impl<'db>(
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImpl<'db>> {
-    match resolve_impl_checked(db, RigidBounds::Assume, concrete, interface) {
-        ImplResolution::Resolved(resolved) => Some(resolved),
-        ImplResolution::NotFound | ImplResolution::Exhausted => None,
-    }
+    resolve_impl_checked(db, RigidBounds::Assume, concrete, interface)
+        .ok()
+        .flatten()
 }
 
 const MAX_ALIAS_EXPAND_DEPTH: usize = 64;
 
 /// Total alias expansions allowed across one pattern match or head unfold.
 /// High enough for deep finite nesting (e.g. `Wrap^65<T>`) while bounding
-/// guarded cycles (`Loop<T> = Loop<T>[]`).
+/// aliases that write a type exponentially larger than their own text.
 const MAX_ALIAS_STEPS: usize = 512;
 
-/// Unfold alias heads at the current structural position, returning `None` on
-/// cycle or step-budget exhaustion.
+/// Unfold alias heads at the current structural position; [`Exhausted`] on a
+/// cycle or once `steps` runs out.
 ///
 /// Tracks instantiated alias types in `head_active` for this head chain only
 /// (fresh at every structural descent), catching exact cycles immediately while
 /// allowing finite nested applications of the same alias (`Id<Id<T>>`), while
-/// `steps` bounds total expansions across the whole match (stopping growing and
-/// guarded cycles like `Bad<T> = Bad<T[]>` and `Loop<T> = Loop<T>[]`).
-fn expand_alias_head_checked(ty: &Ty, aliases: &impl TypeContext, steps: &mut usize) -> Option<Ty> {
+/// `steps` bounds total expansions across the whole match.
+fn expand_alias_head_checked(
+    ty: &Ty,
+    aliases: &impl TypeContext,
+    steps: &mut usize,
+) -> Result<Ty, Exhausted> {
     let mut head = ty.clone();
     let mut head_active: Vec<Ty> = Vec::new();
     loop {
-        match head.kind() {
-            InferTy::TypeAlias(name) => {
-                let Some(expanded) = aliases.alias_def(name) else {
-                    break;
-                };
-                if head_active.contains(&head) || *steps == 0 {
-                    return None;
-                }
-                *steps -= 1;
-                let next = Ty::from_plain(&expanded);
-                head_active.push(std::mem::replace(&mut head, next));
-            }
+        let denoted = match head.kind() {
+            InferTy::TypeAlias(name) => aliases.alias_def(name).map(|body| Ty::from_plain(&body)),
             InferTy::GenericTypeAlias(name, args) => {
                 // An alias on a cycle has no template (E0068).
-                let (params, body) = aliases.generic_alias_template(name)?;
-                if params.len() != args.len() {
-                    break;
-                }
-                if head_active.contains(&head) || *steps == 0 {
-                    return None;
-                }
-                *steps -= 1;
-                let bindings: FxHashMap<ParamTy, Ty> =
-                    params.into_iter().zip(args.iter().cloned()).collect();
-                let next = Ty::from_plain(&body).substitute_bindings(&bindings);
-                head_active.push(std::mem::replace(&mut head, next));
+                let (params, body) = aliases.generic_alias_template(name).ok_or(Exhausted)?;
+                (params.len() == args.len()).then(|| {
+                    let bindings: FxHashMap<ParamTy, Ty> =
+                        params.into_iter().zip(args.iter().cloned()).collect();
+                    Ty::from_plain(&body).substitute_bindings(&bindings)
+                })
             }
-            _ => break,
+            _ => None,
+        };
+        let Some(denoted) = denoted else {
+            return Ok(head);
+        };
+        if *steps == 0 || head_active.contains(&head) {
+            return Err(Exhausted);
         }
+        *steps -= 1;
+        head_active.push(std::mem::replace(&mut head, denoted));
     }
-    Some(head)
 }
 
 /// `ty` with its alias head unfolded to the type it denotes. An alias is a
@@ -1784,8 +1764,7 @@ fn expand_alias_head_checked(ty: &Ty, aliases: &impl TypeContext, steps: &mut us
 /// the nested ones unfold where a pattern needs them (`match_pattern`
 /// itself, and [`unfold_aliases_against`] ahead of selection's unifier).
 pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
-    let mut steps = MAX_ALIAS_STEPS;
-    expand_alias_head_checked(ty, aliases, &mut steps).unwrap_or_else(|| ty.clone())
+    expand_alias_head_checked(ty, aliases, &mut { MAX_ALIAS_STEPS }).unwrap_or_else(|_| ty.clone())
 }
 
 /// `target` with an alias unfolded wherever `pattern` has structure at the
@@ -1801,7 +1780,7 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
 /// or descends strictly into a child of the finite AST.
 pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl TypeContext) -> Ty {
     fn go(pattern: &Ty, target: &Ty, aliases: &impl TypeContext, steps: &mut usize) -> Ty {
-        let Some(pattern) = expand_alias_head_checked(pattern, aliases, steps) else {
+        let Ok(pattern) = expand_alias_head_checked(pattern, aliases, steps) else {
             return target.clone();
         };
         if matches!(
@@ -1810,7 +1789,7 @@ pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl T
         ) {
             return target.clone();
         }
-        let Some(target) = expand_alias_head_checked(target, aliases, steps) else {
+        let Ok(target) = expand_alias_head_checked(target, aliases, steps) else {
             return target.clone();
         };
         let mut pattern_children = Vec::new();
@@ -1847,7 +1826,7 @@ fn resolve_within_depth<'db>(
     interface: &InferInterface,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
-) -> ImplResolution<'db> {
+) -> Result<Option<ResolvedImpl<'db>>, Exhausted> {
     // CYCLE DETECTION (rustc's obligation-stack shape): a goal already
     // being resolved on this path has no finite proof - inductive
     // failure, immediately. The depth budget stays as the backstop for
@@ -1857,60 +1836,50 @@ fn resolve_within_depth<'db>(
     let eq = AliasOnlyFacts::new(db);
     // A bound discharged below binds an impl variable to whatever the
     // subject spelled there, an alias included.
-    let Some(concrete) = expand_alias_head_checked(concrete, &eq, &mut { MAX_ALIAS_STEPS }) else {
-        return ImplResolution::Exhausted;
-    };
+    let concrete = expand_alias_head_checked(concrete, &eq, &mut { MAX_ALIAS_STEPS })?;
     if in_progress
         .iter()
         .any(|(ty, target)| ty == &concrete && target == interface)
     {
-        return ImplResolution::NotFound;
+        return Ok(None);
     }
     // Every selection path, including nested blanket-bound discharge, must
     // apply compiler-derived membership before consulting the blanket rule.
     if !derived_impl_allows(db, &concrete, &interface.name) {
-        return ImplResolution::NotFound;
+        return Ok(None);
     }
     in_progress.push((concrete.clone(), interface.clone()));
-    let mut resolved = None;
-    let mut saw_exhausted = false;
     let concrete_head = ImplForHead::of(&concrete);
     let subject = std::iter::once(&concrete).chain(&interface.generics);
-    'search: for package in search_roots(db, &interface.name, subject) {
-        for (block, facts) in
+    let mut candidates = search_roots(db, &interface.name, subject)
+        .into_iter()
+        .flat_map(|package| {
             package_impl_candidates(db, package, Some(&interface.name), concrete_head.as_ref())
-        {
-            let bindings = match match_impl_head(db, facts, &concrete, interface, &eq) {
-                HeadMatch::Matched(bindings) => bindings,
-                HeadMatch::Mismatch => continue,
-                HeadMatch::Exhausted => {
-                    saw_exhausted = true;
-                    continue;
-                }
+        });
+    let mut undecided = false;
+    let resolved = candidates.find_map(|(block, facts)| {
+        let mut applies = || {
+            let Some(bindings) = match_impl_head(db, facts, &concrete, interface, &eq)? else {
+                return Ok(None);
             };
-            match bounds_hold(db, rigid, facts, &bindings, depth, in_progress) {
-                BoundCheck::Holds => {
-                    resolved = Some(ResolvedImpl {
-                        block,
-                        facts,
-                        bindings,
-                    });
-                    break 'search;
-                }
-                BoundCheck::Failed => continue,
-                BoundCheck::Exhausted => {
-                    saw_exhausted = true;
-                    continue;
-                }
-            }
-        }
-    }
+            let holds = bounds_hold(db, rigid, facts, &bindings, depth, in_progress)?;
+            Ok(holds.then_some(bindings))
+        };
+        let bindings = applies().unwrap_or_else(|Exhausted| {
+            undecided = true;
+            None
+        })?;
+        Some(ResolvedImpl {
+            block,
+            facts,
+            bindings,
+        })
+    });
     in_progress.pop();
-    match resolved {
-        Some(resolved) => ImplResolution::Resolved(resolved),
-        None if saw_exhausted => ImplResolution::Exhausted,
-        None => ImplResolution::NotFound,
+    if resolved.is_none() && undecided {
+        return Err(Exhausted);
     }
+    Ok(resolved)
 }
 
 /// Every package a qualified name on either side points into - the
@@ -1920,17 +1889,18 @@ fn search_roots<'a>(
     interface: &DeclName,
     subject: impl IntoIterator<Item = &'a Ty>,
 ) -> Vec<baml_base::SourceRoot> {
-    let lang = lang_roots(db);
+    // Primitives and structural types live in the stdlib package.
     let mut roots: Vec<baml_base::SourceRoot> = vec![interface.root()];
+    roots.extend(lang_roots(db).get(baml_base::LangPackage::Baml));
     for ty in subject {
-        collect_packages(lang, ty, &mut roots);
+        collect_packages(ty, &mut roots);
     }
     roots.sort();
     roots.dedup();
     roots
 }
 
-fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
+fn collect_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
     match ty.kind() {
         InferTy::Class(qtn, ..)
         | InferTy::Interface(qtn, ..)
@@ -1941,44 +1911,7 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
         | InferTy::GenericTypeAlias(qtn, ..) => out.push(qtn.root()),
         _ => {}
     }
-    // Primitives and structural types live in the stdlib package.
-    if matches!(
-        ty.kind(),
-        InferTy::Int
-            | InferTy::Bigint
-            | InferTy::Float
-            | InferTy::String
-            | InferTy::Bool
-            | InferTy::Null
-            | InferTy::Uint8Array
-            | InferTy::List(..)
-            | InferTy::Map { .. }
-            | InferTy::Future(..)
-            | InferTy::Literal(..)
-    ) {
-        if let Some(baml) = lang.get(baml_base::LangPackage::Baml) {
-            out.push(baml);
-        }
-    }
-    baml_type::interned::for_each_child(ty.kind(), |child| collect_packages(lang, child, out));
-}
-
-/// Outcome of matching one impl header against a concrete receiver and interface.
-enum HeadMatch {
-    Matched(FxHashMap<ParamTy, Ty>),
-    Mismatch,
-    Exhausted,
-}
-
-/// Outcome of matching one pattern against a type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PatternMatch {
-    /// The pattern matched and recorded consistent variable bindings.
-    Matched,
-    /// The pattern provably does not match the type.
-    Mismatch,
-    /// Alias expansion hit a cycle or its budget before the match was decided.
-    Exhausted,
+    baml_type::interned::for_each_child(ty.kind(), |child| collect_packages(child, out));
 }
 
 /// Structural head match: exact interface, joint unification of the
@@ -1990,31 +1923,24 @@ fn match_impl_head(
     concrete: &Ty,
     interface: &InferInterface,
     eq: &AliasOnlyFacts<'_>,
-) -> HeadMatch {
+) -> Result<Option<FxHashMap<ParamTy, Ty>>, Exhausted> {
     if facts.interface.name != interface.name
         || facts.interface.generics.len() != interface.generics.len()
     {
-        return HeadMatch::Mismatch;
+        return Ok(None);
     }
-    let Some(pattern) =
-        expand_alias_head_checked(&facts.for_ty_pattern, eq, &mut { MAX_ALIAS_STEPS })
-    else {
-        return HeadMatch::Exhausted;
-    };
+    let pattern = expand_alias_head_checked(&facts.for_ty_pattern, eq, &mut { MAX_ALIAS_STEPS })?;
     // Bare-blanket guard: `implement<T> I for T` applies only to
     // concrete receivers - never existentials, unions, or vars.
     if let InferTy::TypeVar(param) = pattern.kind()
         && facts.generic_params.iter().any(|(p, _)| p == param)
         && !concrete.kind().is_concrete()
     {
-        return HeadMatch::Mismatch;
+        return Ok(None);
     }
-    let mut bindings = FxHashMap::default();
-    match match_impl_subject(db, facts, concrete, interface, &mut bindings, eq) {
-        PatternMatch::Matched => {}
-        PatternMatch::Mismatch => return HeadMatch::Mismatch,
-        PatternMatch::Exhausted => return HeadMatch::Exhausted,
-    }
+    let Some(bindings) = match_impl_subject(db, facts, concrete, interface, eq)? else {
+        return Ok(None);
+    };
     // An impl generic that was dropped during alias expansion (e.g. a phantom
     // generic alias param) leaves a frame slot undetermined and cannot match.
     if facts
@@ -2022,7 +1948,7 @@ fn match_impl_head(
         .iter()
         .any(|(param, _)| !bindings.contains_key(param))
     {
-        return HeadMatch::Mismatch;
+        return Ok(None);
     }
     // Every pin the REQUEST carries must equal what this impl realizes
     // for that member: the impl's binding substituted through the match,
@@ -2031,7 +1957,7 @@ fn match_impl_head(
     // fails closed - the request pins something this impl cannot supply.
     for (name, requested) in &interface.associated_types {
         let Some(supplied) = resolved_pin(db, facts, &bindings, concrete, name) else {
-            return HeadMatch::Mismatch;
+            return Ok(None);
         };
         // Normalize-then-compare (the confirmation road's discipline): the
         // impl's binding may be a projection over the now-bound params (`type
@@ -2039,36 +1965,38 @@ fn match_impl_head(
         let supplied = reduce_ground_projections(db, &supplied);
         let requested = reduce_ground_projections(db, requested);
         if !eq_admitted(&supplied, &requested, eq) {
-            return HeadMatch::Mismatch;
+            return Ok(None);
         }
     }
-    HeadMatch::Matched(bindings)
+    Ok(Some(bindings))
 }
 
-/// One binding set for an impl's for-target and every interface argument.
+/// The one binding set under which an impl's for-target and every interface
+/// argument match.
 fn match_impl_subject(
     db: &dyn baml_compiler2_hir::Db,
     facts: &ImplHeader,
     concrete: &Ty,
     interface: &InferInterface,
-    bindings: &mut FxHashMap<ParamTy, Ty>,
     eq: &AliasOnlyFacts<'_>,
-) -> PatternMatch {
+) -> Result<Option<FxHashMap<ParamTy, Ty>>, Exhausted> {
     let params: Vec<ParamTy> = facts
         .generic_params
         .iter()
         .map(|(param, _)| param.clone())
         .collect();
-    let mut matched = match_pattern(&facts.for_ty_pattern, concrete, &params, bindings, eq);
+    let mut bindings = FxHashMap::default();
+    if !match_pattern(&facts.for_ty_pattern, concrete, &params, &mut bindings, eq)? {
+        return Ok(None);
+    }
     for (pattern, target) in facts.interface.generics.iter().zip(&interface.generics) {
-        if matched != PatternMatch::Matched {
-            break;
-        }
         let pattern = reduce_ground_projections(db, pattern);
         let target = reduce_ground_projections(db, target);
-        matched = match_pattern(&pattern, &target, &params, bindings, eq);
+        if !match_pattern(&pattern, &target, &params, &mut bindings, eq)? {
+            return Ok(None);
+        }
     }
-    matched
+    Ok(Some(bindings))
 }
 
 /// The bound that keeps an otherwise matching impl of `interface` from applying
@@ -2085,13 +2013,12 @@ pub(crate) fn first_failing_bound(
     for package in search_roots(db, &interface.name, subject) {
         for (_, facts) in package_impl_candidates(db, package, Some(&interface.name), head.as_ref())
         {
-            let mut bindings = FxHashMap::default();
-            if facts.interface.name != interface.name
-                || match_impl_subject(db, facts, concrete, interface, &mut bindings, &eq)
-                    != PatternMatch::Matched
-            {
+            if facts.interface.name != interface.name {
                 continue;
             }
+            let Ok(Some(bindings)) = match_impl_subject(db, facts, concrete, interface, &eq) else {
+                continue;
+            };
             for (param, bounds) in &facts.generic_params {
                 let Some(actual) = bindings.get(param) else {
                     continue;
@@ -2104,7 +2031,7 @@ pub(crate) fn first_failing_bound(
                     let written = ClosedTy::try_from(&bound.existential()).ok()?;
                     // An existential is a value of its own interface and still
                     // meets no bound; naming the bound would not explain that.
-                    if meets_bound(scope, actual, &bound) != BoundCheck::Holds
+                    if meets_bound(scope, actual, &bound) != Ok(true)
                         && !ClosedTy::try_from(actual).is_ok_and(|actual| {
                             baml_type::normalize::is_subtype_interned(&actual, &written, scope)
                         })
@@ -2305,246 +2232,154 @@ fn match_pattern(
     params: &[ParamTy],
     bindings: &mut FxHashMap<ParamTy, Ty>,
     eq: &impl TypeContext,
-) -> PatternMatch {
-    match_pattern_at(pattern, target, params, bindings, eq, &mut {
-        MAX_ALIAS_STEPS
-    })
-}
-
-fn match_pattern_at(
-    pattern: &Ty,
-    target: &Ty,
-    params: &[ParamTy],
-    bindings: &mut FxHashMap<ParamTy, Ty>,
-    eq: &impl TypeContext,
-    steps: &mut usize,
-) -> PatternMatch {
-    let Some(pattern) = expand_alias_head_checked(pattern, eq, steps) else {
-        return PatternMatch::Exhausted;
-    };
-    let pattern = &pattern;
-    if let InferTy::TypeVar(param) = pattern.kind()
-        && params.contains(param)
-    {
-        return match bindings.get(param) {
-            Some(bound) if eq_admitted(bound, target, eq) => PatternMatch::Matched,
-            Some(_) => PatternMatch::Mismatch,
-            None => {
-                bindings.insert(param.clone(), target.clone());
-                PatternMatch::Matched
-            }
-        };
-    }
-    if !pattern.has_typevar() {
-        if eq_admitted(pattern, target, eq) {
-            return PatternMatch::Matched;
-        }
-        if !ty_contains_alias(pattern) && !ty_contains_alias(target) {
-            return PatternMatch::Mismatch;
-        }
-    }
-    // Substitute-and-compare escape: a pattern whose vars are all bound
-    // already can be compared semantically (union normalization no
-    // structural descent sees).
-    if pattern_fully_bound(pattern, params, bindings) {
-        let substituted = pattern.substitute_bindings(bindings);
-        if eq_admitted(&substituted, target, eq) {
-            return PatternMatch::Matched;
-        }
-    }
-    // The pattern has structure here, so unfold the target's alias head.
-    let Some(target) = expand_alias_head_checked(target, eq, steps) else {
-        return PatternMatch::Exhausted;
-    };
-    let target = &target;
-
-    macro_rules! rec {
-        ($p:expr, $t:expr) => {
-            match_pattern_at($p, $t, params, bindings, eq, steps)
-        };
-    }
-    macro_rules! try_match {
-        ($matched:expr) => {
-            match $matched {
-                PatternMatch::Matched => {}
-                other => return other,
-            }
-        };
-    }
-    macro_rules! all {
-        ($pairs:expr) => {{
-            for (p, t) in $pairs {
-                try_match!(rec!(p, t));
-            }
-            PatternMatch::Matched
-        }};
-    }
-
-    match (pattern.kind(), target.kind()) {
-        (InferTy::Class(a, p), InferTy::Class(b, t)) if a == b && p.len() == t.len() => {
-            all!(p.iter().zip(t.iter()))
-        }
-        (InferTy::Interface(a, a_args, a_pins), InferTy::Interface(b, b_args, b_pins))
-            if a == b && a_args.len() == b_args.len() =>
-        {
-            try_match!(all!(a_args.iter().zip(b_args.iter())));
-            // Every concrete target pin must find a pattern counterpart.
-            for (name, target_pin) in b_pins {
-                let mut matched = false;
-                let mut saw_exhausted = false;
-                for (pattern_name, pattern_pin) in a_pins {
-                    if pattern_name != name {
-                        continue;
-                    }
-                    match rec!(pattern_pin, target_pin) {
-                        PatternMatch::Matched => {
-                            matched = true;
-                            break;
-                        }
-                        PatternMatch::Mismatch => {}
-                        PatternMatch::Exhausted => saw_exhausted = true,
-                    }
-                }
-                if !matched {
-                    return if saw_exhausted {
-                        PatternMatch::Exhausted
-                    } else {
-                        PatternMatch::Mismatch
-                    };
-                }
-            }
-            PatternMatch::Matched
-        }
-        (InferTy::List(p), InferTy::List(t)) => rec!(p, t),
-        (InferTy::Tuple(p), InferTy::Tuple(t)) if p.len() == t.len() => {
-            all!(p.iter().zip(t.iter()))
-        }
-        (InferTy::Map { key: pk, value: pv }, InferTy::Map { key: tk, value: tv })
-        | (InferTy::Future(pk, pv), InferTy::Future(tk, tv)) => all!([(pk, tk), (pv, tv)]),
-        (InferTy::Union(p_members), InferTy::Union(t_members)) => {
-            match_union_members(p_members, t_members, params, bindings, eq, steps)
-        }
-        (
-            InferTy::Function {
-                params: pp,
-                ret: pr,
-                throws: pt,
-                ..
-            },
-            InferTy::Function {
-                params: tp,
-                ret: tr,
-                throws: tt,
-                ..
-            },
-        ) if pp.len() == tp.len() && pp.iter().zip(tp.iter()).all(|(p, t)| p.mode == t.mode) => {
-            let params = pp.iter().zip(tp.iter()).map(|(p, t)| (&p.ty, &t.ty));
-            all!(params.chain([(pr, tr), (pt, tt)]))
-        }
-        _ => PatternMatch::Mismatch,
-    }
-}
-
-/// Order-insensitive union cover: every pattern member must claim a
-/// distinct target member (backtracking search; unions are small).
-fn match_union_members(
-    pattern_members: &[Ty],
-    target_members: &[Ty],
-    params: &[ParamTy],
-    bindings: &mut FxHashMap<ParamTy, Ty>,
-    eq: &impl TypeContext,
-    steps: &mut usize,
-) -> PatternMatch {
-    fn search(
-        patterns: &[Ty],
-        targets: &[Ty],
-        used: &mut [bool],
-        params: &[ParamTy],
-        bindings: &mut FxHashMap<ParamTy, Ty>,
-        eq: &impl TypeContext,
-        steps: &mut usize,
-    ) -> PatternMatch {
-        let Some(pattern) = patterns.first() else {
-            return PatternMatch::Matched;
-        };
-        let mut saw_exhausted = false;
-        for (index, target) in targets.iter().enumerate() {
-            if used[index] {
-                continue;
-            }
-            let saved = bindings.clone();
-            match match_pattern_at(pattern, target, params, bindings, eq, steps) {
-                PatternMatch::Matched => {
-                    used[index] = true;
-                    match search(&patterns[1..], targets, used, params, bindings, eq, steps) {
-                        PatternMatch::Matched => return PatternMatch::Matched,
-                        PatternMatch::Mismatch => {}
-                        PatternMatch::Exhausted => saw_exhausted = true,
-                    }
-                    used[index] = false;
-                }
-                PatternMatch::Mismatch => {}
-                PatternMatch::Exhausted => saw_exhausted = true,
-            }
-            *bindings = saved;
-        }
-        if saw_exhausted {
-            PatternMatch::Exhausted
-        } else {
-            PatternMatch::Mismatch
-        }
-    }
-    if pattern_members.len() != target_members.len() {
-        return PatternMatch::Mismatch;
-    }
-    let mut used = vec![false; target_members.len()];
-    search(
-        pattern_members,
-        target_members,
-        &mut used,
+) -> Result<bool, Exhausted> {
+    let steps = MAX_ALIAS_STEPS;
+    PatternMatcher {
         params,
         bindings,
         eq,
         steps,
-    )
-}
-
-fn pattern_fully_bound(
-    pattern: &Ty,
-    params: &[ParamTy],
-    bindings: &FxHashMap<ParamTy, Ty>,
-) -> bool {
-    if let InferTy::TypeVar(param) = pattern.kind() {
-        return !params.contains(param) || bindings.contains_key(param);
     }
-    let mut all_bound = true;
-    baml_type::interned::for_each_child(pattern.kind(), |child| {
-        all_bound = all_bound && pattern_fully_bound(child, params, bindings);
-    });
-    all_bound
+    .matches(pattern, target)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BoundCheck {
-    Holds,
-    Failed,
-    Exhausted,
+struct PatternMatcher<'a, C> {
+    params: &'a [ParamTy],
+    bindings: &'a mut FxHashMap<ParamTy, Ty>,
+    eq: &'a C,
+    /// Alias expansions left.
+    steps: usize,
 }
 
-impl BoundCheck {
-    /// Whether every one of `checks` holds. One that fails decides it, even
-    /// after one that was not decided.
-    fn all(checks: impl IntoIterator<Item = BoundCheck>) -> BoundCheck {
-        let mut all = BoundCheck::Holds;
-        for check in checks {
-            match check {
-                BoundCheck::Holds => {}
-                BoundCheck::Failed => return BoundCheck::Failed,
-                BoundCheck::Exhausted => all = BoundCheck::Exhausted,
+impl<C: TypeContext> PatternMatcher<'_, C> {
+    fn matches(&mut self, pattern: &Ty, target: &Ty) -> Result<bool, Exhausted> {
+        // With every variable known this is a comparison, which also sees
+        // through unions no structural descent does.
+        if self.is_bound(pattern) {
+            let pattern = pattern.substitute_bindings(self.bindings);
+            return Ok(eq_admitted(&pattern, target, self.eq));
+        }
+        let pattern = expand_alias_head_checked(pattern, self.eq, &mut self.steps)?;
+        if let InferTy::TypeVar(param) = pattern.kind() {
+            self.bindings.insert(param.clone(), target.clone());
+            return Ok(true);
+        }
+        // The pattern has structure here, so unfold the target's alias head.
+        let target = expand_alias_head_checked(target, self.eq, &mut self.steps)?;
+        match (pattern.kind(), target.kind()) {
+            (InferTy::Class(a, p), InferTy::Class(b, t)) if a == b && p.len() == t.len() => {
+                self.all(p.iter().zip(t))
+            }
+            (InferTy::Interface(a, a_args, a_pins), InferTy::Interface(b, b_args, b_pins))
+                if a == b && a_args.len() == b_args.len() && a_pins.len() == b_pins.len() =>
+            {
+                let mut pins = Vec::with_capacity(b_pins.len());
+                for (name, target_pin) in b_pins {
+                    let Some((_, pin)) = a_pins.iter().find(|(pinned, _)| pinned == name) else {
+                        return Ok(false);
+                    };
+                    pins.push((pin, target_pin));
+                }
+                self.all(a_args.iter().zip(b_args).chain(pins))
+            }
+            (InferTy::List(p), InferTy::List(t)) => self.matches(p, t),
+            (InferTy::Tuple(p), InferTy::Tuple(t)) if p.len() == t.len() => {
+                self.all(p.iter().zip(t))
+            }
+            (InferTy::Map { key: pk, value: pv }, InferTy::Map { key: tk, value: tv })
+            | (InferTy::Future(pk, pv), InferTy::Future(tk, tv)) => self.all([(pk, tk), (pv, tv)]),
+            (InferTy::Union(patterns), InferTy::Union(targets))
+                if patterns.len() == targets.len() =>
+            {
+                self.union_members(patterns, targets, &mut vec![false; targets.len()])
+            }
+            (
+                InferTy::Function {
+                    params: pp,
+                    ret: pr,
+                    throws: pt,
+                    ..
+                },
+                InferTy::Function {
+                    params: tp,
+                    ret: tr,
+                    throws: tt,
+                    ..
+                },
+            ) if pp.len() == tp.len() && pp.iter().zip(tp).all(|(p, t)| p.mode == t.mode) => {
+                let params = pp.iter().zip(tp).map(|(p, t)| (&p.ty, &t.ty));
+                self.all(params.chain([(pr, tr), (pt, tt)]))
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn all<'t>(
+        &mut self,
+        pairs: impl IntoIterator<Item = (&'t Ty, &'t Ty)>,
+    ) -> Result<bool, Exhausted> {
+        for (pattern, target) in pairs {
+            if !self.matches(pattern, target)? {
+                return Ok(false);
             }
         }
-        all
+        Ok(true)
     }
+
+    /// Order-insensitive union cover: every pattern member must claim a
+    /// target member of its own (backtracking search; unions are small).
+    fn union_members(
+        &mut self,
+        patterns: &[Ty],
+        targets: &[Ty],
+        used: &mut [bool],
+    ) -> Result<bool, Exhausted> {
+        let Some((pattern, rest)) = patterns.split_first() else {
+            return Ok(true);
+        };
+        for (index, target) in targets.iter().enumerate() {
+            if used[index] {
+                continue;
+            }
+            let saved = self.bindings.clone();
+            used[index] = true;
+            if self.matches(pattern, target)? && self.union_members(rest, targets, used)? {
+                return Ok(true);
+            }
+            used[index] = false;
+            *self.bindings = saved;
+        }
+        Ok(false)
+    }
+
+    /// Whether every variable of `pattern` has a binding.
+    fn is_bound(&self, pattern: &Ty) -> bool {
+        if !pattern.has_typevar() {
+            return true;
+        }
+        if let InferTy::TypeVar(param) = pattern.kind() {
+            return !self.params.contains(param) || self.bindings.contains_key(param);
+        }
+        let mut bound = true;
+        baml_type::interned::for_each_child(pattern.kind(), |child| {
+            bound = bound && self.is_bound(child);
+        });
+        bound
+    }
+}
+
+/// Whether every one of `checks` holds. One that fails decides it, even after
+/// one that was not decided.
+fn all_hold(checks: impl IntoIterator<Item = Result<bool, Exhausted>>) -> Result<bool, Exhausted> {
+    let mut all = Ok(true);
+    for check in checks {
+        match check {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(Exhausted) => all = check,
+        }
+    }
+    all
 }
 
 /// Whether a matched impl's declared bounds hold at the match's bindings. A
@@ -2557,14 +2392,14 @@ fn bounds_hold<'db>(
     bindings: &FxHashMap<ParamTy, Ty>,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
-) -> BoundCheck {
+) -> Result<bool, Exhausted> {
     let bounds = facts.generic_params.iter().flat_map(|(param, bounds)| {
         let actual = bindings.get(param);
         actual
             .into_iter()
             .flat_map(move |actual| bounds.iter().map(move |bound| (actual, bound)))
     });
-    BoundCheck::all(bounds.map(|(actual, bound)| {
+    all_hold(bounds.map(|(actual, bound)| {
         let bound = bound.as_reference().substitute_bindings(bindings);
         bound_holds(db, rigid, actual, &bound, depth, in_progress)
     }))
@@ -2578,20 +2413,13 @@ fn bound_holds<'db>(
     bound: &InferInterface,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
-) -> BoundCheck {
-    let verdict = |holds| {
-        if holds {
-            BoundCheck::Holds
-        } else {
-            BoundCheck::Failed
-        }
-    };
+) -> Result<bool, Exhausted> {
     let ground;
     let scope = match rigid {
         RigidBounds::Judge(scope) => scope,
         RigidBounds::Assume => {
             if !is_realized(actual) || !bound.generics.iter().all(is_realized) {
-                return BoundCheck::Holds;
+                return Ok(true);
             }
             ground = crate::facts::Facts::judging(db, FxHashMap::default());
             &ground
@@ -2601,7 +2429,7 @@ fn bound_holds<'db>(
         return check;
     }
     if has_unconditional_default(db, bound) {
-        return BoundCheck::Holds;
+        return Ok(true);
     }
     // A type parameter, or a projection from one, implements what the bounds
     // in scope say.
@@ -2615,20 +2443,17 @@ fn bound_holds<'db>(
             InferTy::TypeVar(_) | InferTy::AssociatedTypeProjection { .. }
         )
     {
-        return verdict(crate::interfaces::normalized_arg_implements_bound(
+        return Ok(crate::interfaces::normalized_arg_implements_bound(
             scope,
             &baml_type::normalize::normalize(&rigid_actual.to_plain(), scope),
             &bound,
         ));
     }
     if depth == 0 {
-        return BoundCheck::Exhausted;
+        return Err(Exhausted);
     }
-    match resolve_within_depth(db, rigid, actual, bound, depth - 1, in_progress) {
-        ImplResolution::Resolved(_) => BoundCheck::Holds,
-        ImplResolution::NotFound => BoundCheck::Failed,
-        ImplResolution::Exhausted => BoundCheck::Exhausted,
-    }
+    resolve_within_depth(db, rigid, actual, bound, depth - 1, in_progress)
+        .map(|resolved| resolved.is_some())
 }
 
 /// Whether `ty` can stand for a parameter with `bound`, for every value the
@@ -2637,7 +2462,7 @@ pub(crate) fn meets_bound(
     scope: &crate::facts::Facts<'_>,
     ty: &Ty,
     bound: &InferInterface,
-) -> BoundCheck {
+) -> Result<bool, Exhausted> {
     bound_holds(
         scope.db,
         RigidBounds::Judge(scope),
@@ -2664,13 +2489,11 @@ pub(crate) fn impl_bounds_hold<'db>(
             &resolved.bindings,
             BLANKET_IMPL_BOUND_DEPTH,
             &mut Vec::new(),
-        ) == BoundCheck::Holds
+        ) == Ok(true)
 }
 
-/// The root PLUS its transitive `requires` closure - the candidate
-/// head set every consumer walks. The closure itself excludes the
-/// root (the language's requires-cycle-by-name rule), so each caller
-/// re-prepended it; spelled once here.
+/// The root and its transitive `requires` closure, which itself excludes the
+/// root (the language's requires-cycle-by-name rule).
 pub(crate) fn requires_heads(
     db: &dyn baml_compiler2_hir::Db,
     root: &InferInterface,
@@ -2685,10 +2508,8 @@ pub(crate) fn requires_heads(
 /// interface, same arity, args equivalent under the fact-poor alias
 /// oracle. Pins are outputs, not part of the relation
 /// (`interface_requires`' rule) - callers with pin obligations layer
-/// them separately. The ONE head-match relation; the drift between
-/// `==`, `equivalent_interned`, and unification per site is what this
-/// replaces (unification stays only in obligation CONFIRMATION, which
-/// commits variables).
+/// them separately. Only obligation confirmation unifies instead, because it
+/// commits variables.
 pub(crate) fn head_matches(
     have: &InferInterface,
     want: &InferInterface,
@@ -2873,7 +2694,7 @@ mod tests {
             &mut bindings,
             &alias_ctx(aliases),
         );
-        (outcome == PatternMatch::Matched).then(|| {
+        (outcome == Ok(true)).then(|| {
             bindings
                 .get(&t)
                 .map(|ty| ClosedTy::try_from(ty).expect("a closed binding").to_plain())
@@ -3016,7 +2837,7 @@ implement I for Side {}
             )]),
         );
         let mut roots = Vec::new();
-        collect_packages(crate::test_heads::lang(), &interned_ty(&ty), &mut roots);
+        collect_packages(&interned_ty(&ty), &mut roots);
         for package in ["user", "ifacepkg", "argpkg", "pinpkg"] {
             assert!(
                 roots.contains(&crate::test_heads::root(package)),
@@ -3041,7 +2862,7 @@ implement I for Side {}
                 &mut bindings,
                 &alias_ctx(&aliases)
             ),
-            PatternMatch::Matched,
+            Ok(true),
             "70 nested List wrappers should match T cleanly"
         );
         assert_eq!(bindings.get(&t_param), Some(&Ty::int()));
@@ -3081,7 +2902,7 @@ implement I for Side {}
                 &mut bindings,
                 &alias_ctx(&aliases)
             ),
-            PatternMatch::Matched
+            Ok(true)
         );
         assert_eq!(bindings.get(&t), Some(&Ty::int()));
 
@@ -3097,7 +2918,7 @@ implement I for Side {}
                 &mut FxHashMap::default(),
                 &alias_ctx(&aliases)
             ),
-            PatternMatch::Mismatch
+            Ok(false)
         );
     }
 
@@ -3145,7 +2966,7 @@ implement I for Side {}
                 &mut FxHashMap::default(),
                 &alias_ctx(&aliases)
             ),
-            PatternMatch::Exhausted
+            Err(Exhausted)
         );
 
         let bad_pattern = Ty::intern(InferTy::GenericTypeAlias(bad_n, Box::new([t_var])));
@@ -3157,7 +2978,7 @@ implement I for Side {}
                 &mut FxHashMap::default(),
                 &alias_ctx(&aliases)
             ),
-            PatternMatch::Exhausted
+            Err(Exhausted)
         );
     }
 

@@ -367,13 +367,10 @@ impl TypeContext for Facts<'_> {
             .map(|bound| {
                 // Reduce sibling-pin projections the substitution left behind
                 // (`Producer<(Self as Parser).Item>` with `Item` pinned on the
-                // qualifier -> the pin): TIR re-lowered the bound with the
-                // realized pins in scope, so its callers always saw the
-                // collapsed form; hir_ty realizes a once-lowered form by
-                // substitution, so collapse here at the oracle boundary — the
-                // qualifier's own pins first (the declared bound's projection
-                // rides the pinless declaration ref, which `project` cannot
-                // answer from a bare symbolic `Self`), then normalize.
+                // qualifier -> the pin): the qualifier's own pins first (the
+                // declared bound's projection rides the pinless declaration
+                // ref, which `project` cannot answer from a bare symbolic
+                // `Self`), then normalize.
                 let collapse = |ty: &baml_type::Ty| {
                     let collapsed = crate::interfaces::collapse_self_assoc_projections(
                         ty,

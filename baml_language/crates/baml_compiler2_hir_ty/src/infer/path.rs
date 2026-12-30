@@ -567,7 +567,6 @@ impl<'db> InferenceContext<'db> {
         let qself_plain = self.materialize_ty(&qself);
         let interface_plain = self.materialize_ty(&interface);
         let (determination, diagnostics) = crate::interfaces::determine_member_interface_with_facts(
-            self.db,
             self.viewer(),
             &self.facts,
             &qself_plain,
@@ -829,7 +828,6 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let (determination, _) = crate::interfaces::determine_member_interface_with_facts(
-            self.db,
             self.viewer(),
             &self.facts,
             &rendered_plain(&qself),
