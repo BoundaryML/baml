@@ -95,3 +95,30 @@ function call(c: Box) -> int throws never { c.x() }
         ],
     );
 }
+
+/// The interface fields are out of the running, the interface methods are not:
+/// a class's own method does not settle a clash between two of those.
+#[test]
+fn own_method_with_two_interface_methods_and_fields() {
+    assert_rejected(
+        r#"
+interface M1 { function x(self) -> int throws never }
+interface M2 { function x(self) -> int throws never }
+interface F1 { x: int }
+interface F2 { x: int }
+class Box {
+    y: int
+    function x(self) -> int throws never { 0 }
+    implements M1 { function x(self) -> int throws never { 1 } }
+    implements M2 { function x(self) -> int throws never { 2 } }
+    implements F1 { x as y }
+    implements F2 { x as y }
+}
+function f(a: Box) -> int throws never { a.x() }
+"#,
+        &[
+            "E0121 method `x` on class `Box` is declared by multiple interfaces: `M1`, `M2`; \
+             unqualified calls will be ambiguous — use obj.upcast<M1>().x() or obj.upcast<M2>().x()",
+        ],
+    );
+}

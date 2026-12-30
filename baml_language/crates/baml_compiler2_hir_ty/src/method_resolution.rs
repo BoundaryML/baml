@@ -679,7 +679,7 @@ pub(crate) fn lookup_member<'db>(
     // `Self` widens with a literal receiver: `cmp(self, other: Self)` on `"a"`
     // takes any `string`, not a second `"a"`.
     let receiver = &receiver.widen_literal();
-    let picked = pick_interface_declarer(db, viewer, facts, receiver, name);
+    let picked = pick_interface_declarer(db, viewer, facts, receiver, name, inherent.is_some());
     let Some((method, class_args)) = inherent else {
         return picked
             .map(|declarer| {
@@ -692,34 +692,33 @@ pub(crate) fn lookup_member<'db>(
     // nor one with a visible `default implements` (BEP-104 rule 4).
     let defaulted = |interface: &InferInterface| has_unconditional_default(db, interface);
     match picked {
-        Err(MemberLookup::Ambiguous {
-            sources, is_field, ..
-        }) => MemberLookup::Ambiguous {
-            includes_inherent: !is_field && sources.iter().any(defaulted),
+        Err(MemberLookup::Ambiguous { sources, .. }) => MemberLookup::Ambiguous {
+            includes_inherent: sources.iter().any(defaulted),
             sources,
-            is_field,
+            is_field: false,
         },
-        Ok(declarer) if !declarer.is_field() && defaulted(&declarer.realized) => {
-            MemberLookup::Ambiguous {
-                sources: vec![declarer.realized],
-                is_field: false,
-                includes_inherent: true,
-            }
-        }
+        Ok(declarer) if defaulted(&declarer.realized) => MemberLookup::Ambiguous {
+            sources: vec![declarer.realized],
+            is_field: false,
+            includes_inherent: true,
+        },
         _ => MemberLookup::Inherent { method, class_args },
     }
 }
 
 /// The interface tiers of [`lookup_member`], for every receiver but a union.
+/// Interface fields do not contend with an `inherent` method: only a view
+/// reads one.
 fn pick_interface_declarer<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &Facts<'db>,
     receiver: &Ty,
     name: &Name,
+    inherent: bool,
 ) -> Result<Declarer<'db>, MemberLookup<'db>> {
     if let Some((probe, args)) = rigid_probe(db, facts, receiver) {
-        return match pick_interface_declarer(db, viewer, facts, &probe, name) {
+        return match pick_interface_declarer(db, viewer, facts, &probe, name, inherent) {
             Ok(mut declarer) => {
                 declarer.realized = declarer.realized.substitute_bindings(&args);
                 if let Some(resolved) = &mut declarer.provider {
@@ -769,7 +768,9 @@ fn pick_interface_declarer<'db>(
         InferTy::TypeVar(_) | InferTy::AssociatedTypeProjection { .. } => {}
         // A concrete receiver.
         _ => {
-            if found.iter().any(Declarer::is_field) {
+            if inherent {
+                found.retain(|found| !found.is_field());
+            } else if found.iter().any(Declarer::is_field) {
                 found.retain(Declarer::is_field);
                 return Err(match found.len() {
                     1 => MemberLookup::FieldRequiresProjection {
