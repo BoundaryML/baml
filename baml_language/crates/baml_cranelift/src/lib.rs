@@ -19,7 +19,7 @@ use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
 pub use baml_native_plan::{
     CompileRoots, NeededRustCrate, PackMode, PackTargetSpec, RuntimeProfile, UnsupportedMir,
-    reach::reaches_runtime_compile, scion_plan::DynamicPackagePlan,
+    scion_plan::DynamicPackagePlan,
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 
@@ -114,14 +114,13 @@ pub fn reachable_user_rust_crates(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Vec<NeededRustCrate> {
-    let seeded;
-    let effective = if reach::reaches_runtime_compile(program, roots) {
-        seeded = reach::seed_language_roots(program, roots);
-        &seeded
+    let closed = reach::analyze_closed(program, roots);
+    let reach = if closed.has_runtime_compile() {
+        reach::analyze(program, &reach::seed_language_roots(program, roots))
     } else {
-        roots
+        closed
     };
-    reach::analyze(program, effective)
+    reach
         .needed_rust_crate_targets
         .into_iter()
         .filter(|c| !c.is_stdlib)

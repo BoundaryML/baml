@@ -14,7 +14,7 @@ use std::str::FromStr;
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
 use baml_mir_linker::{LinkedMirProgram, escape::ProgramEscape};
 use baml_native_plan::{
-    reach::{ReachOptions, reaches_runtime_compile, seed_language_roots},
+    reach::{ReachOptions, seed_language_roots},
     scion_plan::DynamicPackagePlan,
     threads::{ThreadModel, thread_model},
 };
@@ -609,7 +609,8 @@ pub(crate) fn compile_program_with_isa_overrides(
     let mut module = ObjectModule::new(obj_builder);
 
     // 1. Reachability closure + deterministic symbol pre-declaration.
-    let can_compile = reaches_runtime_compile(program, roots);
+    let closed = reach::analyze_closed(program, roots);
+    let can_compile = closed.has_runtime_compile();
     let reach = if can_compile {
         let seeded = seed_language_roots(program, roots);
         reach::analyze_with(
@@ -621,7 +622,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             },
         )
     } else {
-        reach::analyze(program, roots)
+        closed
     };
     let symbols = CompiledSymbols::declare(
         &mut module,

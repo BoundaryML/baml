@@ -854,17 +854,25 @@ pub struct ReachOptions {
 /// Linker symbol name of `reflect.Package._compile`.
 pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
 
-/// Whether code reachable from `roots` calls `reflect.Package.compile`.
-pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
-    let reach = analyze_with(
+/// The reachable closure of a program that is not extended at run time.
+///
+/// If it [has the run-time compiler](ReachableSet::has_runtime_compile), a back
+/// end must analyze again with the roots of [`seed_language_roots`]. Otherwise
+/// this is the closure to compile.
+pub fn analyze_closed(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    analyze_with(
         program,
         roots,
         ReachOptions {
-            runtime_compile_natives: true,
             open_world: false,
+            runtime_compile_natives: true,
         },
-    );
-    reach.has_runtime_compile()
+    )
+}
+
+/// Whether code reachable from `roots` calls `reflect.Package.compile`.
+pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
+    analyze_closed(program, roots).has_runtime_compile()
 }
 
 impl ReachableSet {
