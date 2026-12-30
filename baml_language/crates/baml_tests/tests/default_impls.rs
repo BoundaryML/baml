@@ -7,6 +7,7 @@ use std::path::Path;
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
 use baml_bcu::{FuncId, FuncKey, LocalTypeDecl, mir::OptLevel};
 use baml_compiler_diagnostics::{Diagnostic, DiagnosticId, Severity};
+use baml_compiler2_hir::loc::DeclRef;
 use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_db::{
     CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRootSpec, collect_diagnostics,
@@ -987,21 +988,27 @@ function touch(o: orders.Order) -> orders.Order throws never { o }
         .copied()
         .expect("orders.Order definition");
 
-    let with_names: Vec<String> =
-        baml_compiler2_hir_ty::ide::members_for_type(&w.db, with_validate, order_def)
-            .into_iter()
-            .map(|c| c.name.as_str().to_owned())
-            .collect();
+    let with_names: Vec<String> = baml_compiler2_hir_ty::ide::members_for_type(
+        &w.db,
+        with_validate,
+        DeclRef::Source(order_def),
+    )
+    .into_iter()
+    .map(|c| c.name.as_str().to_owned())
+    .collect();
     assert!(
         with_names.iter().any(|n| n == "check"),
         "viewer depending on `validate` must see `check` on `orders.Order`: {with_names:?}"
     );
 
-    let without_names: Vec<String> =
-        baml_compiler2_hir_ty::ide::members_for_type(&w.db, without_validate, order_def)
-            .into_iter()
-            .map(|c| c.name.as_str().to_owned())
-            .collect();
+    let without_names: Vec<String> = baml_compiler2_hir_ty::ide::members_for_type(
+        &w.db,
+        without_validate,
+        DeclRef::Source(order_def),
+    )
+    .into_iter()
+    .map(|c| c.name.as_str().to_owned())
+    .collect();
     assert!(
         !without_names.iter().any(|n| n == "check"),
         "viewer NOT depending on `validate` must NOT see `check` on `orders.Order` (even transitively via `billing`): {without_names:?}"

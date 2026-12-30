@@ -8063,14 +8063,7 @@ impl<'db> InferenceContext<'db> {
         if !provided {
             return None;
         }
-        crate::method_resolution::member_on_interface(
-            self.db,
-            &self.facts,
-            &target,
-            &self_ty,
-            member,
-            false,
-        )
+        crate::method_resolution::member_on_interface(self.db, &target, &self_ty, member, false)
     }
 
     /// An interface member in CALLEE position: a default method's OWN
@@ -9616,12 +9609,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn class_ref_for_ty(&self, ty: &Ty) -> Option<(ClassRef<'db>, Vec<Ty>)> {
-        if let Some((class, args)) = crate::method_resolution::receiver_class(&self.facts, ty, 8) {
-            return Some((DeclRef::Source(class), args));
-        }
-        let (qtn, args) = crate::method_resolution::external_class_for_type(&self.facts, ty, 8)?;
-        let class = mounted_class_loc(self.db, &qtn)?;
-        Some((DeclRef::External(class), args))
+        crate::method_resolution::receiver_class(self.db, &self.facts, ty, 8)
     }
 
     /// A class's generic frame, wherever it is declared.
@@ -11597,6 +11585,41 @@ impl<'db> InferenceContext<'db> {
         baml_compiler2_hir::file_package::file_package(self.db, self.owner_file).root
     }
 
+    /// The candidates of an ambiguous member, as a report lists them: those a
+    /// type parameter's bounds provide in the order the bounds are written,
+    /// and otherwise by name. The lookup's own order is the order the impls
+    /// were enumerated in, which source and a compiled interface do not share.
+    fn ambiguous_member_sources(
+        &self,
+        receiver: &Ty,
+        sources: &[baml_type::interned::InferInterface],
+    ) -> Vec<String> {
+        let bounds: Vec<InferInterface> = match receiver.kind() {
+            InferTy::TypeVar(param) => {
+                baml_type::normalize::TypeContext::type_var_bound(&self.facts, param)
+                    .iter()
+                    .map(InferInterface::from_constraint)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut listed: Vec<(usize, String)> = sources
+            .iter()
+            .map(|source| {
+                let written = bounds
+                    .iter()
+                    .position(|bound| {
+                        bound == source
+                            || crate::impls::interface_requires(self.db, bound, source, receiver, 8)
+                    })
+                    .unwrap_or(bounds.len());
+                (written, self.qualified_interface_display(source))
+            })
+            .collect();
+        listed.sort();
+        listed.into_iter().map(|(_, source)| source).collect()
+    }
+
     fn qualified_interface_display(&self, iface: &baml_type::interned::InferInterface) -> String {
         let qtn = &iface.name;
         let vp = self.viewpoint();
@@ -11664,17 +11687,7 @@ impl<'db> InferenceContext<'db> {
             return false;
         }
         if !self.suppressed(Suppress::MemberProbe) {
-            // An in-class `implements` method resolves as an ordinary class
-            // candidate, so this road — not the member-lookup one — is where a
-            // CONCRETE receiver's interface static lands. Name its interface
-            // when it has one; `None` is reserved for genuinely inherent
-            // statics, whose spelling is the owning type.
-            let interface_name = match method {
-                DeclRef::Source(method) => self.declaring_interface_of_method(method),
-                // A served package's static: its row's declaring interface
-                // is not on the row, so the message stays the general one.
-                DeclRef::External(_) => None,
-            };
+            let interface_name = self.declaring_interface_of_method(method);
             self.report(PendingDiag::SelflessInstanceMember {
                 expr: at,
                 interface_name,
@@ -11697,65 +11710,27 @@ impl<'db> InferenceContext<'db> {
         use crate::method_resolution::MemberDeclarer;
 
         match declarer {
-            MemberDeclarer::VirtualMethod { interface, .. } => Some(match interface {
-                DeclRef::Source(interface) => self.interface_short_name(*interface),
-                DeclRef::External(interface) => interface.head(self.db).name().clone(),
-            }),
-            MemberDeclarer::ImplMethod { func, .. } => match func {
-                DeclRef::Source(func) => self.declaring_interface_of_method(*func),
-                // A served row's dispatch slot names its interface.
-                DeclRef::External(func) => match func.slot(self.db) {
-                    crate::callable::ExternalCallTarget::Interface { interface, .. } => {
-                        Some(interface.name().clone())
-                    }
-                    crate::callable::ExternalCallTarget::Free { .. }
-                    | crate::callable::ExternalCallTarget::Method { .. } => None,
-                },
-            },
+            MemberDeclarer::VirtualMethod { method, .. }
+            | MemberDeclarer::ImplMethod { func: method, .. } => {
+                self.declaring_interface_of_method(*method)
+            }
             // FIELD declarers cannot reach here — the only caller has already
             // required `member.is_method`.
             MemberDeclarer::VirtualField { .. } | MemberDeclarer::ImplField { .. } => None,
         }
     }
 
-    fn interface_short_name(
-        &self,
-        interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    ) -> baml_type::Name {
-        baml_compiler2_hir::item_data::interface_data(self.db, interface)
-            .name
-            .clone()
-    }
-
     /// The interface a METHOD belongs to, from the method alone: an inherited
     /// default body is owned by the interface, and a method written inside an
-    /// `implements` block records that block's interface target. `None` for a
+    /// `implements` block by the interface that block implements. `None` for a
     /// genuinely inherent method, which no interface declares.
     ///
-    /// Keyed on the method rather than the resolution because BOTH `self`-less
-    /// rejections need the answer and reach it differently — a member lookup
-    /// hands back a declarer, while an in-class `implements` method resolves
-    /// as an ordinary class candidate with no declarer at all.
-    fn declaring_interface_of_method(
-        &self,
-        func: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    ) -> Option<baml_type::Name> {
-        if let Some(baml_compiler2_hir::item_data::MethodOwner::Interface(interface)) =
-            baml_compiler2_hir::item_data::method_owner(self.db, func)
-        {
-            return Some(self.interface_short_name(interface));
-        }
-        let target =
-            baml_compiler2_hir::item_data::method_interface_target(self.db, func).as_ref()?;
-        let target_ty = self.lower.lower_type_ref_at(
-            &target.type_refs,
-            target.target,
-            crate::lower::TypePosition::ConstraintHead,
-        );
-        match &target_ty {
-            baml_type::LoweringTy::Interface(name, ..) => Some(name.name().clone()),
-            _ => None,
-        }
+    /// Read from the declaration, never by lowering the block's written
+    /// target: that name means something only in the file that wrote it.
+    fn declaring_interface_of_method(&self, method: FunctionRef<'db>) -> Option<baml_type::Name> {
+        let owner = crate::callable::callable_owner_type(self.db, method)?;
+        crate::layout::interface_ref_of(self.db, &owner)?;
+        Some(owner.name().clone())
     }
 
     /// A `self`-less member reached through a VALUE receiver. Rejected
@@ -15130,10 +15105,7 @@ impl<'db> InferenceContext<'db> {
                         let receiver = baml_type::Name::new(
                             self.plain_finalized(&base).spell(&self.viewpoint()),
                         );
-                        let sources: Vec<String> = sources
-                            .iter()
-                            .map(|iface| self.qualified_interface_display(iface))
-                            .collect();
+                        let sources = self.ambiguous_member_sources(&base, &sources);
                         let err = if is_field {
                             TirTypeError::AmbiguousInterfaceField {
                                 class_name: receiver,

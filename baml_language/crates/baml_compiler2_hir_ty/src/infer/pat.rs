@@ -943,16 +943,10 @@ impl<'db> InferenceContext<'db> {
         let mut field_covers = true;
         let mut sub_dpats: Vec<Option<DPat>> = vec![None; declared.len()];
         for (name, field_pat) in field_pats {
-            let field_ty = crate::method_resolution::member_on_interface(
-                self.db,
-                &self.facts,
-                &target,
-                &head,
-                name,
-                true,
-            )
-            .filter(|member| !member.is_method)
-            .map(|member| self.reduced_for_pattern(&member.ty));
+            let field_ty =
+                crate::method_resolution::member_on_interface(self.db, &target, &head, name, true)
+                    .filter(|member| !member.is_method)
+                    .map(|member| self.reduced_for_pattern(&member.ty));
             match field_ty {
                 Some(field_ty) => {
                     let index = declared.iter().position(|field| field == name);
@@ -976,12 +970,7 @@ impl<'db> InferenceContext<'db> {
             .map(|(name, sub)| {
                 sub.unwrap_or_else(|| {
                     let field_ty = crate::method_resolution::member_on_interface(
-                        self.db,
-                        &self.facts,
-                        &target,
-                        &head,
-                        name,
-                        true,
+                        self.db, &target, &head, name, true,
                     )
                     .map(|member| self.reduced_for_pattern(&member.ty))
                     .unwrap_or_else(Ty::error);
@@ -2426,7 +2415,6 @@ impl PatCtx for HirPatCtx<'_, '_> {
             .map(|field| {
                 crate::method_resolution::member_on_interface(
                     self.infer.db,
-                    &self.infer.facts,
                     &target,
                     &head,
                     field,

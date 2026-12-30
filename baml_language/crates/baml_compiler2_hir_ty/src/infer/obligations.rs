@@ -1207,12 +1207,7 @@ impl<'db> InferenceContext<'db> {
             })
             .filter_map(|interface| {
                 crate::method_resolution::member_on_interface(
-                    self.db,
-                    &self.facts,
-                    &interface,
-                    receiver,
-                    name,
-                    false,
+                    self.db, &interface, receiver, name, false,
                 )
                 .map(|member| (interface, member))
             })
@@ -1290,7 +1285,6 @@ impl<'db> InferenceContext<'db> {
         );
         let member = crate::method_resolution::member_on_interface(
             self.db,
-            &self.facts,
             &implemented,
             receiver,
             name,

@@ -2676,7 +2676,7 @@ function first<T, S extends Source<T>>(source: S) -> T throws never { source.nex
 }
 
 /// A mounted out-of-body impl provides its methods on a receiver whose type
-/// argument is not known yet; two that provide the same method do not.
+/// argument is not known yet; two that provide the same method are ambiguous.
 #[test]
 fn a_mounted_impl_method_is_found_on_a_partly_inferred_receiver() {
     let library = r#"
@@ -2706,10 +2706,7 @@ function main() -> int throws never {
         source.len() == 1 && source[0].starts_with("[E0121]"),
         "{source:#?}"
     );
-    assert!(
-        mounted.len() == 1 && mounted[0].starts_with("[E0155]"),
-        "{mounted:#?}"
-    );
+    assert_eq!(source, mounted);
 }
 
 /// The runtime compiler serves the standard library from its interfaces, so

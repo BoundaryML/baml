@@ -22,9 +22,9 @@
 use baml_base::{AttributePosition, SourceFile};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    contributions::Definition,
     resolve::{NamespaceMember, namespace_members_at},
 };
+use baml_compiler2_hir_ty::extern_loc::DefinitionRef;
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
@@ -127,7 +127,7 @@ pub(crate) enum DotTarget<'db> {
     },
     /// A type qualifier: `Point.`, `int.`, `baml.iter.Range.` — the
     /// declaration it names.
-    Type(Definition<'db>),
+    Type(DefinitionRef<'db>),
     /// A namespace qualifier: `baml.`, `baml.http.`, `root.ns.`.
     ///
     /// Carries the members rather than the written chain because resolving

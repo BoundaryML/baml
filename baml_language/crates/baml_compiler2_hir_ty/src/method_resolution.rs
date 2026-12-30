@@ -14,10 +14,7 @@
 //! method bodies as inference roots (their
 //! member TYPES already resolve through the interface signature).
 
-use baml_compiler2_hir::{
-    contributions::Definition,
-    loc::{ClassLoc, DeclRef, FunctionLoc, InterfaceLoc},
-};
+use baml_compiler2_hir::{contributions::Definition, loc::DeclRef};
 use baml_type::{
     DeclName, Name, ParamTy,
     interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
@@ -26,15 +23,16 @@ use baml_type::{
 
 use crate::{
     callable::{
-        callable_breaks_one_self, callable_signature, callable_takes_self,
+        callable_breaks_one_self, callable_display_name, callable_signature, callable_takes_self,
         instantiate_callable_signature,
     },
     extern_loc::{
-        FunctionRef, ImplRef, InterfaceRef, extern_function_row, extern_interface_method,
-        extern_interface_row, mounted_class_method, mounted_interface_loc,
-        mounted_interface_method,
+        ClassRef, DefinitionRef, EnumRef, ExternDefinition, FunctionRef, ImplRef, InterfaceRef,
+        extern_class_method, extern_class_row, extern_function_row, extern_interface_method,
+        extern_interface_row,
     },
     facts::Facts,
+    layout::{class_ref_of, interface_ref_of},
 };
 
 /// One resolved class-inherent method, wherever it is declared, plus the
@@ -55,32 +53,64 @@ pub fn lookup_method<'db>(
     receiver: &Ty,
     name: &Name,
 ) -> Option<MethodCandidate<'db>> {
-    if let Some((class, class_args)) = receiver_class(facts, receiver, 8) {
-        // INHERENT methods only: post-erasure an implements-block method is
-        // owned by its block (`MethodOwner::Impl`), never listed in
-        // `class_data.methods`, and resolves through the impl tier
-        // (`lookup_impl_member`). The AMBIGUITY rule - several implemented
-        // interfaces declaring the name need `upcast<I>()` qualification even when
-        // a candidate exists - is the callers' `concrete_member_ambiguity`
-        // pre-check, not an exclusion here.
-        let method = baml_compiler2_hir::item_data::class_data(db, class)
-            .methods
-            .iter()
-            .copied()
-            .find(|&method| {
-                baml_compiler2_hir::item_data::function_data(db, method).name == *name
-            })?;
-        return Some(MethodCandidate {
-            method: DeclRef::Source(method),
-            class_args,
-        });
+    let (class, class_args) = receiver_class(db, facts, receiver, 8)?;
+    // INHERENT methods only: post-erasure an implements-block method is
+    // owned by its block (`MethodOwner::Impl`), never listed among the
+    // class's own, and resolves through the impl tier
+    // (`lookup_impl_member`). The AMBIGUITY rule - several implemented
+    // interfaces declaring the name need `upcast<I>()` qualification even when
+    // a candidate exists - is the callers' `concrete_member_ambiguity`
+    // pre-check, not an exclusion here.
+    let method = class_method(db, class, name)?;
+    Some(MethodCandidate { method, class_args })
+}
+
+/// The method `name` the class itself declares.
+fn class_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    match class {
+        DeclRef::Source(class) => source_method_named(
+            db,
+            &baml_compiler2_hir::item_data::class_data(db, class).methods,
+            name,
+        ),
+        DeclRef::External(class) => {
+            extern_class_method(db, class.head(db), name).map(DeclRef::External)
+        }
     }
-    let (qtn, class_args) = external_class_for_type(facts, receiver, 8)?;
-    let method = mounted_class_method(db, &qtn, name)?;
-    Some(MethodCandidate {
-        method: DeclRef::External(method),
-        class_args,
-    })
+}
+
+/// The method `name` the interface itself declares, required or default.
+fn interface_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    match interface {
+        DeclRef::Source(interface) => source_method_named(
+            db,
+            &baml_compiler2_hir::item_data::interface_data(db, interface).methods,
+            name,
+        ),
+        DeclRef::External(interface) => {
+            extern_interface_method(db, interface.head(db), name).map(DeclRef::External)
+        }
+    }
+}
+
+fn source_method_named<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    methods: &[baml_compiler2_hir::loc::FunctionLoc<'db>],
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    methods
+        .iter()
+        .copied()
+        .find(|&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
+        .map(DeclRef::Source)
 }
 
 /// The member owner of `receiver`: its class declaration's name and the
@@ -89,27 +119,19 @@ pub fn lookup_method<'db>(
 /// alias registry to their carrier declaration, literals deferring to their
 /// base primitive's class. Aliases are transparent: expand through the
 /// oracle (fuel-bounded like every alias walk) and resolve on the expansion.
-///
-/// Source-backed and precompiled packages resolve the same owner; only the
-/// declaration lookup differs ([`receiver_class`] vs the `PackageInterface`
-/// row).
-pub(crate) fn external_class_for_type(
-    facts: &Facts<'_>,
-    receiver: &Ty,
-    fuel: u32,
-) -> Option<(DeclName, Vec<Ty>)> {
+fn receiver_class_head(facts: &Facts<'_>, receiver: &Ty, fuel: u32) -> Option<(DeclName, Vec<Ty>)> {
     match receiver.kind() {
         InferTy::Class(qtn, args) => Some((qtn.clone(), args.to_vec())),
         InferTy::TypeAlias(qtn) => {
             let expanded = facts.alias_def(qtn)?;
-            external_class_for_type(facts, &Ty::from_plain(&expanded), fuel.checked_sub(1)?)
+            receiver_class_head(facts, &Ty::from_plain(&expanded), fuel.checked_sub(1)?)
         }
         InferTy::GenericTypeAlias(qtn, args) => {
             let (params, body) = facts.generic_alias_template(qtn)?;
             let bindings: rustc_hash::FxHashMap<ParamTy, Ty> =
                 params.into_iter().zip(args.iter().cloned()).collect();
             let expanded = Ty::from_plain(&body).substitute_bindings(&bindings);
-            external_class_for_type(facts, &expanded, fuel.checked_sub(1)?)
+            receiver_class_head(facts, &expanded, fuel.checked_sub(1)?)
         }
         // The language root is looked up here, for a BUILTIN receiver, and
         // not once up front: only a builtin needs it to name its carrier,
@@ -127,15 +149,13 @@ pub(crate) fn external_class_for_type(
 /// The class whose declaration owns `receiver`'s methods, with the generic
 /// arguments the receiver pins (TIR: `resolve_builtin_member` call sites).
 pub(crate) fn receiver_class<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
     facts: &Facts<'db>,
     receiver: &Ty,
     fuel: u32,
-) -> Option<(ClassLoc<'db>, Vec<Ty>)> {
-    let (name, args) = external_class_for_type(facts, receiver, fuel)?;
-    match facts.definition_of(&name) {
-        Some(Definition::Class(class)) => Some((class, args)),
-        _ => None,
-    }
+) -> Option<(ClassRef<'db>, Vec<Ty>)> {
+    let (name, args) = receiver_class_head(facts, receiver, fuel)?;
+    Some((class_ref_of(db, &name)?, args))
 }
 
 /// A resolved INTERFACE member (I3): the member's type, fully
@@ -301,7 +321,7 @@ fn declared_member_roots<'db>(
             interface,
             member,
             ..
-        } => Some((assoc_bound_roots(db, facts, base, interface, member), false)),
+        } => Some((assoc_bound_roots(db, base, interface, member), false)),
         _ => None,
     }
 }
@@ -346,8 +366,7 @@ pub fn lookup_interface_member<'db>(
             for root in roots {
                 // Root-wins: the directly-named interface shadows its own closure.
                 if !concrete_type(root)
-                    && let Some(member) =
-                        member_on_interface(db, facts, root, receiver, name, existential)
+                    && let Some(member) = member_on_interface(db, root, receiver, name, existential)
                 {
                     push(declarers, root, member);
                     continue;
@@ -357,7 +376,7 @@ pub fn lookup_interface_member<'db>(
                         continue;
                     }
                     if let Some(member) =
-                        member_on_interface(db, facts, &required, receiver, name, existential)
+                        member_on_interface(db, &required, receiver, name, existential)
                     {
                         push(declarers, &required, member);
                     }
@@ -374,13 +393,12 @@ pub fn lookup_interface_member<'db>(
     let mut restricted_root: Option<(InferInterface, crate::diagnostics::SelfCallPosition)> = None;
     if existential && declarers.is_empty() {
         'check_restricted: for root in &roots {
-            if let Some(position) = declared_method_self_restriction(db, facts, root, name) {
+            if let Some(position) = declared_method_self_restriction(db, root, name) {
                 restricted_root = Some((root.clone(), position));
                 break;
             }
             for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
-                if let Some(position) = declared_method_self_restriction(db, facts, &required, name)
-                {
+                if let Some(position) = declared_method_self_restriction(db, &required, name) {
                     restricted_root = Some((required, position));
                     break 'check_restricted;
                 }
@@ -423,8 +441,7 @@ pub fn lookup_interface_member<'db>(
                     };
                 }
                 for root in &default_roots {
-                    if let Some(position) = declared_method_self_restriction(db, facts, root, name)
-                    {
+                    if let Some(position) = declared_method_self_restriction(db, root, name) {
                         return InterfaceMemberLookup::SelfRestricted {
                             interface: root.clone(),
                             position,
@@ -450,25 +467,12 @@ pub fn lookup_interface_member<'db>(
 
 /// Whether `target` declares method `name` with a `Self` use that makes it
 /// uncallable through an existential receiver, and where that use sits.
-pub(crate) fn declared_method_self_restriction<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
+pub(crate) fn declared_method_self_restriction(
+    db: &dyn baml_compiler2_hir::Db,
     target: &InferInterface,
     name: &Name,
 ) -> Option<crate::diagnostics::SelfCallPosition> {
-    let callable = if baml_compiler2_hir::package::is_served_from_interface(db, target.name.root())
-    {
-        DeclRef::External(mounted_interface_method(db, &target.name, name)?)
-    } else {
-        let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
-            return None;
-        };
-        let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-        let method = data.methods.iter().copied().find(|&method| {
-            baml_compiler2_hir::item_data::function_data(db, method).name == *name
-        })?;
-        DeclRef::Source(method)
-    };
+    let callable = interface_method(db, interface_ref_of(db, &target.name)?, name)?;
     match crate::callable::callable_self_dispatch(db, callable) {
         crate::callable::SelfDispatch::Breaks(position) => Some(position),
         crate::callable::SelfDispatch::OnParam(_) | crate::callable::SelfDispatch::NoSelfParam => {
@@ -563,15 +567,15 @@ fn lookup_impl_member<'db>(
     // (fail closed) exactly like an argument-pinning impl.
     if let InferTy::Class(qtn, args) = receiver.kind()
         && args.iter().any(Ty::has_infer)
-        && let Some(Definition::Class(class)) = facts.definition_of(qtn)
+        && let Some(class) = class_ref_of(db, qtn)
     {
-        let frame: Vec<ParamTy> = crate::lower::class_generic_frame(db, class)
+        let frame: Vec<ParamTy> = crate::layout::class_generic_params(db, class)
             .iter()
             .map(|param| ParamTy::new(param.index(), Name::new(format!("$probe${}", param.name()))))
             .collect();
         let probe = crate::lower::class_ty(
             facts.lang(),
-            crate::lower::class_qualified_name(db, class),
+            qtn.clone(),
             frame
                 .iter()
                 .map(|param| Ty::intern(InferTy::TypeVar(param.clone())))
@@ -600,8 +604,7 @@ fn lookup_impl_member<'db>(
         if crate::impls::is_concrete_type_member(facts.lang(), &implemented.name, name) {
             continue;
         }
-        if let Some(mut member) =
-            member_on_interface(db, facts, &implemented, receiver, name, false)
+        if let Some(mut member) = member_on_interface(db, &implemented, receiver, name, false)
             && !providers.iter().any(|(seen, _)| *seen == implemented)
         {
             // Concrete dispatch. The interface answered the DECLARATION
@@ -695,17 +698,8 @@ fn lookup_impl_member<'db>(
                     }
                 }
             } else {
-                // Interface FIELDS: a source block is the declarer (its
-                // field links live there); mounted rows keep the
-                // interface view.
-                member.declarer = match member.declarer {
-                    field @ MemberDeclarer::VirtualField { .. } => match resolved.block() {
-                        DeclRef::Source(block) => MemberDeclarer::ImplField {
-                            block: DeclRef::Source(block),
-                        },
-                        DeclRef::External(_) => field,
-                    },
-                    other => other,
+                member.declarer = MemberDeclarer::ImplField {
+                    block: resolved.block(),
                 };
             }
             providers.push((implemented, member));
@@ -722,7 +716,7 @@ fn lookup_impl_member<'db>(
             {
                 continue;
             }
-            if let Some(member) = member_on_interface(db, facts, &interface, receiver, name, false)
+            if let Some(member) = member_on_interface(db, &interface, receiver, name, false)
                 && crate::impls::default_root_applies(db, facts, receiver, &interface)
             {
                 providers.push((interface, member));
@@ -778,106 +772,33 @@ fn lookup_impl_member<'db>(
 /// with `Self` = the projection's base - the assoc's own slot realizes
 /// to the projection itself, so a `Self.Item`-mentioning bound lands
 /// back on the receiver.
-fn assoc_bound_roots<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
+fn assoc_bound_roots(
+    db: &dyn baml_compiler2_hir::Db,
     base: &Ty,
     interface_ref: &baml_type::interned::InferInterface,
     member: &Name,
 ) -> Vec<InferInterface> {
-    // Empty is a real answer here, not a shrug: it must mean the projection
-    // GENUINELY has no bound roots (an unbounded associated type, or a bound
-    // whose declaration already failed with its own diagnostic). Every other
-    // early exit is a construction-bug state the projection's own validation
-    // excludes, asserted in debug and conservatively memberless in release.
-    if let Some(crate::package_interface::ExportedType::Interface {
-        associated_types, ..
-    }) = crate::package_interface::mounted_type_row(db, &interface_ref.name)
-    {
-        let Some(assoc) = associated_types.iter().find(|assoc| assoc.name == *member) else {
-            // Projections carry members validated against their qualifier
-            // (lowering) or read off its declaration (engine construction).
-            debug_assert!(
-                false,
-                "projection member `{member}` is not declared by its mounted qualifier"
-            );
-            return Vec::new();
-        };
-        if assoc.bound.is_none() {
-            // The genuine no-roots answer: an unbounded associated type
-            // gives a rigid projection nothing to resolve members through.
-            return Vec::new();
-        }
-        return match crate::impls::realized_assoc_bound(db, interface_ref, base, member)
-            .and_then(|ty| InferInterface::of_ty(&ty))
-        {
-            Some(bound) => vec![bound],
-            // The export format keeps mounted bounds interface-shaped and
-            // arity is pinned by construction (the instantiation's own
-            // assert), so a DECLARED bound cannot fail to realize.
-            None => {
-                debug_assert!(false, "a declared mounted assoc bound failed to realize");
-                Vec::new()
-            }
-        };
-    }
-    let Some(Definition::Interface(interface)) = facts.definition_of(&interface_ref.name) else {
-        // A qualifier survives lowering only by resolving (an unresolved
-        // name becomes the diagnosed Error sentinel, which projects
-        // nothing), and this name is neither a mounted row nor local.
-        debug_assert!(
-            false,
-            "projection qualifier resolves to no interface definition"
-        );
-        return Vec::new();
-    };
-    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let Some(assoc) = data
-        .associated_types
-        .iter()
-        .find(|assoc| assoc.name == *member)
-    else {
-        // Same contract as the mounted arm's member lookup.
-        debug_assert!(
-            false,
-            "projection member `{member}` is not declared by its qualifier"
-        );
-        return Vec::new();
-    };
-    let Some(bound) = assoc.bound else {
-        // The genuine no-roots answer (rustc's alias-bound tier: an
-        // associated type without item bounds contributes no candidates).
-        return Vec::new();
-    };
-    let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
-        .with_frame(interface_frame(interface, db))
-        .with_bounds(crate::lower::interface_scope_bounds(db, interface));
-    let bound_ty = crate::impls::interned_ty(&crate::lower::reject_holes(&ctx.lower_type_ref_at(
-        &data.type_refs,
-        bound,
-        crate::lower::TypePosition::ConstraintHead,
-    )));
-    let Some(instantiation) =
-        interface_instantiation(base, interface_ref, data.generic_params.len())
-    else {
-        // Asserted inside `interface_instantiation`.
-        return Vec::new();
-    };
-    let realized = crate::lower::substitute_params(&bound_ty, &instantiation);
-    match realized.kind() {
-        InferTy::Interface(name, args, pins) => vec![InferInterface::new(
-            name.clone(),
-            args.clone(),
-            pins.clone(),
-        )],
-        // A bound that realizes to a non-interface (`type Item extends
-        // int`, `extends Self`) or to the Error sentinel was already
-        // rejected where it was declared (`GenericBoundNotInterface`, or
-        // the bound's own lowering diagnostics): the program is failing,
-        // and no roots is the bounded degradation of that diagnosed
-        // declaration, not a fresh verdict.
-        _ => Vec::new(),
-    }
+    // A projection carries a member validated against its qualifier
+    // (lowering) or read off its declaration (engine construction).
+    debug_assert!(
+        crate::interfaces::interface_declared_kind(
+            db,
+            &interface_ref.name,
+            member,
+            crate::interfaces::MemberNamespace::Type,
+        )
+        .is_some(),
+        "projection member `{member}` is not declared by its qualifier"
+    );
+    // No roots is the real answer for an associated type with no bound
+    // (rustc's alias-bound tier: no item bounds, no candidates). A bound that
+    // realizes to a non-interface (`type Item extends int`, `extends Self`) or
+    // to the Error sentinel was already rejected where it was declared, and no
+    // roots is the bounded degradation of that diagnosed declaration.
+    crate::impls::realized_assoc_bound(db, interface_ref, base, member)
+        .and_then(|bound| InferInterface::of_ty(&bound))
+        .into_iter()
+        .collect()
 }
 
 /// The impl tier of a concrete type's member surface: the methods of the
@@ -911,9 +832,7 @@ fn extend_from_impls<'db>(
             &Ty::from_plain(self_ty),
         ))
     {
-        for (name, is_method, is_static, decl) in
-            interface_member_rows(db, &facts, &implemented, false)
-        {
+        for (name, is_method, is_static, decl) in interface_member_rows(db, &implemented, false) {
             if !is_method {
                 continue;
             }
@@ -1135,72 +1054,39 @@ fn substitute_lookup_class_args<'db>(
 /// A member declared DIRECTLY on `target`, instantiated for `receiver`.
 pub(crate) fn member_on_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
     target: &InferInterface,
     receiver: &Ty,
     name: &Name,
     existential: bool,
 ) -> Option<InterfaceMember<'db>> {
-    if let Some(interface) = mounted_interface_loc(db, &target.name) {
-        let row = extern_interface_row(db, interface);
-        let instantiation = interface_instantiation(receiver, target, row.generic_params.len())?;
-        if let Some(index) = row.fields.iter().position(|(field, ..)| field == name) {
-            let field_ty = declared_interface_field_ty(db, DeclRef::External(interface), index);
-            return Some(InterfaceMember {
-                ty: crate::lower::substitute_params(&field_ty, &instantiation),
-                is_method: false,
-                pending_own: None,
-                declarer: MemberDeclarer::VirtualField {
-                    interface: DeclRef::External(interface),
-                    realized: target.clone(),
-                    field_index: u32::try_from(index)
-                        .expect("mounted interface field count fits u32"),
-                },
-            });
+    let interface = interface_ref_of(db, &target.name)?;
+    let (arity, field) = match interface {
+        DeclRef::Source(interface) => {
+            let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+            (
+                data.generic_params.len(),
+                data.fields.iter().position(|field| field.name == *name),
+            )
         }
-        // The row lives in a served package (the loc above proved it), so
-        // the ungated mint is the honest one here.
-        if let Some(method) = extern_interface_method(db, &target.name, name) {
-            let callable = DeclRef::External(method);
-            if existential && callable_breaks_one_self(db, callable) {
-                return None;
-            }
-            let pending_own =
-                (!callable_signature(db, callable).generic_params.is_empty()).then(|| {
-                    PendingOwnGenerics {
-                        callable,
-                        prefix: instantiation.clone(),
-                        arms: None,
-                    }
-                });
-            return Some(InterfaceMember {
-                ty: instantiate_callable_signature(db, callable, &instantiation),
-                is_method: true,
-                pending_own,
-                declarer: MemberDeclarer::VirtualMethod {
-                    interface: DeclRef::External(interface),
-                    realized: target.clone(),
-                    method: callable,
-                },
-            });
+        DeclRef::External(interface) => {
+            let row = extern_interface_row(db, interface);
+            (
+                row.generic_params.len(),
+                row.fields.iter().position(|(field, ..)| field == name),
+            )
         }
-        return None;
-    }
-    let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
-        return None;
     };
-    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let instantiation = interface_instantiation(receiver, target, data.generic_params.len())?;
+    let instantiation = interface_instantiation(receiver, target, arity)?;
 
     // Fields first (mirroring the class path's field-before-method).
-    if let Some(index) = data.fields.iter().position(|field| field.name == *name) {
-        let field_ty = declared_interface_field_ty(db, DeclRef::Source(interface), index);
+    if let Some(index) = field {
+        let field_ty = declared_interface_field_ty(db, interface, index);
         return Some(InterfaceMember {
             ty: crate::lower::substitute_params(&field_ty, &instantiation),
             is_method: false,
             pending_own: None,
             declarer: MemberDeclarer::VirtualField {
-                interface: DeclRef::Source(interface),
+                interface,
                 realized: target.clone(),
                 // The index space every implementation is baked against
                 // is the interface's OWN declared field list, not the
@@ -1214,39 +1100,29 @@ pub(crate) fn member_on_interface<'db>(
     // Methods - default and required alike: ONE item kind, one
     // signature road (r-a's shape; `body: None` is body lowering's
     // business, never resolution's).
-    if let Some(&method) = data
-        .methods
-        .iter()
-        .find(|&&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
-    {
-        let callable = DeclRef::Source(method);
-        if existential && callable_breaks_one_self(db, callable) {
-            return None;
-        }
-        // The interface frame is the receiver's business; the method's
-        // OWN generics (frame suffix, `map<R, E2>`, `seen<U>`) are the
-        // call site's - hand them back for turbofish/fresh-var filling.
-        let pending_own =
-            (!callable_signature(db, callable).generic_params.is_empty()).then(|| {
-                PendingOwnGenerics {
-                    callable,
-                    prefix: instantiation.clone(),
-                    arms: None,
-                }
-            });
-        return Some(InterfaceMember {
-            ty: instantiate_callable_signature(db, callable, &instantiation),
-            is_method: true,
-            pending_own,
-            declarer: MemberDeclarer::VirtualMethod {
-                interface: DeclRef::Source(interface),
-                realized: target.clone(),
-                method: callable,
-            },
-        });
+    let callable = interface_method(db, interface, name)?;
+    if existential && callable_breaks_one_self(db, callable) {
+        return None;
     }
-
-    None
+    // The interface frame is the receiver's business; the method's
+    // OWN generics (frame suffix, `map<R, E2>`, `seen<U>`) are the
+    // call site's - hand them back for turbofish/fresh-var filling.
+    let pending_own =
+        (!callable_signature(db, callable).generic_params.is_empty()).then(|| PendingOwnGenerics {
+            callable,
+            prefix: instantiation.clone(),
+            arms: None,
+        });
+    Some(InterfaceMember {
+        ty: instantiate_callable_signature(db, callable, &instantiation),
+        is_method: true,
+        pending_own,
+        declarer: MemberDeclarer::VirtualMethod {
+            interface,
+            realized: target.clone(),
+            method: callable,
+        },
+    })
 }
 
 /// The declared type of the field at `index` in an interface's own field
@@ -1260,7 +1136,7 @@ fn declared_interface_field_ty(
         DeclRef::Source(interface) => {
             let data = baml_compiler2_hir::item_data::interface_data(db, interface);
             let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
-                .with_frame(interface_frame(interface, db))
+                .with_frame(crate::lower::interface_frame(db, interface))
                 .with_bounds(crate::lower::interface_scope_bounds(db, interface));
             crate::impls::interned_ty(&crate::lower::reject_holes(
                 &ctx.lower_type_ref(&data.type_refs, data.fields[index].type_ref),
@@ -1353,61 +1229,32 @@ pub fn member_candidates<'db>(
 ) -> Vec<MemberCandidate<'db>> {
     let mut out: Vec<MemberCandidate<'db>> = Vec::new();
 
-    // Tier 1: the receiver's own class (`lookup_method`'s two branches).
-    if let Some((class, _)) = receiver_class(facts, receiver, 8) {
-        let data = baml_compiler2_hir::item_data::class_data(db, class);
-        for (index, field) in data.fields.iter().enumerate() {
-            push_candidate(
-                &mut out,
-                field.name.clone(),
-                false,
-                false,
-                MemberSource::Inherent,
-                MemberDecl::ClassField {
-                    class: DeclRef::Source(class),
-                    index,
-                },
-            );
-        }
-        for (name, is_static, method) in declared_methods(db, &data.methods) {
+    // Tier 1: the receiver's own class (`lookup_method`).
+    if let Some((class, _)) = receiver_class(db, facts, receiver, 8) {
+        let fields: Vec<Name> = match class {
+            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(db, class)
+                .fields
+                .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+            DeclRef::External(class) => extern_class_row(db, class)
+                .body
+                .fields()
+                .iter()
+                .map(|(name, ..)| name.clone())
+                .collect(),
+        };
+        for (index, name) in fields.into_iter().enumerate() {
             push_candidate(
                 &mut out,
                 name,
-                true,
-                is_static,
-                MemberSource::Inherent,
-                MemberDecl::Method(DeclRef::Source(method)),
-            );
-        }
-    } else if let Some((qtn, _)) = external_class_for_type(facts, receiver, 8)
-        && let Some(class) = crate::extern_loc::mounted_class_loc(db, &qtn)
-    {
-        let row = crate::extern_loc::extern_class_row(db, class);
-        for (index, (name, ..)) in row.body.fields().iter().enumerate() {
-            push_candidate(
-                &mut out,
-                name.clone(),
                 false,
                 false,
                 MemberSource::Inherent,
-                MemberDecl::ClassField {
-                    class: DeclRef::External(class),
-                    index,
-                },
+                MemberDecl::ClassField { class, index },
             );
         }
-        for exported in row.methods {
-            let method = crate::extern_loc::extern_class_method(db, class.head(db), &exported.name)
-                .unwrap_or_else(|| unreachable!("a method row of the class mints"));
-            push_candidate(
-                &mut out,
-                exported.name.clone(),
-                true,
-                !crate::callable::callable_takes_self(db, DeclRef::External(method)),
-                MemberSource::Inherent,
-                MemberDecl::Method(DeclRef::External(method)),
-            );
-        }
+        push_own_methods(db, &mut out, class_methods(db, class));
     }
 
     // Tier 2: the interfaces the receiver reaches — the same split the
@@ -1478,103 +1325,196 @@ pub fn member_candidates<'db>(
 pub fn type_member_candidates<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
-    definition: Definition<'db>,
+    definition: DefinitionRef<'db>,
 ) -> Vec<MemberCandidate<'db>> {
-    let mut out = Vec::new();
     match definition {
-        Definition::Class(class) => {
-            let data = baml_compiler2_hir::item_data::class_data(db, class);
-            for (name, is_static, method) in declared_methods(db, &data.methods) {
-                push_candidate(
-                    &mut out,
-                    name,
-                    true,
-                    is_static,
-                    MemberSource::Inherent,
-                    MemberDecl::Method(DeclRef::Source(method)),
-                );
-            }
-            // Impl-provided members: a bare `C.member` also resolves as
-            // `(C as I).member` with the qualifier inferred, so the methods of
-            // the interfaces C's impls provide belong to the type's member
-            // surface (fields do not — see above). Enumerated in an empty
-            // param env and from the VIEWER package's viewpoint so BEP-104
-            // `default implements` visibility matches typechecking (direct
-            // dependencies of `viewer`, never transitive or sibling packages).
-            extend_from_impls(
-                db,
-                viewer,
-                &mut out,
-                &crate::lower::class_self_ty(db, class),
-            );
+        DeclRef::Source(Definition::Class(class)) => {
+            class_type_members(db, viewer, DeclRef::Source(class))
         }
-        Definition::Enum(enum_loc) => {
-            let data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
-            for (index, variant) in data.variants.iter().enumerate() {
-                push_candidate(
-                    &mut out,
-                    variant.name.clone(),
-                    false,
-                    true,
-                    MemberSource::Inherent,
-                    MemberDecl::EnumVariant {
-                        enum_loc: DeclRef::Source(enum_loc),
-                        index,
-                    },
-                );
-            }
-            // An enum is a concrete type like any other: it cannot carry an
-            // in-body block, but in-body is not special.
-            extend_from_impls(
-                db,
-                viewer,
-                &mut out,
-                &crate::lower::enum_self_ty(db, enum_loc),
-            );
+        DeclRef::External(ExternDefinition::Class(class)) => {
+            class_type_members(db, viewer, DeclRef::External(class))
         }
-        Definition::Interface(interface) => {
-            let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-            // No one-`Self` exclusion here: a type qualifier names `Self`
-            // explicitly (`(T as Iface).m` or inferred), so every method is
-            // reachable — the exclusion is the EXISTENTIAL receiver's.
-            for (name, is_static, method) in declared_methods(db, &data.methods) {
-                push_candidate(
-                    &mut out,
-                    name,
-                    true,
-                    is_static,
-                    MemberSource::Inherent,
-                    MemberDecl::Method(DeclRef::Source(method)),
-                );
-            }
+        DeclRef::Source(Definition::Enum(enum_loc)) => {
+            enum_type_members(db, viewer, DeclRef::Source(enum_loc))
+        }
+        DeclRef::External(ExternDefinition::Enum(enum_loc)) => {
+            enum_type_members(db, viewer, DeclRef::External(enum_loc))
+        }
+        DeclRef::Source(Definition::Interface(interface)) => {
+            interface_type_members(db, DeclRef::Source(interface))
+        }
+        DeclRef::External(ExternDefinition::Interface(interface)) => {
+            interface_type_members(db, DeclRef::External(interface))
         }
         // Only a type declaration has members to qualify into.
-        _ => {}
+        DeclRef::Source(
+            Definition::TypeAlias(_) | Definition::Function(_) | Definition::Let(_),
+        )
+        | DeclRef::External(ExternDefinition::TypeAlias(_) | ExternDefinition::Function(_)) => {
+            Vec::new()
+        }
     }
+}
+
+fn class_type_members<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    class: ClassRef<'db>,
+) -> Vec<MemberCandidate<'db>> {
+    let mut out = Vec::new();
+    push_own_methods(db, &mut out, class_methods(db, class));
+    // Impl-provided members: a bare `C.member` also resolves as
+    // `(C as I).member` with the qualifier inferred, so the methods of
+    // the interfaces C's impls provide belong to the type's member
+    // surface (fields do not — see [`type_member_candidates`]). Enumerated in
+    // an empty param env and from the VIEWER package's viewpoint so BEP-104
+    // `default implements` visibility matches typechecking (direct
+    // dependencies of `viewer`, never transitive or sibling packages).
+    let self_ty = crate::lower::reject_holes(&crate::lower::class_lowering_ty(
+        baml_compiler2_hir::package::lang_roots(db),
+        crate::layout::class_head(db, class),
+        crate::layout::class_generic_params(db, class)
+            .into_iter()
+            .map(baml_type::LoweringTy::TypeVar)
+            .collect(),
+    ));
+    extend_from_impls(db, viewer, &mut out, &self_ty);
     out
 }
 
-/// The user-facing methods among a declaration's method list, with their
-/// staticness — the one walk behind every enumeration of what a class or
-/// interface declares, so the value rung and the type rung cannot disagree
-/// about it. Language-internal members are dropped here, once: they are
-/// "outside BAML's user-facing language surface" (`FunctionMetadata`), so no
-/// source position can name one.
-fn declared_methods<'a, 'db: 'a>(
+fn enum_type_members<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    methods: &'a [FunctionLoc<'db>],
-) -> impl Iterator<Item = (Name, bool, FunctionLoc<'db>)> + 'a {
-    methods.iter().filter_map(move |&method| {
-        let function = baml_compiler2_hir::item_data::function_data(db, method);
-        if function.metadata.is_language_internal {
-            return None;
+    viewer: baml_base::SourceRoot,
+    enum_loc: EnumRef<'db>,
+) -> Vec<MemberCandidate<'db>> {
+    let mut out = Vec::new();
+    for (index, variant) in crate::layout::enum_variants(db, enum_loc)
+        .into_iter()
+        .enumerate()
+    {
+        push_candidate(
+            &mut out,
+            variant,
+            false,
+            true,
+            MemberSource::Inherent,
+            MemberDecl::EnumVariant { enum_loc, index },
+        );
+    }
+    // An enum is a concrete type like any other: it cannot carry an
+    // in-body block, but in-body is not special.
+    let self_ty = baml_type::Ty::Enum(crate::layout::enum_head(db, enum_loc));
+    extend_from_impls(db, viewer, &mut out, &self_ty);
+    out
+}
+
+fn interface_type_members<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<MemberCandidate<'db>> {
+    // No one-`Self` exclusion here: a type qualifier names `Self`
+    // explicitly (`(T as Iface).m` or inferred), so every method is
+    // reachable — the exclusion is the EXISTENTIAL receiver's.
+    let mut out = Vec::new();
+    push_own_methods(db, &mut out, interface_methods(db, interface));
+    out
+}
+
+/// The methods a class itself declares.
+fn class_methods<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+) -> Vec<FunctionRef<'db>> {
+    match class {
+        DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(db, class)
+            .methods
+            .iter()
+            .copied()
+            .map(DeclRef::Source)
+            .collect(),
+        DeclRef::External(class) => extern_class_row(db, class)
+            .methods
+            .iter()
+            .map(|row| {
+                extern_class_method(db, class.head(db), &row.name)
+                    .unwrap_or_else(|| unreachable!("a method row of the class mints"))
+            })
+            .map(DeclRef::External)
+            .collect(),
+    }
+}
+
+/// The methods an interface itself declares, required and default.
+fn interface_methods<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<FunctionRef<'db>> {
+    match interface {
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .methods
+            .iter()
+            .copied()
+            .map(DeclRef::Source)
+            .collect(),
+        DeclRef::External(interface) => {
+            let row = extern_interface_row(db, interface);
+            row.required_methods
+                .iter()
+                .chain(row.default_methods)
+                .map(|row| {
+                    extern_interface_method(db, interface.head(db), &row.name)
+                        .unwrap_or_else(|| unreachable!("a row of the interface mints"))
+                })
+                .map(DeclRef::External)
+                .collect()
         }
-        Some((
-            function.name.clone(),
-            !callable_takes_self(db, DeclRef::Source(method)),
-            method,
-        ))
+    }
+}
+
+/// The user-facing methods among a declaration's, with their staticness —
+/// the one walk behind every enumeration of what a class or interface
+/// declares, so the value rung and the type rung cannot disagree about it.
+/// Language-internal members are dropped here, once: they are "outside
+/// BAML's user-facing language surface" (`FunctionMetadata`), so no source
+/// position can name one.
+fn declared_methods<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    methods: Vec<FunctionRef<'db>>,
+) -> impl Iterator<Item = (Name, bool, FunctionRef<'db>)> {
+    methods.into_iter().filter_map(move |method| {
+        let internal = match method {
+            DeclRef::Source(method) => {
+                baml_compiler2_hir::item_data::function_data(db, method)
+                    .metadata
+                    .is_language_internal
+            }
+            DeclRef::External(method) => extern_function_row(db, method).is_language_internal,
+        };
+        (!internal).then(|| {
+            (
+                callable_display_name(db, method).clone(),
+                !callable_takes_self(db, method),
+                method,
+            )
+        })
     })
+}
+
+fn push_own_methods<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    out: &mut Vec<MemberCandidate<'db>>,
+    methods: Vec<FunctionRef<'db>>,
+) {
+    for (name, is_static, method) in declared_methods(db, methods) {
+        push_candidate(
+            out,
+            name,
+            true,
+            is_static,
+            MemberSource::Inherent,
+            MemberDecl::Method(method),
+        );
+    }
 }
 
 fn push_candidate<'db>(
@@ -1604,8 +1544,7 @@ fn extend_from_interface<'db>(
     target: &InferInterface,
     existential: bool,
 ) {
-    for (name, is_method, is_static, decl) in interface_member_rows(db, facts, target, existential)
-    {
+    for (name, is_method, is_static, decl) in interface_member_rows(db, target, existential) {
         // A value receiver's members: `baml.Concrete`'s `type` is a static.
         if crate::impls::is_concrete_type_member(facts.lang(), &target.name, &name) {
             continue;
@@ -1621,74 +1560,33 @@ fn extend_from_interface<'db>(
     }
 }
 
-/// The member rows `target` declares, as `(name, is_method)`.
-///
-/// The row SOURCES are [`member_on_interface`]'s, branch for branch — a
-/// mounted interface row, else the source declaration — including its
-/// one-`Self` exclusion for existential receivers. Keep the two in step: this
-/// answers "what can be written", that one answers "what does it mean".
+/// The members `target` declares, as `(name, is_method, is_static, decl)`:
+/// [`member_on_interface`]'s, including its one-`Self` exclusion for
+/// existential receivers. Keep the two in step: this answers "what can be
+/// written", that one answers "what does it mean".
 fn interface_member_rows<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
     target: &InferInterface,
     existential: bool,
 ) -> Vec<(Name, bool, bool, MemberDecl<'db>)> {
-    let mut rows = Vec::new();
-    if let Some(interface) = crate::extern_loc::mounted_interface_loc(db, &target.name) {
-        let row = crate::extern_loc::extern_interface_row(db, interface);
-        for (index, (name, ..)) in row.fields.iter().enumerate() {
-            rows.push((
-                name.clone(),
-                false,
-                false,
-                MemberDecl::InterfaceField {
-                    interface: DeclRef::External(interface),
-                    index,
-                },
-            ));
-        }
-        for exported in row.required_methods.iter().chain(row.default_methods) {
-            let method = extern_interface_method(db, interface.head(db), &exported.name)
-                .unwrap_or_else(|| unreachable!("a row of the interface mints"));
-            if existential && callable_breaks_one_self(db, DeclRef::External(method)) {
-                continue;
-            }
-            rows.push((
-                exported.name.clone(),
-                true,
-                !crate::package_interface::exported_takes_self(extern_function_row(db, method)),
-                MemberDecl::Method(DeclRef::External(method)),
-            ));
-        }
-        return rows;
-    }
-    let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
-        return rows;
+    let Some(interface) = interface_ref_of(db, &target.name) else {
+        return Vec::new();
     };
-    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    for (index, field) in data.fields.iter().enumerate() {
-        rows.push((
-            field.name.clone(),
-            false,
-            false,
-            MemberDecl::InterfaceField {
-                interface: DeclRef::Source(interface),
-                index,
-            },
-        ));
-    }
-    for (name, is_static, method) in declared_methods(db, &data.methods) {
-        if existential && callable_breaks_one_self(db, DeclRef::Source(method)) {
-            continue;
-        }
-        rows.push((
-            name,
-            true,
-            is_static,
-            MemberDecl::Method(DeclRef::Source(method)),
-        ));
-    }
-    rows
+    let fields = crate::layout::interface_field_names(db, interface)
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            (
+                name,
+                false,
+                false,
+                MemberDecl::InterfaceField { interface, index },
+            )
+        });
+    let methods = declared_methods(db, interface_methods(db, interface))
+        .filter(|&(_, _, method)| !(existential && callable_breaks_one_self(db, method)))
+        .map(|(name, is_static, method)| (name, true, is_static, MemberDecl::Method(method)));
+    fields.chain(methods).collect()
 }
 
 /// The interface frame's instantiation vector for a receiver:
@@ -1727,13 +1625,6 @@ pub(crate) fn interface_instantiation(
     let mut out = vec![receiver.clone()];
     out.extend(target.generics.iter().cloned());
     Some(out)
-}
-
-fn interface_frame<'db>(
-    interface: InterfaceLoc<'db>,
-    db: &'db dyn baml_compiler2_hir::Db,
-) -> Vec<ParamTy> {
-    crate::lower::interface_frame(db, interface)
 }
 
 /// Whether frame slot 0 (`Self`) occurs illegally: any occurrence in a
@@ -1846,9 +1737,9 @@ pub fn lookup_union_member<'db>(
             // interface existential), so a `Self`-returning method yields
             // the union rather than the erased interface. One-`Self`
             // object safety applies exactly as for an existential.
-            match member_on_interface(db, facts, &iface, union_ty, name, true) {
+            match member_on_interface(db, &iface, union_ty, name, true) {
                 Some(member) => type_union_member(db, facts, member, &iface, union_ty, members),
-                None => match declared_method_self_restriction(db, facts, &iface, name) {
+                None => match declared_method_self_restriction(db, &iface, name) {
                     Some(position) => UnionMemberLookup::SelfRestricted {
                         interface: iface,
                         position,

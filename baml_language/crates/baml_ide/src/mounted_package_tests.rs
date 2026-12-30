@@ -582,3 +582,145 @@ fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
         "a field read through the view resolves to the row's field"
     );
 }
+
+/// A type qualifier offers what the type declares and what its impls
+/// provide, whether the package is mounted or present as source.
+#[test]
+fn completion_on_a_mounted_type_offers_its_members() {
+    let library = r#"
+interface Named {
+    label: string
+
+    function title(self) -> string throws never
+
+    function make() -> int throws never {
+        1
+    }
+}
+
+class Widget {
+    size: int
+    label: string
+
+    function build(size: int) -> int throws never {
+        size
+    }
+
+    function describe(self) -> string throws never {
+        "widget"
+    }
+
+    implements Named {
+        function title(self) -> string throws never {
+            "t"
+        }
+    }
+}
+
+enum Status {
+    Active
+    Retired
+}
+
+type Alias = Widget
+"#;
+    let offered_after = |mounted: bool, qualifier: &str, value: bool| {
+        let source = if value {
+            format!("function f(w: app.Widget) -> int throws never {{\n    {qualifier}\n}}\n")
+        } else {
+            format!("function f() -> int throws never {{\n    {qualifier}\n}}\n")
+        };
+        let (db, file) = if mounted {
+            mounted_with(library, &source)
+        } else {
+            let mut db = ProjectDatabase::new();
+            db.workspace(Path::new("/ide-mounted"));
+            db.dependency("app");
+            db.file("<builtin>/app/lib.baml", library);
+            let file = db.file(Path::new("/ide-mounted/main.baml"), &source);
+            (db, file)
+        };
+        let end = source.find(qualifier).unwrap() + qualifier.len();
+        let mut labels: Vec<String> = completions(
+            &db,
+            file,
+            TextSize::from(u32::try_from(end).expect("fixture offsets fit u32")),
+        )
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+        labels.sort();
+        labels
+    };
+    for (qualifier, value, expected) in [
+        (
+            "app.Widget.",
+            false,
+            ["build", "describe", "title", "make"].as_slice(),
+        ),
+        ("app.Status.", false, &["Active", "Retired"]),
+        ("app.Named.", false, &["title", "make"]),
+        ("w.", true, &["describe", "size", "label", "title"]),
+    ] {
+        let source = offered_after(false, qualifier, value);
+        let mounted = offered_after(true, qualifier, value);
+        assert_eq!(source, mounted, "{qualifier}");
+        for name in expected {
+            assert!(
+                mounted.iter().any(|label| label == name),
+                "`{qualifier}` offers `{name}`: {mounted:?}"
+            );
+        }
+    }
+}
+
+/// The same for the standard library, whose carriers a builtin's own name
+/// qualifies.
+#[test]
+fn completion_on_a_precompiled_stdlib_type_offers_its_members() {
+    let interfaces = {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        baml_db::stdlib_prefix::stdlib_interfaces(&db)
+    };
+    let offered_after = |precompiled: bool, qualifier: &str| {
+        let source = format!("function f() -> int throws never {{\n    {qualifier}\n}}\n");
+        let mut db = ProjectDatabase::new();
+        if precompiled {
+            db.ensure_precompiled_stdlib(&interfaces);
+            db.add_source_root(baml_db::SourceRootSpec::new(
+                "/ide-mounted",
+                baml_base::SourceRootKind::Workspace,
+            ))
+            .expect("a workspace root");
+        } else {
+            db.workspace(Path::new("/ide-mounted"));
+        }
+        let file = db.file(Path::new("/ide-mounted/main.baml"), &source);
+        let end = source.find(qualifier).unwrap() + qualifier.len();
+        let mut labels: Vec<String> = completions(
+            &db,
+            file,
+            TextSize::from(u32::try_from(end).expect("fixture offsets fit u32")),
+        )
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+        labels.sort();
+        labels
+    };
+    for (qualifier, expected) in [
+        ("int.", "parse"),
+        ("image.", "from_url"),
+        ("baml.Set.", "new"),
+        ("baml.ops.Compare.", "cmp"),
+    ] {
+        let source = offered_after(false, qualifier);
+        let precompiled = offered_after(true, qualifier);
+        assert_eq!(source, precompiled, "{qualifier}");
+        assert!(
+            precompiled.iter().any(|label| label == expected),
+            "`{qualifier}` offers `{expected}`: {precompiled:?}"
+        );
+    }
+}
