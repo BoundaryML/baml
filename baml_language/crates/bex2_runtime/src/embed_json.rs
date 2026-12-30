@@ -18,8 +18,8 @@ use std::{fmt::Write as _, ptr::NonNull};
 
 use baml_type::{Literal, RealizedFunctionParamTy, RealizedTy, TyTemplate};
 use bex2_abi::{
-    OSWorker, TAG_OBJ_TYPE, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value,
-    instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr, value_layout,
+    OSWorker, TAG_OBJ_TYPE, array_storage_data_ptr, bigint_limbs_ptr, instance_slots_ptr,
+    tuple_data_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BytesObject, CellObject, ClassField, ClassObject, EnumObject,
@@ -27,10 +27,13 @@ use bex2_heap_types::{
     TypeHead, TypeObject, Value,
 };
 
-use crate::ops::{
-    array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
-    sentinel_type_ptr_for_realized, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
-    unwrap_cells,
+use crate::{
+    json::{enum_variant_json_key, parse_enum_variant_str},
+    ops::{
+        array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
+        sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
+        snapshot_map_entries_rooted, unwrap_cells,
+    },
 };
 
 const MAX_DEPTH: usize = 128;
@@ -655,13 +658,7 @@ fn decode_map_key(
             _ => Err(format!("invalid bool map key `{raw}`")),
         },
         RealizedTy::Enum(head) => decode_enum_str(*head, raw),
-        RealizedTy::EnumVariant(head, expected) => {
-            if raw == expected.as_str() {
-                decode_enum_str(*head, raw)
-            } else {
-                Err(format!("expected enum variant `{expected}`, got `{raw}`"))
-            }
-        }
+        RealizedTy::EnumVariant(head, expected) => decode_enum_variant_str(*head, expected, raw),
         RealizedTy::Bigint => {
             let limbs = decimal_to_twos_comp_limbs(raw)?;
             Ok(w.alloc_bigint_val(&limbs))
@@ -683,18 +680,18 @@ fn decode_map_key(
 }
 
 fn decode_enum_str(head: TypeHead, raw: &str) -> Result<Value, String> {
-    let enum_ptr = unsafe { head.declaration().cast::<EnumObject>() };
-    let enum_ref = unsafe { enum_ptr.as_ref() };
-    for &vp in enum_ref.variants() {
-        let vref = unsafe { vp.as_ref() };
-        if &*vref.name == raw || vref.attrs.alias.as_deref() == Some(raw) {
-            return Ok(unsafe { enum_variant_to_value(vp) });
-        }
+    unsafe { parse_enum_variant_str(head.declaration().cast::<EnumObject>(), raw, false) }
+}
+
+/// Decodes `raw` as the single variant declared as `expected`.
+fn decode_enum_variant_str(head: TypeHead, expected: &str, raw: &str) -> Result<Value, String> {
+    let val = decode_enum_str(head, raw)?;
+    let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
+    if &*ev.name == expected {
+        Ok(val)
+    } else {
+        Err(format!("expected enum variant `{expected}`, got `{raw}`"))
     }
-    Err(format!(
-        "unknown variant `{raw}` for enum `{}`",
-        &**enum_ref.name()
-    ))
 }
 
 /// Decodes a [`JsonVal`] into a BAML heap [`Value`] according to `ty`.
@@ -765,7 +762,7 @@ pub(crate) fn decode_value_lean(
             _ => Err("expected string for enum".into()),
         },
         RealizedTy::EnumVariant(head, expected) => match node {
-            JsonVal::String(s) if s == expected.as_str() => decode_enum_str(*head, s),
+            JsonVal::String(s) => decode_enum_variant_str(*head, expected, s),
             _ => Err(format!("expected enum variant `{expected}`")),
         },
         RealizedTy::TypeAlias(head) => {
@@ -1014,7 +1011,7 @@ fn encode_map_key_text(val: Value) -> Result<String, String> {
     match unsafe { value_layout(val) } {
         Some(ObjectLayout::EnumVariant) => {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-            Ok(unsafe { &*(*ev).name }.to_string())
+            Ok(enum_variant_json_key(unsafe { &*ev }, false).to_owned())
         }
         Some(ObjectLayout::BigInt) => {
             let raw = value_as_raw_ptr(val);
@@ -1127,8 +1124,7 @@ unsafe fn encode_value_json_depth(
         }
         ObjectLayout::EnumVariant => {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-            let name: &str = unsafe { &(*ev).name };
-            write_escaped_str(out, name);
+            write_escaped_str(out, enum_variant_json_key(unsafe { &*ev }, false));
             Ok(())
         }
         ObjectLayout::Array => {
