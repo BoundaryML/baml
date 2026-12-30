@@ -1085,7 +1085,7 @@ baml_sdk:
 python:
   summary: "Use BAML from Python via a generated Pydantic v2 SDK."
   syntax: |
-    pip install baml_bridge                  # the runtime (Python 3.10+)
+    pip install pydantic                   # only host dependency (Python 3.10+)
 
     # baml.toml — declare a bridge:
     [bridge.app]
@@ -1093,11 +1093,13 @@ python:
     destination = "../app"
     naming_convention = "language"         # snake_case functions and fields
 
-    baml bridge build                      # emits the `baml_sdk` package into destination
+    baml bridge build                      # emits self-contained `baml_sdk` + native library
   details: |
-    You install `baml_bridge` (the runtime); you import `baml_sdk` (the generated
-    code). Functions become top-level Python functions; classes/enums become
-    Pydantic models. Each function is async; its blocking twin ends in `_sync`:
+    `baml bridge build` emits a self-contained `baml_sdk` package (generated
+    code, native runtime glue, and compiled shared library) — no external BAML
+    runtime package is required. Functions become top-level Python functions;
+    classes/enums become Pydantic models. Each function is async; its blocking
+    twin ends in `_sync`:
 
       import baml_sdk                       # initializes the BAML runtime
       from baml_sdk import classify_ticket, classify_ticket_sync
@@ -1112,7 +1114,7 @@ python:
 typescript:
   summary: "Use BAML from TypeScript / Node.js via a generated SDK."
   syntax: |
-    npm install @boundaryml/baml-bridge   # the runtime
+    npm install koffi                     # FFI loader for the native shared library
 
     # baml.toml — declare a bridge:
     [bridge.app]
@@ -1120,10 +1122,12 @@ typescript:
     destination = "../app"
     naming_convention = "preserve-case"
 
-    baml bridge build                        # emits the `baml_sdk` package into destination
+    baml bridge build                        # emits self-contained `baml_sdk` + native library
   details: |
-    Import the generated package (its index initializes the runtime), then call
-    the exported functions with native TypeScript types (LLM calls are async):
+    `baml bridge build` emits a self-contained `baml_sdk` package (generated
+    code, native runtime glue, and compiled shared library) — no external BAML
+    runtime package is required. Import the generated package, then call the
+    exported functions with native TypeScript types (LLM calls are async):
 
       import "./app/baml_sdk/index.js";
       import { ClassifyTicket } from "./app/baml_sdk/index.js";
