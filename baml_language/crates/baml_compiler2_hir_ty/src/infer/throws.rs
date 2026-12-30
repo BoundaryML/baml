@@ -275,7 +275,9 @@ impl<'db> InferenceContext<'db> {
     /// the arms after it. A claim may receive every fact it shares values
     /// with. A total one takes those values: all of a fact inside the claim,
     /// else the shared ones (`Color.Red | Oops` takes `Color.Red` from
-    /// `Color`).
+    /// `Color`). Where neither side holds the other (two interfaces, a
+    /// callback's effect) a value of the fact may still be one of the claim,
+    /// and all the arm knows of it is the claim.
     fn split_facts_by_claim(
         &mut self,
         facts: &[Ty],
@@ -293,6 +295,8 @@ impl<'db> InferenceContext<'db> {
             };
             if inside || rest != *fact || self.provable_subtype(claim, fact) {
                 may.push(fact.clone());
+            } else if !claim.has_error() && !self.provably_disjoint(fact, claim) {
+                may.push(claim.clone());
             }
             if !claim_is_total {
                 left.push(fact.clone());
