@@ -48,11 +48,6 @@ use baml_bcu::mir::{
 };
 use baml_type::ParamTy;
 
-/// Rewrite every class test the tested local's declared type decides into a
-/// null test, and strip provably-redundant generic type arguments from class
-/// tests over closed unions so lowering can emit a direct nominal tag compare.
-/// `frame` names the frame's type-argument slots, in slot order.
-/// Returns whether anything changed.
 pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[String]) -> bool {
     let mut changed = false;
     for index in 0..body.blocks.len() {
@@ -108,7 +103,6 @@ pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[Strin
                 Some((source, true)) => {
                     negate_null_test(body, index, statement, source);
                     changed = true;
-                    // Past the inserted null test.
                     statement += 1;
                 }
                 Some((_, false)) => {
@@ -133,8 +127,6 @@ pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[Strin
     changed
 }
 
-/// Whether testing `source` against `test` answers exactly "`source` is not
-/// `null`".
 fn is_not_null(body: &MirFunctionBody, source: Local, test: &TypeTest, frame: &[String]) -> bool {
     let TypeTest::Class { class, args } = test else {
         return false;
@@ -239,9 +231,6 @@ fn member_implies_class_args(
     }
 }
 
-/// Whether `declared` (a local's type) and `tested` (a test's template) are
-/// the same type in a frame whose slots are named `frame`. `false` when that
-/// cannot be told from their spelling.
 fn same_type(declared: &RuntimeTy, tested: &TyTemplate, frame: &[String]) -> bool {
     let all = |declared: &[RuntimeTy], tested: &[TyTemplate]| {
         declared.len() == tested.len()
@@ -375,7 +364,6 @@ fn split_narrow_bind(
     body.blocks.push(bind_block);
 }
 
-/// `d = is_type(source, C<A>)` becomes `t = is_type(source, null); d = !t`.
 fn negate_null_test(body: &mut MirFunctionBody, index: usize, statement: usize, source: Local) {
     let is_null = bool_temp(body);
     let statements = &mut body.blocks[index].statements;
@@ -425,7 +413,6 @@ mod tests {
         RuntimeTy::TypeVar(ParamTy::new(index, Name::new(name)))
     }
 
-    /// `_2 = narrow_bind _1 as Box<TypeArgRef(slot)>` with `_1: source`.
     fn narrow_bind(source: RuntimeTy, slot: u32) -> MirFunctionBody {
         let boxed = RuntimeTy::Class(BOX, Box::new([type_var(0, "T")]));
         let mut entry = BasicBlock::new(BlockId(0));
@@ -457,7 +444,6 @@ mod tests {
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
         ]));
 
-        // `x: Box<T>?` tested against `Box<T>`: a null test.
         let mut body = narrow_bind(optional_box.clone(), 0);
         assert!(decide_by_declared_type(&mut body, &frame));
         assert!(matches!(
@@ -465,11 +451,9 @@ mod tests {
             Some(Terminator::Branch { .. })
         ));
 
-        // `x: Box<T>?` tested against `Box<U>`: `T` may differ from `U`.
         let mut body = narrow_bind(optional_box, 1);
         assert!(!decide_by_declared_type(&mut body, &frame));
 
-        // `x: T?` tested against `Box<T>`: `T` may be any type.
         let mut body = narrow_bind(
             RuntimeTy::Union(Box::new([RuntimeTy::Null, type_var(0, "T")])),
             0,
@@ -484,8 +468,6 @@ mod tests {
         const ALIAS: TypeDefId = TypeDefId::new(3);
         let frame = ["T".to_owned(), "U".to_owned()];
 
-        // Closed union `Box<T> | Other<U> | int` tested against `Box<T>`:
-        // not a null test, but any `Box` instance must be `Box<T>`, so `args` clears.
         let closed = RuntimeTy::Union(Box::new([
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
             RuntimeTy::Class(OTHER, Box::new([type_var(1, "U")])),
@@ -500,10 +482,8 @@ mod tests {
                 ..
             }) if *class == BOX && args.is_empty()
         ));
-        // Idempotent once args are empty.
         assert!(!decide_by_declared_type(&mut body, &frame));
 
-        // Same stripping on `Rvalue::IsType`.
         let mut is_type_body = MirFunctionBody {
             blocks: vec![BasicBlock {
                 statements: vec![Statement {
@@ -538,8 +518,6 @@ mod tests {
             } if *class == BOX && args.is_empty()
         ));
 
-        // Soundness rejections:
-        // 1. Multiple instantiations of `Box`: `Box<T> | Box<U>`
         let multi = RuntimeTy::Union(Box::new([
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
             RuntimeTy::Class(BOX, Box::new([type_var(1, "U")])),
@@ -547,7 +525,6 @@ mod tests {
         let mut body = narrow_bind(multi, 0);
         assert!(!decide_by_declared_type(&mut body, &frame));
 
-        // 2. Opaque members (`Unknown`, `Interface`, `TypeVar`, `TypeAlias`)
         for opaque in [
             RuntimeTy::Unknown,
             RuntimeTy::Interface(IFACE, Box::new([]), Box::new([])),
@@ -562,7 +539,6 @@ mod tests {
             assert!(!decide_by_declared_type(&mut body, &frame));
         }
 
-        // 3. Mismatched type arg slot: `Box<T> | Other<U>` tested against `Box<U>`.
         let closed_mismatch = RuntimeTy::Union(Box::new([
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
             RuntimeTy::Class(OTHER, Box::new([type_var(1, "U")])),

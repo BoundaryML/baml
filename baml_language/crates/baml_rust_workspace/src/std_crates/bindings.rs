@@ -1,9 +1,3 @@
-//! `bindings.rs` of a standard library crate: everything in
-//! `std_common_bindings`, and the traits that the crate implements.
-//!
-//! The traits are in the same modules as the types. A class with a trait gets a
-//! module of its own for it, with the items of the class in the same place.
-
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
@@ -16,7 +10,6 @@ use crate::ident::rust_ident;
 
 #[derive(Default)]
 struct Content<'a> {
-    /// Whether `std_common_bindings` has this module.
     is_common: bool,
     functions: Option<(&'a TraitOwner, &'a [RustFn])>,
 }
@@ -36,7 +29,6 @@ pub(super) fn emit(plan: &Plan, std_crate: &StdCrate) -> TokenStream {
     root.emit(&quote! { ::std_common_bindings }, &emit_module)
 }
 
-/// Whether there is a type in `module`, or a class that is the module.
 fn is_common(plan: &Plan, module: &[String]) -> bool {
     plan.types.keys().any(|path| {
         path.modules.starts_with(module)
@@ -83,7 +75,6 @@ fn trait_def(owner: &TraitOwner, functions: &[RustFn]) -> TokenStream {
     }
 }
 
-/// The enum with the errors of a function that throws several classes.
 fn error_enum(function: &RustFn) -> Option<TokenStream> {
     let Throws::Many { enum_name, classes } = &function.throws else {
         return None;

@@ -1,31 +1,3 @@
-//! MIR Builder API.
-//!
-//! Provides a fluent interface for constructing MIR functions. The builder
-//! manages local allocation, basic block creation, and ensures well-formed MIR.
-//!
-//! # Example
-//!
-//! ```ignore
-//! let mut builder = MirBuilder::new(FunctionOwner::Function(func_loc), 1);
-//!
-//! // Declare return place and parameter
-//! let ret = builder.declare_local(Some("_return".into()), RuntimeTy::Int);
-//! let param = builder.declare_local(Some("x".into()), RuntimeTy::Int);
-//!
-//! // Create blocks
-//! let entry = builder.create_block();
-//! let exit = builder.create_block();
-//!
-//! builder.set_current_block(entry);
-//! builder.assign(Place::local(ret), Rvalue::Use(Operand::copy_local(param)));
-//! builder.goto(exit);
-//!
-//! builder.set_current_block(exit);
-//! builder.return_();
-//!
-//! let mir = builder.build();
-//! ```
-
 use baml_base::Name;
 
 use crate::{
@@ -34,19 +6,14 @@ use crate::{
     StatementKind, SwitchKey, Terminator, TypeTest,
 };
 
-/// Builder for constructing MIR functions.
 pub(crate) struct MirBuilder {
-    /// Whose body this builder lowers; the built function's identity, and
-    /// what nested synthetic children or diagnostics name this body by.
     callee: InlineCallee,
     arity: usize,
     blocks: Vec<BasicBlock>,
     locals: Vec<LocalDecl>,
-    /// See [`MirFunctionBody::captures`].
     captures: Vec<Option<RuntimeTy>>,
     current_block: Option<BlockId>,
     span: Option<BcuSpan>,
-    /// Current source span for tagging statements/terminators.
     pub(crate) current_source_span: Option<BcuSpan>,
     /// The handler a throw or panic at the current lowering position unwinds
     /// to: the innermost enclosing `catch` handler or `defer` landing pad.
@@ -57,18 +24,10 @@ pub(crate) struct MirBuilder {
     /// force, so code can never land in a block whose handler differs from
     /// the position it was lowered at.
     current_unwind: Option<BlockId>,
-    /// The innermost handler whose body is being lowered
-    /// (`BasicBlock::handling`), stamped the same way.
     current_handling: Option<BlockId>,
-    /// How many `defer` bodies the current lowering position is inside; a
-    /// block is stamped `shielded` when this is non-zero
-    /// (`BasicBlock::shielded`), with the same fresh-block discipline as the
-    /// handler.
     shield_depth: u32,
 }
 
-/// Where lowering was before it moved out of line to fill a handler block;
-/// [`MirBuilder::end_out_of_line`] returns there.
 #[must_use = "lowering returns by handing this back to `end_out_of_line`"]
 pub(crate) struct OutOfLine {
     block: BlockId,
@@ -76,18 +35,12 @@ pub(crate) struct OutOfLine {
     handling: Option<BlockId>,
 }
 
-/// An open shield — a `defer` body being lowered. [`MirBuilder::enter_shield`]
-/// opens one; handing it back to [`MirBuilder::leave_shield`] closes it, so a
-/// shield cannot be closed twice, and one left open is a token never handed
-/// back.
 #[must_use = "a shield is closed by handing this back to `leave_shield`"]
 pub(crate) struct Shield {
-    /// The depth entered; shields close innermost first.
     depth: u32,
 }
 
 impl MirBuilder {
-    /// Create a new MIR builder for a function.
     pub(crate) fn new(callee: InlineCallee, arity: usize) -> Self {
         Self {
             callee,
@@ -108,14 +61,9 @@ impl MirBuilder {
         &self.callee
     }
 
-    /// Set the source span for the function.
     pub(crate) fn set_span(&mut self, span: BcuSpan) {
         self.span = Some(span);
     }
-
-    // ========================================================================
-    // Local Management
-    // ========================================================================
 
     /// Declare a new local variable or temporary.
     ///
@@ -174,7 +122,6 @@ impl MirBuilder {
         local
     }
 
-    /// Allocate a temporary (unnamed local).
     pub(crate) fn temp(&mut self, ty: RuntimeTy) -> Local {
         self.declare_local(None, ty)
     }
@@ -189,28 +136,19 @@ impl MirBuilder {
         local
     }
 
-    /// Record that `local`'s declared type is the one the program gives its
-    /// value, which matters when that type is `unknown`.
     pub(crate) fn record_checked_unknown(&mut self, local: Local) {
         let decl = &mut self.locals[local.0];
         decl.checked_unknown = matches!(decl.ty, RuntimeTy::Unknown);
     }
 
-    /// Return the declared type of a local variable.
-    ///
-    /// Used by `bind_pattern` in `lower.rs` to propagate the scrutinee's type
-    /// to catch binding locals when TIR has not populated the pattern type map.
     pub(crate) fn local_ty(&self, local: Local) -> RuntimeTy {
         self.locals[local.0].ty.clone()
     }
 
-    /// The declaration of a local.
     pub(crate) fn local_decl(&self, local: Local) -> &LocalDecl {
         &self.locals[local.0]
     }
 
-    /// Declare the value behind capture `index` to be of type `ty` (`None`:
-    /// not known).
     pub(crate) fn declare_capture(&mut self, index: usize, ty: Option<RuntimeTy>) {
         if self.captures.len() <= index {
             self.captures.resize(index + 1, None);
@@ -218,7 +156,6 @@ impl MirBuilder {
         self.captures[index] = ty;
     }
 
-    /// The declarations this body's places are typed by so far.
     pub(crate) fn declared(&self) -> crate::Declared<'_> {
         crate::Declared {
             locals: &self.locals,
@@ -226,12 +163,6 @@ impl MirBuilder {
         }
     }
 
-    // ========================================================================
-    // Block Management
-    // ========================================================================
-
-    /// Create a new basic block and return its ID. It unwinds to the handler
-    /// in force here and belongs to the handler body being lowered.
     pub(crate) fn create_block(&mut self) -> BlockId {
         let id = BlockId(self.blocks.len());
         let mut block = BasicBlock::new(id);
@@ -242,35 +173,24 @@ impl MirBuilder {
         id
     }
 
-    /// Set the current block for emitting statements and terminators.
     pub(crate) fn set_current_block(&mut self, block: BlockId) {
         self.current_block = Some(block);
     }
 
-    /// Get the current block ID, panics if none is set.
     pub(crate) fn current_block(&self) -> BlockId {
         self.current_block.expect("no current block set")
     }
 
-    /// Check if the current block has been terminated.
     pub(crate) fn is_current_terminated(&self) -> bool {
         self.current_block
             .map(|id| self.blocks[id.0].is_terminated())
             .unwrap_or(true)
     }
 
-    // ========================================================================
-    // Handlers
-    // ========================================================================
-
-    /// The handler the current lowering position unwinds to.
     pub(crate) fn unwind(&self) -> Option<BlockId> {
         self.current_unwind
     }
 
-    /// Create a handler block: the VM lands in it with `landing`, and it is
-    /// the first block of its own handler body. It unwinds to the handler in
-    /// force where it is created — never to itself.
     pub(crate) fn create_handler_block(&mut self, landing: Landing) -> BlockId {
         let id = self.create_block();
         let block = &mut self.blocks[id.0];
@@ -279,16 +199,6 @@ impl MirBuilder {
         id
     }
 
-    /// Lower what follows with `unwind` as its handler. Live code needs a
-    /// block created under the new handler, so the current block (created
-    /// under the old one) is left with a `goto` to a fresh block, which
-    /// becomes current. A current block that is still empty simply takes the
-    /// new handler: everything lowered into it will run under it. A
-    /// terminated current block needs nothing, the caller moves away from
-    /// it. A `catch` opens with its handler over the try body and closes with
-    /// the outer value; a `defer` opens with its pad over the rest of the
-    /// block; an inline replay retreats to the value its defer was armed
-    /// under and comes back.
     pub(crate) fn transition_unwind(&mut self, unwind: Option<BlockId>) {
         if self.current_unwind == unwind {
             return;
@@ -309,7 +219,6 @@ impl MirBuilder {
             self.current_unwind = unwind;
             return;
         }
-        // The goto belongs to the block it leaves, under the old handler.
         let fresh = BlockId(self.blocks.len());
         self.set_terminator(Terminator::Goto { target: fresh });
         self.current_unwind = unwind;
@@ -318,18 +227,12 @@ impl MirBuilder {
         self.current_block = Some(fresh);
     }
 
-    /// Lower what follows inside a `defer` body: shielded from cancellation.
-    /// Nests; handing the returned [`Shield`] to [`Self::leave_shield`]
-    /// closes it. Live code that follows needs a block stamped shielded, so
-    /// the current block is left with a `goto` to a fresh one (an empty
-    /// block is restamped).
     pub(crate) fn enter_shield(&mut self) -> Shield {
         let depth = self.shield_depth + 1;
         self.transition_shield(depth);
         Shield { depth }
     }
 
-    /// Close `shield`, the innermost one open.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the token is consumed so a shield cannot be closed twice"
@@ -342,10 +245,6 @@ impl MirBuilder {
         self.transition_shield(shield.depth - 1);
     }
 
-    /// Make `depth` the shield depth. Nothing more if the current block is
-    /// terminated or already carries the new shield state; an empty current
-    /// block is restamped; otherwise it is left with a `goto` — emitted under
-    /// the old state, the block's own — to a fresh block created under the new.
     fn transition_shield(&mut self, depth: u32) {
         let shielded = depth > 0;
         if self.is_current_terminated() {
@@ -370,9 +269,6 @@ impl MirBuilder {
         self.current_block = Some(fresh);
     }
 
-    /// Fill `block` (a handler created earlier) with `unwind` as its handler
-    /// and `handling` as the handler body it is part of, leaving the current
-    /// block where it is; the returned token brings lowering back to it.
     pub(crate) fn begin_out_of_line(
         &mut self,
         block: BlockId,
@@ -390,7 +286,6 @@ impl MirBuilder {
         out_of_line
     }
 
-    /// Return from [`Self::begin_out_of_line`].
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the token is consumed so lowering cannot return to the same place twice"
@@ -401,20 +296,12 @@ impl MirBuilder {
         self.current_handling = out_of_line.handling;
     }
 
-    // ========================================================================
-    // Statement Emission
-    // ========================================================================
-
     fn current_block_mut(&mut self) -> &mut BasicBlock {
         self.check_current_protection();
         let id = self.current_block.expect("no current block set");
         &mut self.blocks[id.0]
     }
 
-    /// The current block must have been created under the handler in force:
-    /// a block's handler is fixed at creation, so lowering code into it from
-    /// a position with a different handler would give that code the wrong
-    /// one.
     fn check_current_protection(&self) {
         let id = self.current_block.expect("no current block set");
         let block = &self.blocks[id.0];
@@ -433,7 +320,6 @@ impl MirBuilder {
         );
     }
 
-    /// Push a statement to the current block.
     pub(crate) fn push_statement(&mut self, kind: StatementKind, span: Option<BcuSpan>) {
         let span = span.or(self.current_source_span);
         let block = self.current_block_mut();
@@ -444,12 +330,10 @@ impl MirBuilder {
         block.statements.push(Statement { kind, span });
     }
 
-    /// Emit an assignment: `dest = value`
     pub(crate) fn assign(&mut self, destination: Place, value: Rvalue) {
         self.push_statement(StatementKind::Assign { destination, value }, None);
     }
 
-    /// Emit an open-world interface-field store.
     pub(crate) fn virtual_field_store(
         &mut self,
         iface: crate::TyTemplateInterface,
@@ -486,10 +370,6 @@ impl MirBuilder {
         );
     }
 
-    // ========================================================================
-    // Terminator Emission
-    // ========================================================================
-
     fn set_terminator(&mut self, terminator: Terminator) {
         let terminator_span = self.current_source_span;
         let block = self.current_block_mut();
@@ -498,12 +378,10 @@ impl MirBuilder {
         block.terminator_span = terminator_span;
     }
 
-    /// Emit an unconditional goto.
     pub(crate) fn goto(&mut self, target: BlockId) {
         self.set_terminator(Terminator::Goto { target });
     }
 
-    /// Emit a conditional branch.
     pub(crate) fn branch(&mut self, condition: Operand, then_block: BlockId, else_block: BlockId) {
         self.set_terminator(Terminator::Branch {
             condition,
@@ -550,13 +428,10 @@ impl MirBuilder {
         });
     }
 
-    /// Emit a return.
     pub(crate) fn return_(&mut self) {
         self.set_terminator(Terminator::Return);
     }
 
-    /// Emit a call to a function constant whose value arguments are already
-    /// in the callee's own layout.
     pub(crate) fn call(
         &mut self,
         callee: Operand,
@@ -621,7 +496,6 @@ impl MirBuilder {
         });
     }
 
-    /// Resolve an interface method from the receiver's concrete type at runtime.
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn virtual_call(
         &mut self,
@@ -659,12 +533,10 @@ impl MirBuilder {
         });
     }
 
-    /// Emit an unreachable terminator.
     pub(crate) fn unreachable(&mut self) {
         self.set_terminator(Terminator::Unreachable);
     }
 
-    /// Emit a throw terminator (unwind with error value).
     pub(crate) fn throw(&mut self, value: Operand) {
         self.set_terminator(Terminator::Throw { value });
     }
@@ -679,7 +551,6 @@ impl MirBuilder {
         });
     }
 
-    /// Emit an await.
     pub(crate) fn await_(&mut self, future: Place, destination: Place, target: BlockId) {
         debug_assert!(
             matches!(future, Place::Local(_)),
@@ -697,8 +568,6 @@ impl MirBuilder {
         });
     }
 
-    /// Emit a spawn terminator — start `plan` as a new task and bind its
-    /// `Future<T, E>` handle into `future`.
     pub(crate) fn spawn(&mut self, plan: Operand, future: Place, resume: BlockId) {
         debug_assert!(
             matches!(future, Place::Local(_)),
@@ -711,16 +580,10 @@ impl MirBuilder {
         });
     }
 
-    // ========================================================================
-    // Build
-    // ========================================================================
-
-    /// Consume the builder's declared locals (for `//baml:trust_me_bro` inline MIR).
     pub(crate) fn take_locals(&mut self) -> Vec<LocalDecl> {
         std::mem::take(&mut self.locals)
     }
 
-    /// Consume the builder and wrap a parsed `MirFunctionBody` (for `//baml:trust_me_bro`).
     pub(crate) fn build_from_body(
         mut self,
         layout: baml_type::CallLayout,
@@ -732,11 +595,6 @@ impl MirBuilder {
         self.build(layout)
     }
 
-    /// Consume the builder and produce the MIR function.
-    ///
-    /// Panics if:
-    /// - No blocks were created
-    /// - Any block is unterminated
     pub(crate) fn build(self, layout: baml_type::CallLayout) -> MirFunction {
         assert!(!self.blocks.is_empty(), "function has no blocks");
         self.assert_regions_closed();
@@ -766,10 +624,6 @@ impl MirBuilder {
         }
     }
 
-    /// Consume the builder and produce just the `MirFunctionBody`.
-    ///
-    /// Used when building a let-binding initializer, which is a body and
-    /// never a `MirFunction` of its own.
     pub(crate) fn build_body(self) -> MirFunctionBody {
         assert!(!self.blocks.is_empty(), "let body has no blocks");
         self.assert_regions_closed();
@@ -797,8 +651,6 @@ impl MirBuilder {
     }
 }
 
-/// A function of `kind` with nothing else on it: no children, signature,
-/// metadata or inline scopes yet.
 pub(crate) fn bare_function(
     arity: usize,
     span: Option<BcuSpan>,

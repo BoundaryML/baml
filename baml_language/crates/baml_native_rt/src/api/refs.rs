@@ -1,5 +1,3 @@
-//! Reading objects in place.
-
 use std::{fmt, iter::FusedIterator, marker::PhantomData, ops::Deref};
 
 use bex2_heap_types::{MapEntries, SharedValue};
@@ -83,8 +81,6 @@ impl<'a, T: Class> Ref<'a, T> {
     }
 }
 
-// ── Strings and bytes ────────────────────────────────────────────────────────
-
 impl<'a> Ref<'a, Str> {
     /// The text, for as long as the object may be read.
     pub fn as_str(self) -> &'a str {
@@ -147,8 +143,6 @@ impl Ref<'_, Bytes> {
         unsafe { __glue::borrow_bytes(self.raw) }
     }
 }
-
-// ── Lists ────────────────────────────────────────────────────────────────────
 
 impl<'a, T: BamlType> Ref<'a, Array<T>> {
     pub fn len(self) -> usize {
@@ -231,8 +225,6 @@ impl<'a, T: BamlType> Iterator for Iter<'a, T> {
 
 impl<T: BamlType> ExactSizeIterator for Iter<'_, T> {}
 impl<T: BamlType> FusedIterator for Iter<'_, T> {}
-
-// ── Maps ─────────────────────────────────────────────────────────────────────
 
 impl<'a, K: BamlType, V: BamlType> Ref<'a, Map<K, V>> {
     pub fn len(self) -> usize {
@@ -319,8 +311,6 @@ impl<'a, K: BamlType, V: BamlType> Iterator for MapIter<'a, K, V> {
 }
 
 impl<K: BamlType, V: BamlType> FusedIterator for MapIter<'_, K, V> {}
-
-// ── Any ──────────────────────────────────────────────────────────────────────
 
 impl<'a> Ref<'a, Any> {
     /// The value as a `T`, if it is one.
