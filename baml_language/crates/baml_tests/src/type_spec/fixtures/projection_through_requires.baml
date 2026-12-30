@@ -22,3 +22,16 @@ function qualified<T extends Child>(t: T) -> (T as Parent).Item throws never {
      // ^ (T as user.Child).Item
     v
 }
+
+// What a bound pins says nothing about which member a projection names.
+interface Pair {
+    type A
+    type B
+    function b(self) -> Self.B throws never
+}
+
+function other_member<T extends Pair<A = int>>(t: T) -> T.B throws never {
+    let v: T.B = t.b();
+     // ^ (T as user.Pair).B
+    v
+}

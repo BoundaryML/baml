@@ -750,16 +750,13 @@ impl<'db> LowerCtx<'db> {
         };
         // The bound conjunctions and the impl target are declaration-side
         // (hole-free) plain constraints; the chosen one widens into the
-        // lowering vocabulary at the return.
+        // lowering vocabulary at the return. Its pins stay behind: they are
+        // facts about the base, not part of which member this is.
         let materialize = |target: &baml_type::Interface| {
             LoweringInterface::new(
                 target.name.clone(),
                 target.generics.iter().map(Into::into).collect(),
-                target
-                    .associated_types
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), ty.into()))
-                    .collect(),
+                Box::new([]),
             )
         };
         match base {

@@ -834,7 +834,11 @@ impl<'db> InferenceContext<'db> {
                     || {
                         Ty::intern(InferTy::AssociatedTypeProjection {
                             base: subject.clone(),
-                            interface: head.clone(),
+                            interface: InferInterface::new(
+                                head.name.clone(),
+                                head.generics.clone(),
+                                Box::new([]),
+                            ),
                             member: name.clone(),
                         })
                     },

@@ -620,11 +620,7 @@ impl<'db> InferenceContext<'db> {
                 interface: baml_type::interned::InferInterface::new(
                     bound.name.clone(),
                     bound.generics.iter().map(Ty::from_plain).collect(),
-                    bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), Ty::from_plain(ty)))
-                        .collect(),
+                    Box::new([]),
                 ),
                 member: baml_type::Name::new("Output"),
             }));

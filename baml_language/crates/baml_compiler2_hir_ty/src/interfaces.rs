@@ -1386,9 +1386,14 @@ pub fn lower_projection(
             {
                 pinned.clone()
             } else {
+                // The other pins are facts about `base`, not part of which
+                // member this is.
                 Ty::AssociatedTypeProjection {
                     base: Box::new(base),
-                    interface: Box::new(interface),
+                    interface: Box::new(baml_type::Interface {
+                        associated_types: Box::new([]),
+                        ..interface
+                    }),
                     member,
                 }
             }
