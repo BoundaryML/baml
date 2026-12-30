@@ -1280,14 +1280,15 @@ impl<'db> InferenceContext<'db> {
         // `[..]` is every list.
         let any_length = rest.is_some() && sub_dpats.is_empty();
         let slice = DPat::Ctor(Ctor::Slice(shape), sub_dpats);
-        let of_union = matches!(self.expand_alias_ty(scrut).kind(), InferTy::Union(_));
-        let dpat = if of_union && !claimed.is_empty() {
+        // Each claimed list type is a test of its own: the ascription may tell
+        // apart lists of one shape.
+        let dpat = if claimed.is_empty() {
+            slice
+        } else {
             let claim = |(member, _): &(Ty, _)| {
                 DPat::Ctor(Ctor::Member(member.clone()), vec![slice.clone()])
             };
-            DPat::any(claimed.iter().map(claim).collect())
-        } else {
-            slice
+            DPat::Or(claimed.iter().map(claim).collect())
         };
         PatternOutcome {
             dpat,
