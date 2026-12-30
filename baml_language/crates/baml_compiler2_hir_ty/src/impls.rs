@@ -2912,10 +2912,9 @@ fn reduce_closed_projections_inner(
 }
 
 /// The one-directional pattern matcher: impl params bind, ground positions
-/// compare via the fact-poor equality, structural heads decompose. Includes the
-/// two widenings real stdlib impls rely on: a literal target matches its
-/// base-primitive pattern, and an enum-variant target matches its enum's
-/// pattern.
+/// compare via the fact-poor equality, structural heads decompose. A literal
+/// does not match its base type, nor an enum variant its enum: type arguments
+/// are invariant, and [`resolve_impl_checked`] widens the receiver itself.
 fn match_pattern(
     pattern: &Ty,
     target: &Ty,
@@ -3076,9 +3075,6 @@ fn match_pattern_at(
             try_match!(pr, tr);
             rec!(pt, tt)
         }
-        // Widenings: a literal target matches its base primitive; an
-        // enum-variant target matches its enum.
-        _ if target.literal_base().is_some_and(|base| base == *pattern) => PatternMatch::Matched,
         _ => PatternMatch::Mismatch,
     }
 }
