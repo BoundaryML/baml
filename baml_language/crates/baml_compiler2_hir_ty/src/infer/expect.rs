@@ -18,8 +18,7 @@ impl<'db> InferenceContext<'db> {
     /// its instantiations has no end.
     pub(super) fn expand_alias_ty(&self, ty: &Ty) -> Ty {
         if let InferTy::GenericTypeAlias(name, _) = ty.kind()
-            && crate::lower::package_decl_cycles(self.db, name.root())
-                .invalid_aliases
+            && crate::lower::package_alias_cycles(self.db, name.root())
                 .binary_search(name)
                 .is_ok()
         {

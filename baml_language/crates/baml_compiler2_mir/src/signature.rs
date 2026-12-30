@@ -365,9 +365,7 @@ fn compute_function_metadata<'db>(
             ctx.with_frame(enclosing_generics.clone())
                 .with_self_ty(receiver_ty.clone())
                 .with_impl_target(baml_compiler2_hir_ty::lower::owner_impl_target(
-                    db,
-                    func_loc,
-                    &enclosing_generics,
+                    db, func_loc,
                 ))
         }
     };

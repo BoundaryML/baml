@@ -918,7 +918,7 @@ fn infer_body_impl<'db>(
     };
     let impl_target = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
-            crate::lower::owner_impl_target(db, function, &frame)
+            crate::lower::owner_impl_target(db, function)
         }
         BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };

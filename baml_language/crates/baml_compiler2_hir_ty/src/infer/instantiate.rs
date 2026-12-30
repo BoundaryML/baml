@@ -242,10 +242,10 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<baml_type::Name> {
         use baml_compiler2_hir::type_ref::TypeRefKind;
 
-        use crate::lower::{LoweringDiag, LoweringDiagKind};
+        use crate::lower::LoweringDiag;
         let [
             LoweringDiag {
-                kind: LoweringDiagKind::Unresolved { .. },
+                error: TirTypeError::UnresolvedType { .. },
                 ..
             },
         ] = diagnostics

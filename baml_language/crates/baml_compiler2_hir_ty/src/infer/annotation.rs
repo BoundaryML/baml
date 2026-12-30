@@ -45,7 +45,7 @@ impl<'db> InferenceContext<'db> {
             .extend(diagnostics.into_iter().map(|diagnostic| {
                 PendingDiag::Final(TirDiagnostic::error(
                     self.type_refs.diagnostic_id(diagnostic.type_ref),
-                    crate::lower::lowering_diag_error(&diagnostic.kind),
+                    diagnostic.error,
                 ))
             }));
     }
@@ -254,18 +254,14 @@ impl<'db> InferenceContext<'db> {
             return None;
         };
         let meta = crate::lower::interface_assoc_meta(self.db, name)?;
-        if written_pins.is_none() && meta.associated_types.is_empty() {
+        if written_pins.is_none() && meta.members.is_empty() {
             return None;
         }
         let mut errors = Vec::new();
         let mut pins = pins.to_vec();
         if let Some(written_pins) = written_pins {
             pins.extend_from_slice(written_pins);
-            let declared: Vec<Name> = meta
-                .associated_types
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect();
+            let declared: Vec<Name> = meta.members.iter().map(|(name, _)| name.clone()).collect();
             pins = crate::lower::validate_interface_pins(name, &declared, pins, &mut errors);
             // Only a pin without an open hole can be judged against its bound.
             let closed_args = args
@@ -286,7 +282,7 @@ impl<'db> InferenceContext<'db> {
         }
         crate::lower::complete_existential_pins(
             name,
-            &meta.associated_types,
+            &meta.members,
             &mut pins,
             Ty::error,
             |default, so_far| {
@@ -296,7 +292,7 @@ impl<'db> InferenceContext<'db> {
                     so_far.into(),
                 ));
                 let mut bindings: FxHashMap<baml_type::ParamTy, Ty> = meta
-                    .generic_params
+                    .params
                     .iter()
                     .cloned()
                     .zip(args.iter().cloned())

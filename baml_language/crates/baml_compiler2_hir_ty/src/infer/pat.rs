@@ -1445,7 +1445,7 @@ impl<'db> InferenceContext<'db> {
         };
 
         let head = crate::lower::class_ty(self.lang(), qtn.clone(), args.clone());
-        let declared = crate::lower::class_field_types(self.db, class);
+        let declared = crate::lower::resolve_class_fields(self.db, class);
         let mut field_covers = true;
         let mut sub_dpats: Vec<Option<DPat>> = vec![None; declared.len()];
         for (name, field_pat) in field_pats {
@@ -2072,7 +2072,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
             self.facts.definition_of(qtn)
         {
-            return crate::lower::class_field_types(self.db, class)
+            return crate::lower::resolve_class_fields(self.db, class)
                 .iter()
                 .map(|(_, field_ty)| {
                     self.pattern_field_ty(&crate::impls::interned_ty(field_ty), args)

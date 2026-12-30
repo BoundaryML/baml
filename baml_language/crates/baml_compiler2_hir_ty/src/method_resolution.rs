@@ -963,7 +963,7 @@ pub(crate) fn member_on_interface<'db>(
 /// (`Facts::project`'s candidate order).
 ///
 /// `None` only on a reference whose generic arity diverges from the
-/// declaration - a state lowering makes unrepresentable (`enforce_arity`
+/// declaration - a state lowering makes unrepresentable (`fit_arity`
 /// pins written references to declared arity; engine-built references
 /// copy the declaration's own frame), so it is asserted as a
 /// construction bug and answered conservatively in release; padding the
