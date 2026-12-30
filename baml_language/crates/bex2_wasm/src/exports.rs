@@ -46,9 +46,9 @@ use crate::status;
 
 // `BAML_PROGRAM` and `baml_wasm_register_hooks` are defined by `program.o`
 // (emitted by `baml_wasm`). `baml_wasm_register_hooks` calls
-// `baml_wasm_enable_full_embed_codec` and/or `baml_wasm_enable_runtime_compile`
-// only when the program actually needs them, letting `wasm-ld --gc-sections`
-// dead-strip both subsystems for ordinary programs.
+// `baml_wasm_enable_full_embed_codec`, `baml_wasm_enable_field_projections`,
+// and `baml_wasm_enable_runtime_compile` only when the program actually needs
+// them, letting `wasm-ld --gc-sections` dead-strip the rest.
 unsafe extern "C" {
     static BAML_PROGRAM: u32;
     fn baml_wasm_register_hooks(descriptor: *const u32) -> i32;
@@ -61,15 +61,15 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_enable_full_embed_codec() {
     embed::install_full_codec();
-    bex2_runtime::ops::install_type_algebra_hooks();
+    bex2_runtime::embed_json::install_field_projections();
 }
 
-/// Optional link-time hook enabling canonical `baml_type::normalize` hashing
-/// and equivalence on first-class `TypeObject` values when the program uses
-/// `baml.reflect`, `type` values, or runtime `is` checks.
+/// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
+/// only when a reachable class has a field typed by an associated type, which
+/// the host-boundary decoder reduces by looking up impls.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
-    bex2_runtime::ops::install_type_algebra_hooks();
+pub(crate) extern "C" fn baml_wasm_enable_field_projections() {
+    bex2_runtime::embed_json::install_field_projections();
 }
 
 /// Link-time hook called by `program.o`'s `baml_wasm_register_hooks` to

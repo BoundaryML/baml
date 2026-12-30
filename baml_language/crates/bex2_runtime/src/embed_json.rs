@@ -1,10 +1,10 @@
 //! Lean zero-dependency JSON parser/formatter and direct host-boundary value
 //! codec for [`crate::embed`].
 //!
-//! Keeps wasm32 binaries free of `serde_json`, `BTreeMap`, `baml_type::normalize`,
-//! `baml_type::family`, `resumable::Driver`, `reflect`, and `num_bigint` when a
-//! program does not use custom `FromJson`/`ToJson`/`ToString` hooks. Programs
-//! that do define custom hooks register the full resumable codec automatically
+//! Does not itself link `serde_json`, `baml_type::normalize`,
+//! `resumable::Driver`, `reflect`, or `num_bigint` into a wasm32 program that
+//! does not use custom `FromJson`/`ToJson`/`ToString` hooks. Programs that do
+//! define custom hooks register the full resumable codec automatically
 //! via [`crate::embed::install_full_codec`].
 
 #![allow(
@@ -14,9 +14,13 @@
     clippy::too_many_lines
 )]
 
-use std::{fmt::Write as _, ptr::NonNull};
+use std::{
+    fmt::Write as _,
+    ptr::NonNull,
+    sync::{Mutex, PoisonError},
+};
 
-use baml_type::{Literal, RealizedTy};
+use baml_type::{Literal, RealizedTy, TyTemplate, template::SubstituteError};
 use bex2_abi::{
     OSWorker, TAG_OBJ_TYPE, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value,
     instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr, value_layout,
@@ -30,10 +34,56 @@ use bex2_heap_types::{
 use crate::ops::{
     array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
     sentinel_type_ptr_for_realized, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
-    substitute_template_ty, unwrap_cells,
+    try_substitute, unwrap_cells,
 };
 
 const MAX_DEPTH: usize = 128;
+
+type SubstituteFn = fn(
+    &OSWorker,
+    &TyTemplate<TypeHead>,
+    &[RealizedTy<TypeHead>],
+) -> Result<RealizedTy<TypeHead>, SubstituteError>;
+
+/// How [`substitute_field_ty`] reduces an associated type.
+///
+/// Reducing one looks up impls, which links most of the type algebra. The
+/// host-boundary decoder is in every wasm program, so there this starts empty
+/// and `program.o` installs it when a reachable class has such a field.
+static REDUCE_FIELD_PROJECTION: Mutex<Option<SubstituteFn>> =
+    Mutex::new(if cfg!(target_family = "wasm") {
+        None
+    } else {
+        Some(try_substitute)
+    });
+
+/// Lets [`substitute_field_ty`] reduce associated types.
+pub fn install_field_projections() {
+    *REDUCE_FIELD_PROJECTION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(try_substitute);
+}
+
+/// [`crate::ops::substitute_template_ty`] for a class field the host-boundary decoder reads.
+///
+/// # Panics
+///
+/// If the field names an associated type and the compiler did not link the
+/// part that reduces one.
+fn substitute_field_ty(
+    w: &OSWorker,
+    tt: &TyTemplate<TypeHead>,
+    type_args: &[RealizedTy<TypeHead>],
+) -> RealizedTy<TypeHead> {
+    tt.substitute_via(type_args, &|projection| {
+        let reduce = REDUCE_FIELD_PROJECTION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .expect("compiler bug: a decoded field has an associated type, but its reduction is not linked");
+        reduce(w, projection, type_args)
+    })
+    .unwrap_or(RealizedTy::Unknown)
+}
 
 // ============================================================================
 // Zero-dependency RFC 8259 JSON parser & writer (`mini_json`)
@@ -819,7 +869,7 @@ pub(crate) fn decode_value_lean(
             let mut field_roots = Vec::with_capacity(fields.len());
             for field in fields {
                 let key = field.attrs.json_rename.as_deref().unwrap_or(&field.name);
-                let field_ty = substitute_template_ty(w, &field.ty, type_args);
+                let field_ty = substitute_field_ty(w, &field.ty, type_args);
                 let found = entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v);
                 let val = match found {
                     Some(vnode) => match decode_value_lean(w, vnode, &field_ty, depth + 1) {

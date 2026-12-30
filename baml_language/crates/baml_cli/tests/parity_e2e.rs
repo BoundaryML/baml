@@ -90,6 +90,7 @@ programs!(
     json_results,
     process_io,
     type_equality,
+    type_values,
 );
 
 // ============================================================================

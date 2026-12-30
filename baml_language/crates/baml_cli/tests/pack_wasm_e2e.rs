@@ -2610,9 +2610,6 @@ fn bridge_add_and_build_package_selector_e2e() {
 /// (`(T as Source).Item`) decodes as the type that `T` picks: the class
 /// instance is built, and a value of another type is rejected. Covers the
 /// projection as the whole field and nested in a list, a map, and a union.
-///
-/// The programs avoid `match` and `is`: those link the type algebra on their
-/// own, which would hide a projection that fails to ask for it.
 #[test]
 fn build_wasm_decodes_associated_type_fields_e2e() {
     if !wasm_e2e_ready() {
