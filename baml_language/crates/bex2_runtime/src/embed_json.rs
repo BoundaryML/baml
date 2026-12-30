@@ -1509,6 +1509,9 @@ unsafe fn format_display_depth(
                 let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
                 unsafe { format_display_depth(w, elem, true, active, depth + 1, budget, out) };
             }
+            if len == 1 {
+                out.push(',');
+            }
             out.push(')');
             active.pop();
             w.pop_roots_to(mark);
