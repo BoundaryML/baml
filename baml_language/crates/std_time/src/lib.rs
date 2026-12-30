@@ -116,6 +116,15 @@ fn linked_zone_path(setting: &str) -> Option<String> {
     target.into_os_string().into_string().ok()
 }
 
+/// The rules of the timezone called `name`. They come from the data compiled
+/// into this crate and never from the system, so that a program gives the same
+/// answer on every machine and target.
+fn zone_rules(name: &str) -> Result<jiff::tz::TimeZone, jiff::Error> {
+    static BUNDLED: std::sync::LazyLock<jiff::tz::TimeZoneDatabase> =
+        std::sync::LazyLock::new(jiff::tz::TimeZoneDatabase::bundled);
+    BUNDLED.get(name)
+}
+
 /// Resolves a timezone setting to its IANA name, or `None` if it does not name a
 /// known zone. A setting is a name or a path containing `zoneinfo/<name>`.
 fn zone_name(setting: &str) -> Option<String> {
@@ -124,7 +133,7 @@ fn zone_name(setting: &str) -> Option<String> {
     let name = setting
         .rfind("zoneinfo/")
         .map_or(setting, |at| &setting[at + "zoneinfo/".len()..]);
-    let tz = jiff::tz::TimeZone::get(name).ok()?;
+    let tz = zone_rules(name).ok()?;
     if tz.is_unknown() {
         return None;
     }
@@ -152,7 +161,7 @@ fn zone_from_tz_variable(
 #[cfg(not(target_family = "wasm"))]
 fn configured_zone() -> Option<String> {
     let tz = jiff::tz::TimeZone::try_system().ok()?;
-    tz.iana_name().map(str::to_owned)
+    zone_name(tz.iana_name()?)
 }
 
 #[cfg(target_family = "wasm")]
@@ -186,7 +195,7 @@ impl crate::bindings::time::Rust for Natives {
     }
 
     async fn _tz_offset_at(timezone: String, at_ns: crate::bindings::__rt::BigInt) -> Option<i64> {
-        let tz = jiff::tz::TimeZone::get(&timezone).ok()?;
+        let tz = zone_rules(&timezone).ok()?;
         let at_ns = from_rt_bigint(&at_ns);
         let offset = tz.to_offset(saturating_timestamp(&at_ns));
         Some(i64::from(offset.seconds()) * NANOS_PER_SECOND)
@@ -200,7 +209,7 @@ impl crate::bindings::time::Rust for Natives {
         Option<crate::bindings::__rt::BigInt>,
         crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
     > {
-        let Ok(tz) = jiff::tz::TimeZone::get(&timezone) else {
+        let Ok(tz) = zone_rules(&timezone) else {
             return Ok(None);
         };
         let civil_ns = from_rt_bigint(&civil_ns);
@@ -366,5 +375,48 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(found.as_deref(), Some("Asia/Tokyo"));
         }
+    }
+
+    /// Runs itself again with a system database that claims Vancouver is on UTC.
+    #[cfg(unix)]
+    #[test]
+    fn zone_rules_ignore_the_system_database() {
+        const CHILD: &str = "BAML_TEST_ZONE_RULES_CHILD";
+        let offset_hours = |name: &str| {
+            let at: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
+            crate::zone_rules(name).unwrap().to_offset(at).seconds() / 3600
+        };
+        // Both zones changed their rules in 2026.
+        assert_eq!(offset_hours("America/Vancouver"), -7);
+        assert_eq!(offset_hours("Africa/Casablanca"), 0);
+        if std::env::var_os(CHILD).is_some() {
+            // The substitute is really in use.
+            let system = jiff::tz::TimeZone::get("America/Vancouver").unwrap();
+            assert_eq!(system.to_offset(jiff::Timestamp::UNIX_EPOCH).seconds(), 0);
+            return;
+        }
+
+        let mut block = b"TZif2".to_vec();
+        block.extend([0; 15]);
+        for count in [0_u32, 0, 0, 0, 1, 4] {
+            block.extend(count.to_be_bytes());
+        }
+        block.extend(b"\0\0\0\0\0\0UTC\0");
+        let dir = std::env::temp_dir().join(format!("baml-tzdir-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("America")).unwrap();
+        let file = [&block[..], &block[..], b"\nUTC0\n"].concat();
+        std::fs::write(dir.join("America/Vancouver"), file).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::zone_rules_ignore_the_system_database"])
+            .env(CHILD, "1")
+            .env("TZDIR", &dir)
+            .output();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let out = out.unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 }
