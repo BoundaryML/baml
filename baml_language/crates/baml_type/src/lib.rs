@@ -93,10 +93,8 @@ pub use wire_head::{WireHead, WireTy};
 /// `baml.panics.AllocFailure` instead of either succeeding (and starving the
 /// rest of the runtime) or aborting the process outright.
 ///
-/// Shared by the VM's allocation guard (`bex_vm::package_baml::bigint`),
-/// the FFI decoder's pre-allocation cap
-/// (`bridge_ctypes::value_decode::MAX_BIGINT_HEX_LEN`), and TIR's
-/// constant-folding refusal threshold.
+/// Shared by the runtime's allocation guard and TIR's constant-folding
+/// refusal threshold.
 pub const MAX_BIGINT_BITS: u64 = 1 << 28;
 
 /// Permissive upper bound on the number of base-ten digits a `bigint` may

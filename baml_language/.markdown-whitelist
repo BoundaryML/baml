@@ -57,15 +57,6 @@ sdks/agent-docs/bridge-ref/ref-java-examples.md
 sdks/agent-docs/bridge-ref/ref-java-inbound-encoding.md
 sdks/agent-docs/bridge-ref/ref-java-outbound-decoding.md
 sdks/agent-docs/bridge-ref/ref-java-type-mappings.md
-sdks/java/baml_bridge/PUBLISHING.md
-sdks/java/examples/quickstart/README.md
-
-# C++ SDK style guide
-sdks/cpp/STYLE.md
-
-# C# SDK documentation
-sdks/csharp/ABI.md
-sdks/csharp/DEVELOPMENT.md
 
 # Vendored crate patch logs
 vendor/cranelift-codegen/PATCHES.md
