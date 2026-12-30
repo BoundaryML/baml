@@ -201,6 +201,8 @@ class P:
         if t == 'drop':
             self.adv(); n = self.adv(); self.acc(';')
             return N('drop', line, x=n)
+        if t == 'defer' and self.p(1) == '{':
+            self.adv(); return N('defer', line, b=self.block())
         if t == 'loan':
             self.adv(); e = self.expr(); self.acc(';')
             return N('loan', line, e=e)

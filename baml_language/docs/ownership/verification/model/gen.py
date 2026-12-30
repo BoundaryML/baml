@@ -13,6 +13,11 @@ function cur(mut z: Zip<int, int>) -> int loans { mut z.curr } { loan z.curr }
 function wrap(mut xs: int[]) -> Cursor loans { mut xs } { borrow mut c = Cursor { items: mut xs, at: 0 }; loan c }
 function grow(mut xs: int[]) -> int[] loans { xs } { xs.push(1); loan xs }
 function either(mut a: int[], mut b: int[]) -> int[] loans { mut a, mut b } { if (a.length() < b.length()) { loan a } else { loan b } }
+function made() -> mut int[] loans { } { own t = [1]; defer { t.push(2); } loan t }
+function open(mut f: Foo) -> mut Car[] loans { mut f } { f.items.push(Car { name: "door" }); defer { f.items = []; } loan f.items }
+function tail(a: int[], b: int[]) -> int[] loans { a, b } { defer { print(b); } loan a }
+function lent(own c: Cursor, a: int[]) -> mut Cursor loans { a } { defer { c.items.push(a.length()); } loan c }
+function mlock(h: Handle<Cursor>) -> mut Cursor loans { h } { defer { print(h); } loan h.lock() }
 function eat(own f: Foo) -> int { f.car_counts() }
 '''
 PP = parse(EXTRA)
@@ -65,6 +70,9 @@ class Gen:
              lambda: (f'Hold {{ z: {r.choice(["", "mut "])}{g.pl("Zip")} }}', 'Hold'), lambda: (f'Hold {{ z: zip({a()}, {a()}) }}', 'Hold'),
              lambda: (f'ident(mut {g.pl("Cursor")})', 'Cursor'), lambda: (f'inner(mut {g.pl("Cursor")})', A),
              lambda: (f'peek({g.pl("Zip")})', A), lambda: (f'cur(mut {g.pl("Zip")})', 'int'), lambda: (f'wrap(mut {a()})', 'Cursor'),
+             lambda: ('made()', A), lambda: (f'open(mut {g.pl("Foo")})', 'Car[]'), lambda: (f'tail({a()}, {a()})', A), lambda: (f'tail(made(), {a()})', A),
+             lambda: (f'lent(Cursor {{ items: [3], at: 0 }}, {a()})', 'Cursor'), lambda: (f'lent(own {g.pl("Cursor")}, {a()})', 'Cursor'),
+             lambda: r.choice([('mlock(mz)', 'Cursor'), ('mlock(mz).items', A), (f'open(mut {g.pl("Foo")})[0]', 'Car')]),
              lambda: (f'grow(mut {a()})', A), lambda: (f'either(mut {a()}, mut {a()})', A), lambda: (f'{g.pl(A)}.copy()', A),
              lambda: (f'{g.pl("Car[]")}.remove(0)', 'Car'), lambda: ('m.lock()', A), lambda: ('mz.lock()', 'Cursor'), lambda: r.choice([('mz.lock().items', A),  ('mf.lock().get(0)', 'Car'), ('mf.lock().items', 'Car[]'), ('ident(mut mz.lock())', 'Cursor'), ('grow(mut m.lock())', A), ('Cursor { items: m.lock(), at: 0 }', 'Cursor')]), lambda: (f'Foo {{ items: {g.pl("Car[]")}, name: "w" }}', 'Foo')]
         t, ty = r.choice(c)()
@@ -136,6 +144,9 @@ class Gen:
             if k == 4: return ('while (n > 0) { n -= 1;', 1, {})
             return ('scope {', 1, {})
         if q < .78 and len(g.env) > 1: return ('}', -1, {})
+        if q < .80 and len(g.env) > 1:
+            b = g.simple()
+            return None if 'None' in b else (f'defer {{ {b} }}', 0, {})
         b = g.simple()
         return None if 'None' in b else (b, 0, {})
 

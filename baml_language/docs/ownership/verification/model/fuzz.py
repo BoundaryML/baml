@@ -26,7 +26,13 @@ def make(r, off, n):
                 l = h.line()
                 if l and l[1] == 0 and 'spawn' not in l[0] and ' m' not in l[0].replace(' mut', '') and 'n' not in l[0].split():
                     body += l[0] + ' '; h.env[-1].update(l[2])
+            for _ in range(r.choice([0, 0, 1, 1, 2])):          # own values, defers, a loan from inside a loop
+                q = r.random(); b = h.simple()
+                if q < .3: v = h.fresh(); body += f'own {v} = [{r.randrange(9)}]; '; h.env[-1][v] = 'int[]'
+                elif q < .8 and 'None' not in b: body += f'defer {{ {b} }} '
+                elif h.pl('Car[]'): body += f'for (borrow w in {h.pl("Car[]")}) {{ LOOP }} '
             t, ty = h.expr()
+            if 'LOOP' in body: body = body.replace('LOOP', 'loan w;' if ty == 'Car' else 'print(w);')
             if not t or ty in ('fn', 'fut') or 'lock' in t: continue
             t2, ty2 = h.expr()
             tail = f'if ({r.randrange(2)} > 0) {{ loan {t} }} else {{ loan {t2} }}' if t2 and ty2 == ty and r.random() < .5 and 'lock' not in t2 else f'loan {t}'
@@ -80,7 +86,7 @@ def main():
         except RecursionError: continue
         src = head + '\n'.join(lines)
         n += 1; st += len(lines)
-        for k in ('borrow mut', 'spawn', 'scope', ') ->', 'f0(', 'for (', 'while', 'if (', 'Pair {', 'Hold {', 'lock()', 'await'):
+        for k in ('borrow mut', 'spawn', 'scope', ') ->', 'f0(', 'for (', 'while', 'if (', 'Pair {', 'Hold {', 'lock()', 'await', 'defer', 'loan w'):
             feats[k] = feats.get(k, 0) + (k in src)
         b = bad(src)
         if b:

@@ -26,3 +26,4 @@ function zip<T>(a: T[], b: T[]) -> mut Zip<T, T> loans { a, b } {
   borrow mut z = Zip { first: a, second: b, curr: 0 };
   loan z
 }
+function make() -> int[] loans { } { own out = [1, 2]; loan out }

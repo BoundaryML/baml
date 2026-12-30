@@ -10,7 +10,7 @@ WITNESS = {
  'once': 'own f = () -> |own xs| { archive(own xs); };\nf();\nf();',
  'detached-borrow': '{ own t = [1];\nspawn detached { print(t); };\n}',
  'escape-block': 'borrow x = {\n  own t = [1, 2];\n  borrow y = t;\n  y\n};\nprint(x);',
- 'loan-local': 'function f() -> int[] loans { } { own t = [1]; loan t }\nborrow x = f();\nprint(x);',
+ 'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] loans { a } { defer { print(b); } loan a }\nborrow x = f(xs, ys);\ndrop ys;\nprint(x);',
  'result-mut': 'function f(mut p: int[]) -> Two loans { mut p } { borrow t = Two { l: p, r: p }; loan t }\nclass Two { mut l: int[] mut r: int[] }\nborrow mut t = f(mut xs);\nborrow a = t.l;\nt.r.push(1);\nprint(a);',
  'task-local': 'scope {\n own t = [1];\n spawn { print(t); };\n}',
  'store-borrow': 'own x = smallest(xs, ys);\nprint(xs);',
@@ -45,7 +45,8 @@ borrow mut A = Cursor { items: mut xs, at: 0 };|borrow A = smallest(xs, ys);|bor
 drop A;|drop xs;|xs.push(1);|ys.push(1);|print(xs);|print(A);|print(B);|A.push(1);|A.curr += 1;|A.step();|foo.register(0, "s");|foo.name;|foo.items = [];|print(foo);
 borrow mut A = () -> |mut xs| { xs.push(1); };|borrow A = () -> { print(xs); };|A();|scope { spawn { print(xs); }; xs.push(1); }|archive(own xs);'''.replace('\n', '|').split('|')
 # '|mut xs|' was split; rebuild it
-ALPHA = [a for a in ALPHA if a and not a.startswith((' { xs', 'mut xs')) and a != 'borrow mut A = () -> '] + ['borrow mut A = () -> |mut xs| { xs.push(1); };', 'scope { spawn |mut xs| { xs.push(1); }; print(ys); }']
+ALPHA = [a for a in ALPHA if a and not a.startswith((' { xs', 'mut xs')) and a != 'borrow mut A = () -> '] + ['borrow mut A = () -> |mut xs| { xs.push(1); };', 'scope { spawn |mut xs| { xs.push(1); }; print(ys); }',
+    'borrow mut A = made();', 'borrow A = open(mut foo);', 'borrow A = tail(xs, ys);', 'borrow A = tail(made(), ys);', 'drop foo;']
 G = lambda: {'xs': [1, 2], 'ys': [4], 'foo': {'_': 'Foo', 'items': [{'_': 'Car', 'name': 'd'}], 'name': 'g'}}
 GG = {k: GT[k] for k in ('xs', 'ys', 'foo')}
 
