@@ -824,13 +824,7 @@ impl<'db> InferenceContext<'db> {
             _ => (Ctor::Type(head.clone()), None),
         };
         PatternOutcome {
-            // Another interface may split the column, whose fields are not
-            // this one's.
-            dpat: if covers_type && matches!(ctor, Ctor::Interface(_)) {
-                DPat::Wildcard
-            } else {
-                DPat::Ctor(ctor, fields)
-            },
+            dpat: DPat::Ctor(ctor, fields),
             matched_ty: self.narrow_meet(scrut, &head),
             recorded_ty,
             covers_type,

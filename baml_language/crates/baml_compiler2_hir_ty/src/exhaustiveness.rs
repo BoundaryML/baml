@@ -192,7 +192,7 @@ pub fn check_match(cx: &dyn PatCtx, arms: &[DPat], scrutinee: &Ty) -> MatchRepor
     let mut useful = vec![false; arms.len()];
     let mut missing = Vec::new();
     // With no value to match, nothing is missing and no arm is reached.
-    if is_inhabited(cx, scrutinee, &mut Vec::new()) {
+    if is_inhabited(cx, scrutinee) {
         let mut rows = Vec::new();
         for (arm, pat) in arms.iter().enumerate() {
             let pats = vec![pat];
@@ -209,23 +209,66 @@ pub fn check_match(cx: &dyn PatCtx, arms: &[DPat], scrutinee: &Ty) -> MatchRepor
     }
 }
 
-/// Whether `ty` may have a value. A type met again inside itself is taken to
-/// have one.
-fn is_inhabited(cx: &dyn PatCtx, ty: &Ty, open: &mut Vec<DeclName>) -> bool {
-    match ty.kind() {
-        InferTy::Never => false,
-        InferTy::Class(name, _) => {
-            if open.contains(name) {
-                return true;
+/// Whether `ty` may have a value.
+fn is_inhabited(cx: &dyn PatCtx, ty: &Ty) -> bool {
+    Inhabited {
+        cx,
+        assumed: Vec::new(),
+        open: Vec::new(),
+    }
+    .check(ty)
+}
+
+/// The search of [`is_inhabited`] through the fields of a type.
+struct Inhabited<'a> {
+    cx: &'a dyn PatCtx,
+    /// Types found to have a value, or being checked: a type met again inside
+    /// itself is taken to have one.
+    assumed: Vec<Ty>,
+    /// The classes being checked. One that holds itself at ever new arguments
+    /// has no end, so it is not followed far.
+    open: Vec<DeclName>,
+}
+
+impl Inhabited<'_> {
+    fn check(&mut self, ty: &Ty) -> bool {
+        match ty.kind() {
+            InferTy::Never => false,
+            InferTy::Class(name, _) => {
+                if self.open.iter().filter(|open| *open == name).count() > 3 {
+                    return true;
+                }
+                self.open.push(name.clone());
+                let fields = self.cx.fields(ty);
+                let inhabited = self.check_all(ty, fields.iter().map(|(_, field)| field));
+                self.open.pop();
+                inhabited
             }
-            open.push(name.clone());
-            let inhabited = cx.fields(ty).iter().all(|(_, f)| is_inhabited(cx, f, open));
-            open.pop();
-            inhabited
+            InferTy::Tuple(elements) => self.check_all(ty, elements.iter()),
+            InferTy::Union(_) | InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => {
+                let members = self.cx.members(ty);
+                // An alias that does not unfold is its own member.
+                members
+                    .iter()
+                    .any(|member| member == ty || self.check(member))
+            }
+            _ => true,
         }
-        InferTy::Union(members) => members.iter().any(|m| is_inhabited(cx, m, open)),
-        InferTy::Tuple(elements) => elements.iter().all(|e| is_inhabited(cx, e, open)),
-        _ => true,
+    }
+
+    /// Whether every one of `parts`, which make up a value of `ty`, has one.
+    fn check_all<'t>(&mut self, ty: &Ty, mut parts: impl Iterator<Item = &'t Ty>) -> bool {
+        if self.assumed.contains(ty) {
+            return true;
+        }
+        let start = self.assumed.len();
+        self.assumed.push(ty.clone());
+        let inhabited = parts.all(|part| self.check(part));
+        if !inhabited {
+            // What was found since may rest on the assumption.
+            self.assumed.truncate(start);
+        }
+        inhabited
     }
 }
 
@@ -279,6 +322,14 @@ fn check_matrix(
             None => vec![Vec::new()],
         };
     };
+    if let Some(first) = rows.first()
+        && first.pats.iter().all(|pat| matches!(pat, DPat::Wildcard))
+        && cols.iter().all(|col| is_inhabited(cx, col))
+    {
+        // It takes everything, and leaves nothing for the rows after it.
+        useful[first.arm] = true;
+        return Vec::new();
+    }
     let members = cx.members(col);
     // A list, a class and so on is split by what it holds, a union by member.
     let col = match &members[..] {
@@ -287,7 +338,9 @@ fn check_matrix(
     };
     for row in &mut rows {
         match row.pats[0] {
-            DPat::Ctor(Ctor::Type(tested), _) if covers(cx, tested, col) => {
+            head @ DPat::Ctor(Ctor::Type(_) | Ctor::Interface(_), _)
+                if matches_all(cx, head, col) =>
+            {
                 row.pats[0] = &DPat::Wildcard;
             }
             // Written against a union that turns out to be this one member.
@@ -458,7 +511,7 @@ fn with_undecided(cx: &dyn PatCtx, col: &Ty, present: &[&Ctor], mut split: Split
             if specialize(cx, &pat, case).is_some() {
                 placed = true;
             } else if let Some(tested) = ctor.ty()
-                && !cx.is_disjoint(tested, case.ctor.ty().unwrap_or(col))
+                && !is_disjoint(cx, tested, case.ctor.ty().unwrap_or(col))
             {
                 places.push(Some(index));
             }
@@ -483,7 +536,9 @@ fn distinct_tests(cx: &dyn PatCtx, present: &[&Ctor], seen: &FxHashSet<&Ctor>) -
     let mut distinct: Vec<Ctor> = Vec::new();
     for &ctor in present {
         let mut tests = vec![by_fields(ctor)];
-        if let Ctor::Type(ty) = ctor {
+        if let Ctor::Type(ty) = ctor
+            && matches!(ty.kind(), InferTy::Bool | InferTy::Enum(_))
+        {
             let values: Vec<Ctor> = type_values(cx, ty).into_iter().map(Ctor::Type).collect();
             if values.iter().any(|value| seen.contains(value)) {
                 tests = values;
@@ -613,7 +668,7 @@ fn witness_of(cx: &dyn PatCtx, ctor: Ctor, col: &Ty) -> Option<Witness> {
     let fields = ctor_fields(cx, &ctor, col);
     fields
         .iter()
-        .all(|field| is_inhabited(cx, field, &mut Vec::new()))
+        .all(|field| is_inhabited(cx, field))
         .then(|| Witness {
             ctor: Some(ctor),
             fields: vec![Witness::ANY; fields.len()],
@@ -645,7 +700,7 @@ fn specialize<'p>(cx: &dyn PatCtx, head: &'p DPat, case: &Case) -> Option<Vec<&'
             pats[0] = head;
         }
         (Ctor::Interface(interface), Ctor::Member(member))
-            if same_type(cx, interface, member)
+            if covers(cx, interface, member)
                 || cx.implemented_fields(interface, member).is_some() =>
         {
             pats[0] = head;
@@ -728,11 +783,31 @@ fn matches_all(cx: &dyn PatCtx, pat: &DPat, ty: &Ty) -> bool {
 
 /// Whether a test for `tested` passes for every value of `ty`.
 fn covers(cx: &dyn PatCtx, tested: &Ty, ty: &Ty) -> bool {
-    tested == ty || cx.is_subtype(ty, tested)
+    tested == ty || same_value(tested, ty).unwrap_or_else(|| cx.is_subtype(ty, tested))
 }
 
 fn same_type(cx: &dyn PatCtx, a: &Ty, b: &Ty) -> bool {
-    a == b || (cx.is_subtype(a, b) && cx.is_subtype(b, a))
+    a == b || same_value(a, b).unwrap_or_else(|| cx.is_subtype(a, b) && cx.is_subtype(b, a))
+}
+
+fn is_disjoint(cx: &dyn PatCtx, a: &Ty, b: &Ty) -> bool {
+    same_value(a, b).map_or_else(|| cx.is_disjoint(a, b), |same| !same)
+}
+
+/// Whether two types of one value each are the same, `None` for any others.
+/// A match may compare every pair of hundreds of literals, so this answers
+/// without the subtype relation. `float` literals have several spellings.
+fn same_value(a: &Ty, b: &Ty) -> Option<bool> {
+    match (a.kind(), b.kind()) {
+        (InferTy::Literal(Literal::Float(_), _), _)
+        | (_, InferTy::Literal(Literal::Float(_), _)) => None,
+        (InferTy::Literal(a, _), InferTy::Literal(b, _)) => Some(a == b),
+        (
+            InferTy::EnumVariant(a, a_variant) | InferTy::FreshEnumVariant(a, a_variant),
+            InferTy::EnumVariant(b, b_variant) | InferTy::FreshEnumVariant(b, b_variant),
+        ) => Some(a_variant == b_variant && a == b),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
