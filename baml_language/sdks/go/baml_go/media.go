@@ -424,10 +424,7 @@ func NewImageFromUrl(value string, mimeType *string) (Image, error) {
 	return newImage(mediaFromURL, value, mimeType)
 }
 
-// NewImageFromFile reads the file now, through the BAML function
-// baml.media.Image.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
+// NewImageFromFile always fails and reads no file: see errNoEngine.
 func NewImageFromFile(value string, mimeType *string) (Image, error) {
 	result, err := mediaFromFile(mediaKindImage, value, mimeType)
 	if err != nil {
@@ -436,9 +433,7 @@ func NewImageFromFile(value string, mimeType *string) (Image, error) {
 	return result.Image()
 }
 
-// NewImageFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
+// NewImageFromFileContent always fails: see errNoEngine.
 func NewImageFromFileContent(file string, base64 string, mimeType *string) (Image, error) {
 	media, err := constructFileContentMedia(mediaKindImage, file, base64, mimeType)
 	return Image{media: media}, err
@@ -450,10 +445,7 @@ func NewAudioFromUrl(value string, mimeType *string) (Audio, error) {
 	return newAudio(mediaFromURL, value, mimeType)
 }
 
-// NewAudioFromFile reads the file now, through the BAML function
-// baml.media.Audio.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
+// NewAudioFromFile always fails and reads no file: see errNoEngine.
 func NewAudioFromFile(value string, mimeType *string) (Audio, error) {
 	result, err := mediaFromFile(mediaKindAudio, value, mimeType)
 	if err != nil {
@@ -462,9 +454,7 @@ func NewAudioFromFile(value string, mimeType *string) (Audio, error) {
 	return result.Audio()
 }
 
-// NewAudioFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
+// NewAudioFromFileContent always fails: see errNoEngine.
 func NewAudioFromFileContent(file string, base64 string, mimeType *string) (Audio, error) {
 	media, err := constructFileContentMedia(mediaKindAudio, file, base64, mimeType)
 	return Audio{media: media}, err
@@ -476,10 +466,7 @@ func NewVideoFromUrl(value string, mimeType *string) (Video, error) {
 	return newVideo(mediaFromURL, value, mimeType)
 }
 
-// NewVideoFromFile reads the file now, through the BAML function
-// baml.media.Video.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
+// NewVideoFromFile always fails and reads no file: see errNoEngine.
 func NewVideoFromFile(value string, mimeType *string) (Video, error) {
 	result, err := mediaFromFile(mediaKindVideo, value, mimeType)
 	if err != nil {
@@ -488,9 +475,7 @@ func NewVideoFromFile(value string, mimeType *string) (Video, error) {
 	return result.Video()
 }
 
-// NewVideoFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
+// NewVideoFromFileContent always fails: see errNoEngine.
 func NewVideoFromFileContent(file string, base64 string, mimeType *string) (Video, error) {
 	media, err := constructFileContentMedia(mediaKindVideo, file, base64, mimeType)
 	return Video{media: media}, err
@@ -502,10 +487,7 @@ func NewPdfFromUrl(value string, mimeType *string) (Pdf, error) {
 	return newPdf(mediaFromURL, value, mimeType)
 }
 
-// NewPdfFromFile reads the file now, through the BAML function
-// baml.media.Pdf.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
+// NewPdfFromFile always fails and reads no file: see errNoEngine.
 func NewPdfFromFile(value string, mimeType *string) (Pdf, error) {
 	result, err := mediaFromFile(mediaKindPDF, value, mimeType)
 	if err != nil {
@@ -514,9 +496,7 @@ func NewPdfFromFile(value string, mimeType *string) (Pdf, error) {
 	return result.Pdf()
 }
 
-// NewPdfFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
+// NewPdfFromFileContent always fails: see errNoEngine.
 func NewPdfFromFileContent(file string, base64 string, mimeType *string) (Pdf, error) {
 	media, err := constructFileContentMedia(mediaKindPDF, file, base64, mimeType)
 	return Pdf{media: media}, err
