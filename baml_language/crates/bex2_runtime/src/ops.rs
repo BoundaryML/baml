@@ -4018,7 +4018,10 @@ fn eq_lean_host_key(a: Value, b: Value) -> bool {
     if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
         return sa == sb;
     }
-    false
+    let is_bigint = |v| unsafe { value_layout(v) } == Some(ObjectLayout::BigInt);
+    is_bigint(a)
+        && is_bigint(b)
+        && unsafe { bigint_canonical_limbs(a, &mut [0]) == bigint_canonical_limbs(b, &mut [0]) }
 }
 
 /// Inserts `(key, val)` into a map rooted at `r_map` for the lean host-boundary

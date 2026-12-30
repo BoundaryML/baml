@@ -2,8 +2,8 @@
 //! codec for [`crate::embed`].
 //!
 //! Keeps wasm32 binaries free of `serde_json`, `BTreeMap`, `baml_type::normalize`,
-//! `baml_type::family`, `resumable::Driver`, `reflect`, and `num_bigint` when a
-//! program does not use custom `FromJson`/`ToJson`/`ToString` hooks. Programs
+//! `baml_type::family`, `resumable::Driver`, `reflect`, and `num_bigint` arithmetic
+//! when a program does not use custom `FromJson`/`ToJson`/`ToString` hooks. Programs
 //! that do define custom hooks register the full resumable codec automatically
 //! via [`crate::embed::install_full_codec`].
 
@@ -22,15 +22,19 @@ use bex2_abi::{
     instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
-    ArrayObject, BigIntObject, BytesObject, CellObject, ClassField, ClassObject, EnumObject,
-    EnumVariantObject, InstanceObject, Object, ObjectLayout, ThinPtr, TupleObject, TypeAliasObject,
-    TypeHead, TypeObject, Value,
+    ArrayObject, BigIntObject, BytesObject, CellObject, ClassField, ClassKind, ClassObject,
+    EnumObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, ThinPtr, TupleObject,
+    TypeAliasObject, TypeHead, TypeObject, Value,
 };
+use num_bigint::BigInt;
 
-use crate::ops::{
-    array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
-    sentinel_type_ptr_for_realized, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
-    unwrap_cells,
+use crate::{
+    json::{JsonTy, ty_accepts_null},
+    ops::{
+        array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
+        sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
+        snapshot_map_entries_rooted, unwrap_cells,
+    },
 };
 
 const MAX_DEPTH: usize = 128;
@@ -439,6 +443,11 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
         Some(rest) => (true, rest),
         None => (false, raw.strip_prefix('+').unwrap_or(raw)),
     };
+    // Same limits as `json::parse_decimal_bigint`. The digit count comes first:
+    // the conversion below is quadratic in it.
+    if digits.len() > baml_type::MAX_BIGINT_DECIMAL_DIGITS {
+        return Err("integer exceeds bigint limit".into());
+    }
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("invalid bigint literal `{raw}`"));
     }
@@ -454,8 +463,11 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
             mag.push(carry as u64);
         }
     }
-    if mag.is_empty() {
+    let Some(top) = mag.last() else {
         return Ok(vec![0]);
+    };
+    if mag.len() as u64 * 64 - u64::from(top.leading_zeros()) > baml_type::MAX_BIGINT_BITS {
+        return Err("integer exceeds bigint limit".into());
     }
     if !neg {
         if (*mag.last().unwrap() & (1u64 << 63)) != 0 {
@@ -484,6 +496,18 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
         }
     }
     Ok(mag)
+}
+
+/// Whether `limbs`, as returned by [`decimal_to_twos_comp_limbs`], hold `expected`.
+fn limbs_eq_bigint(limbs: &[u64], expected: &BigInt) -> bool {
+    let bytes = expected.to_signed_bytes_le();
+    let sign_ext = if limbs.last().is_some_and(|l| l >> 63 == 1) {
+        0xff
+    } else {
+        0
+    };
+    let mut got = limbs.iter().flat_map(|l| l.to_le_bytes());
+    bytes.iter().all(|b| got.next() == Some(*b)) && got.all(|b| b == sign_ext)
 }
 
 /// Formats canonical little-endian two's-complement `u64` limbs as base-10 text.
@@ -629,12 +653,15 @@ fn realized_ty_ptr(w: &mut OSWorker, ty: &RealizedTy<TypeHead>) -> ThinPtr<TypeO
     w.alloc_type(None, ty.clone())
 }
 
-fn is_nullable(ty: &RealizedTy<TypeHead>) -> bool {
-    match ty {
-        RealizedTy::Null | RealizedTy::Unknown => true,
-        RealizedTy::Union(ms) => ms.iter().any(is_nullable),
-        _ => false,
-    }
+/// Whether a missing field or a JSON `null` decodes to `null` for `ty`.
+fn accepts_null(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> bool {
+    ty_accepts_null(w, JsonTy::Realized(ty), &[])
+}
+
+/// Decodes decimal text that must equal the bigint literal type `expected`.
+fn decode_bigint_literal(w: &mut OSWorker, raw: &str, expected: &BigInt) -> Option<Value> {
+    let limbs = decimal_to_twos_comp_limbs(raw).ok()?;
+    limbs_eq_bigint(&limbs, expected).then(|| w.alloc_bigint_val(&limbs))
 }
 
 fn decode_map_key(
@@ -645,6 +672,12 @@ fn decode_map_key(
     match key_ty {
         RealizedTy::String | RealizedTy::Unknown => Ok(w.alloc_string_val(raw)),
         RealizedTy::Literal(Literal::String(s), _) if s == raw => Ok(w.alloc_string_val(raw)),
+        RealizedTy::Literal(Literal::Int(n), _) if raw.parse() == Ok(*n) => Ok(Value::int(*n)),
+        RealizedTy::Literal(Literal::Bool(b), _) if raw == if *b { "true" } else { "false" } => {
+            Ok(Value::boolean(*b))
+        }
+        RealizedTy::Literal(Literal::Bigint(n), _) => decode_bigint_literal(w, raw, n)
+            .ok_or_else(|| format!("invalid bigint map key `{raw}`")),
         RealizedTy::Int => raw
             .parse::<i64>()
             .map(Value::int)
@@ -758,6 +791,15 @@ pub(crate) fn decode_value_lean(
                     _ => Err(format!("expected float literal `{expected}`")),
                 }
             }
+            (Literal::Bigint(expected), JsonVal::Int(got))
+                if i64::try_from(expected).is_ok_and(|e| e == *got) =>
+            {
+                Ok(w.alloc_bigint_i128_val(i128::from(*got)))
+            }
+            (Literal::Bigint(expected), JsonVal::BigInt(got) | JsonVal::String(got)) => {
+                decode_bigint_literal(w, got, expected)
+                    .ok_or_else(|| "value does not match literal type".into())
+            }
             _ => Err("value does not match literal type".into()),
         },
         RealizedTy::Enum(head) => match node {
@@ -773,7 +815,7 @@ pub(crate) fn decode_value_lean(
             decode_value_lean(w, node, &alias.definition, depth + 1)
         }
         RealizedTy::Union(members) => {
-            if matches!(node, JsonVal::Null) && members.iter().any(is_nullable) {
+            if matches!(node, JsonVal::Null) && members.iter().any(|m| accepts_null(w, m)) {
                 return Ok(Value::NULL);
             }
             for m in members {
@@ -884,11 +926,17 @@ pub(crate) fn decode_value_lean(
             Ok(out)
         }
         RealizedTy::Class(head, type_args) => {
+            let cls_ptr = unsafe { head.declaration().cast::<ClassObject>() };
+            let cls_ref = unsafe { cls_ptr.as_ref() };
+            if cls_ref.kind().contains(ClassKind::RUST) {
+                return Err(format!(
+                    "cannot decode JSON into native class `{}`",
+                    &**cls_ref.name()
+                ));
+            }
             let JsonVal::Object(entries) = node else {
                 return Err("expected JSON object for class".into());
             };
-            let cls_ptr = unsafe { head.declaration().cast::<ClassObject>() };
-            let cls_ref = unsafe { cls_ptr.as_ref() };
             let fields = cls_ref.fields();
             let n_targs = usize::from(*cls_ref.type_args());
             let mark = w.root_mark();
@@ -912,7 +960,7 @@ pub(crate) fn decode_value_lean(
                             return Err(format!("field `{key}`: {e}"));
                         }
                     },
-                    None if is_nullable(&field_ty) => Value::NULL,
+                    None if accepts_null(w, &field_ty) => Value::NULL,
                     None => {
                         w.pop_roots_to(mark);
                         return Err(format!("missing required field `{key}`"));
