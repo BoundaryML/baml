@@ -1016,7 +1016,7 @@ test "blanket_impl_meets_requires_through_its_bound" {
                 type Boxed<T> = Box<T>
                 implement<T extends Parent> Child for T {}
                 implement<T extends Mid> Other for T {}
-                implement<T> Tagged for T {}
+                implement<T extends baml.Concrete> Tagged for T {}
                 implement<T> Mid for Boxed<T> {}
             `,
         },
