@@ -9,7 +9,10 @@
 //! `resumable::JsonEncodeDriver` runs the hook and continues the walk. Wasm
 //! programs without such hooks do not link that driver.
 
-use std::{collections::HashSet, fmt::Write as _};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 
 use baml_type::{Literal, RealizedTy};
 use bex2_abi::{OSWorker, RtError, bigint_limbs_ptr, value_as_raw_ptr, value_layout};
@@ -39,6 +42,11 @@ const MAX_INDENT: usize = 10;
 /// Running out of memory earlier, as a small wasm memory can, is the same
 /// error.
 const MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024 - 1024;
+
+/// After this many values, a walk checks once whether it can ever finish within
+/// [`MAX_OUTPUT_BYTES`]. Writing 512 MiB only to refuse it takes over a minute
+/// on wasm.
+const LONG_WALK: usize = 1 << 20;
 
 // ============================================================================
 // Errors and options
@@ -813,6 +821,8 @@ pub(crate) struct Encoder<S> {
     active: ActiveContainers,
     /// The instance whose hook is running, and the options it was reached with.
     waiting: Option<(usize, JsonWriteOpts)>,
+    /// How many values the walk has written.
+    written: usize,
 }
 
 impl<S: JsonSink> Encoder<S> {
@@ -823,6 +833,7 @@ impl<S: JsonSink> Encoder<S> {
             frames: Vec::new(),
             active: ActiveContainers::new(),
             waiting: None,
+            written: 0,
         }
     }
 
@@ -920,6 +931,14 @@ impl<S: JsonSink> Encoder<S> {
                     Ok(Some(hook)) => return Ok(hook),
                     Err(e) => return Err(self.at_path(w, roots, e)),
                 }
+            }
+            self.written += 1;
+            if self.written == LONG_WALK
+                && let Some(outer) = self.frames.first()
+                && least_text(w, roots.get(w, outer.root), self.hooks, outer.opts)
+                    > MAX_OUTPUT_BYTES
+            {
+                return Err(SerializeErr::new("too_large", TOO_LARGE));
             }
             if let Some(message) = self.sink.failure() {
                 return Err(SerializeErr::new("too_large", message));
@@ -1228,6 +1247,119 @@ impl<S: JsonSink> Encoder<S> {
         }
         err.path = path;
         err
+    }
+}
+
+/// A lower bound for the JSON text of `val`, found by looking at every object
+/// once however often it is written. Every part is counted with a comma after
+/// it, and a container without the comma its last part does not have. The part a custom hook writes is not
+/// counted, nor is a `@baml.json.Flatten` or `Fallback` class.
+fn least_text(w: &mut OSWorker, val: Value, hooks: HookLookup, opts: JsonWriteOpts) -> usize {
+    let roots = WorkerRoots::new(w);
+    let epoch = w.heap().gc_epoch();
+    // By address, so good until a collection. An object still being measured
+    // counts as nothing: a cycle is the walk's to report.
+    let mut sizes: HashMap<usize, usize> = HashMap::new();
+    // `(root, size so far)` of the containers being measured. The roots above
+    // the last one are its children still to come.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut done = 0;
+    roots.push(w, val);
+    while roots.len(w) > 0 && w.heap().gc_epoch() == epoch {
+        let top = roots.len(w) - 1;
+        let val = roots.get(w, top);
+        if let Some(&(root, size)) = open.last()
+            && root == top
+        {
+            sizes.insert(value_as_raw_ptr(val) as usize, size);
+            open.pop();
+            done = size;
+        } else {
+            let val = unwrap_cells(val).unwrap_or(val);
+            // SAFETY (whole block): `val` is live, and each arm reads it as the
+            // object its layout names.
+            let layout = unsafe { value_layout(val) };
+            done = match layout {
+                Some(
+                    ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice,
+                ) => unsafe { read_str(val) }.unwrap_or_default().len() + 3,
+                Some(
+                    ObjectLayout::Array
+                    | ObjectLayout::Tuple
+                    | ObjectLayout::Map
+                    | ObjectLayout::Instance,
+                ) => {
+                    let addr = value_as_raw_ptr(val) as usize;
+                    if let Some(&size) = sizes.get(&addr) {
+                        size
+                    } else {
+                        sizes.insert(addr, 0);
+                        roots.truncate(w, top);
+                        roots.push(w, val);
+                        open.push((top, 2));
+                        unsafe { push_children(w, &roots, top, hooks, opts) };
+                        continue;
+                    }
+                }
+                _ => 2,
+            };
+        }
+        roots.truncate(w, top);
+        if let Some((_, size)) = open.last_mut() {
+            *size = size.saturating_add(done);
+        }
+    }
+    let finished = roots.len(w) == 0;
+    roots.truncate(w, 0);
+    if finished { done.saturating_sub(1) } else { 0 }
+}
+
+/// Roots what [`least_text`] counts of the container at `root`.
+///
+/// # Safety
+/// The root must be a live `Array`, `Tuple`, `Map` or `Instance`.
+unsafe fn push_children(
+    w: &mut OSWorker,
+    roots: &WorkerRoots,
+    root: usize,
+    hooks: HookLookup,
+    opts: JsonWriteOpts,
+) {
+    let val = roots.get(w, root);
+    match unsafe { value_layout(val) } {
+        Some(ObjectLayout::Map) => {
+            roots.push_map_entries(w, root);
+        }
+        Some(ObjectLayout::Instance) => {
+            let cls = unsafe { instance_class_ref(val).unwrap_unchecked() };
+            let fields = cls.fields();
+            if hooks.has_hook(w, cls, val, HookKind::ToJson)
+                || cls.kind().contains(ClassKind::RUST)
+                || fields
+                    .iter()
+                    .any(|f| f.attrs.json_flatten || f.attrs.json_fallback)
+            {
+                return;
+            }
+            for (i, field) in fields.iter().enumerate() {
+                let child = unsafe { instance_field(val, cls, i) };
+                if !(opts.aliased && field.attrs.skip) && !child.is_null() {
+                    roots.push(w, child);
+                }
+            }
+        }
+        layout => {
+            let element = if layout == Some(ObjectLayout::Array) {
+                array_element
+            } else {
+                tuple_element
+            };
+            let mut i = 0;
+            while let Some(child) = unsafe { element(roots.get(w, root), i) } {
+                roots.push(w, child);
+                i += 1;
+            }
+        }
     }
 }
 
