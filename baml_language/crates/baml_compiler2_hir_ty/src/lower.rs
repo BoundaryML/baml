@@ -1597,19 +1597,8 @@ pub fn function_generic_frame<'db>(
 
 // -- Generic bounds -----------------------------------------------------------
 
-/// Lower one generic parameter list's declared bounds to fixed point, seeded
-/// with any enclosing scope's bounds (`seed`).
-///
-/// - Pass 0 (silent) lowers every bound at `TypePosition::ConstraintHead`
-///   against `seed`, entering each parameter's outer interface heads into `env`
-///   regardless of parameter order.
-/// - Passes 1..K (bounded by `params.len() + 2`) re-lower bounds against the
-///   accumulated `env` until nothing changes, resolving forward references
-///   (`W extends Writer<S.Action, S.State>, S extends Session`) and multi-hop
-///   chains (`D.Session.Action`).
-/// - If any parameter's bounds are still changing at the iteration limit
-///   (cyclic growth like `A extends Has<B.Out>, B extends Has<A.Out>`), those
-///   unstable entries are dropped so the diagnostic pass reports them cleanly.
+/// Lower one generic parameter list's declared bounds to fixed point, in the
+/// scope `frame` and any enclosing scope's bounds (`seed`) make.
 pub(crate) fn lower_generic_bounds_fixpoint(
     db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,
@@ -1619,12 +1608,35 @@ pub(crate) fn lower_generic_bounds_fixpoint(
     store: &TypeRefStore,
     seed: ParamBounds,
 ) -> ParamBounds {
-    if params.is_empty() || declared.iter().all(|param| param.bounds.is_empty()) {
-        return seed;
-    }
-    let mut ctx = lower_ctx_for_file(db, file)
+    let ctx = lower_ctx_for_file(db, file)
         .with_frame(frame.to_vec())
-        .with_bounds(seed.clone());
+        .with_bounds(seed);
+    generic_bounds_fixpoint(ctx, params, declared, store)
+}
+
+/// `ctx`'s bounds with those `declared` writes for `params`, which `ctx`'s
+/// frame ends with.
+///
+/// - Pass 0 (silent) lowers every bound at `TypePosition::ConstraintHead`
+///   against `ctx`'s own bounds, entering each parameter's outer interface
+///   heads regardless of parameter order.
+/// - Passes 1..K (bounded by `params.len() + 2`) re-lower bounds against the
+///   accumulated bounds until nothing changes, resolving forward references
+///   (`W extends Writer<S.Action, S.State>, S extends Session`) and multi-hop
+///   chains (`D.Session.Action`).
+/// - If any parameter's bounds are still changing at the iteration limit
+///   (cyclic growth like `A extends Has<B.Out>, B extends Has<A.Out>`), those
+///   unstable entries are dropped so the diagnostic pass reports them cleanly.
+fn generic_bounds_fixpoint(
+    mut ctx: LowerCtx<'_>,
+    params: &[ParamTy],
+    declared: &[GenericParamData],
+    store: &TypeRefStore,
+) -> ParamBounds {
+    if params.is_empty() || declared.iter().all(|param| param.bounds.is_empty()) {
+        return ctx.bounds;
+    }
+    let seed = ctx.bounds.clone();
     for pass in 0..params.len() + 2 {
         let mut next = seed.clone();
         let mut incomplete = false;
@@ -1773,8 +1785,8 @@ fn function_scope<'db>(
     function: FunctionLoc<'db>,
 ) -> FunctionScope {
     let frame = function_generic_frame(db, function);
-    let owner = method_owner(db, function);
-    let (seed, self_ty) = match owner {
+    let owner_frame = owner_frame(db, function);
+    let (owner_bounds, self_ty) = match method_owner(db, function) {
         Some(MethodOwner::Class(class)) => (
             class_generic_bounds(db, class),
             Some(class_self_ty(db, class)),
@@ -1786,17 +1798,18 @@ fn function_scope<'db>(
         ),
         None => (ParamBounds::default(), None),
     };
+    let impl_target = lower_impl_target(db, function, &owner_frame, &owner_bounds);
     let data = function_data(db, function);
-    let bounds = lower_generic_bounds_fixpoint(
-        db,
-        function.file(db),
-        &frame,
-        &frame[owner_frame(db, function).len()..],
+    let bounds = generic_bounds_fixpoint(
+        lower_ctx_for_file(db, function.file(db))
+            .with_frame(frame.clone())
+            .with_bounds(owner_bounds)
+            .with_self_ty(self_ty.clone())
+            .with_impl_target(impl_target.clone()),
+        &frame[owner_frame.len()..],
         &data.generic_params,
         &data.type_refs,
-        seed,
     );
-    let impl_target = lower_impl_target(db, function, &frame, &bounds);
     FunctionScope {
         frame,
         bounds,
