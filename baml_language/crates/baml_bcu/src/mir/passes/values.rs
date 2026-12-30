@@ -1,11 +1,11 @@
-//! Scalar constant folding, branch/diamond simplification, dead store
-//! elimination, and infallible operand-prefix materialization.
+//! Scalar constant folding, branch/diamond simplification, and dead store
+//! elimination.
 
 use rustc_hash::FxHashMap;
 
 use crate::mir::{
-    BasicBlock, BinOp, Constant, Local, LocalDecl, MirFunctionBody, Operand, OperandKind, OptLevel,
-    Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
+    BasicBlock, BinOp, Constant, Local, MirFunctionBody, Operand, OperandKind, OptLevel, Place,
+    RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
     memory::ClobberModel,
 };
 
@@ -581,131 +581,6 @@ fn bitset_clear(bits: &mut [u64], idx: usize) {
 fn bitset_union(into: &mut [u64], from: &[u64]) {
     for (into, from) in into.iter_mut().zip(from) {
         *into |= *from;
-    }
-}
-
-/// Put infallible constants before the next call producing a consumer operand.
-/// This exposes mixed prefixes like `[f(), 2, g()]` without moving any effectful
-/// evaluation. Stackification may still reject carrying and inline the constant.
-pub fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
-    let defs = super::count_local_defs(body);
-    let uses = super::count_local_uses(body);
-    let mut calls = FxHashMap::default();
-    for block in &body.blocks {
-        if let Some(
-            Terminator::Call {
-                destination: Place::Local(local),
-                ..
-            }
-            | Terminator::CallValue {
-                destination: Place::Local(local),
-                ..
-            }
-            | Terminator::VirtualCall {
-                destination: Place::Local(local),
-                ..
-            }
-            | Terminator::Await {
-                destination: Place::Local(local),
-                ..
-            }
-            | Terminator::HeapCall {
-                destination: Place::Local(local),
-                ..
-            },
-        ) = &block.terminator
-            && defs[local.0] == 1
-            && uses[local.0] == 1
-        {
-            calls.insert(*local, block.id);
-        }
-    }
-    if calls.is_empty() {
-        return;
-    }
-    for block_index in 0..body.blocks.len() {
-        let statements = body.blocks[block_index].statements.len();
-        for consumer_index in 0..=statements {
-            let operands = prefix_operands(&mut body.blocks[block_index], consumer_index)
-                .into_iter()
-                .map(|operand| operand.clone())
-                .collect::<Vec<_>>();
-            for (index, operand) in operands.iter().enumerate() {
-                let Operand::Constant(constant) = operand else {
-                    continue;
-                };
-                let Some(ty) = constant_type(constant) else {
-                    continue;
-                };
-                let next = operands[index + 1..]
-                    .iter()
-                    .find(|operand| !matches!(operand, Operand::Constant(_)));
-                let Some(Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) =
-                    next
-                else {
-                    continue;
-                };
-                let Some(def_block) = calls.get(local) else {
-                    continue;
-                };
-                if def_block.0 == block_index {
-                    continue;
-                }
-                let temporary = Local(body.locals.len());
-                body.locals.push(LocalDecl {
-                    name: None,
-                    ty,
-                    span: None,
-                    scope_span: None,
-                    is_captured: false,
-                    maybe_omitted: false,
-                    checked_unknown: false,
-                });
-                body.blocks[def_block.0].statements.push(Statement {
-                    kind: StatementKind::Assign {
-                        destination: Place::Local(temporary),
-                        value: Rvalue::Use(Operand::Constant(constant.clone())),
-                    },
-                    span: None,
-                });
-                *prefix_operands(&mut body.blocks[block_index], consumer_index)[index] =
-                    Operand::Copy(Place::Local(temporary));
-            }
-        }
-    }
-}
-
-fn prefix_operands(block: &mut BasicBlock, index: usize) -> Vec<&mut Operand> {
-    if index == block.statements.len() {
-        return match &mut block.terminator {
-            Some(
-                Terminator::Call { args, .. }
-                | Terminator::CallValue { args, .. }
-                | Terminator::VirtualCall { args, .. },
-            ) => args.iter_mut().collect(),
-            _ => Vec::new(),
-        };
-    }
-    match &mut block.statements[index].kind {
-        StatementKind::Assign { value, .. } => match value {
-            Rvalue::BinaryOp { left, right, .. } => vec![left, right],
-            Rvalue::Array(_, elements) | Rvalue::ConcatStrings(elements) => {
-                elements.iter_mut().collect()
-            }
-            Rvalue::Map(_, _, elements) => elements.iter_mut().map(|(_, value)| value).collect(),
-            Rvalue::Aggregate { fields, .. }
-                if !fields.iter().any(|field| {
-                    matches!(
-                        field,
-                        Operand::Copy(Place::Field { .. }) | Operand::Move(Place::Field { .. })
-                    )
-                }) =>
-            {
-                fields.iter_mut().collect()
-            }
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
     }
 }
 

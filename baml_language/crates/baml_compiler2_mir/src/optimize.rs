@@ -3,8 +3,7 @@
 //! Runs after `MirBuilder::build()` and performs:
 //! 1. CFG cleanup, copy propagation, and dead store/local elimination to convergence
 //! 2. Scalar constant folding and branch simplification at O2, within that loop
-//! 3. Infallible operand-prefix materialization at O1 and above
-//! 4. RPO block reordering
+//! 3. RPO block reordering
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -600,9 +599,6 @@ fn optimize_body(
                 })
             },
         );
-    }
-    if opt >= crate::OptLevel::One {
-        values::materialize_operand_prefixes(body);
     }
     reorder_blocks_rpo(body);
 }

@@ -102,8 +102,7 @@ fn push_free_fns<const N: usize>(
 }
 
 // ============================================================================
-// 1. `values`: constant folding, branch/diamond simplification, dead stores,
-//    and operand-prefix materialization
+// 1. `values`: constant folding, branch/diamond simplification, dead stores
 // ============================================================================
 
 #[test]
@@ -242,7 +241,7 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
 }
 
 #[test]
-fn values_dead_store_elimination_and_operand_prefix_materialization() {
+fn values_dead_store_elimination() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
@@ -260,8 +259,7 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
 
     // Caller 1:
     //   dead overwritten store `_2 = _1 + 1; _2 = _1 + 2` (only second survives!)
-    //   calls callee -> `_3`, then returns `10 + _3` (constant `10` precedes call result `_3`,
-    //   so `materialize_operand_prefixes` hoists `10` into bb0 before the call!).
+    //   calls callee -> `_3`, then returns `10 + _3`.
     let caller_body = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -312,18 +310,6 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
         })
         .count();
     assert_eq!(add_ones, 0, "overwritten pure store must be eliminated");
-
-    // Constant `10` materialized into bb0 ahead of the call producing `_3`.
-    assert!(
-        caller.blocks[0].statements.iter().any(|s| matches!(
-            &s.kind,
-            StatementKind::Assign {
-                value: Rvalue::Use(Operand::Constant(Constant::Int(10))),
-                ..
-            }
-        )),
-        "constant prefix `10` must be materialized into the call's block"
-    );
 }
 
 // ============================================================================

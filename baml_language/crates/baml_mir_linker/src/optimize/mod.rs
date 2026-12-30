@@ -17,7 +17,7 @@
 //!    - Redundancy elimination ([`redundancy`]: CSE, negated branch folding,
 //!      return threading) and loop optimization ([`loops`]: thread-local
 //!      invariant hoisting via [`crate::escape`], loop rotation).
-//!    - Infallible operand-prefix materialization and RPO block reordering.
+//!    - RPO block reordering.
 
 pub(crate) mod cleanup;
 pub(crate) mod devirtualize;
@@ -67,14 +67,13 @@ const MAX_FIXPOINT_ITERS: usize = 32;
 ///
 /// - `OptLevel::Zero`: no-op.
 /// - `OptLevel::One`: parallel open-world devirtualization + per-function O1
-///   cleanup fixpoint + operand-prefix materialization + RPO reordering.
+///   cleanup fixpoint + RPO reordering.
 /// - `OptLevel::Two`: parallel open-world devirtualization + cross-package
 ///   parallel inlining + second devirtualization pass + per-function O2
 ///   fixpoint (constant folding, scalar replacement, effects/dead stores,
 ///   copy propagation, cell release, dead locals) + redundancy/loop passes
 ///   (CSE, negated branches, return threading, loop invariant hoisting,
-///   loop rotation) + type-change settling + operand-prefix materialization
-///   + RPO reordering.
+///   loop rotation) + type-change settling + RPO reordering.
 pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
     optimize_with_options(program, opt, false);
 }
@@ -450,7 +449,6 @@ fn optimize_body(
         );
         scalar_replace::settle_type_changes(&o2.types, body);
     }
-    values::materialize_operand_prefixes(body);
     eliminate_dead_blocks(body);
     reorder_blocks_rpo(body);
 }
