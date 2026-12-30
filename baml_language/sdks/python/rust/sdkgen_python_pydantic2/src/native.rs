@@ -847,6 +847,7 @@ const EXTRA_ERRORS: &[&str] = &[
 const BRIDGE3_ROOT_EXPORTS: &[&str] = &[
     "abi_info",
     "BamlRef",
+    "InterfaceRef",
     "ListRef",
     "MapRef",
     "BytesRef",
@@ -1082,6 +1083,7 @@ pub(crate) fn render_codecs(
     ctx: &NativeCtx,
     bodies: &BTreeMap<LeafPath, LeafBody>,
     names: &PythonNames,
+    pool: &SymbolPool,
 ) -> String {
     let plan = &ctx.plan;
     // Where each class and enum lives, and its Python field names.
@@ -1219,7 +1221,35 @@ pub(crate) fn render_codecs(
         let me = &nm.handle[i];
         writeln!(out, "{me} = None  # {h}\n{me}_tag = None").unwrap();
     }
-    out.push_str("SD_CLASS = {}\nSD_ENUM = {}\nREF_CLASSES = {}\n\n");
+    out.push_str("SD_CLASS = {}\nSD_ENUM = {}\nREF_CLASSES = {}\nIFACE_REF_CLASSES = {}\nIFACE_REF_PATHS = {\n");
+    let mut iface_entries: Vec<(String, String, String)> = pool
+        .iter()
+        .filter_map(|(name, sym)| match sym {
+            baml_sdkgen_types::Symbol::Interface(iface)
+                if iface.generic_params.is_empty() && iface.associated_types.is_empty() =>
+            {
+                let leaf = names.route(name);
+                let bare = names.symbol(name);
+                Some((
+                    describe_name(name),
+                    module_path_expression(&leaf),
+                    format!("{bare}Ref"),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    iface_entries.sort();
+    for (qn, mod_expr, ref_attr) in iface_entries {
+        writeln!(
+            out,
+            "    {}: ({mod_expr}, {}),",
+            py_string(&qn),
+            py_string(&ref_attr)
+        )
+        .unwrap();
+    }
+    out.push_str("}\n\n");
 
     // _bind_classes
     out.push_str("def _bind_classes(st, by_name):\n");
@@ -2994,6 +3024,7 @@ mod tests {
                     associated_types: vec![],
                     self_param: BaseName::new("Self"),
                     requires: vec![],
+                    fields: vec![],
                     methods: vec![],
                     implementations: vec![Implementation {
                         for_ty: cls_ty.clone(),

@@ -510,3 +510,209 @@ class FooRef {
         );
     }
 }
+
+#[test]
+fn bridge3_rust_generics_and_interfaces_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_rs_gi"
+version = "0.1.0"
+
+[bridge.rs]
+language = "rust"
+backend = "native"
+naming_convention = "language"
+client_mode = "sync"
+destination = "gen"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("baml_src/main.baml"),
+        r#"
+class Team {
+  name: string
+}
+
+class Box<T> {
+  value: T
+  tag: string
+}
+
+function make_int_box(x: int) -> Box<int> {
+  Box { value: x, tag: "int" }
+}
+
+function make_team_box(t: Team) -> Box<Team> {
+  Box { value: t, tag: "team" }
+}
+
+function unbox_int(b: Box<int>) -> int {
+  b.value
+}
+
+interface Named {
+  name: string
+
+  function label(self) -> string throws never
+}
+
+class Person {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+}
+
+class Company {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+function as_named_person(p: Person) -> Named {
+  p
+}
+
+function as_named_company(c: Company) -> Named {
+  c
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}
+"#,
+    )
+    .unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let sdk_dir = root.join("gen/baml_sdk");
+    let app_dir = root.join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "bridge3_rs_gi_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+baml_sdk = {{ path = {:?} }}
+"#,
+            sdk_dir.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.rs"),
+        r#"use baml_sdk::{
+    Box as BamlBox, BoxRef, CompanyRef, NamedRef, PersonRef, TeamRef,
+    as_named_company, as_named_person, make_int_box, make_team_box, read_named_label, unbox_int,
+};
+
+fn main() {
+    // 1. Generic BoxRef<i64> from BAML & host allocation via alloc_typed
+    let b_int: BoxRef<i64> = make_int_box(42).unwrap();
+    assert_eq!(b_int.value().unwrap(), 42);
+    assert_eq!(b_int.tag().unwrap().snapshot().unwrap(), "int");
+    b_int.set_value(99i64).unwrap();
+    assert_eq!(unbox_int(&b_int).unwrap(), 99);
+
+    let b_host = BoxRef::<i64>::new(7i64, "host").unwrap();
+    assert_eq!(unbox_int(&b_host).unwrap(), 7);
+    let b_from_val = BoxRef::<i64>::from_value(&BamlBox { value: 123, tag: "val".into() }).unwrap();
+    assert_eq!(unbox_int(&b_from_val).unwrap(), 123);
+    let snap = b_host.snapshot().unwrap();
+    assert_eq!(snap.value, 7);
+    assert_eq!(snap.tag, "host");
+
+    // Generic BoxRef<TeamRef> with live aliasing
+    let team = TeamRef::new("Core").unwrap();
+    let b_team: BoxRef<TeamRef> = make_team_box(&team).unwrap();
+    assert_eq!(b_team.value().unwrap(), team);
+    b_team.value().unwrap().set_name("Platform").unwrap();
+    assert_eq!(team.name().unwrap().snapshot().unwrap(), "Platform");
+
+    let b_team_host = BoxRef::<TeamRef>::new(&team, "host-team").unwrap();
+    assert_eq!(b_team_host.value().unwrap(), team);
+
+    // 2. Interface NamedRef across Person (slot 0) and Company (slot 1)
+    let p = PersonRef::new("Alice", 30).unwrap();
+    let c = CompanyRef::new(7, "Acme").unwrap();
+    let np: NamedRef = as_named_person(&p).unwrap();
+    let nc: NamedRef = as_named_company(&c).unwrap();
+    assert_eq!(np.name().unwrap().snapshot().unwrap(), "Alice");
+    assert_eq!(nc.name().unwrap().snapshot().unwrap(), "Acme");
+
+    // Live mutation through interface handle updates concrete handle in place!
+    np.set_name("Alicia").unwrap();
+    nc.set_name("Boundary").unwrap();
+    assert_eq!(p.name().unwrap().snapshot().unwrap(), "Alicia");
+    assert_eq!(c.name().unwrap().snapshot().unwrap(), "Boundary");
+
+    // Dynamic interface method dispatch on NamedRef AND passing NamedRef back to BAML
+    assert_eq!(np.label().unwrap().snapshot().unwrap(), "person:Alicia");
+    assert_eq!(nc.label().unwrap().snapshot().unwrap(), "company:Boundary");
+    assert_eq!(read_named_label(&np).unwrap().snapshot().unwrap(), "person:Alicia");
+    assert_eq!(read_named_label(&nc).unwrap().snapshot().unwrap(), "company:Boundary");
+    assert_eq!(read_named_label(&p).unwrap().snapshot().unwrap(), "person:Alicia");
+
+    // Checked downcast back to concrete handle
+    let dp: PersonRef = np.downcast::<PersonRef>().unwrap().expect("expected PersonRef");
+    assert_eq!(dp, p);
+    assert!(np.downcast::<CompanyRef>().unwrap().is_none());
+    let dc: CompanyRef = nc.downcast::<CompanyRef>().unwrap().expect("expected CompanyRef");
+    assert_eq!(dc, c);
+
+    println!("RUST_GENERICS_AND_INTERFACES_OK");
+}
+"#,
+    )
+    .unwrap();
+
+    let cargo_target = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("target/bridge3_rust_e2e_target");
+
+    let run = Command::new("cargo")
+        .current_dir(&app_dir)
+        .args(["run", "--quiet"])
+        .env("CARGO_TARGET_DIR", &cargo_target)
+        .output()
+        .expect("run cargo run on Rust generics/interfaces SDK");
+    assert!(
+        run.status.success(),
+        "Rust generics/interfaces E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("RUST_GENERICS_AND_INTERFACES_OK"),
+        "missing success marker:\n{stdout}"
+    );
+}

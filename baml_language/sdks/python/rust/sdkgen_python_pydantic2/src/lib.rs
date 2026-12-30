@@ -43,30 +43,155 @@ use crate::{
 /// The tokens of the interfaces `tokens`, for the module whose text so far
 /// is `module`. Each is public: it joins the module's `__all__` when the
 /// module has one, in a form a type checker reads, and starts it otherwise.
+/// On the native back end, non-generic interfaces also emit a Bridge3
+/// `<Name>Ref` handle class with dynamic name-based field properties and
+/// interface method dispatch.
+#[allow(clippy::too_many_arguments)]
 fn render_interface_tokens(
     tokens: impl Iterator<Item = Name>,
     stub: bool,
     names: &PythonNames,
     module: &str,
+    pool: &SymbolPool,
+    is_native: bool,
+    client_mode: ClientMode,
+    depth: usize,
 ) -> String {
     let mut out = String::new();
     let mut public_names = Vec::new();
+    let mut needs_rt_import = false;
+    let mut needs_iface_stub_import = false;
+    let mut body = String::new();
     for name in tokens {
         let bare = names.symbol(&name);
         let fqn = name.render_dotted(false);
         public_names.push(bare.to_string());
         if stub {
             let _ = writeln!(
-                out,
+                body,
                 "\nclass {bare}:\n    __baml_interface_fqn__: str\n\n    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn: ...\n\n    @classmethod\n    def __class_getitem__(cls, args: typing.Any) -> typing.Any: ...\n"
             );
         } else {
             let _ = writeln!(
-                out,
+                body,
                 "\nclass {bare}:\n    \"\"\"Erased runtime token for BAML interface `{fqn}`.\"\"\"\n    __baml_interface_fqn__ = {fqn:?}\n\n    def __new__(cls, *args, **kwargs):\n        raise TypeError(\"BAML interface tokens cannot be instantiated\")\n\n    @classmethod\n    def __class_getitem__(cls, args):\n        import types\n        return types.GenericAlias(cls, args)\n"
             );
         }
+        if is_native
+            && let Some(Symbol::Interface(iface)) = pool.get(&name)
+            && iface.generic_params.is_empty()
+            && iface.associated_types.is_empty()
+        {
+            let ref_name = format!("{bare}Ref");
+            let qn = baml_sdkgen_types::describe_name(&name);
+            public_names.push(ref_name.clone());
+            if stub {
+                needs_iface_stub_import = true;
+                let _ = writeln!(body, "\nclass {ref_name}(_InterfaceRef):");
+                let _ = writeln!(body, "    def as_concrete(self) -> typing.Any: ...");
+                let _ = writeln!(body, "    def snapshot(self) -> typing.Any: ...");
+                let _ = writeln!(body, "    def release(self) -> None: ...");
+                for field in &iface.fields {
+                    let fname = field.name.as_str();
+                    let _ = writeln!(body, "    @property");
+                    let _ = writeln!(body, "    def {fname}(self) -> typing.Any: ...");
+                    let _ = writeln!(body, "    @{fname}.setter");
+                    let _ = writeln!(
+                        body,
+                        "    def {fname}(self, value: typing.Any) -> None: ..."
+                    );
+                }
+                for method in &iface.methods {
+                    if !method.is_instance || !method.function.generic_params.is_empty() {
+                        continue;
+                    }
+                    let mname = method.function.name.as_str();
+                    let params: Vec<String> = std::iter::once("self".to_string())
+                        .chain(
+                            method
+                                .function
+                                .arguments
+                                .iter()
+                                .map(|a| format!("{}: typing.Any", a.name.as_str())),
+                        )
+                        .collect();
+                    let prefix = match client_mode {
+                        ClientMode::Async => "async def",
+                        ClientMode::Sync => "def",
+                    };
+                    let _ = writeln!(
+                        body,
+                        "    {prefix} {mname}({}) -> typing.Any: ...",
+                        params.join(", ")
+                    );
+                }
+            } else {
+                needs_rt_import = true;
+                let _ = writeln!(body, "\nclass {ref_name}(_baml_rt.InterfaceRef):");
+                let _ = writeln!(body, "    _baml_qn = {qn:?}");
+                for field in &iface.fields {
+                    let fname = field.name.as_str();
+                    let _ = writeln!(body, "    @property");
+                    let _ = writeln!(body, "    def {fname}(self):");
+                    let _ = writeln!(body, "        return self._field_get_by_name({fname:?})");
+                    let _ = writeln!(body, "    @{fname}.setter");
+                    let _ = writeln!(body, "    def {fname}(self, value):");
+                    let _ = writeln!(body, "        self._field_set_by_name({fname:?}, value)");
+                }
+                for method in &iface.methods {
+                    if !method.is_instance || !method.function.generic_params.is_empty() {
+                        continue;
+                    }
+                    let mname = method.function.name.as_str();
+                    let arg_names: Vec<&str> = method
+                        .function
+                        .arguments
+                        .iter()
+                        .map(|a| a.name.as_str())
+                        .collect();
+                    let params = if arg_names.is_empty() {
+                        "self".to_string()
+                    } else {
+                        format!("self, {}", arg_names.join(", "))
+                    };
+                    let tuple_args = if arg_names.is_empty() {
+                        "()".to_string()
+                    } else if arg_names.len() == 1 {
+                        format!("({},)", arg_names[0])
+                    } else {
+                        format!("({})", arg_names.join(", "))
+                    };
+                    match client_mode {
+                        ClientMode::Async => {
+                            let _ = writeln!(body, "    async def {mname}({params}):");
+                            let _ = writeln!(
+                                body,
+                                "        return await self._call_iface_method({mname:?}, {tuple_args}, True)"
+                            );
+                        }
+                        ClientMode::Sync => {
+                            let _ = writeln!(body, "    def {mname}({params}):");
+                            let _ = writeln!(
+                                body,
+                                "        return self._call_iface_method({mname:?}, {tuple_args}, False)"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
+    let dots = ".".repeat(depth + 1);
+    if needs_rt_import && !module.contains(" as _baml_rt") {
+        let _ = writeln!(out, "\nfrom {dots} import _baml_native as _baml_rt");
+    }
+    if needs_iface_stub_import && !module.contains("InterfaceRef as _InterfaceRef") {
+        let _ = writeln!(
+            out,
+            "\nfrom {dots}_baml_native import InterfaceRef as _InterfaceRef"
+        );
+    }
+    out.push_str(&body);
     if !public_names.is_empty() {
         let names = public_names
             .iter()
@@ -259,6 +384,7 @@ fn to_source_code_internal(
         &exported,
     );
     names.set_projection_instances(projected);
+    names.set_interface_ref_names(projected);
     let names = Rc::new(names);
 
     // Every symbol in the pool routes to exactly one leaf. Dedup via
@@ -388,6 +514,10 @@ fn to_source_code_internal(
             false,
             &names,
             &content,
+            projected,
+            native.is_some(),
+            client_mode,
+            dir.len(),
         ));
         if dir.is_empty() {
             content.push_str(
@@ -427,6 +557,10 @@ fn to_source_code_internal(
             true,
             &names,
             &pyi_content,
+            projected,
+            native.is_some(),
+            client_mode,
+            dir.len(),
         ));
         if dir.is_empty() {
             pyi_content.push_str("\nfrom . import reflect as reflect\n");
@@ -496,7 +630,7 @@ fn to_source_code_internal(
         );
         out.insert(
             PathBuf::from("_baml_codecs.py"),
-            native::render_codecs(ctx, &bodies, &names),
+            native::render_codecs(ctx, &bodies, &names, projected),
         );
         native::extend_public_surface(&mut out);
     } else {

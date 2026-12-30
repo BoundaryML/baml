@@ -832,3 +832,351 @@ destination = "gen"
         String::from_utf8_lossy(&cgo.stderr)
     );
 }
+
+#[test]
+fn bridge3_go_generics_and_interfaces_e2e() {
+    let Some(go) = find_go_binary() else {
+        eprintln!("skipping bridge3_go_generics_and_interfaces_e2e: Go >= 1.25 not found");
+        return;
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_go_gi"
+version = "0.1.0"
+
+[bridge.go]
+language = "go"
+backend = "native"
+naming_convention = "language"
+sdk_import_path = "baml.local/bridge3gi/baml_sdk"
+destination = "gen"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("baml_src/main.baml"),
+        r#"
+class Box<T> {
+  value: T
+  tag: string
+}
+
+class Team {
+  name: string
+}
+
+interface Named {
+  name: string
+  function label(self) -> string throws never
+}
+
+class Person {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+}
+
+class Company {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+function make_int_box(v: int) -> Box<int> {
+  Box { value: v, tag: "int" }
+}
+
+function unbox_int(b: Box<int>) -> int {
+  b.value
+}
+
+function make_team_box(t: Team) -> Box<Team> {
+  Box { value: t, tag: "team" }
+}
+
+function as_named_person(p: Person) -> Named {
+  p
+}
+
+function as_named_company(c: Company) -> Named {
+  c
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}
+"#,
+    )
+    .unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mod_dir = root.join("gen");
+    fs::write(
+        mod_dir.join("go.mod"),
+        "module baml.local/bridge3gi\n\ngo 1.25.0\n\nrequire (\n\
+         \tgithub.com/ebitengine/purego v0.11.3\n\
+         \tgoogle.golang.org/protobuf v1.36.6\n)\n",
+    )
+    .unwrap();
+    let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
+    let mut sum = fs::read_to_string(sdk.join("go.sum")).unwrap();
+    sum.push_str(&fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap());
+    fs::write(mod_dir.join("go.sum"), sum).unwrap();
+    fs::write(
+        mod_dir.join("bridge3_gi_test.go"),
+        r#"package bridge3gitest
+
+import (
+	"context"
+	"testing"
+
+	sdk "baml.local/bridge3gi/baml_sdk"
+)
+
+func TestBridge3GoGenericsAndInterfaces(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Generic *BoxRef[int64, int64, int64] from BAML & host allocation via alloc_typed
+	bInt, err := sdk.MakeIntBox(ctx, 42)
+	if err != nil {
+		t.Fatalf("MakeIntBox: %v", err)
+	}
+	defer bInt.Close()
+	if v, err := bInt.Value(ctx); err != nil || v != 42 {
+		t.Fatalf("bInt.Value: %v, %v", v, err)
+	}
+	tagRef, err := bInt.Tag(ctx)
+	if err != nil {
+		t.Fatalf("bInt.Tag: %v", err)
+	}
+	if s, err := tagRef.Snapshot(ctx); err != nil || s != "int" {
+		t.Fatalf("bInt.Tag.Snapshot: %q, %v", s, err)
+	}
+	if err := bInt.SetValue(ctx, 99); err != nil {
+		t.Fatalf("bInt.SetValue: %v", err)
+	}
+	if v, err := sdk.UnboxInt(ctx, bInt); err != nil || v != 99 {
+		t.Fatalf("UnboxInt: %v, %v", v, err)
+	}
+
+	bHost, err := sdk.NewBoxRef(ctx, sdk.IntOps(), 7, sdk.Str("host"))
+	if err != nil {
+		t.Fatalf("NewBoxRef[int64]: %v", err)
+	}
+	defer bHost.Close()
+	if v, err := sdk.UnboxInt(ctx, bHost); err != nil || v != 7 {
+		t.Fatalf("UnboxInt(bHost): %v, %v", v, err)
+	}
+	bFromVal, err := sdk.BoxRefFromValue(ctx, sdk.IntOps(), sdk.Box[int64]{Value: 123, Tag: "val"})
+	if err != nil {
+		t.Fatalf("BoxRefFromValue: %v", err)
+	}
+	defer bFromVal.Close()
+	if v, err := sdk.UnboxInt(ctx, bFromVal); err != nil || v != 123 {
+		t.Fatalf("UnboxInt(bFromVal): %v, %v", v, err)
+	}
+	snap, err := bHost.Snapshot(ctx)
+	if err != nil || snap.Value != 7 || snap.Tag != "host" {
+		t.Fatalf("bHost.Snapshot: %+v, %v", snap, err)
+	}
+
+	// Generic *BoxRef[*TeamRef, TeamInput, Team] with live aliasing
+	team, err := sdk.NewTeamRef(ctx, sdk.Str("Core"))
+	if err != nil {
+		t.Fatalf("NewTeamRef: %v", err)
+	}
+	defer team.Close()
+	bTeam, err := sdk.MakeTeamBox(ctx, team)
+	if err != nil {
+		t.Fatalf("MakeTeamBox: %v", err)
+	}
+	defer bTeam.Close()
+	innerTeam, err := bTeam.Value(ctx)
+	if err != nil || innerTeam != team || !innerTeam.Equal(team) {
+		t.Fatalf("bTeam.Value aliasing failed: %v, %v", innerTeam, err)
+	}
+	if err := innerTeam.SetName(ctx, sdk.Str("Platform")); err != nil {
+		t.Fatalf("innerTeam.SetName: %v", err)
+	}
+	teamNameRef, err := team.Name(ctx)
+	if err != nil {
+		t.Fatalf("team.Name: %v", err)
+	}
+	if s, err := teamNameRef.Snapshot(ctx); err != nil || s != "Platform" {
+		t.Fatalf("team.Name.Snapshot: %q, %v", s, err)
+	}
+	bTeamHost, err := sdk.BoxOf(sdk.TeamRefOps()).New(ctx, team, sdk.Str("host-team"))
+	if err != nil {
+		t.Fatalf("NewBoxRef[*TeamRef]: %v", err)
+	}
+	defer bTeamHost.Close()
+	if v, err := bTeamHost.Value(ctx); err != nil || v != team {
+		t.Fatalf("bTeamHost.Value: %v, %v", v, err)
+	}
+
+	// 2. Interface *NamedRef across Person (slot 0) and Company (slot 1)
+	p, err := sdk.NewPersonRef(ctx, sdk.Str("Alice"), 30)
+	if err != nil {
+		t.Fatalf("NewPersonRef: %v", err)
+	}
+	defer p.Close()
+	c, err := sdk.NewCompanyRef(ctx, 7, sdk.Str("Acme"))
+	if err != nil {
+		t.Fatalf("NewCompanyRef: %v", err)
+	}
+	defer c.Close()
+	np, err := sdk.AsNamedPerson(ctx, p)
+	if err != nil {
+		t.Fatalf("AsNamedPerson: %v", err)
+	}
+	nc, err := sdk.AsNamedCompany(ctx, c)
+	if err != nil {
+		t.Fatalf("AsNamedCompany: %v", err)
+	}
+
+	npNameRef, err := np.Name(ctx)
+	if err != nil {
+		t.Fatalf("np.Name: %v", err)
+	}
+	if s, err := npNameRef.Snapshot(ctx); err != nil || s != "Alice" {
+		t.Fatalf("np.Name: %q, %v", s, err)
+	}
+	ncNameRef, err := nc.Name(ctx)
+	if err != nil {
+		t.Fatalf("nc.Name: %v", err)
+	}
+	if s, err := ncNameRef.Snapshot(ctx); err != nil || s != "Acme" {
+		t.Fatalf("nc.Name: %q, %v", s, err)
+	}
+
+	// Live mutation through *NamedRef updates concrete handle in place!
+	if err := np.SetName(ctx, sdk.Str("Alicia")); err != nil {
+		t.Fatalf("np.SetName: %v", err)
+	}
+	if err := nc.SetName(ctx, sdk.Str("Boundary")); err != nil {
+		t.Fatalf("nc.SetName: %v", err)
+	}
+	pNameRef, _ := p.Name(ctx)
+	if s, _ := pNameRef.Snapshot(ctx); s != "Alicia" {
+		t.Fatalf("p.Name after np.SetName: %q", s)
+	}
+	cNameRef, _ := c.Name(ctx)
+	if s, _ := cNameRef.Snapshot(ctx); s != "Boundary" {
+		t.Fatalf("c.Name after nc.SetName: %q", s)
+	}
+
+	// Dynamic interface method dispatch on *NamedRef AND passing *NamedRef / *PersonRef to BAML
+	npLbl, err := np.Label(ctx)
+	if err != nil {
+		t.Fatalf("np.Label: %v", err)
+	}
+	if s, _ := npLbl.Snapshot(ctx); s != "person:Alicia" {
+		t.Fatalf("np.Label: %q", s)
+	}
+	ncLbl, err := nc.Label(ctx)
+	if err != nil {
+		t.Fatalf("nc.Label: %v", err)
+	}
+	if s, _ := ncLbl.Snapshot(ctx); s != "company:Boundary" {
+		t.Fatalf("nc.Label: %q", s)
+	}
+	if r, err := sdk.ReadNamedLabel(ctx, np); err != nil {
+		t.Fatalf("ReadNamedLabel(np): %v", err)
+	} else if s, _ := r.Snapshot(ctx); s != "person:Alicia" {
+		t.Fatalf("ReadNamedLabel(np): %q", s)
+	}
+	if r, err := sdk.ReadNamedLabel(ctx, nc); err != nil {
+		t.Fatalf("ReadNamedLabel(nc): %v", err)
+	} else if s, _ := r.Snapshot(ctx); s != "company:Boundary" {
+		t.Fatalf("ReadNamedLabel(nc): %q", s)
+	}
+	if r, err := sdk.ReadNamedLabel(ctx, p); err != nil {
+		t.Fatalf("ReadNamedLabel(p): %v", err)
+	} else if s, _ := r.Snapshot(ctx); s != "person:Alicia" {
+		t.Fatalf("ReadNamedLabel(p): %q", s)
+	}
+
+	// Checked downcast back to concrete handle
+	dp, ok, err := np.AsPerson(ctx)
+	if err != nil || !ok || dp != p {
+		t.Fatalf("np.AsPerson: dp=%v ok=%v err=%v", dp, ok, err)
+	}
+	if _, ok, err := np.AsCompany(ctx); err != nil || ok {
+		t.Fatalf("np.AsCompany expected false, got ok=%v err=%v", ok, err)
+	}
+	dc, ok, err := nc.AsCompany(ctx)
+	if err != nil || !ok || dc != c {
+		t.Fatalf("nc.AsCompany: dc=%v ok=%v err=%v", dc, ok, err)
+	}
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. go vet ./...
+    let vet = Command::new(&go)
+        .current_dir(&mod_dir)
+        .args(["vet", "./..."])
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("run go vet");
+    assert!(
+        vet.status.success(),
+        "go vet ./... failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&vet.stdout),
+        String::from_utf8_lossy(&vet.stderr)
+    );
+
+    // 2. go test -race -v (purego)
+    let race = Command::new(&go)
+        .current_dir(&mod_dir)
+        .args(["test", "-race", "-count=1", "-v", "."])
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("run go test -race");
+    assert!(
+        race.status.success(),
+        "go test -race (purego) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&race.stdout),
+        String::from_utf8_lossy(&race.stderr)
+    );
+
+    // 3. go test -tags bamllib_cgo -v (cgo)
+    let cgo = Command::new(&go)
+        .current_dir(&mod_dir)
+        .args(["test", "-tags", "bamllib_cgo", "-count=1", "-v", "."])
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("run go test -tags bamllib_cgo");
+    assert!(
+        cgo.status.success(),
+        "go test (cgo) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&cgo.stdout),
+        String::from_utf8_lossy(&cgo.stderr)
+    );
+}

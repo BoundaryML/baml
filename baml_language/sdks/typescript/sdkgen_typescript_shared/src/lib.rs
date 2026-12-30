@@ -39,17 +39,100 @@ use crate::{
     routing::{LeafPath, route},
 };
 
-fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
+fn render_interface_tokens(
+    tokens: impl Iterator<Item = Name>,
+    pool: &SymbolPool,
+    is_native: bool,
+    client_mode: ClientMode,
+    runtime_spec: &str,
+    existing: &str,
+) -> String {
     let mut out = String::new();
+    let mut body = String::new();
+    let mut needs_iface_import = false;
     for name in tokens {
         let bare = name.name();
         let fqn = name.render_dotted(false);
         let _ = writeln!(
-            out,
+            body,
             "\n/** Erased runtime token for BAML interface `{fqn}`. */\nexport const {bare} = Object.freeze({{ __baml_interface_fqn__: {} }} as const);",
             ts_string(&fqn),
         );
+        if is_native
+            && let Some(baml_sdkgen_types::Symbol::Interface(iface)) = pool.get(&name)
+            && iface.generic_params.is_empty()
+            && iface.associated_types.is_empty()
+        {
+            needs_iface_import = true;
+            let ref_name = format!("{bare}Ref");
+            let qn = baml_sdkgen_types::describe_name(&name);
+            let _ = writeln!(body, "\nexport class {ref_name} extends _InterfaceRef {{");
+            let _ = writeln!(body, "  static override $bamlQn = {};", ts_string(&qn));
+            for field in &iface.fields {
+                let fname = field.name.as_str();
+                let _ = writeln!(body, "  get {fname}(): any {{");
+                let _ = writeln!(
+                    body,
+                    "    return this._fieldGetByName({});",
+                    ts_string(fname)
+                );
+                let _ = writeln!(body, "  }}");
+                let _ = writeln!(body, "  set {fname}(value: any) {{");
+                let _ = writeln!(
+                    body,
+                    "    this._fieldSetByName({}, value);",
+                    ts_string(fname)
+                );
+                let _ = writeln!(body, "  }}");
+            }
+            for method in &iface.methods {
+                if !method.is_instance || !method.function.generic_params.is_empty() {
+                    continue;
+                }
+                let mname = method.function.name.as_str();
+                let params: Vec<String> = method
+                    .function
+                    .arguments
+                    .iter()
+                    .map(|a| format!("{}: any", a.name.as_str()))
+                    .collect();
+                let args: Vec<&str> = method
+                    .function
+                    .arguments
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect();
+                match client_mode {
+                    ClientMode::Async => {
+                        let _ = writeln!(
+                            body,
+                            "  async {mname}({}): Promise<any> {{\n    return this._callIfaceMethod({}, [{}], true);\n  }}",
+                            params.join(", "),
+                            ts_string(mname),
+                            args.join(", "),
+                        );
+                    }
+                    ClientMode::Sync => {
+                        let _ = writeln!(
+                            body,
+                            "  {mname}({}): any {{\n    return this._callIfaceMethod({}, [{}], false);\n  }}",
+                            params.join(", "),
+                            ts_string(mname),
+                            args.join(", "),
+                        );
+                    }
+                }
+            }
+            body.push_str("}\n");
+        }
     }
+    if needs_iface_import && !existing.contains("InterfaceRef as _InterfaceRef") {
+        let _ = writeln!(
+            out,
+            "\nimport {{ InterfaceRef as _InterfaceRef }} from \"{runtime_spec}\";"
+        );
+    }
+    out.push_str(&body);
     out
 }
 
@@ -222,8 +305,14 @@ pub fn generate(
         let is_root = dir.is_empty();
         let runtime_spec = runtime_import.ts_specifier(dir.len());
 
-        let mut content =
-            render_index_ts_with(body, &kids, is_root, &runtime_spec, pool, native.as_ref());
+        let mut content = render_index_ts_with(
+            body,
+            &kids,
+            is_root,
+            &runtime_spec,
+            projected,
+            native.as_ref(),
+        );
         if dir == &["vendor", "trace"] {
             let _ = write!(
                 content,
@@ -241,6 +330,11 @@ pub fn generate(
                 .iter()
                 .filter(|name| route(name) == leaf_path)
                 .cloned(),
+            projected,
+            native.is_some(),
+            config.client_mode,
+            &runtime_import.ts_specifier(dir.len()),
+            &content,
         ));
         out.insert(init_ts_path(dir), content);
     }
@@ -281,7 +375,7 @@ pub fn generate(
         );
         out.insert(
             PathBuf::from("_baml_codecs.ts"),
-            native::render_codecs(ctx, &bodies),
+            native::render_codecs(ctx, &bodies, projected, &interface_tokens),
         );
     }
 

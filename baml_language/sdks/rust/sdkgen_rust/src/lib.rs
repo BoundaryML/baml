@@ -252,6 +252,7 @@ pub fn to_source_code_for_backend(
     // `T.Item` is typed where this SDK can (`projections`); every other
     // projection reads as `unknown`.
     let native_backend = backend == Backend::Native;
+    let original_pool = pool;
     let mut view = projections::rust_view(pool);
     // Natively, the methods of interface implementations that are plain
     // methods of their class (`reader.next()`).
@@ -278,6 +279,15 @@ pub fn to_source_code_for_backend(
         analysis.impl_library_names = interface_methods.library_names;
         analysis.hidden_methods = interface_methods.hidden;
         analysis.interface_traits = interface_methods.traits;
+        let pub_ifaces = baml_sdkgen_types::public_interface_tokens(original_pool);
+        for name in pub_ifaces {
+            if let Some(Symbol::Interface(iface)) = original_pool.get(&name)
+                && iface.generic_params.is_empty()
+                && iface.associated_types.is_empty()
+            {
+                analysis.interface_refs.insert(name, iface.clone());
+            }
+        }
     }
     let analysis = analysis;
     let union_registry = unions::collect(pool, &analysis);
@@ -421,6 +431,30 @@ pub fn to_source_code_for_backend(
                     rank: 0,
                     source_file_path: interface.origin.source_file_path.clone(),
                     span_start: interface.origin.span_start,
+                    tokens,
+                });
+            }
+        }
+    }
+
+    // Bridge3 non-generic interface handle structs (`NamedRef`).
+    if native_backend {
+        for (name, iface) in &analysis.interface_refs {
+            let leaf = bridge3::interface_ref_leaf(name);
+            let ctx = translate_ty::TyCtx {
+                analysis: &analysis,
+                unions: &union_registry,
+                leaf: &leaf,
+                fallback_leaves: &[],
+                boxing_for: None,
+                generic_params: &[],
+            };
+            let tokens = bridge3::emit_interface_ref(name, iface, &ctx);
+            if !tokens.is_empty() {
+                leaves.entry(leaf).or_default().push(LeafItem {
+                    rank: 0,
+                    source_file_path: iface.origin.source_file_path.clone(),
+                    span_start: iface.origin.span_start,
                     tokens,
                 });
             }

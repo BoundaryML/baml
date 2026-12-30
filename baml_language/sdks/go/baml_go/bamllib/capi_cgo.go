@@ -29,6 +29,8 @@ typedef int32_t (*out5_fn)(uint64_t, uint8_t *, size_t, size_t *, uint64_t *);
 typedef int32_t (*out6_fn)(uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint64_t *);
 typedef int32_t (*field_get_fn)(uint64_t, uint32_t, uint32_t, uint8_t *, size_t, size_t *, uint64_t *);
 typedef int32_t (*field_set_fn)(uint64_t, uint32_t, uint32_t, const uint8_t *, size_t);
+typedef int32_t (*field_get_by_name_fn)(uint64_t, const uint8_t *, size_t, uint8_t *, size_t, size_t *, uint64_t *);
+typedef int32_t (*field_set_by_name_fn)(uint64_t, const uint8_t *, size_t, const uint8_t *, size_t);
 typedef int32_t (*u64_out_fn)(uint64_t, uint64_t *);
 typedef int32_t (*u32_out_fn)(uint64_t, uint32_t *);
 typedef int32_t (*u8_out_fn)(uint64_t, uint8_t *);
@@ -64,6 +66,8 @@ static int32_t bl_out5(void *f, uint64_t h, uint8_t *o, size_t c, size_t *l, uin
 static int32_t bl_out6(void *f, uint64_t h, uint64_t i, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((out6_fn)f)(h, i, o, c, l, t); }
 static int32_t bl_field_get(void *f, uint64_t h, uint32_t tid, uint32_t idx, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((field_get_fn)f)(h, tid, idx, o, c, l, t); }
 static int32_t bl_field_set(void *f, uint64_t h, uint32_t tid, uint32_t idx, const uint8_t *b, size_t n) { return ((field_set_fn)f)(h, tid, idx, b, n); }
+static int32_t bl_field_get_by_name(void *f, uint64_t h, const uint8_t *nm, size_t nl, uint8_t *o, size_t c, size_t *l, uint64_t *t) { return ((field_get_by_name_fn)f)(h, nm, nl, o, c, l, t); }
+static int32_t bl_field_set_by_name(void *f, uint64_t h, const uint8_t *nm, size_t nl, const uint8_t *b, size_t n) { return ((field_set_by_name_fn)f)(h, nm, nl, b, n); }
 static int32_t bl_u64_out(void *f, uint64_t h, uint64_t *o) { return ((u64_out_fn)f)(h, o); }
 static int32_t bl_u32_out(void *f, uint64_t h, uint32_t *o) { return ((u32_out_fn)f)(h, o); }
 static int32_t bl_u8_out(void *f, uint64_t h, uint8_t *o) { return ((u8_out_fn)f)(h, o); }
@@ -343,6 +347,25 @@ func (a *cgoAPI) fieldSet(handle uint64, expectedTypeID, fieldIdx uint32, b *opB
 	return int32(C.bl_field_set(a.b3[b3FieldSet], C.uint64_t(handle), C.uint32_t(expectedTypeID), C.uint32_t(fieldIdx), bytesPtr(b.inA), C.size_t(len(b.inA))))
 }
 
+func (a *cgoAPI) fieldGetByName(handle uint64, b *opBuf) int32 {
+	if a.b3[b3FieldGetByName] == nil {
+		return rcErrInvalidOperation
+	}
+	var l C.size_t
+	var tid C.uint64_t
+	rc := int32(C.bl_field_get_by_name(a.b3[b3FieldGetByName], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), bytesPtr(b.out), C.size_t(len(b.out)), &l, &tid))
+	b.outLen = uintptr(l)
+	b.outTakeID = uint64(tid)
+	return rc
+}
+
+func (a *cgoAPI) fieldSetByName(handle uint64, b *opBuf) int32 {
+	if a.b3[b3FieldSetByName] == nil {
+		return rcErrInvalidOperation
+	}
+	return int32(C.bl_field_set_by_name(a.b3[b3FieldSetByName], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), bytesPtr(b.inB), C.size_t(len(b.inB))))
+}
+
 func (a *cgoAPI) listLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3ListLen, handle, b) }
 func (a *cgoAPI) listGet(handle, index uint64, b *opBuf) int32 {
 	return a.callOut6(b3ListGet, handle, index, b)
@@ -471,7 +494,9 @@ func (a *cgoAPI) bytesWriteAt(handle, offset uint64, b *opBuf) int32 {
 	return int32(C.bl_u64_u64_in(a.b3[b3BytesWriteAt], C.uint64_t(handle), C.uint64_t(offset), bytesPtr(b.inA), C.size_t(len(b.inA))))
 }
 
-func (a *cgoAPI) stringLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3StringLen, handle, b) }
+func (a *cgoAPI) stringLen(handle uint64, b *opBuf) int32 {
+	return a.callU64Out(b3StringLen, handle, b)
+}
 func (a *cgoAPI) stringReadUTF8(handle uint64, b *opBuf) int32 {
 	return a.callOut5(b3StringReadUTF8, handle, b)
 }
@@ -512,7 +537,9 @@ func (a *cgoAPI) handleRetain(handle uint64) int32 {
 	return int32(C.bl_release(a.b3[b3HandleRetain], C.uint64_t(handle)))
 }
 
-func (a *cgoAPI) handleKind(handle uint64, b *opBuf) int32 { return a.callU8Out(b3HandleKind, handle, b) }
+func (a *cgoAPI) handleKind(handle uint64, b *opBuf) int32 {
+	return a.callU8Out(b3HandleKind, handle, b)
+}
 
 func (a *cgoAPI) handleTypeID(handle uint64, b *opBuf) int32 {
 	if a.b3[b3HandleTypeID] == nil {

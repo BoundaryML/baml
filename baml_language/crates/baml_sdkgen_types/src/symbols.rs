@@ -83,6 +83,8 @@ pub struct Interface {
     pub self_param: baml_base::Name,
     /// Direct interfaces that this interface `requires`, with their generic arguments.
     pub requires: Vec<InterfaceRequirement>,
+    /// Declared interface fields in declaration order (e.g. `name: string`).
+    pub fields: Vec<ClassProperty>,
     /// Its methods, required and default, in declaration order; their
     /// signatures over `self_param` and `generic_params`.
     pub methods: Vec<InterfaceMethod>,
@@ -936,6 +938,7 @@ mod tests {
                 associated_types: Vec::new(),
                 self_param: "Self".into(),
                 requires: Vec::new(),
+                fields: Vec::new(),
                 methods: vec![InterfaceMethod {
                     function: make_fn("label"),
                     is_instance: true,
@@ -971,6 +974,7 @@ mod tests {
                     name: parent_name.clone(),
                     args: vec![Ty::Int],
                 }],
+                fields: Vec::new(),
                 methods: vec![InterfaceMethod {
                     function: make_fn("label"),
                     is_instance: true,

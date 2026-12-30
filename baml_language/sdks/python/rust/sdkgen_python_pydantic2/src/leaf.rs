@@ -1540,13 +1540,11 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
 
 /// Whether `c` gets a Bridge3 companion `FooRef` handle class on the native back end.
 fn has_class_ref(c: &crate::emit::class::PyClass, is_native: bool) -> bool {
-    is_native
-        && c.generic_params.is_empty()
-        && matches!(c.body, PyClassBody::Fields(_))
-        && media_reexport_rust_name(c).is_none()
+    is_native && matches!(c.body, PyClassBody::Fields(_)) && media_reexport_rust_name(c).is_none()
 }
 
-/// Renders `class FooRef(_baml_rt.BamlRef):` right after `class Foo` in `.py`.
+/// Renders `class FooRef(_baml_rt.BamlRef):` (or `(_baml_rt.BamlRef, typing.Generic[T]):`)
+/// right after `class Foo` in `.py`.
 fn render_class_ref_py(
     out: &mut String,
     c: &crate::emit::class::PyClass,
@@ -1555,9 +1553,37 @@ fn render_class_ref_py(
     let ref_name = format!("{}Ref", c.py_name);
     let qn = baml_sdkgen_types::describe_name(&c.source);
     let props = c.properties();
-    let _ = writeln!(out, "\nclass {ref_name}(_baml_rt.BamlRef):");
+    if c.generic_params.is_empty() {
+        let _ = writeln!(out, "\nclass {ref_name}(_baml_rt.BamlRef):");
+    } else {
+        let _ = writeln!(
+            out,
+            "\nclass {ref_name}(_baml_rt.BamlRef, typing.Generic[{}]):",
+            c.generic_params.join(", ")
+        );
+    }
     let _ = writeln!(out, "    _baml_qn = {}", py_string(&qn));
     let _ = writeln!(out, "    _baml_value_cls = {}", c.py_name);
+    if !c.generic_params.is_empty() {
+        let _ = writeln!(out, "    _baml_type_params = {}", c.generic_params.len());
+        let init_fields: Vec<String> = props
+            .iter()
+            .map(|p| {
+                format!(
+                    "({}, {}, {})",
+                    py_string(&p.name),
+                    py_string(&p.wire_name),
+                    if p.nullable { "True" } else { "False" }
+                )
+            })
+            .collect();
+        let trailing = if init_fields.len() == 1 { "," } else { "" };
+        let _ = writeln!(
+            out,
+            "    _baml_init_fields = ({}{trailing})",
+            init_fields.join(", ")
+        );
+    }
 
     // Constructor `__new__(cls, f1, f2=None, ...)` -> allocates via `baml_lib_alloc`.
     // Only trailing nullable fields get `=None` so Python parameter ordering stays valid.
@@ -1574,11 +1600,18 @@ fn render_class_ref_py(
         map_entries.push(format!("{}: {}", py_string(&prop.wire_name), prop.name));
     }
     let _ = writeln!(out, "    def __new__({}):", init_params.join(", "));
-    let _ = writeln!(
-        out,
-        "        return cls._alloc_from_mapping({{{}}})",
-        map_entries.join(", ")
-    );
+    if c.generic_params.is_empty() {
+        let _ = writeln!(
+            out,
+            "        return cls._alloc_from_mapping({{{}}})",
+            map_entries.join(", ")
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "        raise TypeError(\"generic handle `{ref_name}` requires type arguments, e.g. `{ref_name}[int](...)\")"
+        );
+    }
 
     // Field `@property` getters and setters (skipping any colliding with method names).
     let method_names: BTreeSet<&str> = c
@@ -1618,7 +1651,16 @@ fn render_class_ref_py(
 fn render_class_ref_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
     let ref_name = format!("{}Ref", c.py_name);
     let props = c.properties();
-    let _ = writeln!(out, "\nclass {ref_name}(_BamlRef):");
+    let (bases, type_suffix) = if c.generic_params.is_empty() {
+        ("_BamlRef".to_string(), String::new())
+    } else {
+        let params = c.generic_params.join(", ");
+        (
+            format!("_BamlRef, typing.Generic[{params}]"),
+            format!("[{params}]"),
+        )
+    };
+    let _ = writeln!(out, "\nclass {ref_name}({bases}):");
     let last_required = props.iter().rposition(|p| !p.nullable);
     let mut init_params = vec!["self".to_string()];
     for (idx, prop) in props.iter().enumerate() {
@@ -1638,11 +1680,18 @@ fn render_class_ref_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: 
     let _ = writeln!(out, "    @classmethod");
     let _ = writeln!(
         out,
-        "    def from_value(cls, value: {}) -> {ref_name}: ...",
+        "    def from_value(cls, value: {}{type_suffix}) -> {ref_name}{type_suffix}: ...",
         c.py_name
     );
-    let _ = writeln!(out, "    def snapshot(self) -> {}: ...", c.py_name);
-    let _ = writeln!(out, "    def downgrade(self) -> _WeakRef[{ref_name}]: ...");
+    let _ = writeln!(
+        out,
+        "    def snapshot(self) -> {}{type_suffix}: ...",
+        c.py_name
+    );
+    let _ = writeln!(
+        out,
+        "    def downgrade(self) -> _WeakRef[{ref_name}{type_suffix}]: ..."
+    );
     let _ = writeln!(out, "    def release(self) -> None: ...");
 
     let method_names: BTreeSet<&str> = c

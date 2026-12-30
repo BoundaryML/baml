@@ -242,6 +242,36 @@ func (l *Library) FieldSet(ctx context.Context, h *Handle, expectedTypeID, field
 	return nil
 }
 
+// FieldGetByName reads a field by name dynamically on class instance h.
+func (l *Library) FieldGetByName(ctx context.Context, h *Handle, fieldName string) ([]byte, error) {
+	if err := checkContextAndPin(ctx, h, "field_get_by_name"); err != nil {
+		return nil, err
+	}
+	defer h.unpin()
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = []byte(fieldName)
+	rc := l.api.fieldGetByName(h.id, ob)
+	return l.finishOut("field_get_by_name", rc, ob)
+}
+
+// FieldSetByName writes a field by name dynamically on class instance h.
+func (l *Library) FieldSetByName(ctx context.Context, h *Handle, fieldName string, val []byte) error {
+	if err := checkContextAndPin(ctx, h, "field_set_by_name"); err != nil {
+		return err
+	}
+	defer h.unpin()
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = []byte(fieldName)
+	ob.inB = val
+	rc := l.api.fieldSetByName(h.id, ob)
+	if rc != rcOK {
+		return l.handleError("field_set_by_name", rc)
+	}
+	return nil
+}
+
 // RawFieldGet invokes baml_lib_field_get directly on a raw handle id (used by
 // stale-handle tests to observe rc == 5 directly).
 func (l *Library) RawFieldGet(rawID uint64, expectedTypeID, fieldIdx uint32) int32 {

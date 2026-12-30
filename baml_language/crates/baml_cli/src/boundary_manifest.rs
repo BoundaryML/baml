@@ -1310,6 +1310,64 @@ fn realized_json(linked: &LinkedMirProgram, t: &RealizedTy) -> Json {
     }
 }
 
+fn runtime_ty_json(linked: &LinkedMirProgram, t: &RuntimeTy) -> Json {
+    let all = |ts: &[RuntimeTy]| {
+        ts.iter()
+            .map(|t| runtime_ty_json(linked, t))
+            .collect::<Vec<_>>()
+    };
+    let named = |k: &str, id: TypeDefId| {
+        let (pkg, td) = linked.type_def(id);
+        json!({
+            "k": k,
+            "p": linked.package(*pkg).display_name.as_str(),
+            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
+            "n": td.name.as_str(),
+        })
+    };
+    match t {
+        RuntimeTy::Null => json!({"k": "null"}),
+        RuntimeTy::Bool => json!({"k": "bool"}),
+        RuntimeTy::Int => json!({"k": "int"}),
+        RuntimeTy::Float => json!({"k": "float"}),
+        RuntimeTy::String => json!({"k": "string"}),
+        RuntimeTy::Uint8Array => json!({"k": "bytes"}),
+        RuntimeTy::Bigint => json!({"k": "bigint"}),
+        RuntimeTy::Unknown => json!({"k": "unknown"}),
+        RuntimeTy::Never => json!({"k": "never"}),
+        RuntimeTy::Type => json!({"k": "type"}),
+        RuntimeTy::Literal(lit, _) => match lit {
+            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
+            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
+            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
+            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
+            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        },
+        RuntimeTy::Class(id, args) => {
+            let mut j = named("class", *id);
+            j["args"] = json!(all(args));
+            j
+        }
+        RuntimeTy::Enum(id) => named("enum", *id),
+        RuntimeTy::EnumVariant(id, v) => {
+            let mut j = named("variant", *id);
+            j["v"] = json!(v.as_str());
+            j
+        }
+        RuntimeTy::Interface(id, _, _) => named("iface", *id),
+        RuntimeTy::List(i) => json!({"k": "list", "of": runtime_ty_json(linked, i)}),
+        RuntimeTy::Map { key, value } => json!({
+            "k": "map",
+            "key": runtime_ty_json(linked, key),
+            "value": runtime_ty_json(linked, value),
+        }),
+        RuntimeTy::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
+        RuntimeTy::Union(ts) => json!({"k": "union", "members": all(ts)}),
+        RuntimeTy::TypeAlias(id) => named("alias", *id),
+        _ => json!({"k": "erased"}),
+    }
+}
+
 /// Whether a signature or field type names a recursive alias.
 fn mentions_alias(t: &TyTemplate) -> bool {
     match t {
@@ -1651,11 +1709,38 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
             }))
         })
         .collect();
+    // Interface fields (the run-time `InterfaceObject` only stores `field_count`).
+    let interfaces: Vec<Json> = linked
+        .type_defs
+        .iter()
+        .filter_map(|(pkg, td)| {
+            let LocalTypeDecl::Interface(iface) = &td.decl else {
+                return None;
+            };
+            if iface.fields.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "p": linked.package(*pkg).display_name.as_str(),
+                "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
+                "n": td.name.as_str(),
+                "fields": iface
+                    .fields
+                    .iter()
+                    .map(|f| json!({
+                        "name": f.name.as_str(),
+                        "type": runtime_ty_json(linked, &f.ty),
+                    }))
+                    .collect::<Vec<_>>(),
+            }))
+        })
+        .collect();
     json!({
         "version": 2,
         "root_package": plan.root_package,
         "functions": functions,
         "generic_classes": generic_classes,
+        "interfaces": interfaces,
         "aliases": aliases,
         "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
         "coverage": {

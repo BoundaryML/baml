@@ -76,6 +76,8 @@ export interface NativeLib {
   repr?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   fieldGet?: (handle: bigint, expectedTypeId: number, fieldIdx: number, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   fieldSet?: (handle: bigint, expectedTypeId: number, fieldIdx: number, bytes: Uint8Array, len: number) => number;
+  fieldGetByName?: (handle: bigint, name: Uint8Array, nameLen: number, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  fieldSetByName?: (handle: bigint, name: Uint8Array, nameLen: number, bytes: Uint8Array, len: number) => number;
   listLen?: (handle: bigint, outLen: Buffer) => number;
   listGet?: (handle: bigint, index: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   listSet?: (handle: bigint, index: bigint, bytes: Uint8Array, len: number) => number;
@@ -202,6 +204,8 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   const repr = opt("int32 baml_lib_repr(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
   const fieldGet = opt("int32 baml_lib_field_get(uint64 handle, uint32 expectedTypeId, uint32 fieldIdx, void *out, size_t cap, void *outLen, void *outTakeId)");
   const fieldSet = opt("int32 baml_lib_field_set(uint64 handle, uint32 expectedTypeId, uint32 fieldIdx, void *bytes, size_t len)");
+  const fieldGetByName = opt("int32 baml_lib_field_get_by_name(uint64 handle, void *name, size_t nameLen, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const fieldSetByName = opt("int32 baml_lib_field_set_by_name(uint64 handle, void *name, size_t nameLen, void *bytes, size_t len)");
   const listLen = opt("int32 baml_lib_list_len(uint64 handle, void *outLen)");
   const listGet = opt("int32 baml_lib_list_get(uint64 handle, uint64 index, void *out, size_t cap, void *outLen, void *outTakeId)");
   const listSet = opt("int32 baml_lib_list_set(uint64 handle, uint64 index, void *bytes, size_t len)");
@@ -323,6 +327,8 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     repr,
     fieldGet,
     fieldSet,
+    fieldGetByName,
+    fieldSetByName,
     listLen,
     listGet,
     listSet,

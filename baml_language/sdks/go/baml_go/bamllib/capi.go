@@ -306,6 +306,8 @@ type capi interface {
 	snapshot(handle uint64, b *opBuf) int32
 	fieldGet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
 	fieldSet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
+	fieldGetByName(handle uint64, b *opBuf) int32
+	fieldSetByName(handle uint64, b *opBuf) int32
 	listLen(handle uint64, b *opBuf) int32
 	listGet(handle, index uint64, b *opBuf) int32
 	listSet(handle, index uint64, b *opBuf) int32
@@ -384,6 +386,8 @@ var bridge3SymbolNames = [...]string{
 	"baml_lib_snapshot",
 	"baml_lib_field_get",
 	"baml_lib_field_set",
+	"baml_lib_field_get_by_name",
+	"baml_lib_field_set_by_name",
 	"baml_lib_list_len",
 	"baml_lib_list_get",
 	"baml_lib_list_set",
@@ -430,6 +434,8 @@ const (
 	b3Snapshot
 	b3FieldGet
 	b3FieldSet
+	b3FieldGetByName
+	b3FieldSetByName
 	b3ListLen
 	b3ListGet
 	b3ListSet

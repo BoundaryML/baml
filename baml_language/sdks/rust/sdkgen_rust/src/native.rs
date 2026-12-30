@@ -373,6 +373,11 @@ fn check_in(
             }
             Ok(())
         }
+        Ty::Interface(name, args, _)
+            if args.is_empty() && analysis.interface_refs.contains_key(name) =>
+        {
+            Ok(())
+        }
         Ty::Interface(..) => Err(unsupported("interfaces")),
         // A type parameter of a generic function or class: the library
         // instantiates the function with the Rust type the caller gives it.
@@ -709,6 +714,9 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
                 out.push('?');
             }
         }
+        Ty::Interface(..) => {
+            out.push_str("unknown");
+        }
         other => {
             let _ = write!(out, "!{other}");
         }
@@ -1019,7 +1027,9 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 },
             }
         }
-        Ty::Future(..) => quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); },
+        Ty::Future(..) | Ty::Interface(..) => {
+            quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
+        }
         other => panic!("native back end: no encoder for `{other}` (checked before emitting)"),
     }
 }
@@ -1165,7 +1175,9 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
                 },
             }
         }
-        Ty::Future(..) => quote! { crate::baml_bridge::DecodeRef::decode_ref(__r)? },
+        Ty::Future(..) | Ty::Interface(..) => {
+            quote! { crate::baml_bridge::DecodeRef::decode_ref(__r)? }
+        }
         other => panic!("native back end: no decoder for `{other}` (checked before emitting)"),
     };
     // A class, enum or union reached through an alias that is boxed at
@@ -1346,7 +1358,7 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
                 },
             }
         }
-        Ty::Future(..) => {
+        Ty::Future(..) | Ty::Interface(..) => {
             quote! { crate::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
         other => panic!("native back end: no encoder for `{other}` (checked before emitting)"),

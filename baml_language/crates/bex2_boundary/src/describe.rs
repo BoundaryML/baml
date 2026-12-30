@@ -60,7 +60,15 @@ pub fn describe(program: &Program) -> Json {
                     j["variants"] = json!(variants);
                 }
                 TypeKind::Opaque => j["kind"] = json!("opaque"),
-                TypeKind::Interface => j["kind"] = json!("interface"),
+                TypeKind::Interface { fields } => {
+                    j["kind"] = json!("interface");
+                    if !fields.is_empty() {
+                        j["fields"] = fields
+                            .iter()
+                            .map(|f| json!({"name": f.name, "type": ty_json(program, &f.ty)}))
+                            .collect();
+                    }
+                }
                 TypeKind::HostValue => j["kind"] = json!("host_value"),
             }
             j

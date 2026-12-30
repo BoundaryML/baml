@@ -37,6 +37,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 import typing
 import weakref
 from collections.abc import Mapping
@@ -2701,6 +2702,8 @@ class _State:
         self._bind_opt_sym(lib, "baml_lib_repr", [u64, u8p, sz, psz, pu64], i32)
         self._bind_opt_sym(lib, "baml_lib_field_get", [u64, u32, u32, u8p, sz, psz, pu64], i32)
         self._bind_opt_sym(lib, "baml_lib_field_set", [u64, u32, u32, u8p, sz], i32)
+        self._bind_opt_sym(lib, "baml_lib_field_get_by_name", [u64, u8p, sz, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_field_set_by_name", [u64, u8p, sz, u8p, sz], i32)
         self._bind_opt_sym(lib, "baml_lib_list_len", [u64, pu64], i32)
         self._bind_opt_sym(lib, "baml_lib_list_get", [u64, u64, u8p, sz, psz, pu64], i32)
         self._bind_opt_sym(lib, "baml_lib_list_set", [u64, u64, u8p, sz], i32)
@@ -2853,6 +2856,9 @@ class _State:
         self._intern = weakref.WeakValueDictionary()
         self.ref_class_by_tid = {}
         self.ref_class_by_qn = {}
+        self.iface_ref_by_tid = {}
+        self.iface_ref_by_qn = {}
+        self.iface_methods = {}  # (iface_qn, class_qn, method_name) -> describe func dict
         self.func_param_types = []
         self.func_ref_decoders = []
         self.func_desc_by_fi = []
@@ -3021,6 +3027,38 @@ class _State:
                 ref_cls._baml_type_id = tid
                 ref_cls._baml_fields_desc = tuple(t.get("fields", ()))
                 ref_cls._baml_field_index = {fd["name"]: idx for idx, fd in enumerate(ref_cls._baml_fields_desc)}
+        # Bind Bridge3 InterfaceRef subclasses and dynamic interface method dispatch table.
+        self.iface_ref_by_tid = {}
+        self.iface_ref_by_qn = {}
+        iface_map = dict(getattr(c, "IFACE_REF_CLASSES", None) or {})
+        for qn, (mod_path, attr_name) in getattr(c, "IFACE_REF_PATHS", {}).items():
+            if qn in iface_map:
+                continue
+            try:
+                mod = _il.import_module(mod_path)
+                icls = getattr(mod, attr_name, None)
+                if icls is not None:
+                    iface_map[qn] = icls
+            except Exception:
+                pass
+        for qn, icls in iface_map.items():
+            t = by_name.get(qn)
+            if t is not None and t.get("kind") == "interface":
+                tid = t["id"]
+                self.iface_ref_by_tid[tid] = icls
+                self.iface_ref_by_qn[qn] = icls
+                icls._baml_type_id = tid
+                icls._baml_iface_fields = {fd["name"]: fd["type"] for fd in t.get("fields", ())}
+        self.iface_methods = {}
+        for f in self.describe["functions"]:
+            iface_d = f.get("interface")
+            cls_tid = f.get("class")
+            mname = f.get("method")
+            if isinstance(iface_d, dict) and cls_tid is not None and mname:
+                itid = iface_d.get("id")
+                if itid is not None and itid < len(self.types):
+                    iqn = self.types[itid]["qualified_name"]
+                    self.iface_methods[(iqn, cls_tid, mname)] = f
         self.func_desc_by_fi = [funcs.get(name) for name in c.FUNCS]
         self.func_param_types = [
             tuple(p["type"] for p in f["params"]) if f is not None else ()
@@ -3705,14 +3743,26 @@ class _State:
         if t is not None and t.get("kind") == "union":
             # Narrow union member by runtime kind / tid.
             t = self._narrow_union_member(t, kind, tid)
+        if t is not None and t.get("kind") == "interface":
+            iface_tid = t.get("id")
+            iface_cls = self.iface_ref_by_tid.get(iface_tid)
+            if iface_cls is not None:
+                return self.intern_proxy(
+                    hid,
+                    ("interface", iface_tid),
+                    lambda st, h, tk: iface_cls._from_iface_handle(st, h, tk, kind, tid, t),
+                )
         if kind == _HANDLE_KIND_INSTANCE:
             ref_cls = self.ref_class_by_tid.get(tid)
             if ref_cls is not None:
-                return self.intern_proxy(
+                proxy = self.intern_proxy(
                     hid,
                     ("instance", tid),
-                    lambda st, h, tk: ref_cls._from_handle(st, h, tk),
+                    lambda st, h, tk: ref_cls._from_handle(st, h, tk, t),
                 )
+                if t is not None and t.get("args") and not (proxy._baml_desc_ty and proxy._baml_desc_ty.get("args")):
+                    object.__setattr__(proxy, "_baml_desc_ty", t)
+                return proxy
             # Fallback for classes without a generated *Ref class (e.g. generic/opaque).
             if tid < len(self.types):
                 td = self.types[tid]
@@ -3883,7 +3933,7 @@ class _State:
 
     def _is_handle_bearing_desc(self, t):
         k = t.get("kind")
-        if k in ("list", "map", "bytes", "string", "bigint", "tuple"):
+        if k in ("list", "map", "bytes", "string", "bigint", "tuple", "interface"):
             return True
         if k == "class":
             tid = t.get("id")
@@ -3895,8 +3945,11 @@ class _State:
         if not isinstance(v, BamlRef):
             return False
         k = t.get("kind")
+        if k == "interface":
+            return True
         if k == "class":
-            return v._baml_kind == _HANDLE_KIND_INSTANCE and v._baml_type_id == t.get("id")
+            actual_tid = v._baml_inst_tid if isinstance(v, InterfaceRef) else v._baml_type_id
+            return v._baml_kind == _HANDLE_KIND_INSTANCE and actual_tid == t.get("id")
         if k == "list":
             return v._baml_kind == _HANDLE_KIND_LIST
         if k == "map":
@@ -4066,7 +4119,8 @@ class _State:
                 w += _U64p(any_handle(v, qn))
                 return
             if isinstance(v, BamlRef):
-                if v._baml_kind != _HANDLE_KIND_INSTANCE or v._baml_type_id != tid:
+                actual_tid = v._baml_inst_tid if isinstance(v, InterfaceRef) else v._baml_type_id
+                if v._baml_kind != _HANDLE_KIND_INSTANCE or actual_tid != tid:
                     bad_value(qn, v)
                 w.append(_VALUE_HANDLE)
                 w += _U64p(v._live(qn))
@@ -4076,7 +4130,7 @@ class _State:
                 if not isinstance(v, Mapping):
                     bad_value(host_cls.__name__, v)
             w.append(_VALUE_INLINE)
-            self.encode_class_fields_mixed(td, v, w)
+            self.encode_class_fields_mixed(td, v, w, t.get("args"))
             return
         if k == "future":
             if not isinstance(v, FutureRef):
@@ -4157,21 +4211,22 @@ class _State:
             return isinstance(v, tuple) and len(v) == len(m.get("items", ()))
         return False
 
-    def encode_class_fields_mixed(self, td, v, w):
+    def encode_class_fields_mixed(self, td, v, w, type_args=None):
         """Encodes all fields of class `td` from a Pydantic instance or Mapping in mixed mode."""
         fields = td.get("fields", ())
         if isinstance(v, Mapping):
             for fd in fields:
                 fname = fd["name"]
+                fdesc = _subst_desc_ty(fd["type"], type_args) if type_args else fd["type"]
                 if fname not in v:
-                    if fd["type"].get("kind") == "optional":
+                    if fdesc.get("kind") == "optional":
                         val = None
                     else:
                         missing_field(fname)
                 else:
                     val = v[fname]
                 try:
-                    self.encode_mixed(fd["type"], val, w)
+                    self.encode_mixed(fdesc, val, w)
                 except ArgError as e:
                     at_field(e, fname)
                     raise
@@ -4179,11 +4234,12 @@ class _State:
         py_names = _field_attr_names(type(v))
         for fd in fields:
             fname = fd["name"]
+            fdesc = _subst_desc_ty(fd["type"], type_args) if type_args else fd["type"]
             attr = py_names.get(fname, fname)
             if not hasattr(v, attr):
                 missing_field(fname)
             try:
-                self.encode_mixed(fd["type"], getattr(v, attr), w)
+                self.encode_mixed(fdesc, getattr(v, attr), w)
             except ArgError as e:
                 at_field(e, fname)
                 raise
@@ -6548,6 +6604,110 @@ _K = typing.TypeVar("_K")
 _V = typing.TypeVar("_V")
 
 
+def _subst_desc_ty(t, type_args):
+    """Substitutes `{"kind": "erased", "type_param": i}` with `type_args[i]`."""
+    if not type_args or not isinstance(t, dict):
+        return t
+    k = t.get("kind")
+    if k == "erased" and "type_param" in t:
+        idx = t["type_param"]
+        if 0 <= idx < len(type_args):
+            return type_args[idx]
+        return t
+    if k in ("list", "optional"):
+        return {**t, "of": _subst_desc_ty(t["of"], type_args)}
+    if k == "map":
+        return {**t, "key": _subst_desc_ty(t["key"], type_args), "value": _subst_desc_ty(t["value"], type_args)}
+    if k == "tuple":
+        return {**t, "items": [_subst_desc_ty(x, type_args) for x in t["items"]]}
+    if k == "union":
+        return {**t, "members": [_subst_desc_ty(x, type_args) for x in t["members"]]}
+    if k == "class" and t.get("args"):
+        return {**t, "args": [_subst_desc_ty(x, type_args) for x in t["args"]]}
+    return t
+
+
+def _py_type_to_desc(st, py_ty):
+    """Converts a Python type or `*Ref` class annotation into a `describe` type dict."""
+    if isinstance(py_ty, dict) and "kind" in py_ty:
+        return py_ty
+    if isinstance(py_ty, _GenericRefAlias):
+        tid = py_ty._origin._baml_type_id
+        if tid is None:
+            raise NativeUnavailableError(f"`{py_ty._origin.__name__}` is not bound in this native library")
+        return {"kind": "class", "id": tid, "args": [_py_type_to_desc(st, a) for a in py_ty._type_args]}
+    if py_ty is int:
+        return {"kind": "int"}
+    if py_ty is float:
+        return {"kind": "float"}
+    if py_ty is bool:
+        return {"kind": "bool"}
+    if py_ty is str or py_ty is StringRef:
+        return {"kind": "string"}
+    if py_ty is bytes or py_ty is BytesRef:
+        return {"kind": "bytes"}
+    if py_ty is BigIntRef:
+        return {"kind": "bigint"}
+    if py_ty is type(None) or py_ty is None:
+        return {"kind": "null"}
+    if isinstance(py_ty, type) and issubclass(py_ty, BamlRef):
+        tid = py_ty._baml_type_id
+        if tid is None:
+            raise NativeUnavailableError(f"`{py_ty.__name__}` is not bound in this native library")
+        if issubclass(py_ty, InterfaceRef):
+            return {"kind": "interface", "id": tid}
+        return {"kind": "class", "id": tid}
+    # Check pydantic value class or enum registered in state
+    qn = st.class_qn.get(py_ty)
+    if qn is not None:
+        td = st.type_by_name.get(qn)
+        if td is not None:
+            return {"kind": td["kind"], "id": td["id"]}
+    # Check typing generic aliases (`list[T]`, `dict[K, V]`, `Optional[T]`, `Box[T]`, `ListRef[T]`, etc.)
+    origin = typing.get_origin(py_ty)
+    args = typing.get_args(py_ty)
+    if origin is list or origin is ListRef:
+        return {"kind": "list", "of": _py_type_to_desc(st, args[0])}
+    if origin is dict or origin is MapRef:
+        return {"kind": "map", "key": _py_type_to_desc(st, args[0]), "value": _py_type_to_desc(st, args[1])}
+    if origin is tuple:
+        return {"kind": "tuple", "items": [_py_type_to_desc(st, a) for a in args]}
+    if origin is typing.Union or origin is types.UnionType:
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1 and len(non_none) < len(args):
+            return {"kind": "optional", "of": _py_type_to_desc(st, non_none[0])}
+        return {"kind": "union", "members": [_py_type_to_desc(st, a) for a in non_none]}
+    if origin is not None and isinstance(origin, type):
+        if issubclass(origin, BamlRef) and origin._baml_type_id is not None:
+            return {"kind": "class", "id": origin._baml_type_id, "args": [_py_type_to_desc(st, a) for a in args]}
+        oqn = st.class_qn.get(origin)
+        if oqn is not None:
+            td = st.type_by_name.get(oqn)
+            if td is not None:
+                return {"kind": "class", "id": td["id"], "args": [_py_type_to_desc(st, a) for a in args]}
+    raise TypeError(f"cannot convert Python type {py_ty!r} to a BAML type descriptor")
+
+
+class _GenericRefAlias:
+    """Parameterized generic `*Ref` factory returned by `BoxRef[int]`."""
+
+    def __init__(self, origin, type_args):
+        self._origin = origin
+        self._type_args = type_args if isinstance(type_args, tuple) else (type_args,)
+        self.__origin__ = origin
+        self.__args__ = self._type_args
+
+    def __call__(self, *args, **kwargs):
+        return self._origin._alloc_typed_call(self._type_args, args, kwargs)
+
+    def from_value(self, value):
+        return self._origin._from_value_typed(self._type_args, value)
+
+    def __repr__(self):
+        inner = ", ".join(getattr(a, "__name__", repr(a)) for a in self._type_args)
+        return f"{self._origin.__name__}[{inner}]"
+
+
 class BamlRef:
     """Base class for all Bridge3 live handles to objects on `bex2_heap`."""
 
@@ -6555,8 +6715,15 @@ class BamlRef:
     _baml_value_cls: typing.Any = None
     _baml_kind: int = _HANDLE_KIND_INSTANCE
     _baml_type_id: typing.Optional[int] = None
+    _baml_type_params: int = 0
     _baml_fields_desc: tuple = ()
     _baml_field_index: dict = {}
+    _baml_init_fields: tuple = ()
+
+    def __class_getitem__(cls, params):
+        if cls._baml_type_params > 0:
+            return _GenericRefAlias(cls, params)
+        return super().__class_getitem__(params)
 
     __slots__ = (
         "_baml_state",
@@ -6584,9 +6751,9 @@ class BamlRef:
         object.__setattr__(self, "_baml_inst_tid", tid)
 
     @classmethod
-    def _from_handle(cls, st, hid, type_key):
+    def _from_handle(cls, st, hid, type_key, desc_ty=None):
         obj = object.__new__(cls)
-        obj._init_handle(st, hid, type_key, cls._baml_kind, cls._baml_type_id)
+        obj._init_handle(st, hid, type_key, cls._baml_kind, cls._baml_type_id, desc_ty)
         return obj
 
     @classmethod
@@ -6666,6 +6833,9 @@ class BamlRef:
         tid = self._baml_type_id
         idx = self._baml_field_index[field_name]
         fdesc = self._baml_fields_desc[idx]["type"]
+        targs = self._baml_desc_ty.get("args") if isinstance(self._baml_desc_ty, dict) else None
+        if targs:
+            fdesc = _subst_desc_ty(fdesc, targs)
         fn = st.lib.baml_lib_field_get
         data = st._run_staged(lambda b, cap, ln, tk: fn(hid, tid, idx, b, cap, ln, tk), hid)
         return st.decode_at_ref(fdesc, data, 0)[0]
@@ -6675,6 +6845,9 @@ class BamlRef:
         tid = self._baml_type_id
         idx = self._baml_field_index[field_name]
         fdesc = self._baml_fields_desc[idx]["type"]
+        targs = self._baml_desc_ty.get("args") if isinstance(self._baml_desc_ty, dict) else None
+        if targs:
+            fdesc = _subst_desc_ty(fdesc, targs)
         with _EncodeFrame(st) as frame:
             w = bytearray()
             st.encode_mixed(fdesc, value, w)
@@ -6684,6 +6857,75 @@ class BamlRef:
             if rc != _OK:
                 frame.rollback()
                 st._raise_rc(rc, hid)
+
+    @classmethod
+    def _alloc_typed_from_mapping(cls, type_args, field_values: Mapping):
+        st = _state or ensure()
+        tid = cls._baml_type_id
+        if tid is None:
+            raise NativeUnavailableError(f"`{cls.__name__}` is not bound in this native library")
+        td = st.types[tid]
+        arg_descs = [_py_type_to_desc(st, a) for a in type_args]
+        desc_ty = {"kind": "class", "id": tid, "args": arg_descs}
+        type_json = json.dumps(desc_ty).encode("utf-8")
+        out_hid = ctypes.c_uint64(0)
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_class_fields_mixed(td, field_values, w, arg_descs)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_alloc_typed(type_json, len(type_json), raw, len(raw), ctypes.byref(out_hid))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc)
+        return st.intern_proxy(
+            out_hid.value,
+            ("instance", tid),
+            lambda s, h, tk: cls._from_handle(s, h, tk, desc_ty),
+        )
+
+    @classmethod
+    def _alloc_typed_call(cls, type_args, args, kwargs):
+        mapping = {}
+        init_fields = cls._baml_init_fields
+        for idx, val in enumerate(args):
+            if idx >= len(init_fields):
+                raise TypeError(f"{cls.__name__}() takes at most {len(init_fields)} positional arguments")
+            py_name, wire_name, _ = init_fields[idx]
+            mapping[wire_name] = val
+        by_py = {py_n: wire_n for py_n, wire_n, _ in init_fields}
+        for k, v in kwargs.items():
+            mapping[by_py.get(k, k)] = v
+        for py_n, wire_n, nullable in init_fields:
+            if wire_n not in mapping and nullable:
+                mapping[wire_n] = None
+        return cls._alloc_typed_from_mapping(type_args, mapping)
+
+    @classmethod
+    def _from_value_typed(cls, type_args, value):
+        st = _state or ensure()
+        tid = cls._baml_type_id
+        if tid is None:
+            raise NativeUnavailableError(f"`{cls.__name__}` is not bound in this native library")
+        td = st.types[tid]
+        arg_descs = [_py_type_to_desc(st, a) for a in type_args]
+        desc_ty = {"kind": "class", "id": tid, "args": arg_descs}
+        type_json = json.dumps(desc_ty).encode("utf-8")
+        out_hid = ctypes.c_uint64(0)
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_class_fields_mixed(td, value, w, arg_descs)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_alloc_typed(type_json, len(type_json), raw, len(raw), ctypes.byref(out_hid))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc)
+        return st.intern_proxy(
+            out_hid.value,
+            ("instance", tid),
+            lambda s, h, tk: cls._from_handle(s, h, tk, desc_ty),
+        )
 
     @classmethod
     def _alloc_from_mapping(cls, field_values: Mapping):
@@ -6731,6 +6973,111 @@ class BamlRef:
             ("instance", tid),
             lambda s, h, tk: cls._from_handle(s, h, tk),
         )
+
+
+class InterfaceRef(BamlRef):
+    """Live handle to any BAML object implementing a specific BAML interface."""
+
+    _baml_iface_fields: dict = {}
+
+    @classmethod
+    def _from_iface_handle(cls, st, hid, type_key, kind, inst_tid, desc_ty):
+        obj = object.__new__(cls)
+        obj._init_handle(st, hid, type_key, kind, inst_tid, desc_ty)
+        return obj
+
+    def _concrete_type_id(self) -> int:
+        if self._baml_inst_tid is not None and self._baml_inst_tid != 0xFFFFFFFF:
+            return self._baml_inst_tid
+        st, hid = self._require_live()
+        out_tid = ctypes.c_uint32(0)
+        rc = st.lib.baml_lib_handle_type_id(hid, ctypes.byref(out_tid))
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        object.__setattr__(self, "_baml_inst_tid", out_tid.value)
+        return out_tid.value
+
+    def as_concrete(self):
+        """Downcasts this interface handle to its concrete runtime `*Ref` handle."""
+        st, hid = self._require_live()
+        tid = self._concrete_type_id()
+        rc = st.lib.baml_lib_handle_retain(hid)
+        if rc != _OK:
+            st._raise_rc(rc, hid)
+        return st.wrap_ref_handle(hid, self._baml_inst_kind, tid, None)
+
+    def _field_desc_for_name(self, field_name: str):
+        fdesc = self._baml_iface_fields.get(field_name)
+        if fdesc is not None:
+            return fdesc
+        st = self._baml_state
+        tid = self._concrete_type_id()
+        if tid < len(st.types):
+            for fd in st.types[tid].get("fields", ()):
+                if fd["name"] == field_name:
+                    return fd["type"]
+        return None
+
+    def _field_get_by_name(self, field_name: str):
+        st, hid = self._require_live()
+        fn = st.lib.baml_lib_field_get_by_name
+        nb = field_name.encode("utf-8")
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, nb, len(nb), b, cap, ln, tk), hid)
+        fdesc = self._field_desc_for_name(field_name)
+        return st.decode_at_ref(fdesc, data, 0)[0]
+
+    def _field_set_by_name(self, field_name: str, value) -> None:
+        st, hid = self._require_live()
+        fn = st.lib.baml_lib_field_set_by_name
+        fdesc = self._field_desc_for_name(field_name)
+        if fdesc is None:
+            raise FieldNotFoundError(f"field `{field_name}` not found on {type(self).__name__}")
+        nb = field_name.encode("utf-8")
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_mixed(fdesc, value, w)
+            frame.take()
+            raw = bytes(w)
+            rc = fn(hid, nb, len(nb), raw, len(raw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
+    def _call_iface_method(self, method_name: str, args: tuple, is_async: bool):
+        st, hid = self._require_live()
+        tid = self._concrete_type_id()
+        if tid >= len(st.types):
+            raise NativeUnavailableError(f"concrete type id {tid} not found in library")
+        cls_qn = st.types[tid]["qualified_name"]
+        f = st.iface_methods.get((self._baml_qn, tid, method_name))
+        if f is None:
+            raise NativeUnavailableError(
+                f"interface method `{self._baml_qn}.{method_name}` not exported for `{cls_qn}`"
+            )
+        fid = f["id"]
+        fqn = f["qualified_name"]
+        params = f["params"]
+        all_args = (self,) + tuple(args)
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            for idx, (p, val) in enumerate(zip(params, all_args)):
+                pty = p["type"]
+                if idx == 0:
+                    w.append(_ARG_HANDLE)
+                    w += _U64p(self._live("self"))
+                elif isinstance(val, BamlRef) and st._is_handle_bearing_desc(pty) and st._matches_ref_type(pty, val):
+                    w.append(_ARG_HANDLE)
+                    w += _U64p(val._live(p["name"]))
+                else:
+                    w.append(_ARG_MIXED)
+                    st.encode_mixed(pty, val, w)
+            frame.take()
+            raw = bytes(w)
+        rdec = st.build_ref_decoder(f["returns"])
+        setattr(rdec, "throws", f.get("throws"))
+        if is_async:
+            return st.run_async(_TARGET_EXPORT | _TARGET_RETURN_HANDLE, fid, raw, None, fqn, rdec)
+        return st.run_sync(_TARGET_EXPORT | _TARGET_RETURN_HANDLE, fid, raw, None, fqn, rdec)
 
 
 class WeakRef(typing.Generic[_T]):

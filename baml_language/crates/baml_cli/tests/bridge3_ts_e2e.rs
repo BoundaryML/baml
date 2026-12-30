@@ -562,3 +562,236 @@ destination = "gen/ts"
         "missing success marker: {stdout}"
     );
 }
+
+#[test]
+fn bridge3_ts_generics_and_interfaces_e2e() {
+    let Some(node_modules) = find_node_modules() else {
+        eprintln!("skipping TS generics/interfaces E2E: set BAML_NATIVE_E2E_NODE_MODULES");
+        return;
+    };
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_ts_gi"
+version = "0.1.0"
+
+[bridge.ts]
+language = "typescript"
+backend = "native"
+naming_convention = "preserve-case"
+client_mode = "sync"
+destination = "gen/ts"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("baml_src/main.baml"),
+        r#"
+class Team {
+  name: string
+}
+
+class Box<T> {
+  value: T
+  tag: string
+}
+
+function make_int_box(x: int) -> Box<int> {
+  Box { value: x, tag: "int" }
+}
+
+function make_team_box(t: Team) -> Box<Team> {
+  Box { value: t, tag: "team" }
+}
+
+function unbox_int(b: Box<int>) -> int {
+  b.value
+}
+
+interface Named {
+  name: string
+
+  function label(self) -> string throws never
+}
+
+class Person {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+}
+
+class Company {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+function as_named_person(p: Person) -> Named {
+  p
+}
+
+function as_named_company(c: Company) -> Named {
+  c
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}
+"#,
+    )
+    .unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM", "ESNext.Disposable"],
+    "types": ["node"]
+  },
+  "include": ["run_gi.ts"]
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("run_gi.ts"),
+        r#"import assert from "node:assert/strict";
+import {
+  bamlType,
+  Box,
+  BoxRef,
+  TeamRef,
+  NamedRef,
+  PersonRef,
+  CompanyRef,
+  make_int_box,
+  make_team_box,
+  unbox_int,
+  as_named_person,
+  as_named_company,
+  read_named_label,
+} from "./gen/ts/baml_sdk/index.js";
+
+// 1. Generic BoxRef<number> from BAML & host allocation via baml_lib_alloc_typed
+const bInt = make_int_box(42);
+assert(bInt instanceof BoxRef);
+assert.equal(bInt.value, 42);
+assert.equal(bInt.tag.snapshot(), "int");
+bInt.value = 99;
+assert.equal(unbox_int(bInt), 99);
+
+const bHost = BoxRef.create<number>([bamlType.int()], { value: 7, tag: "host" });
+assert.equal(unbox_int(bHost), 7);
+const bFromVal = BoxRef.fromValue<number>([bamlType.int()], new Box({ value: 123, tag: "val" }));
+assert.equal(unbox_int(bFromVal), 123);
+const snap = bHost.snapshot();
+assert.equal(snap.value, 7);
+assert.equal(snap.tag, "host");
+
+// Generic BoxRef<TeamRef> with live aliasing
+const team = new TeamRef({ name: "Core" });
+const bTeam = make_team_box(team);
+assert(bTeam instanceof BoxRef);
+assert.equal(bTeam.value, team);
+bTeam.value.name = "Platform";
+assert.equal(team.name.snapshot(), "Platform");
+
+const bTeamHost = BoxRef.create<TeamRef>([bamlType.of(TeamRef)], { value: team, tag: "host-team" });
+assert.equal(bTeamHost.value, team);
+
+// 2. Interface NamedRef across Person (slot 0) and Company (slot 1)
+const p = new PersonRef({ name: "Alice", age: 30 });
+const c = new CompanyRef({ id: 7, name: "Acme" });
+const np = as_named_person(p);
+const nc = as_named_company(c);
+assert(np instanceof NamedRef);
+assert(nc instanceof NamedRef);
+assert(np.equals(p));
+assert(nc.equals(c));
+assert.equal(np.name.snapshot(), "Alice");
+assert.equal(nc.name.snapshot(), "Acme");
+
+// Live mutation through interface handle updates concrete handle in place!
+np.name = "Alicia";
+nc.name = "Boundary";
+assert.equal(p.name.snapshot(), "Alicia");
+assert.equal(c.name.snapshot(), "Boundary");
+
+// Dynamic interface method dispatch on NamedRef AND passing NamedRef back to BAML
+assert.equal(np.label().snapshot(), "person:Alicia");
+assert.equal(nc.label().snapshot(), "company:Boundary");
+assert.equal(read_named_label(np).snapshot(), "person:Alicia");
+assert.equal(read_named_label(nc).snapshot(), "company:Boundary");
+assert.equal(read_named_label(p).snapshot(), "person:Alicia");
+
+// Downcast back to concrete handle preserves proxy identity
+assert.equal(np.asConcrete(), p);
+assert.equal(nc.asConcrete(), c);
+
+for (const h of [bInt, bHost, bFromVal, bTeam, bTeamHost, team, np, nc, p, c]) {
+  h.release();
+}
+console.log("TS_GENERICS_AND_INTERFACES_OK");
+"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&node_modules, root.join("node_modules")).unwrap();
+
+    let tsc = node_modules.join(".bin/tsc");
+    let tc = Command::new(&tsc)
+        .current_dir(root)
+        .arg("--noEmit")
+        .output()
+        .expect("run tsc");
+    assert!(
+        tc.status.success(),
+        "tsc --noEmit failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&tc.stdout),
+        String::from_utf8_lossy(&tc.stderr)
+    );
+
+    let tsx = node_modules.join(".bin/tsx");
+    let run = Command::new(&tsx)
+        .current_dir(root)
+        .arg("run_gi.ts")
+        .output()
+        .expect("run tsx");
+    assert!(
+        run.status.success(),
+        "TS generics/interfaces E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("TS_GENERICS_AND_INTERFACES_OK"),
+        "missing success marker: {stdout}"
+    );
+}

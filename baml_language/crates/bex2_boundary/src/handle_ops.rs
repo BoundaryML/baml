@@ -468,6 +468,140 @@ pub fn field_set(
     })
 }
 
+/// Resolves `field_name` on the runtime class of `val`, returning its resolved
+/// field `Ty` (with generic type arguments substituted if any) and slot index.
+fn resolve_instance_field_by_name(
+    lib: &Library,
+    val: Value,
+    field_name: &str,
+) -> Result<(Ty, usize), i32> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
+        return Err(set_last_error(
+            RC_ERR_TYPE_MISMATCH,
+            "type_mismatch",
+            "expected a class instance handle for named field access",
+        ));
+    }
+    let Some(actual_cls) = class_of(val) else {
+        return Err(set_last_error(
+            RC_ERR_TYPE_MISMATCH,
+            "type_mismatch",
+            "handle has no runtime class",
+        ));
+    };
+    let Some(type_id) = lib.program.class_id(actual_cls) else {
+        let actual_name = qualified_class_name(actual_cls);
+        return Err(set_last_error(
+            RC_ERR_TYPE_MISMATCH,
+            "type_mismatch",
+            format!("class `{actual_name}` is not in the library's exported type table"),
+        ));
+    };
+    let def = lib.program.type_def(type_id);
+    let TypeKind::Class { fields } = &def.kind else {
+        return Err(set_last_error(
+            RC_ERR_TYPE_MISMATCH,
+            "type_mismatch",
+            format!("type `{}` does not expose fields", def.qualified_name),
+        ));
+    };
+    let Some((idx, field)) = fields
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.name == field_name)
+    else {
+        return Err(set_last_error(
+            RC_ERR_FIELD_NOT_FOUND,
+            "field_not_found",
+            format!(
+                "class `{}` has no field named `{field_name}`",
+                def.qualified_name
+            ),
+        ));
+    };
+    let fty = if def.type_params > 0 {
+        let mut targs = Vec::with_capacity(def.type_params as usize);
+        for i in 0..def.type_params as usize {
+            let ta = Worker::instance_type_arg(val, i)
+                .and_then(Worker::value_as_type)
+                .map_or(Ty::Unknown, |tp| type_from_type_ref(lib, tp));
+            targs.push(ta);
+        }
+        substitute(&field.ty, &targs)
+    } else {
+        field.ty.clone()
+    };
+    Ok((fty, idx))
+}
+
+pub fn field_get_by_name(
+    lib: &Library,
+    handle: u64,
+    field_name: &str,
+) -> Result<OutputPayload, i32> {
+    on_guest(lib, |worker| {
+        lib.handles.attach_from_worker(unsafe { &mut *worker });
+        let (val, _) = resolve_live(lib, handle)?;
+        let (fty, idx) = resolve_instance_field_by_name(lib, val, field_name)?;
+        let field_val = Worker::instance_field(val, idx).ok_or_else(|| {
+            set_last_error(
+                RC_ERR_FIELD_NOT_FOUND,
+                "field_not_found",
+                format!("field `{field_name}` unreadable"),
+            )
+        })?;
+        let enc = Encoder {
+            program: &lib.program,
+            handles: &lib.handles,
+        };
+        let mut out = Vec::new();
+        let holds = enc
+            .ref_value_held(field_val, Some(&fty), &mut out)
+            .map_err(|e| set_last_error(RC_ERR_INTERNAL, "encode_error", e))?;
+        Ok(OutputPayload { bytes: out, holds })
+    })
+}
+
+pub fn field_set_by_name(
+    lib: &Library,
+    handle: u64,
+    field_name: &str,
+    bytes: &[u8],
+) -> Result<(), i32> {
+    on_guest(lib, |worker| {
+        let mut w = Worker::new(unsafe { &mut *worker });
+        lib.handles.attach_from_worker(w.raw_mut());
+        w.with_root_scope(|scope| {
+            let (val, _) = resolve_live(lib, handle)?;
+            let (fty, idx) = resolve_instance_field_by_name(lib, val, field_name)?;
+            let r_obj = scope.push(val);
+            let new_val = {
+                let mut cx = Cx {
+                    worker: std::ptr::from_mut::<OSWorker>(scope.worker().raw_mut()),
+                };
+                let inputs = Inputs {
+                    program: &lib.program,
+                    handles: &lib.handles,
+                    call: 0,
+                    at: Accepted::NOW,
+                    ref_mode: true,
+                };
+                decode_value_mixed(&inputs, &mut cx, &fty, bytes)
+                    .map_err(|e| set_last_error(RC_ERR_TYPE_MISMATCH, "type_mismatch", e))?
+            };
+            let live_obj = scope.get(r_obj);
+            if !scope.worker().instance_field_set(live_obj, idx, new_val) {
+                return Err(set_last_error(
+                    RC_ERR_FIELD_NOT_FOUND,
+                    "field_not_found",
+                    format!("field `{field_name}` write failed"),
+                ));
+            }
+            Ok(())
+        })
+    })
+}
+
 // ============================================================================
 // Lists
 // ============================================================================

@@ -2220,6 +2220,7 @@ fn add_function_surface_imports(
         GoTy::Future { value } => {
             add_function_surface_imports(value, surface_owner_package, context, imports);
         }
+        GoTy::Interface(_) => {}
         GoTy::Literal(literal) => add_function_surface_imports(
             &literal_surface(literal),
             surface_owner_package,
@@ -2310,6 +2311,7 @@ fn add_projected_type_imports(
         GoTy::Future { value } => {
             add_projected_type_imports(value, context, imports, visited);
         }
+        GoTy::Interface(_) => {}
         GoTy::Json => {}
         GoTy::Literal(literal) => {
             add_projected_type_imports(&literal_surface(literal), context, imports, visited);
@@ -2435,6 +2437,7 @@ fn add_projected_surface_imports(
         GoTy::Future { value } => {
             add_projected_surface_imports(value, surface_owner_package, context, imports);
         }
+        GoTy::Interface(_) => {}
         GoTy::Literal(literal) => {
             add_projected_surface_imports(
                 &literal_surface(literal),
@@ -2586,6 +2589,7 @@ fn add_input_encoder_imports(
         | GoTy::Tuple(_)
         | GoTy::Function(_)
         | GoTy::Future { .. }
+        | GoTy::Interface(_)
         | GoTy::String
         | GoTy::Int
         | GoTy::Bigint
@@ -2743,7 +2747,7 @@ fn render_projected_go_type(
         GoTy::Json => "any".to_string(),
         GoTy::ReflectedType => format!("{}.BAMLType", GeneratorIdent::RuntimePackage),
         GoTy::HostValue => format!("{}.HostValue", GeneratorIdent::RuntimePackage),
-        GoTy::Future { .. } => "any".to_string(),
+        GoTy::Future { .. } | GoTy::Interface(_) => "any".to_string(),
         GoTy::Prompt(_) => format!("{}.Prompt", GeneratorIdent::RuntimePackage),
         GoTy::FunctionSpec { output } => format!(
             "{}.FunctionSpec[{}]",
@@ -3034,7 +3038,10 @@ fn projected_input_encoder(
         }
         GoTy::HostValue => format!("{runtime}.HostValueInput"),
         GoTy::Prompt(_) => format!("{runtime}.PromptInput"),
-        GoTy::FunctionSpec { .. } | GoTy::Stream { .. } | GoTy::Future { .. } => format!(
+        GoTy::FunctionSpec { .. }
+        | GoTy::Stream { .. }
+        | GoTy::Future { .. }
+        | GoTy::Interface(_) => format!(
             "{runtime}.AnyEncoder[{}]",
             render_projected_go_type(ty, current_baml_package, current_package, names, type_vars,)
         ),
@@ -3183,7 +3190,7 @@ fn projected_output_decoder(
             GeneratorIdent::ReflectedTypeOutputMethod
         ),
         GoTy::HostValue => format!("{runtime}.Value.HostValue"),
-        GoTy::Future { .. } => format!("{runtime}.Value.Any"),
+        GoTy::Future { .. } | GoTy::Interface(_) => format!("{runtime}.Value.JSON"),
         GoTy::Prompt(_) => format!("{runtime}.Value.Prompt"),
         // The wrapper's own decoder checks the instance's class and type
         // arguments against the Go type.
@@ -3361,6 +3368,7 @@ fn collect_projected_type_vars(ty: &GoTy, out: &mut Vec<BaseName>) {
         | GoTy::ReflectedType
         | GoTy::HostValue
         | GoTy::Future { .. }
+        | GoTy::Interface(_)
         | GoTy::Media(_)
         | GoTy::Prompt(_)
         | GoTy::Literal(_)
@@ -4197,7 +4205,8 @@ fn projected_contains_named_type_var(ty: &GoTy, parameter: &BaseName) -> bool {
         | GoTy::Media(_)
         | GoTy::Literal(_)
         | GoTy::Enum(_)
-        | GoTy::EnumVariant(..) => false,
+        | GoTy::EnumVariant(..)
+        | GoTy::Interface(_) => false,
     }
 }
 
@@ -4631,7 +4640,7 @@ fn baml_type_descriptor_with(
         GoTy::Json => format!("{runtime}.TypeAliasBAMLType(\"baml.json.json\")"),
         GoTy::ReflectedType => format!("{runtime}.MetaTypeBAMLType()"),
         GoTy::HostValue => format!("{runtime}.HostValueBAMLType()"),
-        GoTy::Future { .. } => format!("{runtime}.UnknownBAMLType()"),
+        GoTy::Future { .. } | GoTy::Interface(_) => format!("{runtime}.UnknownBAMLType()"),
         GoTy::Prompt(_) => format!("{runtime}.PromptBAMLType()"),
         GoTy::FunctionSpec { output } => format!(
             "{runtime}.ClassBAMLType(\"ai.FunctionSpec\", {})",

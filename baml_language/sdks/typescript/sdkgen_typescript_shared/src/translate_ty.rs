@@ -49,7 +49,6 @@ impl TranslateCtx<'_> {
         match self.pool.get(name) {
             Some(Symbol::Class(class)) => {
                 class.crossing == ClassCrossing::Fields
-                    && class.generic_params.is_empty()
                     && !matches!(
                         name.to_string().as_str(),
                         "baml.media.Image"
@@ -59,6 +58,15 @@ impl TranslateCtx<'_> {
                             | "ai.stream.Stream"
                             | "ai.FunctionSpec"
                     )
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_interface_ref(&self, name: &Name) -> bool {
+        match self.pool.get(name) {
+            Some(Symbol::Interface(iface)) => {
+                iface.generic_params.is_empty() && iface.associated_types.is_empty()
             }
             _ => false,
         }
@@ -370,7 +378,21 @@ pub(crate) fn translate_ref_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
                 imports: t.imports,
             }
         }
-        Ty::Class(name, args) if args.is_empty() && ctx.has_class_ref(name) => {
+        Ty::Class(name, args) if ctx.has_class_ref(name) => {
+            let mut t = render_name_ref(name, ctx);
+            t.expr.push_str("Ref");
+            if !args.is_empty() {
+                let mut parts = Vec::with_capacity(args.len());
+                for a in args {
+                    let at = translate_ref_ty(a, ctx);
+                    t.imports.extend(at.imports);
+                    parts.push(at.expr);
+                }
+                t.expr = format!("{}<{}>", t.expr, parts.join(", "));
+            }
+            t
+        }
+        Ty::Interface(name, args, _) if args.is_empty() && ctx.has_interface_ref(name) => {
             let mut t = render_name_ref(name, ctx);
             t.expr.push_str("Ref");
             t
@@ -488,11 +510,21 @@ pub(crate) fn translate_mixed_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType 
             }
         }
         Ty::Future(..) => translate_ref_ty(ty, ctx),
-        Ty::Class(name, args) if args.is_empty() && ctx.has_class_ref(name) => {
-            let plain = render_name_ref(name, ctx);
+        Ty::Class(name, args) if ctx.has_class_ref(name) => {
+            let plain = translate_ty(ty, ctx);
+            let rty = translate_ref_ty(ty, ctx);
+            let mut imports = plain.imports;
+            imports.extend(rty.imports);
             TranslatedType {
-                expr: format!("{} | {}Ref", plain.expr, plain.expr),
-                imports: plain.imports,
+                expr: format!("{} | {}", plain.expr, rty.expr),
+                imports,
+            }
+        }
+        Ty::Interface(name, args, _) if args.is_empty() && ctx.has_interface_ref(name) => {
+            let rty = translate_ref_ty(ty, ctx);
+            TranslatedType {
+                expr: format!("{} | unknown", rty.expr),
+                imports: rty.imports,
             }
         }
         Ty::TypeAlias(name) => {

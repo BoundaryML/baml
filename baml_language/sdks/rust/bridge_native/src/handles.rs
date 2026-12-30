@@ -274,6 +274,117 @@ impl ObjectHandle {
         Ok(())
     }
 
+    /// Reads field `field_name` dynamically on the runtime class of this instance.
+    #[doc(hidden)]
+    pub fn field_get_by_name_bytes(&self, field_name: &str) -> Result<Vec<u8>, HandleError> {
+        let api = self.linked.api()?;
+        let nb = field_name.as_bytes();
+        run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| {
+            // SAFETY: valid name slice, buffers, and out-pointers.
+            unsafe {
+                (api.field_get_by_name)(self.id(), nb.as_ptr(), nb.len(), out, cap, len, take_id)
+            }
+        })
+    }
+
+    /// Sets field `field_name` dynamically on the runtime class of this instance.
+    #[doc(hidden)]
+    pub fn field_set_by_name(
+        &self,
+        field_name: &str,
+        encode: impl FnOnce(&mut Writer<'_>),
+    ) -> Result<(), HandleError> {
+        let api = self.linked.api()?;
+        let mut buf = EncodeBuf::new();
+        let sent = encode_for_handle_op(&mut buf, &self.linked, encode)?;
+        self.linked.ensure_reader_for_sent(&sent)?;
+        let nb = field_name.as_bytes();
+        // SAFETY: `nb` and `buf` are valid for their lengths.
+        let rc = unsafe {
+            (api.field_set_by_name)(self.id(), nb.as_ptr(), nb.len(), buf.as_ptr(), buf.len())
+        };
+        if rc != OK {
+            sent.undo();
+            return Err(self.linked.map_handle_error(rc, self.id()));
+        }
+        drop(sent.pins);
+        Ok(())
+    }
+
+    /// Dynamically dispatches an interface instance method on this handle (sync).
+    #[doc(hidden)]
+    pub fn call_iface_method_sync<R: DecodeRef>(
+        &self,
+        iface_qn: &str,
+        method: &str,
+        encode_extra_args: impl FnOnce(&mut Writer<'_>),
+    ) -> Result<R, Error> {
+        let tid = self.type_id()?.ok_or_else(|| {
+            Error::Sdk(super::error::SdkError::new(format!(
+                "interface handle has no runtime class type id for `{iface_qn}.{method}`"
+            )))
+        })?;
+        let fid = self
+            .linked
+            .iface_method_id(iface_qn, tid, method)
+            .ok_or_else(|| {
+                Error::Sdk(super::error::SdkError::new(format!(
+                    "interface method `{iface_qn}.{method}` not exported for runtime type id {tid}"
+                )))
+            })?;
+        self.linked.call_export_ref_sync(
+            fid,
+            |w| {
+                w.arg_handle(self.handle());
+                encode_extra_args(w);
+                Ok(())
+            },
+            |r| {
+                let v = R::decode_ref(r)?;
+                r.finish()?;
+                Ok(v)
+            },
+        )
+    }
+
+    /// Dynamically dispatches an interface instance method on this handle (async).
+    #[doc(hidden)]
+    pub async fn call_iface_method_async<R: DecodeRef>(
+        &self,
+        iface_qn: &str,
+        method: &str,
+        encode_extra_args: impl FnOnce(&mut Writer<'_>),
+    ) -> Result<R, Error> {
+        let tid = self.type_id()?.ok_or_else(|| {
+            Error::Sdk(super::error::SdkError::new(format!(
+                "interface handle has no runtime class type id for `{iface_qn}.{method}`"
+            )))
+        })?;
+        let fid = self
+            .linked
+            .iface_method_id(iface_qn, tid, method)
+            .ok_or_else(|| {
+                Error::Sdk(super::error::SdkError::new(format!(
+                    "interface method `{iface_qn}.{method}` not exported for runtime type id {tid}"
+                )))
+            })?;
+        Arc::clone(&self.linked)
+            .call_export_ref_async(
+                fid,
+                |w| {
+                    w.arg_handle(self.handle());
+                    encode_extra_args(w);
+                    Ok(())
+                },
+                |r| {
+                    let v = R::decode_ref(r)?;
+                    r.finish()?;
+                    Ok(v)
+                },
+            )
+            .await
+    }
+
     /// Decodes a self-describing snapshot as a typed Rust value `V: Decode`
     /// (for classes, reads `tag::INSTANCE` + `type_id` then `V::decode`).
     #[doc(hidden)]
@@ -455,6 +566,97 @@ pub trait RefObject: Sized + Clone + PartialEq + Eq + Hash {
 }
 
 /// Associates a Bridge3 `Ref(T)` type with its eager snapshot Rust value type `V`.
+/// Produces the `baml_lib_describe`-compatible JSON type descriptor for a Rust
+/// Bridge3 ref or primitive type, used by generic handle constructors (`BoxRef<T>::new`
+/// via `baml_lib_alloc_typed`).
+pub trait BamlTypeDesc {
+    #[doc(hidden)]
+    fn baml_type_desc(linked: &Arc<Linked>) -> Result<String, Error>;
+}
+
+impl BamlTypeDesc for i64 {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"int"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for f64 {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"float"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for bool {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"bool"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for () {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"null"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for String {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"string"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for StringRef {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"string"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for Vec<u8> {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"bytes"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for BytesRef {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"bytes"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for BigInt {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"bigint"}"#.to_string())
+    }
+}
+impl BamlTypeDesc for BigIntRef {
+    fn baml_type_desc(_: &Arc<Linked>) -> Result<String, Error> {
+        Ok(r#"{"kind":"bigint"}"#.to_string())
+    }
+}
+impl<T: BamlTypeDesc> BamlTypeDesc for Option<T> {
+    fn baml_type_desc(linked: &Arc<Linked>) -> Result<String, Error> {
+        Ok(format!(
+            r#"{{"kind":"optional","of":{}}}"#,
+            T::baml_type_desc(linked)?
+        ))
+    }
+}
+impl<T: BamlTypeDesc> BamlTypeDesc for ListRef<T> {
+    fn baml_type_desc(linked: &Arc<Linked>) -> Result<String, Error> {
+        Ok(format!(
+            r#"{{"kind":"list","of":{}}}"#,
+            T::baml_type_desc(linked)?
+        ))
+    }
+}
+impl<K: BamlTypeDesc, V: BamlTypeDesc> BamlTypeDesc for MapRef<K, V> {
+    fn baml_type_desc(linked: &Arc<Linked>) -> Result<String, Error> {
+        Ok(format!(
+            r#"{{"kind":"map","key":{},"value":{}}}"#,
+            K::baml_type_desc(linked)?,
+            V::baml_type_desc(linked)?
+        ))
+    }
+}
+
+/// Checked downcast from a dynamic [`ObjectHandle`] (e.g. an interface handle)
+/// to a concrete generated `*Ref` handle type.
+pub trait FromObjectHandle: Sized {
+    #[doc(hidden)]
+    fn from_object_handle_checked(handle: &ObjectHandle) -> Result<Option<Self>, Error>;
+}
+
 pub trait SnapshotType {
     type Value;
 

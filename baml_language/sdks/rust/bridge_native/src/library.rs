@@ -156,6 +156,9 @@ type AllocTypedFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mu
 type SnapshotFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type FieldGetFn = unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type FieldSetFn = unsafe extern "C" fn(u64, u32, u32, *const u8, usize) -> i32;
+type FieldGetByNameFn =
+    unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type FieldSetByNameFn = unsafe extern "C" fn(u64, *const u8, usize, *const u8, usize) -> i32;
 type ContainerLenFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
 type ListGetFn = unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type ListSetFn = unsafe extern "C" fn(u64, u64, *const u8, usize) -> i32;
@@ -299,6 +302,8 @@ pub struct Linked {
     cancel_token_is_cancelled: Option<u32>,
     /// Runtime ABI metadata captured at load time for `abi_info()`.
     abi_info: AbiInfo,
+    /// Exported interface implementation function IDs keyed by `(iface_qn, class_tid, method_name)`.
+    iface_methods: HashMap<(String, u32, String), u64>,
 }
 
 impl Linked {
@@ -368,6 +373,7 @@ impl Linked {
             .collect();
 
         let mut library_functions: HashMap<&str, &Json> = HashMap::new();
+        let mut iface_methods: HashMap<(String, u32, String), u64> = HashMap::new();
         for f in describe["functions"]
             .as_array()
             .map(Vec::as_slice)
@@ -378,6 +384,22 @@ impl Linked {
             }
             if let Some(n) = f["name"].as_str() {
                 library_functions.entry(n).or_insert(f);
+            }
+            if let (Some(iface_tid), Some(cls_tid), Some(mname), Some(fid)) = (
+                f["interface"]["id"].as_u64(),
+                f["class"].as_u64(),
+                f["method"].as_str(),
+                f["id"].as_u64(),
+            ) && let Some(iface_def) = described.get(iface_tid as usize)
+            {
+                iface_methods.insert(
+                    (
+                        iface_def.qualified.clone(),
+                        cls_tid as u32,
+                        mname.to_string(),
+                    ),
+                    fid,
+                );
             }
         }
         let cancel_token_is_cancelled = library_functions
@@ -417,6 +439,7 @@ impl Linked {
             call_options,
             cancel_token_is_cancelled,
             abi_info,
+            iface_methods,
         };
         // Every SDK type the library lists under its name, whatever its shape.
         linked.sdk_index_of_lib = linked
@@ -666,6 +689,60 @@ impl Linked {
 
     pub(crate) fn described(&self, id: u32) -> Option<&TypeDef> {
         self.described.get(id as usize)
+    }
+
+    /// Looks up the exported function ID implementing `method` on `iface_qn` for runtime `class_tid`.
+    pub(crate) fn iface_method_id(
+        &self,
+        iface_qn: &str,
+        class_tid: u32,
+        method: &str,
+    ) -> Option<u64> {
+        self.iface_methods
+            .get(&(iface_qn.to_string(), class_tid, method.to_string()))
+            .copied()
+    }
+
+    /// Runs a Bridge3 ref-returning sync call directly against an exported function ID.
+    pub(crate) fn call_export_ref_sync<T>(
+        self: &Arc<Self>,
+        fid: u64,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    ) -> Result<T, Error> {
+        call_target_sync_inner(
+            self,
+            TARGET_EXPORT | TARGET_RETURN_HANDLE,
+            fid,
+            None,
+            None,
+            super::CallOptions::default(),
+            encode,
+            decode,
+            |_| Ok(None),
+        )
+    }
+
+    /// Runs a Bridge3 ref-returning async call directly against an exported function ID.
+    pub(crate) async fn call_export_ref_async<T>(
+        self: Arc<Self>,
+        fid: u64,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    ) -> Result<T, Error> {
+        call_target_inner(
+            self,
+            TARGET_EXPORT | TARGET_RETURN_HANDLE,
+            fid,
+            None,
+            None,
+            None,
+            super::CallOptions::default(),
+            encode,
+            decode,
+            |_| Ok(None),
+        )
+        .await
     }
 
     /// The loaded image.
@@ -1083,6 +1160,8 @@ pub(crate) struct Api {
     pub(crate) snapshot: SnapshotFn,
     pub(crate) field_get: FieldGetFn,
     pub(crate) field_set: FieldSetFn,
+    pub(crate) field_get_by_name: FieldGetByNameFn,
+    pub(crate) field_set_by_name: FieldSetByNameFn,
     pub(crate) list_len: ContainerLenFn,
     pub(crate) list_get: ListGetFn,
     pub(crate) list_set: ListSetFn,
@@ -1262,6 +1341,8 @@ impl Shared {
             snapshot: symbol(&lib, b"baml_lib_snapshot")?,
             field_get: symbol(&lib, b"baml_lib_field_get")?,
             field_set: symbol(&lib, b"baml_lib_field_set")?,
+            field_get_by_name: symbol(&lib, b"baml_lib_field_get_by_name")?,
+            field_set_by_name: symbol(&lib, b"baml_lib_field_set_by_name")?,
             list_len: symbol(&lib, b"baml_lib_list_len")?,
             list_get: symbol(&lib, b"baml_lib_list_get")?,
             list_set: symbol(&lib, b"baml_lib_list_set")?,

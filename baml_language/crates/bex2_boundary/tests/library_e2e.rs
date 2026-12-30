@@ -1037,7 +1037,7 @@ fn exports_only_the_c_functions() {
         let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
         assert!(!found, "{name} must not be exported");
     }
-    // Exactly 58 global symbols defined by the library (16 base + 42 Bridge3 v1).
+    // Exactly 60 global symbols defined by the library (16 base + 42 Bridge3 v1 + 2 named field ops).
     let tool = "nm";
     let args: &[&str] = if cfg!(target_os = "macos") {
         &["-gU"]
@@ -1055,7 +1055,7 @@ fn exports_only_the_c_functions() {
             .iter()
             .filter(|n| n.trim_start_matches('_').starts_with("baml_lib_"))
             .count();
-        assert_eq!(ours, 58, "{text}");
+        assert_eq!(ours, 60, "{text}");
         let others: Vec<&&str> = names
             .iter()
             .filter(|n| {

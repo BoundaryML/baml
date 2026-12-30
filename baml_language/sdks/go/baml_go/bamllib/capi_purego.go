@@ -328,6 +328,36 @@ func (a *puregoAPI) fieldSet(handle uint64, expectedTypeID, fieldIdx uint32, b *
 	return int32(r)
 }
 
+func (a *puregoAPI) fieldGetByName(handle uint64, b *opBuf) int32 {
+	if a.b3[b3FieldGetByName] == 0 {
+		return rcErrInvalidOperation
+	}
+	b.argv[0] = uintptr(handle)
+	b.argv[1] = ptr(b.inA)
+	b.argv[2] = uintptr(len(b.inA))
+	b.argv[3] = ptr(b.out)
+	b.argv[4] = uintptr(len(b.out))
+	b.argv[5] = uintptr(unsafe.Pointer(&b.outLen))
+	b.argv[6] = uintptr(unsafe.Pointer(&b.outTakeID))
+	r, _, _ := purego.SyscallN(a.b3[b3FieldGetByName], b.argv[:7]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) fieldSetByName(handle uint64, b *opBuf) int32 {
+	if a.b3[b3FieldSetByName] == 0 {
+		return rcErrInvalidOperation
+	}
+	b.argv[0] = uintptr(handle)
+	b.argv[1] = ptr(b.inA)
+	b.argv[2] = uintptr(len(b.inA))
+	b.argv[3] = ptr(b.inB)
+	b.argv[4] = uintptr(len(b.inB))
+	r, _, _ := purego.SyscallN(a.b3[b3FieldSetByName], b.argv[:5]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
 func (a *puregoAPI) listLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3ListLen, handle, b) }
 func (a *puregoAPI) listGet(handle, index uint64, b *opBuf) int32 {
 	return a.callOut6(b3ListGet, handle, index, b)
@@ -476,7 +506,9 @@ func (a *puregoAPI) mapClear(handle uint64) int32 {
 	return int32(r)
 }
 
-func (a *puregoAPI) bytesLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3BytesLen, handle, b) }
+func (a *puregoAPI) bytesLen(handle uint64, b *opBuf) int32 {
+	return a.callU64Out(b3BytesLen, handle, b)
+}
 
 func (a *puregoAPI) bytesReadAt(handle, offset uint64, b *opBuf) int32 {
 	if a.b3[b3BytesReadAt] == 0 {
@@ -505,7 +537,9 @@ func (a *puregoAPI) bytesWriteAt(handle, offset uint64, b *opBuf) int32 {
 	return int32(r)
 }
 
-func (a *puregoAPI) stringLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3StringLen, handle, b) }
+func (a *puregoAPI) stringLen(handle uint64, b *opBuf) int32 {
+	return a.callU64Out(b3StringLen, handle, b)
+}
 func (a *puregoAPI) stringReadUTF8(handle uint64, b *opBuf) int32 {
 	return a.callOut5(b3StringReadUTF8, handle, b)
 }
@@ -538,7 +572,9 @@ func (a *puregoAPI) bigIntToWords(handle uint64, b *opBuf) int32 {
 	return int32(r)
 }
 
-func (a *puregoAPI) tupleLen(handle uint64, b *opBuf) int32 { return a.callU64Out(b3TupleLen, handle, b) }
+func (a *puregoAPI) tupleLen(handle uint64, b *opBuf) int32 {
+	return a.callU64Out(b3TupleLen, handle, b)
+}
 func (a *puregoAPI) tupleGet(handle, index uint64, b *opBuf) int32 {
 	return a.callOut6(b3TupleGet, handle, index, b)
 }
@@ -551,7 +587,9 @@ func (a *puregoAPI) handleRetain(handle uint64) int32 {
 	return int32(r)
 }
 
-func (a *puregoAPI) handleKind(handle uint64, b *opBuf) int32 { return a.callU8Out(b3HandleKind, handle, b) }
+func (a *puregoAPI) handleKind(handle uint64, b *opBuf) int32 {
+	return a.callU8Out(b3HandleKind, handle, b)
+}
 
 func (a *puregoAPI) handleTypeID(handle uint64, b *opBuf) int32 {
 	if a.b3[b3HandleTypeID] == 0 {

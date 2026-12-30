@@ -552,3 +552,199 @@ destination = "gen/py"
         "missing success marker: {stdout}"
     );
 }
+
+#[test]
+fn bridge3_python_generics_and_interfaces_e2e() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_py_gi"
+version = "0.1.0"
+
+[bridge.py]
+language = "python"
+backend = "native"
+naming_convention = "preserve-case"
+client_mode = "sync"
+destination = "gen/py"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("baml_src/main.baml"),
+        r#"
+class Team {
+  name: string
+}
+
+class Box<T> {
+  value: T
+  tag: string
+}
+
+function make_int_box(x: int) -> Box<int> {
+  Box { value: x, tag: "int" }
+}
+
+function make_team_box(t: Team) -> Box<Team> {
+  Box { value: t, tag: "team" }
+}
+
+function unbox_int(b: Box<int>) -> int {
+  b.value
+}
+
+interface Named {
+  name: string
+
+  function label(self) -> string throws never
+}
+
+class Person {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+}
+
+class Company {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+function as_named_person(p: Person) -> Named {
+  p
+}
+
+function as_named_company(c: Company) -> Named {
+  c
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}
+"#,
+    )
+    .unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let gen_py = root.join("gen/py");
+    let script = root.join("run_gi.py");
+    fs::write(
+        &script,
+        r#"
+import baml_sdk as baml
+from baml_sdk import Box, BoxRef, Team, TeamRef, NamedRef, Person, PersonRef, Company, CompanyRef
+
+# 1. Generic BoxRef[int] from BAML & host allocation via alloc_typed
+b_int = baml.make_int_box(42)
+assert isinstance(b_int, BoxRef), f"expected BoxRef, got {type(b_int)}"
+assert b_int.value == 42
+assert b_int.tag.snapshot() == "int"
+b_int.value = 99
+assert baml.unbox_int(b_int) == 99
+
+# Host-allocated BoxRef[int] via BoxRef[int](...) and from_value
+b_host = BoxRef[int](value=7, tag="host")
+assert baml.unbox_int(b_host) == 7
+b_from_val = BoxRef[int].from_value(Box(value=123, tag="val"))
+assert baml.unbox_int(b_from_val) == 123
+# Snapshot of BoxRef[int]
+snap = b_host.snapshot()
+assert snap.value == 7 and snap.tag == "host"
+
+# Generic BoxRef[TeamRef] with live aliasing
+team = TeamRef(name="Core")
+b_team = baml.make_team_box(team)
+assert isinstance(b_team, BoxRef)
+assert b_team.value is team
+b_team.value.name = "Platform"
+assert team.name.snapshot() == "Platform"
+
+b_team_host = BoxRef[TeamRef](value=team, tag="host-team")
+assert b_team_host.value is team
+
+# 2. Interface NamedRef across Person (slot 0) and Company (slot 1)
+p = PersonRef(name="Alice", age=30)
+c = CompanyRef(id=7, name="Acme")
+
+np = baml.as_named_person(p)
+nc = baml.as_named_company(c)
+assert isinstance(np, NamedRef), f"expected NamedRef, got {type(np)}"
+assert isinstance(nc, NamedRef), f"expected NamedRef, got {type(nc)}"
+assert np == p and nc == c
+assert np.name.snapshot() == "Alice"
+assert nc.name.snapshot() == "Acme"
+
+# Live mutation through interface handle updates concrete handle in place!
+np.name = "Alicia"
+nc.name = "Boundary"
+assert p.name.snapshot() == "Alicia"
+assert c.name.snapshot() == "Boundary"
+
+# Dynamic interface method dispatch on NamedRef AND passing NamedRef back to BAML
+assert np.label().snapshot() == "person:Alicia"
+assert nc.label().snapshot() == "company:Boundary"
+assert baml.read_named_label(np).snapshot() == "person:Alicia"
+assert baml.read_named_label(nc).snapshot() == "company:Boundary"
+assert baml.read_named_label(p).snapshot() == "person:Alicia"
+
+# Downcast back to concrete handle preserves proxy identity
+assert np.as_concrete() is p
+assert nc.as_concrete() is c
+
+# Clean release -> zero handle leaks
+for h in (b_int, b_host, b_from_val, b_team, b_team_host, team, np, nc, p, c):
+    h.release()
+print("PYTHON_GENERICS_AND_INTERFACES_OK")
+"#,
+    )
+    .unwrap();
+
+    let run = Command::new("uv")
+        .args([
+            "run",
+            "--no-project",
+            "--with",
+            "pydantic",
+            "--with",
+            "typing-extensions",
+            "python3",
+        ])
+        .arg(&script)
+        .env("PYTHONPATH", &gen_py)
+        .output()
+        .expect("run python generics/interfaces harness");
+
+    assert!(
+        run.status.success(),
+        "Python generics/interfaces E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("PYTHON_GENERICS_AND_INTERFACES_OK"),
+        "missing success marker: {stdout}"
+    );
+}

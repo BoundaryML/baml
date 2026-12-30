@@ -84,6 +84,8 @@ pub const BOUNDARY_EXPORTS: &[&str] = &[
     "baml_lib_snapshot",
     "baml_lib_field_get",
     "baml_lib_field_set",
+    "baml_lib_field_get_by_name",
+    "baml_lib_field_set_by_name",
     "baml_lib_list_len",
     "baml_lib_list_get",
     "baml_lib_list_set",

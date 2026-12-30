@@ -606,6 +606,11 @@ int32_t baml_lib_field_get(uint64_t handle, uint32_t expected_type_id, uint32_t 
                            uint8_t *out, size_t out_cap, size_t *out_len, uint64_t *out_take_id);
 int32_t baml_lib_field_set(uint64_t handle, uint32_t expected_type_id, uint32_t field_idx,
                            const uint8_t *bytes, size_t len);
+int32_t baml_lib_field_get_by_name(uint64_t handle, const uint8_t *name, size_t name_len,
+                                   uint8_t *out, size_t out_cap, size_t *out_len,
+                                   uint64_t *out_take_id);
+int32_t baml_lib_field_set_by_name(uint64_t handle, const uint8_t *name, size_t name_len,
+                                   const uint8_t *bytes, size_t len);
 
 int32_t baml_lib_list_len(uint64_t handle, uint64_t *out_len);
 int32_t baml_lib_list_get(uint64_t handle, uint64_t index, uint8_t *out, size_t out_cap,
