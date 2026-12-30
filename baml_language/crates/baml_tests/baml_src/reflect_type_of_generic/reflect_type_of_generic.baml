@@ -301,68 +301,75 @@ test "type_of_depth4_path_picks_prefix_class_args" {
 // ─── Many type arguments ──────────────────────────────────────────────────────
 
 // The runtime caches a type built from up to 8 type arguments. These build one
-// from 8 (the most it caches), 9 and 10.
+// from 8 (the most it caches), 9 and 10, inside closures called from an array
+// so that the optimizer cannot build the type at compile time. The second
+// closure differs from the others in the last type argument alone.
 
 class Eight<A, B, C, D, E, F, G, H> {}
-class Nine<A, B, C, D, E, F, G, H, I> {}
-class Ten<A, B, C, D, E, F, G, H, I, J> {}
 
-function eight_type_args<A, B, C, D, E, F, G, H>() -> reflect.Type {
-    reflect.Type.of<Eight<A, B, C, D, E, F, G, H>>()
+function make_eight_describer<A, B, C, D, E, F, G, H>() -> () -> string throws never {
+    return () -> string { reflect.Type.of<Eight<A, B, C, D, E, F, G, H>>().to_string() }
 }
 
-function eight_type_args_fn() -> string {
-    eight_type_args<int, string, bool, float, int, string, bool, float>().to_string()
-}
-
-// Differs from `eight_type_args_fn` in the last type argument alone.
-function eight_type_args_last_differs_fn() -> string {
-    eight_type_args<int, string, bool, float, int, string, bool, User>().to_string()
+function eight_type_args_fn() -> string[] {
+    let describers = [
+        make_eight_describer<int, string, bool, float, int, string, bool, float>(),
+        make_eight_describer<int, string, bool, float, int, string, bool, User>(),
+        make_eight_describer<int, string, bool, float, int, string, bool, float>(),
+    ];
+    describers.map((describe) -> { describe() })
 }
 
 test "eight_type_args" {
-    let first = "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, float>";
-    assert.equal(eight_type_args_fn(), first);
-    assert.equal(eight_type_args_last_differs_fn(), "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, reflect_type_of_generic.User>");
-    assert.equal(eight_type_args_fn(), first)
+    assert.equal(eight_type_args_fn(), [
+        "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, float>",
+        "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, reflect_type_of_generic.User>",
+        "reflect_type_of_generic.Eight<int, string, bool, float, int, string, bool, float>",
+    ])
 }
 
-function nine_type_args<A, B, C, D, E, F, G, H, I>() -> reflect.Type {
-    reflect.Type.of<Nine<A, B, C, D, E, F, G, H, I>>()
+class Nine<A, B, C, D, E, F, G, H, I> {}
+
+function make_nine_describer<A, B, C, D, E, F, G, H, I>() -> () -> string throws never {
+    return () -> string { reflect.Type.of<Nine<A, B, C, D, E, F, G, H, I>>().to_string() }
 }
 
-function nine_type_args_fn() -> string {
-    nine_type_args<int, string, bool, float, int, string, bool, float, int>().to_string()
-}
-
-// Differs from `nine_type_args_fn` in the last type argument alone.
-function nine_type_args_last_differs_fn() -> string {
-    nine_type_args<int, string, bool, float, int, string, bool, float, User>().to_string()
+function nine_type_args_fn() -> string[] {
+    let describers = [
+        make_nine_describer<int, string, bool, float, int, string, bool, float, int>(),
+        make_nine_describer<int, string, bool, float, int, string, bool, float, User>(),
+        make_nine_describer<int, string, bool, float, int, string, bool, float, int>(),
+    ];
+    describers.map((describe) -> { describe() })
 }
 
 test "nine_type_args" {
-    let first = "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, int>";
-    assert.equal(nine_type_args_fn(), first);
-    assert.equal(nine_type_args_last_differs_fn(), "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, reflect_type_of_generic.User>");
-    assert.equal(nine_type_args_fn(), first)
+    assert.equal(nine_type_args_fn(), [
+        "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, int>",
+        "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, reflect_type_of_generic.User>",
+        "reflect_type_of_generic.Nine<int, string, bool, float, int, string, bool, float, int>",
+    ])
 }
 
-function ten_type_args<A, B, C, D, E, F, G, H, I, J>() -> reflect.Type {
-    reflect.Type.of<Ten<A, B, C, D, E, F, G, H, I, J>>()
+class Ten<A, B, C, D, E, F, G, H, I, J> {}
+
+function make_ten_describer<A, B, C, D, E, F, G, H, I, J>() -> () -> string throws never {
+    return () -> string { reflect.Type.of<Ten<A, B, C, D, E, F, G, H, I, J>>().to_string() }
 }
 
-function ten_type_args_fn() -> string {
-    ten_type_args<int, string, bool, float, int, string, bool, float, int, string>().to_string()
-}
-
-// Differs from `ten_type_args_fn` in the last type argument alone.
-function ten_type_args_last_differs_fn() -> string {
-    ten_type_args<int, string, bool, float, int, string, bool, float, int, User>().to_string()
+function ten_type_args_fn() -> string[] {
+    let describers = [
+        make_ten_describer<int, string, bool, float, int, string, bool, float, int, string>(),
+        make_ten_describer<int, string, bool, float, int, string, bool, float, int, User>(),
+        make_ten_describer<int, string, bool, float, int, string, bool, float, int, string>(),
+    ];
+    describers.map((describe) -> { describe() })
 }
 
 test "ten_type_args" {
-    let first = "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, string>";
-    assert.equal(ten_type_args_fn(), first);
-    assert.equal(ten_type_args_last_differs_fn(), "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, reflect_type_of_generic.User>");
-    assert.equal(ten_type_args_fn(), first)
+    assert.equal(ten_type_args_fn(), [
+        "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, string>",
+        "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, reflect_type_of_generic.User>",
+        "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, string>",
+    ])
 }
