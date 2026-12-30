@@ -52,8 +52,10 @@ use bex2_abi::{
     RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
     RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
     TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
-    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
-    instance_alloc_size, truncate_class_tag, truncate_enum_tag,
+    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+    VIRTUAL_FRAME_ARGS_APPENDED_OFFSET, VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE,
+    VIRTUAL_FRAME_ARGS_SPILLED_OFFSET, WORD_SIZE, instance_alloc_size, truncate_class_tag,
+    truncate_enum_tag,
 };
 use bex2_heap_types::{
     FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TYPE_CANONICAL_ID_BIGINT,
@@ -5547,7 +5549,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                         self.builder.switch_to_block(fallback_bb);
                         let fb_res = self.lower_virtual_call_resolve_and_invoke(
-                            *self_arg,
+                            recv,
                             &eval_args,
                             &eval_type_args,
                             &eval_iface_args,
@@ -5561,7 +5563,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         merge_res
                     } else {
                         self.lower_virtual_call_resolve_and_invoke(
-                            *self_arg,
+                            recv,
                             &eval_args,
                             &eval_type_args,
                             &eval_iface_args,
@@ -6276,7 +6278,7 @@ impl<'a> FuncLowerer<'a, '_> {
     #[allow(clippy::too_many_arguments)]
     fn lower_virtual_call_resolve_and_invoke(
         &mut self,
-        self_arg: usize,
+        recv: GcVal,
         eval_args: &[GcVal],
         eval_type_args: &[GcVal],
         eval_iface_args: &[GcVal],
@@ -6303,9 +6305,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 max_frame_type_args = max_frame_type_args.max(rule.generic_arity);
             }
         }
-        // A package loaded later can bring an implementor whose frame has any
-        // number of type arguments; a call that needs more than fit here goes
-        // through `baml_rt_virtual_call_prepare`.
+        // A package loaded later can bring an implementor with any number of them. Those
+        // that do not fit in 16 come back in `VirtualFrameArgs::spilled`.
         let open_world = self.symbols.scion.is_some() || self.reach.has_runtime_compile();
         if open_world {
             max_frame_type_args = max_frame_type_args.max(16);
@@ -6315,7 +6316,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
         let total_type_buf_slots = max_frame_type_args + eval_type_args.len();
-        let (type_buf_base, cap_val, n_frame_addr) = if total_type_buf_slots == 0 {
+        let (type_buf_base, cap_val, frame_addr) = if total_type_buf_slots == 0 {
             let zero = self.builder.ins().iconst(types::I64, 0);
             (zero, zero, zero)
         } else if max_frame_type_args == 0 {
@@ -6330,92 +6331,83 @@ impl<'a> FuncLowerer<'a, '_> {
                 .builder
                 .ins()
                 .iconst(types::I64, imm(max_frame_type_args));
-            let n_frame_slot = explicit_slot(self.builder, WORD_SIZE, 3);
-            let n_frame_ptr = self.builder.ins().stack_addr(types::I64, n_frame_slot, 0);
-            (base, cap, n_frame_ptr)
+            let frame_slot = explicit_slot(self.builder, VIRTUAL_FRAME_ARGS_SIZE, 3);
+            let frame_addr = self.builder.ins().stack_addr(types::I64, frame_slot, 0);
+            if open_world {
+                let appended = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, imm(eval_type_args.len()));
+                self.builder.ins().store(
+                    MemFlagsData::trusted(),
+                    appended,
+                    frame_addr,
+                    off(VIRTUAL_FRAME_ARGS_APPENDED_OFFSET),
+                );
+            }
+            (base, cap, frame_addr)
         };
 
         let fn_ptr = self.call_rt_checked(
             |r| &r.virtual_resolve,
             &[
                 RtArg::Mutator,
-                RtArg::Val(eval_args[self_arg]),
+                RtArg::Val(recv),
                 RtArg::Raw(iface_ptr),
                 RtArg::ValSliceWithLen(eval_iface_args),
                 RtArg::Raw(midx_val),
                 RtArg::Raw(type_buf_base),
                 RtArg::Raw(cap_val),
-                RtArg::Raw(n_frame_addr),
+                RtArg::Raw(frame_addr),
             ],
             unwind,
         );
 
-        let wide_call = open_world.then(|| {
-            let done_bb = self.builder.create_block();
-            let done_res = self.append_gc_block_param(done_bb);
-            let wide_bb = self.builder.create_block();
-            self.builder.set_cold_block(wide_bb);
-            let fits_bb = self.builder.create_block();
-            let n_frame =
-                self.builder
-                    .ins()
-                    .load(types::I64, MemFlagsData::trusted(), n_frame_addr, 0);
-            let wide = self
-                .builder
-                .ins()
-                .icmp(IntCC::UnsignedGreaterThan, n_frame, cap_val);
-            self.builder.ins().brif(wide, wide_bb, &[], fits_bb, &[]);
-
-            self.builder.switch_to_block(wide_bb);
-            let self_arg_val = self.builder.ins().iconst(types::I64, imm(self_arg));
-            let null = self.builder.ins().iconst(types::I64, 0);
-            let res = self.prepare_and_call_trampoline(
-                |r| &r.virtual_call_prepare,
-                &[
-                    RtArg::Mutator,
-                    RtArg::Raw(iface_ptr),
-                    RtArg::ValSliceWithLen(eval_iface_args),
-                    RtArg::Raw(midx_val),
-                    RtArg::Raw(self_arg_val),
-                    RtArg::ValSliceWithLen(eval_type_args),
-                    RtArg::ValSliceWithLen(eval_args),
-                    RtArg::Raw(null),
-                    RtArg::Raw(null),
-                ],
-                unwind,
-            );
-            self.builder.ins().jump(done_bb, &[res.as_block_arg()]);
-
-            self.builder.switch_to_block(fits_bb);
-            (done_bb, done_res)
-        });
-
-        let total_ntypeargs = if max_frame_type_args == 0 {
+        let (type_args, total_ntypeargs) = if max_frame_type_args == 0 {
             self.no_safepoint(|ns| {
                 for (i, &tv) in eval_type_args.iter().enumerate() {
                     ns.store_value_at(type_buf_base, off(i * VALUE_SIZE), tv);
                 }
             });
-            self.builder
+            let len = self
+                .builder
                 .ins()
-                .iconst(types::I64, imm(eval_type_args.len()))
+                .iconst(types::I64, imm(eval_type_args.len()));
+            (type_buf_base, len)
         } else {
-            let n_frame =
+            let mut load_field = |o| {
                 self.builder
                     .ins()
-                    .load(types::I64, MemFlagsData::trusted(), n_frame_addr, 0);
-            if eval_type_args.is_empty() {
+                    .load(types::I64, MemFlagsData::trusted(), frame_addr, off(o))
+            };
+            let n_frame = load_field(VIRTUAL_FRAME_ARGS_COUNT_OFFSET);
+            let type_args = if open_world {
+                // A `select`, not a branch: a join here can cost an enclosing loop a GC
+                // spill for each variable the loop leaves unchanged.
+                let spilled = load_field(VIRTUAL_FRAME_ARGS_SPILLED_OFFSET);
+                let is_spilled =
+                    self.builder
+                        .ins()
+                        .icmp(IntCC::UnsignedGreaterThan, n_frame, cap_val);
+                self.builder
+                    .ins()
+                    .select(is_spilled, spilled, type_buf_base)
+            } else {
+                type_buf_base
+            };
+            let total = if eval_type_args.is_empty() {
                 n_frame
             } else {
                 self.no_safepoint(|ns| {
                     let frame_bytes = ns.ins().imul_imm_s(n_frame, imm(VALUE_SIZE));
-                    let method_base = ns.ins().iadd(type_buf_base, frame_bytes);
+                    let method_base = ns.ins().iadd(type_args, frame_bytes);
                     for (i, &tv) in eval_type_args.iter().enumerate() {
                         ns.store_value_at(method_base, off(i * VALUE_SIZE), tv);
                     }
                     ns.ins().iadd_imm_s(n_frame, imm(eval_type_args.len()))
                 })
-            }
+            };
+            (type_args, total)
         };
 
         // Pass `eval_args` in their original positional order matching the
@@ -6423,15 +6415,10 @@ impl<'a> FuncLowerer<'a, '_> {
         let res = self.call_trampoline(
             fn_ptr,
             Argv::Vals(eval_args),
-            TypeArgv::Raw(type_buf_base, total_ntypeargs),
+            TypeArgv::Raw(type_args, total_ntypeargs),
         );
         self.emit_exception_check(unwind);
-        let Some((done_bb, done_res)) = wide_call else {
-            return res;
-        };
-        self.builder.ins().jump(done_bb, &[res.as_block_arg()]);
-        self.builder.switch_to_block(done_bb);
-        done_res
+        res
     }
 
     /// Lowers a `Terminator::VirtualCall` carrying named/optional slots in

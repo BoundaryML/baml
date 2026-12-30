@@ -92,7 +92,7 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // Propagate `slot_alias` through `iadd` (one-sided) / block params.
+    // Propagate `slot_alias` through `iadd` and `select` (one-sided) / block params.
     let mut changed = true;
     while changed {
         changed = false;
@@ -129,6 +129,20 @@ pub(crate) fn verify_gc_safepoints(
                         _ => None,
                     };
                     if let Some(next) = found {
+                        let res = func.dfg.first_result(inst);
+                        if slot_alias.insert(res, next) != Some(next) {
+                            changed = true;
+                        }
+                    }
+                }
+                if let InstructionData::Ternary {
+                    opcode: Opcode::Select,
+                    args: [_cond, then_v, else_v],
+                } = func.dfg.insts[inst]
+                {
+                    let t = slot_alias.get(&func.dfg.resolve_aliases(then_v)).copied();
+                    let e = slot_alias.get(&func.dfg.resolve_aliases(else_v)).copied();
+                    if let (Some(next), None) | (None, Some(next)) = (t, e) {
                         let res = func.dfg.first_result(inst);
                         if slot_alias.insert(res, next) != Some(next) {
                             changed = true;
@@ -890,6 +904,28 @@ mod tests {
             "bad_out_slot",
             "ExplicitSlot",
             "verifier MUST reject call-out ExplicitSlot live across intervening safepoint",
+        );
+    }
+
+    #[test]
+    fn catches_call_out_slot_read_through_select_across_safepoint() {
+        let func = build(9, &[types::I64, types::I8], &[types::I64], |b, params| {
+            let (other, cond) = (params[0], params[1]);
+            let out_addr = explicit_slot(b, 16);
+            call_user_fn(b, 10, &[types::I64], &[out_addr]);
+            let addr = b.ins().select(cond, other, out_addr);
+
+            // BUG: a safepoint runs before the slot is read through `addr`!
+            safepoint(b, 11);
+
+            let pay = b.ins().load(types::I64, MemFlagsData::trusted(), addr, 8);
+            b.ins().return_(&[pay]);
+        });
+        assert_rejected(
+            &func,
+            "bad_select_slot",
+            "ExplicitSlot",
+            "verifier MUST track an ExplicitSlot address through a select",
         );
     }
 

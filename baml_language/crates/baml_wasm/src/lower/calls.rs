@@ -26,7 +26,8 @@ use bex2_abi::{
     OS_WORKER_ASYNC_FAST_RESULT_OFFSET, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
     PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
     PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
-    RAW_FUNCTION_ENTRY_OFFSET, RtTrap, VALUE_SIZE,
+    RAW_FUNCTION_ENTRY_OFFSET, RtTrap, VALUE_SIZE, VIRTUAL_FRAME_ARGS_APPENDED_OFFSET,
+    VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE, VIRTUAL_FRAME_ARGS_SPILLED_OFFSET,
 };
 use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
 use wasm_encoder::{Instruction as I, ValType};
@@ -269,9 +270,8 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     s.goto(fallback);
                     s.switch_to(fallback);
-                    let v = s.virtual_resolve_and_invoke(
-                        *self_arg, &vals, &tas, &ias, iface.name, midx,
-                    )?;
+                    let v =
+                        s.virtual_resolve_and_invoke(recv, &vals, &tas, &ias, iface.name, midx)?;
                     s.assign_val(res, v);
                     s.goto(merge);
                     s.switch_to(merge);
@@ -778,29 +778,12 @@ impl<'a> FnCx<'_, 'a> {
         midx: u32,
         layout: &baml_type::CallLayout,
     ) -> R<ValueLocal> {
-        let encoded = baml_native_plan::reach::encode_call_layout(layout);
-        let layout = (self.raw_bytes_operand(&encoded)?, encoded.len());
-        self.virtual_call_prepare(self_arg, args, type_args, iface_args, iface, midx, layout)
-    }
-
-    /// `virtual_call_prepare` and a trampoline call. `layout` is the address and
-    /// length of the encoded `CallLayout`; a null address means that every
-    /// argument is positional.
-    #[allow(clippy::too_many_arguments)]
-    fn virtual_call_prepare(
-        &mut self,
-        self_arg: usize,
-        args: &[ValueLocal],
-        type_args: &[ValueLocal],
-        iface_args: &[ValueLocal],
-        iface: TypeDefId,
-        midx: u32,
-        (layout_addr, layout_len): (Operand, usize),
-    ) -> R<ValueLocal> {
         let ip = self.interface_ptr_operand(iface)?;
         let ia = self.val_slice(iface_args);
         let ta = self.val_slice(type_args);
         let argv = self.val_slice(args);
+        let encoded = baml_native_plan::reach::encode_call_layout(layout);
+        let layout_addr = self.raw_bytes_operand(&encoded)?;
         self.prepare_and_call_trampoline(
             RtImport::VirtualCallPrepare,
             &[
@@ -815,7 +798,7 @@ impl<'a> FnCx<'_, 'a> {
                 A::P(argv),
                 A::P(Operand::I32(len32(args.len()))),
                 A::P(layout_addr),
-                A::P(Operand::I32(len32(layout_len))),
+                A::P(Operand::I32(len32(encoded.len()))),
             ],
         )
     }
@@ -823,7 +806,7 @@ impl<'a> FnCx<'_, 'a> {
     /// `virtual_resolve` and a trampoline call.
     fn virtual_resolve_and_invoke(
         &mut self,
-        self_arg: usize,
+        recv: ValueLocal,
         args: &[ValueLocal],
         type_args: &[ValueLocal],
         iface_args: &[ValueLocal],
@@ -845,89 +828,83 @@ impl<'a> FnCx<'_, 'a> {
         }
         // In open-world / scion builds, a later-grafted package may register a
         // generic `implements` rule for `iface` not statically visible here;
-        // reserve baseline capacity for its bound frame type arguments. A call
-        // that needs more goes through `VirtualCallPrepare`.
+        // reserve baseline capacity for its bound frame type arguments. Those
+        // that do not fit come back in `VirtualFrameArgs::spilled`.
         let open_world = self.m.is_scion() || self.m.reach.has_runtime_compile();
         if open_world {
             max_frame = max_frame.max(16);
         }
         let ip = self.interface_ptr_operand(iface)?;
         let total = max_frame + type_args.len();
-        let (buf, cap, nf_addr) = if total == 0 {
+        let (buf, cap, frame_addr) = if total == 0 {
             (Operand::I32(0), 0, Operand::I32(0))
         } else if max_frame == 0 {
             let b = self.scratch(u32_of(type_args.len() * VALUE_SIZE));
             (Operand::FrameAddr(b), 0, Operand::I32(0))
         } else {
             let b = self.scratch(u32_of(total * VALUE_SIZE));
-            let nf = self.scratch(8);
-            self.zero_frame(nf, 8);
-            (Operand::FrameAddr(b), max_frame, Operand::FrameAddr(nf))
+            let frame = self.scratch(u32_of(VIRTUAL_FRAME_ARGS_SIZE));
+            self.zero_frame(frame, 8);
+            if open_world {
+                self.frame_addr(frame);
+                self.i64c(i64::from(len32(type_args.len())));
+                self.i(I::I64Store(mem(
+                    u32_of(VIRTUAL_FRAME_ARGS_APPENDED_OFFSET),
+                    3,
+                )));
+            }
+            (Operand::FrameAddr(b), max_frame, Operand::FrameAddr(frame))
         };
         let ia = self.val_slice(iface_args);
         let f = self.rt_check(
             RtImport::VirtualResolve,
             &[
                 A::W,
-                A::V(args[self_arg]),
+                A::V(recv),
                 A::P(ip),
                 A::P(ia),
                 A::P(Operand::I32(len32(iface_args.len()))),
                 A::I32(Operand::I32(midx.cast_signed())),
                 A::P(buf),
                 A::P(Operand::I32(len32(cap))),
-                A::P(nf_addr),
+                A::P(frame_addr),
             ],
         )?[0];
         let Operand::FrameAddr(buf_off) = buf else {
             return self.call_trampoline(f, args, Operand::I32(0), Operand::I32(0));
         };
-        let wide_call = if open_world {
-            let Operand::FrameAddr(nf) = nf_addr else {
-                unreachable!("frame type args have a count slot")
-            };
-            let res = self.new_val();
-            let done = self.block();
-            let wide = self.block();
-            let fits = self.block();
-            self.frame_addr(nf);
-            self.i(I::I32Load(mem(0, 2)));
-            self.i32c(len32(cap));
-            self.i(I::I32GtU);
-            self.br_stack(wide, fits);
-            self.switch_to(wide);
-            let v = self.virtual_call_prepare(
-                self_arg,
-                args,
-                type_args,
-                iface_args,
-                iface,
-                midx,
-                (Operand::I32(0), 0),
-            )?;
-            self.assign_val(res, v);
-            self.goto(done);
-            self.switch_to(fits);
-            Some((res, done))
-        } else {
-            None
-        };
-        let nta = if max_frame == 0 {
+        let (ta, nta) = if max_frame == 0 {
             for (i, &t) in type_args.iter().enumerate() {
                 self.store_frame_val(buf_off + u32_of(i * VALUE_SIZE), t);
             }
-            Operand::I32(len32(type_args.len()))
+            (buf, Operand::I32(len32(type_args.len())))
         } else {
-            let Operand::FrameAddr(nf) = nf_addr else {
+            let Operand::FrameAddr(frame) = frame_addr else {
                 unreachable!("frame type args have a count slot")
             };
-            self.frame_addr(nf);
-            self.i(I::I32Load(mem(0, 2)));
+            // The fields are 8 bytes whose low half is the value.
+            self.frame_addr(frame);
+            self.i(I::I32Load(mem(u32_of(VIRTUAL_FRAME_ARGS_COUNT_OFFSET), 2)));
             let n = self.pop_i32();
-            if type_args.is_empty() {
+            let ta = if open_world {
+                self.frame_addr(frame);
+                self.i(I::I32Load(mem(
+                    u32_of(VIRTUAL_FRAME_ARGS_SPILLED_OFFSET),
+                    2,
+                )));
+                self.push_operand(buf);
+                self.get(n);
+                self.i32c(len32(cap));
+                self.i(I::I32GtU);
+                self.i(I::Select);
+                Operand::Local(self.pop_i32())
+            } else {
+                buf
+            };
+            let nta = if type_args.is_empty() {
                 Operand::Local(n)
             } else {
-                self.frame_addr(buf_off);
+                self.push_operand(ta);
                 self.get(n);
                 self.i32c(len32(VALUE_SIZE));
                 self.i(I::I32Mul);
@@ -940,16 +917,10 @@ impl<'a> FnCx<'_, 'a> {
                 self.i32c(len32(type_args.len()));
                 self.i(I::I32Add);
                 Operand::Local(self.pop_i32())
-            }
+            };
+            (ta, nta)
         };
-        let v = self.call_trampoline(f, args, buf, nta)?;
-        let Some((res, done)) = wide_call else {
-            return Ok(v);
-        };
-        self.assign_val(res, v);
-        self.goto(done);
-        self.switch_to(done);
-        Ok(res)
+        self.call_trampoline(f, args, ta, nta)
     }
 
     // ---- direct calls ----

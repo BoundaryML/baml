@@ -31,14 +31,14 @@ use std::{
 
 use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
-    HookStepOut, OSWorker, RtPanic, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
-    rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
-    value_raw_payload,
+    HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
+    instance_slots_ptr, rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
+    value_layout, value_raw_payload,
 };
 use bex2_heap_types::{
-    ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject, MapObject,
-    ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr, TupleObject,
-    TypeAliasObject, TypeHead, TypeObject, Value,
+    AbiPtr, ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject,
+    MapObject, ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr,
+    TupleObject, TypeAliasObject, TypeHead, TypeObject, Value, usize_from_u64,
 };
 
 use crate::{
@@ -357,39 +357,39 @@ unsafe fn resolve_virtual_hook_call(
     method_idx: u32,
     r_arg1: Option<usize>,
 ) -> Option<HookCall> {
-    let resolve = |w: &mut OSWorker, frame_ta: &mut [Value]| {
-        let mut n_frame = 0usize;
-        let recv = pool.get(w, r_recv);
-        let fn_ptr = unsafe {
-            resolve_virtual_trampoline(
-                w,
-                recv,
-                iface,
-                ptr::null(),
-                0,
-                method_idx,
-                frame_ta.as_mut_ptr(),
-                frame_ta.len(),
-                &raw mut n_frame,
-            )
-        };
-        (fn_ptr, n_frame)
+    let mut frame_ta = [Value::NULL; 16];
+    let mut frame = VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
     };
-    let mut inline_ta = [Value::NULL; 16];
-    let mut wide_ta: Vec<Value>;
-    let mut frame_ta = &mut inline_ta[..];
-    let (mut fn_ptr, mut n_frame) = resolve(w, frame_ta);
-    if n_frame > frame_ta.len() {
-        wide_ta = vec![Value::NULL; n_frame];
-        frame_ta = &mut wide_ta;
-        (fn_ptr, n_frame) = resolve(w, frame_ta);
-    }
+    let recv = pool.get(w, r_recv);
+    let fn_ptr = unsafe {
+        resolve_virtual_trampoline(
+            w,
+            recv,
+            iface,
+            ptr::null(),
+            0,
+            method_idx,
+            frame_ta.as_mut_ptr(),
+            frame_ta.len(),
+            &raw mut frame,
+        )
+    };
     if fn_ptr.is_null() {
         return None;
     }
+    let n_frame = usize_from_u64(frame.count);
+    let frame_ta = if n_frame > frame_ta.len() {
+        // SAFETY: Nothing has prepared a call or collected since the resolution.
+        unsafe { std::slice::from_raw_parts(frame.spilled.get(), n_frame) }
+    } else {
+        &frame_ta[..n_frame]
+    };
     let type_args_root = if n_frame > 0 {
         let ta_mark = w.root_mark();
-        for &tv in &frame_ta[..n_frame] {
+        for &tv in frame_ta {
             w.push_root(tv);
         }
         let ty_ty = w.sentinels().type_type;

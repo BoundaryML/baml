@@ -958,9 +958,6 @@ pub(crate) unsafe fn prepare_call_value(
 /// omitted optionals with `Value::OMITTED`), appends `method_ta`, writes the
 /// slices into `worker.ext.call_args` (`out`), and returns the target's
 /// `TrampolineFn` pointer (or null on exception).
-///
-/// A null `layout_ptr` means that every argument is positional. A virtual call whose
-/// frame type arguments did not fit the space it gave `baml_rt_virtual_resolve` passes that.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub unsafe extern "C" fn baml_rt_virtual_call_prepare(
@@ -979,12 +976,12 @@ pub unsafe extern "C" fn baml_rt_virtual_call_prepare(
     out: *mut PreparedCallArgs,
 ) -> *const u8 {
     let w = unsafe { &mut *worker };
-    let caller_layout = if layout_ptr.is_null() {
-        Some(CallLayout::positional(argc))
+    let layout_bytes = if layout_ptr.is_null() || layout_len == 0 {
+        &[]
     } else {
-        decode_call_layout(unsafe { std::slice::from_raw_parts(layout_ptr, layout_len) })
+        unsafe { std::slice::from_raw_parts(layout_ptr, layout_len) }
     };
-    let Some(caller_layout) = caller_layout else {
+    let Some(caller_layout) = decode_call_layout(layout_bytes) else {
         throw_user_panic(w, "VirtualCall: invalid encoded CallLayout");
         return std::ptr::null();
     };
