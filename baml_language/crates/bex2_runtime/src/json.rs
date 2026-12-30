@@ -18,6 +18,7 @@ use bex2_heap_types::{
     TypeHead, TypeObject, Value,
 };
 
+pub use crate::json_encode::stringify_json_value;
 use crate::{
     json_decode::{DecodeErr, Step, decode_node, decode_text, ty_at, typed_path},
     json_decode_extras::DECODE_EXTRAS,
