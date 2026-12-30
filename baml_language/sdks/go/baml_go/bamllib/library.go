@@ -119,8 +119,9 @@ var (
 // Open loads the library at path and starts it, once per process and file.
 // Every Open of the same file (by any path that resolves to it) returns the
 // same Library, so two generated packages that use one library share its
-// pump and its table of waiting calls. A second, different library is
-// refused.
+// pump and its table of waiting calls. Distinct library files are opened
+// independently with RTLD_LOCAL so multiple generated SDKs coexist cleanly in
+// one Go process.
 func Open(path string, cfg Config) (*Library, error) {
 	openMu.Lock()
 	defer openMu.Unlock()
@@ -140,13 +141,6 @@ func Open(path string, cfg Config) (*Library, error) {
 			}
 		}
 	}
-	if len(opened) > 0 {
-		// The library's runtime is process-wide; a second, different
-		// library would share its exported names.
-		for other := range opened {
-			return nil, fmt.Errorf("a BAML library is already loaded in this process (%s)", other)
-		}
-	}
 	api, err := openAPI(path)
 	if err != nil {
 		return nil, fmt.Errorf("load BAML library %s: %w", path, err)
@@ -162,7 +156,9 @@ func Open(path string, cfg Config) (*Library, error) {
 	ib.cfg.sysopPolicyMask = sysopMask
 	ib.envOverrides = envJSON
 	switch rc := api.init(ib); rc {
-	case rcOK, rcAlready:
+	case rcOK:
+	case rcAlready:
+		return nil, fmt.Errorf("BAML library %s is already initialized in this process by another SDK; each SDK must load its own library file", path)
 	case rcInitFailed:
 		n := min(int(ib.errLen), len(ib.err))
 		return nil, fmt.Errorf("BAML library %s: program initialization failed: %s", path, ib.err[:n])
