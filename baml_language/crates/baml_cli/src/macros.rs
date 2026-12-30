@@ -273,7 +273,10 @@ fn build(
         types: Vec::new(),
         globals: Vec::new(),
     };
-    let has_rust = !baml_cranelift::reachable_user_rust_crates(&linked, &roots).is_empty();
+    let has_rust = baml_native_plan::reach::analyze_program(&linked, &roots)
+        .user_rust_packages()
+        .next()
+        .is_some();
     if has_rust {
         write_manifest(db, root)?;
         start_rust(db, root)?;

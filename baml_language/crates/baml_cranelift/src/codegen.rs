@@ -14,7 +14,7 @@ use std::str::FromStr;
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
 use baml_mir_linker::{LinkedMirProgram, escape::ProgramEscape};
 use baml_native_plan::{
-    reach::{ReachOptions, seed_language_roots},
+    reach::ReachOptions,
     scion_plan::DynamicPackagePlan,
     threads::{ThreadModel, thread_model},
 };
@@ -585,17 +585,19 @@ fn compile_job(
 pub(crate) fn compile_program(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
+    reach: &ReachableSet,
     pack: Option<&PackMode>,
     target: &TargetTriple,
     options: CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    compile_program_with_isa_overrides(program, roots, pack, target, options, &[])
+    compile_program_with_isa_overrides(program, roots, reach, pack, target, options, &[])
 }
 
 /// Internal compilation entry point allowing explicit ISA flag overrides in tests.
 pub(crate) fn compile_program_with_isa_overrides(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
+    reach: &ReachableSet,
     pack: Option<&PackMode>,
     target: &TargetTriple,
     options: CompileOptions,
@@ -608,39 +610,24 @@ pub(crate) fn compile_program_with_isa_overrides(
         .map_err(|e| CompileError::Module(e.to_string()))?;
     let mut module = ObjectModule::new(obj_builder);
 
-    // 1. Reachability closure + deterministic symbol pre-declaration.
-    let closed = reach::analyze_closed(program, roots);
-    let can_compile = closed.has_runtime_compile();
-    let reach = if can_compile {
-        let seeded = seed_language_roots(program, roots);
-        reach::analyze_with(
-            program,
-            &seeded,
-            ReachOptions {
-                open_world: true,
-                runtime_compile_natives: true,
-            },
-        )
-    } else {
-        closed
-    };
+    // 1. Deterministic symbol pre-declaration.
     let symbols = CompiledSymbols::declare(
         &mut module,
         program,
-        &reach,
+        reach,
         c_conv,
         pack.is_some(),
-        can_compile,
+        reach.has_runtime_compile(),
     )?;
     let sharing = SharingAnalysis {
         escape: ProgramEscape::analyze(program),
-        threads: thread_model(program, &reach, pack.is_some()),
+        threads: thread_model(program, reach, pack.is_some()),
     };
 
     // 2. Compile every function.
     let compiled_units = compile_functions(&FunctionInputs {
         program,
-        reach: &reach,
+        reach: reach,
         symbols: &symbols,
         sharing: &sharing,
         isa: isa.as_ref(),
@@ -696,7 +683,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         roots,
         pack,
         sharing.threads,
-        &reach,
+        reach,
         &symbols,
         &fn_code_sizes,
         &fn_debug_maps,
@@ -716,9 +703,9 @@ pub(crate) fn compile_program_with_isa_overrides(
         target: target.clone(),
         functions: function_count,
         needs_io_runtime: reach.needs_io_runtime(),
-        reaches_runtime_compile: can_compile,
-        needed_rust_crates: reach.needed_rust_crates,
-        needed_rust_crate_targets: reach.needed_rust_crate_targets,
+        reaches_runtime_compile: reach.has_runtime_compile(),
+        needed_rust_crates: reach.needed_rust_crates.clone(),
+        needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
         clif: clif_buf,
         disassembly: disasm_buf,
     })

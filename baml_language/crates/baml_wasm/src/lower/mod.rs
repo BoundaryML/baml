@@ -1,7 +1,7 @@
 //! MIR to WebAssembly lowering.
 //!
 //! Emits either:
-//! - a **relocatable `.o` object file** ([`compile_object`], [`compile_object_with_image`])
+//! - a **relocatable `.o` object file** ([`compile_object`])
 //!   for Option A linking via `baml-lld -flavor wasm --gc-sections`, or
 //! - a **position-independent scion `.wasm` module** ([`compile_dynamic_scion`])
 //!   for `reflect.Package.compile`.
@@ -22,7 +22,7 @@ use baml_bcu::{FuncId as MirFuncId, FuncKey, GlobalId, LocalTypeDecl, TypeDefId,
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
     CompileRoots,
-    reach::{CompiledFuncId, HookKind, ReachOptions, ReachableSet, seed_language_roots},
+    reach::{CompiledFuncId, HookKind, ReachOptions, ReachableSet, analyze_program},
     runtime_imports::RtImport,
     scion_plan::{BakedScionArena, DynamicPackagePlan, bake_dynamic_package_arena},
 };
@@ -137,6 +137,9 @@ pub struct WasmObject {
     /// Reachable BEP-092 `rust` native C-ABI symbol names (populated for
     /// compile-enabled hosts so `baml-lld` exports them for dynamic modules).
     pub rust_fn_symbols: Vec<String>,
+    /// Whether the program can reach `reflect.Package.compile`, and so needs the
+    /// sidecar `compiler.wasm`.
+    pub reaches_runtime_compile: bool,
     /// Number of compiled BAML functions.
     pub functions: usize,
     /// Total defined wasm functions (BAML functions, stubs, resume thunks).
@@ -185,7 +188,8 @@ pub(crate) struct ModCx<'a> {
     pub(crate) may_suspend: Vec<bool>,
     pub(crate) recursive_scc: Vec<u32>,
     pub(crate) tramp_ty: TypeId,
-    pub(crate) target: &'a Target,
+    /// Whether this is a program that can compile packages at run time.
+    pub(crate) runtime_compile: bool,
     pub(crate) scion: Option<RefCell<ScionLowerState<'a>>>,
     pub(crate) debug: baml_native_plan::debug_info::DebugTableBuilder,
 }
@@ -202,13 +206,6 @@ impl ModCx<'_> {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum Target {
-    #[default]
-    Static,
-    StaticWithImage(Vec<u8>),
-}
-
 /// Compiles a linked program to a **relocatable `.o` object file** for Option A
 /// linking via `baml-lld -flavor wasm --gc-sections`.
 pub fn compile_object(
@@ -217,30 +214,8 @@ pub fn compile_object(
     pack: Option<&PackMode>,
     options: &CompileOptions,
 ) -> Result<WasmObject, CompileError> {
-    compile_impl(program, roots, pack, options, &Target::Static)
-}
-
-/// [`compile_object`] for a program that can compile packages at run time via
-/// the sidecar `compiler.wasm` (carries LZ4-compressed `host_image` and dynamic link keys).
-pub fn compile_object_with_image(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack: Option<&PackMode>,
-    options: &CompileOptions,
-    host_image: Vec<u8>,
-) -> Result<WasmObject, CompileError> {
-    compile_impl(
-        program,
-        roots,
-        pack,
-        options,
-        &Target::StaticWithImage(host_image),
-    )
-}
-
-/// Whether code reachable from `roots` calls `reflect.Package.compile`.
-pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
-    baml_native_plan::reach::reaches_runtime_compile(program, roots)
+    let reach = analyze_program(program, roots);
+    compile_object_reachable(program, roots, &reach, pack, options)
 }
 
 /// Compiles a single dynamically loaded package into a relocatable [`Scion`]
@@ -308,7 +283,6 @@ pub fn compile_dynamic_scion(
     }
 
     let analysis = suspend::analyze_may_suspend(program, &reach, options.preemption_polls);
-    let target = Target::Static;
     let mut cx = ModCx {
         program,
         reach: &reach,
@@ -323,7 +297,7 @@ pub fn compile_dynamic_scion(
         may_suspend: analysis.may_suspend,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
-        target: &target,
+        runtime_compile: false,
         scion: None,
         debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
     };
@@ -419,64 +393,14 @@ pub fn compile_dynamic_scion(
     })
 }
 
-/// Computes the non-stdlib user Rust crates reachable for a Wasm compilation,
-/// matching the exact effective roots and `ReachOptions` used by
-/// [`compile_object`] / [`compile_object_with_image`].
-pub fn reachable_user_rust_crates(
+/// [`compile_object`], when the caller has the [`analyze_program`] of `roots`.
+pub fn compile_object_reachable(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
-    with_image: bool,
-) -> Vec<baml_native_plan::NeededRustCrate> {
-    let seeded_roots;
-    let effective_roots = if with_image {
-        seeded_roots = seed_language_roots(program, roots);
-        &seeded_roots
-    } else {
-        roots
-    };
-    baml_native_plan::reach::analyze_with(
-        program,
-        effective_roots,
-        ReachOptions {
-            runtime_compile_natives: true,
-            open_world: with_image,
-        },
-    )
-    .needed_rust_crate_targets
-    .into_iter()
-    .filter(|c| !c.is_stdlib)
-    .collect()
-}
-
-fn compile_impl(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
+    reach: &ReachableSet,
     pack: Option<&PackMode>,
     options: &CompileOptions,
-    target: &Target,
 ) -> Result<WasmObject, CompileError> {
-    // When compiling a host that enables `reflect.Package.compile`
-    // (`StaticWithImage`), seed every built-in language-package declaration so
-    // `program.o` emits all stdlib `__baml_class_*` / `__baml_enum_*` slots and
-    // `needed_rust_crates` + `rust_fn_symbols` cover the full stdlib native
-    // surface for dynamically compiled packages. Ordinary hosts stay minimal.
-    let seeded_roots;
-    let effective_roots = if matches!(target, Target::StaticWithImage(_)) {
-        seeded_roots = seed_language_roots(program, roots);
-        &seeded_roots
-    } else {
-        roots
-    };
-
-    let reach = baml_native_plan::reach::analyze_with(
-        program,
-        effective_roots,
-        ReachOptions {
-            runtime_compile_natives: true,
-            open_world: matches!(target, Target::StaticWithImage(_)),
-        },
-    );
-
     let mut config = RuntimeConfig::for_object(worker_layout());
     config.emit_names = options.emit_names;
     let mut mb = ModuleBuilder::new_object(config);
@@ -488,10 +412,10 @@ fn compile_impl(
         internal.push(mb.declare_baml_function(&spec.symbol_name, &params, &results));
     }
 
-    let analysis = suspend::analyze_may_suspend(program, &reach, options.preemption_polls);
+    let analysis = suspend::analyze_may_suspend(program, reach, options.preemption_polls);
     let mut cx = ModCx {
         program,
-        reach: &reach,
+        reach,
         options,
         mb,
         internal,
@@ -503,7 +427,7 @@ fn compile_impl(
         may_suspend: analysis.may_suspend,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
-        target,
+        runtime_compile: reach.has_runtime_compile(),
         scion: None,
         debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
     };
@@ -529,7 +453,7 @@ fn compile_impl(
 
     let imports = std::mem::take(&mut cx.imports);
     let static_type_count = u32_of(reach.static_types.len());
-    let rust_fn_symbols = if matches!(target, Target::StaticWithImage(_)) {
+    let rust_fn_symbols = if reach.has_runtime_compile() {
         reach.rust_fns().map(|f| f.symbol_name.clone()).collect()
     } else {
         Vec::new()
@@ -543,6 +467,7 @@ fn compile_impl(
         needed_rust_crates: reach.needed_rust_crates.clone(),
         needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
         rust_fn_symbols,
+        reaches_runtime_compile: reach.has_runtime_compile(),
         functions: reach.funcs.len(),
         defined_functions: out.defined_functions,
         static_type_count,
@@ -556,7 +481,7 @@ fn compile_impl(
 /// `baml.errors.Context`) are invoked directly by the lean error renderer and
 /// do not require the full resumable codec.
 fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
-    if matches!(cx.target, Target::StaticWithImage(_)) {
+    if cx.runtime_compile {
         return true;
     }
     for h in &stubs.class_hooks {
@@ -663,7 +588,7 @@ fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
 fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), CompileError> {
     let want_full_codec = needs_full_embed_codec(cx, stubs);
     let want_type_algebra = !want_full_codec && needs_type_algebra(cx);
-    let want_rt_compile = matches!(cx.target, Target::StaticWithImage(_));
+    let want_rt_compile = cx.runtime_compile;
 
     let debug_info_hook = if !cx.debug.is_empty() && !cx.mb.site_debug_chains().is_empty() {
         let site_chains = cx.mb.site_debug_chains().to_vec();

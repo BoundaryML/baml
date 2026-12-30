@@ -108,25 +108,6 @@ impl From<cranelift_module::ModuleError> for CompileError {
     }
 }
 
-/// Fast reachability query returning all non-stdlib (user/dependency) BEP-092
-/// Rust crate targets reachable from `roots`, without running Cranelift codegen.
-pub fn reachable_user_rust_crates(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-) -> Vec<NeededRustCrate> {
-    let closed = reach::analyze_closed(program, roots);
-    let reach = if closed.has_runtime_compile() {
-        reach::analyze(program, &reach::seed_language_roots(program, roots))
-    } else {
-        closed
-    };
-    reach
-        .needed_rust_crate_targets
-        .into_iter()
-        .filter(|c| !c.is_stdlib)
-        .collect()
-}
-
 /// Pure AOT codegen: compiles a [`LinkedMirProgram`] into in-memory relocatable
 /// `.o` object bytes using Model B1 parallel Cranelift compilation.
 pub fn compile(
@@ -136,7 +117,20 @@ pub fn compile(
     target: &TargetTriple,
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    codegen::compile_program(program, roots, pack, target, *options)
+    let reach = reach::analyze_program(program, roots);
+    compile_reachable(program, roots, &reach, pack, target, options)
+}
+
+/// [`compile`], when the caller has the [`reach::analyze_program`] of `roots`.
+pub fn compile_reachable(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    reach: &reach::ReachableSet,
+    pack: Option<&PackMode>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+) -> Result<NativeObject, CompileError> {
+    codegen::compile_program(program, roots, reach, pack, target, *options)
 }
 
 /// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
@@ -951,6 +945,7 @@ mod tests {
             let native = codegen::compile_program_with_isa_overrides(
                 &program,
                 &roots,
+                &reach::analyze_program(&program, &roots),
                 None,
                 &TargetTriple(triple.to_string()),
                 o2(false, true),

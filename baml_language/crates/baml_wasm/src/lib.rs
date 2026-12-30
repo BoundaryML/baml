@@ -25,8 +25,8 @@ pub use ir::{
 };
 pub use lower::{
     CompileError, CompileOptions, ImportedFunction, PackMode, PackTargetSpec, RuntimeProfile,
-    UnsupportedMir, WasmObject, compile_dynamic_scion, compile_object, compile_object_with_image,
-    reachable_user_rust_crates, reaches_runtime_compile, runtime_import_signature, worker_layout,
+    UnsupportedMir, WasmObject, compile_dynamic_scion, compile_object, compile_object_reachable,
+    runtime_import_signature, worker_layout,
 };
 pub use module::{
     DataReloc, ExportedDataSym, ModuleBuilder, ObjectOutput, ScionWasmOutput, validate_module,

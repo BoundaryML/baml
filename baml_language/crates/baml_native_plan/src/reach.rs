@@ -854,11 +854,31 @@ pub struct ReachOptions {
 /// Linker symbol name of `reflect.Package._compile`.
 pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
 
-/// The reachable closure of a program that is not extended at run time.
+/// The closure of `program` that has to be in the binary for `roots`, whichever
+/// back end builds it. The machine code and the Rust crates that are linked to it
+/// both come from this one result, so that neither refers to what the other left
+/// out.
 ///
-/// If it [has the run-time compiler](ReachableSet::has_runtime_compile), a back
-/// end must analyze again with the roots of [`seed_language_roots`]. Otherwise
-/// this is the closure to compile.
+/// A program that reaches `reflect.Package.compile` also keeps what only the code
+/// that it compiles later can use: the language packages, and every method and
+/// interface implementation of the packages that code can depend on.
+pub fn analyze_program(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    let reach = analyze_closed(program, roots);
+    if !reach.has_runtime_compile() {
+        return reach;
+    }
+    analyze_with(
+        program,
+        &seed_language_roots(program, roots),
+        ReachOptions {
+            open_world: true,
+            runtime_compile_natives: true,
+        },
+    )
+}
+
+/// The closure of `program` from `roots`, without what only code that it compiles
+/// at run time can use.
 pub fn analyze_closed(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     analyze_with(
         program,
@@ -870,16 +890,19 @@ pub fn analyze_closed(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
     )
 }
 
-/// Whether code reachable from `roots` calls `reflect.Package.compile`.
-pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
-    analyze_closed(program, roots).has_runtime_compile()
-}
-
 impl ReachableSet {
     /// Whether this reachable set includes `reflect.Package._compile`.
     pub fn has_runtime_compile(&self) -> bool {
         self.rust_fns()
             .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    }
+
+    /// The user and dependency packages whose Rust the binary needs.
+    pub fn user_rust_packages(&self) -> impl Iterator<Item = PackageIdx> {
+        self.needed_rust_crate_targets
+            .iter()
+            .filter(|target| !target.is_stdlib)
+            .map(|target| target.package)
     }
 }
 
@@ -888,7 +911,7 @@ impl ReachableSet {
 /// binary that reaches `reflect.Package.compile` exposes live stdlib objects
 /// (`PackageObject`, `ClassObject`, `RawFunctionObject`, etc.) to grafted
 /// scions without re-compiling stdlib at runtime.
-pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
     let mut r = roots.clone();
     for pkg in &program.packages {
         if matches!(pkg.kind, PackageKind::Language(_)) {

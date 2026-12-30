@@ -58,7 +58,7 @@ use bex2_abi::{
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use rustc_hash::FxHashMap;
 
-use super::{CompileError, ModCx, PackMode, Target, stubs::Stubs, u32_of};
+use super::{CompileError, ModCx, PackMode, stubs::Stubs, u32_of};
 use crate::{
     ir::{DataSegId, FuncId},
     module::{DataReloc, ExportedDataSym, OBJECT_SITE_BASE},
@@ -212,7 +212,7 @@ pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataP
     }
     let bep092: FxHashMap<MirFuncId, FuncId> =
         stubs.bep092.iter().map(|b| (b.fid, b.import)).collect();
-    if matches!(cx.target, Target::StaticWithImage(_)) {
+    if cx.runtime_compile {
         prepare_static_metadata_with_surfaces(
             cx.program,
             cx.reach,
@@ -448,7 +448,7 @@ pub(crate) fn emit_statics(
     let pack_seg = emit_pack_dispatch(cx, &mut pool, pack, exported_count)?;
 
     // Build `BAML_PROGRAM` descriptor (v1 for plain static, v2 for runtime-compile hosts).
-    let is_v2 = !matches!(cx.target, Target::Static);
+    let is_v2 = cx.runtime_compile;
     let num_words = if is_v2 {
         PROGRAM_DESCRIPTOR_V2_WORDS
     } else {
@@ -490,8 +490,8 @@ pub(crate) fn emit_statics(
     dw.u32(PD_TABLE_BASE * 4, 1);
     dw.u32(PD_TABLE_LEN * 4, 0);
 
-    if let Target::StaticWithImage(image) = cx.target {
-        fill_descriptor_v2(cx, plan, image, &mut dw);
+    if cx.runtime_compile {
+        fill_descriptor_v2(cx, plan, &mut dw);
     }
 
     let desc_size = u32_of(dw.buf.len());
@@ -513,7 +513,6 @@ pub(crate) fn emit_statics(
 fn fill_descriptor_v2(
     cx: &mut ModCx<'_>,
     plan: &StaticMetadataPlan<FuncId>,
-    image: &[u8],
     dw: &mut StructWriter,
 ) {
     let program = cx.program;
@@ -537,15 +536,16 @@ fn fill_descriptor_v2(
     );
     dw.data_addr_u32(PD_LINK_KEYS_ADDR * 4, key_seg, 0);
     dw.u32(PD_LINK_KEYS_LEN * 4, key_len);
+    // The program has no image of itself, which the descriptor has words for.
     let img_seg = cx.mb.add_data_segment(
         ".rodata.__baml_host_image",
         8,
-        image.to_vec(),
+        Vec::new(),
         Vec::new(),
         Vec::new(),
     );
     dw.data_addr_u32(PD_HOST_IMAGE_ADDR * 4, img_seg, 0);
-    dw.u32(PD_HOST_IMAGE_LEN * 4, u32_of(image.len()));
+    dw.u32(PD_HOST_IMAGE_LEN * 4, 0);
 }
 
 /// Writes the export table. Returns `(exported_func_count, export_table_seg, patches)`
