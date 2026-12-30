@@ -697,24 +697,26 @@ const OUTCOMES: [InvocationOutcome; 3] = [
     InvocationOutcome::Cancelled,
 ];
 
-/// (count, errored, cancelled) per node, summed over every published delta.
-fn outcome_totals(deltas: &[AggregateDelta]) -> FxHashMap<CallPathNodeId, [u64; 3]> {
-    let mut totals = FxHashMap::<_, [u64; 3]>::default();
+/// (count, errored, cancelled, panicked) per node, summed over every published delta.
+fn outcome_totals(deltas: &[AggregateDelta]) -> FxHashMap<CallPathNodeId, [u64; 4]> {
+    let mut totals = FxHashMap::<_, [u64; 4]>::default();
     for d in deltas {
         assert!(d.errored + d.cancelled <= d.count, "{d:?}");
         let total = totals.entry(d.node).or_default();
         total[0] += d.count;
         total[1] += d.errored;
         total[2] += d.cancelled;
+        total[3] += d.panicked;
     }
     totals
 }
 
-fn expected_outcome(outcome: InvocationOutcome) -> [u64; 3] {
+fn expected_outcome(outcome: InvocationOutcome) -> [u64; 4] {
     [
         1,
         u64::from(outcome.is_error()),
         u64::from(outcome == InvocationOutcome::Cancelled),
+        u64::from(outcome == InvocationOutcome::Panicked),
     ]
 }
 
@@ -796,7 +798,7 @@ fn mixed_outcomes_accumulate_across_chunks_flushes_and_collisions() {
     producer.write_timing(TimingRecord::ThreadSelected { thread_id });
     producer.write_span(SpanRecord::ThreadSelected { thread_id });
     let forms = completion_forms();
-    let mut expected = FxHashMap::<_, [u64; 3]>::default();
+    let mut expected = FxHashMap::<_, [u64; 4]>::default();
     let mut spans = 0;
     for i in 0..600_u32 {
         // 37 paths and reentry nodes overflow the 16 combining slots.
@@ -834,7 +836,7 @@ fn mixed_outcomes_accumulate_across_chunks_flushes_and_collisions() {
     let publisher = processor.publisher();
     assert!(publisher.flushes > 1);
     assert_eq!(outcome_totals(&publisher.deltas), expected);
-    let totals = expected.values().fold([0; 3], |mut sum, value| {
+    let totals = expected.values().fold([0; 4], |mut sum, value| {
         for (sum, value) in sum.iter_mut().zip(value) {
             *sum += value;
         }
