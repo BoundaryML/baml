@@ -512,6 +512,7 @@ fn with_undecided(cx: &dyn PatCtx, col: &Ty, present: &[&Ctor], mut split: Split
                 placed = true;
             } else if let Some(tested) = ctor.ty()
                 && !is_disjoint(cx, tested, case.ctor.ty().unwrap_or(col))
+                && case.fields.iter().all(|field| is_inhabited(cx, field))
             {
                 places.push(Some(index));
             }
@@ -1635,6 +1636,34 @@ mod tests {
         let mut cx = TestCx::new();
         let empty = cx.class("Empty", [never_ty()]);
         cx.check(&empty.ty, &[any()]).exhaustive().unreachable(&[0]);
+    }
+
+    /// Arms that cover a class by its fields leave nothing for a test of the
+    /// class, also where the scrutinee may be anything else.
+    #[test]
+    fn class_covered_by_fields_in_unknown_makes_its_test_unreachable() {
+        let (cx, pair) = bool_pair("Pair");
+        let half = |a| pair.pat([is(a), any()]);
+        cx.check(
+            &Ty::intern(InferTy::Unknown),
+            &[half(true), half(false), test(pair.ty.clone()), any()],
+        )
+        .exhaustive()
+        .unreachable(&[2]);
+    }
+
+    /// No value is an `Empty`, whether or not `T` stands for that class.
+    #[test]
+    fn uninhabited_class_beside_type_parameter_unreachable() {
+        let mut cx = TestCx::new();
+        let empty = cx.class("Empty", [never_ty()]);
+        let t = type_var("T");
+        cx.check(
+            &union_of([empty.ty.clone(), t.clone()]),
+            &[empty.pat([any()]), test(t)],
+        )
+        .exhaustive()
+        .unreachable(&[0]);
     }
 
     // ── Lists ───────────────────────────────────────────────────────────
