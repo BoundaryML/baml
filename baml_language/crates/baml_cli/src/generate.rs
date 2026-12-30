@@ -703,13 +703,16 @@ impl BridgeBuildArgs {
             let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
-                    let generated = sdkgen_python_pydantic2::generate_native(
+                    let lib_stem =
+                        python_ts_native_lib_stem(pkg_name, generator.package_name.as_deref());
+                    let generated = sdkgen_python_pydantic2::generate_native_with_lib_stem(
                         &pool,
                         &user_baml_files,
                         generator.naming_convention,
                         generator
                             .client_mode
                             .expect("validated Python bridge must have client_mode"),
+                        Some(&lib_stem),
                     );
                     report_skipped(
                         reporter,
@@ -725,13 +728,17 @@ impl BridgeBuildArgs {
                         .collect()
                 }
                 OutputType::TypescriptNode => {
-                    let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
-                        &pool,
-                        generator.naming_convention,
-                        generator
-                            .client_mode
-                            .expect("validated TypeScript bridge must have client_mode"),
-                    );
+                    let lib_stem =
+                        python_ts_native_lib_stem(pkg_name, generator.package_name.as_deref());
+                    let generated =
+                        sdkgen_typescript_shared::sdkgen_typescript::generate_native_with_lib_stem(
+                            &pool,
+                            generator.naming_convention,
+                            generator
+                                .client_mode
+                                .expect("validated TypeScript bridge must have client_mode"),
+                            Some(&lib_stem),
+                        );
                     report_skipped(
                         reporter,
                         "TypeScript (native)",
@@ -775,8 +782,11 @@ impl BridgeBuildArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    // `baml build --shared` names the library after the
-                    // project; the native package looks for that name.
+                    let go_lib_stem =
+                        go_native_lib_stem(pkg_name, generator.package_name.as_deref());
+                    // `baml build --shared` names the library per bridge so
+                    // multiple Go SDKs in one binary never collide on DLL/so
+                    // basename.
                     let generated = sdkgen_go::try_to_source_code(
                         &pool,
                         &sdkgen_go::GoGenOptions {
@@ -791,7 +801,7 @@ impl BridgeBuildArgs {
                                 .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
-                        Some(pkg_name),
+                        Some(&go_lib_stem),
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(reporter, "Go", &generated.warnings, self.show_all_skips);
@@ -893,6 +903,34 @@ impl BridgeBuildArgs {
     }
 }
 
+fn sanitize_lib_stem(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn python_ts_native_lib_stem(pkg_name: &str, package_name: Option<&str>) -> String {
+    let pkg = sanitize_lib_stem(pkg_name);
+    match package_name {
+        Some(name) => format!("baml_{pkg}_{}", sanitize_lib_stem(name)),
+        None => format!("baml_{pkg}"),
+    }
+}
+
+fn go_native_lib_stem(pkg_name: &str, package_name: Option<&str>) -> String {
+    let pkg = sanitize_lib_stem(pkg_name);
+    match package_name {
+        Some(name) => format!("{pkg}_{}", sanitize_lib_stem(name)),
+        None => pkg,
+    }
+}
+
 /// Default shared library filename discovered by each language's native SDK runtime.
 fn native_shared_lib_filename(
     output_type: OutputType,
@@ -909,9 +947,13 @@ fn native_shared_lib_filename(
     };
     match output_type {
         OutputType::PythonPydantic | OutputType::PythonPydanticV1 | OutputType::TypescriptNode => {
-            Some(format!("baml_program.{ext}"))
+            let stem = python_ts_native_lib_stem(pkg_name, package_name);
+            Some(format!("{stem}.{ext}"))
         }
-        OutputType::Go => Some(format!("lib{pkg_name}.{ext}")),
+        OutputType::Go => {
+            let stem = go_native_lib_stem(pkg_name, package_name);
+            Some(format!("lib{stem}.{ext}"))
+        }
         OutputType::Rust => {
             let stem = package_name.unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
             if crate::native_link::is_windows_msvc(target_triple) {

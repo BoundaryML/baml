@@ -983,9 +983,9 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     .unwrap();
 
     let lib_name = if cfg!(target_os = "macos") {
-        "baml_program.dylib"
+        "baml_one_cmd.dylib"
     } else {
-        "baml_program.so"
+        "baml_one_cmd.so"
     };
     let py_lib = dir.join("py/baml_sdk").join(lib_name);
     let ts_lib = dir.join("ts/baml_sdk").join(lib_name);
@@ -1222,6 +1222,193 @@ describe("native sysop overrides", () => {
                 .current_dir(&ts)
                 .env_remove("BAML_NATIVE_LIBRARY"),
             "vitest native sysop overrides",
+        );
+    }
+}
+
+#[test]
+fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
+    let libs = ensure_libs();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("native_sdk_two_sdks")
+        .join(std::process::id().to_string());
+    let _ = fs::remove_dir_all(&dir);
+
+    let alpha_dir = dir.join("proj_alpha");
+    fs::create_dir_all(alpha_dir.join("baml_src")).unwrap();
+    fs::write(
+        alpha_dir.join("baml.toml"),
+        format!(
+            "[package]\nname = \"alpha\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\nbackend = \"native\"\n",
+            dir.join("py").display(),
+            dir.join("ts").display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        alpha_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             label: string\n\
+             count: int\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `alpha:${t.label}:${t.count}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 100\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let beta_dir = dir.join("proj_beta");
+    fs::create_dir_all(beta_dir.join("baml_src")).unwrap();
+    fs::write(
+        beta_dir.join("baml.toml"),
+        format!(
+            "[package]\nname = \"beta\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\nbackend = \"native\"\n",
+            dir.join("py").display(),
+            dir.join("ts").display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        beta_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             code: int\n\
+             active: bool\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `beta:${t.code}:${t.active}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 200\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    for (name, proj) in [("alpha", &alpha_dir), ("beta", &beta_dir)] {
+        let out = Command::new(common::baml_cli())
+            .args(["bridge", "build", "--project-dir", proj.to_str().unwrap()])
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("CI", "true")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .env("BAML_BOUNDARY_LIB", &libs.boundary)
+            .env("BAML_NATIVE_STD_LIB_DIR", &libs.std_dir)
+            .output()
+            .expect("run baml bridge build for multi-sdk");
+        assert!(
+            out.status.success(),
+            "bridge build ({name}) failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    if let Some(py) = std::env::var_os("BAML_NATIVE_E2E_PYTHON") {
+        run(
+            Command::new(&py)
+                .args([
+                    "-c",
+                    r#"
+import asyncio
+import sdk_alpha
+import sdk_beta
+
+sdk_alpha.init_native(sysops={"env": {"SDK_TAG": "from-alpha"}})
+sdk_beta.init_native(sysops={"env": {"SDK_TAG": "from-beta"}})
+
+async def check_one(i: int):
+    d_a, d_b, app_a, app_b, env_a, env_b = await asyncio.gather(
+        sdk_alpha.describe(sdk_alpha.Tag(label="hi", count=i)),
+        sdk_beta.describe(sdk_beta.Tag(code=i, active=True)),
+        sdk_alpha.apply(i, lambda x: x * 2),
+        sdk_beta.apply(i, lambda x: x * 3),
+        sdk_alpha.read_env("SDK_TAG"),
+        sdk_beta.read_env("SDK_TAG"),
+    )
+    assert d_a == f"alpha:hi:{i}", d_a
+    assert d_b == f"beta:{i}:true", d_b
+    assert app_a == i * 2 + 100, app_a
+    assert app_b == i * 3 + 200, app_b
+    assert env_a == "from-alpha", env_a
+    assert env_b == "from-beta", env_b
+
+async def main():
+    await asyncio.gather(*(check_one(i) for i in range(4)))
+    print("py multi-sdk ok")
+
+asyncio.run(main())
+"#,
+                ])
+                .current_dir(dir.join("py"))
+                .env_remove("BAML_NATIVE_LIBRARY"),
+            "python two-sdk isolation",
+        );
+    }
+
+    if let Some(modules) = std::env::var_os("BAML_NATIVE_E2E_NODE_MODULES") {
+        let ts = dir.join("ts");
+        std::os::unix::fs::symlink(&modules, ts.join("node_modules")).unwrap();
+        fs::write(
+            ts.join("package.json"),
+            "{\"type\":\"module\",\"private\":true}",
+        )
+        .unwrap();
+        fs::write(
+            ts.join("multi.test.ts"),
+            r#"
+import { describe, it, expect } from "vitest";
+import * as sdkAlpha from "./sdk_alpha/index.js";
+import * as sdkBeta from "./sdk_beta/index.js";
+
+describe("two different generated TypeScript SDKs", () => {
+  it("run concurrently with isolated runtimes, types, callbacks, and env overrides", async () => {
+    sdkAlpha.initNative({ sysops: { env: { SDK_TAG: "from-alpha" } } });
+    sdkBeta.initNative({ sysops: { env: { SDK_TAG: "from-beta" } } });
+
+    await Promise.all(
+      [0, 1, 2, 3].map(async (i) => {
+        const [dA, dB, appA, appB, envA, envB] = await Promise.all([
+          sdkAlpha.describe(new sdkAlpha.Tag({ label: "hi", count: i })),
+          sdkBeta.describe(new sdkBeta.Tag({ code: i, active: true })),
+          sdkAlpha.apply(i, (x) => x * 2),
+          sdkBeta.apply(i, (x) => x * 3),
+          sdkAlpha.read_env("SDK_TAG"),
+          sdkBeta.read_env("SDK_TAG"),
+        ]);
+        expect(dA).toBe(`alpha:hi:${i}`);
+        expect(dB).toBe(`beta:${i}:true`);
+        expect(appA).toBe(i * 2 + 100);
+        expect(appB).toBe(i * 3 + 200);
+        expect(envA).toBe("from-alpha");
+        expect(envB).toBe("from-beta");
+      }),
+    );
+  });
+});
+"#,
+        )
+        .unwrap();
+        write_vitest_config(&ts);
+        run(
+            Command::new("node")
+                .args(["node_modules/vitest/vitest.mjs", "run"])
+                .current_dir(&ts)
+                .env_remove("BAML_NATIVE_LIBRARY"),
+            "vitest two-sdk isolation",
         );
     }
 }
