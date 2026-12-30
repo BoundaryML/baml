@@ -471,3 +471,16 @@ test "for_loop_over_an_aliased_union_of_a_class_and_an_array" {
     assert.equal(for_loops_join_alias(ForLoopsPair { a: "x", b: "y" }), "xy");
     assert.equal(for_loops_join_alias(["p", "q", "r"]), "pqr")
 }
+
+function list_or_set(b: bool) -> int[] | baml.Set<int> {
+  if (b) { [1, 2] } else { let s = baml.Set.new<int>(); s.add(5); s }
+}
+function count_list_or_set(b: bool) -> int {
+  let n = 0;
+  for (let x in list_or_set(b)) { n += 1; }
+  n
+}
+test "for_loop_over_a_union_of_a_list_and_a_set" {
+  assert.equal(count_list_or_set(true), 2);
+  assert.equal(count_list_or_set(false), 1)
+}

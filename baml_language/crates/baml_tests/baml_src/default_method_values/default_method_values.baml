@@ -148,3 +148,16 @@ class DmvSized {
 test "a default without self is called without a receiver" {
     assert.equal(DmvSized { name: "n" }.hi(), "55")
 }
+
+interface StoredTag {
+  function tag(self) -> string throws never { "t" }
+  function go(self) -> string throws never
+}
+class StoredTagNote { note: string
+  implements StoredTag {
+    function go(self) -> string throws never { self.note = default.tag(); self.note }
+  }
+}
+test "a default call is stored straight into a field" {
+  assert.equal(StoredTagNote { note: "" }.go(), "t")
+}

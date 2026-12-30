@@ -61,3 +61,20 @@ test "interface members after a tuple slot or a global" {
     assert.equal(rmr_kennel.RmrSpeak.speak(), "dog");
     assert.equal(rmr_kennel.RmrSpeak.name, "Rex")
 }
+
+interface NarrowedLink { f: int }
+class NarrowedLinked { g: int
+  f: int
+  implements NarrowedLink { f as g } }
+
+// Narrowed to the class, `x.f` is the class's own `f`, not the linked `g`.
+function narrowed_store(x: NarrowedLink) -> int[] {
+  if (x is NarrowedLinked) { (x).f = 9; return [x.g, x.f]; } else { return []; }
+}
+function narrowed_add(x: NarrowedLink) -> int[] {
+  if (x is NarrowedLinked) { (x).f += 9; return [x.g, x.f]; } else { return []; }
+}
+test "a store after narrowing writes the class field it names" {
+  assert.equal(narrowed_store(NarrowedLinked { g: 1, f: 2 }), [1, 9]);
+  assert.equal(narrowed_add(NarrowedLinked { g: 1, f: 2 }), [1, 11])
+}
