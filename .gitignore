@@ -162,7 +162,7 @@ yarn.lock
 artifacts
 .direnv
 .rollup.cache
-jj-workflow.mdc
+/.baml/
 
 # mise
 .mise.local.toml

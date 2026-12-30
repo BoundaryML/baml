@@ -5,10 +5,13 @@
 //! The two judge index traps differently ([`IndexTraps`](super::memory::IndexTraps)), so a pass
 //! that depends on it takes the caller's [`ClobberModel`](super::memory::ClobberModel).
 
+pub mod cleanup;
 pub mod effects;
+pub mod inline;
 pub mod keep_alive;
 pub mod loops;
 pub mod redundancy;
+pub mod scalar_replace;
 pub mod values;
 
 use std::{convert::Infallible, ops::ControlFlow};

@@ -381,6 +381,17 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_typesys_optional_chain_interface_assignment:
+                root = "baml_src",
+                suite = "optional_chain_interface_assignment",
+                files = [
+                    "optional_chain_interface_assignment/optional_chain_interface_assignment.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_typesys_generic_function_values:
                 root = "baml_src",
                 suite = "generic_function_values",
