@@ -1311,7 +1311,7 @@ fn external_target<'db>(
 }
 
 fn exported_field_attrs(
-    tags: &crate::tags::StdlibFieldTags,
+    tags: &crate::tags::StdlibTags,
     docstring: Option<&str>,
 ) -> ExportedFieldAttrs {
     ExportedFieldAttrs {
@@ -1519,7 +1519,7 @@ fn lower_class_export<'db>(
             let st = checked_tags
                 .field_tags
                 .get(idx)
-                .map(|tags| crate::tags::stdlib_field_tags(db, tags))
+                .map(|tags| crate::tags::stdlib_tags(db, tags))
                 .unwrap_or_default();
             (
                 name.clone(),
@@ -1548,7 +1548,7 @@ fn lower_class_export<'db>(
         Some(kind) => ExportedClassBody::RustType(kind),
         None => ExportedClassBody::Fields(fields),
     };
-    let class_st = crate::tags::stdlib_class_tags(db, &checked_tags.class_tags);
+    let class_st = crate::tags::stdlib_tags(db, &checked_tags.class_tags);
     let crossing =
         crate::layout::class_crossing(db, baml_compiler2_hir::loc::DeclRef::Source(class_loc));
     ExportedType::Class {
@@ -1584,7 +1584,7 @@ fn lower_enum_export<'db>(
             let var_st = checked_enum
                 .variant_tags
                 .get(idx)
-                .map(|tags| crate::tags::stdlib_variant_tags(db, tags))
+                .map(|tags| crate::tags::stdlib_tags(db, tags))
                 .unwrap_or_default();
             baml_bcu::ExportedEnumVariantAttrs {
                 docstring: variant.docstring.clone(),

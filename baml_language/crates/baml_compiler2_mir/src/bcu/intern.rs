@@ -1321,7 +1321,7 @@ impl<'db> ModuleInterner<'db> {
         let db = self.db;
         let class = class_data(db, class_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
-        let class_st = baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
+        let class_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, &checked_tags.class_tags);
         let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
         let fields_data = runtime_fields(class);
         let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
@@ -1339,7 +1339,7 @@ impl<'db> ModuleInterner<'db> {
                     .get(index)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let field_st = baml_compiler2_hir_ty::tags::stdlib_field_tags(db, raw_field_tags);
+                let field_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, raw_field_tags);
                 let tags = raw_field_tags
                     .iter()
                     .enumerate()
@@ -1433,8 +1433,7 @@ impl<'db> ModuleInterner<'db> {
     ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
-        let enum_st =
-            baml_compiler2_hir_ty::tags::stdlib_enum_tags(self.db, &checked_tags.enum_tags);
+        let enum_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, &checked_tags.enum_tags);
         let variants = enm
             .variants
             .iter()
@@ -1446,8 +1445,7 @@ impl<'db> ModuleInterner<'db> {
                     .get(index)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let var_st =
-                    baml_compiler2_hir_ty::tags::stdlib_variant_tags(self.db, raw_var_tags);
+                let var_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, raw_var_tags);
                 let tags = raw_var_tags
                     .iter()
                     .enumerate()
