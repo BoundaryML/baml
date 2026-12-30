@@ -1293,11 +1293,7 @@ impl<'db> InferenceContext<'db> {
             baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
         InferenceContext {
             db,
-            facts: Facts::with_bounds(
-                db,
-                owner_file.source_root(db),
-                owner_declared_bounds(db, owner),
-            ),
+            facts: lower.facts(),
             index: baml_compiler2_hir::file_semantic_index(db, owner_file),
             owner_scope,
             lambda_params: FxHashMap::default(),

@@ -269,7 +269,7 @@ impl<'db> LowerCtx<'db> {
     }
 
     /// What the types written here are judged by.
-    fn facts(&self) -> crate::facts::Facts<'db> {
+    pub(crate) fn facts(&self) -> crate::facts::Facts<'db> {
         crate::facts::Facts::with_bounds(self.db, self.package_items.root, self.bounds.clone())
             .with_self_block(self.self_block.clone())
     }
