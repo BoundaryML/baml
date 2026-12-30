@@ -185,7 +185,7 @@ class BoxUnion {
     value: int | string
 }
 
-// ─── Team classes (all have `scores int[]`) ───────────────────────────────────
+// ─── Team classes (all have `scores: int[]`) ───────────────────────────────────
 
 class Team1 {
     scores: int[]

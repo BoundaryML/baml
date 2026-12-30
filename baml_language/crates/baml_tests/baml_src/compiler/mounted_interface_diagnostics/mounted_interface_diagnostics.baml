@@ -185,3 +185,104 @@ test "mounted bounded impl method as a value rejects an unbounded argument" {
         packages = { "sizing": sizing },
     )
 }
+
+// The checker reads a mounted package's exported rows exactly where it would
+// read its source: an override's signature, an enum's variants, a missing
+// name, an operator's impl, an associated type left to its default, and an
+// impl that overlaps the consumer's own.
+test "mounted rows drive the ordinary checks of the code that uses them" {
+    let app = root.compiler.CompileFixturePackage({ "app.baml": `
+        interface Describable {
+            function describe(self) -> string throws never
+        }
+        enum Status { Active Retired }
+        class Version {
+            n: int
+            implements baml.ops.Compare {
+                function cmp(self, other: Self) -> baml.ops.Ordering throws never {
+                    self.n.cmp(other.n)
+                }
+            }
+        }
+        class Plain { n: int }
+        interface Batch {
+            type Item
+            type Items = Self.Item[]
+            function all(self) -> Self.Items throws never
+        }
+        class Ints {
+            implements Batch {
+                type Item = int
+                function all(self) -> int[] throws never { [1, 2] }
+            }
+        }
+        interface Taggable {
+            function tag(self) -> string throws never
+        }
+        implement<T> Taggable for T {
+            function tag(self) -> string throws never { "any" }
+        }
+    ` });
+    let packages = { "app": app };
+
+    let mismatch = root.compiler.CompileDiagnostics(
+        { "main.baml": `
+            class Card {
+                implements app.Describable {
+                    function describe(self) -> int throws never { 1 }
+                }
+            }
+        ` },
+        packages = packages,
+    );
+    assert.is_true(mismatch.some((diagnostic) -> bool {
+        diagnostic.code == "E0120" && diagnostic.message.includes("describe")
+    }));
+
+    root.compiler.AssertCompiles(
+        { "main.baml": `
+            function code(s: app.Status) -> int throws never {
+                match (s) { app.Status.Active => 1, app.Status.Retired => 2 }
+            }
+            function older(a: app.Version, b: app.Version) -> bool throws never { a < b }
+            function ints(items: (app.Ints as app.Batch).Items) -> int[] throws never { items }
+        ` },
+        packages = packages,
+    );
+    let missing_arm = root.compiler.CompileDiagnostics(
+        { "main.baml": `
+            function code(s: app.Status) -> int throws never {
+                match (s) { app.Status.Active => 1 }
+            }
+        ` },
+        packages = packages,
+    );
+    assert.is_true(missing_arm.some((diagnostic) -> bool {
+        diagnostic.code == "E0062" && diagnostic.message.includes("Retired")
+    }));
+    // The control for `<`: a mounted class with no `Compare` row has no order.
+    root.compiler.AssertHasMessage(
+        { "main.baml": `
+            function older(a: app.Plain, b: app.Plain) -> bool throws never { a < b }
+        ` },
+        "`app.Plain` does not implement `Compare`",
+        packages = packages,
+    );
+    root.compiler.AssertHasMessage(
+        {
+            "main.baml": `function absent(x: app.Nope) -> int throws never { 0 }`,
+        },
+        "unresolved type: app.Nope",
+        packages = packages,
+    );
+    root.compiler.AssertHasMessage(
+        { "main.baml": `
+            class Mine { x: int }
+            implement app.Taggable for Mine {
+                function tag(self) -> string throws never { "mine" }
+            }
+        ` },
+        "conflicts with the mounted dependency's `implement app.Taggable for T`",
+        packages = packages,
+    )
+}

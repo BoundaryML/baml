@@ -321,17 +321,14 @@ macro_rules! lang_item {
 /// A written type spelling as it appears in a stdlib native KEY: every path
 /// headed by `root.` is spelled under `package`, the stdlib package's fixed
 /// name, so `root.TypeView` written inside `reflect` keys as
-/// `reflect.TypeView`. A native key names a `rust function` body for the
-/// codegen's dispatch tables, and both producers — the codegen extractor
-/// reading source text and the MIR lowering reading the HIR type ref — spell
-/// the `{iface}$for${target}` segment through this one function so the two
-/// cannot drift. The segment is otherwise the written text verbatim — a
-/// string literal in a type argument included, whatever it contains.
+/// `reflect.TypeView`. A native key names a `rust function` body, and the MIR
+/// lowering spells its `{iface}$for${target}` segment through this function.
+/// The segment is otherwise the written text verbatim — a string literal in a
+/// type argument included, whatever it contains.
 ///
 /// A key is not a name: nothing resolves it, and `Function.name` renders the
-/// canonical display form. Spelling the package here only keeps the key —
-/// and the Rust identifiers the codegen derives from it — reading as the
-/// package rather than as a namespace called `root`.
+/// canonical display form. Spelling the package here only keeps the key
+/// reading as the package rather than as a namespace called `root`.
 #[must_use]
 pub fn native_key_spelling(package: &str, written: &str) -> String {
     const ROOT: &str = "root.";

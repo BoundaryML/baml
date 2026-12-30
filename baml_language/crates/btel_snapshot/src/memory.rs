@@ -220,20 +220,19 @@ mod tests {
     }
 
     #[test]
-    fn accounts_full_shared_slice_parents_for_values_and_keys() {
+    fn accounts_shared_text_in_full_for_values_and_keys() {
         let pool = SnapshotPool::unbounded(Limits::default());
         let source = bex_str::BexStr::from("a".repeat(100_000));
-        let slice = source.byte_slice(0..100);
         let mut snapshot = scalar(&pool);
         let Storage { graph, meter, .. } = &mut *snapshot.0;
         graph.strings.reserve(1, meter);
         graph.fields.reserve(1, meter);
         let before = snapshot.retained_bytes();
         let Storage { graph, meter, .. } = &mut *snapshot.0;
-        graph.strings.push(slice.clone(), meter);
+        graph.strings.push(source.clone(), meter);
         graph.fields.push(
             crate::FieldEntry {
-                key: slice,
+                key: source.clone(),
                 value: SnapshotValue::Null,
             },
             meter,
