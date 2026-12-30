@@ -3295,77 +3295,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         local
     }
 
-    fn runtime_ty_may_contain_cleanup(
-        &self,
-        ty: &RuntimeTy,
-        visited: &mut rustc_hash::FxHashSet<(DeclName, usize)>,
-    ) -> bool {
-        match ty {
-            RuntimeTy::Int
-            | RuntimeTy::Bigint
-            | RuntimeTy::Float
-            | RuntimeTy::String
-            | RuntimeTy::Bool
-            | RuntimeTy::Null
-            | RuntimeTy::Uint8Array
-            | RuntimeTy::Literal(..)
-            | RuntimeTy::Enum(_)
-            | RuntimeTy::EnumVariant(..)
-            | RuntimeTy::Type
-            | RuntimeTy::Resource
-            | RuntimeTy::PromptAst
-            | RuntimeTy::Never => false,
-            RuntimeTy::Function { .. } => true,
-            RuntimeTy::Future(val, err) => {
-                self.runtime_ty_may_contain_cleanup(val, visited)
-                    || self.runtime_ty_may_contain_cleanup(err, visited)
-            }
-            RuntimeTy::Class(head, args) => {
-                if args
-                    .iter()
-                    .any(|a| self.runtime_ty_may_contain_cleanup(a, visited))
-                {
-                    return true;
-                }
-                if !visited.insert((head.clone(), args.len())) {
-                    return false;
-                }
-                let Some(class_ref) = layout::class_ref_of(self.db, head) else {
-                    return true;
-                };
-                if crate::escape::may_finalize(self.db, self.file.source_root(self.db), &class_ref)
-                {
-                    return true;
-                }
-                let generic_params = layout::class_generic_params(self.db, class_ref);
-                layout::class_fields(self.db, class_ref)
-                    .iter()
-                    .any(|(_, fty)| {
-                        self.tir_ty_may_contain_cleanup(fty, &generic_params, args, visited)
-                    })
-            }
-            RuntimeTy::List(elem) => self.runtime_ty_may_contain_cleanup(elem, visited),
-            RuntimeTy::Map { key, value } => {
-                self.runtime_ty_may_contain_cleanup(key, visited)
-                    || self.runtime_ty_may_contain_cleanup(value, visited)
-            }
-            RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
-                .iter()
-                .any(|e| self.runtime_ty_may_contain_cleanup(e, visited)),
-            RuntimeTy::Interface(..)
-            | RuntimeTy::TypeAlias(_)
-            | RuntimeTy::TypeVar(_)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Unknown => true,
-        }
+    /// Whether a value of `ty` may hold a `baml.Cleanup` finalizer.
+    fn may_contain_cleanup(&self, ty: &RuntimeTy) -> bool {
+        self.ty_may_contain_cleanup(ty.as_ty(), &[], &mut FxHashSet::default())
     }
 
-    fn tir_ty_may_contain_cleanup(
+    /// [`Self::may_contain_cleanup`] of a type written in the scope of
+    /// `clean_params`, type parameters whose arguments hold no finalizer. Any
+    /// other type variable may be anything.
+    ///
+    /// `visited` holds the classes this walk has entered. A `false` that met
+    /// one of them says nothing on its own: only the whole walk's answer does.
+    fn ty_may_contain_cleanup(
         &self,
         ty: &Tir2Ty,
-        class_generic_params: &[ParamTy],
-        class_type_args: &[RuntimeTy],
-        visited: &mut rustc_hash::FxHashSet<(DeclName, usize)>,
+        clean_params: &[ParamTy],
+        visited: &mut FxHashSet<(DeclName, usize)>,
     ) -> bool {
         match ty {
             Tir2Ty::Int
@@ -3383,30 +3328,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             | Tir2Ty::PromptAst
             | Tir2Ty::Never
             | Tir2Ty::Error => false,
-            Tir2Ty::Function { .. } => true,
-            Tir2Ty::Future(val, err) => {
-                self.tir_ty_may_contain_cleanup(val, class_generic_params, class_type_args, visited)
-                    || self.tir_ty_may_contain_cleanup(
-                        err,
-                        class_generic_params,
-                        class_type_args,
-                        visited,
-                    )
-            }
-            Tir2Ty::TypeVar(param) => class_generic_params
-                .iter()
-                .position(|p| p.name() == param.name())
-                .and_then(|idx| class_type_args.get(idx))
-                .is_none_or(|arg| self.runtime_ty_may_contain_cleanup(arg, visited)),
+            Tir2Ty::TypeVar(param) => clean_params.iter().all(|p| p.name() != param.name()),
             Tir2Ty::Class(head, args) => {
-                if args.iter().any(|a| {
-                    self.tir_ty_may_contain_cleanup(
-                        a,
-                        class_generic_params,
-                        class_type_args,
-                        visited,
-                    )
-                }) {
+                if args
+                    .iter()
+                    .any(|arg| self.ty_may_contain_cleanup(arg, clean_params, visited))
+                {
                     return true;
                 }
                 if !visited.insert((head.clone(), args.len())) {
@@ -3419,36 +3346,27 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 {
                     return true;
                 }
-                let inner_params = layout::class_generic_params(self.db, class_ref);
-                // Every type argument in `args` already returned `false` above,
-                // so any field referencing a bound inner type parameter cannot
-                // hold a `baml.Cleanup` value.
-                let inner_args = vec![RuntimeTy::Int; args.len()];
+                // Every argument answered `false` above. A parameter past the
+                // last argument has none.
+                let params = layout::class_generic_params(self.db, class_ref);
+                let clean_params = &params[..args.len().min(params.len())];
                 layout::class_fields(self.db, class_ref)
                     .iter()
-                    .any(|(_, fty)| {
-                        self.tir_ty_may_contain_cleanup(fty, &inner_params, &inner_args, visited)
-                    })
+                    .any(|(_, field)| self.ty_may_contain_cleanup(field, clean_params, visited))
             }
-            Tir2Ty::List(elem) => self.tir_ty_may_contain_cleanup(
-                elem,
-                class_generic_params,
-                class_type_args,
-                visited,
-            ),
-            Tir2Ty::Map { key, value } => {
-                self.tir_ty_may_contain_cleanup(key, class_generic_params, class_type_args, visited)
-                    || self.tir_ty_may_contain_cleanup(
-                        value,
-                        class_generic_params,
-                        class_type_args,
-                        visited,
-                    )
+            Tir2Ty::List(_)
+            | Tir2Ty::Map { .. }
+            | Tir2Ty::Tuple(_)
+            | Tir2Ty::Union(_)
+            | Tir2Ty::Future(..) => {
+                let mut found = false;
+                ty.visit_children(&mut |child| {
+                    found = found || self.ty_may_contain_cleanup(child, clean_params, visited);
+                });
+                found
             }
-            Tir2Ty::Tuple(elems) | Tir2Ty::Union(elems) => elems.iter().any(|e| {
-                self.tir_ty_may_contain_cleanup(e, class_generic_params, class_type_args, visited)
-            }),
-            Tir2Ty::Interface(..)
+            Tir2Ty::Function { .. }
+            | Tir2Ty::Interface(..)
             | Tir2Ty::TypeAlias(_)
             | Tir2Ty::AssociatedTypeProjection { .. }
             | Tir2Ty::Unknown => true,
@@ -3457,10 +3375,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn push_keep_alive(&mut self, local: Local) {
         let ty = self.local_decl_ty(local);
-        let mut visited = rustc_hash::FxHashSet::default();
-        if self.runtime_ty_may_contain_cleanup(&ty, &mut visited)
-            && !self.keep_alive_stack.contains(&local)
-        {
+        if self.may_contain_cleanup(&ty) && !self.keep_alive_stack.contains(&local) {
             self.keep_alive_stack.push(local);
         }
     }
@@ -3514,10 +3429,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return;
         }
         let ty = self.local_decl_ty(local);
-        let mut visited = rustc_hash::FxHashSet::default();
-        if self.runtime_ty_may_contain_cleanup(&ty, &mut visited)
-            && !self.temp_keep_alives.contains(&local)
-        {
+        if self.may_contain_cleanup(&ty) && !self.temp_keep_alives.contains(&local) {
             self.temp_keep_alives.push(local);
         }
     }
