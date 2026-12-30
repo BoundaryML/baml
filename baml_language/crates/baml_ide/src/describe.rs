@@ -16,6 +16,7 @@ use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
     scope::{FileScopeId, ScopeKind},
 };
+use baml_compiler2_metrics::written_declaration;
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
@@ -746,12 +747,13 @@ fn describe_member(
     // Find the member's CST node (FIELD or ENUM_VARIANT).
     let member_range = find_member_range(db, file, sym.name_span, sym.kind)?;
     let full_body = clean_body_source(db, file, member_range);
+    let declaration = without_comments(&baml_parser::typed_tree(db, file), member_range);
 
     // Shape: "field_name: type" or "VariantName" with container context.
     let shape = if let Some(ref container) = sym.container_name {
-        format!("{}.{}", container, full_body.trim())
+        format!("{container}.{}", declaration.trim())
     } else {
-        full_body.trim().to_string()
+        declaration.trim().to_string()
     };
 
     let docstring = member_docstring(db, file, sym);
@@ -2425,6 +2427,22 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
     out
 }
 
+/// The source of the declaration at `range`, with non-doc comments removed. If a
+/// macro changed it, this is what the user wrote.
+fn clean_body_source(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+) -> String {
+    match written_declaration(db, file, range) {
+        Some(written) => {
+            let tree = baml_parser::parse(file.written_text(db)).tree;
+            without_comments(&tree, written.source)
+        }
+        None => without_comments(&baml_parser::typed_tree(db, file), range),
+    }
+}
+
 /// Slice a text range from file text, trimming leading blank lines.
 /// The source text over `range` with non-doc comments removed.
 ///
@@ -2434,12 +2452,8 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
 /// comment token, so it is never touched. A whole-line comment is removed with
 /// its indentation and trailing newline; a trailing inline comment is removed
 /// in place, keeping the code before it. `///` doc comments are kept.
-fn clean_body_source(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    range: TextRange,
-) -> String {
-    let text = file.text(db);
+fn without_comments(tree: &FileTree, range: TextRange) -> String {
+    let text = tree.text();
     let end: usize = range.end().into();
     // Show the body from the start of its first line so the original
     // indentation is preserved. Callers pass either a trimmed item span
@@ -2457,7 +2471,6 @@ fn clean_body_source(
     };
 
     // Deletion intervals, relative to `src`, for every non-doc comment token.
-    let tree = baml_parser::typed_tree(db, file);
     let tokens = tree.tokens();
     let mut deletions: Vec<(usize, usize)> = Vec::new();
     for idx in tokens.iter() {

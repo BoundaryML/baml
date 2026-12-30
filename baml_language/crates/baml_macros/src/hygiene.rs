@@ -64,7 +64,7 @@ pub(crate) fn mark_variables(text: &mut FileText) {
             AnyId::LambdaExpr(id) => tree
                 .list(tree.get(tree.get(id).params).params)
                 .iter()
-                .filter_map(|param| tree.get(param.item).name.ok())
+                .map(|param| tree.get(param.item).name)
                 .collect(),
             AnyId::CatchClause(id) => {
                 let clause = tree.get(id);

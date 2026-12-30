@@ -140,6 +140,8 @@ fn in_dependency_order(db: &ProjectDatabase) -> Vec<SourceRoot> {
     out
 }
 
+type CallsAndProgram<H> = (Vec<Call>, Rc<<H as Host>::Program>);
+
 struct Expander<'a, H: Host> {
     host: &'a mut H,
     macros: HashMap<SourceRoot, Macros>,
@@ -150,7 +152,7 @@ struct Expander<'a, H: Host> {
     broken: HashSet<SourceRoot>,
     /// The last program of each package, without its Rust and with it, and what it
     /// can call.
-    programs: HashMap<(SourceRoot, bool), (Vec<Call>, Rc<H::Program>)>,
+    programs: HashMap<(SourceRoot, bool), CallsAndProgram<H>>,
     /// How many `#[...]` of this package have been run.
     runs: usize,
 }
@@ -694,24 +696,30 @@ impl<H: Host> Expander<'_, H> {
         folder: &Path,
         requests: &[Request<'_>],
     ) -> Vec<Answer> {
-        let input = serde_json::to_string(requests)
-            .unwrap_or_else(|_| unreachable!("it has only text and numbers"));
-        let error = match self.host.run(program, folder, &input) {
-            Ok(Answers::Each(answers)) if answers.len() == requests.len() => return answers,
-            Ok(Answers::All { error }) => {
-                return requests.iter().map(|_| Err(error.clone())).collect();
-            }
-            Ok(_) => "its answer is broken".to_string(),
-            Err(error) => error,
-        };
-        if requests.len() == 1 || self.host.is_stopped() {
-            return requests.iter().map(|_| Err(error.clone())).collect();
+        let mut all = Vec::new();
+        while all.len() < requests.len() {
+            let rest = &requests[all.len()..];
+            let input = serde_json::to_string(rest)
+                .unwrap_or_else(|_| unreachable!("it has only text and numbers"));
+            let error = match self.host.run(program, folder, &input) {
+                Ok(Answers::Each(answers)) if answers.len() == rest.len() => {
+                    all.extend(answers);
+                    break;
+                }
+                // Those after it have not run yet.
+                Ok(Answers::Stopped { answers, error }) if answers.len() < rest.len() => {
+                    all.extend(answers);
+                    all.push(Err(error));
+                    continue;
+                }
+                Ok(Answers::Each(_) | Answers::Stopped { .. }) => {
+                    "its answer is broken".to_string()
+                }
+                Ok(Answers::All { error }) | Err(error) => error,
+            };
+            all.resize_with(requests.len(), || Err(error.clone()));
         }
-        // Which one stopped the program is found by running each alone.
-        requests
-            .chunks(1)
-            .flat_map(|request| self.answers(program, folder, request))
-            .collect()
+        all
     }
 
     /// The program for `calls` of macros of `package`.

@@ -33,6 +33,20 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_io_5_input(
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_2_io_18__uend_uwith_uinput(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            __glue::spawn_owned_async(ctx, async move {
+                <crate::Natives as crate::bindings::io::Rust>::_end_with_input().await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_2_io_5_print(
     ctx: *mut BamlCtx,
     argv: *const RawVal,

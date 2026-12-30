@@ -24,6 +24,8 @@ trait IoPlatform {
     async fn input(
         prompt: Option<String>,
     ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
+
+    fn end_with_input();
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -36,6 +38,10 @@ impl crate::bindings::io::Rust for Natives {
         prompt: Option<String>,
     ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
         Platform::input(prompt).await
+    }
+
+    async fn _end_with_input() {
+        Platform::end_with_input();
     }
 
     async fn print(s: String) {
@@ -55,7 +61,7 @@ mod os {
         future::Future,
         io::Write as _,
         pin::Pin,
-        sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
+        sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc},
         task::{Context, Poll, Waker},
     };
 
@@ -94,6 +100,10 @@ mod os {
             StdinHub::global().enqueue().await.map_err(|message| {
                 crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned { message })
             })
+        }
+
+        fn end_with_input() {
+            StdinHub::global().end_with_input();
         }
     }
 
@@ -150,6 +160,23 @@ mod os {
     struct StdinHub {
         queue: Mutex<VecDeque<Arc<StdinWaiter>>>,
         cv: Condvar,
+        /// The lines that [`Self::end_with_input`] reads.
+        ahead: Mutex<Option<mpsc::Receiver<String>>>,
+    }
+
+    /// A line of the input without its line break, or `None` at the end.
+    fn read_line() -> Result<Option<String>, String> {
+        let mut line = String::new();
+        let length = std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| format!("Failed to read line from stdin: {e}"))?;
+        if line.ends_with('\n') {
+            line.pop();
+            if line.ends_with('\r') {
+                line.pop();
+            }
+        }
+        Ok((length > 0).then_some(line))
     }
 
     impl StdinHub {
@@ -159,6 +186,7 @@ mod os {
                 let hub = StdinHub {
                     queue: Mutex::new(VecDeque::new()),
                     cv: Condvar::new(),
+                    ahead: Mutex::new(None),
                 };
                 let _ = std::thread::Builder::new()
                     .name("bex2-stdin-reader".to_string())
@@ -167,6 +195,21 @@ mod os {
                     });
                 hub
             })
+        }
+
+        /// Only a thread that always reads sees the end of the input at once, also
+        /// while the program computes.
+        fn end_with_input(&self) {
+            let (sender, lines) = mpsc::channel();
+            *self.ahead.lock().unwrap_or_else(PoisonError::into_inner) = Some(lines);
+            let _ = std::thread::Builder::new()
+                .name("bex2-stdin-end".to_string())
+                .spawn(move || {
+                    while let Ok(Some(line)) = read_line() {
+                        let _ = sender.send(line);
+                    }
+                    std::process::exit(1);
+                });
         }
 
         fn enqueue(&self) -> StdinReadFuture {
@@ -194,19 +237,10 @@ mod os {
                     }
                 };
 
-                let mut line = String::new();
-                let res = std::io::stdin()
-                    .read_line(&mut line)
-                    .map(|_| {
-                        if line.ends_with('\n') {
-                            line.pop();
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                        }
-                        line
-                    })
-                    .map_err(|e| format!("Failed to read line from stdin: {e}"));
+                let res = match &*self.ahead.lock().unwrap_or_else(PoisonError::into_inner) {
+                    Some(lines) => Ok(lines.recv().unwrap_or_default()),
+                    None => read_line().map(Option::unwrap_or_default),
+                };
 
                 if !waiter.complete(res.clone()) {
                     let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -289,6 +323,8 @@ mod web {
                 ),
             ))
         }
+
+        fn end_with_input() {}
     }
 }
 

@@ -346,10 +346,9 @@ impl View {
     /// The first and the last line of a function, as the user wrote it.
     fn lines(&self, f: &FunctionMetrics) -> (u32, u32) {
         let lines = LineIndex::new(f.file.written_text(self.db()));
-        let span = f.file.written_range(self.db(), f.span);
         // The span's end is exclusive.
-        let last = u32::from(span.end()).saturating_sub(1);
-        (lines.line(span.start().into()) + 1, lines.line(last) + 1)
+        let last = u32::from(f.span.end()).saturating_sub(1);
+        (lines.line(f.span.start().into()) + 1, lines.line(last) + 1)
     }
 
     fn line(&self, f: &FunctionMetrics) -> u32 {

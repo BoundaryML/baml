@@ -1024,6 +1024,31 @@ fn macro_functions_and_attributes() {
     assert!(errors("#[m\nfunction a() -> int { 1 }").contains("']'"));
 }
 
+/// The declaration after a missing `}` keeps its `#[...]`.
+#[test]
+fn a_macro_attribute_ends_an_unclosed_body() {
+    for body in [
+        "function f() -> int { 1",
+        "function f() -> int { let x = 1;",
+        "function f() -> int { let x = A { a: 1,",
+        "function f() -> int { let x = { \"a\": 1",
+        "function f() -> int { match (x) { 1 => 2,",
+        "class A { a: int",
+        "enum E { A",
+        "interface I { a: int",
+        "implements I for D { ",
+    ] {
+        let text = format!("{body}\n#[m]\nclass C {{ x: int }}\n");
+        assert!(tree(&text).contains("MacroAttribute"), "{text}");
+        for error in errors(&text).lines() {
+            assert!(error.contains("'}'"), "{text}\n{error}");
+        }
+    }
+    // A stray `#` is no macro.
+    let stray = errors("function f() -> int { let x = 1; # one\n x }");
+    assert!(stray.contains("\"expression\""), "{stray}");
+}
+
 #[test]
 fn quoted_code_has_splices() {
     let text =
@@ -1032,7 +1057,11 @@ fn quoted_code_has_splices() {
     assert_eq!(tree(text).matches("QuoteExpr").count(), 2);
     assert_eq!(errors("function f() -> int { quote { a } }"), "");
     // Braces with fields construct an object, and a body stays a body.
-    assert!(!tree("function f() -> int { quote { a: 1 } }").contains("QuoteExpr"));
+    for object in ["{ a: 1 }", "{ a, b }", "{ a, }", "{ ...q }"] {
+        let text = format!("function f() -> int {{ quote {object} }}");
+        assert_eq!(errors(&text), "");
+        assert!(!tree(&text).contains("QuoteExpr"), "{text}");
+    }
     assert!(!tree("function f() -> int { if quote { 1 } else { 2 } }").contains("QuoteExpr"));
     assert!(!tree("function f() -> int { let y = quote\n { 1 } }").contains("QuoteExpr"));
     // A splice ends with the quote.

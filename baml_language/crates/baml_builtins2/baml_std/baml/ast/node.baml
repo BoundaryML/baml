@@ -242,12 +242,12 @@ class Node {
     }
 
     /// A copy with other code for a part. A list takes any number, and the commas
-    /// are written for you. Where the code could be read as something else, it gets
+    /// are written for you. Write a list of nodes as `[...nodes]`. Where the code could be read as something else, it gets
     /// parentheses.
     ///
     /// Panics when the part is not there, like the `else` of an `if` without one:
     /// write the whole of it with a `quote`.
-    function with(self, part: Part, code: Code | Code[] | Node[]) -> Node throws never {
+    function with(self, part: Part, code: Code | Code[]) -> Node throws never {
         let copy = _with_all(self, (n) -> { n.part == part }, part, _codes(code));
         if (part != "op") {
             return copy;
@@ -265,7 +265,7 @@ class Node {
     }
 
     /// A copy of a block with other lines. A quote gives all of its lines.
-    function with_lines(self, lines: Code[] | Node[]) -> Node throws never {
+    function with_lines(self, lines: Code[]) -> Node throws never {
         _with_all(self, (n) -> { n.is_line() }, "stmts", _codes(lines))
     }
 
@@ -447,10 +447,9 @@ function _node_for(code: Code, old: Node) -> Node throws never {
 }
 
 /// (internal) `code` as a list.
-function _codes(code: Code | Code[] | Node[]) -> Code[] throws never {
+function _codes(code: Code | Code[]) -> Code[] throws never {
     match (code) {
         let codes: Code[] => codes,
-        let nodes: Node[] => nodes.map((n) -> Code throws never { n }),
         let code: Code => [code],
     }
 }
@@ -497,9 +496,7 @@ function _fitted(n: Node, old: Node) -> Node throws never {
                 part: "value",
             },
         ])
-    } else if (
-        parentheses != null && old.part != "else_branch" && !(is_line && n.is_line())
-    ) {
+    } else if (parentheses != null && old.part != "else_branch" && !(is_line && n.is_line())) {
         _around(parentheses, "(", "inner", n, ")")
     } else {
         n
@@ -856,7 +853,7 @@ class _Question {
 
 /// (internal) The answer of the compiler to the question `id`. Two tasks can ask at
 /// once, and one that gets the answer of the other asks for it to be sent again.
-function _answer_to(id: int) -> string throws root.errors.Io | root.errors.ParseError {
+function _answer_to(id: int) -> string throws root.errors.Io {
     let start = `${id} `;
     let line = root.io.input(null);
     while (!line.starts_with(start)) {
@@ -877,7 +874,9 @@ function _answer(question: string) -> string throws root.errors.Io | root.errors
         return answer;
     }
     if (root.env.get("BAML_MACRO") == null) {
-        root.sys.panic("only a macro can look into code, while the compiler runs it");
+        root.sys.panic(
+            "only a macro can look into code, while the compiler runs it",
+        );
     }
     let id = root.random.SystemRandom.get().random_int();
     root.io.print(`\n@@baml-macro-parse@@${id} ${question}\n`);
@@ -893,9 +892,7 @@ function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) 
         wanted: wanted,
         pieces: pieces,
     };
-    let tree = {
-        root.json.decode<_Tree>(_answer(root.json.stringify(question)))
-    } catch (e) {
+    let tree = { root.json.decode<_Tree>(_answer(root.json.stringify(question))) } catch (e) {
         _ => root.sys.panic(`the compiler did not answer: ${e}`),
     };
     if let error: string = tree.error {

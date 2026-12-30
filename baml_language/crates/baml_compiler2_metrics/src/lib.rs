@@ -31,6 +31,11 @@
 //!
 //! File metrics are the code lines outside test blocks, the number of `test`
 //! blocks, and the code lines inside `test` and `testset` blocks.
+//!
+//! In a file that uses macros, lines and tests are those that were written. The
+//! other metrics are of the code that runs, with what the macros made.
+
+use std::sync::Arc;
 
 use baml_base::{Name, SourceFile, line_index::LineIndex};
 use baml_compiler2_hir::{
@@ -48,6 +53,9 @@ mod calls;
 mod lines;
 mod npath;
 mod structure;
+mod written;
+
+pub use written::{WrittenDeclaration, written_declaration, written_place};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMetrics {
@@ -60,6 +68,8 @@ pub struct FunctionMetrics {
     /// `Owner.method` for methods, the bare name for top-level functions.
     pub name: Name,
     pub file: SourceFile,
+    /// Where it is in [`SourceFile::written_text`]. For a function that a macro
+    /// added, that is the `#[...]`.
     pub span: TextRange,
     pub lines: u32,
     /// Declared parameters.
@@ -103,8 +113,12 @@ pub(crate) fn measure<'db>(
     let mut file_metrics = Vec::new();
     let mut all_callees = Vec::new();
     for &file in files {
-        let tree = baml_parser::typed_tree(db, file);
-        let lines = LineIndex::new(file.text(db));
+        // The sizes are those of the code as it was written, without what macros made.
+        let tree = match file.expansion(db) {
+            Some(expansion) => Arc::new(baml_parser::parse(&expansion.written).tree),
+            None => baml_parser::typed_tree(db, file),
+        };
+        let lines = LineIndex::new(file.written_text(db));
         let (code, tests, test_lines) = lines::file_lines(&tree, &lines);
         file_metrics.push(FileMetrics {
             file,
@@ -122,6 +136,7 @@ pub(crate) fn measure<'db>(
                 continue;
             };
             let span = function_source_map(db, function).span;
+            let span = written_place(db, file, span);
             let params = data.params.len();
             let fan_out = callees
                 .iter()

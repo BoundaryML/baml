@@ -37,7 +37,7 @@ use baml_syntax::{
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
-    items::{Annotation, StringSite, dotted_name, param_list, string_lit},
+    items::{Annotation, StringSite, at_macro_attribute, dotted_name, param_list, string_lit},
     lookahead::{
         PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start, at_implements_head,
         at_throws_clause, brace_literal_before_body, brace_looks_like_fields,
@@ -133,9 +133,10 @@ pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Implement,
 ]);
 
-/// Whether an item no block can hold begins at the cursor.
+/// Whether an item no block can hold begins at the cursor, with the `#[...]` of
+/// its macros.
 pub(crate) fn at_item_keyword(cur: Cursor<'_>) -> bool {
-    cur.at_set(ITEM_KEYWORD) || at_implements_head(cur)
+    cur.at_set(ITEM_KEYWORD) || at_implements_head(cur) || at_macro_attribute(cur)
 }
 
 /// Statement keywords: inside a brace literal one of these means the `}`
@@ -687,15 +688,18 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
 }
 
 /// At `quote {` on one line, unless the braces are the body of the construct
-/// around it (`if quote { … }`) or hold the fields of an object
-/// (`quote { a: 1 }`).
+/// around it (`if quote { … }`) or can only hold the fields of an object:
+/// `quote { a: 1 }`, `quote { a, b }`, `quote { ...q }`. `quote { }` and
+/// `quote { a }` are code.
 fn at_quote(cur: Cursor<'_>, r: Restrictions) -> bool {
+    let open = cur.pos() + 1;
     cur.at(TokenKind::Quote)
         && cur.nth_is(1, TokenKind::LBrace)
-        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
-        && !(cur.kind(2).is_some_and(|kind| Ident::KINDS.contains(kind))
-            && cur.nth_is(3, TokenKind::Colon))
-        && r.brace_literal_allowed(cur, cur.pos() + 1)
+        && !cur.newline_between_sig(cur.pos(), open)
+        && (cur.nth_is(2, TokenKind::RBrace)
+            || cur.nth_is(3, TokenKind::RBrace)
+            || !brace_looks_like_fields(cur, open))
+        && r.brace_literal_allowed(cur, open)
 }
 
 /// `quote { … }` after its `{`.

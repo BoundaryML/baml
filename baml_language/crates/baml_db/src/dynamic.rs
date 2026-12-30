@@ -466,7 +466,7 @@ mod tests {
 macro function logged(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
 inline function snippet() -> baml.ast.Block { quote { 1 } }
 function tag(body: (role: string, ctx: int) -> string) -> string { body(\"\", 1) }
-class Tag { x int }";
+class Tag { x: int }";
         let std_nodes = language_nodes(1);
         let tools_id = 1 + std_nodes.len() as u64;
         let tools = compile_dynamic_package(

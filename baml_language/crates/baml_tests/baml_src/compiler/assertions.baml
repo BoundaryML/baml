@@ -22,7 +22,7 @@ function CompileDiagnostics(
     files: map<string, string>,
     packages: map<string, reflect.Package> = {},
 ) -> reflect.Diagnostic[] throws never {
-    let artifact = reflect.Package._compile(files, packages) catch (error) {
+    let artifact = reflect.Package._compile(files, packages, [], {}) catch (error) {
         reflect.errors.CompilationError => {
             // A mounted package may already carry diagnostics of its own.
             // Assertions about this compilation should only see diagnostics
@@ -91,7 +91,7 @@ function CompileFixturePackage(
     files: map<string, string>,
     packages: map<string, reflect.Package> = {},
 ) -> reflect.Package throws never {
-    let artifact = reflect.Package._compile(files, packages) catch (error) {
+    let artifact = reflect.Package._compile(files, packages, [], {}) catch (error) {
         reflect.errors.CompilationError => {
             baml.sys.panic(`compiler fixture failed to compile: ${error.message}`)
         },

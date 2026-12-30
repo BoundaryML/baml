@@ -69,6 +69,36 @@ impl Expansion {
         )
     }
 
+    /// The `#[...]` that made the code right before `offset`, which is written code,
+    /// in `text`, the new text.
+    pub fn made_before(&self, text: &str, offset: TextSize) -> Option<TextRange> {
+        let part = self.part_at(offset);
+        let between = TextRange::new(self.parts[part].start, offset);
+        match self.parts[part.checked_sub(1)?].origin {
+            PartOrigin::Macro(attribute) if text[between].trim().is_empty() => Some(attribute),
+            _ => None,
+        }
+    }
+
+    /// Whether a macro has no result in `text`, the new text. Its `#[...]` is then
+    /// blank there.
+    pub fn has_unrun_macro(&self, text: &str) -> bool {
+        let ends = (self
+            .parts
+            .iter()
+            .skip(1)
+            .map(|part| usize::from(part.start)))
+        .chain([text.len()]);
+        !self.failures.is_empty()
+            || self.parts.iter().zip(ends).any(|(part, end)| {
+                let PartOrigin::Written(at) = part.origin else {
+                    return false;
+                };
+                let (start, at) = (usize::from(part.start), usize::from(at));
+                text.get(start..end) != self.written.get(at..at + (end - start))
+            })
+    }
+
     /// The index of the part that `offset` is in.
     pub fn part_at(&self, offset: TextSize) -> usize {
         self.parts
@@ -148,5 +178,12 @@ mod tests {
         assert_eq!(expansion.written_range(range(3, 6)), range(5, 7));
         assert_eq!(expansion.written_range(range(5, 6)), attribute);
         assert_eq!(expansion.written_range(range(9, 9)), range(10, 10));
+
+        let text = "XXabcY ef";
+        assert_eq!(expansion.made_before(text, 2.into()), Some(attribute));
+        assert_eq!(expansion.made_before(text, 3.into()), None);
+        assert_eq!(expansion.made_before(text, 7.into()), Some(attribute));
+        assert!(!expansion.has_unrun_macro("XXabcYdef"));
+        assert!(expansion.has_unrun_macro(text));
     }
 }

@@ -33,7 +33,7 @@ pub trait Host {
     ) -> Result<Self::Program, String>;
 
     /// Runs `program` on `requests`. A path in a macro starts at `folder`, if the
-    /// host has folders. An `Err` can be the fault of one of the requests.
+    /// host has folders. An `Err` is the error of all of them.
     fn run(
         &mut self,
         program: &Self::Program,
@@ -143,6 +143,9 @@ pub enum Answers {
         #[serde(rename = "Err")]
         error: String,
     },
+    /// One for each request up to the one that ended the program, and its error.
+    #[serde(skip)]
+    Stopped { answers: Vec<Answer>, error: String },
 }
 
 impl Answers {

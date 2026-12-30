@@ -738,6 +738,21 @@ impl LoweringContext {
         cover(&spans)
     }
 
+    /// The place in the source of the `body` of an `${if}`. One without code is
+    /// at the end of `condition`, which it is after: no name is looked up there.
+    fn branch_span(&self, body: &[TemplateSegment], condition: ExprId) -> TextRange {
+        self.segments_span(body)
+            .unwrap_or_else(|| TextRange::empty(self.source_map.expr_span(condition).end()))
+    }
+
+    /// The place of the `${else}` body after `branches`.
+    fn else_span(&self, body: &[TemplateSegment], branches: &[TemplateIfBranch]) -> TextRange {
+        let last = branches
+            .last()
+            .unwrap_or_else(|| unreachable!("an `${{if}}` has a branch"));
+        self.branch_span(body, last.condition)
+    }
+
     /// Elaborate a `${for (p in c)}…${endfor}` to an accumulator block:
     /// `{ let acc = ""; for (p in c) { acc = acc + <body>; } acc }`.
     fn elaborate_default_for(
@@ -915,11 +930,11 @@ impl LoweringContext {
         span: TextRange,
     ) -> ExprId {
         let mut current_else = match else_body {
-            Some(b) => self.elaborate_default_segments(b, self.segments_span(b).unwrap_or(span)),
+            Some(b) => self.elaborate_default_segments(b, self.else_span(b, branches)),
             None => self.alloc_expr(Expr::Literal(Literal::String(String::new())), span),
         };
         for branch in branches.iter().rev() {
-            let body = self.segments_span(&branch.body).unwrap_or(span);
+            let body = self.branch_span(&branch.body, branch.condition);
             let then_branch = self.elaborate_default_segments(&branch.body, body);
             current_else = self.alloc_expr(
                 Expr::If {
@@ -1128,7 +1143,7 @@ impl LoweringContext {
                     let mut current_else: Option<ExprId> = else_body.as_deref().map(|eb| {
                         let mut s: Vec<StmtId> = Vec::new();
                         self.elaborate_tagged_walk(eb, parts, values, cur, &mut s, span);
-                        let place = self.segments_span(eb).unwrap_or(span);
+                        let place = self.else_span(eb, branches);
                         self.alloc_expr(
                             Expr::Block {
                                 stmts: s,
@@ -1140,7 +1155,7 @@ impl LoweringContext {
                     for branch in branches.iter().rev() {
                         let mut s: Vec<StmtId> = Vec::new();
                         self.elaborate_tagged_walk(&branch.body, parts, values, cur, &mut s, span);
-                        let place = self.segments_span(&branch.body).unwrap_or(span);
+                        let place = self.branch_span(&branch.body, branch.condition);
                         let then_branch = self.alloc_expr(
                             Expr::Block {
                                 stmts: s,

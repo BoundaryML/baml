@@ -28,6 +28,9 @@ const MAIN: &str = "_baml_macro_process";
 /// Rust has files in it.
 const PACKAGES: &str = "packages";
 
+/// What the name of a folder in the cache starts with in which a program is built.
+const BUILD: &str = "build-";
+
 /// Runs the macros of every package in `db`. A macro that fails is reported with
 /// the other errors of its file.
 pub(crate) fn expand(db: &mut ProjectDatabase) {
@@ -79,7 +82,7 @@ impl Host for Processes<'_> {
         Some(Entry {
             folder: self.cache.join(PACKAGES).join(name),
             code: format!(
-                "function {MAIN}() -> string {{ baml.ast._serve(root.{}) }}\n",
+                "function {MAIN}() -> null {{ baml.ast._serve(root.{}) }}\n",
                 baml_macros::MAIN
             ),
         })
@@ -90,10 +93,18 @@ impl Host for Processes<'_> {
         if !path.is_file() {
             return None;
         }
+        // Half a file, or one for another machine, is made again. This runs no
+        // macro, so one that stops the program does not get here.
+        let ran = process::start(&path, &self.cache)
+            .map_err(|error| error.to_string())
+            .and_then(|child| process::run(child, "[]", self.is_cancelled));
+        if !matches!(ran, Ok(Answers::Each(_))) && !self.is_stopped() {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
         // Programs that nothing has used for long are removed. That this one is
-        // used matters only for that, so a failure does not. The file is not opened
-        // to write, since Linux does not run a file that is.
-        let _ = std::fs::File::open(&path).and_then(|file| file.set_modified(SystemTime::now()));
+        // used matters only for that, so a failure does not.
+        let _ = set_used(&path);
         Some(Program {
             path,
             _folder: None,
@@ -109,24 +120,29 @@ impl Host for Processes<'_> {
     ) -> Result<Program, String> {
         let mut folder = tempfile::Builder::new();
         let folder = std::fs::create_dir_all(&self.cache)
-            .and_then(|()| folder.prefix("build-").tempdir_in(&self.cache))
+            .and_then(|()| folder.prefix(BUILD).tempdir_in(&self.cache))
             .or_else(|_| tempfile::tempdir())
             .map_err(|error| format!("cannot make a folder: {error}"))?;
         let path = folder
             .path()
             .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
         let has_rust = build(db, package, world, &path).map_err(|error| format!("{error:#}"))?;
+        remove_unused(&self.cache);
+        remove_unused(&self.cache.join(PACKAGES));
         // The key does not cover Rust code. The move is one step, so no other
         // process sees half a program.
         let kept = self.path(key);
-        let is_whole = || std::fs::File::open(&path).and_then(|file| file.sync_all());
+        // Windows writes only what is open to write.
+        let is_whole = || {
+            let mut file = std::fs::OpenOptions::new();
+            file.read(true).write(cfg!(windows));
+            file.open(&path)?.sync_all()
+        };
         if !has_rust
             && is_whole()
                 .and_then(|()| std::fs::rename(&path, &kept))
                 .is_ok()
         {
-            remove_unused(&self.cache);
-            remove_unused(&self.cache.join(PACKAGES));
             return Ok(Program {
                 path: kept,
                 _folder: None,
@@ -139,12 +155,9 @@ impl Host for Processes<'_> {
     }
 
     fn run(&mut self, program: &Program, folder: &Path, requests: &str) -> Result<Answers, String> {
-        let mut child = process::start(&program.path, folder).map_err(|error| {
-            // The next command builds it again.
-            let _ = std::fs::remove_file(&program.path);
-            format!("cannot start {}: {error}", program.path.display())
-        })?;
-        process::run(&mut child, requests, self.is_cancelled)
+        let child = process::start(&program.path, folder)
+            .map_err(|error| format!("cannot start {}: {error}", program.path.display()))?;
+        process::run(child, requests, self.is_cancelled)
     }
 
     fn is_stopped(&self) -> bool {
@@ -167,18 +180,35 @@ fn compiler_id() -> String {
     format!("{} {len} {}", path.display(), modified.as_nanos())
 }
 
-/// Removes what no command has used for two weeks from the cache at `folder`.
-/// A file that cannot be removed stays.
+/// Says that the file or folder at `path` is used now.
+fn set_used(path: &Path) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new();
+    // Not to write: Linux does not run a file that is open for that.
+    file.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS to open a folder.
+        file.access_mode(0x100).custom_flags(0x0200_0000);
+    }
+    file.open(path)?.set_modified(SystemTime::now())
+}
+
+/// Removes what no command has used for two weeks from the cache at `folder`, and
+/// what a build that was killed left there after a day. A file that cannot be
+/// removed stays.
 fn remove_unused(folder: &Path) {
-    const KEPT: Duration = Duration::from_hours(14 * 24);
+    const DAY: Duration = Duration::from_hours(24);
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
+        let is_build = (entry.file_name().as_encoded_bytes()).starts_with(BUILD.as_bytes());
+        let kept = if is_build { DAY } else { 14 * DAY };
         let is_old = entry
             .metadata()
             .and_then(|meta| meta.modified())
-            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > KEPT));
+            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > kept));
         if is_old && entry.file_name() != PACKAGES {
             let path = entry.path();
             let _ = if path.is_dir() {
@@ -260,7 +290,7 @@ fn write_manifest(db: &ProjectDatabase, root: SourceRoot) -> anyhow::Result<()> 
     std::fs::create_dir_all(folder)
         .and_then(|()| std::fs::write(folder.join("baml.toml"), manifest.to_string()))
         // What nothing has used for long is removed.
-        .and_then(|()| std::fs::File::open(folder)?.set_modified(std::time::SystemTime::now()))
+        .and_then(|()| set_used(folder))
         .with_context(|| format!("cannot write to {}", folder.display()))
 }
 

@@ -1,10 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use baml_base::SourceRootKind;
-use baml_db::{ProjectDatabase, SourceRootSpec};
+use baml_db::{Expansion, ExpansionPart, PartOrigin, ProjectDatabase, Setter as _, SourceRootSpec};
 use num_bigint::BigUint;
+use text_size::TextRange;
 
-use crate::{FunctionMetrics, ProjectMetrics, project_metrics};
+use crate::{FunctionMetrics, ProjectMetrics, project_metrics, written_declaration};
 
 fn project(source: &str) -> ProjectMetrics {
     let mut db = ProjectDatabase::new();
@@ -290,6 +294,64 @@ testset "more" {
 "#;
     let file = &project(source).files[0];
     assert_eq!((file.lines, file.tests, file.test_lines), (3, 2, 8));
+}
+
+/// A macro gave `f` another start and body, and added `made`.
+#[test]
+fn sizes_are_those_of_the_written_code() {
+    let written = "/// Doc.\n#[m]\nfunction f() -> int {\n    1\n}\n";
+    let parts = [
+        ("function ", Some("function")),
+        ("made() -> int {\n    2\n}\n/// Doc.\nfunction ", None),
+        ("f() -> int ", Some("f()")),
+        ("{\n    1 +\n    2 +\n    3\n}", None),
+        ("\n", Some("\n}\n")),
+    ];
+    let attribute = TextRange::new(9.into(), 13.into());
+    let mut text = String::new();
+    let mut expansion = Expansion {
+        written: written.to_string(),
+        parts: vec![],
+        failures: vec![],
+    };
+    let offset = |at: usize| u32::try_from(at).unwrap().into();
+    for (part, from) in parts {
+        expansion.parts.push(ExpansionPart {
+            start: offset(text.len()),
+            origin: match from {
+                Some("\n}\n") => PartOrigin::Written(offset(written.len() - 1)),
+                Some(from) => PartOrigin::Written(offset(written.find(from).unwrap())),
+                None => PartOrigin::Macro(attribute),
+            },
+        });
+        text.push_str(part);
+    }
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let root = db
+        .add_source_root(SourceRootSpec::new(
+            PathBuf::from("/metrics-test"),
+            SourceRootKind::Workspace,
+        ))
+        .unwrap();
+    let file = db
+        .add_or_update_file_in(root, Path::new("/metrics-test/main.baml"), &text)
+        .unwrap();
+    file.set_expansion(&mut db).to(Some(Arc::new(expansion)));
+
+    let metrics = project_metrics(&db, &[file]);
+    let (f, made) = (function(&metrics, "f"), function(&metrics, "made"));
+    assert_eq!((f.lines, made.lines), (3, 1));
+    assert_eq!(&written[f.span], "function f() -> int {\n    1\n}");
+    assert_eq!(made.span, attribute);
+    assert_eq!(metrics.files[0].lines, 4);
+
+    let with_docs = text.find("/// Doc.").unwrap();
+    let range = TextRange::new(offset(with_docs), offset(text.len() - 1));
+    let place = written_declaration(&db, file, range).unwrap();
+    assert_eq!(&written[place.source], written.trim_end());
+    assert_eq!(place.own, f.span);
 }
 
 #[test]

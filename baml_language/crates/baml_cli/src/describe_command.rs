@@ -7,7 +7,10 @@ use std::{
 
 use anyhow::Result;
 use baml_db::{ProjectDatabase, SourceFile, SourceRoot, baml_compiler2_hir};
-use baml_ide::{ResolvedTarget, SymbolDescription, describe};
+use baml_ide::{
+    ResolvedTarget, SymbolDescription, describe,
+    metrics::{written_declaration, written_place},
+};
 use clap::Args;
 use serde::Serialize;
 use text_size::{TextRange, TextSize};
@@ -1509,10 +1512,11 @@ fn write_text_description(
         )
         && desc.file.source_root(db).kind(db) != baml_db::SourceRootKind::Stdlib)
         .then(|| {
-            let text = desc.file.text(db);
-            let start: usize = desc.item_range.start().into();
-            let end: usize = desc.item_range.end().into();
-            text.get(start..end)
+            let (text, range) = match written_declaration(db, desc.file, desc.item_range) {
+                Some(written) => (desc.file.written_text(db), written.source),
+                None => (desc.file.text(db).as_str(), desc.item_range),
+            };
+            text.get(std::ops::Range::<usize>::from(range))
         })
         .flatten();
     let body_lines: Vec<&str> = match raw_full_source {
@@ -1529,7 +1533,7 @@ fn write_text_description(
         None => desc.full_body.lines().collect(),
     };
     let highlighted_body =
-        (colors && interface.is_none()).then(|| hl.range(desc.file, desc.item_range));
+        (colors && interface.is_none()).then(|| hl.declaration(desc.file, desc.item_range));
     let highlighted_body_lines = highlighted_body.as_deref().map(trim_blank_edge_lines);
     let body_line_count = if let Some((members, _)) = interface {
         interface_full_line_count(desc, members)
@@ -2282,12 +2286,19 @@ fn written_line(db: &ProjectDatabase, file: SourceFile, offset: TextSize) -> usi
 
 /// The lines of the file on which the declaration at `range` was written.
 fn written_lines(db: &ProjectDatabase, file: SourceFile, range: TextRange) -> (usize, usize) {
-    let written = file.written_range(db, range);
+    let written = written_place(db, file, range);
     definition_line_range(
         file.written_text(db),
         written.start().into(),
         written.end().into(),
     )
+}
+
+/// The lines on which the text of the declaration at `range` starts and ends.
+fn first_and_last_line(db: &ProjectDatabase, file: SourceFile, range: TextRange) -> (usize, usize) {
+    let written = written_place(db, file, range);
+    let line = |offset: TextSize| line_number_at_offset(file.written_text(db), offset.into());
+    (line(written.start()), line(written.end()))
 }
 
 /// The 1-based inclusive line range of a definition, given the trivia-inclusive
@@ -2613,11 +2624,8 @@ fn method_json(
             // has no source in this database.
             let site = method.location.as_ref().map(|location| {
                 let path = relative_path(db.file_location(location.file), project_root);
-                (
-                    path.to_string_lossy().into_owned(),
-                    written_line(db, location.file, location.item_range.start()),
-                    written_line(db, location.file, location.item_range.end()),
-                )
+                let (start, end) = first_and_last_line(db, location.file, location.item_range);
+                (path.to_string_lossy().into_owned(), start, end)
             });
             serde_json::json!({
                 "name": method.name,
@@ -2690,6 +2698,7 @@ fn description_to_json(
         "static_methods": method_json(db, project_root, static_methods),
         "interface_members": interface_members.iter().map(|member| {
             let path = relative_path(db.file_location(member.file), project_root);
+            let (start, end) = first_and_last_line(db, member.file, member.item_range);
             serde_json::json!({
                 "category": member.category,
                 "name": member.name,
@@ -2697,8 +2706,8 @@ fn description_to_json(
                 "docstring": member.docstring,
                 "body": member.body,
                 "file": path.to_string_lossy(),
-                "line_start": written_line(db, member.file, member.item_range.start()),
-                "line_end": written_line(db, member.file, member.item_range.end()),
+                "line_start": start,
+                "line_end": end,
             })
         }).collect::<Vec<_>>(),
         "implementations": implementations.iter().map(|imp| {

@@ -416,6 +416,185 @@ class C {
     }
 }
 
+const TICKS: &str = r#"macro function ticks(f: baml.ast.Function) -> baml.ast.Item[] {
+    for (let i = 0; ; i += 1) {
+        baml.fs.write("ticks.txt", `${i}`);
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    }
+    [f]
+}
+
+#[ticks]
+function a() -> int { 1 }
+"#;
+
+/// Waits until the macro of [`TICKS`] runs.
+#[track_caller]
+fn ticks_start(ticks: &Path) {
+    let start = Instant::now();
+    while !ticks.exists() {
+        assert!(start.elapsed() < Duration::from_mins(1), "it never starts");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Checks that the macro of [`TICKS`] does not run any more.
+#[track_caller]
+fn ticks_end(ticks: &Path) {
+    // Longer than it takes to stop the program.
+    thread::sleep(Duration::from_secs(1));
+    fs::remove_file(ticks).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    assert!(!ticks.exists(), "it still runs");
+}
+
+#[test]
+fn a_macro_ends_when_the_command_is_killed() {
+    let folder = project(TICKS);
+    let ticks = folder.path().join("ticks.txt");
+    let mut command = baml_cli_cmd(&ensure_native_built().baml_cli, &["check"])
+        .current_dir(folder.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run baml");
+    ticks_start(&ticks);
+    command.kill().unwrap();
+    command.wait().unwrap();
+    ticks_end(&ticks);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_macro_starts_can_live_on() {
+    let folder = project(
+        r#"macro function starts(f: baml.ast.Function) -> baml.ast.Item[] {
+    baml.sys.subprocess("sleep", args = ["120"]);
+    [f]
+}
+
+#[starts]
+function a() -> int { 1 }
+"#,
+    );
+    let start = Instant::now();
+    let output = run(folder.path(), &["check"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(start.elapsed() < Duration::from_secs(110), "it waited");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_macro_that_stops_the_program_stops_only_itself() {
+    let folder = project(
+        r#"macro function logs(f: baml.ast.Function) -> baml.ast.Item[] {
+    baml.sys.shell(`echo ${f.name} >> log.txt`);
+    [f]
+}
+macro function kills(f: baml.ast.Function) -> baml.ast.Item[] {
+    baml.sys.shell("kill -9 $PPID");
+    [f]
+}
+
+#[logs]
+function a() -> int { 1 }
+#[kills]
+function b() -> int { 1 }
+#[logs]
+function c() -> int { 1 }
+"#,
+    );
+    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    assert!(
+        printed.contains("`kills` failed: it stopped (signal: 9"),
+        "{printed}"
+    );
+    assert!(!printed.contains("`logs` failed"), "{printed}");
+    // None ran twice.
+    let log = fs::read_to_string(folder.path().join("log.txt")).unwrap();
+    assert_eq!(log, "a\nc\n");
+}
+
+#[test]
+fn a_broken_program_is_made_again() {
+    let folder = project(
+        r#"macro function same(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
+
+#[same]
+function a() -> int { 1 }
+"#,
+    );
+    let home = tempfile::tempdir().unwrap();
+    let check = || {
+        let output = baml_cli_cmd(&ensure_native_built().baml_cli, &["check"])
+            .current_dir(folder.path())
+            .env("BAML_HOME", home.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run baml");
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    check();
+    let programs = fs::read_dir(home.path().join("cache/macros")).unwrap();
+    let program = programs
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file())
+        .unwrap();
+    let whole = fs::metadata(&program).unwrap().len();
+    for length in [0, whole / 2] {
+        let file = fs::OpenOptions::new().write(true).open(&program).unwrap();
+        file.set_len(length).unwrap();
+        drop(file);
+        check();
+        assert_eq!(fs::metadata(&program).unwrap().len(), whole);
+    }
+}
+
+#[test]
+fn describe_and_codequality_show_what_was_written() {
+    let folder = project(
+        r#"macro function twice(f: baml.ast.Function) -> baml.ast.Item[] {
+    let body = f.body;
+    [f.with_name("made"), f.with_body(quote {
+        let first = $body;
+        let second = $body;
+        first + second
+    })]
+}
+
+/// Doc.
+#[twice]
+function a() -> int {
+    // One.
+    1
+}
+"#,
+    );
+    let printed = text(&run(folder.path(), &["describe", "a"]));
+    assert!(printed.contains("main.baml:12-15"), "{printed}");
+    assert!(
+        printed.contains("/// Doc.\n#[twice]\nfunction a() -> int {\n    1\n}\n"),
+        "{printed}"
+    );
+    let printed = text(&run(folder.path(), &["describe", "made"]));
+    assert!(printed.contains("main.baml:11-11"), "{printed}");
+
+    let output = run(folder.path(), &["codequality", "--output-format", "json"]);
+    let found: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let lines = |list: &str, name: &str| {
+        let list = found[list].as_array().unwrap();
+        let mut names = list
+            .iter()
+            .map(|one| one["name"].as_str().or(one["file"].as_str()));
+        let index = names.position(|one| one.unwrap().ends_with(name)).unwrap();
+        list[index]["lines"].clone()
+    };
+    assert_eq!(lines("functions", "a"), 3);
+    assert_eq!(lines("functions", "made"), 1);
+    assert_eq!(lines("files", "main.baml"), 12);
+}
+
 /// `baml lsp`, which is stopped when this is dropped.
 struct Editor {
     server: std::process::Child,
@@ -584,45 +763,21 @@ function empty() -> OrderPatch {
 
 #[test]
 fn the_editor_stops_macros_that_never_end() {
-    let source = r#"macro function ticks(f: baml.ast.Function) -> baml.ast.Item[] {
-    for (let i = 0; ; i += 1) {
-        baml.fs.write("ticks.txt", `${i}`);
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
-    }
-    [f]
-}
-
-#[ticks]
-function a() -> int { 1 }
-"#;
+    let source = TICKS;
     let folder = project(source);
     let ticks = folder.path().join("ticks.txt");
-    let starts = || {
-        let start = Instant::now();
-        while !ticks.exists() {
-            assert!(start.elapsed() < Duration::from_mins(1), "it never starts");
-            thread::sleep(Duration::from_millis(10));
-        }
-    };
-    let ends = || {
-        // Longer than it takes to stop the program.
-        thread::sleep(Duration::from_secs(1));
-        fs::remove_file(&ticks).unwrap();
-        thread::sleep(Duration::from_millis(500));
-        assert!(!ticks.exists(), "it still runs");
-    };
     let mut editor = Editor::open(folder.path());
     editor.set_text(source);
-    starts();
+    ticks_start(&ticks);
     editor.set_text(&source.replace(
         "#[ticks]\nfunction a() -> int { 1 }",
         "function a() -> int { x }",
     ));
     editor.shows(&["9: unresolved name: x"]);
-    ends();
+    ticks_end(&ticks);
     editor.set_text(source);
-    starts();
+    ticks_start(&ticks);
     drop(editor.server.stdin.take());
     editor.server.wait().unwrap();
-    ends();
+    ticks_end(&ticks);
 }

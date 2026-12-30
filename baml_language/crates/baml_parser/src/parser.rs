@@ -21,6 +21,7 @@ use text_size::TextRange;
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
+    items::at_macro_attribute,
     lookahead::at_implements_head,
     sink::Sink,
 };
@@ -442,7 +443,8 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// follows; after the report one token is skipped unless a member can
     /// begin at it (`resume`). A member that cannot start (`None`, after its
     /// own diagnostic) skips one token the same way. A token in `boundary`
-    /// (a statement keyword) ends the body early: its closer was forgotten.
+    /// (a statement keyword) or the `#[` of a macro ends the body early: its
+    /// closer was forgotten.
     pub(crate) fn members<T>(
         &mut self,
         close: TokenKind,
@@ -450,7 +452,9 @@ impl<'t, 'a> Parser<'t, 'a> {
         resume: KindSet,
         mut member: impl FnMut(&mut Self) -> Option<(T, Option<&'static str>)>,
     ) -> Vec<T> {
-        let at_boundary = |cur: Cursor<'_>| cur.at_set(boundary) || at_implements_head(cur);
+        let at_boundary = |cur: Cursor<'_>| {
+            cur.at_set(boundary) || at_implements_head(cur) || at_macro_attribute(cur)
+        };
         let mut items = Vec::new();
         while !self.cur.at(close) && !self.cur.at_end() && !at_boundary(self.cur) {
             let before = self.cur.pos();

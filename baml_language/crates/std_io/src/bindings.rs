@@ -25,6 +25,7 @@ pub mod io {
                 crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
             >,
         > + ::core::marker::Send;
+        fn _end_with_input() -> impl ::core::future::Future<Output = ()> + ::core::marker::Send;
         fn print(
             s: ::std::string::String,
         ) -> impl ::core::future::Future<Output = ()> + ::core::marker::Send;

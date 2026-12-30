@@ -288,7 +288,7 @@ impl<'t> Reader<'t> {
                 let param = tree.get(param.item);
                 let default = |id: Id<DefaultValue>| tree.get(id).value;
                 Ok(json!({
-                    "name": self.part(param.name)?,
+                    "name": self.part(Ok(param.name))?,
                     "type": self.optional(param.ascription, |ty| tree.get(ty).ty)?,
                     "default": self.optional(param.default, default)?,
                 }))

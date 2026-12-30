@@ -246,7 +246,7 @@ class Block {
     }
 
     /// A copy with other lines.
-    function with_lines(self, lines: Code[] | Node[]) -> Block throws never {
+    function with_lines(self, lines: Code[]) -> Block throws never {
         self.node().with_lines(lines).to_block()
     }
 
@@ -510,12 +510,9 @@ class Function {
 
     /// A function with no docs, no generic parameters and no `throws`. With null
     /// for the body it is the signature of a function in an interface.
-    function new(
-        name: string | Name,
-        params: Param[],
-        returns: Type,
-        body: Block?,
-    ) -> Function throws never {
+    function new(name: string | Name, params: Param[], returns: Type, body: Block?) -> Function
+        throws never
+    {
         Function {
             name: _name(name),
             class_name: null,
@@ -738,7 +735,11 @@ class Interface {
             name: _name(name),
             docs: null,
             _head: [_made_up("interface ")],
-            _rest: [_made_up(" {\n"), ...functions.flat_map(_function), _made_up("}")],
+            _rest: [
+                _made_up(" {\n"),
+                ...functions.flat_map(_function),
+                _made_up("}"),
+            ],
         }
     }
 
@@ -782,20 +783,15 @@ class Implements {
         let printed = match (members) {
             let functions: Function[] => functions.flat_map(_function),
             let types: AssocType[] => types.flat_map((one) -> { _print_item(one).pieces }),
-            let both: (Function | AssocType)[] => both.flat_map((one) -> {
-                _print_item(one).pieces
-            }),
+            let both: (Function | AssocType)[] =>
+                both.flat_map((one) -> { _print_item(one).pieces }),
         };
         Implements {
             interface_type: interface_type,
             target: target,
             docs: null,
             _head: [_made_up("implements ")],
-            _rest: [
-                _made_up(" {\n"),
-                ...printed,
-                _made_up("}"),
-            ],
+            _rest: [_made_up(" {\n"), ...printed, _made_up("}")],
         }
     }
 

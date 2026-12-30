@@ -8,30 +8,39 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use baml_macros::Answers;
 
-/// The line that the program prints before its answer. A macro can print too.
-const MARKER: &str = "\n@@baml-macro-answer@@\n";
+// A macro can print too, so each line for this command starts with one of these. The
+// program puts a line break before it.
 
-/// What a line starts with that asks for a syntax tree. Then come a number and the
-/// question.
+/// Then comes the answer to the next request.
+const ANSWER: &str = "@@baml-macro-answer@@";
+
+/// All requests have an answer.
+const END: &str = "@@baml-macro-end@@";
+
+/// It asks for a syntax tree. Then come a number and the question.
 const PARSE: &str = "@@baml-macro-parse@@";
 
-/// What a line starts with that is an answer to send again, since another task of
-/// the program got it.
+/// Then comes an answer to send again, since another task of the program got it.
 const AGAIN: &str = "@@baml-macro-again@@";
 
-/// The line that answers `line` of the program, or `None` when it asks nothing.
-fn reply(line: &[u8]) -> Option<String> {
-    let line = std::str::from_utf8(line).ok()?;
-    if let Some(answer) = line.strip_prefix(AGAIN) {
-        return Some(answer.to_string());
-    }
-    let (id, question) = line.strip_prefix(PARSE)?.split_once(' ')?;
-    Some(format!("{id} {}\n", baml_macros::answer_question(question)))
+/// What stands in the errors after those of each request that has an answer.
+const NEXT: &str = "\n@@baml-macro-next@@\n";
+
+/// How often a program that says nothing is looked after.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How long the last output of a program that has ended can take to arrive.
+const LAST_OUTPUT: Duration = Duration::from_millis(200);
+
+/// What a program printed.
+enum Output {
+    Line(Vec<u8>),
+    Errors(Vec<u8>),
 }
 
 /// Starts the program at `program` in `folder`.
@@ -52,19 +61,27 @@ pub(super) fn start(program: &Path, folder: &Path) -> std::io::Result<Child> {
         .spawn()
 }
 
-/// Runs `child` on `requests`, until it ends or `is_cancelled`.
+/// Runs `child` on `requests`, until it has answered them, ends or `is_cancelled`.
+/// It has ended after this.
 pub(super) fn run(
-    child: &mut Child,
+    mut child: Child,
     requests: &str,
     is_cancelled: &AtomicBool,
 ) -> Result<Answers, String> {
+    let answers = talk(&mut child, requests, is_cancelled);
+    let _ = child.kill();
+    let _ = child.wait();
+    answers
+}
+
+fn talk(child: &mut Child, requests: &str, is_cancelled: &AtomicBool) -> Result<Answers, String> {
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         unreachable!("all three are piped");
     };
-    // A pipe holds little, so each has a thread. The threads end with the child.
-    // The input is closed when nothing can ask any more.
+    // A pipe holds little, so each has a thread. The program ends when its input is
+    // closed, also when this process is killed.
     let (to_child, lines) = mpsc::channel::<String>();
     let _ = to_child.send(format!("{requests}\n"));
     std::thread::spawn(move || {
@@ -75,54 +92,90 @@ pub(super) fn run(
             }
         }
     });
-    let errors = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = stderr.read_to_end(&mut text);
-        String::from_utf8_lossy(&text).into_owned()
-    });
-    let (done, output) = mpsc::channel();
+    let (sender, outputs) = mpsc::channel();
+    let errors_sender = sender.clone();
     std::thread::spawn(move || {
-        let mut stdout = BufReader::new(stdout);
-        let mut text = Vec::new();
-        loop {
-            let start = text.len();
-            if !matches!(stdout.read_until(b'\n', &mut text), Ok(1..)) {
+        let mut buffer = [0; 8 * 1024];
+        while let Ok(length @ 1..) = stderr.read(&mut buffer) {
+            if errors_sender
+                .send(Output::Errors(buffer[..length].to_vec()))
+                .is_err()
+            {
                 break;
             }
-            if let Some(answer) = reply(&text[start..]) {
-                // With the line break that the program puts before it.
-                text.truncate(start.saturating_sub(1));
-                let _ = to_child.send(answer);
-            }
         }
-        let _ = done.send(String::from_utf8_lossy(&text).into_owned());
     });
-    // A macro can take as long as it needs, as in Rust.
-    let output = loop {
-        match output.recv_timeout(Duration::from_millis(50)) {
-            Ok(output) => break output,
-            Err(RecvTimeoutError::Timeout) if !is_cancelled.load(Ordering::Relaxed) => {}
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("it was stopped".to_string());
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            let mut line = Vec::new();
+            if !matches!(stdout.read_until(b'\n', &mut line), Ok(1..))
+                || sender.send(Output::Line(line)).is_err()
+            {
+                break;
             }
         }
-    };
-    let status = child
-        .wait()
-        .map_err(|error| format!("cannot wait for it: {error}"))?;
-    let errors = errors.join().unwrap_or_default();
-    // JSON has no line break in a string, so the last one is not in the answer.
-    let Some((printed, answer)) = output.rsplit_once(MARKER) else {
-        let errors = errors.trim();
-        return Err(if errors.is_empty() {
-            format!("it stopped ({status})")
+    });
+
+    let mut answers = Vec::new();
+    let mut is_done = false;
+    let mut printed = Vec::new();
+    let mut errors = Vec::new();
+    let mut last = None;
+    // A macro can take as long as it needs, as in Rust.
+    loop {
+        if is_cancelled.load(Ordering::Relaxed) {
+            return Err("it was stopped".to_string());
+        }
+        // What the macro started can live on, and keeps the pipes open.
+        if last.is_none() && child.try_wait().is_ok_and(|status| status.is_some()) {
+            last = Some(Instant::now() + LAST_OUTPUT);
+        }
+        if last.is_some_and(|last| last < Instant::now()) {
+            break;
+        }
+        let line = match outputs.recv_timeout(POLL) {
+            Ok(Output::Line(line)) => line,
+            Ok(Output::Errors(text)) => {
+                errors.extend(text);
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let text = std::str::from_utf8(&line)
+            .ok()
+            .and_then(|line| line.strip_suffix('\n'))
+            .unwrap_or_default();
+        if let Some(answer) = text.strip_prefix(ANSWER) {
+            match Answers::read(answer)? {
+                Answers::Each(answer) => answers.extend(answer),
+                other => return Ok(other),
+            }
+        } else if let Some(answer) = text.strip_prefix(AGAIN) {
+            let _ = to_child.send(format!("{answer}\n"));
+        } else if let Some((id, question)) =
+            (text.strip_prefix(PARSE)).and_then(|text| text.split_once(' '))
+        {
+            let answer = baml_macros::answer_question(question);
+            let _ = to_child.send(format!("{id} {answer}\n"));
+        } else if text == END {
+            is_done = true;
+            // It has nothing more to do.
+            let _ = child.kill();
         } else {
-            format!("it stopped ({status}): {errors}")
-        });
-    };
-    for text in [printed, &errors] {
+            printed.extend(line);
+            continue;
+        }
+        // The line break before it.
+        printed.pop();
+    }
+
+    let errors = String::from_utf8_lossy(&errors);
+    let (before, own) = errors.rsplit_once(NEXT).unwrap_or(("", &errors));
+    let shown = if is_done { &errors } else { before };
+    for text in [&String::from_utf8_lossy(&printed), shown] {
+        let text = text.replace(NEXT, "");
         if !text.trim().is_empty() {
             #[allow(clippy::print_stderr)]
             {
@@ -130,6 +183,19 @@ pub(super) fn run(
             }
         }
     }
-    // What it prints after the answer is not part of it.
-    Answers::read(answer.lines().next().unwrap_or_default())
+    if is_done {
+        return Ok(Answers::Each(answers));
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("cannot wait for it: {error}"))?;
+    let own = own.trim();
+    Ok(Answers::Stopped {
+        answers,
+        error: if own.is_empty() {
+            format!("it stopped ({status})")
+        } else {
+            format!("it stopped ({status}): {own}")
+        },
+    })
 }

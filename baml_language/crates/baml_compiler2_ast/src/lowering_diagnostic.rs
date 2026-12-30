@@ -87,6 +87,9 @@ pub enum LoweringDiagnostic {
     /// A `#[macro]` that was not run before the file was compiled.
     UnexpandedMacro { span: TextRange },
 
+    /// A class or type alias named `quote`, where `quote { … }` can be the code of a macro.
+    TypeNamedQuote { span: TextRange },
+
     /// `macro function` in a class.
     MacroMethod { span: TextRange },
 
@@ -254,9 +257,18 @@ impl LoweringDiagnostic {
             LoweringDiagnostic::UnexpandedMacro { span } => (
                 DiagnosticId::MacroError,
                 Severity::Error,
-                "`#[...]` macros do not run in code that is compiled at run time".to_string(),
+                "`#[...]` was not run: this command does not run macros".to_string(),
                 *span,
                 "this macro was not run",
+            ),
+            LoweringDiagnostic::TypeNamedQuote { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Warning,
+                "`quote {}` and `quote { name }` are code for a macro, and do not construct a \
+                 type named `quote`"
+                    .to_string(),
+                *span,
+                "rename it, or construct it with its path: `root.quote { ... }`",
             ),
             LoweringDiagnostic::MacroMethod { span } => (
                 DiagnosticId::MacroError,

@@ -171,21 +171,18 @@ test "macros of a package that was compiled the same way" {
         function main() -> string { middle.own() }
     `;
     assert.equal(run(source, packages = { "middle": middle }), "**own**");
-    assert.equal(LOG.filter((name) -> { name == "star" || name == "own!" }), ["star", "star", "own!"]);
+    assert.equal(
+        LOG.filter((name) -> { name == "star" || name == "own!" }),
+        ["star", "star", "own!"],
+    );
 }
 
 test "errors are where the macro is used" {
     let own = `
         macro function no(f: baml.ast.Function) -> baml.ast.Item[] { throw "no" }
-        macro function broken(f: baml.ast.Function) -> baml.ast.Item[] {
-            [f.with_body(quote { missing() })]
-        }
 
         #[no]
         function a() -> int { 1 }
-
-        #[broken]
-        function b() -> int { 1 }
 
         #[host.missing]
         function c() -> int { 1 }
@@ -200,11 +197,24 @@ test "errors are where the macro is used" {
     `;
     assert.equal(errors(own), [
         "#[no]: `no` failed: no",
-        "#[broken]: unresolved name: `missing` in the code that this macro made",
         "#[host.missing]: there is no macro `host.missing`",
         "#[host.entry(\"big\")]: `host.entry` failed: defaulted parameter `size` must be passed by name; mismatched types: expected `int`, found `\"big\"`",
         "#[host.entry(]: this macro has a syntax error: expected ')', found ']'",
         "#[host.entry(]: this macro has a syntax error: expected expression, found ']'",
+    ]);
+}
+
+test "an error in the code of a macro is where the macro is used" {
+    let own = `
+        macro function broken(f: baml.ast.Function) -> baml.ast.Item[] {
+            [f.with_body(quote { missing() })]
+        }
+
+        #[broken]
+        function b() -> int { 1 }
+    `;
+    assert.equal(errors(own), [
+        "#[broken]: unresolved name: `missing` in the code that this macro made",
     ]);
 }
 

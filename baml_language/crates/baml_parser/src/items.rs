@@ -112,7 +112,7 @@ fn at_macro_function(cur: Cursor<'_>) -> bool {
 }
 
 /// At the `#[` of a macro attribute, with nothing between the two.
-fn at_macro_attribute(cur: Cursor<'_>) -> bool {
+pub(crate) fn at_macro_attribute(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Hash)
         && cur.nth_is(1, TokenKind::LBracket)
         && cur.nth(0).map(|idx| idx.0 + 1) == cur.nth(1).map(|idx| idx.0)
@@ -1145,7 +1145,7 @@ fn enum_def(
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
             // A top-level keyword means the closing brace is missing.
-            if at_top_level_keyword(p.cur) {
+            if at_next_item(p, at_top_level_keyword) {
                 break;
             }
             let docs = leading_docs(p);
@@ -1264,7 +1264,7 @@ fn class_def(
         };
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            if class_body_ends(p.cur) {
+            if at_next_item(p, class_body_ends) {
                 break;
             }
             let member_mark = p.cur.mark();
@@ -1287,10 +1287,6 @@ fn class_def(
                     p,
                     (docs, kw),
                 )));
-            } else if class_body_ends(p.cur) {
-                // The docs preceded the next item, not a member.
-                members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
-                break;
             } else if let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME) {
                 members.push(AnyClassMember::Field(Field::parse(p, (docs, name))));
             } else {
@@ -1391,7 +1387,7 @@ fn interface_def(
         };
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            if at_top_level_keyword(p.cur) && !p.cur.at(TokenKind::Function) {
+            if at_next_item(p, method_body_ends) {
                 break;
             }
             let member_mark = p.cur.mark();
@@ -1586,7 +1582,7 @@ impl Parse for ImplementsFor {
 fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
     let mut members = Vec::new();
     while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-        if at_top_level_keyword(p.cur) && !p.cur.at(TokenKind::Function) {
+        if at_next_item(p, method_body_ends) {
             break;
         }
         let member_mark = p.cur.mark();
@@ -2007,6 +2003,21 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         }
         AnyItem::Bogus(p.bogus_since(mark, error))
     }
+}
+
+/// Whether an item that ends the body around it, as `ends` says, begins at the
+/// cursor. Its docs and attributes come first.
+fn at_next_item(p: &mut Parser<'_, '_>, ends: impl Fn(Cursor<'_>) -> bool) -> bool {
+    let start = p.cur;
+    leading_docs(p);
+    let is_next = ends(p.cur);
+    p.cur = start;
+    is_next
+}
+
+/// Whether the body of an interface or `implements` is missing its `}`.
+fn method_body_ends(cur: Cursor<'_>) -> bool {
+    at_top_level_keyword(cur) && !cur.at(TokenKind::Function)
 }
 
 /// Whether a class body is missing its `}`: a top-level keyword (other than

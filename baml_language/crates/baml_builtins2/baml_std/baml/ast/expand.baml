@@ -38,7 +38,8 @@ function _spliced(splice: Splice, next: string) -> _Piece[] throws never {
         let text: string => [_made_up(_string_literal(text))],
         let value: bool => [_made_up(`${value}`)],
         let number: int | float => {
-            let text = `${number}`.replace_all("Infinity", "1e999")
+            let text = `${number}`
+                .replace_all("Infinity", "1e999")
                 .replace("NaN", "(0.0 / 0.0)");
             // `-1.abs()` is `-(1.abs())`.
             [
@@ -121,9 +122,18 @@ class _Err {
     Err: string,
 }
 
-/// (internal) `main` for the standard input, as the `baml` command reads it.
-function _serve(main: (requests: string) -> string throws unknown) -> string throws unknown {
-    `\n@@baml-macro-answer@@\n${main(root.io.input(null))}`
+/// (internal) `main` for the standard input, as the `baml` command reads it. Each
+/// answer is sent when it is there, since the next macro can end this program. A
+/// line in the errors says whose they are.
+function _serve(main: (requests: string) -> string throws unknown) -> null throws unknown {
+    // The command can be killed while a macro runs.
+    root.io._end_with_input();
+    for (let request in root.json.decode<_Request[]>(root.io.input(null))) {
+        let answer = main(root.json.stringify([request]));
+        root.io.eprint("\n@@baml-macro-next@@\n");
+        root.io.print(`\n@@baml-macro-answer@@${answer}\n`);
+    }
+    root.io.print("\n@@baml-macro-end@@\n");
 }
 
 /// (internal) Runs the macros that the compiler asks for. The answer to each is an
