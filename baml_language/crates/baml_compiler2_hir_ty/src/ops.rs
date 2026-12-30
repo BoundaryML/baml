@@ -125,10 +125,22 @@ pub(crate) fn operator_goal(
     interface: &str,
     rhs: Option<&Ty>,
 ) -> Option<InferInterface> {
+    lang_interface_goal(db, &["ops"], interface, rhs)
+}
+
+/// The goal `baml.<namespace>.<interface>`, with `argument` for its generic
+/// parameter when it has one.
+pub(crate) fn lang_interface_goal(
+    db: &dyn baml_compiler2_hir::Db,
+    namespace: &[&str],
+    interface: &str,
+    argument: Option<&Ty>,
+) -> Option<InferInterface> {
     let baml = baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Baml)?;
+    let namespace = namespace.iter().copied().map(Name::new).collect();
     Some(InferInterface::new(
-        DeclName::in_root(baml, vec![Name::new("ops")], Name::new(interface)),
-        rhs.cloned().into_iter().collect(),
+        DeclName::in_root(baml, namespace, Name::new(interface)),
+        argument.cloned().into_iter().collect(),
         Box::new([]),
     ))
 }

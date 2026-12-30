@@ -25,12 +25,13 @@
 //! - The walk stays inside the package. A dependency's bodies cannot name this
 //!   package's globals, and its own globals are initialized first, by its own
 //!   `$init` (the linker orders packages).
-//! - Dynamic dispatch (a virtual interface call, a function value received as
-//!   an argument) resolves to no body here, so it adds no edge. Neither does a
-//!   method that syntax calls (an operator, an index, the iterator of a `for`,
-//!   an interpolation), since inference does not record which one it is.
-//!   Nothing stops such a call from reading a global that is not initialized
-//!   yet.
+//! - Syntax that calls a method (an operator, an index, a `for`, an
+//!   interpolation) refers to every method of the `implements` block it
+//!   dispatches to: an interface's default method may call any of them.
+//! - Dynamic dispatch (a virtual interface call, a call through a type
+//!   parameter's bound, a function value received as an argument) resolves to
+//!   no body here, so it adds no edge. Nothing stops such a call from reading
+//!   a global that is not initialized yet.
 //!
 //! Globals run in dependency order; independent globals run in source order
 //! (file path, then position), which does not depend on the order files were
@@ -40,17 +41,20 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use baml_base::{Name, SourceFile, SourceRoot};
-use baml_compiler2_ast::ExprId;
+use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, TemplateSegment, TemplateTag};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
     item_data::{self, MethodOwner, file_lets, let_data},
     loc::{DeclRef, FunctionLoc, LetLoc},
 };
+use baml_type::interned::InferTy;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     diagnostics::TirTypeError,
-    infer::{MemberResolution, MethodCallee, infer_body},
+    impls::{ResolvedImplFacts, resolve_impl, try_interned_ty},
+    infer::{InferenceResult, MemberResolution, MethodCallee, infer_body},
+    ops,
 };
 
 /// The type every reader of global `binding` sees: its annotation when it has
@@ -140,6 +144,11 @@ fn init_refs<'db>(
                 refer(expr, global.file(db), InitTarget::Global(global));
             }
         }
+        if let Some(body) = baml_compiler2_hir::body::body(db, owner).expr_body() {
+            for (expr, method) in syntax_callees(db, body, inference) {
+                refer(expr, method.file(db), InitTarget::Function(method));
+            }
+        }
     }
     // Arena order is deterministic (and close to source order), so the entry
     // kept for each target is the first place the body names it.
@@ -147,6 +156,113 @@ fn init_refs<'db>(
     let mut seen = FxHashSet::default();
     refs.retain(|init_ref| seen.insert(init_ref.target));
     refs
+}
+
+/// The methods that syntax in `body` can call, each at the operand whose type
+/// picks the implementation.
+fn syntax_callees<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    body: &ExprBody,
+    inference: &InferenceResult<'db>,
+) -> Vec<(ExprId, FunctionLoc<'db>)> {
+    fn interpolated(segments: &[TemplateSegment], out: &mut Vec<ExprId>) {
+        for segment in segments {
+            match segment {
+                TemplateSegment::Interp(expr) => out.push(*expr),
+                TemplateSegment::For { body, .. } | TemplateSegment::CStyleFor { body, .. } => {
+                    interpolated(body, out);
+                }
+                TemplateSegment::If {
+                    branches,
+                    else_body,
+                } => {
+                    for branch in branches {
+                        interpolated(&branch.body, out);
+                    }
+                    interpolated(else_body.as_deref().unwrap_or_default(), out);
+                }
+                TemplateSegment::Text(_) | TemplateSegment::Effect { .. } => {}
+            }
+        }
+    }
+
+    // Each receiver, the interface it is used through, and the operand that
+    // fills the interface's parameter.
+    let mut uses: Vec<(ExprId, &[&str], &str, Option<ExprId>)> = Vec::new();
+    for (_, expr) in body.exprs.iter() {
+        match expr {
+            Expr::Binary { op, lhs, rhs } => {
+                if let Some(dispatch) = ops::binary_operator(*op) {
+                    // `Equals` and `Compare` take no parameter.
+                    let rhs = (!matches!(dispatch.interface, "Equals" | "Compare")).then_some(*rhs);
+                    uses.push((*lhs, &["ops"], dispatch.interface, rhs));
+                }
+            }
+            Expr::Unary { op, expr } => {
+                if let Some(dispatch) = ops::unary_operator(*op) {
+                    uses.push((*expr, &["ops"], dispatch.interface, None));
+                }
+            }
+            Expr::Index { base, index } => {
+                uses.push((*base, &["ops"], ops::INDEX_DISPATCH.interface, Some(*index)));
+            }
+            Expr::Template {
+                tag: TemplateTag::Default { .. },
+                segments,
+            } => {
+                let mut values = Vec::new();
+                interpolated(segments, &mut values);
+                uses.extend(
+                    values
+                        .into_iter()
+                        .map(|value| (value, &[][..], "ToString", None)),
+                );
+            }
+            _ => {}
+        }
+    }
+    for (_, stmt) in body.stmts.iter() {
+        match stmt {
+            Stmt::AssignOp { target, op, value } => {
+                let dispatch = ops::assign_operator(*op);
+                uses.push((*target, &["ops"], dispatch.interface, Some(*value)));
+            }
+            // A collection is often its own iterator.
+            Stmt::For { collection, .. } => {
+                uses.push((*collection, &["iter"], "Iterable", None));
+                uses.push((*collection, &["iter"], "Iterator", None));
+            }
+            _ => {}
+        }
+    }
+
+    let operand = |expr: ExprId| {
+        let ty = try_interned_ty(inference.type_of_expr.get(&expr)?)?;
+        Some(ty.widen_literal())
+    };
+    let mut callees = Vec::new();
+    for (receiver, namespace, interface, argument) in uses {
+        let Some(ty) = operand(receiver) else {
+            continue;
+        };
+        let argument = argument.and_then(operand);
+        let Some(goal) = ops::lang_interface_goal(db, namespace, interface, argument.as_ref())
+        else {
+            continue;
+        };
+        let members = match ty.kind() {
+            InferTy::Union(members) => members.to_vec(),
+            _ => vec![ty],
+        };
+        for member in members {
+            if let Some(resolved) = resolve_impl(db, &member, &goal)
+                && let ResolvedImplFacts::Source { facts, .. } = resolved.facts
+            {
+                callees.extend(facts.methods.iter().map(|&method| (receiver, method)));
+            }
+        }
+    }
+    callees
 }
 
 /// What a global's initializer refers to.
