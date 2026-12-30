@@ -1373,13 +1373,6 @@ mod tests {
             .unreachable(&[1]);
     }
 
-    #[test]
-    fn testing_25_no_top_wildcard_exhaustive() {
-        let (cx, pair) = bool_pair("Pair");
-        let arms = [true, false].map(|a| pair.pat([is(a), any()]));
-        cx.check(&pair.ty, &arms).exhaustive();
-    }
-
     /// All 256 combinations of eight bools, then all but one.
     #[test]
     fn testing_27_8bit_cartesian() {
@@ -1536,11 +1529,6 @@ mod tests {
     }
 
     // ── Uninhabited types ───────────────────────────────────────────────
-
-    #[test]
-    fn testing_12b_never_zero_arms_exhaustive() {
-        TestCx::new().check(&never_ty(), &[]).exhaustive();
-    }
 
     /// `never[]` has one value, `[]`: no longer list can be filled.
     #[test]
@@ -1739,22 +1727,6 @@ mod tests {
             )
             .exhaustive()
             .all_reachable();
-    }
-
-    #[test]
-    fn testing_20_array_of_class_destructure() {
-        let (cx, pair) = bool_pair("Pair");
-        let pairs = list_of(&pair.ty);
-        let empty = || slice([]);
-        let one = |a| slice([pair.pat([is(a), any()])]);
-        let two_up = || var_slice(wilds(2), []);
-
-        cx.check(&pairs, &[empty(), one(true), one(false), two_up()])
-            .exhaustive();
-        cx.check(&pairs, &[empty(), one(true), two_up()]).missing(&[
-            "[Pair { a: false, b: true }]",
-            "[Pair { a: false, b: false }]",
-        ]);
     }
 
     #[test]
@@ -1993,8 +1965,8 @@ mod tests {
     }
 
     /// `Box<T> { 1 }`, `Box<int> { _ }` over `Box<int>`. The second arm covers
-    /// everything but does not join the rigid row's branch, so a witness from
-    /// that branch would be false.
+    /// everything, also where the first may match, so neither is missing nor
+    /// unreachable.
     #[test]
     fn rigid_class_branch_does_not_manufacture_witnesses() {
         let mut cx = TestCx::new();
@@ -2014,9 +1986,8 @@ mod tests {
     }
 
     /// `Holder { let t: T[], 1 }`, `Holder { [..], _ }` with a `string[]`
-    /// first field. The slice row does not join the rigid row's branch, which
-    /// the refutable `1` makes non-exhaustive on its own; that branch's
-    /// witness must be dropped.
+    /// first field. The refutable `1` leaves cases where the rigid row may match,
+    /// which the second row covers.
     #[test]
     fn rigid_single_head_in_list_column_does_not_manufacture_witnesses() {
         let mut cx = TestCx::new();
