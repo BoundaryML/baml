@@ -468,8 +468,7 @@ impl<'db> InferenceContext<'db> {
         // first argument (no bound receiver), the UFCS shape.
         if let Expr::QualifiedPath { member, .. } = &body.exprs[callee] {
             let member = member.clone();
-            let fn_ty =
-                self.qualified_path_value(callee, &member, OwnArgs::Call(call), Some(callee));
+            let fn_ty = self.qualified_path_value(callee, &member, OwnArgs::Call(call));
             self.result.type_of_expr.insert(callee, fn_ty.clone());
             return (fn_ty, false);
         }
@@ -491,7 +490,7 @@ impl<'db> InferenceContext<'db> {
                 &member[0],
                 OwnArgs::Call(call),
                 call,
-                Some(callee),
+                callee,
             ) {
                 self.result.type_of_expr.insert(callee, fn_ty.clone());
                 return (fn_ty, false);
@@ -595,7 +594,7 @@ impl<'db> InferenceContext<'db> {
                     &member[0],
                     OwnArgs::Call(call),
                     call,
-                    Some(callee),
+                    callee,
                 ) {
                     self.result.type_of_expr.insert(callee, fn_ty.clone());
                     return (fn_ty, false);
@@ -617,12 +616,11 @@ impl<'db> InferenceContext<'db> {
                 if let Expr::Path(segments) = &body.exprs[*base]
                     && !self.path_resolves_locally(*base)
                 {
-                    let base_expr = *base;
                     let segments = segments.clone();
-                    let head = self.item_head(base_expr, &segments);
-                    if let Some(fn_ty) = self.type_qualified_member_callee(
-                        call, base_expr, head, &segments, &member, callee,
-                    ) {
+                    let head = self.item_head(*base, &segments);
+                    if let Some(fn_ty) =
+                        self.type_qualified_member_callee(call, head, &segments, &member, callee)
+                    {
                         self.result.type_of_expr.insert(callee, fn_ty.clone());
                         return (fn_ty, false);
                     }

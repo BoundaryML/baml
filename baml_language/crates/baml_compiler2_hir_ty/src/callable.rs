@@ -14,8 +14,8 @@ use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_type::{DeclName, ParamTy};
 
 use crate::extern_loc::{
-    ExternFunctionLoc, ExternRowAddr, FunctionRef, extern_function_row, extern_owner_generics,
-    extern_signature_ty,
+    ClassRef, ExternFunctionLoc, ExternRowAddr, FunctionRef, InterfaceRef, extern_class_method,
+    extern_function_row, extern_interface_method, extern_owner_generics, extern_signature_ty,
 };
 
 /// A function's effect: plain (ground - inference never leaks variables,
@@ -246,24 +246,55 @@ pub fn lang_class_method<'db>(
     class: &str,
     method: &str,
 ) -> Option<FunctionRef<'db>> {
-    let root = baml_compiler2_hir::package::lang_roots(db).get(package)?;
-    let method = Name::new(method);
-    if baml_compiler2_hir::package::is_served_from_interface(db, root) {
-        let head = baml_type::DeclName::in_root(root, Vec::new(), Name::new(class));
-        return crate::extern_loc::extern_class_method(db, &head, &method).map(DeclRef::External);
+    let class = crate::layout::lang_class(db, package, &[], class)?;
+    class_method(db, class, &Name::new(method))
+}
+
+/// The class-inherent method `class` declares as `name`.
+pub(crate) fn class_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    match class {
+        DeclRef::Source(class) => method_named(
+            db,
+            &baml_compiler2_hir::item_data::class_data(db, class).methods,
+            name,
+        ),
+        DeclRef::External(class) => {
+            extern_class_method(db, class.head(db), name).map(DeclRef::External)
+        }
     }
-    let baml_compiler2_hir::contributions::Definition::Class(class) =
-        baml_compiler2_hir::package::package_items(db, root).lookup_type(&[], &Name::new(class))?
-    else {
-        return None;
-    };
-    baml_compiler2_hir::item_data::class_data(db, class)
-        .methods
+}
+
+/// The method `interface` itself declares as `name`, required or default.
+pub(crate) fn interface_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    match interface {
+        DeclRef::Source(interface) => method_named(
+            db,
+            &baml_compiler2_hir::item_data::interface_data(db, interface).methods,
+            name,
+        ),
+        DeclRef::External(interface) => {
+            extern_interface_method(db, interface.head(db), name).map(DeclRef::External)
+        }
+    }
+}
+
+fn method_named<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    methods: &[FunctionLoc<'db>],
+    name: &Name,
+) -> Option<FunctionRef<'db>> {
+    methods
         .iter()
         .copied()
-        .find(|&candidate| {
-            baml_compiler2_hir::item_data::function_data(db, candidate).name == method
-        })
+        .find(|&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
         .map(DeclRef::Source)
 }
 

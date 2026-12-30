@@ -1676,17 +1676,6 @@ impl<'db> LowerCtx<'db> {
         }
     }
 
-    pub fn resolve_exported_type_definition(
-        &self,
-        head: PathHead,
-        segments: &[Name],
-    ) -> Option<Box<crate::package_interface::ExportedType>> {
-        match self.resolve_type(head, segments) {
-            Some(ResolvedTypeDefinition::Exported(exported)) => Some(exported),
-            _ => None,
-        }
-    }
-
     /// A dotted TYPE path in value position (the `Type` prefix of
     /// `Type.from_json`), resolved exactly as a written annotation path -
     /// classes, enums, aliases, and in-scope generic params - with no
