@@ -312,6 +312,9 @@ impl<'db> InferenceContext<'db> {
             });
             return Err(ConstructorMiss::Reported);
         };
+        // The plan holds the arguments written for the ALIAS; the value is
+        // built with the class's, which its type carries.
+        self.result.call_plans.remove(&object);
         class_ref_of(db, head)
             .map(|class| (class, Some(pinned.to_vec())))
             .ok_or(ConstructorMiss::Unresolved)
