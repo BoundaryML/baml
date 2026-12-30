@@ -43,7 +43,6 @@ test "an interface pattern over a union reads a linked field" {
 function ipa_bound<T extends IpaSrc<int>>(x: T) -> int {
     match (x) {
         IpaSrc { value } => value,
-        _ => 0,
     }
 }
 
@@ -92,7 +91,6 @@ test "an interface pattern's written pin types the field" {
 function ipa_adopted_pin(x: IpaIntBox | IpaOtherIntBox) -> int {
     match (x) {
         IpaBox { value } => value + 1,
-        _ => 0,
     }
 }
 
