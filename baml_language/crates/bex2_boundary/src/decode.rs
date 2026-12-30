@@ -3115,9 +3115,10 @@ mod tests {
     #[test]
     fn an_empty_tuple_is_unit_unless_a_list_is_declared() {
         let list = Ty::List(Box::new(Ty::Int));
-        assert!(is_unit(&Dyn::Null, &[list.clone()]));
+        let members = [Ty::Int, list];
+        assert!(is_unit(&Dyn::Null, &members));
         assert!(is_unit(&Dyn::Tuple(vec![]), &[Ty::Int]));
-        assert!(!is_unit(&Dyn::Tuple(vec![]), &[Ty::Int, list]));
+        assert!(!is_unit(&Dyn::Tuple(vec![]), &members));
         assert!(!is_unit(&Dyn::Tuple(vec![Dyn::Null]), &[]));
         assert!(!is_unit(&Dyn::List(vec![]), &[]));
         assert_eq!(Ty::tuple(vec![]), Ty::Null);
