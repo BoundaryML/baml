@@ -118,55 +118,12 @@ func TestMediaValidationAndCloneFailuresInstallNoLiveHandle(t *testing.T) {
 
 func TestSuccessfulResultOwnerFinalizerReleasesEveryHandleExactlyOnce(t *testing.T) {
 	released := installOutboundReleaseRecorder(t)
-	value, err := decodeResultEnvelope(&cffi.BamlOutboundResult{Result: &cffi.BamlOutboundResult_Ok{Ok: outboundMediaHandle(41)}})
-	if err != nil || value.owner == nil {
-		t.Fatalf("decode = %#v, %v", value, err)
-	}
+	value := ownedValue(outboundMediaHandle(41))
 	runtime.SetFinalizer(value.owner, nil)
 	finalizeResultOwner(value.owner)
 	finalizeResultOwner(value.owner)
 	if !reflect.DeepEqual(*released, []uint64{41}) {
 		t.Fatalf("released keys = %v, want [41] exactly once", *released)
-	}
-}
-
-// A thrown error or panic owns the references its value transferred, so a
-// callback can throw it on; collecting the error releases them, each once. An
-// exit panic ends the process and releases its references at once.
-func TestFailureResultArmsOwnTheirValueUntilCollected(t *testing.T) {
-	released := installOutboundReleaseRecorder(t)
-	previousExit := processExit
-	processExit = func(int) {}
-	t.Cleanup(func() { processExit = previousExit })
-
-	_, exitErr := decodeResultEnvelope(&cffi.BamlOutboundResult{Result: &cffi.BamlOutboundResult_Panic{
-		Panic: &cffi.BamlOutboundPanic{Value: outboundMediaHandle(53), IsExitPanic: true},
-	}})
-	if exitErr == nil || !reflect.DeepEqual(*released, []uint64{53}) {
-		t.Fatalf("exit panic released %v (error %v), want [53] at once", *released, exitErr)
-	}
-
-	*released = nil
-	for _, result := range []*cffi.BamlOutboundResult{
-		{Result: &cffi.BamlOutboundResult_Error{Error: &cffi.BamlOutboundError{Value: outboundMediaHandle(51)}}},
-		{Result: &cffi.BamlOutboundResult_Panic{Panic: &cffi.BamlOutboundPanic{Value: outboundMediaHandle(52)}}},
-	} {
-		before := len(*released)
-		_, err := decodeResultEnvelope(result)
-		var failure *BamlError
-		if !errors.As(err, &failure) || failure.payload == nil {
-			t.Fatalf("failure %v carries no payload", err)
-		}
-		if len(*released) != before {
-			t.Fatalf("a live error released %v", (*released)[before:])
-		}
-		owner := failure.payload.owner
-		runtime.SetFinalizer(owner, nil)
-		finalizeResultOwner(owner)
-		finalizeResultOwner(owner)
-	}
-	if !reflect.DeepEqual(*released, []uint64{51, 52}) {
-		t.Fatalf("collected errors released %v, want [51 52], each once", *released)
 	}
 }
 
@@ -188,10 +145,7 @@ func TestRepeatedMediaDecodeClonesIndependentlyWhileOriginalOwnerLives(t *testin
 		cloneOutboundMediaHandle = previousClone
 	})
 
-	value, err := decodeResultEnvelope(&cffi.BamlOutboundResult{Result: &cffi.BamlOutboundResult_Ok{Ok: outboundMediaHandle(61)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	value := ownedValue(outboundMediaHandle(61))
 	first, err := value.Image()
 	if err != nil {
 		t.Fatal(err)
@@ -258,12 +212,9 @@ func TestNestedDecodersPropagateOneOwnerThroughEveryShape(t *testing.T) {
 
 func TestDecoderErrorLeavesOwnerAvailableForExactCleanup(t *testing.T) {
 	released := installOutboundReleaseRecorder(t)
-	value, err := decodeResultEnvelope(&cffi.BamlOutboundResult{Result: &cffi.BamlOutboundResult_Ok{Ok: &cffi.BamlOutboundValue{
+	value := ownedValue(&cffi.BamlOutboundValue{
 		Value: &cffi.BamlOutboundValue_ListValue{ListValue: &cffi.BamlValueList{Items: []*cffi.BamlOutboundValue{outboundMediaHandle(81)}}},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	if _, err := DecodeList(value, func(Value) (string, error) { return "", errors.New("decoder failed") }); err == nil {
 		t.Fatal("nested decoder unexpectedly succeeded")
 	}

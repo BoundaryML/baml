@@ -761,8 +761,6 @@ func decodeDynamicValue(value Value, path string, depth int) (any, error) {
 			return value.HostValue()
 		case cffi.BamlHandleType_ADT_RUNTIME_VALUE:
 			return value.RuntimeValue()
-		case cffi.BamlHandleType_FUNCTION_REF:
-			return value.Function()
 		case cffi.BamlHandleType_ADT_MEDIA_IMAGE:
 			return value.Image()
 		case cffi.BamlHandleType_ADT_MEDIA_AUDIO:

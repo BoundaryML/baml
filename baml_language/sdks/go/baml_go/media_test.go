@@ -283,20 +283,3 @@ func TestDecodeNamedPortableMediaKeepsTheName(t *testing.T) {
 }
 
 func stringPointer(value string) *string { return &value }
-
-func TestNativeMediaBufferValidationRejectsImpossibleShapes(t *testing.T) {
-	if err := validateNativeMediaBuffer(false, 1); err == nil {
-		t.Fatal("nil pointer with nonzero length was accepted")
-	}
-	if err := validateNativeMediaBuffer(true, uint64(1<<31)); err == nil {
-		t.Fatal("buffer larger than C.int was accepted")
-	}
-	for _, test := range []struct {
-		hasPointer bool
-		length     uint64
-	}{{false, 0}, {true, 0}, {true, 1<<31 - 1}} {
-		if err := validateNativeMediaBuffer(test.hasPointer, test.length); err != nil {
-			t.Fatalf("valid buffer shape %#v rejected: %v", test, err)
-		}
-	}
-}

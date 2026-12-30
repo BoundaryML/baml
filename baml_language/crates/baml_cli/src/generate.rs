@@ -730,10 +730,8 @@ impl BridgeBuildArgs {
                 OutputType::Go => {
                     // `baml build --shared` names the library after the
                     // project; the native package looks for that name.
-                    let generated = sdkgen_go::try_to_source_code_with_backend(
+                    let generated = sdkgen_go::try_to_source_code(
                         &pool,
-                        &[],
-                        Some(&embedded_baml_toml),
                         &sdkgen_go::GoGenOptions {
                             naming_convention: generator.naming_convention,
                             sdk_import_path: generator
@@ -746,7 +744,6 @@ impl BridgeBuildArgs {
                                 .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
-                        generator.backend,
                         Some(pkg_name),
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;

@@ -276,7 +276,6 @@ def main() -> None:
     target = target_triple()
     try:
         toolchain = manifest["artifacts"][target]
-        runtime_artifact = manifest["cffi"][target]
     except KeyError as error:
         fail(f"manifest lacks {error.args[0]!r} for {target}")
 
@@ -297,7 +296,6 @@ def main() -> None:
     write_consumer(consumer, module_version)
 
     baml_home = root / "baml-home"
-    runtime_cache = baml_home / "bridges"
     env = os.environ.copy()
     for name in list(env):
         if name.startswith("BAML_BRIDGE_") or name in {
@@ -356,10 +354,6 @@ def main() -> None:
         env=env,
         attempts=4,
     )
-    expected_runtime_sha = runtime_artifact["sha256"].lower()
-    cached_runtimes = [path for path in runtime_cache.rglob("*") if path.is_file()]
-    if not any(sha256(path) == expected_runtime_sha for path in cached_runtimes):
-        fail("the clean consumer did not cache the manifest-selected native runtime")
 
     # Prove the published bamllib submodule resolves from the public Go proxy
     # without any local replace directives.
@@ -389,7 +383,7 @@ def main() -> None:
 
     print(
         f"ok: external Go consumer used {module_version} (including {bamllib_module}), "
-        f"released CLI {version}, and native runtime {target}"
+        f"and released CLI {version} for {target}"
     )
 
 

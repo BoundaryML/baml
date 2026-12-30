@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
@@ -51,29 +49,6 @@ func (value genericTestBox[T]) BAMLInput() Input {
 }
 func (genericTestBox[T]) BAMLDecode(value Value) (any, error) {
 	return DecodeGeneratedClass[genericTestBox[T]](value)
-}
-
-func TestStructuredGenericTypeArgumentsReachCallWire(t *testing.T) {
-	nested := ClassBAMLType("user.tests.Box", ListBAMLType(PrimitiveBAMLType(IntType)))
-	payload, transaction, err := encodeCallForDispatchWithTypeArgs(9, map[string]Input{
-		"value": String("ok"),
-	}, []TypeArgument{{Name: "T", Type: nested}})
-	if transaction != nil {
-		defer transaction.rollback()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	var call cffi.CallFunctionArgs
-	if err := proto.Unmarshal(payload, &call); err != nil {
-		t.Fatal(err)
-	}
-	if len(call.TypeArgs) != 1 || call.TypeArgs[0].TypeVar != "T" {
-		t.Fatalf("type args = %#v", call.TypeArgs)
-	}
-	if got := (BAMLType{value: call.TypeArgs[0].TypeValue}); !got.Equal(nested) {
-		t.Fatalf("type arg = %#v", got)
-	}
 }
 
 func TestTypeOfCoversEverySupportedGenericLeaf(t *testing.T) {
@@ -140,9 +115,9 @@ func TestGenericAnyCannotReifyCanonicalJSONAliasTypeArgument(t *testing.T) {
 	if descriptor.value != nil {
 		t.Fatalf("TypeOf[any] guessed descriptor %#v", descriptor)
 	}
-	_, _, err := encodeCallForDispatchWithTypeArgs(1, nil, []TypeArgument{{Name: "T", Type: descriptor}})
+	_, err := descriptor.stated(&inputTransaction{})
 	if err == nil || !strings.Contains(err.Error(), "unsupported Go type token") {
-		t.Fatalf("TypeOf[any] call error = %v", err)
+		t.Fatalf("TypeOf[any] stated error = %v", err)
 	}
 	stringValue := Value{value: &cffi.BamlOutboundValue{Value: &cffi.BamlOutboundValue_StringValue{StringValue: "json"}}}
 	decoded, err := DecodeAs[any](stringValue)
@@ -170,24 +145,6 @@ func TestMarkerInterfaceInstantiationsFailNormallyInsteadOfPanicking(t *testing.
 	}
 	if _, err := DecodeAs[DynamicEnum](value); err == nil {
 		t.Fatal("DecodeAs[DynamicEnum] unexpectedly succeeded")
-	}
-}
-
-func TestStructuredGenericTypeArgumentsRejectInvalidMetadata(t *testing.T) {
-	tests := []struct {
-		name string
-		args []TypeArgument
-	}{
-		{"empty name", []TypeArgument{{Type: PrimitiveBAMLType(IntType)}}},
-		{"duplicate", []TypeArgument{{Name: "T", Type: PrimitiveBAMLType(IntType)}, {Name: "T", Type: PrimitiveBAMLType(StringType)}}},
-		{"missing descriptor", []TypeArgument{{Name: "T"}}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if _, _, err := encodeCallForDispatchWithTypeArgs(1, nil, test.args); err == nil {
-				t.Fatal("invalid type arguments were accepted")
-			}
-		})
 	}
 }
 
