@@ -46,12 +46,12 @@ use crate::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
         SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
         check_map_key_type_serializable, collect_instance_encode_fields_rooted, empty_value_for_ty,
-        encode_map_key_str, extract_decode_error_instance, field_json_key, json_alias_head,
-        parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
-        realize_json_ty_to_type_ptr, select_tagged_union_member, select_union_member_structurally,
-        store_class_type_args, throw_json_decode_error, throw_json_parse_error,
-        throw_json_serialization_error, ty_accepts_null, ty_is_null, validate_indent,
-        value_to_json_node_fast, value_to_json_node_with_active_fast,
+        encode_map_key_str, extract_decode_error_instance, field_json_key, field_reads_json_key,
+        json_alias_head, parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast,
+        realize_json_ty, realize_json_ty_to_type_ptr, select_tagged_union_member,
+        select_union_member_structurally, store_class_type_args, throw_json_decode_error,
+        throw_json_parse_error, throw_json_serialization_error, ty_accepts_null, ty_is_null,
+        validate_indent, value_to_json_node_fast, value_to_json_node_with_active_fast,
     },
     ops::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
@@ -3498,7 +3498,16 @@ impl JsonDecodeDriver {
                             continue;
                         }
                         let lookup_name = field_json_key(field, aliased);
-                        if let Some(field_node) = JsonNode::object_take(obj_entries, lookup_name) {
+                        // Several fields can read one key: only the last of them may take its node.
+                        let read_again = fields[i + 1..]
+                            .iter()
+                            .any(|f| field_reads_json_key(f, lookup_name, aliased));
+                        let field_node = if read_again {
+                            JsonNode::object_get(obj_entries, lookup_name).cloned()
+                        } else {
+                            JsonNode::object_take(obj_entries, lookup_name)
+                        };
+                        if let Some(field_node) = field_node {
                             *cur_field_slot = i;
                             *cur_lookup_name = lookup_name.to_string();
                             self.pending_task = Some(DecodeTask {
