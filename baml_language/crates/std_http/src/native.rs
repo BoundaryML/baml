@@ -2096,6 +2096,15 @@ mod tests {
             .expect("future panicked or exited without storing result")
     }
 
+    /// Waits for what a server task sends when it is done. A task that panics
+    /// drops its sender, which ends the wait.
+    async fn server_result<T>(result: tokio::sync::oneshot::Receiver<T>) -> T {
+        timeout(Duration::from_secs(5), result)
+            .await
+            .expect("the server task stalled")
+            .expect("the server task panicked")
+    }
+
     /// Takes the body a server sends for `response`, as `serve` does.
     fn serve_body(response: &crate::http::_ResponseBody) -> Option<server::ServerBody> {
         match &mut *response.state.lock().unwrap() {
@@ -2169,8 +2178,7 @@ mod tests {
             let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
 
-            let server_done = Arc::new(AtomicBool::new(false));
-            let server_done_bg = Arc::clone(&server_done);
+            let (done_tx, done) = tokio::sync::oneshot::channel();
             let _server = spawn_native(async move {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut req_buf = [0u8; 1024];
@@ -2187,7 +2195,7 @@ mod tests {
                 );
                 stream.write_all(resp.as_bytes()).await.unwrap();
                 let _ = stream.shutdown(Shutdown::Write);
-                server_done_bg.store(true, Ordering::Release);
+                let _ = done_tx.send(());
             });
 
             let url = format!("http://{addr}/ping");
@@ -2210,9 +2218,7 @@ mod tests {
                     .any(|(k, v)| k == "x-test" && v == "one, two")
             );
             assert_eq!(resp.body.text().await.unwrap(), "hello");
-            while !server_done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            server_result(done).await;
         });
     }
 
@@ -2222,8 +2228,7 @@ mod tests {
             let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
 
-            let server_done = Arc::new(AtomicBool::new(false));
-            let server_done_bg = Arc::clone(&server_done);
+            let (listener_tx, listener_rx) = tokio::sync::oneshot::channel();
             let _server = spawn_native(async move {
                 // Hop 1: 302 redirect to /final
                 let (s1, _) = listener.accept().await.unwrap();
@@ -2252,12 +2257,7 @@ mod tests {
                 s2.write_all(r2.as_bytes()).await.unwrap();
                 let _ = s2.shutdown(Shutdown::Write);
 
-                // Hop 3: stall forever to verify timeout!
-                let (s3, _) = listener.accept().await.unwrap();
-                let _ = s3.read(&mut buf).await;
-                bex2_async_io::sleep(Duration::from_millis(120)).await;
-                let _ = s3.shutdown(Shutdown::Both);
-                server_done_bg.store(true, Ordering::Release);
+                let _ = listener_tx.send(listener);
             });
 
             let resp = execute_http_request_with_options(
@@ -2275,6 +2275,10 @@ mod tests {
             assert_eq!(resp.url, format!("http://{addr}/final"));
             assert_eq!(resp.body.text().await.unwrap(), "arrived");
 
+            // Still listening, but nothing answers any more. The server does not
+            // wait for this request: on a busy machine it can time out before
+            // it connects.
+            let _listener = server_result(listener_rx).await;
             let timed_out = execute_http_request_with_options(
                 Method::GET,
                 format!("http://{addr}/slow"),
@@ -2286,10 +2290,6 @@ mod tests {
             )
             .await;
             assert!(matches!(timed_out, Err(HttpRequestError::Timeout { .. })));
-
-            while !server_done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
         });
     }
 
@@ -2532,11 +2532,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let l2 = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let a2 = l2.local_addr().unwrap();
 
-            let reqs = Arc::new(Mutex::new(Vec::new()));
-            let reqs_bg = Arc::clone(&reqs);
-            let done = Arc::new(AtomicBool::new(false));
-            let done_bg = Arc::clone(&done);
-
+            let (captured_tx, captured) = tokio::sync::oneshot::channel();
             let _server = spawn_native(async move {
                 let r303 = "HTTP/1.1 303 See Other\r\nLocation: /dest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 let r200_head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
@@ -2548,7 +2544,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     "HTTP/1.1 302 Found\r\nLocation: http://{a2}/cross\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
 
-                let captured = vec![
+                let requests = vec![
                     serve_once(&l1, r303).await,
                     serve_once(&l1, r200_head).await,
                     serve_once(&l1, r303).await,
@@ -2558,8 +2554,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     serve_once(&l2, r200_ok).await,
                     serve_once(&l1, r200_ok).await,
                 ];
-                *reqs_bg.lock().unwrap() = captured;
-                done_bg.store(true, Ordering::Release);
+                let _ = captured_tx.send(requests);
             });
 
             assert_eq!(
@@ -2597,10 +2592,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 "ok"
             );
 
-            while !done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
-            reqs.lock().unwrap().clone()
+            server_result(captured).await
         });
 
         assert_eq!(seen[0].lines().next(), Some("HEAD /r303 HTTP/1.1"));
@@ -2632,8 +2624,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let proxy_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let proxy_addr = proxy_listener.local_addr().unwrap();
 
-            // If the proxy task panics it drops `captured_tx`, which ends the
-            // wait for `captured` below.
             let (captured_tx, captured) = tokio::sync::oneshot::channel();
             let _proxy = spawn_native(async move {
                 let req_http = serve_once(
@@ -2707,10 +2697,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             .unwrap_or_else(|_| panic!("HTTPS via TLS CONNECT proxy failed"));
             assert_eq!(r2.body.text().await.unwrap(), "https-proxy");
 
-            timeout(Duration::from_secs(5), captured)
-                .await
-                .expect("the proxy task stalled")
-                .expect("the proxy task panicked")
+            server_result(captured).await
         });
 
         assert!(http_req.starts_with("GET http://origin.test:8080/hello?x=1 HTTP/1.1\r\n"));
