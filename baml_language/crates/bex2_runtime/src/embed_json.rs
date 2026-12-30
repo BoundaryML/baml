@@ -16,7 +16,7 @@
 
 use std::{fmt::Write as _, ptr::NonNull};
 
-use baml_type::{Literal, RealizedFunctionParamTy, RealizedTy, TyTemplate};
+use baml_type::{Literal, RealizedTy};
 use bex2_abi::{
     OSWorker, TAG_OBJ_TYPE, array_storage_data_ptr, bigint_limbs_ptr, instance_slots_ptr,
     tuple_data_ptr, value_as_raw_ptr, value_layout,
@@ -33,7 +33,7 @@ use crate::{
     ops::{
         array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
-        snapshot_map_entries_rooted, unwrap_cells,
+        snapshot_map_entries_rooted, substitute_template_ty, unwrap_cells,
     },
 };
 
@@ -563,82 +563,6 @@ pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
 // Lean direct host-boundary decoder (`JsonVal` + `RealizedTy` -> `Value`)
 // ============================================================================
 
-/// Lightweight `TyTemplate` -> `RealizedTy` substitution without pulling
-/// `RuntimeTypeContext` or `baml_type::normalize`.
-fn subst_template(
-    tt: &TyTemplate<TypeHead>,
-    type_args: &[RealizedTy<TypeHead>],
-) -> RealizedTy<TypeHead> {
-    match tt {
-        TyTemplate::Null => RealizedTy::Null,
-        TyTemplate::Bool => RealizedTy::Bool,
-        TyTemplate::Int => RealizedTy::Int,
-        TyTemplate::Float => RealizedTy::Float,
-        TyTemplate::String => RealizedTy::String,
-        TyTemplate::Uint8Array => RealizedTy::Uint8Array,
-        TyTemplate::Bigint => RealizedTy::Bigint,
-        TyTemplate::Resource => RealizedTy::Resource,
-        TyTemplate::PromptAst => RealizedTy::PromptAst,
-        TyTemplate::Unknown | TyTemplate::AssociatedTypeProjection { .. } => RealizedTy::Unknown,
-        TyTemplate::Never => RealizedTy::Never,
-        TyTemplate::Type => RealizedTy::Type,
-        TyTemplate::TypeArgRef(idx) => type_args
-            .get(*idx as usize)
-            .cloned()
-            .unwrap_or(RealizedTy::Unknown),
-        TyTemplate::Literal(lit, fresh) => RealizedTy::Literal(lit.clone(), *fresh),
-        TyTemplate::Enum(h) => RealizedTy::Enum(*h),
-        TyTemplate::EnumVariant(h, v) => RealizedTy::EnumVariant(*h, v.clone()),
-        TyTemplate::TypeAlias(h) => RealizedTy::TypeAlias(*h),
-        TyTemplate::List(inner) => RealizedTy::List(Box::new(subst_template(inner, type_args))),
-        TyTemplate::Map { key, value } => RealizedTy::Map {
-            key: Box::new(subst_template(key, type_args)),
-            value: Box::new(subst_template(value, type_args)),
-        },
-        TyTemplate::Tuple(elems) => {
-            RealizedTy::Tuple(elems.iter().map(|e| subst_template(e, type_args)).collect())
-        }
-        TyTemplate::Union(members) => RealizedTy::Union(
-            members
-                .iter()
-                .map(|m| subst_template(m, type_args))
-                .collect(),
-        ),
-        TyTemplate::Class(h, args) => RealizedTy::Class(
-            *h,
-            args.iter().map(|a| subst_template(a, type_args)).collect(),
-        ),
-        TyTemplate::Interface(h, args, assoc) => RealizedTy::Interface(
-            *h,
-            args.iter().map(|a| subst_template(a, type_args)).collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), subst_template(t, type_args)))
-                .collect(),
-        ),
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => RealizedTy::Function {
-            params: params
-                .iter()
-                .map(|p| RealizedFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: subst_template(&p.ty, type_args),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(subst_template(ret, type_args)),
-            throws: Box::new(subst_template(throws, type_args)),
-        },
-        TyTemplate::Future(ok, err) => RealizedTy::Future(
-            Box::new(subst_template(ok, type_args)),
-            Box::new(subst_template(err, type_args)),
-        ),
-    }
-}
-
 fn realized_ty_ptr(w: &mut OSWorker, ty: &RealizedTy<TypeHead>) -> ThinPtr<TypeObject> {
     if let Some(sp) = sentinel_type_ptr_for_realized(w.sentinels(), ty) {
         return sp;
@@ -937,7 +861,7 @@ pub(crate) fn decode_value_lean(
             let mut field_roots = Vec::with_capacity(fields.len());
             for field in fields {
                 let key = field.attrs.json_rename.as_deref().unwrap_or(&field.name);
-                let field_ty = subst_template(&field.ty, type_args);
+                let field_ty = substitute_template_ty(w, &field.ty, type_args);
                 let found = entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v);
                 let val = match found {
                     Some(vnode) => match decode_value_lean(w, vnode, &field_ty, depth + 1) {
