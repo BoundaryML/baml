@@ -37,9 +37,11 @@ use baml_db::{
     baml_compiler_diagnostics::DiagnosticId,
     baml_compiler2_hir::{
         file_package::{artifact_source_path, file_package},
-        package::{edge_table, path_package, visible_packages, world_files},
+        package::{
+            edge_table, is_served_from_interface, path_package, visible_packages, world_files,
+        },
     },
-    baml_compiler2_hir_ty::package_interface::{mounted_interface, mounted_quote_files},
+    baml_compiler2_hir_ty::package_interface::mounted_quote_files,
     collect_compiler2_diagnostics_narrowed,
 };
 use baml_parser::ParseError;
@@ -734,7 +736,7 @@ impl<H: Host> Expander<'_, H> {
     ) -> Result<H::Program, BuildError> {
         let user = one.file.source_root(db);
         let mut texts = Cow::Borrowed(&self.macros_with(one).texts);
-        if mounted_interface(db, one.package).is_some() {
+        if is_served_from_interface(db, one.package) {
             // It has no files, so the package that uses it gets the entry point.
             let files = user.files(db).iter();
             texts = Cow::Owned(files.map(|file| (*file, String::new())).collect());
@@ -760,7 +762,7 @@ impl<H: Host> Expander<'_, H> {
     ) -> Result<H::Program, BuildError> {
         let other = |error: &dyn std::fmt::Display| BuildError::Other(error.to_string());
         let Some(entry) = self.host.entry(db, package) else {
-            let (driver, name) = if mounted_interface(db, package).is_some() {
+            let (driver, name) = if is_served_from_interface(db, package) {
                 let edges = edge_table(db, user);
                 let edge = edges.iter().find(|(_, root)| *root == package);
                 let (name, _) = edge.unwrap_or_else(|| unreachable!("`user` names it"));

@@ -15,9 +15,7 @@ use baml_db::{
         package::package_items,
         resolve::{ResolvedName, resolve_name_at},
     },
-    baml_compiler2_hir_ty::package_interface::{
-        ExportedFunction, exported_function_row, mounted_interface,
-    },
+    baml_compiler2_hir_ty::package_interface::mounted_macros,
 };
 use baml_parser::tree_index;
 use baml_syntax::{
@@ -65,18 +63,8 @@ pub(crate) enum Stage {
 
 /// The macros of a package that has only its interface. They are compiled already.
 pub(crate) fn macros_of_mounted(db: &ProjectDatabase, root: SourceRoot) -> Option<Macros> {
-    let interface = mounted_interface(db, root)?;
-    let own = (interface.functions.iter()).flat_map(|(namespace, functions)| {
-        (functions.keys()).map(move |name| (namespace.clone(), name.clone()))
-    });
-    let reexports = (interface.reexports.iter()).flat_map(|(namespace, names)| {
-        (names.keys()).map(move |name| (namespace.clone(), name.clone()))
-    });
-    let is_macro = |(namespace, name): &ItemPath| {
-        exported_function_row(db, root, namespace, name).is_some_and(ExportedFunction::is_macro)
-    };
     Some(Macros {
-        paths: own.chain(reexports).filter(is_macro).collect(),
+        paths: mounted_macros(db, root)?.into_iter().collect(),
         ..Macros::default()
     })
 }

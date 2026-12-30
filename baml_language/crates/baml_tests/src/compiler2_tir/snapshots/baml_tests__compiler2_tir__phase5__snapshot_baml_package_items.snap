@@ -47,23 +47,24 @@ namespace baml.ast:
   class Enum { methods: [new, with_name, with_docs, with_variants, with_tags] }
   class Expr { methods: [new, node] }
   class Field { methods: [new, with_name, with_type, with_docs, with_tags] }
-  class Function { methods: [new, with_name, with_docs, with_params, with_returns, with_throws, with_body] }
-  class Generic { methods: [] }
-  class Implements { methods: [new, with_docs] }
-  class Interface { methods: [new, with_name, with_docs] }
+  class FieldLink { methods: [new, with_name, with_class_field, with_docs] }
+  class Function { methods: [new, with_name, with_docs, with_generics, with_params, with_returns, with_throws, with_body] }
+  class Generic { methods: [new, with_name, with_bounds] }
+  class Implements { methods: [new, with_interface_type, with_target, with_docs, with_generics, with_types, with_links, with_methods] }
+  class Interface { methods: [new, with_name, with_docs, with_generics, with_parents, with_types, with_fields, with_methods] }
   type Item
   type Kind
-  class Let { methods: [new, with_name, with_docs, with_value] }
+  class Let { methods: [new, with_name, with_docs, with_type, with_value] }
   class Name { methods: [new] }
   class Node { methods: [get, list, children, all, is_line, lines, is_call, with_callee, with, with_lines, map, to_expr, to_type, to_block] }
   class Param { methods: [new, with_name, with_type, with_default] }
   type Part
   type Splice
-  class Tag { methods: [new] }
-  class TagArg { methods: [] }
-  class Test { methods: [new, with_docs, with_body] }
+  class Tag { methods: [new, with_name, with_args] }
+  class TagArg { methods: [new, with_name, with_value] }
+  class Test { methods: [new, with_name, with_docs, with_runners, with_body] }
   class Type { methods: [new, of, node] }
-  class TypeAlias { methods: [new, with_name, with_docs, with_type] }
+  class TypeAlias { methods: [new, with_name, with_docs, with_generics, with_type] }
   class Variant { methods: [new, with_name, with_docs, with_tags] }
   class _Err { methods: [] }
   class _Ok { methods: [] }
@@ -77,11 +78,13 @@ namespace baml.ast:
   function _answers
   function _around
   function _ask
+  function _assoc_type
   function _code
   function _codes
   function _declares
   function _docs
   function _end_if_cancelled
+  function _field
   function _find
   function _fitted
   function _function
@@ -92,6 +95,7 @@ namespace baml.ast:
   function _is_name
   function _is_open
   function _list
+  function _listed
   function _made
   function _made_up
   function _mapped<E>

@@ -2,9 +2,11 @@
 
 use baml_syntax::{
     nodes::{
-        AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyId, AnyPattern,
-        AnyType, ClassDef, DefaultValue, EnumDef, FileTree, FunctionDef, GenericParamList,
-        ImplementsBlock, ImplementsFor, MacroAttribute, ParamList, ReturnType, ThrowsClause,
+        AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyId, AnyImplMember,
+        AnyInterfaceMember, AnyPattern, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef,
+        DefaultValue, EnumDef, Field, FileTree, FunctionDef, GenericParamList, ImplementsBlock,
+        ImplementsFor, InterfaceDef, MacroAttribute, MethodSig, ParamList, ReturnType,
+        ThrowsClause,
     },
     token::TokenIdx,
     tree::{AnyNodeId, Id, List, Missing, NodeKindOf, NodeUnion, TokenRange, TreeWalk, Visitor},
@@ -62,6 +64,20 @@ struct Signature {
     /// All from the first word to the name.
     keywords: Vec<Value>,
     body: Value,
+}
+
+/// What the two forms of `implements` have in common.
+struct Implementation {
+    docs: List<AnyDoc>,
+    /// `default`, or the keyword without it.
+    first: TokenIdx,
+    keyword: TokenIdx,
+    generics: Option<Id<GenericParamList>>,
+    interface: Result<AnyType, Missing>,
+    /// `None` for a block in a class.
+    target: Option<Result<AnyType, Missing>>,
+    members: List<AnyImplMember>,
+    without: Option<Id<MacroAttribute>>,
 }
 
 pub(crate) struct Reader<'t> {
@@ -126,81 +142,35 @@ impl<'t> Reader<'t> {
         let without = Some(attribute);
         match node.typed() {
             AnyId::FunctionDef(id) => self.function(id, without),
-            AnyId::MethodSig(id) => {
-                let node = tree.get(id);
-                let first = node.inline_kw.map_or(node.kw.idx, |kw| kw.idx);
-                let name = self.range_of(present(node.name)?);
-                self.signature(&Signature {
-                    range: self.range_of(id),
-                    docs: node.docs,
-                    name,
-                    generics: node.generics,
-                    params: node.params,
-                    ret: node.ret,
-                    throws: node.throws,
-                    head: self.other_lines(node.docs, without, true),
-                    keywords: self.between(self.token(first).start(), name.start()).into(),
-                    body: Value::Array(vec![]),
-                })
-            }
-            AnyId::AssocTypeDecl(id) => {
-                let node = tree.get(id);
-                let name = self.range_of(present(node.name)?);
-                Ok(json!({
-                    "name": self.code(name),
-                    "docs": self.docs(node.docs),
-                    "bound": self.optional(node.bound, |bound| bound.ty)?,
-                    "type": self.optional(node.default, |default| default.ty)?,
-                    "_head": self.head(node.docs, node.kw.idx, name, without, true),
-                }))
-            }
-            AnyId::AssocTypeDef(id) => {
-                let node = tree.get(id);
-                let name = self.range_of(present(node.name)?);
-                Ok(json!({
-                    "name": self.code(name),
-                    "docs": self.docs(node.docs),
-                    "bound": Value::Null,
-                    "type": self.part(node.ty)?,
-                    "_head": self.head(node.docs, node.kw.idx, name, without, true),
-                }))
-            }
+            AnyId::MethodSig(id) => self.method_signature(id, without),
+            AnyId::AssocTypeDecl(id) => self.declared_type(id, without),
+            AnyId::AssocTypeDef(id) => self.defined_type(id, without),
             AnyId::ImplementsBlock(id) => self.implements_block(id, without),
             AnyId::ClassDef(id) => self.class(id, attribute),
             AnyId::EnumDef(id) => self.enumeration(id, attribute),
-            AnyId::InterfaceDef(id) => {
-                let node = tree.get(id);
-                let name = self.range_of(present(node.name)?);
-                Ok(json!({
-                    "name": self.code(name),
-                    "docs": self.docs(node.docs),
-                    "_head": self.head(node.docs, node.kw.idx, name, without, true),
-                    "_rest": self.between(name.end(), self.range_of(id).end()),
-                }))
-            }
+            AnyId::InterfaceDef(id) => self.interface(id, attribute),
             AnyId::ImplementsFor(id) => {
                 let node = tree.get(id);
-                let interface = self.range(present(node.target)?.node_id());
-                let target = self.range(present(node.self_ty)?.node_id());
-                let first = node.default_kw.map_or(node.kw.idx, |kw| kw.idx);
-                Ok(json!({
-                    "interface_type": self.code(interface),
-                    "target": self.code(target),
-                    "docs": self.docs(node.docs),
-                    "_head": self.head(node.docs, first, interface, without, true),
-                    "_rest": self.between(target.end(), self.range_of(id).end()),
-                }))
+                self.implements(&Implementation {
+                    docs: node.docs,
+                    first: node.default_kw.map_or(node.kw.idx, |kw| kw.idx),
+                    keyword: node.kw.idx,
+                    generics: node.generics,
+                    interface: node.target,
+                    target: Some(node.self_ty),
+                    members: node.members,
+                    without,
+                })
             }
             AnyId::TypeAliasDef(id) => {
                 let node = tree.get(id);
                 let name = self.range_of(present(node.name)?);
-                let ty = self.range(present(node.ty)?.node_id());
                 Ok(json!({
                     "name": self.code(name),
                     "docs": self.docs(node.docs),
-                    "type": self.code(ty),
+                    "generics": self.generics(node.generics)?,
+                    "type": self.part(node.ty)?,
                     "_head": self.head(node.docs, node.kw.idx, name, without, true),
-                    "_rest": self.between(name.end(), ty.start()),
                 }))
             }
             AnyId::LetItem(id) => {
@@ -222,13 +192,17 @@ impl<'t> Reader<'t> {
             AnyId::TestDef(id) => {
                 let node = tree.get(id);
                 let name = self.range(present(node.name)?.node_id());
-                let body = self.range_of(present(node.body)?);
+                let runners = (node.with)
+                    .map_or(&[][..], |with| tree.list(tree.get(with).items))
+                    .iter()
+                    .map(|runner| self.part(Ok(runner.item)))
+                    .collect::<Read<Vec<Value>>>()?;
                 Ok(json!({
                     "name": self.code(name),
                     "docs": self.docs(node.docs),
-                    "body": self.code(body),
+                    "runners": runners,
+                    "body": self.part(node.body)?,
                     "_head": self.head(node.docs, node.kw.idx, name, without, true),
-                    "_with": self.between(name.end(), body.start()),
                 }))
             }
             _ => unreachable!("only the nodes of `declaration` can have a macro"),
@@ -276,6 +250,29 @@ impl<'t> Reader<'t> {
             head,
             keywords,
             body: Value::Array(body),
+        })
+    }
+
+    /// A method of an interface without a body.
+    fn method_signature(
+        &self,
+        id: Id<MethodSig>,
+        without: Option<Id<MacroAttribute>>,
+    ) -> Read<Value> {
+        let node = self.tree.get(id);
+        let first = node.inline_kw.map_or(node.kw.idx, |kw| kw.idx);
+        let name = self.range_of(present(node.name)?);
+        self.signature(&Signature {
+            range: self.range_of(id),
+            docs: node.docs,
+            name,
+            generics: node.generics,
+            params: node.params,
+            ret: node.ret,
+            throws: node.throws,
+            head: self.other_lines(node.docs, without, true),
+            keywords: self.between(self.token(first).start(), name.start()).into(),
+            body: Value::Array(vec![]),
         })
     }
 
@@ -355,16 +352,7 @@ impl<'t> Reader<'t> {
         let mut implements = Vec::new();
         for &member in self.tree.list(node.members) {
             match member {
-                AnyClassMember::Field(id) => {
-                    let field = self.tree.get(id);
-                    fields.push(json!({
-                        "name": self.part(Ok(field.name))?,
-                        "type": self.part(field.ty)?,
-                        "docs": self.docs(field.docs),
-                        "tags": self.tags(field.docs)?,
-                        "_macros": self.other_lines(field.docs, None, false),
-                    }));
-                }
+                AnyClassMember::Field(id) => fields.push(self.field(id)?),
                 AnyClassMember::Method(id) => methods.push(self.function(id, None)?),
                 AnyClassMember::Implements(id) => {
                     implements.push(self.implements_block(id, None)?);
@@ -382,6 +370,17 @@ impl<'t> Reader<'t> {
             "implements": implements,
             "tags": self.tags(node.docs)?,
             "_head": self.head(node.docs, node.kw.idx, name, Some(attribute), false),
+        }))
+    }
+
+    fn field(&self, id: Id<Field>) -> Read<Value> {
+        let field = self.tree.get(id);
+        Ok(json!({
+            "name": self.part(Ok(field.name))?,
+            "type": self.part(field.ty)?,
+            "docs": self.docs(field.docs),
+            "tags": self.tags(field.docs)?,
+            "_macros": self.other_lines(field.docs, None, false),
         }))
     }
 
@@ -410,19 +409,134 @@ impl<'t> Reader<'t> {
         }))
     }
 
+    fn interface(&self, id: Id<InterfaceDef>, attribute: Id<MacroAttribute>) -> Read<Value> {
+        let tree = self.tree;
+        let node = tree.get(id);
+        let parents = match node.requires {
+            Some(clause) => tree.list(present(tree.get(clause).types)?.as_list()),
+            None => &[],
+        };
+        let parents = (parents.iter())
+            .map(|ty| self.part(Ok(ty.item)))
+            .collect::<Read<Vec<Value>>>()?;
+        let mut types = Vec::new();
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+        for &member in tree.list(node.members) {
+            match member {
+                AnyInterfaceMember::AssocType(id) => types.push(self.declared_type(id, None)?),
+                AnyInterfaceMember::Field(id) => fields.push(self.field(id)?),
+                AnyInterfaceMember::MethodSig(id) => {
+                    methods.push(self.method_signature(id, None)?);
+                }
+                AnyInterfaceMember::Method(id) => methods.push(self.function(id, None)?),
+                AnyInterfaceMember::Bogus(_) => return Err(syntax_error()),
+            }
+        }
+        let name = self.range_of(present(node.name)?);
+        Ok(json!({
+            "name": self.code(name),
+            "docs": self.docs(node.docs),
+            "generics": self.generics(node.generics)?,
+            "parents": parents,
+            "types": types,
+            "fields": fields,
+            "methods": methods,
+            "_head": self.head(node.docs, node.kw.idx, name, Some(attribute), true),
+        }))
+    }
+
+    /// `type Item extends Bound = Default` in an interface.
+    fn declared_type(
+        &self,
+        id: Id<AssocTypeDecl>,
+        without: Option<Id<MacroAttribute>>,
+    ) -> Read<Value> {
+        let node = self.tree.get(id);
+        let name = self.range_of(present(node.name)?);
+        Ok(json!({
+            "name": self.code(name),
+            "docs": self.docs(node.docs),
+            "bound": self.optional(node.bound, |bound| bound.ty)?,
+            "type": self.optional(node.default, |default| default.ty)?,
+            "_head": self.head(node.docs, node.kw.idx, name, without, true),
+        }))
+    }
+
+    /// `type Item = int` in an `implements`.
+    fn defined_type(
+        &self,
+        id: Id<AssocTypeDef>,
+        without: Option<Id<MacroAttribute>>,
+    ) -> Read<Value> {
+        let node = self.tree.get(id);
+        let name = self.range_of(present(node.name)?);
+        Ok(json!({
+            "name": self.code(name),
+            "docs": self.docs(node.docs),
+            "bound": Value::Null,
+            "type": self.part(node.ty)?,
+            "_head": self.head(node.docs, node.kw.idx, name, without, true),
+        }))
+    }
+
     fn implements_block(
         &self,
         id: Id<ImplementsBlock>,
         without: Option<Id<MacroAttribute>>,
     ) -> Read<Value> {
         let node = self.tree.get(id);
-        let interface = self.range(present(node.target)?.node_id());
+        self.implements(&Implementation {
+            docs: node.docs,
+            first: node.kw.idx,
+            keyword: node.kw.idx,
+            generics: None,
+            interface: node.target,
+            target: None,
+            members: node.members,
+            without,
+        })
+    }
+
+    fn implements(&self, one: &Implementation) -> Read<Value> {
+        let tree = self.tree;
+        let mut types = Vec::new();
+        let mut links = Vec::new();
+        let mut methods = Vec::new();
+        for &member in tree.list(one.members) {
+            match member {
+                AnyImplMember::AssocType(id) => types.push(self.defined_type(id, None)?),
+                AnyImplMember::FieldLink(id) => {
+                    let link = tree.get(id);
+                    links.push(json!({
+                        "name": self.part(Ok(link.iface_field))?,
+                        "class_field": self.part(link.class_field)?,
+                        "docs": self.docs(link.docs),
+                    }));
+                }
+                AnyImplMember::Method(id) => methods.push(self.function(id, None)?),
+                AnyImplMember::Field(_) => {
+                    return Err(
+                        "a field cannot be declared inside `implements`: add a class \
+                                field, or link it with `field as class_field`"
+                            .to_string(),
+                    );
+                }
+                AnyImplMember::Bogus(_) => return Err(syntax_error()),
+            }
+        }
+        let mut head = self.other_lines(one.docs, one.without, true);
+        let (first, keyword) = (self.token(one.first), self.token(one.keyword));
+        head.extend(self.between(first.start(), keyword.end()));
         Ok(json!({
-            "interface_type": self.code(interface),
-            "target": Value::Null,
-            "docs": self.docs(node.docs),
-            "_head": self.head(node.docs, node.kw.idx, interface, without, true),
-            "_rest": self.between(interface.end(), self.range_of(id).end()),
+            "interface_type": self.part(one.interface)?,
+            "target": self.optional(one.target, |target| target)?,
+            "docs": self.docs(one.docs),
+            "generics": self.generics(one.generics)?,
+            "types": types,
+            "links": links,
+            "methods": methods,
+            "_head": head,
         }))
     }
 

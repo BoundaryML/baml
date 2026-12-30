@@ -868,7 +868,7 @@ class _Question {
 /// (internal) What the compiler that runs this macro replies to `message`, or null
 /// without one: the `baml` command that started this program, or the compiler in it.
 //rust:async
-rust function _reply(message: string) -> string? throws never
+rust "baml_runtime" function _reply(message: string) -> string? throws never
 
 /// (internal) The tree of `pieces`. The program of a macro has no parser: it asks
 /// a compiler.

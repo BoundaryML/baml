@@ -1322,6 +1322,28 @@ pub fn mounted_quote_files(
     }
 }
 
+/// The namespace and the name of each macro of a mounted package, those that it
+/// re-exports too. `None` for a package with its source.
+pub fn mounted_macros(
+    db: &dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+) -> Option<Vec<(Vec<Name>, Name)>> {
+    let interface = mounted_interface(db, package)?;
+    let own = (interface.functions.iter())
+        .flat_map(|(namespace, functions)| functions.keys().map(move |name| (namespace, name)));
+    let reexports = (interface.reexports.iter())
+        .flat_map(|(namespace, names)| names.keys().map(move |name| (namespace, name)));
+    let is_macro = |(namespace, name): &(&Vec<Name>, &Name)| {
+        exported_function_row(db, package, namespace, name).is_some_and(ExportedFunction::is_macro)
+    };
+    let macros = own.chain(reexports).filter(is_macro);
+    Some(
+        macros
+            .map(|(namespace, name)| (namespace.clone(), name.clone()))
+            .collect(),
+    )
+}
+
 /// A mounted package's structural type row, addressed without source locs.
 pub fn mounted_type_row<'db>(
     db: &'db dyn baml_compiler2_hir::Db,

@@ -235,16 +235,7 @@ function _print_item(item: Item) -> _Output throws never {
                 ...c.name._pieces,
                 ..._generics(c.generics),
                 _made_up(" { "),
-                ...c.fields.flat_map((f) -> {
-                    [
-                        ..._docs(f.docs),
-                        ...f._macros,
-                        ..._tags(f.tags),
-                        ...f.name._pieces,
-                        ..._after(": ", f.type._pieces),
-                        _made_up(", "),
-                    ]
-                }),
+                ...c.fields.flat_map(_field),
                 ...c.methods.flat_map(_function),
                 ...c.implements.flat_map(_implements),
                 _made_up("}"),
@@ -272,7 +263,18 @@ function _print_item(item: Item) -> _Output throws never {
         },
         let i: Interface => _Output {
             kind: "Interface",
-            pieces: [..._docs(i.docs), ...i._head, ...i.name._pieces, ...i._rest],
+            pieces: [
+                ..._docs(i.docs),
+                ...i._head,
+                ...i.name._pieces,
+                ..._generics(i.generics),
+                ..._listed(" requires ", i.parents.map((one) -> { one._pieces })),
+                _made_up(" { "),
+                ...i.types.flat_map(_assoc_type),
+                ...i.fields.flat_map(_field),
+                ...i.methods.flat_map(_function),
+                _made_up("}"),
+            ],
         },
         let i: Implements => _Output {
             kind: "Implements",
@@ -284,8 +286,8 @@ function _print_item(item: Item) -> _Output throws never {
                 ..._docs(t.docs),
                 ...t._head,
                 ...t.name._pieces,
-                ...t._rest,
-                ...t.type._pieces,
+                ..._generics(t.generics),
+                ..._after(" = ", t.type._pieces),
                 _made_up(";"),
             ],
         },
@@ -302,14 +304,7 @@ function _print_item(item: Item) -> _Output throws never {
         },
         let a: AssocType => _Output {
             kind: "AssocType",
-            pieces: [
-                ..._docs(a.docs),
-                ...a._head,
-                ...a.name._pieces,
-                ..._after(" extends ", a.bound?._pieces),
-                ..._after(" = ", a.type?._pieces),
-                _made_up(","),
-            ],
+            pieces: _assoc_type(a),
         },
         let t: Test => _Output {
             kind: "Test",
@@ -317,7 +312,8 @@ function _print_item(item: Item) -> _Output throws never {
                 ..._docs(t.docs),
                 ...t._head,
                 ...t.name._pieces,
-                ...t._with,
+                ..._listed(" with ", t.runners.map((one) -> { one._pieces })),
+                _made_up(" "),
                 ...t.body._pieces,
             ],
         },
@@ -338,6 +334,39 @@ function _after(prefix: string, code: _Piece[]?) -> _Piece[] throws never {
     } else {
         [_made_up(prefix), ...code]
     }
+}
+
+/// (internal) `prefix` and all of `codes` with commas, or nothing without any.
+function _listed(prefix: string, codes: _Piece[][]) -> _Piece[] throws never {
+    if (codes.is_empty()) {
+        []
+    } else {
+        [_made_up(prefix), ..._separated(codes, ", ")]
+    }
+}
+
+/// (internal)
+function _field(f: Field) -> _Piece[] throws never {
+    [
+        ..._docs(f.docs),
+        ...f._macros,
+        ..._tags(f.tags),
+        ...f.name._pieces,
+        ..._after(": ", f.type._pieces),
+        _made_up(", "),
+    ]
+}
+
+/// (internal)
+function _assoc_type(a: AssocType) -> _Piece[] throws never {
+    [
+        ..._docs(a.docs),
+        ...a._head,
+        ...a.name._pieces,
+        ..._after(" extends ", a.bound?._pieces),
+        ..._after(" = ", a.type?._pieces),
+        _made_up(","),
+    ]
 }
 
 /// (internal)
@@ -417,8 +446,20 @@ function _implements(i: Implements) -> _Piece[] throws never {
     [
         ..._docs(i.docs),
         ...i._head,
-        ...i.interface_type._pieces,
+        ..._generics(i.generics),
+        ..._after(" ", i.interface_type._pieces),
         ..._after(" for ", i.target?._pieces),
-        ...i._rest,
+        _made_up(" { "),
+        ...i.types.flat_map(_assoc_type),
+        ...i.links.flat_map((link) -> {
+            [
+                ..._docs(link.docs),
+                ...link.name._pieces,
+                ..._after(" as ", link.class_field._pieces),
+                _made_up(", "),
+            ]
+        }),
+        ...i.methods.flat_map(_function),
+        _made_up("}"),
     ]
 }

@@ -365,6 +365,30 @@ class Param {
 class Generic {
     name: Name,
     bounds: Type[],
+
+    /// A generic parameter that can be any type that meets all of `bounds`.
+    function new(name: string | Name, bounds: Type[]) -> Generic throws never {
+        Generic {
+            name: _name(name),
+            bounds: bounds,
+        }
+    }
+
+    /// A copy with another name.
+    function with_name(self, name: string | Name) -> Generic throws never {
+        Generic {
+            ...root.deep_copy(self),
+            name: _name(name),
+        }
+    }
+
+    /// A copy with other bounds.
+    function with_bounds(self, bounds: Type[]) -> Generic throws never {
+        Generic {
+            ...root.deep_copy(self),
+            bounds: bounds,
+        }
+    }
 }
 
 /// One argument of a tag: `value = 1`.
@@ -372,6 +396,30 @@ class TagArg {
     /// Null for a positional argument.
     name: Name?,
     value: Expr,
+
+    /// An argument with a name, or a positional one without.
+    function new(name: string | Name | null, value: Expr) -> TagArg throws never {
+        TagArg {
+            name: if (name == null) { null } else { _name(name) },
+            value: value,
+        }
+    }
+
+    /// A copy with another name, or with none.
+    function with_name(self, name: string | Name | null) -> TagArg throws never {
+        TagArg {
+            ...root.deep_copy(self),
+            name: if (name == null) { null } else { _name(name) },
+        }
+    }
+
+    /// A copy with another value.
+    function with_value(self, value: Expr) -> TagArg throws never {
+        TagArg {
+            ...root.deep_copy(self),
+            value: value,
+        }
+    }
 }
 
 /// A tag on a declaration: `@Min(value = 1)`.
@@ -379,16 +427,27 @@ class Tag {
     name: Name,
     args: TagArg[],
 
-    /// A tag with positional arguments.
+    /// A tag with positional arguments. `with_args` takes those with a name.
     function new(name: string | Name, args: Expr[]) -> Tag throws never {
         Tag {
             name: _name(name),
-            args: args.map((value) -> {
-                TagArg {
-                    name: null,
-                    value: value,
-                }
-            }),
+            args: args.map((value) -> { TagArg.new(null, value) }),
+        }
+    }
+
+    /// A copy with another name.
+    function with_name(self, name: string | Name) -> Tag throws never {
+        Tag {
+            ...root.deep_copy(self),
+            name: _name(name),
+        }
+    }
+
+    /// A copy with other arguments.
+    function with_args(self, args: TagArg[]) -> Tag throws never {
+        Tag {
+            ...root.deep_copy(self),
+            args: args,
         }
     }
 }
@@ -543,6 +602,14 @@ class Function {
         Function {
             ...root.deep_copy(self),
             docs: docs,
+        }
+    }
+
+    /// A copy with other generic parameters.
+    function with_generics(self, generics: Generic[]) -> Function throws never {
+        Function {
+            ...root.deep_copy(self),
+            generics: generics,
         }
     }
 
@@ -722,27 +789,32 @@ class Enum {
     }
 }
 
-/// `interface Check { ... }`. What is in its braces cannot be looked at.
+/// `interface Check { ... }`
 class Interface {
     name: Name,
     docs: string?,
+    generics: Generic[],
+    /// The interfaces that a type must implement too: `requires Named`.
+    parents: Type[],
+    /// The associated types: `type Item`.
+    types: AssocType[],
+    fields: Field[],
+    /// The body of a method is its default. It is empty for one without a default.
+    methods: Function[],
     /// (internal) Everything between the docs and the name.
     _head: _Piece[],
-    /// (internal) Everything after the name.
-    _rest: _Piece[],
 
-    /// An interface with no docs and no generic parameters. The body of a function
-    /// is its default.
-    function new(name: string | Name, functions: Function[]) -> Interface throws never {
+    /// An interface with only methods.
+    function new(name: string | Name, methods: Function[]) -> Interface throws never {
         Interface {
             name: _name(name),
             docs: null,
+            generics: [],
+            parents: [],
+            types: [],
+            fields: [],
+            methods: methods,
             _head: [_made_up("interface ")],
-            _rest: [
-                _made_up(" {\n"),
-                ...functions.flat_map(_function),
-                _made_up("}"),
-            ],
         }
     }
 
@@ -761,35 +833,137 @@ class Interface {
             docs: docs,
         }
     }
+
+    /// A copy with other generic parameters.
+    function with_generics(self, generics: Generic[]) -> Interface throws never {
+        Interface {
+            ...root.deep_copy(self),
+            generics: generics,
+        }
+    }
+
+    /// A copy with other parents.
+    function with_parents(self, parents: Type[]) -> Interface throws never {
+        Interface {
+            ...root.deep_copy(self),
+            parents: parents,
+        }
+    }
+
+    /// A copy with other associated types.
+    function with_types(self, types: AssocType[]) -> Interface throws never {
+        Interface {
+            ...root.deep_copy(self),
+            types: types,
+        }
+    }
+
+    /// A copy with other fields.
+    function with_fields(self, fields: Field[]) -> Interface throws never {
+        Interface {
+            ...root.deep_copy(self),
+            fields: fields,
+        }
+    }
+
+    /// A copy with other methods.
+    function with_methods(self, methods: Function[]) -> Interface throws never {
+        Interface {
+            ...root.deep_copy(self),
+            methods: methods,
+        }
+    }
 }
 
-/// `implements Check for Order { ... }`. What is in its braces cannot be looked
-/// at.
+/// A field of an interface that is a field of the class with another name:
+/// `name as title`.
+class FieldLink {
+    /// The name in the interface.
+    name: Name,
+    /// The name in the class.
+    class_field: Name,
+    docs: string?,
+
+    /// `name as class_field`
+    function new(name: string | Name, class_field: string | Name) -> FieldLink throws never {
+        FieldLink {
+            name: _name(name),
+            class_field: _name(class_field),
+            docs: null,
+        }
+    }
+
+    /// A copy with another name.
+    function with_name(self, name: string | Name) -> FieldLink throws never {
+        FieldLink {
+            ...root.deep_copy(self),
+            name: _name(name),
+        }
+    }
+
+    /// A copy for another field of the class.
+    function with_class_field(self, class_field: string | Name) -> FieldLink throws never {
+        FieldLink {
+            ...root.deep_copy(self),
+            class_field: _name(class_field),
+        }
+    }
+
+    /// A copy with other docs, or with none.
+    function with_docs(self, docs: string?) -> FieldLink throws never {
+        FieldLink {
+            ...root.deep_copy(self),
+            docs: docs,
+        }
+    }
+}
+
+/// `implements Check for Order { ... }`, or `implements Check { ... }` in a class.
 class Implements {
     /// The interface: `Check`.
     interface_type: Type,
     /// The type that implements it, or null for a block in a class.
     target: Type?,
     docs: string?,
-    /// (internal) Everything between the docs and the interface.
+    generics: Generic[],
+    /// The associated types: `type Item = int`.
+    types: AssocType[],
+    /// The fields that have another name in the class.
+    links: FieldLink[],
+    methods: Function[],
+    /// (internal) Everything between the docs and the generic parameters.
     _head: _Piece[],
-    /// (internal) Everything after the type, or after the interface.
-    _rest: _Piece[],
 
-    /// `target` implementing `interface_type` with `members`. Without a target, it
-    /// is a block for the `implements` of a class.
-    function new(
-        interface_type: Type,
-        target: Type?,
-        members: (Function | AssocType)[],
-    ) -> Implements throws never {
-        let printed = members.flat_map((one) -> { _print_item(one).pieces });
+    /// `target` implementing `interface_type`, with only methods. Without a target,
+    /// it is a block for the `implements` of a class.
+    function new(interface_type: Type, target: Type?, methods: Function[]) -> Implements
+        throws never
+    {
         Implements {
             interface_type: interface_type,
             target: target,
             docs: null,
-            _head: [_made_up("implements ")],
-            _rest: [_made_up(" {\n"), ...printed, _made_up("}")],
+            generics: [],
+            types: [],
+            links: [],
+            methods: methods,
+            _head: [_made_up("implements")],
+        }
+    }
+
+    /// A copy for another interface.
+    function with_interface_type(self, interface_type: Type) -> Implements throws never {
+        Implements {
+            ...root.deep_copy(self),
+            interface_type: interface_type,
+        }
+    }
+
+    /// A copy for another type, or for a class that it is put in.
+    function with_target(self, target: Type?) -> Implements throws never {
+        Implements {
+            ...root.deep_copy(self),
+            target: target,
         }
     }
 
@@ -800,26 +974,57 @@ class Implements {
             docs: docs,
         }
     }
+
+    /// A copy with other generic parameters.
+    function with_generics(self, generics: Generic[]) -> Implements throws never {
+        Implements {
+            ...root.deep_copy(self),
+            generics: generics,
+        }
+    }
+
+    /// A copy with other associated types.
+    function with_types(self, types: AssocType[]) -> Implements throws never {
+        Implements {
+            ...root.deep_copy(self),
+            types: types,
+        }
+    }
+
+    /// A copy with other links of fields.
+    function with_links(self, links: FieldLink[]) -> Implements throws never {
+        Implements {
+            ...root.deep_copy(self),
+            links: links,
+        }
+    }
+
+    /// A copy with other methods.
+    function with_methods(self, methods: Function[]) -> Implements throws never {
+        Implements {
+            ...root.deep_copy(self),
+            methods: methods,
+        }
+    }
 }
 
 /// `type Id = int`
 class TypeAlias {
     name: Name,
     docs: string?,
+    generics: Generic[],
     type: Type,
     /// (internal)
     _head: _Piece[],
-    /// (internal) `<T>`, or nothing.
-    _rest: _Piece[],
 
     /// `type name = type`
     function new(name: string | Name, type: Type) -> TypeAlias throws never {
         TypeAlias {
             name: _name(name),
             docs: null,
+            generics: [],
             type: type,
             _head: [_made_up("type ")],
-            _rest: [_made_up(" = ")],
         }
     }
 
@@ -836,6 +1041,14 @@ class TypeAlias {
         TypeAlias {
             ...root.deep_copy(self),
             docs: docs,
+        }
+    }
+
+    /// A copy with other generic parameters.
+    function with_generics(self, generics: Generic[]) -> TypeAlias throws never {
+        TypeAlias {
+            ...root.deep_copy(self),
+            generics: generics,
         }
     }
 
@@ -885,6 +1098,14 @@ class Let {
         }
     }
 
+    /// A copy with another type, or with none.
+    function with_type(self, type: Type?) -> Let throws never {
+        Let {
+            ...root.deep_copy(self),
+            type: type,
+        }
+    }
+
     /// A copy with another value.
     function with_value(self, value: Expr) -> Let throws never {
         Let {
@@ -899,20 +1120,32 @@ class Test {
     /// The name, which is an expression: `"adds"`.
     name: Expr,
     docs: string?,
+    /// What runs it: the `a, b` of `with a, b`.
+    runners: Expr[],
     body: Block,
     /// (internal) Everything between the docs and the name.
     _head: _Piece[],
-    /// (internal) Everything between the name and the body.
-    _with: _Piece[],
 
     /// `test "name" { ... }`
     function new(name: string, body: Block) -> Test throws never {
         Test {
             name: Expr.new(_string_literal(name)),
             docs: null,
+            runners: [],
             body: body,
             _head: [_made_up("test ")],
-            _with: [_made_up(" ")],
+        }
+    }
+
+    /// A copy with another name.
+    function with_name(self, name: string | Expr) -> Test throws never {
+        let code = match (name) {
+            let text: string => Expr.new(_string_literal(text)),
+            let code: Expr => code,
+        };
+        Test {
+            ...root.deep_copy(self),
+            name: code,
         }
     }
 
@@ -921,6 +1154,14 @@ class Test {
         Test {
             ...root.deep_copy(self),
             docs: docs,
+        }
+    }
+
+    /// A copy that other code runs.
+    function with_runners(self, runners: Expr[]) -> Test throws never {
+        Test {
+            ...root.deep_copy(self),
+            runners: runners,
         }
     }
 

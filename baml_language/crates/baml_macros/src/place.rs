@@ -8,12 +8,11 @@ use baml_db::{
         file_package::file_package,
         item_data::function_data,
         namespace::namespace_declares,
-        package::{package_items, path_package},
+        package::{is_served_from_interface, package_items, path_package},
         type_ref::TypeRefKind,
     },
     baml_compiler2_hir_ty::package_interface::{
         callback_param_names, exported_function_row, exported_type_row, exports_value,
-        mounted_interface,
     },
 };
 
@@ -35,7 +34,7 @@ impl Place {
 
     pub(crate) fn declares(&self, db: &ProjectDatabase, name: &Name, is_type: bool) -> bool {
         let Self { root, namespace } = self;
-        match (mounted_interface(db, *root).is_some(), is_type) {
+        match (is_served_from_interface(db, *root), is_type) {
             (true, true) => exported_type_row(db, *root, namespace, name).is_some(),
             (true, false) => {
                 exported_type_row(db, *root, namespace, name).is_some()
@@ -48,7 +47,7 @@ impl Place {
 
     pub(crate) fn declares_function(&self, db: &ProjectDatabase, name: &Name) -> bool {
         let Self { root, namespace } = self;
-        if mounted_interface(db, *root).is_some() {
+        if is_served_from_interface(db, *root) {
             return exported_function_row(db, *root, namespace, name).is_some();
         }
         let item = package_items(db, *root).lookup_value(namespace, name);
@@ -67,7 +66,7 @@ impl Place {
             [first, namespace @ .., name] => (path_package(db, self.root, first)?, namespace, name),
             [] => return None,
         };
-        if mounted_interface(db, root).is_some() {
+        if is_served_from_interface(db, root) {
             let function = exported_function_row(db, root, namespace, name)?;
             return Some(callback_param_names(function));
         }
