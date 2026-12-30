@@ -24,6 +24,7 @@ use baml_bcu::mir::{
     },
     visit::{LocalUse, MirVisitor, PlaceUse},
 };
+use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 
 use crate::{
     BcuLookup, BlockId, CellId, DeclRuntimeTy, InlineCallee, Local, MirFunction, MirFunctionBody,
@@ -51,7 +52,10 @@ pub(crate) fn optimize_function(
     // after any it did.
     while resolve_dispatches(interner, callee, func)
         || match &mut func.kind {
-            MirFunctionKind::Bytecode(body) => call_known_functions(interner, body, arity),
+            MirFunctionKind::Bytecode(body) => {
+                let enclosing = enclosing_function(interner, callee);
+                call_known_functions(interner, enclosing, body, arity)
+            }
             MirFunctionKind::Builtin { .. } => false,
         }
     {
@@ -293,7 +297,7 @@ pub(crate) fn optimize_function_body(
     // Last, as for a function.
     let frame = crate::dispatch::Frame::of(interner.db(), None, file);
     while crate::dispatch::resolve_dispatches(interner, &frame, body)
-        || call_known_functions(interner, body, 0)
+        || call_known_functions(interner, None, body, 0)
     {
         optimize_body(body, 0, opt);
     }
@@ -360,14 +364,21 @@ fn settle_type_changes<'db>(
 /// ([`crate::signature::direct_call_operands`]), as a call written in source
 /// passes them. A function whose call needs type arguments it does not
 /// carry, and a traced call of an I/O function, stay calls through a value.
+/// So does a call that an `inline` function (`enclosing`) makes of another one
+/// of its package: `inline` functions are expanded callees first, in the order
+/// of the direct calls the source writes, and this one has no place there.
 /// Whether the body changed.
 pub(crate) fn call_known_functions<'db>(
     interner: &mut ModuleInterner<'db>,
+    enclosing: Option<FunctionLoc<'db>>,
     body: &mut MirFunctionBody,
     arity: usize,
 ) -> bool {
     use crate::Constant;
     let db = interner.db();
+    let is_inline =
+        |function| baml_compiler2_hir_ty::inline_analysis::function_is_inline(db, function);
+    let expanding = enclosing.filter(|&function| is_inline(DeclRef::Source(function)));
     let defs = count_local_defs(body);
     let mut definitions: HashMap<Local, Operand> = HashMap::new();
     for statement in body.blocks.iter().flat_map(|block| &block.statements) {
@@ -428,6 +439,12 @@ pub(crate) fn call_known_functions<'db>(
                 _ => unreachable!("a known callee is a function constant"),
             };
             let function = interner.resolve_function_ref(func_id)?;
+            if let (Some(enclosing), DeclRef::Source(called)) = (expanding, function)
+                && called.file(db).source_root(db) == enclosing.file(db).source_root(db)
+                && is_inline(function)
+            {
+                return None;
+            }
             let frame = baml_compiler2_hir_ty::callable::callable_generic_frame(db, function)
                 .params
                 .len();

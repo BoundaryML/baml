@@ -543,12 +543,8 @@ function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
     assert!(mir.contains("// checked unknown"), "{mir}");
 }
 
-/// Known gap: the linker reads `value`'s declared type, `T`, and not what it
-/// is in `Box<unknown>`, so the slot of an instance that is only constructed
-/// is not recorded as the program's `unknown`. Only the verifier and the MIR
-/// printer read the record. Once this passes, drop `should_panic`.
+/// The same where only the constructions state `Box`'s argument.
 #[test]
-#[should_panic]
 fn a_replaced_generic_field_only_constructed_is_the_programs_unknown() {
     let output = optimized_mir_of(
         r#"

@@ -236,6 +236,23 @@ impl Instances<'_, '_> {
     fn declared(&self, instance: Instance<'_>, field: usize) -> Option<&RuntimeTy> {
         Some(&self.class(instance.class)?.fields.get(field)?.ty)
     }
+
+    /// The type of a field at the class arguments of `instance`. They come
+    /// from its declared type first (which states both `Box<int>` and a
+    /// symbolic `Box<T>`), then from its constructions.
+    fn declared_at_arguments(&self, instance: Instance<'_>, field: usize) -> Option<RuntimeTy> {
+        let class = self.class(instance.class)?;
+        let declared = class.fields.get(field)?;
+        let generics = class.generic_param_count as usize;
+        let ty = instance.ty.strip_null();
+        let args = match &ty {
+            RuntimeTy::Class(id, args) if *id == instance.class && args.len() == generics => {
+                args.as_ref()
+            }
+            _ => instance.type_args.filter(|args| args.len() == generics)?,
+        };
+        instantiate_field_ty(self.0, class, declared, args)
+    }
 }
 
 impl InstanceTypes for Instances<'_, '_> {
@@ -255,23 +272,14 @@ impl InstanceTypes for Instances<'_, '_> {
 
     fn declared_unknown(&self, instance: Instance<'_>, field: usize) -> bool {
         matches!(self.declared(instance, field), Some(RuntimeTy::Unknown))
+            || matches!(
+                self.declared_at_arguments(instance, field),
+                Some(RuntimeTy::Unknown)
+            )
     }
 
-    /// The class arguments come from the instance's declared type first (which
-    /// states both `Box<int>` and a symbolic `Box<T>`), then from its
-    /// constructions.
     fn field_ty(&mut self, instance: Instance<'_>, field: usize) -> Option<RuntimeTy> {
-        let class = self.class(instance.class)?;
-        let declared = class.fields.get(field)?;
-        let generics = class.generic_param_count as usize;
-        let ty = instance.ty.strip_null();
-        let args = match &ty {
-            RuntimeTy::Class(id, args) if *id == instance.class && args.len() == generics => {
-                args.as_ref()
-            }
-            _ => instance.type_args.filter(|args| args.len() == generics)?,
-        };
-        instantiate_field_ty(self.0, class, declared, args)
+        self.declared_at_arguments(instance, field)
     }
 
     fn slot_ty(&self, ty: RuntimeTy) -> RuntimeTy {
