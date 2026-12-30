@@ -2272,6 +2272,14 @@ impl TirTypeError {
                          class, interface or `implements` block"
                     )
                 }
+                TirTypeError::DefaultParamForwardReference { param, referenced }
+                    if param == referenced =>
+                {
+                    write!(
+                        f,
+                        "default for parameter `{param}` cannot reference `{param}` itself"
+                    )
+                }
                 TirTypeError::DefaultParamForwardReference { param, referenced } => {
                     write!(
                         f,

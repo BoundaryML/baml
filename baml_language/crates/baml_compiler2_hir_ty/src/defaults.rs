@@ -1,6 +1,6 @@
 //! Declaration-structural parameter-default rules: required-after-default
-//! ordering, `self` defaults, and forward references from a default to a
-//! later parameter. The default's TYPE check rides the `ParameterDefaults`
+//! ordering, `self` defaults, and references from a default to its own or a
+//! later parameter, which have no value yet when it runs. The default's TYPE check rides the `ParameterDefaults`
 //! body inference.
 
 use baml_compiler2_ast::{BodyNode, Expr, ExprBody, ExprId};
@@ -64,8 +64,8 @@ pub fn parameter_default_diagnostics<'db>(
             default_expr,
             &mut mentioned,
         );
-        let later = mentioned.into_iter().filter(|&other| other > position);
-        out.extend(later.map(|referenced| {
+        let unset = mentioned.into_iter().filter(|&other| other >= position);
+        out.extend(unset.map(|referenced| {
             (
                 default_span,
                 TirTypeError::DefaultParamForwardReference {
@@ -223,5 +223,15 @@ mod tests {
     fn a_path_the_compiler_wrote_is_not_a_later_parameter() {
         let source = "function f(a: int = await spawn { 1 }, baml: int = 2) -> int { a }";
         assert!(forward_references_of(source).is_empty());
+    }
+
+    #[test]
+    fn a_default_cannot_reference_its_own_parameter() {
+        assert_eq!(forward_references("a"), ["a"]);
+        assert_eq!(
+            forward_references("{ let read = () -> int { a }; read() }"),
+            ["a"]
+        );
+        assert!(forward_references("{ let a = 1; a }").is_empty());
     }
 }

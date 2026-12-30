@@ -638,6 +638,16 @@ function lambda_capture_later_param(a: int = { let f = () -> int { b }; f() }, b
     );
 }
 
+/// A parameter has no value yet when its own default runs.
+#[test]
+fn optional_param_default_cannot_read_its_own_parameter() {
+    let tir = tir_of("function f(a: int = a) -> int { a }");
+    assert!(
+        tir.contains("default for parameter `a` cannot reference `a` itself"),
+        "{tir}"
+    );
+}
+
 #[test]
 fn self_param_default_reports_single_semantic_error() {
     let tir = tir_of(
