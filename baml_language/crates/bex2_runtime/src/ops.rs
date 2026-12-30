@@ -18,21 +18,21 @@ use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
     ARRAY_STORAGE_LARGE_MIN_CAPACITY, BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON,
     CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap,
-    TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, WellKnownClass, array_storage_data_ptr,
-    bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
-    map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
-    string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
-    value_layout, value_raw_payload, write_out,
+    TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, VirtualFrameArgs, WellKnownClass,
+    array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr,
+    lookup_class_hook_ptr, map_entries_hashes_ptr_raw, map_entries_records_ptr,
+    map_index_slots_ptr, small_string_as_str, string_object_as_str, string_slice_as_str,
+    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload, write_out,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
-    ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject,
-    CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject, FutureObject,
-    HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapEntry,
-    MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
-    Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
-    TupleObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed, try_lock_object,
-    unlock_object,
+    AbiPtr, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
+    BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
+    FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
+    MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
+    RealizedFunctionObject, Ref, RustInstanceObject, SmallStringObject, StringObject,
+    StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
+    atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -3948,12 +3948,8 @@ pub(crate) unsafe fn map_insert_new_locked(
     Ok(())
 }
 
-/// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
-/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
-/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
-/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
-#[cfg(stackless)]
-fn hash_lean_host_key(val: Value) -> u32 {
+/// The hash [`hash_value_fast`] gives a key that JSON can spell.
+fn hash_json_key(val: Value) -> u32 {
     if val.is_null() {
         return fold_hash_u32(0x517c_c1b7_2722_0a95);
     }
@@ -4010,25 +4006,34 @@ fn hash_lean_host_key(val: Value) -> u32 {
     }
 }
 
-#[cfg(stackless)]
-fn eq_lean_host_key(a: Value, b: Value) -> bool {
+/// Whether two keys that JSON can spell are the same key.
+pub(crate) fn eq_json_key(a: Value, b: Value) -> bool {
     if a.to_words() == b.to_words() {
         return true;
     }
     if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
         return sa == sb;
     }
-    false
+    let is_bigint = |v| unsafe { value_layout(v) } == Some(ObjectLayout::BigInt);
+    is_bigint(a)
+        && is_bigint(b)
+        && unsafe { bigint_canonical_limbs(a, &mut [0]) == bigint_canonical_limbs(b, &mut [0]) }
 }
 
-/// Inserts `(key, val)` into a map rooted at `r_map` for the lean host-boundary
-/// JSON decoder without pulling `hash_value_depth_fast` / `value_eq_core`.
-#[cfg(stackless)]
-pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Value, val: Value) {
+/// Sets a key that JSON can spell (a scalar or an enum variant) in the map in
+/// root `r_map`, and returns whether the map had it. Links neither
+/// `hash_value_depth_fast` nor `value_eq_core`.
+pub(crate) unsafe fn map_set_decoded(
+    w: &mut OSWorker,
+    r_map: usize,
+    key: Value,
+    val: Value,
+) -> bool {
     let mark = w.root_mark();
     let r_k = w.push_root(key);
     let r_v = w.push_root(val);
-    let hash = hash_lean_host_key(key);
+    let hash = hash_json_key(key);
+    let mut replaced = false;
     loop {
         let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
         let cur_k = w.get_root(r_k);
@@ -4061,7 +4066,7 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
                     #[allow(clippy::cast_possible_truncation)]
                     let rec_idx = ((slot >> 32) - 1) as usize;
                     let rec_key = unsafe { (*records.add(rec_idx)).key.get_relaxed() };
-                    if eq_lean_host_key(rec_key, cur_k) {
+                    if eq_json_key(rec_key, cur_k) {
                         found = Some((rec_idx, Some(bucket)));
                         break;
                     }
@@ -4078,7 +4083,7 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
                 let h = unsafe { *hashes.add(i) };
                 if h == hash {
                     let rec_key = unsafe { (*records.add(i)).key.get_relaxed() };
-                    if eq_lean_host_key(rec_key, cur_k) {
+                    if eq_json_key(rec_key, cur_k) {
                         found = Some((i, None));
                         break;
                     }
@@ -4091,7 +4096,10 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
         };
 
         match unsafe { map_finish_set_locked(w, obj, cur_k, cur_v, hash, probe_res) } {
-            Ok(_) => break,
+            Ok(_) => {
+                replaced = probe_res.is_ok();
+                break;
+            }
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     break;
@@ -4104,6 +4112,7 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
         }
     }
     w.pop_roots_to(mark);
+    replaced
 }
 
 /// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
@@ -5723,6 +5732,8 @@ unsafe fn bind_direct_type_objs_from_receiver(
     }
 }
 
+/// Writes `frame` to `out_type_args`. Like the other frame fills, it only reports the count
+/// when that is more than `type_arg_cap`.
 unsafe fn write_realized_frame_type_args(
     w: &mut OSWorker,
     frame: &[RealizedTy<TypeHead>],
@@ -5730,7 +5741,11 @@ unsafe fn write_realized_frame_type_args(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) {
-    let n_frame = frame.len().min(type_arg_cap);
+    let n_frame = frame.len();
+    if n_frame > type_arg_cap {
+        unsafe { write_out(out_n_frame, n_frame) };
+        return;
+    }
     if n_frame == 0 || out_type_args.is_null() {
         return;
     }
@@ -5763,8 +5778,12 @@ unsafe fn fill_default_method_frame_args(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) {
-    let n_frame = (1 + effective_iface_args).min(type_arg_cap);
-    if n_frame == 0 || out_type_args.is_null() {
+    let n_frame = 1 + effective_iface_args;
+    if n_frame > type_arg_cap {
+        unsafe { write_out(out_n_frame, n_frame) };
+        return;
+    }
+    if out_type_args.is_null() {
         return;
     }
     // Fast path: primitive receiver or sentinel `RealizedTy` (zero allocs).
@@ -5809,12 +5828,16 @@ unsafe fn try_fill_direct_impl_frame_args(
     out_n_frame: *mut usize,
 ) -> bool {
     use crate::reflect::type_context::max_slot_in_template;
-    let n_frame = frame_tmpls.len().min(type_arg_cap);
+    let n_frame = frame_tmpls.len();
+    if n_frame > type_arg_cap {
+        unsafe { write_out(out_n_frame, n_frame) };
+        return true;
+    }
     if n_frame == 0 || out_type_args.is_null() {
         return true;
     }
     let mut max_needed = 0usize;
-    for tmpl in &frame_tmpls[..n_frame] {
+    for tmpl in frame_tmpls {
         let TyTemplate::TypeArgRef(slot) = tmpl else {
             return false;
         };
@@ -5848,7 +5871,7 @@ unsafe fn try_fill_direct_impl_frame_args(
             return false;
         }
     }
-    for (i, tmpl) in frame_tmpls[..n_frame].iter().enumerate() {
+    for (i, tmpl) in frame_tmpls.iter().enumerate() {
         let TyTemplate::TypeArgRef(slot) = tmpl else {
             return false;
         };
@@ -5871,6 +5894,9 @@ unsafe fn try_fill_direct_impl_frame_args(
 /// zero-allocation fast path for simple `TypeArgRef` frames and default methods.
 ///
 /// Returns null (with `w.has_exception() == true`) if no implementation exists.
+///
+/// The method's `out_frame.count` frame type arguments go to `out_type_args`, or, when
+/// they are more than `type_arg_cap`, to `out_frame.spilled`.
 ///
 /// A resolution on a primitive, a class instance, an array or a map is
 /// remembered per worker (see `WorkerRuntimeHeader::virtual_cache`) and
@@ -5904,7 +5930,7 @@ pub unsafe fn resolve_virtual_trampoline(
     method_idx: u32,
     out_type_args: *mut Value,
     type_arg_cap: usize,
-    out_n_frame: *mut usize,
+    out_frame: *mut VirtualFrameArgs,
 ) -> *const c_void {
     let n_iface_args = if iface_type_args.is_null() {
         0
@@ -5912,7 +5938,7 @@ pub unsafe fn resolve_virtual_trampoline(
         n_iface_args
     };
     let mut key = [0usize; VIRTUAL_CACHE_KEY_WORDS];
-    let key_len = match (iface, out_n_frame.is_null() && type_arg_cap != 0) {
+    let key_len = match (iface, out_frame.is_null() && type_arg_cap != 0) {
         (Some(iface_ptr), false) => unsafe {
             virtual_cache_key(
                 w,
@@ -5948,13 +5974,13 @@ pub unsafe fn resolve_virtual_trampoline(
                 unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(ty as *mut ())) };
             unsafe { *out_type_args.add(i) = type_obj_val(ty) };
         }
-        if !out_n_frame.is_null() {
-            unsafe { *out_n_frame = frame.len() };
+        if !out_frame.is_null() {
+            unsafe { (*out_frame).count = frame.len() as u64 };
         }
         return *entry as *const c_void;
     }
-    let entry = unsafe {
-        resolve_virtual_uncached(
+    unsafe {
+        resolve_virtual_miss(
             w,
             receiver,
             iface,
@@ -5963,18 +5989,65 @@ pub unsafe fn resolve_virtual_trampoline(
             method_idx,
             out_type_args,
             type_arg_cap,
-            out_n_frame,
+            out_frame,
+            key_len.map(|len| &key[..len]),
+        )
+    }
+}
+
+/// [`resolve_virtual_trampoline`] when the cache has no answer; caches it under `key`. Kept
+/// out of line so that a cache hit does not pay for it.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn resolve_virtual_miss(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
+    method_idx: u32,
+    out_type_args: *mut Value,
+    type_arg_cap: usize,
+    out_frame: *mut VirtualFrameArgs,
+    key: Option<&[usize]>,
+) -> *const c_void {
+    let resolve = |w: &mut OSWorker, out: *mut Value, cap: usize, n_frame: &mut usize| unsafe {
+        resolve_virtual_uncached(
+            w,
+            receiver,
+            iface,
+            iface_type_args,
+            n_iface_args,
+            method_idx,
+            out,
+            cap,
+            n_frame,
         )
     };
-    if let Some(len) = key_len
-        && !entry.is_null()
-        && !w.has_exception()
-    {
-        let n_frame = if out_n_frame.is_null() {
-            0
-        } else {
-            unsafe { *out_n_frame }
-        };
+    let mut n_frame = 0usize;
+    let entry = resolve(w, out_type_args, type_arg_cap, &mut n_frame);
+    if out_frame.is_null() {
+        n_frame = 0;
+    } else {
+        unsafe { (*out_frame).count = n_frame as u64 };
+    }
+    if entry.is_null() || w.has_exception() {
+        return entry;
+    }
+    if n_frame > type_arg_cap {
+        // The first attempt only counted them: nothing was allocated, so `receiver` and
+        // `iface_type_args` are still good.
+        let appended = usize_from_u64(unsafe { (*out_frame).appended });
+        let mut spilled = std::mem::take(&mut w.ext.call_args);
+        spilled.clear();
+        spilled.resize(n_frame + appended, Value::NULL);
+        let entry = resolve(w, spilled.as_mut_ptr(), n_frame, &mut n_frame);
+        unsafe { (*out_frame).spilled = AbiPtr::new(spilled.as_ptr()) };
+        w.ext.call_args = spilled;
+        return entry;
+    }
+    if let Some(key) = key {
         let frame: Option<Box<[usize]>> = (0..n_frame)
             .map(|i| {
                 crate::reflect::type_val_to_ptr(unsafe { *out_type_args.add(i) })
@@ -5987,7 +6060,7 @@ pub unsafe fn resolve_virtual_trampoline(
                 cache.clear();
             }
             cache.insert(
-                key[..len].into(),
+                key.into(),
                 VirtualCacheEntry {
                     entry: entry as usize,
                     frame,
@@ -6776,7 +6849,7 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
     method_idx: u32,
     out_type_args: *mut Value,
     type_arg_cap: usize,
-    out_n_frame: *mut usize,
+    out_frame: *mut VirtualFrameArgs,
 ) -> *const c_void {
     let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     unsafe {
@@ -6789,7 +6862,7 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
             method_idx,
             out_type_args,
             type_arg_cap,
-            out_n_frame,
+            out_frame,
         )
     }
 }
@@ -7027,6 +7100,12 @@ unsafe fn bigint_canonical_limbs(val: Value, scratch: &mut [u64; 1]) -> &[u64] {
     }
     scratch[0] = 0;
     &scratch[..]
+}
+
+/// The canonical limbs of a `BigInt` (or `int`) [`Value`].
+pub(crate) unsafe fn bigint_limbs(val: Value) -> Vec<u64> {
+    let mut scratch = [0];
+    unsafe { bigint_canonical_limbs(val, &mut scratch) }.to_vec()
 }
 
 /// Returns `Some(i64)` if `val` is an `int` or a 1-limb `BigIntObject`.
@@ -11016,8 +11095,11 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
             arg.map(|ptr| key[2 + i] = ptr.addr().as_ptr() as usize)
                 .is_some()
         });
-    let key = &key[..2 + ntypeargs];
-    if cacheable && let Some(&ty) = w.ext.type_template_cache.get(key) {
+    // `key` has room for the arguments only when the result is cacheable.
+    let key = cacheable.then(|| &key[..2 + ntypeargs]);
+    if let Some(key) = key
+        && let Some(&ty) = w.ext.type_template_cache.get(key)
+    {
         if !out.is_null() {
             unsafe { *out = type_obj_val(ty) };
         }
@@ -11042,7 +11124,7 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
         })
         .unwrap_or(RealizedTy::Unknown);
     let ty = w.alloc_type(None, realized);
-    if cacheable {
+    if let Some(key) = key {
         let cache = &mut w.ext.type_template_cache;
         if cache.len() >= TYPE_TEMPLATE_CACHE_LIMIT {
             cache.clear();

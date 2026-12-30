@@ -29,34 +29,36 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use baml_type::{RealizedTy, TyTemplate};
+use baml_type::RealizedTy;
 use bex2_abi::{
-    HookStepOut, OSWorker, RtPanic, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
-    rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
-    value_raw_payload,
+    HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
+    instance_slots_ptr, rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
+    value_layout, value_raw_payload,
 };
 use bex2_heap_types::{
-    ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject, MapObject,
-    ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr, TupleObject,
-    TypeAliasObject, TypeHead, TypeObject, Value,
+    AbiPtr, ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject,
+    MapObject, ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr,
+    TupleObject, TypeHead, TypeObject, Value, usize_from_u64,
 };
 
 use crate::{
     json::{
-        DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
-        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
-        check_map_key_type_serializable, collect_instance_encode_fields_rooted, empty_value_for_ty,
-        encode_map_key_str, extract_decode_error_instance, field_json_key, json_alias_head,
-        parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
-        realize_json_ty_to_type_ptr, select_tagged_union_member, select_union_member_structurally,
-        store_class_type_args, throw_json_decode_error, throw_json_parse_error,
-        throw_json_serialization_error, ty_accepts_null, ty_is_null, validate_indent,
-        value_to_json_node_fast, value_to_json_node_with_active_fast,
+        FastSerializeErr, JsonNode, JsonReadOpts, JsonWriteOpts, SerializeErr,
+        check_map_key_type_serializable, collect_instance_encode_fields_rooted, encode_map_key_str,
+        extract_decode_error_instance, throw_json_decode_error, throw_json_parse_error,
+        throw_json_serialization_error, validate_indent, value_to_json_node_fast,
+        value_to_json_node_with_active_fast,
     },
+    json_decode::{
+        DecodeErr, Deferred, DeferredCall, Hole, Override, PooledHole, decode_node, decode_text,
+        store_slot, store_tuple_element, ty_at, type_value,
+    },
+    json_decode_extras::DECODE_EXTRAS,
+    json_text::parse_json,
     ops::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
-        compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
+        compare_structural_fast, dispatch_binary_op_fast, eq_json_key, find_equals_hash_method_idx,
         finish_default_hasher_via_class, fold_hash_u32, format_error_value_structural,
         format_stack_trace_value, format_value_depth, format_value_fast,
         hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
@@ -66,13 +68,12 @@ use crate::{
         map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
         map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
         map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
+        map_probe_locked, map_rehash_locked, map_remove_fast, map_set_decoded, map_set_fast,
         new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
-        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
-        resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
-        sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
-        snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
-        value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
+        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_interface_method,
+        resolve_virtual_trampoline, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
+        splitmix64, unlock_container, unwrap_cells, value_eq_depth_fast, value_eq_fast,
+        write_default_hasher_via_class,
     },
 };
 
@@ -358,7 +359,11 @@ unsafe fn resolve_virtual_hook_call(
     r_arg1: Option<usize>,
 ) -> Option<HookCall> {
     let mut frame_ta = [Value::NULL; 16];
-    let mut n_frame = 0usize;
+    let mut frame = VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
+    };
     let recv = pool.get(w, r_recv);
     let fn_ptr = unsafe {
         resolve_virtual_trampoline(
@@ -370,15 +375,22 @@ unsafe fn resolve_virtual_hook_call(
             method_idx,
             frame_ta.as_mut_ptr(),
             frame_ta.len(),
-            &raw mut n_frame,
+            &raw mut frame,
         )
     };
     if fn_ptr.is_null() {
         return None;
     }
+    let n_frame = usize_from_u64(frame.count);
+    let frame_ta = if n_frame > frame_ta.len() {
+        // SAFETY: Nothing has prepared a call or collected since the resolution.
+        unsafe { std::slice::from_raw_parts(frame.spilled.get(), n_frame) }
+    } else {
+        &frame_ta[..n_frame]
+    };
     let type_args_root = if n_frame > 0 {
         let ta_mark = w.root_mark();
-        for &tv in &frame_ta[..n_frame] {
+        for &tv in frame_ta {
             w.push_root(tv);
         }
         let ty_ty = w.sentinels().type_type;
@@ -3161,860 +3173,203 @@ impl HashStructuralDriver {
 }
 
 // ============================================================================
-// Owned Type Representation (`Send + 'static`) for JSON Drivers
+// Driver: JsonDecodeDriver (`baml.json.decode` / `baml.json.to` / host arguments)
 // ============================================================================
 
-#[derive(Clone)]
-enum OwnedJsonTy {
-    Realized(RealizedTy<TypeHead>),
-    Template(TyTemplate<TypeHead>),
-    Dynamic,
-}
-
-impl OwnedJsonTy {
-    fn from_ptr(ty: *const TypeObject) -> Self {
-        if ty.is_null() {
-            Self::Dynamic
-        } else {
-            Self::Realized(unsafe { (*ty).ty.clone() })
-        }
+/// The pool of a decode that defers calls, allocated for the first of them.
+fn deferred_pool(w: &mut OSWorker, deferred: &Deferred) -> RootPool {
+    if w.get_root(deferred.r_pool).is_null() {
+        let unknown = w.sentinels().unknown_type;
+        let pool = w.alloc_array_val(8, unknown);
+        w.set_root(deferred.r_pool, pool);
     }
-
-    fn as_borrowed(&self) -> JsonTy<'_> {
-        match self {
-            Self::Realized(r) => JsonTy::Realized(r),
-            Self::Template(t) => JsonTy::Template(t),
-            Self::Dynamic => JsonTy::Dynamic,
-        }
+    RootPool {
+        r_arr: deferred.r_pool,
     }
 }
 
-// ============================================================================
-// Driver: JsonDecodeDriver (`baml.json.decode` / `baml.json.to` / `cli_entry`)
-// ============================================================================
-
-struct DecodeTask {
-    node: JsonNode,
-    ty: OwnedJsonTy,
-    type_args: Vec<RealizedTy<TypeHead>>,
-    skip_top_custom_hook: bool,
+/// [`DecodeExtras::defer`](crate::json_decode::DecodeExtras).
+pub(crate) fn defer_override(
+    deferred: &mut Deferred,
+    w: &mut OSWorker,
+    node: &JsonNode,
+    target: Override,
+    path: String,
+) {
+    let pool = deferred_pool(w, deferred);
+    let json = node.to_baml_json(w);
+    let r_json = pool.push(w, json);
+    deferred.calls.push(DeferredCall {
+        target,
+        r_json,
+        path,
+        hole: None,
+    });
 }
 
-enum DecodeFrame {
-    Class {
-        class: ThinPtr<ClassObject>,
-        r_inst: usize,
-        obj_entries: Vec<(String, JsonNode)>,
-        field_idx: usize,
-        cur_field_slot: usize,
-        cur_lookup_name: String,
-        child_type_args: Vec<RealizedTy<TypeHead>>,
-    },
-    Array {
-        r_arr: usize,
-        items: std::vec::IntoIter<JsonNode>,
-        cur_idx: usize,
-        elem_ty: OwnedJsonTy,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    },
-    Map {
-        r_map: usize,
-        entries: std::vec::IntoIter<(String, JsonNode)>,
-        cur_key_str: String,
-        cur_r_key: usize,
-        key_ty: OwnedJsonTy,
-        val_ty: OwnedJsonTy,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    },
-    Tuple {
-        elem_roots: Vec<usize>,
-        items: std::vec::IntoIter<JsonNode>,
-        elem_tys: Vec<OwnedJsonTy>,
-        cur_idx: usize,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    },
-    AfterFromJsonHook,
-    FormatHookException(HookExceptionFormatter),
+/// [`DecodeExtras::place`](crate::json_decode::DecodeExtras).
+pub(crate) fn place_deferred(
+    deferred: &mut Deferred,
+    w: &mut OSWorker,
+    index: usize,
+    r_container: usize,
+    hole: Hole,
+) {
+    let pool = deferred_pool(w, deferred);
+    let container = w.get_root(r_container);
+    let known = index
+        .checked_sub(1)
+        .and_then(|before| deferred.calls[before].hole.as_ref())
+        .map(|(r, _)| *r)
+        .filter(|&r| value_raw_payload(pool.get(w, r)) == value_raw_payload(container));
+    let r_container = known.unwrap_or_else(|| pool.push(w, container));
+    let hole = match hole {
+        Hole::Slot(i) => PooledHole::Slot(i),
+        Hole::Element(i) => PooledHole::Element(i),
+        Hole::TupleElement(i) => PooledHole::TupleElement(i),
+        Hole::Entry(r_key) => PooledHole::Entry(pool.push(w, w.get_root(r_key))),
+    };
+    deferred.calls[index].hole = Some((r_container, hole));
 }
 
+/// [`DecodeExtras::replaced`](crate::json_decode::DecodeExtras).
+pub(crate) fn replace_deferred(
+    deferred: &mut Deferred,
+    w: &mut OSWorker,
+    r_map: usize,
+    r_key: usize,
+) {
+    let pool = deferred_pool(w, deferred);
+    let map = value_raw_payload(w.get_root(r_map));
+    for call in &mut deferred.calls {
+        if let Some((r_container, hole)) = &mut call.hole
+            && let PooledHole::Entry(r) = *hole
+            && value_raw_payload(pool.get(w, *r_container)) == map
+            && eq_json_key(pool.get(w, r), w.get_root(r_key))
+        {
+            *hole = PooledHole::Replaced;
+        }
+    }
+}
+
+/// Fills the holes a decode left: makes the deferred override calls one after
+/// the other and stores what they return.
 struct JsonDecodeDriver {
-    aliased: bool,
-    frames: Vec<DecodeFrame>,
-    pending_task: Option<DecodeTask>,
-    pending_res: Option<Result<usize, DecodeErr>>,
+    calls: std::vec::IntoIter<DeferredCall>,
+    /// The call whose result comes next: its path and hole.
+    current: Option<(String, Option<(usize, PooledHole)>)>,
+    /// Formats the exception `current` threw.
+    formatting: Option<HookExceptionFormatter>,
+    /// The decoded value, or the error found after the last of `calls`.
+    result: Result<usize, DecodeErr>,
 }
 
 impl JsonDecodeDriver {
-    fn container_depth(&self) -> usize {
-        self.frames
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f,
-                    DecodeFrame::Class { .. }
-                        | DecodeFrame::Array { .. }
-                        | DecodeFrame::Map { .. }
-                        | DecodeFrame::Tuple { .. }
-                )
-            })
-            .count()
-    }
-    fn new(node: JsonNode, ty: OwnedJsonTy, opts: JsonReadOpts) -> Self {
-        Self {
-            aliased: opts.aliased,
-            frames: Vec::new(),
-            pending_task: Some(DecodeTask {
-                node,
-                ty,
-                type_args: Vec::new(),
-                skip_top_custom_hook: opts.skip_top_custom_hook,
-            }),
-            pending_res: None,
-        }
-    }
-
     fn step(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
-        hook_ret: Option<Value>,
+        returned: Option<Value>,
     ) -> DriverStep<Value> {
-        if let Some(ret) = hook_ret {
-            match self.frames.last_mut() {
-                Some(DecodeFrame::AfterFromJsonHook) => {
-                    self.frames.pop();
-                    if let Some((exc, ctx)) = w.take_exception() {
-                        if let Some(decoded) = unsafe { extract_decode_error_instance(w, exc) } {
-                            self.pending_res = Some(Err(decoded));
-                        } else {
-                            match HookExceptionFormatter::start_caught(
-                                w,
-                                pool,
-                                exc,
-                                ctx,
-                                "from_json threw an exception",
-                            ) {
-                                HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
-                                HookFormatStart::Ready(msg) => {
-                                    self.pending_res = Some(Err(DecodeErr::new(msg)));
-                                }
-                                HookFormatStart::NeedCall(c, fmt) => {
-                                    self.frames.push(DecodeFrame::FormatHookException(fmt));
-                                    return DriverStep::Call(c);
-                                }
-                            }
-                        }
-                    } else {
-                        self.pending_res = Some(Ok(pool.push(w, ret)));
-                    }
-                }
-                Some(DecodeFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
+        if let Some(returned) = returned {
+            let outcome = if let Some(formatter) = &mut self.formatting {
+                match formatter.resume(w, pool, returned) {
                     HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
-                    HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
-                    HookFormatResume::Ready(msg) => {
-                        self.frames.pop();
-                        self.pending_res = Some(Err(DecodeErr::new(msg)));
-                    }
-                },
-                _ => return DriverStep::Done(Value::NULL),
-            }
-        }
-
-        loop {
-            if let Some(res) = self.pending_res.take() {
-                let Some(top) = self.frames.last_mut() else {
-                    return match res {
-                        Ok(r_val) => DriverStep::Done(pool.get(w, r_val)),
-                        Err(err) => {
-                            throw_json_decode_error(w, &err);
-                            DriverStep::Done(Value::NULL)
-                        }
-                    };
-                };
-                match (top, res) {
-                    (
-                        DecodeFrame::Class {
-                            class,
-                            r_inst,
-                            cur_field_slot,
-                            ..
-                        },
-                        Ok(r_fv),
-                    ) => {
-                        let type_args = usize::from(unsafe { *class.as_ref().type_args() });
-                        let fv = pool.get(w, r_fv);
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        w.heap().store_slot(
-                            w.no_gc(),
-                            unsafe {
-                                &*instance_slots_ptr(cur_raw).add(type_args + *cur_field_slot)
-                            },
-                            fv,
-                        );
-                    }
-                    (
-                        DecodeFrame::Class {
-                            cur_lookup_name, ..
-                        },
-                        Err(e),
-                    ) => {
-                        let name = std::mem::take(cur_lookup_name);
-                        self.frames.pop();
-                        self.pending_res = Some(Err(e.prepend_field(&name)));
-                        continue;
-                    }
-                    (DecodeFrame::Array { r_arr, .. }, Ok(r_elem)) => {
-                        let arr = pool.get(w, *r_arr);
-                        let elem = pool.get(w, r_elem);
-                        unsafe { array_push(w, arr, elem) };
-                    }
-                    (DecodeFrame::Array { cur_idx, .. }, Err(e)) => {
-                        let idx = cur_idx.saturating_sub(1);
-                        self.frames.pop();
-                        self.pending_res = Some(Err(e.prepend_index(idx)));
-                        continue;
-                    }
-                    (
-                        DecodeFrame::Map {
-                            r_map,
-                            cur_key_str,
-                            cur_r_key,
-                            ..
-                        },
-                        Ok(r_val),
-                    ) => {
-                        let cur_map = pool.get(w, *r_map);
-                        let cur_key = pool.get(w, *cur_r_key);
-                        let cur_val = pool.get(w, r_val);
-                        unsafe { map_set(w, cur_map, cur_key, cur_val) };
-                        if let Some((exc, _)) = w.take_exception() {
-                            let msg = unsafe { format_value_fast(w, exc, false) }
-                                .unwrap_or_else(|_| "map key insertion failed".to_string());
-                            let k = std::mem::take(cur_key_str);
-                            self.frames.pop();
-                            self.pending_res = Some(Err(DecodeErr::new(msg).prepend_key(&k)));
-                            continue;
+                    HookFormatResume::NeedCall(call) => return DriverStep::Call(call),
+                    HookFormatResume::Ready(message) => Err(DecodeErr::new(message)),
+                }
+            } else if let Some((exc, ctx)) = w.take_exception() {
+                if let Some(e) = unsafe { extract_decode_error_instance(w, exc) } {
+                    Err(e)
+                } else {
+                    let fallback = "from_json threw an exception";
+                    match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
+                        HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
+                        HookFormatStart::Ready(message) => Err(DecodeErr::new(message)),
+                        HookFormatStart::NeedCall(call, formatter) => {
+                            self.formatting = Some(formatter);
+                            return DriverStep::Call(call);
                         }
                     }
-                    (DecodeFrame::Map { cur_key_str, .. }, Err(e)) => {
-                        let k = std::mem::take(cur_key_str);
-                        self.frames.pop();
-                        self.pending_res = Some(Err(e.prepend_key(&k)));
-                        continue;
-                    }
-                    (DecodeFrame::Tuple { elem_roots, .. }, Ok(r_elem)) => {
-                        elem_roots.push(r_elem);
-                    }
-                    (DecodeFrame::Tuple { cur_idx, .. }, Err(e)) => {
-                        let idx = cur_idx.saturating_sub(1);
-                        self.frames.pop();
-                        self.pending_res = Some(Err(e.prepend_index(idx)));
-                        continue;
-                    }
-                    (DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_), _) => {
-                        unreachable!()
-                    }
                 }
-            }
-
-            if let Some(task) = self.pending_task.take() {
-                if let Some(call) = self.start_task(w, pool, task) {
-                    return DriverStep::Call(call);
-                }
-                continue;
-            }
-
-            let Some(top) = self.frames.last_mut() else {
-                return DriverStep::Done(Value::NULL);
-            };
-            let aliased = self.aliased;
-            match top {
-                DecodeFrame::Class {
-                    class,
-                    r_inst,
-                    obj_entries,
-                    field_idx,
-                    cur_field_slot,
-                    cur_lookup_name,
-                    child_type_args,
-                } => {
-                    let cls_ref = unsafe { class.as_ref() };
-                    let fields = cls_ref.fields();
-                    let type_args_count = usize::from(*cls_ref.type_args());
-                    let mut queued = false;
-                    let mut missing_err: Option<DecodeErr> = None;
-                    while *field_idx < fields.len() {
-                        let i = *field_idx;
-                        *field_idx += 1;
-                        let field = &fields[i];
-                        let field_jty = JsonTy::Template(&field.ty);
-                        if field.attrs.json_flatten {
-                            let claimed: Vec<&str> = fields
-                                .iter()
-                                .filter(|f| !(f.attrs.json_flatten || (aliased && f.attrs.skip)))
-                                .map(|f| field_json_key(f, aliased))
-                                .collect();
-                            let unclaimed: Vec<(String, JsonNode)> = obj_entries
-                                .iter()
-                                .filter(|(k, _)| !claimed.contains(&k.as_str()))
-                                .cloned()
-                                .collect();
-                            let flat_map = JsonNode::Object(unclaimed).to_baml_json(w);
-                            let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                            w.heap().store_slot(
-                                w.no_gc(),
-                                unsafe { &*instance_slots_ptr(cur_raw).add(type_args_count + i) },
-                                flat_map,
-                            );
-                            continue;
-                        }
-                        if aliased && field.attrs.skip {
-                            let realized_fty = realize_json_ty(w, field_jty, child_type_args);
-                            let mut within = Vec::new();
-                            let Some(empty_val) = empty_value_for_ty(w, &realized_fty, &mut within)
-                            else {
-                                let cls_head = unsafe {
-                                    TypeHead::new(
-                                        *cls_ref.type_tag(),
-                                        class.cast::<bex2_heap_types::Object>(),
-                                    )
-                                };
-                                missing_err = Some(
-                                    DecodeErr::new(format!(
-                                        "field `{}.{}` is `@sap.Skip`, so JSON leaves it out, and its type has no empty value to hold",
-                                        baml_type::HeadDisplay::head_display_name(&cls_head),
-                                        &*field.name
-                                    ))
-                                    .prepend_field(&field.name),
-                                );
-                                break;
-                            };
-                            let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                            w.heap().store_slot(
-                                w.no_gc(),
-                                unsafe { &*instance_slots_ptr(cur_raw).add(type_args_count + i) },
-                                empty_val,
-                            );
-                            continue;
-                        }
-                        let lookup_name = field_json_key(field, aliased);
-                        if let Some(field_node) = JsonNode::object_take(obj_entries, lookup_name) {
-                            *cur_field_slot = i;
-                            *cur_lookup_name = lookup_name.to_string();
-                            self.pending_task = Some(DecodeTask {
-                                node: field_node,
-                                ty: OwnedJsonTy::Template(field.ty.clone()),
-                                type_args: child_type_args.clone(),
-                                skip_top_custom_hook: false,
-                            });
-                            queued = true;
-                            break;
-                        } else if ty_accepts_null(w, field_jty, child_type_args) {
-                            let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                            w.heap().store_slot(
-                                w.no_gc(),
-                                unsafe { &*instance_slots_ptr(cur_raw).add(type_args_count + i) },
-                                Value::NULL,
-                            );
-                        } else {
-                            missing_err = Some(DecodeErr::new(format!(
-                                "missing required field `{lookup_name}`"
-                            )));
-                            break;
-                        }
-                    }
-                    if let Some(err) = missing_err {
-                        self.frames.pop();
-                        self.pending_res = Some(Err(err));
-                    } else if !queued {
-                        let r_out = *r_inst;
-                        self.frames.pop();
-                        self.pending_res = Some(Ok(r_out));
-                    }
-                }
-                DecodeFrame::Array {
-                    r_arr,
-                    items,
-                    cur_idx,
-                    elem_ty,
-                    type_args,
-                } => {
-                    if let Some(item) = items.next() {
-                        *cur_idx += 1;
-                        self.pending_task = Some(DecodeTask {
-                            node: item,
-                            ty: elem_ty.clone(),
-                            type_args: type_args.clone(),
-                            skip_top_custom_hook: false,
-                        });
-                    } else {
-                        let r_out = *r_arr;
-                        self.frames.pop();
-                        self.pending_res = Some(Ok(r_out));
-                    }
-                }
-                DecodeFrame::Map {
-                    r_map,
-                    entries,
-                    cur_key_str,
-                    cur_r_key,
-                    key_ty,
-                    val_ty,
-                    type_args,
-                } => {
-                    if let Some((k, v)) = entries.next() {
-                        let kv = match unsafe {
-                            parse_json_map_key(w, &k, key_ty.as_borrowed(), type_args, aliased)
-                        } {
-                            Ok(kv) => kv,
-                            Err(e) => {
-                                self.frames.pop();
-                                self.pending_res = Some(Err(DecodeErr::new(e).prepend_key(&k)));
-                                continue;
-                            }
-                        };
-                        *cur_r_key = pool.push(w, kv);
-                        *cur_key_str = k;
-                        self.pending_task = Some(DecodeTask {
-                            node: v,
-                            ty: val_ty.clone(),
-                            type_args: type_args.clone(),
-                            skip_top_custom_hook: false,
-                        });
-                    } else {
-                        let r_out = *r_map;
-                        self.frames.pop();
-                        self.pending_res = Some(Ok(r_out));
-                    }
-                }
-                DecodeFrame::Tuple {
-                    elem_roots,
-                    items,
-                    elem_tys,
-                    cur_idx,
-                    type_args,
-                } => {
-                    if let Some(item) = items.next() {
-                        let i = *cur_idx;
-                        *cur_idx += 1;
-                        self.pending_task = Some(DecodeTask {
-                            node: item,
-                            ty: elem_tys[i].clone(),
-                            type_args: type_args.clone(),
-                            skip_top_custom_hook: false,
-                        });
-                    } else {
-                        let borrowed_tys: Vec<JsonTy<'_>> =
-                            elem_tys.iter().map(OwnedJsonTy::as_borrowed).collect();
-                        let tup = alloc_typed_tuple_from_roots(
-                            w,
-                            elem_roots,
-                            &borrowed_tys,
-                            type_args,
-                            |w, r| pool.get(w, r),
-                        );
-                        let r_tup = pool.push(w, tup);
-                        self.frames.pop();
-                        self.pending_res = Some(Ok(r_tup));
-                    }
-                }
-                DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_) => {
-                    unreachable!()
-                }
-            }
-        }
-    }
-
-    fn start_task(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        task: DecodeTask,
-    ) -> Option<HookCall> {
-        let DecodeTask {
-            node,
-            ty,
-            mut type_args,
-            skip_top_custom_hook,
-        } = task;
-
-        // Resolve `TypeArgRef` before fast-path or container dispatch.
-        let eff_ty = match ty {
-            OwnedJsonTy::Template(TyTemplate::TypeArgRef(idx)) => {
-                let resolved = type_args
-                    .get(idx as usize)
-                    .cloned()
-                    .map_or(OwnedJsonTy::Dynamic, OwnedJsonTy::Realized);
-                type_args.clear();
-                resolved
-            }
-            other => other,
-        };
-
-        let opts = JsonReadOpts {
-            aliased: self.aliased,
-            skip_top_custom_hook,
-            structural_only: false,
-        };
-
-        // Delegate all primitives, enums, literals, and non-hooked subtrees to `parse_json_node_depth_fast`.
-        match unsafe {
-            parse_json_node_depth_fast(
-                w,
-                &node,
-                eff_ty.as_borrowed(),
-                &type_args,
-                self.container_depth(),
-                opts,
-            )
-        } {
-            Ok(v) => {
-                self.pending_res = Some(Ok(pool.push(w, v)));
-                return None;
-            }
-            Err(FastDecodeErr::Decode(e)) => {
-                self.pending_res = Some(Err(e));
-                return None;
-            }
-            Err(FastDecodeErr::NeedsResumable) => {}
-        }
-
-        // Only compound/hooked types (Class, Enum, List, Map, Tuple, Union, TypeAlias) can return `NeedsResumable`.
-        match eff_ty {
-            OwnedJsonTy::Realized(RealizedTy::Enum(head))
-            | OwnedJsonTy::Template(TyTemplate::Enum(head)) => {
-                let en = unsafe { head.declaration().cast::<bex2_heap_types::EnumObject>() };
-                let Some(from_json_fn) = (unsafe { resolve_custom_enum_from_json_hook(w, en) })
-                else {
-                    unreachable!(
-                        "parse_json_node_depth_fast only returns NeedsResumable for hooked enums"
-                    );
-                };
-                let json_val = node.to_baml_json(w);
-                let r_json = pool.push(w, json_val);
-                self.frames.push(DecodeFrame::AfterFromJsonHook);
-                Some(HookCall {
-                    fn_ptr: from_json_fn,
-                    arg_roots: [Some(r_json), None],
-                    argc: 1,
-                    type_args_root: None,
-                    type_arg_count: 0,
-                })
-            }
-            OwnedJsonTy::Realized(RealizedTy::Class(head, args)) => {
-                let class = unsafe { head.declaration().cast::<ClassObject>() };
-                self.start_class(w, pool, node, class, args.into_vec(), skip_top_custom_hook)
-            }
-            OwnedJsonTy::Template(TyTemplate::Class(head, args)) => {
-                let class = unsafe { head.declaration().cast::<ClassObject>() };
-                let child_args: Vec<RealizedTy<TypeHead>> = args
-                    .iter()
-                    .map(|a| realize_json_ty(w, JsonTy::Template(a), &type_args))
-                    .collect();
-                self.start_class(w, pool, node, class, child_args, skip_top_custom_hook)
-            }
-            OwnedJsonTy::Realized(RealizedTy::TypeAlias(head))
-            | OwnedJsonTy::Template(TyTemplate::TypeAlias(head)) => {
-                if json_alias_head(w).is_some_and(|jh| jh == head) {
-                    let v = node.to_baml_json(w);
-                    self.pending_res = Some(Ok(pool.push(w, v)));
-                    return None;
-                }
-                let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
-                self.pending_task = Some(DecodeTask {
-                    node,
-                    ty: OwnedJsonTy::Realized(alias.definition.clone()),
-                    type_args: Vec::new(),
-                    skip_top_custom_hook,
-                });
-                None
-            }
-            OwnedJsonTy::Realized(RealizedTy::List(elem)) => {
-                self.start_array(w, pool, node, OwnedJsonTy::Realized(*elem), type_args);
-                None
-            }
-            OwnedJsonTy::Template(TyTemplate::List(elem)) => {
-                self.start_array(w, pool, node, OwnedJsonTy::Template(*elem), type_args);
-                None
-            }
-            OwnedJsonTy::Realized(RealizedTy::Map { key, value }) => {
-                self.start_map(
-                    w,
-                    pool,
-                    node,
-                    OwnedJsonTy::Realized(*key),
-                    OwnedJsonTy::Realized(*value),
-                    type_args,
-                );
-                None
-            }
-            OwnedJsonTy::Template(TyTemplate::Map { key, value }) => {
-                self.start_map(
-                    w,
-                    pool,
-                    node,
-                    OwnedJsonTy::Template(*key),
-                    OwnedJsonTy::Template(*value),
-                    type_args,
-                );
-                None
-            }
-            OwnedJsonTy::Realized(RealizedTy::Tuple(elems)) => {
-                let elem_tys = elems.into_iter().map(OwnedJsonTy::Realized).collect();
-                self.start_tuple(node, elem_tys, type_args);
-                None
-            }
-            OwnedJsonTy::Template(TyTemplate::Tuple(elems)) => {
-                let elem_tys = elems.into_iter().map(OwnedJsonTy::Template).collect();
-                self.start_tuple(node, elem_tys, type_args);
-                None
-            }
-            OwnedJsonTy::Realized(RealizedTy::Union(members)) => {
-                let ms = members.into_iter().map(OwnedJsonTy::Realized).collect();
-                self.start_union(w, pool, node, ms, type_args);
-                None
-            }
-            OwnedJsonTy::Template(TyTemplate::Union(members)) => {
-                let ms = members.into_iter().map(OwnedJsonTy::Template).collect();
-                self.start_union(w, pool, node, ms, type_args);
-                None
-            }
-            _ => unreachable!("parse_json_node_depth_fast handles all leaf/unsupported types"),
-        }
-    }
-
-    fn start_class(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        node: JsonNode,
-        class: ThinPtr<ClassObject>,
-        child_type_args: Vec<RealizedTy<TypeHead>>,
-        skip_top_custom_hook: bool,
-    ) -> Option<HookCall> {
-        let cls_ref = unsafe { class.as_ref() };
-        if !skip_top_custom_hook
-            && let Some((from_json_fn, realized_frame)) =
-                unsafe { resolve_custom_from_json_hook(w, class, &child_type_args) }
-        {
-            let json_val = node.to_baml_json(w);
-            let r_json = pool.push(w, json_val);
-            let type_arg_count = realized_frame.len();
-            let type_args_root = if type_arg_count > 0 {
-                let ta_mark = w.root_mark();
-                for ty in &realized_frame {
-                    let tv = if let Some(sp) = sentinel_type_ptr_for_realized(w.sentinels(), ty) {
-                        unsafe {
-                            Value::object(
-                                bex2_abi::TAG_OBJ_TYPE,
-                                sp.cast::<bex2_heap_types::Object>(),
-                            )
-                        }
-                    } else {
-                        let ptr = w.alloc_type(None, ty.clone());
-                        unsafe {
-                            Value::object(
-                                bex2_abi::TAG_OBJ_TYPE,
-                                ptr.cast::<bex2_heap_types::Object>(),
-                            )
-                        }
-                    };
-                    w.push_root(tv);
-                }
-                let ty_ty = w.sentinels().type_type;
-                let ta_arr = w.alloc_array_val(type_arg_count, ty_ty);
-                let r_ta_local = w.push_root(ta_arr);
-                for i in 0..type_arg_count {
-                    let tv = w.get_root(ta_mark + i);
-                    unsafe { array_push(w, w.get_root(r_ta_local), tv) };
-                }
-                let final_ta = w.get_root(r_ta_local);
-                w.pop_roots_to(ta_mark);
-                Some(pool.push(w, final_ta))
             } else {
-                None
+                Ok(returned)
             };
-            self.frames.push(DecodeFrame::AfterFromJsonHook);
-            return Some(HookCall {
-                fn_ptr: from_json_fn,
-                arg_roots: [Some(r_json), None],
-                argc: 1,
+            let Some((path, hole)) = self.current.take() else {
+                unreachable!("a decode only resumes from a call it made")
+            };
+            match outcome {
+                Ok(value) => self.fill(w, pool, hole, value),
+                Err(mut e) => {
+                    e.path = path + &e.path;
+                    throw_json_decode_error(w, &e);
+                    return DriverStep::Done(Value::NULL);
+                }
+            }
+        }
+        if let Some(call) = self.calls.next() {
+            let type_arg_count = call.target.frame.len();
+            let type_args_root =
+                (type_arg_count > 0).then(|| push_type_args(w, pool, &call.target.frame));
+            self.current = Some((call.path, call.hole));
+            return DriverStep::Call(HookCall {
                 type_args_root,
                 type_arg_count,
+                ..HookCall::one_arg(call.target.fn_ptr, call.r_json)
             });
         }
-        let Some(obj_entries) = node.into_object() else {
-            unreachable!("parse_json_node_depth_fast validated non-RUST class object shape");
-        };
-        let inst = unsafe { w.alloc_instance_val(class) };
-        let r_inst = pool.push(w, inst);
-        let ta_count = usize::from(*cls_ref.type_args());
-        if ta_count > 0 {
-            let mark = w.root_mark();
-            let live_inst = pool.get(w, r_inst);
-            let r_tmp = w.push_root(live_inst);
-            store_class_type_args(w, r_tmp, ta_count, &child_type_args);
-            w.pop_roots_to(mark);
-        }
-        self.frames.push(DecodeFrame::Class {
-            class,
-            r_inst,
-            obj_entries,
-            field_idx: 0,
-            cur_field_slot: 0,
-            cur_lookup_name: String::new(),
-            child_type_args,
-        });
-        None
+        DriverStep::Done(match &self.result {
+            Ok(r) => pool.get(w, *r),
+            Err(e) => {
+                throw_json_decode_error(w, e);
+                Value::NULL
+            }
+        })
     }
 
-    fn start_array(
+    fn fill(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
-        node: JsonNode,
-        elem_ty: OwnedJsonTy,
-        type_args: Vec<RealizedTy<TypeHead>>,
+        hole: Option<(usize, PooledHole)>,
+        value: Value,
     ) {
-        let Some(items) = node.into_array() else {
-            unreachable!("parse_json_node_depth_fast validated JSON array");
-        };
-        let elem_ty_ptr = realize_json_ty_to_type_ptr(w, elem_ty.as_borrowed(), &type_args);
-        let arr = w.alloc_array_val(items.len(), elem_ty_ptr);
-        self.frames.push(DecodeFrame::Array {
-            r_arr: pool.push(w, arr),
-            items: items.into_iter(),
-            cur_idx: 0,
-            elem_ty,
-            type_args,
-        });
-    }
-
-    fn start_map(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        node: JsonNode,
-        key_ty: OwnedJsonTy,
-        val_ty: OwnedJsonTy,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    ) {
-        if let Err(err) = check_map_key_type_decodable(w, key_ty.as_borrowed(), &type_args) {
-            self.pending_res = Some(Err(err));
-            return;
-        }
-        let Some(entries) = node.into_object() else {
-            unreachable!("parse_json_node_depth_fast validated JSON object for map");
-        };
-        let map = alloc_typed_map(
-            w,
-            entries.len(),
-            key_ty.as_borrowed(),
-            val_ty.as_borrowed(),
-            &type_args,
-        );
-        self.frames.push(DecodeFrame::Map {
-            r_map: pool.push(w, map),
-            entries: entries.into_iter(),
-            cur_key_str: String::new(),
-            cur_r_key: 0,
-            key_ty,
-            val_ty,
-            type_args,
-        });
-    }
-
-    fn start_tuple(
-        &mut self,
-        node: JsonNode,
-        elem_tys: Vec<OwnedJsonTy>,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    ) {
-        let Some(items) = node.into_array() else {
-            unreachable!("parse_json_node_depth_fast validated JSON array for tuple");
-        };
-        self.frames.push(DecodeFrame::Tuple {
-            elem_roots: Vec::with_capacity(elem_tys.len()),
-            items: items.into_iter(),
-            elem_tys,
-            cur_idx: 0,
-            type_args,
-        });
-    }
-
-    fn start_union(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        node: JsonNode,
-        members: Vec<OwnedJsonTy>,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    ) {
-        if node.is_null()
-            && members
-                .iter()
-                .any(|m| ty_accepts_null(w, m.as_borrowed(), &type_args))
-        {
-            self.pending_res = Some(Ok(pool.push(w, Value::NULL)));
-            return;
-        }
-        let non_null: Vec<OwnedJsonTy> = members
-            .iter()
-            .filter(|m| !ty_is_null(m.as_borrowed(), &type_args))
-            .cloned()
-            .collect();
-        if non_null.len() == 1 && non_null.len() < members.len() {
-            self.pending_task = Some(DecodeTask {
-                node,
-                ty: non_null.into_iter().next().unwrap(),
-                type_args,
-                skip_top_custom_hook: false,
-            });
-            return;
-        }
-        let borrowed_members: Vec<JsonTy<'_>> =
-            members.iter().map(OwnedJsonTy::as_borrowed).collect();
-        if let Some(tagged_res) =
-            select_tagged_union_member(w, &node, &borrowed_members, &type_args, self.aliased)
-        {
-            match tagged_res {
-                Ok(chosen_ty) => {
-                    self.pending_task = Some(DecodeTask {
-                        node,
-                        ty: OwnedJsonTy::Realized(chosen_ty),
-                        type_args: Vec::new(),
-                        skip_top_custom_hook: false,
-                    });
-                }
-                Err(err) => {
-                    self.pending_res = Some(Err(err));
-                }
+        let Some((r_container, hole)) = hole else {
+            if self.result.is_ok() {
+                self.result = Ok(pool.push(w, value));
             }
             return;
+        };
+        let mark = w.root_mark();
+        let r_value = w.push_root(value);
+        let container = pool.get(w, r_container);
+        let root = w.push_root(container);
+        match hole {
+            PooledHole::Slot(i) => store_slot(w, root, i, value),
+            PooledHole::TupleElement(i) => store_tuple_element(w, container, i, value),
+            PooledHole::Element(i) => RootPool { r_arr: root }.set(w, i, value),
+            PooledHole::Entry(r_key) => unsafe {
+                map_set_decoded(w, root, pool.get(w, r_key), w.get_root(r_value));
+            },
+            PooledHole::Replaced => {}
         }
-        match unsafe {
-            select_union_member_structurally(
-                w,
-                &node,
-                &borrowed_members,
-                &type_args,
-                self.container_depth(),
-                self.aliased,
-            )
-        } {
-            Ok((chosen_idx, _)) => {
-                self.pending_task = Some(DecodeTask {
-                    node,
-                    ty: members.into_iter().nth(chosen_idx).unwrap(),
-                    type_args,
-                    skip_top_custom_hook: false,
-                });
-            }
-            Err(err) => {
-                self.pending_res = Some(Err(err));
-            }
-        }
+        w.pop_roots_to(mark);
     }
+}
+
+/// Pushes an array of `types` for a call's frame.
+fn push_type_args(w: &mut OSWorker, pool: &RootPool, types: &[RealizedTy<TypeHead>]) -> usize {
+    let mark = w.root_mark();
+    let type_type = w.sentinels().type_type;
+    let array = w.alloc_array_val(types.len(), type_type);
+    let root = w.push_root(array);
+    for ty in types {
+        let ty = type_value(w, ty);
+        unsafe { array_push(w, w.get_root(root), ty) };
+    }
+    let array = w.get_root(root);
+    w.pop_roots_to(mark);
+    pool.push(w, array)
 }
 
 // ============================================================================
@@ -5488,48 +4843,71 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     }
 }
 
-fn start_json_parse_from_node_owned(
+/// Decodes `node`, suspending for each override it reaches.
+fn start_json_decode(
     w: &mut OSWorker,
-    node: JsonNode,
-    owned_ty: OwnedJsonTy,
+    node: &JsonNode,
+    ty: &RealizedTy<TypeHead>,
     opts: JsonReadOpts,
     step: &mut HookStepOut,
 ) -> u8 {
-    match unsafe { parse_json_node_fast(w, &node, owned_ty.as_borrowed(), opts) } {
-        Ok(val) => step.write_done(val),
-        Err(FastDecodeErr::Decode(err)) => {
-            throw_json_decode_error(w, &err);
+    let (result, deferred) = decode_node(w, node, ty, opts, Some(&DECODE_EXTRAS));
+    let mark = deferred.r_pool;
+    if deferred.calls.is_empty() {
+        w.pop_roots_to(mark);
+        return step.write_done(result.unwrap_or_else(|e| {
+            throw_json_decode_error(w, &e);
+            Value::NULL
+        }));
+    }
+    let pool = RootPool { r_arr: mark };
+    let driver = DriverState::json_decode(JsonDecodeDriver {
+        result: result.map(|value| pool.push(w, value)),
+        calls: deferred.calls.into_iter(),
+        current: None,
+        formatting: None,
+    });
+    start_driver(w, &pool, mark, driver, step)
+}
+
+/// Decodes JSON text, suspending for each override it reaches.
+fn start_json_decode_text(
+    w: &mut OSWorker,
+    text: &str,
+    ty: &RealizedTy<TypeHead>,
+    opts: JsonReadOpts,
+    step: &mut HookStepOut,
+) -> u8 {
+    if let Some(value) = decode_text(w, text, ty, opts, &DECODE_EXTRAS) {
+        return step.write_done(value);
+    }
+    match parse_json(text) {
+        Ok(node) => start_json_decode(w, &node, ty, opts, step),
+        Err(message) => {
+            throw_json_parse_error(w, &message);
             step.write_done(Value::NULL)
-        }
-        Err(FastDecodeErr::NeedsResumable) => {
-            let mark = w.root_mark();
-            let pool = RootPool::new(w);
-            let driver = DriverState::json_decode(JsonDecodeDriver::new(node, owned_ty, opts));
-            start_driver(w, &pool, mark, driver, step)
         }
     }
 }
 
-/// Starts a resumable JSON decode from an already-parsed [`serde_json::Value`] (used by `cli_entry`).
+/// Decodes a host argument.
+///
+/// # Safety
+/// `ty` is null or points to a `TypeObject` that lives as long as the program.
 pub(crate) unsafe fn start_json_parse_from_node(
     w: &mut OSWorker,
-    node: serde_json::Value,
+    node: &JsonNode,
     ty: *const TypeObject,
     opts: JsonReadOpts,
     step: &mut HookStepOut,
 ) -> u8 {
-    let owned_ty = OwnedJsonTy::from_ptr(ty);
-    let json_node = match JsonNode::from_serde(node) {
-        Ok(n) => n,
-        Err(msg) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-    };
-    start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
+    start_json_decode(w, node, unsafe { ty_at(ty) }, opts, step)
 }
 
-/// Starts a resumable JSON decode from a raw UTF-8 JSON string (used by `cli_entry`).
+/// Decodes a host argument given as JSON text.
+///
+/// # Safety
+/// As for [`start_json_parse_from_node`].
 #[cfg(not(stackless))]
 pub(crate) unsafe fn start_json_parse_from_str(
     w: &mut OSWorker,
@@ -5538,24 +4916,7 @@ pub(crate) unsafe fn start_json_parse_from_str(
     opts: JsonReadOpts,
     step: &mut HookStepOut,
 ) -> u8 {
-    let owned_ty = OwnedJsonTy::from_ptr(ty);
-    match unsafe { crate::json_stream::parse_json_str_direct(w, raw, owned_ty.as_borrowed(), opts) }
-    {
-        Ok(val) => return step.write_done(val),
-        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-        Err(crate::json_stream::DirectParseErr::Fallback) => {}
-    }
-    let json_node = match crate::json_stream::parse_json_str_to_node(raw) {
-        Ok(n) => n,
-        Err(msg) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-    };
-    start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
+    start_json_decode_text(w, raw, unsafe { ty_at(ty) }, opts, step)
 }
 
 #[unsafe(no_mangle)]
@@ -5570,8 +4931,8 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let json_str = value_from_parts(json_hdr, json_pay);
-    let owned_ty = OwnedJsonTy::from_ptr(ty);
-    // Copy out of the GC heap before streaming allocations can trigger a moving GC.
+    // `ty` can move, and so can the text.
+    let ty = unsafe { ty_at(ty) }.clone();
     let Some(raw) = (unsafe { read_str(json_str) }).map(str::to_owned) else {
         throw_json_parse_error(w, "expected string input");
         return step.write_done(Value::NULL);
@@ -5579,26 +4940,8 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: false,
-        structural_only: false,
     };
-    match unsafe {
-        crate::json_stream::parse_json_str_direct(w, &raw, owned_ty.as_borrowed(), opts)
-    } {
-        Ok(val) => return step.write_done(val),
-        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-        Err(crate::json_stream::DirectParseErr::Fallback) => {}
-    }
-    let json_node = match crate::json_stream::parse_json_str_to_node(&raw) {
-        Ok(n) => n,
-        Err(msg) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
-    };
-    start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
+    start_json_decode_text(w, &raw, &ty, opts, step)
 }
 
 #[unsafe(no_mangle)]
@@ -5614,43 +4957,18 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
-    let owned_ty = OwnedJsonTy::from_ptr(ty);
+    let ty = unsafe { ty_at(ty) }.clone();
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
-        structural_only: false,
     };
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    match unsafe {
-        crate::json_stream::decode_baml_val_direct(
-            w,
-            w.get_root(r_val),
-            owned_ty.as_borrowed(),
-            opts,
-        )
-    } {
-        crate::json_stream::DirectToOutcome::Ok(decoded) => {
-            w.pop_roots_to(mark);
-            return step.write_done(decoded);
-        }
-        crate::json_stream::DirectToOutcome::Fatal(err) => {
-            w.pop_roots_to(mark);
-            throw_json_decode_error(w, &err);
-            return step.write_done(Value::NULL);
-        }
-        crate::json_stream::DirectToOutcome::Fallback => {}
-    }
-    let node_res = unsafe { JsonNode::from_baml_json(w, w.get_root(r_val)) };
-    w.pop_roots_to(mark);
-    let node = match node_res {
-        Ok(n) => n,
+    match unsafe { JsonNode::from_baml_json(w, val, &ty, opts.aliased) } {
+        Ok(node) => start_json_decode(w, &node, &ty, opts, step),
         Err(err) => {
             throw_json_decode_error(w, &err);
-            return step.write_done(Value::NULL);
+            step.write_done(Value::NULL)
         }
-    };
-    start_json_parse_from_node_owned(w, node, owned_ty, opts, step)
+    }
 }
 
 fn start_json_encode(

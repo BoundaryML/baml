@@ -67,9 +67,9 @@ function exits(code: int) -> int { baml.sys.exit(code) }
             "adds no newline after a result that ends with one",
         ),
         // Names and keys.
-        json!("mark", r#"{}"#, prints(r#""r""#)).known(WASM_SMALL, prints(r#""On""#), "ignores `@baml.json.Rename`"),
-        json!("mark_key", r#"{"s":"On"}"#, prints(r#"{"r":1,"On":2}"#)).known(WASM_SMALL, prints(r#"{"On":1,"On":2}"#), "ignores `@baml.json.Rename`"),
-        json!("mark_key", r#"{"s":"r"}"#, throws("duplicate JSON object key")).known(WASM_SMALL, prints(r#"{"On":1,"r":2}"#), "ignores `@baml.json.Rename`"),
+        json!("mark", r#"{}"#, prints(r#""r""#)),
+        json!("mark_key", r#"{"s":"On"}"#, prints(r#"{"r":1,"On":2}"#)),
+        json!("mark_key", r#"{"s":"r"}"#, throws("duplicate JSON object key")).known(WASM_SMALL, prints(r#"{"r":1,"r":2}"#), "writes the key twice"),
         json!("same_name", r#"{}"#, prints(r#"{"b":2}"#)).known(WASM_SMALL, prints(r#"{"b":1,"b":2}"#), "writes the key twice"),
         json!("no_key_form", r#"{}"#, throws("JSON object keys must be")).known(WASM_SMALL, prints("{}"), "checks key types only if there are keys"),
         json!("sparse", r#"{}"#, prints("{}")),
