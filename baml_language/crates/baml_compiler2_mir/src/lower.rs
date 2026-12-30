@@ -1798,6 +1798,9 @@ struct LoweringContext<'a, 'db> {
     // The inference result of that arena: it types the expressions being
     // lowered, lambdas within it included.
     inference: &'db crate::inference_provider::InferenceResult<'db>,
+    /// What [`Self::expr_ty`] answered so far for the expressions `inference`
+    /// types, under the bounds `facts` has now.
+    expr_tys: std::cell::RefCell<FxHashMap<AstExprId, RuntimeTy>>,
 
     // AST expression body and source map
     body: Cow<'a, AstExprBody>,
@@ -2711,6 +2714,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 MetadataScope::Body(scope)
             },
             inference,
+            expr_tys: std::cell::RefCell::default(),
             body: with_bare_value_bases(Cow::Borrowed(body), inference),
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
@@ -3550,6 +3554,25 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn convert_tir_ty_for_runtime(&self, ty: &Tir2Ty) -> RuntimeTy {
+        // A leaf that names no declaration is its own normal form.
+        if matches!(
+            ty,
+            Tir2Ty::Int
+                | Tir2Ty::Bigint
+                | Tir2Ty::Float
+                | Tir2Ty::String
+                | Tir2Ty::Bool
+                | Tir2Ty::Null
+                | Tir2Ty::Uint8Array
+                | Tir2Ty::Literal(..)
+                | Tir2Ty::Type
+                | Tir2Ty::Resource
+                | Tir2Ty::PromptAst
+                | Tir2Ty::Unknown
+                | Tir2Ty::Never
+        ) {
+            return self.runtime().convert(ty);
+        }
         // Resolve associated-type projections against the bounds the compiler
         // knows statically; anything still symbolic — a `TypeVar` or a
         // projection off one — is kept faithfully so the runtime can resolve it
@@ -4616,8 +4639,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// [`Self::tir_expr_type`] as a runtime type.
     fn expr_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
-        self.tir_expr_type(expr_id)
-            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+        if let Some(ty) = self.expr_tys.borrow().get(&expr_id) {
+            return Ok(ty.clone());
+        }
+        let ty = self.convert_tir_ty_for_runtime(self.tir_expr_type(expr_id)?);
+        self.expr_tys.borrow_mut().insert(expr_id, ty.clone());
+        Ok(ty)
     }
 
     /// Compute the `TyTemplate` slice for the class-level type args of a class
@@ -5194,6 +5221,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             MetadataScope::ParameterDefault(self.current_scope),
         );
         let saved_inference = std::mem::replace(&mut self.inference, inference);
+        let saved_expr_tys = self.expr_tys.take();
 
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
@@ -5248,6 +5276,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
 
         self.inference = saved_inference;
+        self.expr_tys = saved_expr_tys.into();
         self.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
         self.body = saved_body;
@@ -13145,6 +13174,7 @@ impl LoweringContext<'_, '_> {
                 if !binding.bounds.is_empty() {
                     self.facts
                         .add_bounds(binding.parameter.clone(), binding.bounds.clone());
+                    self.expr_tys.get_mut().clear();
                 }
                 self.emit_scoped_type_binding(&binding, else_branch)?;
             }
