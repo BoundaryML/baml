@@ -9,7 +9,7 @@ use anyhow::Result;
 use baml_db::{ProjectDatabase, SourceFile, SourceRoot, baml_compiler2_hir};
 use baml_ide::{
     ResolvedTarget, SymbolDescription, describe,
-    metrics::{written_declaration, written_place},
+    metrics::{declaration_source, written_place},
 };
 use clap::Args;
 use serde::Serialize;
@@ -1414,25 +1414,6 @@ pub fn write_description_with_options(
     project_root: &std::path::Path,
     options: DescribeOptions,
 ) -> std::io::Result<()> {
-    if desc.file.expansion(db).is_none() {
-        return write_text_description(w, painter, db, desc, budget, project_root, options);
-    }
-    let mut text = Vec::new();
-    write_text_description(&mut text, painter, db, desc, budget, project_root, options)?;
-    // The marks are only for the compiler.
-    let text = String::from_utf8_lossy(&text);
-    w.write_all(baml_db::without_variable_marks(&text).as_bytes())
-}
-
-fn write_text_description(
-    w: &mut impl std::io::Write,
-    painter: &crate::paint::Painter,
-    db: &ProjectDatabase,
-    desc: &SymbolDescription,
-    budget: usize,
-    project_root: &std::path::Path,
-    options: DescribeOptions,
-) -> std::io::Result<()> {
     let file_path = db.file_location(desc.file);
     let (start_line, end_line) = written_lines(db, desc.file, desc.item_range);
 
@@ -1497,7 +1478,7 @@ fn write_text_description(
         } => Some((members.as_slice(), implementations.as_slice())),
         _ => None,
     };
-    let raw_full_source: Option<&str> = (options.full_body
+    let raw_full_source: Option<String> = (options.full_body
         && matches!(
             desc.kind,
             baml_ide::SymbolKind::ConcreteType { .. }
@@ -1512,14 +1493,10 @@ fn write_text_description(
         )
         && desc.file.source_root(db).kind(db) != baml_db::SourceRootKind::Stdlib)
         .then(|| {
-            let (text, range) = match written_declaration(db, desc.file, desc.item_range) {
-                Some(written) => (desc.file.written_text(db), written.source),
-                None => (desc.file.text(db).as_str(), desc.item_range),
-            };
-            text.get(std::ops::Range::<usize>::from(range))
-        })
-        .flatten();
-    let body_lines: Vec<&str> = match raw_full_source {
+            let (tree, range) = declaration_source(db, desc.file, desc.item_range);
+            baml_db::without_variable_marks(&tree.text()[range])
+        });
+    let body_lines: Vec<&str> = match &raw_full_source {
         Some(slice) => {
             let mut lines: Vec<&str> = slice.lines().collect();
             while lines.first().is_some_and(|l| l.trim().is_empty()) {
@@ -1532,8 +1509,8 @@ fn write_text_description(
         }
         None => desc.full_body.lines().collect(),
     };
-    let highlighted_body =
-        (colors && interface.is_none()).then(|| hl.declaration(desc.file, desc.item_range));
+    let highlighted_body = (colors && interface.is_none())
+        .then(|| baml_db::without_variable_marks(&hl.declaration(desc.file, desc.item_range)));
     let highlighted_body_lines = highlighted_body.as_deref().map(trim_blank_edge_lines);
     let body_line_count = if let Some((members, _)) = interface {
         interface_full_line_count(desc, members)
@@ -2664,7 +2641,7 @@ fn description_to_json(
         _ => &[],
     };
     let implementations = kind_implementations(&desc.kind);
-    let json = serde_json::json!({
+    serde_json::json!({
         "name": desc.name,
         "kind": desc.kind.definition_kind().as_str(),
         "file": file_path.to_string_lossy(),
@@ -2742,13 +2719,5 @@ fn description_to_json(
                 "line": written_line(db, container.file, container.name_span.start()),
             })
         }),
-    });
-    // The marks of the variables of macros are only for the compiler.
-    let text = json.to_string();
-    if text.contains(baml_db::VARIABLE_MARK) {
-        serde_json::from_str(&baml_db::without_variable_marks(&text))
-            .unwrap_or_else(|_| unreachable!("a mark is inside a name"))
-    } else {
-        json
-    }
+    })
 }

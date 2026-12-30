@@ -50,6 +50,7 @@ impl FileText {
                 written: text.clone(),
                 parts: vec![WHOLE],
                 failures: vec![],
+                has_unrun: false,
             },
             text,
             quotes: vec![],
@@ -100,9 +101,9 @@ impl FileText {
         self.quotes.clear();
     }
 
-    /// Puts a space for every byte of `range` but the line breaks. Everything
-    /// else stays where it is.
+    /// Takes a `#[...]` that gives no result away. Everything else stays where it is.
     pub(crate) fn blank(&mut self, range: TextRange) {
+        self.expansion.has_unrun = true;
         blank(&mut self.text, range);
     }
 
@@ -121,6 +122,7 @@ impl FileText {
                 written,
                 parts: vec![],
                 failures,
+                has_unrun: self.expansion.has_unrun,
             },
             quotes: vec![],
         };

@@ -144,10 +144,7 @@ fn talk(child: &mut Child, requests: &str, is_cancelled: &AtomicBool) -> Result<
         let reply = if message == READY {
             requests.to_string()
         } else if let Some(answer) = message.strip_prefix(ANSWER) {
-            match Answers::read(answer)? {
-                Answers::Each(answer) => answers.extend(answer),
-                other => return Ok(other),
-            }
+            answers.extend(baml_macros::read_answers(answer)?);
             String::new()
         } else if let Some(question) = message.strip_prefix(PARSE) {
             baml_macros::answer_question(question)
@@ -164,17 +161,21 @@ fn talk(child: &mut Child, requests: &str, is_cancelled: &AtomicBool) -> Result<
 
     if is_done {
         let _ = std::io::stderr().write_all(&fatal);
-        return Ok(Answers::Each(answers));
+        return Ok(Answers {
+            answers,
+            error: None,
+        });
     }
     let status = child
         .wait()
         .map_err(|error| format!("cannot wait for it: {error}"))?;
     let fatal = String::from_utf8_lossy(&fatal);
-    Ok(Answers::Stopped {
+    let error = match fatal.trim() {
+        "" => format!("it stopped ({status})"),
+        fatal => format!("it stopped ({status}): {fatal}"),
+    };
+    Ok(Answers {
         answers,
-        error: match fatal.trim() {
-            "" => format!("it stopped ({status})"),
-            fatal => format!("it stopped ({status}): {fatal}"),
-        },
+        error: Some(error),
     })
 }

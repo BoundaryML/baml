@@ -6109,6 +6109,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Declare return place _0, then parameter locals _1..=_n.
         let ret = self.declare_local(Some(Name::new("_0")), ret_local_ty);
 
+        // Labels, as in the type: a variable that a macro declares has another name.
+        let sig_param_names: Vec<String> = (param_types.iter())
+            .map(|param| param.name.as_ref().map(ToString::to_string))
+            .map(Option::unwrap_or_default)
+            .collect();
         let mut sig_param_types = Vec::with_capacity(func_def.params.len());
         let mut sig_display_param_types = Vec::with_capacity(func_def.params.len());
         let mut takes_never = false;
@@ -6146,11 +6151,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 generic_param_bounds: Vec::new(),
                 display_param_types: sig_display_param_types,
                 display_return_type: sig_display_return_type,
-                param_names: func_def
-                    .params
-                    .iter()
-                    .map(|p| baml_base::without_variable_marks(p.name.as_str()))
-                    .collect(),
+                param_names: sig_param_names,
                 param_has_default: func_def
                     .params
                     .iter()

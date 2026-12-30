@@ -26,7 +26,7 @@ fn has_unrun_macro(db: &dyn crate::Db, file: SourceFile) -> bool {
     let is_taken_away = file
         .expansion(db)
         .as_ref()
-        .is_some_and(|expansion| expansion.has_unrun_macro(text));
+        .is_some_and(|expansion| expansion.has_unrun || !expansion.failures.is_empty());
     is_taken_away || (text.contains("#[") && has_reason(db, file))
 }
 

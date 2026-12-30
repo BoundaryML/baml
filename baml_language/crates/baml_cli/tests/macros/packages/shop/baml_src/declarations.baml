@@ -34,11 +34,34 @@ macro function again(item: ast.Item) -> ast.Item[] {
     }
 }
 
+/// Works on any declaration.
+macro function described(item: ast.Item, text: string) -> ast.Item[] {
+    match (item) {
+        let f: ast.Function => [f.with_docs(text)],
+        let c: ast.Class => [c.with_docs(text)],
+        let e: ast.Enum => [e.with_docs(text)],
+        let i: ast.Interface => [i.with_docs(text)],
+        let i: ast.Implements => [i.with_docs(text)],
+        let t: ast.TypeAlias => [t.with_docs(text)],
+        let l: ast.Let => [l.with_docs(text)],
+        let t: ast.Test => [t.with_docs(text)],
+        let a: ast.AssocType => [a.with_docs(text)],
+    }
+}
+
+#[described("An enum.")]
+enum Color {
+    Red,
+    /// Not red.
+    Blue,
+}
+
 interface Titled {
     title: string,
 }
 
 /// Something with pages.
+#[described("An interface.")]
 #[again]
 interface Readable<T extends baml.ToString> requires Titled {
     /// What a page is.
@@ -87,6 +110,7 @@ interface Counted {
     function count(self) -> int throws never;
 }
 
+#[described("An implementation.")]
 #[again]
 implement<T> Counted for Shelved<T> {
     function count(self) -> int throws never {
@@ -94,12 +118,15 @@ implement<T> Counted for Shelved<T> {
     }
 }
 
+#[described("Generic.")]
 #[again]
 type Listed<T> = T[];
 
+#[described("A constant.")]
 #[again]
 const START: int = 1;
 
+#[described("Generic too.")]
 #[again]
 function first_in<T>(items: Listed<T>) -> T? throws never {
     items.at(0)
@@ -109,7 +136,7 @@ function read<R extends Readable<int>>(one: R) -> string {
     `${one.title}: ${one.shown(START)}`
 }
 
-test "declarations are the same when they are made again" {
+test "declarations are the same with other docs and when they are made again" {
     let novel = Novel {
         name: "Emma",
         pages: ["a", "b"],
@@ -119,6 +146,7 @@ test "declarations are the same when they are made again" {
     assert.equal(novel.page(1), "b");
     assert.equal(Shelved<int> { items: [1, 2, 3] }.count(), 3);
     assert.equal(first_in([4, 5]), 4);
+    assert.equal(`${Color.Blue}`, "Blue");
 }
 
 #[again]

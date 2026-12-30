@@ -50,7 +50,7 @@ pub(crate) fn build(
     // Two builds of one program write the same crate and lockfiles. Cargo locks
     // only what it compiles.
     let files = lock(home)?;
-    let versions = project_lockfile(&cargo, home, &manifest, &config.rust)?;
+    let versions = project_lockfile(&cargo, home, &manifest, config)?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
         RustDirs::of(home).versions()
@@ -125,7 +125,7 @@ pub(crate) fn build(
             .flatten()
             .map(|hint| format!("\n{hint}"))
             .unwrap_or_default();
-        if config.rust.for_macros {
+        if config.for_macros {
             let stderr = with_real_paths(all, home, &stderr);
             bail!("the Rust code does not compile\n\n{}", stderr.trim());
         }
@@ -441,12 +441,12 @@ fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
     manifest: &HomeManifest,
-    options: &RustOptions,
+    config: &NativeBuildConfig<'_>,
 ) -> Result<String> {
     if manifest.generated.is_empty() {
-        return lock_without_rust(cargo, home, options);
+        return lock_without_rust(cargo, home, config);
     }
-    complete_lockfile(cargo, home, options.locked)?;
+    complete_lockfile(cargo, home, config.rust.locked)?;
     read(&home.join(CARGO_LOCK))
 }
 
@@ -478,7 +478,7 @@ fn lock_program(
 
 /// The `Cargo.lock` of a project that has no Rust, but uses packages that do.
 /// Cargo cannot write it, because there is no `Cargo.toml` for it.
-fn lock_without_rust(cargo: &Cargo, home: &Path, options: &RustOptions) -> Result<String> {
+fn lock_without_rust(cargo: &Cargo, home: &Path, config: &NativeBuildConfig<'_>) -> Result<String> {
     let path = home.join(CARGO_LOCK);
     let before = if path.is_file() {
         read(&path)?
@@ -489,8 +489,8 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, options: &RustOptions) -> Resul
     copy_lockfile(&before, &versions)?;
     complete_lockfile(cargo, &versions, false)?;
     let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);
-    let locked = options.locked;
-    if options.for_macros {
+    let locked = config.rust.locked;
+    if config.for_macros {
         // The lockfile is a copy of the one that the user has.
         let added = added_libraries(&before, &after)?;
         if locked && !added.is_empty() {

@@ -6,7 +6,11 @@
 //! The Rust of a package is one crate, which can use what macros make. So the macros
 //! that need it are compiled after the others have run.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use baml_db::{
     Name, ProjectDatabase, SourceFile, SourceRoot,
@@ -43,19 +47,13 @@ pub(crate) struct Macros {
     /// what they use, each on the lines where it is in the file.
     pub(crate) texts: Vec<(SourceFile, String)>,
     /// What is wrong with the macros, at places in the files.
-    pub(crate) errors: Vec<(SourceFile, TextRange, String)>,
+    pub(crate) errors: Vec<Error>,
 }
 
-struct Item {
-    file: usize,
-    path: Option<ItemPath>,
-    declaration: AnyItem,
-    /// The first `#[...]` on it or in it.
-    changed_by: Option<String>,
-}
+type Error = (SourceFile, TextRange, String);
 
 /// Which macros of a package to compile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Stage {
     WithoutRust,
     WithRust,
@@ -79,185 +77,228 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot, stage: Stage) ->
         return macros;
     }
 
-    let trees: Vec<_> = files
-        .iter()
-        .map(|file| baml_parser::typed_tree(db, *file))
-        .collect();
-    let mut items = Vec::new();
-    let mut by_path: HashMap<ItemPath, Vec<usize>> = HashMap::new();
-    for (index, (file, tree)) in files.iter().zip(&trees).enumerate() {
-        let namespace = &file_package(db, *file).namespace_path;
-        let reader = Reader::new(tree);
-        for &item in tree.list(tree.get(tree.root()).items) {
-            let path = item_name(tree, item).map(|name| (namespace.clone(), name));
-            let changed_by = reader
-                .annotated(item.node_id())
-                .first()
-                .map(|one| reader.text(reader.range_of(one.attribute)).to_string());
-            if let Some(path) = &path {
-                by_path.entry(path.clone()).or_default().push(items.len());
-            }
-            items.push(Item {
-                file: index,
-                path,
-                declaration: item,
-                changed_by,
-            });
-        }
-    }
-
-    let changed = |user: &str, used: &str, by: &str| {
-        format!("`{user}` uses `{used}`, which is changed by `{by}`")
-    };
-    // The items that an item uses, with what each is called and where.
-    let used_by = |index: usize| {
-        let item = &items[index];
-        let node = item.declaration.node_id();
-        let used = uses_under(db, files[item.file], &trees[item.file], node);
-        used.into_iter().flat_map(|(path, range)| {
-            let indexes = by_path.get(&path).cloned().unwrap_or_default();
-            (indexes.into_iter()).map(move |index| (index, path.1.clone(), range))
-        })
-    };
-    // An item and all that it uses, or nothing if some of that needs a macro.
-    let needed_by = |index: usize| {
-        let mut needed = HashSet::from([index]);
-        let mut open = vec![index];
-        while let Some(index) = open.pop() {
-            let item = &items[index];
-            let node = item.declaration.node_id();
-            if item.changed_by.is_some()
-                || has_unknown_type(db, files[item.file], &trees[item.file], node)
-            {
-                return None;
-            }
-            open.extend(
-                (used_by(index).map(|(used, ..)| used)).filter(|used| needed.insert(*used)),
-            );
-        }
-        Some(needed)
-    };
-    // Whether what a type is made of is kept. An alias stands for its definition.
-    let is_kept = |item: &Item, ty: AnyType, kept: &HashSet<usize>| {
-        let mut open = vec![(item.file, ty.node_id())];
-        let mut seen = HashSet::new();
-        while let Some((file, node)) = open.pop() {
-            for (path, _) in uses_under(db, files[file], &trees[file], node) {
-                for &index in by_path.get(&path).into_iter().flatten() {
-                    match items[index].declaration {
-                        AnyItem::TypeAlias(_) if seen.insert(index) => {
-                            open.push((items[index].file, items[index].declaration.node_id()));
-                        }
-                        AnyItem::TypeAlias(_) => {}
-                        _ if !kept.contains(&index) => return false,
-                        _ => {}
-                    }
-                }
-            }
-        }
-        true
-    };
-    let is_rust = |item: &Item| is_rust(&trees[item.file], item.declaration);
-    let any_rust = items.iter().any(is_rust);
-    let reaches_rust = |index: usize| {
-        let mut reached = HashSet::from([index]);
-        let mut open = vec![index];
-        loop {
-            while let Some(index) = open.pop() {
-                if is_rust(&items[index]) {
-                    return true;
-                }
-                open.extend(
-                    (used_by(index).map(|(used, ..)| used)).filter(|used| reached.insert(*used)),
-                );
-            }
-            for (index, item) in items.iter().enumerate() {
-                if let AnyItem::ImplementsFor(id) = item.declaration
-                    && let Ok(self_ty) = trees[item.file].get(id).self_ty
-                    && !reached.contains(&index)
-                    && is_kept(item, self_ty, &reached)
-                {
-                    reached.insert(index);
-                    open.push(index);
-                }
-            }
-            if open.is_empty() {
-                return false;
-            }
-        }
-    };
-
-    let mut kept: HashSet<usize> = HashSet::new();
-    let mut pending: Vec<usize> = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let AnyItem::Function(id) = item.declaration else {
-            continue;
-        };
-        if trees[item.file].get(id).macro_kw.is_none() {
+    let graph = Graph::new(db, files);
+    let any_rust = graph.items.iter().any(|item| item.is_rust);
+    let mut of_stage = Vec::new();
+    for (index, item) in graph.items.iter().enumerate() {
+        if !is_macro(&graph.trees[item.file], item.declaration) {
             continue;
         }
         macros.paths.extend(item.path.clone());
-        let with_rust = any_rust && reaches_rust(index);
+        let with_rust = any_rust && graph.reaches_rust(index);
         if with_rust {
             macros.with_rust.extend(item.path.clone());
         }
         if with_rust == (stage == Stage::WithRust) {
-            kept.insert(index);
-            pending.push(index);
+            of_stage.push(index);
         }
     }
 
-    let mut has_rust = stage == Stage::WithoutRust;
-    loop {
-        while let Some(index) = pending.pop() {
-            let item = &items[index];
-            for (used, name, range) in used_by(index) {
-                if let Some(by) = &items[used].changed_by {
-                    let user = (item.path.as_ref()).map_or("a macro", |(_, name)| name.as_str());
-                    let message = changed(user, name.as_str(), by);
-                    macros.errors.push((files[item.file], range, message));
-                } else if kept.insert(used) {
-                    pending.push(used);
+    let mut kept = graph.kept_with(of_stage);
+    if stage == Stage::WithRust {
+        let (more, errors) = graph.rust_crate(&kept);
+        macros.errors = errors;
+        kept = graph.kept_with(kept.into_iter().chain(more).collect());
+    }
+    macros.errors.extend(graph.uses_of_changed(&kept));
+    macros.texts = (files.iter().enumerate())
+        .map(|(index, file)| (*file, graph.text_of(index, &kept)))
+        .collect();
+    macros
+}
+
+/// The items of a package and which of them each uses. An item is its index here.
+struct Graph<'a> {
+    db: &'a ProjectDatabase,
+    files: &'a [SourceFile],
+    trees: Vec<Arc<FileTree>>,
+    items: Vec<Item>,
+    by_path: HashMap<ItemPath, Vec<usize>>,
+    impls: Vec<Impl>,
+}
+
+struct Item {
+    file: usize,
+    path: Option<ItemPath>,
+    declaration: AnyItem,
+    /// The first `#[...]` on it or in it.
+    changed_by: Option<String>,
+    is_rust: bool,
+    /// See [`Graph::uses`].
+    uses: OnceCell<Vec<Use>>,
+}
+
+struct Use {
+    item: usize,
+    range: TextRange,
+}
+
+/// An `implements Check for Order`. It can be used without a name, so it belongs to
+/// whatever has `Order`.
+struct Impl {
+    item: usize,
+    /// What `Check` and `Order` are made of. An alias stands for its definition.
+    interface: BTreeSet<usize>,
+    self_ty: BTreeSet<usize>,
+}
+
+impl<'a> Graph<'a> {
+    fn new(db: &'a ProjectDatabase, files: &'a [SourceFile]) -> Self {
+        let mut graph = Self {
+            db,
+            files,
+            trees: (files.iter())
+                .map(|file| baml_parser::typed_tree(db, *file))
+                .collect(),
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            impls: Vec::new(),
+        };
+        for (index, (file, tree)) in files.iter().zip(&graph.trees).enumerate() {
+            let namespace = file_package(db, *file).namespace_path;
+            let reader = Reader::new(tree);
+            for &item in tree.list(tree.get(tree.root()).items) {
+                let path = item_name(tree, item).map(|name| (namespace.clone(), name));
+                if let Some(path) = &path {
+                    let same = graph.by_path.entry(path.clone()).or_default();
+                    same.push(graph.items.len());
                 }
+                let changed_by = reader
+                    .annotated(item.node_id())
+                    .first()
+                    .map(|one| reader.text(reader.range_of(one.attribute)).to_string());
+                graph.items.push(Item {
+                    file: index,
+                    path,
+                    declaration: item,
+                    changed_by,
+                    is_rust: is_rust(tree, item),
+                    uses: OnceCell::new(),
+                });
             }
         }
-        // `implements Check for Order` can be used without its name, so it is kept
-        // with `Order`. One that needs a macro is left out, unless the macros know
-        // `Check` too: then they would do something else without it.
-        for (index, item) in items.iter().enumerate() {
-            let AnyItem::ImplementsFor(id) = item.declaration else {
-                continue;
-            };
-            let node = trees[item.file].get(id);
-            let (Ok(interface), Ok(self_ty)) = (node.target, node.self_ty) else {
-                continue;
-            };
-            if kept.contains(&index) || !is_kept(item, self_ty, &kept) {
-                continue;
+        graph.impls = (graph.items.iter().enumerate())
+            .filter_map(|(index, item)| {
+                let AnyItem::ImplementsFor(id) = item.declaration else {
+                    return None;
+                };
+                let node = graph.trees[item.file].get(id);
+                Some(Impl {
+                    item: index,
+                    interface: graph.made_of(item.file, node.target.ok()?),
+                    self_ty: graph.made_of(item.file, node.self_ty.ok()?),
+                })
+            })
+            .collect();
+        graph
+    }
+
+    fn uses_under(&self, file: usize, node: AnyNodeId) -> Vec<Use> {
+        uses_under(self.db, self.files[file], &self.trees[file], node)
+            .into_iter()
+            .flat_map(|(path, range)| {
+                let items = self.by_path.get(&path).into_iter().flatten();
+                items.map(move |&item| Use { item, range })
+            })
+            .collect()
+    }
+
+    /// What an item uses, and where in it.
+    fn uses(&self, index: usize) -> &[Use] {
+        let item = &self.items[index];
+        (item.uses).get_or_init(|| self.uses_under(item.file, item.declaration.node_id()))
+    }
+
+    fn used_by(&self, index: usize) -> Vec<usize> {
+        self.uses(index).iter().map(|one| one.item).collect()
+    }
+
+    fn made_of(&self, file: usize, ty: AnyType) -> BTreeSet<usize> {
+        let is_alias =
+            |index: usize| matches!(self.items[index].declaration, AnyItem::TypeAlias(_));
+        let named = self.uses_under(file, ty.node_id());
+        let mut found = BTreeSet::new();
+        reach(&mut found, named.iter().map(|one| one.item), |index| {
+            if is_alias(index) {
+                self.used_by(index)
+            } else {
+                Vec::new()
             }
-            if let Some(needed) = needed_by(index) {
-                pending.extend(needed.into_iter().filter(|index| kept.insert(*index)));
-            } else if is_kept(item, interface, &kept) {
-                kept.insert(index);
-                if let Some(by) = &item.changed_by {
-                    let range = Reader::new(&trees[item.file]).range_of(id);
-                    let message = changed("a macro", "this", by);
-                    macros.errors.push((files[item.file], range, message));
-                } else {
-                    pending.push(index);
-                }
-            }
+        });
+        found.retain(|index| !is_alias(*index));
+        found
+    }
+
+    /// `from` and what `next` leads to, with what `add` says to add for each
+    /// `implements` whose type is there. That is the `implements` itself, and maybe
+    /// more, or nothing.
+    fn reach_with_impls(
+        &self,
+        from: Vec<usize>,
+        next: impl Fn(usize) -> Vec<usize>,
+        add: impl Fn(&Impl, &BTreeSet<usize>) -> Vec<usize>,
+    ) -> BTreeSet<usize> {
+        let mut reached = BTreeSet::new();
+        let mut more = from;
+        while !more.is_empty() {
+            reach(&mut reached, more, &next);
+            more = (self.impls.iter())
+                .filter(|one| !reached.contains(&one.item) && one.self_ty.is_subset(&reached))
+                .flat_map(|one| add(one, &reached))
+                .collect();
         }
-        if !pending.is_empty() {
-            continue;
-        }
-        if has_rust {
-            break;
-        }
-        // The Rust of a package has every `rust` function of it, and can use every
-        // type.
-        has_rust = true;
-        for (index, item) in items.iter().enumerate() {
+        reached
+    }
+
+    fn reaches_rust(&self, index: usize) -> bool {
+        self.reach_with_impls(
+            vec![index],
+            |index| self.used_by(index),
+            |one, _| vec![one.item],
+        )
+        .into_iter()
+        .any(|index| self.items[index].is_rust)
+    }
+
+    /// `from` and what has to be compiled with it, as far as no macro changes that.
+    fn kept_with(&self, from: Vec<usize>) -> BTreeSet<usize> {
+        let is_changed = |index: usize| self.items[index].changed_by.is_some();
+        self.reach_with_impls(
+            from,
+            |index| {
+                let mut used = self.used_by(index);
+                used.retain(|index| !is_changed(*index));
+                used
+            },
+            // One that needs a macro is left out, unless the macros know its interface
+            // too: then they would do something else without it.
+            |one, kept| match self.without_macros(one.item) {
+                Some(needed) => needed.into_iter().collect(),
+                None if !is_changed(one.item) && one.interface.is_subset(kept) => vec![one.item],
+                None => Vec::new(),
+            },
+        )
+    }
+
+    /// An item and all that it uses, or nothing if some of that needs a macro.
+    fn without_macros(&self, index: usize) -> Option<BTreeSet<usize>> {
+        let mut needed = BTreeSet::new();
+        reach(&mut needed, [index], |index| self.used_by(index));
+        let needs_macro = |index: &usize| {
+            let item = &self.items[*index];
+            let node = item.declaration.node_id();
+            item.changed_by.is_some()
+                || has_unknown_type(self.db, self.files[item.file], &self.trees[item.file], node)
+        };
+        (!needed.iter().any(needs_macro)).then_some(needed)
+    }
+
+    /// What the Rust of the package needs besides `kept`, and what is wrong with that.
+    /// It has every `rust` function, and can use every type.
+    fn rust_crate(&self, kept: &BTreeSet<usize>) -> (Vec<usize>, Vec<Error>) {
+        let mut more = Vec::new();
+        let mut errors = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
             let is_type = matches!(
                 item.declaration,
                 AnyItem::Class(_)
@@ -265,54 +306,95 @@ pub(crate) fn macros_of(db: &ProjectDatabase, root: SourceRoot, stage: Stage) ->
                     | AnyItem::Interface(_)
                     | AnyItem::TypeAlias(_)
             );
-            if !is_type && !is_rust(item) {
+            if !is_type && !item.is_rust {
                 continue;
             }
-            if let Some(needed) = needed_by(index) {
-                pending.extend(needed.into_iter().filter(|index| kept.insert(*index)));
-            } else if is_rust(item) && !kept.contains(&index) {
-                let range = Reader::new(&trees[item.file]).range(item.declaration.node_id());
+            if let Some(needed) = self.without_macros(index) {
+                more.extend(needed);
+            } else if item.is_rust && !kept.contains(&index) {
                 let message = "this uses what a macro makes that needs the Rust of this \
                                package, so neither can be compiled first";
-                macros
-                    .errors
-                    .push((files[item.file], range, message.to_string()));
+                errors.push(self.error(index, self.range(index), message.to_string()));
             }
         }
+        (more, errors)
     }
 
-    macros.texts = files
-        .iter()
-        .zip(&trees)
-        .enumerate()
-        .map(|(index, (file, tree))| {
-            let reader = Reader::new(tree);
-            let mut source = file.text(db).clone();
-            // Those on a macro itself, which are wrong and reported where they are.
-            for id in tree.arenas().ids::<MacroAttribute>() {
-                blank(&mut source, reader.range_of(id));
+    /// The errors for what `kept` needs that a macro changes.
+    fn uses_of_changed(&self, kept: &BTreeSet<usize>) -> Vec<Error> {
+        let message = |user: &str, used: &str, by: &str| {
+            format!("`{user}` uses `{used}`, which is changed by `{by}`")
+        };
+        let name = |index: usize| {
+            let path = self.items[index].path.as_ref();
+            path.map_or("a macro", |(_, name)| name.as_str())
+        };
+        let mut errors = Vec::new();
+        for &index in kept {
+            for one in self.uses(index) {
+                if let Some(by) = &self.items[one.item].changed_by {
+                    let message = message(name(index), name(one.item), by);
+                    errors.push(self.error(index, one.range, message));
+                }
             }
-            let mut ranges: Vec<TextRange> = kept
-                .iter()
-                .map(|item| &items[*item])
-                .filter(|item| item.file == index)
-                .map(|item| reader.range(item.declaration.node_id()))
-                .collect();
-            ranges.sort_by_key(|range| range.start());
-            // Code that is left out leaves nothing but its line breaks, so that
-            // changes to it do not make another program.
-            let mut text = String::new();
-            let mut done = 0;
-            for range in ranges {
-                let range = std::ops::Range::<usize>::from(range);
-                text.extend(source[done..range.start].matches('\n'));
-                text.push_str(&source[range.clone()]);
-                done = range.end;
+        }
+        for one in &self.impls {
+            if let Some(by) = &self.items[one.item].changed_by
+                && one.self_ty.is_subset(kept)
+                && one.interface.is_subset(kept)
+            {
+                let message = message("a macro", "this", by);
+                errors.push(self.error(one.item, self.range(one.item), message));
             }
-            (*file, text)
-        })
-        .collect();
-    macros
+        }
+        errors
+    }
+
+    fn range(&self, index: usize) -> TextRange {
+        let item = &self.items[index];
+        Reader::new(&self.trees[item.file]).range(item.declaration.node_id())
+    }
+
+    /// An error at `range` of the file that an item is in.
+    fn error(&self, index: usize, range: TextRange, message: String) -> Error {
+        (self.files[self.items[index].file], range, message)
+    }
+
+    /// The text of a file with only what is in `kept`.
+    fn text_of(&self, file: usize, kept: &BTreeSet<usize>) -> String {
+        let tree = &self.trees[file];
+        let mut source = self.files[file].text(self.db).clone();
+        // Those on a macro itself, which are wrong and reported where they are.
+        for id in tree.arenas().ids::<MacroAttribute>() {
+            blank(&mut source, Reader::new(tree).range_of(id));
+        }
+        // Code that is left out leaves nothing but its line breaks, so that
+        // changes to it do not make another program.
+        let mut text = String::new();
+        let mut done = 0;
+        // The items of a file are in source order.
+        for &index in (kept.iter()).filter(|index| self.items[**index].file == file) {
+            let range = std::ops::Range::<usize>::from(self.range(index));
+            text.extend(source[done..range.start].matches('\n'));
+            text.push_str(&source[range.clone()]);
+            done = range.end;
+        }
+        text
+    }
+}
+
+/// Adds `from` and all that `next` leads to from there to `reached`.
+fn reach(
+    reached: &mut BTreeSet<usize>,
+    from: impl IntoIterator<Item = usize>,
+    next: impl Fn(usize) -> Vec<usize>,
+) {
+    let mut open: Vec<usize> = from.into_iter().collect();
+    while let Some(index) = open.pop() {
+        if reached.insert(index) {
+            open.extend(next(index));
+        }
+    }
 }
 
 /// Whether `item` is or has a function or a class that is written in Rust.
@@ -374,7 +456,11 @@ fn has_macro_function(db: &ProjectDatabase, file: SourceFile) -> bool {
     let tree = baml_parser::typed_tree(db, file);
     tree.list(tree.get(tree.root()).items)
         .iter()
-        .any(|item| matches!(item, AnyItem::Function(id) if tree.get(*id).macro_kw.is_some()))
+        .any(|item| is_macro(&tree, *item))
+}
+
+fn is_macro(tree: &FileTree, item: AnyItem) -> bool {
+    matches!(item, AnyItem::Function(id) if tree.get(id).macro_kw.is_some())
 }
 
 fn item_name(tree: &FileTree, item: AnyItem) -> Option<Name> {

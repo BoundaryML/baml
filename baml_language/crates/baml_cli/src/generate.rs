@@ -910,6 +910,8 @@ fn build_and_install_native_shared_libraries(
         runtime_lib: None,
         std_lib_dir: None,
         rust: crate::rust::RustOptions::default(),
+        for_macros: false,
+        ignore_env: false,
         reporter,
     };
     let primary = &targets[0];

@@ -8,7 +8,7 @@
 //! before it runs, since a snapshot makes the owner wait with every edit.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -16,7 +16,7 @@ use std::{
     },
 };
 
-use baml_base::{Dependency, Name, PackageClaim, SourceRoot, SourceRootKind};
+use baml_base::{Dependency, SourceRoot, SourceRootKind};
 use baml_db::{ProjectDatabase, SourceRootSpec};
 
 use crate::{
@@ -59,13 +59,9 @@ pub struct ProjectCopy {
 
 #[derive(Debug)]
 struct PackageCopy {
-    path: PathBuf,
-    kind: SourceRootKind,
-    self_name: Option<Name>,
-    interface: Option<Vec<u8>>,
-    claim: PackageClaim,
-    /// What it calls the packages at these places in the list.
-    dependencies: Vec<(Name, usize)>,
+    /// The package in the owner's database, like those that `spec` depends on.
+    root: SourceRoot,
+    spec: SourceRootSpec,
     files: Vec<(PathBuf, String)>,
 }
 
@@ -73,56 +69,36 @@ impl ProjectCopy {
     /// A copy of `root`, or `None` when neither it nor a dependency uses or
     /// declares a macro.
     pub fn of(snap: &Snapshot, root: SourceRoot) -> Option<Self> {
-        let db = snap.db();
         let mut copy = Self {
             root,
             revision: snap.revision(),
             packages: Vec::new(),
         };
-        let mut places = HashMap::new();
-        copy.add(db, root, &mut places);
-        let uses_macros = (places.keys())
-            .flat_map(|root| root.files(db))
-            .map(|file| file.text(db))
-            .any(|text| text.contains("#[") || text.contains("macro"));
+        copy.add(snap.db(), root, &mut HashSet::new());
+        let uses_macros = (copy.packages.iter())
+            .flat_map(|package| &package.files)
+            .any(|(_, text)| baml_base::may_use_macros(text));
         uses_macros.then_some(copy)
     }
 
-    /// Adds `root` after its dependencies and returns where it is. `None` is for
-    /// a root that depends on itself.
-    fn add(
-        &mut self,
-        db: &ProjectDatabase,
-        root: SourceRoot,
-        places: &mut HashMap<SourceRoot, Option<usize>>,
-    ) -> Option<usize> {
-        if let Some(place) = places.get(&root) {
-            return *place;
+    /// Adds `root` after its dependencies, unless it is one of `seen`.
+    fn add(&mut self, db: &ProjectDatabase, root: SourceRoot, seen: &mut HashSet<SourceRoot>) {
+        // The database adds the standard library by itself.
+        if root.kind(db) == SourceRootKind::Stdlib || !seen.insert(root) {
+            return;
         }
-        places.insert(root, None);
-        let dependencies = root
-            .dependencies(db)
-            .iter()
-            // The database adds the standard library by itself.
-            .filter(|edge| edge.root.kind(db) != SourceRootKind::Stdlib)
-            .filter_map(|edge| Some((edge.name.clone(), self.add(db, edge.root, places)?)))
+        for edge in root.dependencies(db) {
+            self.add(db, edge.root, seen);
+        }
+        let mut spec = SourceRootSpec::new(db.root_directory(root), root.kind(db))
+            .depending_on(root.dependencies(db).clone())
+            .claiming(root.claim(db));
+        spec.self_name = root.self_name(db);
+        spec.interface.clone_from(root.interface(db));
+        let files = (db.root_files(root).into_iter())
+            .map(|file| (db.file_location(file).to_path_buf(), file.text(db).clone()))
             .collect();
-        self.packages.push(PackageCopy {
-            path: db.root_directory(root).to_path_buf(),
-            kind: root.kind(db),
-            self_name: root.self_name(db),
-            interface: root.interface(db).clone(),
-            claim: root.claim(db),
-            dependencies,
-            files: db
-                .root_files(root)
-                .into_iter()
-                .map(|file| (db.file_location(file).to_path_buf(), file.text(db).clone()))
-                .collect(),
-        });
-        let place = self.packages.len() - 1;
-        places.insert(root, Some(place));
-        Some(place)
+        self.packages.push(PackageCopy { root, spec, files });
     }
 
     /// Runs the macros and checks the result.
@@ -138,42 +114,34 @@ impl ProjectCopy {
         let failed = |error: String| LspError::Internal(format!("cannot copy a project: {error}"));
         let mut db = ProjectDatabase::new();
         db.ensure_stdlib_sources();
-        let mut roots: Vec<SourceRoot> = Vec::with_capacity(self.packages.len());
-        for package in self.packages {
-            let root = db
-                .add_source_root(SourceRootSpec {
-                    path: package.path,
-                    kind: package.kind,
-                    self_name: package.self_name,
-                    interface: package.interface,
-                    dependencies: package
-                        .dependencies
-                        .into_iter()
-                        .map(|(name, place)| Dependency {
-                            name,
-                            root: roots[place],
-                        })
-                        .collect(),
-                    claim: package.claim,
+        let mut copies: HashMap<SourceRoot, SourceRoot> = HashMap::new();
+        for PackageCopy {
+            root,
+            mut spec,
+            files,
+        } in self.packages
+        {
+            // The standard library has no copy here, and neither does a package that
+            // this one is a dependency of.
+            spec.dependencies = (spec.dependencies.into_iter())
+                .filter_map(|Dependency { name, root }| {
+                    let root = *copies.get(&root)?;
+                    Some(Dependency { name, root })
                 })
+                .collect();
+            let copy = db
+                .add_source_root(spec)
                 .map_err(|error| failed(error.to_string()))?;
-            let files = package
-                .files
-                .iter()
-                .map(|(path, text)| (path.as_path(), text.as_str()));
-            db.set_root_files(root, files)
+            let files = (files.iter()).map(|(path, text)| (path.as_path(), text.as_str()));
+            db.set_root_files(copy, files)
                 .map_err(|error| failed(error.to_string()))?;
-            roots.push(root);
+            copies.insert(root, copy);
         }
         expand(&mut db, is_cancelled);
         if is_cancelled.load(Ordering::Relaxed) {
             return Err(stopped());
         }
-        let copied = roots
-            .last()
-            .copied()
-            .unwrap_or_else(|| unreachable!("a copy has at least its root"));
-        let mut candidate = diagnostics::collect_candidate(&db, self.revision, copied);
+        let mut candidate = diagnostics::collect_candidate(&db, self.revision, copies[&self.root]);
         candidate.root = self.root;
         Ok(candidate)
     }

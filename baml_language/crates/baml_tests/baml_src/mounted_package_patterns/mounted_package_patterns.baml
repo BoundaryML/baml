@@ -149,7 +149,6 @@ test "patterns on classes of another package are checked" {
         }
         function main() -> string { "" }
     `);
-    assert.is_true(found.length() >= 1);
     assert.is_true(found.join(" ").includes("`z`"));
 }
 

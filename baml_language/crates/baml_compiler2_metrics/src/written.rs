@@ -1,5 +1,7 @@
 //! Where a declaration was written that macros changed.
 
+use std::sync::Arc;
+
 use baml_base::SourceFile;
 use baml_syntax::{
     nodes::{
@@ -45,6 +47,23 @@ pub fn written_declaration(
         own
     };
     Some(WrittenDeclaration { source, own })
+}
+
+/// What to show as the source of the declaration at `range` of [`SourceFile::text`]:
+/// a tree and the range in its text. This is what the user wrote, or the new code
+/// when a macro added the declaration.
+pub fn declaration_source(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+) -> (Arc<FileTree>, TextRange) {
+    match written_declaration(db, file, range) {
+        Some(written) => {
+            let tree = baml_parser::parse(file.written_text(db)).tree;
+            (Arc::new(tree), written.source)
+        }
+        None => (baml_parser::typed_tree(db, file), range),
+    }
 }
 
 /// What to show as the place of the declaration at `range` of [`SourceFile::text`]:

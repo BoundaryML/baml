@@ -1,7 +1,7 @@
 //! The program that runs macros: the macros of a package, what they use, and an
 //! entry point for each way they are called. A [`Host`] says where it runs.
 
-use std::{fmt::Write as _, ops::Range, path::Path};
+use std::{collections::BTreeMap, fmt::Write as _, ops::Range, path::Path};
 
 use baml_db::{CheckedWorld, ProjectDatabase, SourceRoot};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub trait Host {
 
     /// The folder of a package for the entry point of the programs for `package`,
     /// which depends on that, and more code for the entry point. `None` puts the
-    /// entry point into `package` itself.
+    /// entry point into the package that uses the macros.
     fn entry(&self, db: &ProjectDatabase, package: SourceRoot) -> Option<Entry>;
 
     /// The program that was made before from what `key` stands for.
@@ -55,9 +55,9 @@ pub struct Entry {
 /// Why there is no program, as messages for the user.
 #[derive(Debug, Clone)]
 pub(crate) enum BuildError {
-    /// What is wrong with these calls, by their index. There is at least one, and
-    /// without them the program can be built.
-    Calls(Vec<(usize, String)>),
+    /// What is wrong with these calls. There is at least one, and without them the
+    /// program can be built.
+    Calls(BTreeMap<Call, String>),
     /// The host could not make the program.
     Host(String),
     /// The package of the macros has an error.
@@ -73,24 +73,24 @@ pub(crate) struct Call {
     pub(crate) args: String,
 }
 
-/// `_Request` of the `ast` namespace.
+/// `_Request` of the `ast` package.
 #[derive(Debug, Serialize)]
 pub(crate) struct Request<'a> {
     pub(crate) call: usize,
     pub(crate) item: &'a str,
 }
 
-/// `_Ok` or `_Err` of the `ast` namespace.
+/// `_Ok` or `_Err` of the `ast` package.
 pub type Answer = Result<Vec<Output>, String>;
 
-/// `_Output` of the `ast` namespace: one declaration that a macro returned.
+/// `_Output` of the `ast` package: one declaration that a macro returned.
 #[derive(Debug, Deserialize)]
 pub struct Output {
     pub(crate) kind: String,
     pub(crate) pieces: Vec<Piece>,
 }
 
-/// `_Piece` of the `ast` namespace.
+/// `_Piece` of the `ast` package.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Piece {
     pub(crate) text: String,
@@ -135,24 +135,29 @@ pub(crate) fn entry_point(package: &str, calls: &[Call]) -> (String, Vec<Range<u
     (out, ranges)
 }
 
-/// What [`MAIN`] returned.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum Answers {
-    /// One for each request.
-    Each(Vec<Answer>),
-    /// The error that ended all of it.
-    All {
-        #[serde(rename = "Err")]
-        error: String,
-    },
-    /// One for each request up to the one that ended the program, and its error.
-    #[serde(skip)]
-    Stopped { answers: Vec<Answer>, error: String },
+/// How far the requests of one run got.
+#[derive(Debug)]
+pub struct Answers {
+    /// One for each request that ran to its end, in order.
+    pub answers: Vec<Answer>,
+    /// Why the program stopped at the next request.
+    pub error: Option<String>,
 }
 
-impl Answers {
-    pub fn read(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|error| format!("its answer is broken: {error}"))
+/// Reads what [`MAIN`] returned: the answers, or the error that ended all of it.
+pub fn read_answers(text: &str) -> Result<Vec<Answer>, String> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Returned {
+        Each(Vec<Answer>),
+        All {
+            #[serde(rename = "Err")]
+            error: String,
+        },
+    }
+    match serde_json::from_str(text) {
+        Ok(Returned::Each(answers)) => Ok(answers),
+        Ok(Returned::All { error }) => Err(error),
+        Err(error) => Err(format!("its answer is broken: {error}")),
     }
 }

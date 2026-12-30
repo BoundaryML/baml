@@ -2,7 +2,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,6 +36,28 @@ const PACKAGES: &str = "packages";
 
 /// What the name of a folder in the cache starts with in which a program is built.
 const BUILD: &str = "build-";
+
+/// How the command line says to build the programs.
+#[derive(Clone, Copy, Default)]
+struct Options {
+    rust: rust::RustOptions,
+    is_cross: bool,
+}
+
+static OPTIONS: OnceLock<Options> = OnceLock::new();
+
+/// Builds the programs of this command with `rust`. `is_cross` says that the command
+/// builds for another machine, so the tools and libraries that the environment names
+/// are not for the macros, which run here. A command calls this before it loads a
+/// program: it can load several, in many places, and each runs its macros.
+pub(crate) fn configure(rust: rust::RustOptions, is_cross: bool) {
+    let rust = rust::RustOptions {
+        // The macros can be used while the Rust of the program is unfinished.
+        strict: false,
+        ..rust
+    };
+    let _ = OPTIONS.set(Options { rust, is_cross });
+}
 
 /// Runs the macros of every package in `db`. A macro that fails is reported with
 /// the other errors of its file.
@@ -109,7 +134,7 @@ impl Host for Processes<'_> {
         let ran = process::start(&path, &self.cache)
             .map_err(|error| error.to_string())
             .and_then(|child| process::run(child, "[]", self.is_cancelled));
-        if !matches!(ran, Ok(Answers::Each(_))) && !self.is_stopped() {
+        if !matches!(ran, Ok(Answers { error: None, .. })) && !self.is_stopped() {
             let _ = std::fs::remove_file(&path);
             return None;
         }
@@ -259,6 +284,7 @@ fn build(
         display_name: main.display_name,
     };
     let target_triple = crate::native_link::host_target_triple();
+    let Options { rust, is_cross } = OPTIONS.get().copied().unwrap_or_default();
     crate::native_build::build_native_artifact(
         db,
         root,
@@ -273,7 +299,9 @@ fn build(
             opt_level: CLI_OPT_LEVEL,
             runtime_lib: None,
             std_lib_dir: None,
-            rust: rust::RustOptions::for_macros(),
+            rust,
+            for_macros: true,
+            ignore_env: is_cross,
             reporter: &Reporter::quiet(),
         },
     )?;

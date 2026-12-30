@@ -26,7 +26,6 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
-    path::Path,
     rc::Rc,
     sync::Arc,
 };
@@ -60,7 +59,7 @@ use crate::{
     text::{Edit, FileText, Fragment, Quoted},
 };
 pub use crate::{
-    run::{Answer, Answers, Entry, Host, MAIN, Output},
+    run::{Answer, Answers, Entry, Host, MAIN, Output, read_answers},
     tree::answer as answer_question,
 };
 
@@ -74,10 +73,7 @@ const PACKAGE: &str = "macros";
 /// Runs every macro of the program. What goes wrong is in the diagnostics of the
 /// files. When `host` stops, the database is not fit to be used.
 pub fn expand<H: Host>(db: &mut ProjectDatabase, host: &mut H) {
-    let uses_macros = |file: &SourceFile| {
-        let text = file.text(db);
-        text.contains("#[") || text.contains("macro")
-    };
+    let uses_macros = |file: &SourceFile| baml_db::may_use_macros(file.text(db));
     let packages = in_dependency_order(db);
     if !(packages.iter()).any(|root| root.files(db).iter().any(uses_macros)) {
         return;
@@ -85,7 +81,6 @@ pub fn expand<H: Host>(db: &mut ProjectDatabase, host: &mut H) {
     let mut expander = Expander {
         host,
         macros: HashMap::new(),
-        rust_macros: HashMap::new(),
         texts: HashMap::new(),
         broken: HashSet::new(),
         programs: HashMap::new(),
@@ -96,7 +91,7 @@ pub fn expand<H: Host>(db: &mut ProjectDatabase, host: &mut H) {
         if root.kind(db) != SourceRootKind::Stdlib
             && let Some(macros) = slice::macros_of_mounted(db, root)
         {
-            expander.macros.insert(root, macros);
+            expander.macros.insert((root, Stage::WithoutRust), macros);
         }
     }
     for root in packages {
@@ -109,7 +104,7 @@ pub fn expand<H: Host>(db: &mut ProjectDatabase, host: &mut H) {
         if !macros.errors.is_empty() {
             expander.broken.insert(root);
         }
-        expander.macros.insert(root, macros);
+        expander.macros.insert((root, Stage::WithoutRust), macros);
         expander.expand_package(db, root);
     }
     for (file, text) in expander.texts {
@@ -142,19 +137,23 @@ fn in_dependency_order(db: &ProjectDatabase) -> Vec<SourceRoot> {
     out
 }
 
+/// The macros of a package that are compiled together.
+type MacroSet = (SourceRoot, Stage);
+
 type CallsAndProgram<H> = (Vec<Call>, Rc<<H as Host>::Program>);
+
+/// What each `#[...]` made.
+type Results<'u> = Vec<(&'u Use, Result<Vec<Output>, Failure>)>;
 
 struct Expander<'a, H: Host> {
     host: &'a mut H,
-    macros: HashMap<SourceRoot, Macros>,
-    /// The macros that need the Rust of their package, once one is used.
-    rust_macros: HashMap<SourceRoot, Macros>,
+    /// Those that need the Rust of their package are here once one is used.
+    macros: HashMap<MacroSet, Macros>,
     texts: HashMap<SourceFile, FileText>,
     /// The packages whose macros cannot run. Why is reported once.
     broken: HashSet<SourceRoot>,
-    /// The last program of each package, without its Rust and with it, and what it
-    /// can call.
-    programs: HashMap<(SourceRoot, bool), CallsAndProgram<H>>,
+    /// The last program of each set, and what it can call.
+    programs: HashMap<MacroSet, CallsAndProgram<H>>,
     /// How many `#[...]` of this package have been run.
     runs: usize,
 }
@@ -169,12 +168,11 @@ struct Use {
     attribute: TextRange,
     /// The name of the macro as it is written.
     name: String,
-    package: SourceRoot,
-    /// Whether the macro needs the Rust of its package.
-    with_rust: bool,
+    /// The macros that it is one of.
+    set: MacroSet,
     call: Call,
     /// The calls of the macros below it on the declaration, as far as they are of
-    /// the same package. One program can then run all of them.
+    /// the same set. One program can then run all of them.
     later: Vec<Call>,
     /// The declaration as JSON.
     item: String,
@@ -215,7 +213,7 @@ impl<H: Host> Expander<'_, H> {
                 return;
             }
             // The Rust of this package can use what the other macros make.
-            let is_late = |one: &Use| one.package == root && one.with_rust;
+            let is_late = |one: &Use| one.set == (root, Stage::WithRust);
             if !uses.iter().all(is_late) {
                 uses.retain(|one| !is_late(one));
             }
@@ -226,15 +224,6 @@ impl<H: Host> Expander<'_, H> {
     fn report(&mut self, macros: &Macros) {
         for (file, range, message) in &macros.errors {
             self.text(*file).fail(*range, message);
-        }
-    }
-
-    /// The macros that `one` is among.
-    fn macros_with(&self, one: &Use) -> &Macros {
-        if one.with_rust {
-            &self.rust_macros[&one.package]
-        } else {
-            &self.macros[&one.package]
         }
     }
 
@@ -305,11 +294,10 @@ impl<H: Host> Expander<'_, H> {
         one: &Annotated,
     ) -> Result<Use, Failure> {
         let reader = Reader::new(tree);
-        let (name, package, with_rust, call) =
-            self.read_call(db, file, tree, one.attribute, one.kind)?;
+        let (name, set, call) = self.read_call(db, file, tree, one.attribute, one.kind)?;
         let later = (one.others.iter())
             .filter_map(|attribute| self.read_call(db, file, tree, *attribute, one.kind).ok())
-            .filter(|(_, other, other_rust, _)| (*other, *other_rust) == (package, with_rust))
+            .filter(|(_, other, _)| *other == set)
             .map(|(.., call)| call)
             .collect();
         let items = tree.list(tree.get(tree.root()).items);
@@ -319,16 +307,15 @@ impl<H: Host> Expander<'_, H> {
             is_member: !items.iter().any(|item| item.node_id() == one.node),
             attribute: reader.range_of(one.attribute),
             name,
-            package,
-            with_rust,
+            set,
             call,
             later,
             item: reader.json(one.node, one.attribute)?.to_string(),
         })
     }
 
-    /// The name of the macro of a `#[...]`, its package, whether it needs the Rust
-    /// of that, and how it is called with a declaration of the class `kind`.
+    /// The name of the macro of a `#[...]`, its set, and how it is called with a
+    /// declaration of the class `kind`.
     fn read_call(
         &self,
         db: &ProjectDatabase,
@@ -336,7 +323,7 @@ impl<H: Host> Expander<'_, H> {
         tree: &FileTree,
         attribute: Id<MacroAttribute>,
         kind: &'static str,
-    ) -> Result<(String, SourceRoot, bool, Call), Failure> {
+    ) -> Result<(String, MacroSet, Call), Failure> {
         let reader = Reader::new(tree);
         let node = tree.get(attribute);
         let syntax_error = || "this macro has a syntax error".to_string();
@@ -360,15 +347,19 @@ impl<H: Host> Expander<'_, H> {
                 )));
             }
         };
-        let with_rust =
-            (self.macros[&package].with_rust).contains(&(namespace.clone(), item.clone()));
+        let with_rust = &self.macros[&(package, Stage::WithoutRust)].with_rust;
+        let stage = if with_rust.contains(&(namespace.clone(), item.clone())) {
+            Stage::WithRust
+        } else {
+            Stage::WithoutRust
+        };
         let path: Vec<&str> = namespace.iter().chain([&item]).map(Name::as_str).collect();
         let call = Call {
             path: path.join("."),
             kind,
             args,
         };
-        Ok((name, package, with_rust, call))
+        Ok((name, (package, stage), call))
     }
 
     /// The macro that `written` names in `file`: `logged` in its namespace,
@@ -396,7 +387,7 @@ impl<H: Host> Expander<'_, H> {
             [name] => (here.root, (here.namespace_path, name.clone())),
             [] => unreachable!("a path has a name"),
         };
-        let macros = self.macros.get(&package);
+        let macros = self.macros.get(&(package, Stage::WithoutRust));
         if macros.is_some_and(|macros| macros.paths.contains(&path)) {
             return Ok((package, path));
         }
@@ -418,28 +409,25 @@ impl<H: Host> Expander<'_, H> {
     /// Runs `uses` and puts the results in their place.
     fn run(&mut self, db: &mut ProjectDatabase, uses: &[Use]) {
         let mut edits: HashMap<SourceFile, Vec<(&Use, Edit)>> = HashMap::new();
-        let programs: BTreeSet<_> = (uses.iter().map(|one| (one.package, one.with_rust))).collect();
-        for (package, with_rust) in programs {
-            let own: Vec<&Use> = uses
-                .iter()
-                .filter(|one| (one.package, one.with_rust) == (package, with_rust))
-                .collect();
-            if with_rust && !self.rust_macros.contains_key(&package) {
-                let macros = slice::macros_of(db, package, Stage::WithRust);
+        let sets: BTreeSet<MacroSet> = uses.iter().map(|one| one.set).collect();
+        for set in sets {
+            let own: Vec<&Use> = uses.iter().filter(|one| one.set == set).collect();
+            if !self.macros.contains_key(&set) {
+                let macros = slice::macros_of(db, set.0, set.1);
                 self.report(&macros);
-                self.rust_macros.insert(package, macros);
+                self.macros.insert(set, macros);
             }
-            if with_rust && !self.rust_macros[&package].errors.is_empty() {
+            if !self.macros[&set].errors.is_empty() {
                 for one in own {
                     self.fail(one, None);
                 }
                 continue;
             }
-            for (one, result) in own.iter().zip(self.run_macros_of(db, package, &own)) {
+            for (one, result) in self.run_macros_of(db, &own) {
                 match result.and_then(|output| Ok(self.fragments(db, one, output)?)) {
                     Ok(fragments) => {
                         let edit = (one.target, fragments);
-                        edits.entry(one.file).or_default().push((*one, edit));
+                        edits.entry(one.file).or_default().push((one, edit));
                     }
                     Err(message) => self.fail(one, message),
                 }
@@ -529,19 +517,13 @@ impl<H: Host> Expander<'_, H> {
                 let next = if !piece.file.is_empty() {
                     let place = Rc::new(self.place_of_quote(db, one, &piece)?);
                     made(piece.text, Some(Quoted { run, place }))
-                } else if let Some(range) = u32::try_from(piece.at)
-                    .ok()
-                    .and_then(|at| at.checked_add(u32::try_from(piece.text.len()).ok()?))
-                    .map(|end| {
-                        let end = TextSize::from(end);
-                        TextRange::new(end - TextSize::of(piece.text.as_str()), end)
-                    })
-                    .filter(|range| {
-                        let range = std::ops::Range::<usize>::from(*range);
-                        text.text().get(range) == Some(&piece.text)
+                } else if let Some(at) =
+                    (u32::try_from(piece.at).ok().map(TextSize::from)).filter(|at| {
+                        let rest = text.text().get(usize::from(*at)..);
+                        rest.is_some_and(|rest| rest.starts_with(&piece.text))
                     })
                 {
-                    Fragment::Same(range)
+                    Fragment::Same(TextRange::at(at, TextSize::of(piece.text.as_str())))
                 } else {
                     made(piece.text, None)
                 };
@@ -561,12 +543,12 @@ impl<H: Host> Expander<'_, H> {
         piece: &run::Piece,
     ) -> Result<Place, String> {
         // The program was built with these texts.
-        let texts = &self.macros_with(one).texts;
+        let texts = &self.macros[&one.set].texts;
         let built_from = |file: &SourceFile| {
             let text = texts.iter().find(|(other, _)| other == file);
             text.map_or_else(|| file.text(db), |(_, text)| text)
         };
-        let packages = visible_packages(db, one.package);
+        let packages = visible_packages(db, one.set.0);
         let with_source = (packages.iter().flat_map(|root| root.files(db)))
             .filter(|file| artifact_source_path(db, **file) == piece.file)
             .filter(|file| baml_db::text_hash(built_from(file)) == piece.hash)
@@ -586,157 +568,146 @@ impl<H: Host> Expander<'_, H> {
             (Some(a), Some(b)) => Err(format!(
                 "{} and {} have the same file `{}`, so its quotes could be of either: change or \
                  rename one of the files",
-                place::describe(db, one.package, a.root),
-                place::describe(db, one.package, b.root),
+                place::describe(db, one.set.0, a.root),
+                place::describe(db, one.set.0, b.root),
                 piece.file
             )),
         }
     }
 
-    /// Runs `uses`, whose macros are all in `package`.
-    fn run_macros_of(
-        &mut self,
-        db: &mut ProjectDatabase,
-        package: SourceRoot,
-        uses: &[&Use],
-    ) -> Vec<Result<Vec<Output>, Failure>> {
-        if self.host.is_stopped() {
-            return uses.iter().map(|_| Err(None)).collect();
-        }
-        let names: BTreeSet<&str> = uses.iter().map(|one| one.call.path.as_str()).collect();
-        let mut failures: HashMap<Call, String> = HashMap::new();
-        let key = (package, uses[0].with_rust);
-        let last = (self.programs.get(&key))
-            .filter(|(calls, _)| uses.iter().all(|one| calls.contains(&one.call)));
-        let (program, calls) = if let Some((calls, program)) = last {
-            (Some(Rc::clone(program)), calls.clone())
-        } else {
-            loop {
-                let mut calls: Vec<Call> = (uses.iter())
-                    .flat_map(|one| std::iter::once(&one.call).chain(&one.later))
-                    .filter(|call| !failures.contains_key(*call))
-                    .cloned()
-                    .collect();
-                calls.sort();
-                calls.dedup();
-                if calls.is_empty() {
-                    break (None, calls);
+    /// Runs `uses`, whose macros are all of one set. When the host stops, not all of
+    /// them have a result.
+    fn run_macros_of<'u>(&mut self, db: &mut ProjectDatabase, uses: &[&'u Use]) -> Results<'u> {
+        let mut results = Results::new();
+        let mut failures: BTreeMap<Call, String> = BTreeMap::new();
+        // Those of a group run in one program.
+        let mut groups = vec![uses.to_vec()];
+        while !self.host.is_stopped()
+            && let Some(mut group) = groups.pop()
+        {
+            group.retain(|one| {
+                let error = failures.get(&one.call);
+                results.extend(error.map(|error| (*one, Err(Some(error.clone())))));
+                error.is_none()
+            });
+            if group.is_empty() {
+                continue;
+            }
+            match self.program_for(db, &group, &failures) {
+                Ok((calls, program)) => {
+                    let answers = self.answers(db, &calls, &program, &group);
+                    let answers = answers.into_iter().map(|answer| answer.map_err(Some));
+                    results.extend(group.into_iter().zip(answers));
                 }
-                match self.build(db, uses[0], &calls) {
-                    Ok(program) => {
-                        let program = Rc::new(program);
-                        let kept = (calls.clone(), Rc::clone(&program));
-                        self.programs.insert(key, kept);
-                        break (Some(program), calls);
+                // The rest can be built without them.
+                Err(BuildError::Calls(errors)) => {
+                    failures.extend(errors);
+                    groups.push(group);
+                }
+                // The program of each macro alone can still be built.
+                Err(BuildError::Host(_))
+                    if group.iter().any(|one| one.call.path != group[0].call.path) =>
+                {
+                    let mut by_macro: BTreeMap<&str, Vec<&'u Use>> = BTreeMap::new();
+                    for one in group {
+                        by_macro.entry(&one.call.path).or_default().push(one);
                     }
-                    // The rest can be built without them.
-                    Err(BuildError::Calls(errors)) => {
-                        for (index, error) in errors {
-                            failures.insert(calls[index].clone(), error);
-                        }
-                    }
-                    // The program of each macro alone can still be built.
-                    Err(BuildError::Host(_)) if names.len() > 1 => {
-                        let mut results = BTreeMap::new();
-                        for name in &names {
-                            let own: Vec<&Use> = (uses.iter().copied())
-                                .filter(|one| one.call.path == *name)
-                                .collect();
-                            results
-                                .insert(*name, self.run_macros_of(db, package, &own).into_iter());
-                        }
-                        return (uses.iter())
-                            .map(|one| {
-                                results
-                                    .get_mut(one.call.path.as_str())
-                                    .and_then(Iterator::next)
-                            })
-                            .map(|result| result.unwrap_or(Err(None)))
-                            .collect();
-                    }
-                    Err(BuildError::Host(message)) => {
-                        let mut message = Some(message);
-                        return uses.iter().map(|_| Err(message.take())).collect();
-                    }
-                    Err(BuildError::Other(message)) => {
-                        self.broken.insert(package);
-                        let mut message = Some(message);
-                        return uses.iter().map(|_| Err(message.take())).collect();
-                    }
+                    groups.extend(by_macro.into_values());
+                }
+                // An error of all of them is reported at the first.
+                Err(BuildError::Host(message) | BuildError::Other(message)) => {
+                    let mut message = Some(message);
+                    results.extend(group.into_iter().map(|one| (one, Err(message.take()))));
                 }
             }
-        };
-        let requests: Vec<Request<'_>> = uses
-            .iter()
-            .filter_map(|one| {
-                Some(Request {
-                    call: calls.binary_search(&one.call).ok()?,
-                    item: &one.item,
-                })
-            })
-            .collect();
-        let mut answers = program
-            .map(|program| {
-                // A path in a macro starts at the package that uses it, wherever the
-                // command or the editor was started.
-                let folder = db.root_directory(uses[0].file.source_root(db));
-                self.answers(&program, folder, &requests)
-            })
-            .unwrap_or_default()
-            .into_iter();
-        uses.iter()
-            .map(|one| match failures.get(&one.call) {
-                Some(error) => Err(Some(error.clone())),
-                None => (answers.next())
-                    .unwrap_or_else(|| unreachable!("each has an answer"))
-                    .map_err(Some),
-            })
-            .collect()
+        }
+        results.sort_by_key(|(one, _)| uses.iter().position(|other| std::ptr::eq(*other, *one)));
+        results
     }
 
-    /// The answer of `program` to each of `requests`.
+    /// A program that can run `uses`, and what it can call: the last one of their set,
+    /// or a new one for all of their calls that are not in `failures`.
+    fn program_for(
+        &mut self,
+        db: &mut ProjectDatabase,
+        uses: &[&Use],
+        failures: &BTreeMap<Call, String>,
+    ) -> Result<CallsAndProgram<H>, BuildError> {
+        let set = uses[0].set;
+        if let Some(last) = self.programs.get(&set)
+            && uses.iter().all(|one| last.0.contains(&one.call))
+        {
+            return Ok(last.clone());
+        }
+        let calls: BTreeSet<&Call> = (uses.iter())
+            .flat_map(|one| std::iter::once(&one.call).chain(&one.later))
+            .filter(|call| !failures.contains_key(*call))
+            .collect();
+        let calls: Vec<Call> = calls.into_iter().cloned().collect();
+        let program = Rc::new(self.build(db, uses[0], &calls)?);
+        self.programs.insert(set, (calls.clone(), program.clone()));
+        Ok((calls, program))
+    }
+
+    /// What `program`, which can call `calls`, answers to each of `uses`.
     fn answers(
         &mut self,
+        db: &ProjectDatabase,
+        calls: &[Call],
         program: &H::Program,
-        folder: &Path,
-        requests: &[Request<'_>],
+        uses: &[&Use],
     ) -> Vec<Answer> {
+        let requests: Vec<Request<'_>> = (uses.iter())
+            .map(|one| Request {
+                call: (calls.binary_search(&one.call))
+                    .unwrap_or_else(|_| unreachable!("the program has every call")),
+                item: &one.item,
+            })
+            .collect();
+        // A path in a macro starts at the package that uses it, wherever the command or
+        // the editor was started.
+        let folder = db.root_directory(uses[0].file.source_root(db));
         let mut all = Vec::new();
         while all.len() < requests.len() {
             let rest = &requests[all.len()..];
             let input = serde_json::to_string(rest)
                 .unwrap_or_else(|_| unreachable!("it has only text and numbers"));
             let error = match self.host.run(program, folder, &input) {
-                Ok(Answers::Each(answers)) if answers.len() == rest.len() => {
+                Ok(Answers {
+                    answers,
+                    error: None,
+                }) if answers.len() == rest.len() => {
                     all.extend(answers);
                     break;
                 }
                 // Those after it have not run yet.
-                Ok(Answers::Stopped { answers, error }) if answers.len() < rest.len() => {
+                Ok(Answers {
+                    answers,
+                    error: Some(error),
+                }) if answers.len() < rest.len() => {
                     all.extend(answers);
                     all.push(Err(error));
                     continue;
                 }
-                Ok(Answers::Each(_) | Answers::Stopped { .. }) => {
-                    "its answer is broken".to_string()
-                }
-                Ok(Answers::All { error }) | Err(error) => error,
+                Ok(_) => "its answer is broken".to_string(),
+                Err(error) => error,
             };
             all.resize_with(requests.len(), || Err(error.clone()));
         }
         all
     }
 
-    /// The program for `calls` of macros of `package`.
+    /// The program for `calls` of macros of the set of `one`.
     fn build(
         &mut self,
         db: &mut ProjectDatabase,
         one: &Use,
         calls: &[Call],
     ) -> Result<H::Program, BuildError> {
+        let package = one.set.0;
         let user = one.file.source_root(db);
-        let mut texts = Cow::Borrowed(&self.macros_with(one).texts);
-        if is_served_from_interface(db, one.package) {
+        let mut texts = Cow::Borrowed(&self.macros[&one.set].texts);
+        if is_served_from_interface(db, package) {
             // It has no files, so the package that uses it gets the entry point.
             let files = user.files(db).iter();
             texts = Cow::Owned(files.map(|file| (*file, String::new())).collect());
@@ -745,9 +716,12 @@ impl<H: Host> Expander<'_, H> {
         for (file, text) in &*texts {
             set_text(db, *file, text);
         }
-        let result = self.build_from(db, one.package, user, calls);
+        let result = self.build_from(db, package, user, calls);
         for file in files {
             set_text(db, file, self.texts[&file].text());
+        }
+        if matches!(result, Err(BuildError::Other(_))) {
+            self.broken.insert(package);
         }
         result
     }
@@ -761,55 +735,48 @@ impl<H: Host> Expander<'_, H> {
         calls: &[Call],
     ) -> Result<H::Program, BuildError> {
         let other = |error: &dyn std::fmt::Display| BuildError::Other(error.to_string());
-        let Some(entry) = self.host.entry(db, package) else {
-            let (driver, name) = if is_served_from_interface(db, package) {
-                let edges = edge_table(db, user);
-                let edge = edges.iter().find(|(_, root)| *root == package);
-                let (name, _) = edge.unwrap_or_else(|| unreachable!("`user` names it"));
-                (user, name.clone())
-            } else {
-                (package, Name::new("root"))
-            };
-            let (text, ranges) = run::entry_point(name.as_str(), calls);
-            let mut path = db.root_directory(driver).join("_macros.baml");
+        let entry = self.host.entry(db, package);
+        let (driver, path, name) = if let Some(entry) = &entry {
+            let name = Name::new(PACKAGE);
+            let spec = SourceRootSpec::new(entry.folder.clone(), SourceRootKind::Workspace)
+                .depending_on(vec![Dependency {
+                    name: name.clone(),
+                    root: package,
+                }]);
+            let driver = db.add_source_root(spec).map_err(|error| other(&error))?;
+            (driver, entry.folder.join("main.baml"), name)
+        } else {
+            let mut path = db.root_directory(user).join("_macros.baml");
             while db.get_file(&path).is_some() {
                 path.set_extension("_.baml");
             }
-            let file = db
-                .add_or_update_file_in(driver, &path, &text)
-                .map_err(|error| other(&error))?;
-            let result = self.compile(db, package, driver, file, &ranges);
-            db.remove_file(&path);
-            return result;
+            (user, path, name_in(db, user, package))
         };
-        let (mut text, ranges) = run::entry_point(PACKAGE, calls);
-        text.push_str(&entry.code);
-        let path = entry.folder.join("main.baml");
-        let root = db
-            .add_source_root(SourceRootSpec {
-                dependencies: vec![Dependency {
-                    name: Name::new(PACKAGE),
-                    root: package,
-                }],
-                ..SourceRootSpec::new(entry.folder, SourceRootKind::Workspace)
-            })
-            .map_err(|error| other(&error))?;
+        let (mut text, ranges) = run::entry_point(name.as_str(), calls);
+        if let Some(entry) = &entry {
+            text.push_str(&entry.code);
+        }
         let result = db
-            .add_or_update_file_in(root, &path, &text)
+            .add_or_update_file_in(driver, &path, &text)
             .map_err(|error| other(&error))
-            .and_then(|file| self.compile(db, package, root, file, &ranges));
-        db.remove_source_root(root);
+            .and_then(|file| self.compile(db, package, driver, file, calls, &ranges));
+        if entry.is_some() {
+            db.remove_source_root(driver);
+        } else {
+            db.remove_file(&path);
+        }
         result
     }
 
     /// Compiles the program for the macros of `package` with its entry point in
-    /// `driver`, where the calls are at `ranges` of `driver_file`.
+    /// `driver`, where `calls` are at `ranges` of `driver_file`.
     fn compile(
         &mut self,
         db: &ProjectDatabase,
         package: SourceRoot,
         driver: SourceRoot,
         driver_file: SourceFile,
+        calls: &[Call],
         ranges: &[Range<usize>],
     ) -> Result<H::Program, BuildError> {
         let world: Vec<SourceFile> = (world_files(db, driver).iter().copied())
@@ -826,39 +793,35 @@ impl<H: Host> Expander<'_, H> {
             let mut messages: BTreeMap<usize, Vec<String>> = BTreeMap::new();
             for error in refused.errors() {
                 let message = error.message_with_primary_label().into_owned();
-                let Some(span) = error.primary_span() else {
+                let place = error.primary_span().and_then(|span| {
+                    let file = (world.iter()).find(|file| file.file_id(db) == span.file_id)?;
+                    Some((*file, usize::from(span.range.start())))
+                });
+                let Some((file, at)) = place else {
                     return BuildError::Other(message);
                 };
-                let is_in = |file: &&SourceFile| file.file_id(db) == span.file_id;
-                let at = usize::from(span.range.start());
-                match world.iter().find(is_in) {
-                    Some(file) if *file == driver_file => {
-                        match ranges.iter().position(|range| range.contains(&at)) {
-                            Some(call) => messages
-                                .entry(call)
-                                .or_default()
-                                .push(message_at_use(error.id, message)),
-                            None => return BuildError::Other(message),
-                        }
-                    }
-                    Some(file) => {
-                        let root = file.source_root(db);
-                        let owner = (root.self_name(db).filter(|_| root != package)).map_or_else(
-                            || "its package".to_string(),
-                            |name| format!("the package `{name}`"),
-                        );
-                        let path = file.path(db);
-                        let line = file.text(db)[..at].matches('\n').count() + 1;
-                        return BuildError::Other(format!(
-                            "{owner} has an error in `{path}`, line {line}: {message}"
-                        ));
-                    }
-                    None => return BuildError::Other(message),
+                if file == driver_file {
+                    let Some(call) = ranges.iter().position(|range| range.contains(&at)) else {
+                        return BuildError::Other(message);
+                    };
+                    let messages = messages.entry(call).or_default();
+                    messages.push(message_at_use(error.id, message));
+                    continue;
                 }
+                let root = file.source_root(db);
+                let owner = (root.self_name(db).filter(|_| root != package)).map_or_else(
+                    || "its package".to_string(),
+                    |name| format!("the package `{name}`"),
+                );
+                let path = file.path(db);
+                let line = file.text(db)[..at].matches('\n').count() + 1;
+                return BuildError::Other(format!(
+                    "{owner} has an error in `{path}`, line {line}: {message}"
+                ));
             }
             BuildError::Calls(
                 (messages.into_iter())
-                    .map(|(call, messages)| (call, messages.join("; ")))
+                    .map(|(call, messages)| (calls[call].clone(), messages.join("; ")))
                     .collect(),
             )
         })?;
@@ -867,6 +830,18 @@ impl<H: Host> Expander<'_, H> {
             .build(db, driver, &checked, &key)
             .map_err(BuildError::Host)
     }
+}
+
+/// What `package` is called in `user`, which is that or depends on it.
+fn name_in(db: &ProjectDatabase, user: SourceRoot, package: SourceRoot) -> Name {
+    if user == package {
+        return Name::new("root");
+    }
+    let edge = edge_table(db, user)
+        .iter()
+        .find(|(_, root)| *root == package);
+    let (name, _) = edge.unwrap_or_else(|| unreachable!("`user` names it"));
+    name.clone()
 }
 
 /// A name for the program that `files` make with the packages that are mounted. Two

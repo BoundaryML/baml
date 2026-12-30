@@ -9,7 +9,7 @@ use std::path::Path;
 
 use baml_db::{
     CheckedWorld, OptLevel, ProjectDatabase, SourceRoot,
-    dynamic::{CompiledDynamicPackage, DynamicLinker, DynamicPackage},
+    dynamic::{CompiledDynamicPackage, DynamicMounts, DynamicPackage, link_dynamic_package},
     unit::UnitDiagnostic,
 };
 use baml_type::dynamic_compile::{
@@ -18,7 +18,7 @@ use baml_type::dynamic_compile::{
 
 use crate::{
     Host,
-    run::{Answers, Entry},
+    run::{Answers, Entry, read_answers},
     tree,
 };
 
@@ -42,9 +42,9 @@ fn compile<S>(
     emit: &dyn Fn(CompiledDynamicPackage) -> Result<S, Vec<UnitDiagnostic>>,
 ) -> Result<CompilerResponse<S>, Vec<UnitDiagnostic>> {
     let mut package = DynamicPackage::load(request)?;
-    let (db, linker) = package.parts();
+    let (db, mounts) = package.parts();
     let mut replay = Replay {
-        linker,
+        mounts,
         emit,
         runs: &request.macros,
         step: None,
@@ -59,7 +59,7 @@ fn compile<S>(
 
 /// Runs macros by looking up what they returned.
 struct Replay<'a, S> {
-    linker: DynamicLinker<'a>,
+    mounts: DynamicMounts<'a>,
     emit: &'a dyn Fn(CompiledDynamicPackage) -> Result<S, Vec<UnitDiagnostic>>,
     runs: &'a MacroRuns,
     /// The first run without an answer.
@@ -93,10 +93,8 @@ impl<S> Host for Replay<'_, S> {
         world: &CheckedWorld<'_>,
         key: &str,
     ) -> Result<Program, String> {
-        let package = self
-            .linker
-            // It runs once.
-            .link(db, package, world, OptLevel::Zero)
+        // It runs once.
+        let package = link_dynamic_package(self.mounts, db, package, world, OptLevel::Zero)
             .map_err(|errors| message(&errors))?;
         Ok(Program {
             key: key.to_string(),
@@ -112,7 +110,11 @@ impl<S> Host for Replay<'_, S> {
     ) -> Result<Answers, String> {
         let asked = format!("{}{requests}", program.key);
         if let Some((_, answer)) = (self.runs.answers.iter()).find(|(other, _)| *other == asked) {
-            return Answers::read(answer);
+            let answers = read_answers(answer)?;
+            return Ok(Answers {
+                answers,
+                error: None,
+            });
         }
         let package = (self.emit)(program.package.clone()).map_err(|errors| message(&errors))?;
         self.step = Some(MacroStep {

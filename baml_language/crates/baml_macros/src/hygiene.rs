@@ -45,6 +45,9 @@ struct Use {
     quoted: Quoted,
 }
 
+/// What stands for a name, and the quote that this is from.
+type Replacement = (TextRange, String, Option<Quoted>);
+
 /// The variables that quoted code declares, first.
 pub(crate) fn mark_variables(text: &mut FileText) {
     let tree = baml_parser::parse(text.text()).tree;
@@ -93,22 +96,19 @@ pub(crate) fn mark_variables(text: &mut FileText) {
     }
     for used in uses(text, &tree) {
         let name = used.path[0].as_str();
-        let is_declared = declared
-            .get(&(used.quoted.run, name))
-            .is_some_and(|is_type| *is_type || !used.is_type);
-        if is_declared {
-            let new = marked_variable(name, used.quoted.run);
-            edits.push((used.range, used.spelled(&new), Some(used.quoted.clone())));
+        let is_type = declared.get(&(used.quoted.run, name));
+        if is_type.is_some_and(|is_type| *is_type || !used.is_type) {
+            edits.push(used.replaced_by(&marked_variable(name, used.quoted.run)));
         }
     }
-    edits.extend(self_types(text, &tree).map(|(range, class)| (range, class, None)));
+    edits.extend(self_types(text, &tree));
     apply(text, edits);
 }
 
 /// Each `Self` in a method body that a quote made, and the class it stands for. It
 /// can be the return type of the method, which is spliced, and the body of a method
 /// of a class cannot name that.
-fn self_types(text: &FileText, tree: &FileTree) -> impl Iterator<Item = (TextRange, String)> {
+fn self_types(text: &FileText, tree: &FileTree) -> Vec<Replacement> {
     let reader = Reader::new(tree);
     let mut found = Vec::new();
     for class in tree.arenas().ids::<syntax::ClassDef>() {
@@ -138,10 +138,10 @@ fn self_types(text: &FileText, tree: &FileTree) -> impl Iterator<Item = (TextRan
                 .filter(|node| matches!(node, AnyId::PathType(_)))
                 .filter_map(|node| path_of(tree, node))
                 .filter(|path| path.len() == 1 && path[0].0.as_str() == "Self");
-            found.extend(names.map(|path| (path[0].1, spelled.clone())));
+            found.extend(names.map(|path| (path[0].1, spelled.clone(), None)));
         }
     }
-    found.into_iter()
+    found
 }
 
 /// Every other name in quoted code. The database has the text that
@@ -168,9 +168,7 @@ pub(crate) fn resolve_names(db: &ProjectDatabase, text: &mut FileText) {
             continue;
         }
         match resolve(db, text.file, &types, &used) {
-            Ok(Some(new)) => {
-                edits.push((used.range, used.spelled(&new), Some(used.quoted.clone())));
-            }
+            Ok(Some(new)) => edits.push(used.replaced_by(&new)),
             Ok(None) => {}
             Err(message) => {
                 text.fail(
@@ -208,8 +206,9 @@ fn resolve(
     };
     let is_here = |name: &Name| here.declares(db, name, used.is_type);
     let is_captured = |name: &Name| is_variable(name) || type_named(name.as_str()).is_some();
+    let is_hidden = |name: &Name| is_captured(name) || is_here(name);
     let edge_to =
-        |to: SourceRoot| edge_to(db, here.root, to, |edge| is_captured(edge) || is_here(edge));
+        |to: SourceRoot| edge_to(db, here.root, to, is_hidden).map(|edge| edge.to_string());
 
     let written = &used.path[0];
     // `T` of a `function f<T>` that the quote itself makes.
@@ -234,41 +233,34 @@ fn resolve(
         return Ok(None);
     }
     let same_package = here.root == there.root;
-    let there_named = || path_package(db, there.root, &first).filter(|_| !is_alone);
 
     if first.as_str() == "root" && !is_alone {
         return if same_package {
             Ok(None)
         } else {
-            edge_to(there.root).map(|edge| Some(edge.to_string()))
+            edge_to(there.root).map(Some)
         };
     }
-    let whole = |package: &Name| {
-        let path: Vec<&str> = std::iter::once(package)
-            .chain(&there.namespace)
-            .chain([&first])
-            .map(Name::as_str)
-            .collect();
+    let whole = |package: &str| {
+        let path = there.namespace.iter().chain([&first]).map(Name::as_str);
+        let path: Vec<&str> = std::iter::once(package).chain(path).collect();
         path.join(".")
     };
     if there.declares(db, &first, used.is_type) {
         // Whole, so that nothing that another macro adds later can hide it.
-        let package = if same_package {
-            Name::new("root")
+        return Ok(Some(if same_package {
+            whole("root")
         } else {
-            edge_to(there.root)?
-        };
-        return Ok(Some(whole(&package)));
+            whole(&edge_to(there.root)?)
+        }));
     }
-    if let Some(package) = there_named() {
+    if !is_alone && let Some(package) = path_package(db, there.root, &first) {
         // `baml` and the like are in every package without an edge.
-        let is_same = path_package(db, here.root, &first) == Some(package)
-            && !is_captured(&first)
-            && !is_here(&first);
+        let is_same = path_package(db, here.root, &first) == Some(package) && !is_hidden(&first);
         return if is_same {
             Ok(None)
         } else {
-            edge_to(package).map(|edge| Some(edge.to_string()))
+            edge_to(package).map(Some)
         };
     }
     if first != *written {
@@ -285,7 +277,7 @@ fn resolve(
     if same_package {
         // Another macro can still make it. If none does, this is the unknown name.
         let is_special = first.as_str().starts_with("__") || first.as_str() == "Self";
-        return Ok((is_alone && here != *there && !is_special).then(|| whole(&Name::new("root"))));
+        return Ok((is_alone && here != *there && !is_special).then(|| whole("root")));
     }
     if is_here(&first) {
         return Err(format!(
@@ -449,17 +441,18 @@ fn uses(text: &FileText, tree: &FileTree) -> Vec<Use> {
 }
 
 impl Use {
-    /// The code that stands for the name when it is called `new`.
-    fn spelled(&self, new: &str) -> String {
-        if self.shorthand {
+    /// The edit that calls it `new`.
+    fn replaced_by(&self, new: &str) -> Replacement {
+        let new = if self.shorthand {
             format!("{}: {new}", self.path[0])
         } else {
             new.to_string()
-        }
+        };
+        (self.range, new, Some(self.quoted.clone()))
     }
 }
 
-fn apply(text: &mut FileText, mut edits: Vec<(TextRange, String, Option<Quoted>)>) {
+fn apply(text: &mut FileText, mut edits: Vec<Replacement>) {
     edits.sort_by_key(|(range, ..)| range.start());
     edits.dedup_by_key(|(range, ..)| range.start());
     let edits = edits

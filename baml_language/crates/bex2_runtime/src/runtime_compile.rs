@@ -727,8 +727,7 @@ mod host_platform {
 /// The payload of a `reflect.CompileArtifact`: the compiled [`Scion`] and the
 /// exact live `PackageObject` mount pins it was compiled against.
 struct Artifact {
-    /// `None` when the program of `macro_step` is loaded.
-    scion: Option<Scion>,
+    scion: Scion,
     /// The macros to run before the package can be compiled: the name of the
     /// program, which is `scion`, and its argument.
     macro_step: Option<[String; 2]>,
@@ -1018,10 +1017,8 @@ fn compile_job(
         macros,
     });
     let (scion, macro_step) = match ask_compiler(w, hooks, &request) {
-        ScionCompileResponse::Ok(scion) => (Some(*scion), None),
-        ScionCompileResponse::Macros(step) => {
-            (Some(*step.package), Some([step.program, step.requests]))
-        }
+        ScionCompileResponse::Ok(scion) => (*scion, None),
+        ScionCompileResponse::Macros(step) => (*step.package, Some([step.program, step.requests])),
         ScionCompileResponse::Err(diags) => {
             return Err(diags.into_iter().map(Into::into).collect());
         }
@@ -1198,8 +1195,7 @@ impl Drop for Shared {
 
 struct FinishOp {
     phase: Phase,
-    scion: Scion,
-    mounts: Vec<(String, ThinPtr<PackageObject>)>,
+    artifact: Artifact,
     shared: Arc<Mutex<Shared>>,
     package: Option<ThinPtr<PackageObject>>,
     package_id: u32,
@@ -1222,19 +1218,15 @@ pub unsafe extern "C" fn reflect_package_finish(
     let Some(pins) = pins else {
         return ptr::null_mut();
     };
-    let Some(Artifact {
-        scion: Some(scion),
-        mounts,
-        ..
-    }) = take_artifact(artifact_val)
-    else {
+    let Some(artifact) = take_artifact(artifact_val) else {
         throw_invalid_argument(
             w,
             "reflect.Package._finish: the artifact is not a CompileArtifact or was already used",
         );
         return ptr::null_mut();
     };
-    let mut expected: Vec<(String, u64)> = mounts
+    let mut expected: Vec<(String, u64)> = artifact
+        .mounts
         .iter()
         .map(|(a, p)| (a.clone(), pkg_ptr_id(*p)))
         .collect();
@@ -1254,8 +1246,7 @@ pub unsafe extern "C" fn reflect_package_finish(
     }
     let op = Box::new(FinishOp {
         phase: Phase::Start,
-        scion,
-        mounts,
+        artifact,
         shared: Arc::new(Mutex::new(Shared::default())),
         package: None,
         package_id: 0,
@@ -1405,15 +1396,16 @@ unsafe extern "C" fn finish_poll(
         match op.phase {
             Phase::Start => {
                 let direct_mounts: Vec<(String, ThinPtr<Object>)> = op
+                    .artifact
                     .mounts
                     .iter()
                     .map(|(alias, pkg)| (alias.clone(), unsafe { pkg.cast::<Object>() }))
                     .collect();
 
-                match &op.scion.code {
+                match &op.artifact.scion.code {
                     ScionCode::Native { .. } => {
                         let prepared = match unsafe {
-                            prepare_scion(w, &op.scion, &direct_mounts, None)
+                            prepare_scion(w, &op.artifact.scion, &direct_mounts, None)
                         } {
                             Ok(p) => p,
                             Err(e) => {
@@ -1441,7 +1433,12 @@ unsafe extern "C" fn finish_poll(
                             reserve_wasm_scion_code(&host, &committed, table_len, site_table)
                         };
                         let prepared = match unsafe {
-                            prepare_scion(w, &op.scion, &direct_mounts, Some(&mut reserve_cb))
+                            prepare_scion(
+                                w,
+                                &op.artifact.scion,
+                                &direct_mounts,
+                                Some(&mut reserve_cb),
+                            )
                         } {
                             Ok(p) => p,
                             Err(e) => {

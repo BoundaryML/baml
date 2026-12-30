@@ -106,25 +106,20 @@ pub unsafe extern "C" fn baml_compiler_compile(
 
 #[cfg(test)]
 mod tests {
-    use bex2_abi::{
-        CompilerRequest, DynamicCompileRequest, MacroRuns, MountedPackageNode, ScionCode,
-        ScionCompileResponse,
-    };
+    use baml_db::dynamic::testing::{request, request_mounting};
+    use bex2_abi::{CompilerRequest, ScionCode, ScionCompileResponse};
 
     use super::compile_scion;
 
     #[test]
     fn compiles_standalone_package_to_valid_wasm_scion() {
-        let req = CompilerRequest::Compile(DynamicCompileRequest {
-            package_name: "dyn_test".to_owned(),
-            files: vec![(
-                "main.baml".to_owned(),
-                "function add(a: int, b: int) -> int { return a + b; }".to_owned(),
+        let req = CompilerRequest::Compile(request(
+            "dyn_test",
+            &[(
+                "main.baml",
+                "function add(a: int, b: int) -> int { return a + b; }",
             )],
-            nodes: baml_db::dynamic::language_nodes(1),
-            direct_mounts: Vec::new(),
-            macros: MacroRuns::default(),
-        });
+        ));
         let resp = compile_scion(&req);
         let ScionCompileResponse::Ok(scion) = resp else {
             panic!("expected Ok(Scion), got {resp:?}");
@@ -146,17 +141,13 @@ mod tests {
 
     #[test]
     fn preserves_compiler_warnings_in_wasm_scion() {
-        let req = CompilerRequest::Compile(DynamicCompileRequest {
-            package_name: "dyn_warn_test".to_owned(),
-            files: vec![(
-                "main.baml".to_owned(),
-                r#"function main() -> string { if (true) { "taken" } else { "unreachable" } }"#
-                    .to_owned(),
+        let req = CompilerRequest::Compile(request(
+            "dyn_warn_test",
+            &[(
+                "main.baml",
+                r#"function main() -> string { if (true) { "taken" } else { "unreachable" } }"#,
             )],
-            nodes: baml_db::dynamic::language_nodes(1),
-            direct_mounts: Vec::new(),
-            macros: MacroRuns::default(),
-        });
+        ));
         let resp = compile_scion(&req);
         let ScionCompileResponse::Ok(scion) = resp else {
             panic!("expected Ok(Scion), got {resp:?}");
@@ -172,41 +163,30 @@ mod tests {
 
     #[test]
     fn code_links_to_the_macro_of_a_mounted_package() {
-        let nodes = baml_db::dynamic::language_nodes(1);
-        let tools_id = 1 + nodes.len() as u64;
-        let mut request = DynamicCompileRequest {
-            package_name: "tools".to_owned(),
-            files: vec![(
-                "main.baml".to_owned(),
-                "macro function logged(f: ast.Function) -> ast.Item[] { [f] }".to_owned(),
+        let tools = request(
+            "tools",
+            &[(
+                "main.baml",
+                "macro function logged(f: ast.Function) -> ast.Item[] { [f] }",
             )],
-            nodes,
-            direct_mounts: Vec::new(),
-            macros: MacroRuns::default(),
-        };
-        let texts = |request: &DynamicCompileRequest| {
-            let resp = compile_scion(&CompilerRequest::Compile(request.clone()));
+        );
+        let app = request_mounting(
+            "tools",
+            &tools,
+            "app",
+            &[(
+                "main.baml",
+                "function run(f: ast.Function) -> int { tools.logged(f).length() }",
+            )],
+        );
+        // The package lists its macro by name, too.
+        for request in [tools, app] {
+            let resp = compile_scion(&CompilerRequest::Compile(request));
             let ScionCompileResponse::Ok(scion) = resp else {
                 panic!("expected Ok scion, got {resp:?}");
             };
-            scion.image.contents.texts
-        };
-        // The package lists its macro by name.
-        assert!(texts(&request).contains(&"logged".to_owned()));
-
-        let tools = baml_db::dynamic::compile_dynamic_package(&request, baml_db::OptLevel::One)
-            .expect("tools compiles");
-        request.nodes.push(MountedPackageNode {
-            id: tools_id,
-            name: "tools".to_owned(),
-            lang_name: None,
-            interface_bytes: tools.surface_bytes,
-            edges: Vec::new(),
-        });
-        request.package_name = "app".to_owned();
-        request.files[0].1 =
-            "function run(f: ast.Function) -> int { tools.logged(f).length() }".to_owned();
-        request.direct_mounts = vec![("tools".to_owned(), tools_id)];
-        assert!(texts(&request).contains(&"logged".to_owned()));
+            let texts = &scion.image.contents.texts;
+            assert!(texts.contains(&"logged".to_owned()), "{texts:?}");
+        }
     }
 }

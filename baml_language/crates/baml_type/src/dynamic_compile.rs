@@ -53,7 +53,7 @@ pub struct MacroRuns {
 pub enum CompilerRequest {
     Compile(DynamicCompileRequest),
     /// The syntax tree of code that a macro looks into: a question of the
-    /// `ast` namespace, as JSON.
+    /// `ast` package, as JSON.
     Tree(String),
 }
 

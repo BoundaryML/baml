@@ -1333,12 +1333,12 @@ pub fn mounted_macros(
         .flat_map(|(namespace, functions)| functions.keys().map(move |name| (namespace, name)));
     let reexports = (interface.reexports.iter())
         .flat_map(|(namespace, names)| names.keys().map(move |name| (namespace, name)));
-    let is_macro = |(namespace, name): &(&Vec<Name>, &Name)| {
-        exported_function_row(db, package, namespace, name).is_some_and(ExportedFunction::is_macro)
-    };
-    let macros = own.chain(reexports).filter(is_macro);
     Some(
-        macros
+        own.chain(reexports)
+            .filter(|(namespace, name)| {
+                exported_function_row(db, package, namespace, name)
+                    .is_some_and(ExportedFunction::is_macro)
+            })
             .map(|(namespace, name)| (namespace.clone(), name.clone()))
             .collect(),
     )

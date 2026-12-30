@@ -223,13 +223,14 @@ impl<'t> Items<'t> {
         expr.with_span(span)
     }
 
-    /// A macro is an item, not a method.
-    fn reject_macro_method(&mut self, id: Id<FunctionDef>) {
+    /// A function in a class, interface or implementation, where a macro is refused.
+    fn method(&mut self, id: Id<FunctionDef>) -> Option<ast::FunctionDef> {
         if let Some(macro_kw) = self.v.node(id).macro_kw {
             self.diags.push(LoweringDiagnostic::MacroMethod {
                 span: self.v.token_range(macro_kw.idx),
             });
         }
+        self.function(id)
     }
 
     /// `quote { … }` constructs the type `name` only where it cannot be code.
@@ -746,8 +747,7 @@ impl<'t> Items<'t> {
                     &mut tag_ctx,
                 )),
                 AnyClassMember::Method(id) => {
-                    self.reject_macro_method(id);
-                    methods.extend(self.function(id));
+                    methods.extend(self.method(id));
                 }
                 AnyClassMember::Implements(id) => {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
@@ -927,8 +927,7 @@ impl<'t> Items<'t> {
                 }
                 AnyInterfaceMember::Method(id) => {
                     self.reject_bodiless_member(id, "an interface");
-                    self.reject_macro_method(id);
-                    default_methods.extend(self.function(id));
+                    default_methods.extend(self.method(id));
                 }
                 AnyInterfaceMember::Bogus(_) => {}
             }
@@ -1059,8 +1058,7 @@ impl<'t> Items<'t> {
                 }
                 AnyImplMember::Method(id) => {
                     self.reject_bodiless_member(id, "an `implement` or `implements` block");
-                    self.reject_macro_method(id);
-                    methods.extend(self.function(id));
+                    methods.extend(self.method(id));
                 }
                 AnyImplMember::Bogus(_) => {}
             }

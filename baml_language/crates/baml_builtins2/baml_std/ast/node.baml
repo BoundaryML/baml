@@ -282,27 +282,27 @@ class Node {
     /// The code as an expression, for what takes one.
     function to_expr(self) -> Expr throws never {
         Expr {
-            _pieces: _pieces_of(self),
+            _source: _source_of(self),
         }
     }
 
     /// The code as a type, for what takes one.
     function to_type(self) -> Type throws never {
         Type {
-            _pieces: _pieces_of(self),
+            _source: _source_of(self),
         }
     }
 
     /// The code as a block: itself, or a block around it.
     function to_block(self) -> Block throws never {
         Block {
-            _pieces: _pieces_of(_in_braces(self)),
+            _source: _source_of(_in_braces(self)),
         }
     }
 
     implements baml.ToString {
         function to_string(self) -> string throws never {
-            _shown(_pieces_of(self))
+            _source_of(self).to_string()
         }
     }
 }
@@ -320,17 +320,15 @@ function _find(n: Node, kind: Kind, skip: Kind[], found: Node[]) -> void throws 
 }
 
 /// (internal)
-function _pieces_of(n: Node) -> _Piece[] throws never {
+function _source_of(n: Node) -> _Source throws never {
     let out: _Piece[] = [];
     _write(n, out);
-    out
+    _Source { pieces: out }
 }
 
 /// (internal)
 function _write(n: Node, out: _Piece[]) -> void throws never {
-    for (let piece in n._pieces) {
-        out.push(piece);
-    }
+    _append(out, n._pieces);
     for (let part in n._parts) {
         _write(part, out);
     }
@@ -347,6 +345,14 @@ function _made(kind: Kind, part: Part?, text: string, parts: Node[]) -> Node thr
         _is_changed: true,
         _pieces: if (text == "") { [] } else { [_made_up(text)] },
         _parts: parts,
+    }
+}
+
+/// (internal) `name` as the first name of a path.
+function _head_of(name: Name) -> Node throws never {
+    Node {
+        ..._made("Name", "head", "", []),
+        _pieces: name._source.pieces,
     }
 }
 
@@ -409,23 +415,11 @@ function _node_for(code: Code, old: Node) -> Node throws never {
         let expr: Expr => expr.node(),
         let type: Type => type.node(),
         let name: Name => {
-            let head = Node {
-                ..._made("Name", "head", "", []),
-                _pieces: name._pieces,
-            };
-            if (old.kind == "Name" || old.kind == "DottedName") {
-                head
-            } else {
-                _made(
-                    if (old.kind == "PathType") {
-                        "PathType"
-                    } else {
-                        "PathExpr"
-                    },
-                    null,
-                    "",
-                    [head],
-                )
+            let head = _head_of(name);
+            match (old.kind) {
+                "Name" | "DottedName" => head,
+                "PathType" => _made("PathType", null, "", [head]),
+                _ => _made("PathExpr", null, "", [head]),
             }
         },
         let block: Block => {
@@ -438,7 +432,7 @@ function _node_for(code: Code, old: Node) -> Node throws never {
             } else {
                 Node {
                     ...node,
-                    _pieces: _statements(block),
+                    _pieces: _statements(block).pieces,
                     _parts: [],
                 }
             }
@@ -483,22 +477,26 @@ function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
 function _fitted(n: Node, old: Node) -> Node throws never {
     let is_line = old.is_line();
     let parentheses = _parentheses(n, old.part);
+    let in_parentheses = if (parentheses == null) {
+        n
+    } else {
+        _around(parentheses, "(", "inner", n, ")")
+    };
     let is_template = ["Token", "TemplateInterp", "TemplateFor", "TemplateIf"].includes(n.kind);
     let fitted = if (!is_template && ["parts", "then_parts"].includes(old.part ?? "")) {
-        let value = if (parentheses == null) {
-            n
-        } else {
-            _around(parentheses, "(", "inner", n, ")")
-        };
-        _around("TemplateInterp", "${", "tail", value, "}")
+        _around("TemplateInterp", "${", "tail", in_parentheses, "}")
     } else if (old.kind == "Name" && n.kind != "Name") {
         baml.sys.panic(
             `\`${n}\` cannot stand for the name \`${old}\`: replace all of the code that the name is in`,
         )
     } else if (!is_line && old.kind == "Block") {
         _in_braces(n)
-    } else if (old.part == "else_branch" && n.kind != "IfExpr" && n.kind != "IfLetExpr") {
-        _in_braces(n)
+    } else if (old.part == "else_branch") {
+        if (n.kind == "IfExpr" || n.kind == "IfLetExpr") {
+            n
+        } else {
+            _in_braces(n)
+        }
     } else if (old.part == "args" && (old.kind == "Arg" || old.kind == "Text") && n.kind != "Arg") {
         _made("Arg", null, "", [
             Node {
@@ -506,10 +504,10 @@ function _fitted(n: Node, old: Node) -> Node throws never {
                 part: "value",
             },
         ])
-    } else if (parentheses != null && old.part != "else_branch" && !(is_line && n.is_line())) {
-        _around(parentheses, "(", "inner", n, ")")
-    } else {
+    } else if (is_line && n.is_line()) {
         n
+    } else {
+        in_parentheses
     };
     Node {
         ...fitted,
@@ -597,8 +595,13 @@ function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
     out
 }
 
-/// (internal) A copy with other parts: `new` has them by the index of the old one.
-function _rebuilt(n: Node, new: map<int, Node[]>) -> Node throws never {
+/// (internal) A copy in which `change` says what stands for each part, or `n` itself
+/// when that is null, for no change, for all of them.
+function _with_parts<E>(n: Node, change: (Node) -> Node[]? throws E) -> Node throws E {
+    let changes: Node[]?[] = n._parts.map(change);
+    if (!changes.some((new) -> { new != null })) {
+        return n;
+    }
     let is_same_list = (a: Node, b: Node) -> bool throws never {
         a.part == b.part || a.is_line() && b.is_line()
     };
@@ -614,25 +617,20 @@ function _rebuilt(n: Node, new: map<int, Node[]>) -> Node throws never {
         let is_new = false;
         let parts: Node[] = [];
         for (let one in old) {
-            if (new.has(i)) {
+            let new = changes[i];
+            if (new != null) {
                 is_new = true;
-                for (let code in new[i]) {
-                    parts.push(code);
-                }
+                _append(parts, new);
             } else if (one.kind != "Text") {
                 parts.push(one);
             }
             i += 1;
         }
-        for (
-            let one in if (is_new) {
-                _list(n.kind, old, parts)
-            } else {
-                old
-            }
-        ) {
-            out.push(one);
-        }
+        _append(out, if (is_new) {
+            _list(n.kind, old, parts)
+        } else {
+            old
+        });
     }
     Node {
         ...n,
@@ -645,7 +643,7 @@ function _rebuilt(n: Node, new: map<int, Node[]>) -> Node throws never {
 function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, codes: Code[]) -> Node
     throws never
 {
-    let first = n._parts.find_index(is_old)
+    let first = n._parts.find(is_old)
         ?? baml.sys.panic(`\`${n}\` has no \`${part}\`: write all of it with a quote`);
     let old = n.children().filter(is_old);
     let ids = codes.map((code) -> {
@@ -654,12 +652,6 @@ function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, cod
             _ => 0,
         }
     });
-    let new: map<int, Node[]> = {};
-    for (let i = first; i < n._parts.length(); i += 1) {
-        if (is_old(n._parts[i])) {
-            new.set(i, []);
-        }
-    }
     let placed: Node[] = [];
     for (let i = 0; i < codes.length(); i += 1) {
         // Where it was, or the place of one that is gone, or a new place.
@@ -667,52 +659,48 @@ function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, cod
             ?? old.slice(i, i + 1).find((one) -> {
                 !ids.includes(one._id)
             })
-            ?? Node {
-                ...n._parts[first],
-                _id: 0,
+            ?? Node { ...first, _id: 0 };
+        if (at.is_line() && i == codes.length() - 1) {
+            at = Node {
+                ...at,
+                part: "tail",
             };
-        let is_value = at.is_line() && i == codes.length() - 1;
-        for (
-            let one in _placed(
-                codes[i],
-                if (is_value) {
-                    Node {
-                        ...at,
-                        part: "tail",
-                    }
-                } else {
-                    at
-                },
-                n.kind,
-            )
-        ) {
-            placed.push(one);
         }
+        _append(placed, _placed(codes[i], at, n.kind));
     }
-    new.set(first, placed);
-    _rebuilt(n, new)
+    // All of them stand for the first old one.
+    let is_placed = false;
+    _with_parts(n, (one) -> {
+        if (!is_old(one)) {
+            null
+        } else if (is_placed) {
+            []
+        } else {
+            is_placed = true;
+            placed
+        }
+    })
 }
 
 /// (internal) What `change` makes of `n`, which is in a node of the kind `owner`.
 function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, skip: Kind[]) -> Node[]
     throws E
 {
-    let inner = n;
-    if (!skip.includes(n.kind)) {
-        let new: map<int, Node[]> = {};
-        for (let i = 0; i < n._parts.length(); i += 1) {
-            let part = n._parts[i];
-            if (part.kind != "Text" && part.kind != "Token") {
-                let parts = _mapped(part, n.kind, change, skip);
-                if (parts.length() != 1 || parts[0]._is_changed) {
-                    new.set(i, parts);
-                }
+    let inner = if (skip.includes(n.kind)) {
+        n
+    } else {
+        _with_parts(n, (part) -> {
+            if (part.kind == "Text" || part.kind == "Token") {
+                return null;
             }
-        }
-        if (new.length() > 0) {
-            inner = _rebuilt(n, new);
-        }
-    }
+            let parts = _mapped(part, n.kind, change, skip);
+            if (parts.length() != 1 || parts[0]._is_changed) {
+                parts
+            } else {
+                null
+            }
+        })
+    };
     match (change(inner)) {
         null => {
             if (owner != null && _separator(owner, n.part) != null) {
@@ -758,10 +746,11 @@ function _declares(n: Node, name: Name) -> bool throws never {
 
 /// (internal) A name in a quote is not the one of the same text around it.
 function _is_name(n: Node?, name: Name) -> bool throws never {
-    if (n == null || _text(_pieces_of(n)) != _text(name._pieces)) {
+    if (n == null) {
         return false;
     }
-    _pieces_of(n)[0].file == name._pieces[0].file
+    let source = _source_of(n);
+    source == name._source && source.pieces[0].file == name._source.pieces[0].file
 }
 
 /// (internal)
@@ -771,32 +760,33 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
             `cannot rename \`${from}\` to \`${to}\`: \`${n}\` would mean something else`,
         )
     };
-    if (n.kind == "PathExpr") {
-        if (_is_name(n.get("head"), to)) {
-            fail();
-        }
-        return if (_is_name(n.get("head"), from)) {
-            n.with("head", to)
-        } else {
-            n
-        };
-    }
-    if (n.kind == "ObjectField" && n.get("value") == null && _is_name(n.get("key"), to)) {
+    let is_path = n.kind == "PathExpr";
+    // `Order { total }` is `Order { total: total }`.
+    let is_short_field = n.kind == "ObjectField" && n.get("value") == null;
+    let used: Node? = if (is_path) {
+        n.get("head")
+    } else if (is_short_field) {
+        n.get("key")
+    } else {
+        null
+    };
+    if (_is_name(used, to)) {
         fail();
     }
-    // `Order { total }` is `Order { total: total }`.
-    if (n.kind == "ObjectField" && n.get("value") == null && _is_name(n.get("key"), from)) {
-        let value = _made("PathExpr", "value", "", [
+    if (_is_name(used, from)) {
+        return if (is_path) {
+            n.with("head", to)
+        } else {
+            let value = _made("PathExpr", "value", "", [_head_of(to)]);
             Node {
-                ..._made("Name", "head", "", []),
-                _pieces: to._pieces,
-            },
-        ]);
-        return Node {
-            ...n,
-            _is_changed: true,
-            _parts: [...n._parts, _made("Text", null, ": ", []), value],
+                ...n,
+                _is_changed: true,
+                _parts: [...n._parts, _made("Text", null, ": ", []), value],
+            }
         };
+    }
+    if (is_path) {
+        return n;
     }
     let declaring: Part[] = ["pattern", "params", "binding", "trace", "header", "open"];
     let outside: Part[] = ["init", "scrutinee", "iter", "else_branch", "header", "open"];
@@ -820,27 +810,26 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
     ) {
         fail();
     }
-    let new: map<int, Node[]> = {};
-    for (let i = 0; i < n._parts.length(); i += 1) {
-        let part = n._parts[i];
+    let is_after = false;
+    _with_parts(n, (part) -> {
         let name = part.part ?? "body";
-        if (n.kind == "QuoteExpr" || name == "ctor" || is_declared && !outside.includes(name)) {
-            continue;
-        }
-        let renamed = _renamed(part, from, to);
-        if (renamed._is_changed) {
-            new.set(i, [renamed]);
+        if (
+            is_after
+                || n.kind == "QuoteExpr"
+                || name == "ctor"
+                || is_declared && !outside.includes(name)
+        ) {
+            return null;
         }
         // What comes after it is about that variable.
-        if (part.kind == "LetStmt" && _declares(part, from)) {
-            break;
+        is_after = part.kind == "LetStmt" && _declares(part, from);
+        let renamed = _renamed(part, from, to);
+        if (renamed._is_changed) {
+            [renamed]
+        } else {
+            null
         }
-    }
-    if (new.length() == 0) {
-        n
-    } else {
-        _rebuilt(n, new)
-    }
+    })
 }
 
 // ─── Asking the compiler ─────────────────────────────────────────────────────
@@ -870,11 +859,12 @@ class _Question {
 //rust:async
 rust function _reply(message: string) -> string? throws never
 
-/// (internal) The tree of `pieces`. The program of a macro has no parser: it asks
+/// (internal) The tree of `source`. The program of a macro has no parser: it asks
 /// a compiler.
-function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) -> Node
+function _ask(wanted: "a block" | "an expression" | "a type", source: _Source) -> Node
     throws never
 {
+    let pieces = source.pieces;
     let question = _Question {
         wanted: wanted,
         pieces: pieces,
@@ -890,7 +880,7 @@ function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) 
         _ => baml.sys.panic(`the compiler did not answer: ${e}`),
     };
     if let error: string = tree.error {
-        baml.sys.panic(`\`${_text(pieces)}\` is not ${wanted}: ${error}`);
+        baml.sys.panic(`\`${source.text()}\` is not ${wanted}: ${error}`);
     }
     // Two trees of the same code have the same numbers, which other trees do not
     // have. They are too small to overflow.
@@ -917,15 +907,7 @@ function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) 
     }
     for (let i = 0; i < tree.texts.length(); i += 1) {
         let piece = pieces[tree.places[3 * i + 1]];
-        nodes[tree.places[3 * i]]._pieces.push(_Piece {
-            ...piece,
-            text: tree.texts[i],
-            at: if (piece.at < 0) {
-                -1
-            } else {
-                piece.at + tree.places[3 * i + 2]
-            },
-        });
+        nodes[tree.places[3 * i]]._pieces.push(_cut(piece, tree.texts[i], tree.places[3 * i + 2]));
     }
     nodes[0]
 }

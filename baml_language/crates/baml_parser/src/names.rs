@@ -203,7 +203,7 @@ mod tests {
     fn refused_package_names() {
         assert_eq!(
             refused(Position::Package),
-            "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
+            "2v _ ai anthropic assert ast await aws baml break catch catch_all catch_all_panics \
              class claude_code codex continue defer else enum env extends false for function \
              google if implement in interface is let log match \
              my$auth my-auth null openai reflect requires return root sap self spawn \
@@ -246,7 +246,7 @@ mod tests {
     fn refused_dependency_names() {
         assert_eq!(
             refused(Position::Dependency),
-            "ai anthropic assert aws baml claude_code codex env google log openai \
+            "ai anthropic assert ast aws baml claude_code codex env google log openai \
              reflect root sap testing trace typesafeai user vercel"
         );
         assert_eq!(refused(Position::StdlibDependency), "env root");

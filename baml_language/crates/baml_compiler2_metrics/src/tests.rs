@@ -313,6 +313,7 @@ fn sizes_are_those_of_the_written_code() {
         written: written.to_string(),
         parts: vec![],
         failures: vec![],
+        has_unrun: false,
     };
     let offset = |at: usize| u32::try_from(at).unwrap().into();
     for (part, from) in parts {

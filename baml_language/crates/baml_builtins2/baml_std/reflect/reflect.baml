@@ -411,43 +411,6 @@ class InvalidArgumentError {
 /// program of macros to run (`Package._macro_step`).
 rust class CompileArtifact {}
 
-/// (internal) What `program` returns for `requests`.
-function _run_macros(program: Package | _MacroError, requests: string) -> string throws never {
-    let failed = match (program) {
-        let error: _MacroError => error,
-        let package: Package => {
-            {
-                let main = package
-                    .get_function<(string) -> string throws unknown>("root._baml_macro_main");
-                return main(requests);
-            } catch_all_panics (e) {
-                _ => _macro_error(e),
-            }
-        },
-    };
-    baml.json.stringify(failed) catch (e) {
-        _ => baml.sys.panic("text can be written as JSON"),
-    }
-}
-
-/// (internal) What `error`, which ended a program of macros, is to the compiler.
-function _macro_error(error: unknown) -> _MacroError throws never {
-    match (error) {
-        // It ended this program too.
-        let end: baml.panics.Exit => throw end,
-        baml.panics.Cancelled => ast._end_if_cancelled(),
-        _ => {},
-    }
-    _MacroError {
-        Err: ast._message(error),
-    }
-}
-
-/// (internal) What a run of macros returns when it fails as a whole.
-class _MacroError {
-    Err: string,
-}
-
 /// (internal) A value through which a package's tests are reached. The
 /// testing package depends on this one, not the other way round, so
 /// `Package.tests` asks the first entry of the package's test list.
@@ -507,14 +470,14 @@ class Package {
             let step: string[] = Package._macro_step(artifact) else {
                 return Package._finish(artifact, packages);
             };
-            // One that cannot start is its error.
-            let program = {
-                let started: Package | _MacroError = Package._finish(artifact, packages);
-                started
+            let answer = {
+                let main = Package._finish(artifact, packages)
+                    .get_function<(string) -> string throws unknown>("root._baml_macro_main");
+                main(step[1])
             } catch_all_panics (e) {
-                _ => _macro_error(e),
+                _ => ast._all_failed(e),
             };
-            answers.set(step[0] + step[1], _run_macros(program, step[1]));
+            answers.set(step[0] + step[1], answer);
         }
     }
 

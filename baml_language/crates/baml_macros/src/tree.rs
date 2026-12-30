@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::Piece;
 
-/// `_Question` of the `ast` namespace.
+/// `_Question` of the `ast` package.
 #[derive(Deserialize)]
 struct Question {
     wanted: Wanted,
@@ -30,7 +30,7 @@ enum Wanted {
     Type,
 }
 
-/// `_Tree` of the `ast` namespace, which says what the numbers are.
+/// `_Tree` of the `ast` package, which says what the numbers are.
 #[derive(Default, Serialize)]
 struct Tree {
     error: Option<String>,
@@ -41,7 +41,7 @@ struct Tree {
     places: Vec<usize>,
 }
 
-/// The `_Tree` of the `ast` namespace for a `_Question`, both as JSON.
+/// The `_Tree` of the `ast` package for a `_Question`, both as JSON.
 #[must_use]
 pub fn answer(question: &str) -> String {
     let tree = serde_json::from_str(question)
@@ -83,9 +83,7 @@ fn read(question: &Question) -> Result<Tree, String> {
     let root = if is_block {
         found
     } else {
-        let parts = Parts::of(tree, found);
-        parts
-            .out
+        Parts::of(tree, found)
             .iter()
             .find_map(|part| part.node)
             .ok_or("it is empty")?
@@ -101,18 +99,6 @@ fn read(question: &Question) -> Result<Tree, String> {
             Some(start)
         })
         .collect();
-    let add_text = |out: &mut Tree, node: usize, mut range: Range<usize>| {
-        while !range.is_empty() {
-            let piece = starts.partition_point(|start| *start <= range.start) - 1;
-            let end = starts
-                .get(piece + 1)
-                .map_or(range.end, |next| range.end.min(*next));
-            out.texts.push(tree.text()[range.start..end].to_string());
-            out.places
-                .extend([node, piece, range.start - starts[piece]]);
-            range.start = end;
-        }
-    };
     // A queue: `a + b + ...` is nested as deep as it is long.
     let mut todo = vec![Child {
         kind: root.kind().name(),
@@ -132,9 +118,20 @@ fn read(question: &Question) -> Result<Tree, String> {
         let kind = index_of(&mut out.kinds, kind);
         let part = index_of(&mut out.parts, part);
         out.nodes.extend([kind, part, parents[next]]);
-        let parts = node.map_or_else(Vec::new, |node| Parts::of(tree, node).out);
+        let parts = node.map_or_else(Vec::new, |node| Parts::of(tree, node));
         if parts.is_empty() {
-            add_text(&mut out, next, range);
+            // One text for each piece that it is of.
+            let mut range = range;
+            while !range.is_empty() {
+                let piece = starts.partition_point(|start| *start <= range.start) - 1;
+                let end = starts
+                    .get(piece + 1)
+                    .map_or(range.end, |next| range.end.min(*next));
+                out.texts.push(tree.text()[range.start..end].to_string());
+                out.places
+                    .extend([next, piece, range.start - starts[piece]]);
+                range.start = end;
+            }
         } else {
             let mut at = range.start;
             let text = |range| Child {
@@ -206,7 +203,7 @@ const INLINE: &[NodeKind] = &[
     NodeKind::ParenForInHeader,
 ];
 
-/// `Part` of the `ast` namespace for a field of the syntax tree.
+/// `Part` of the `ast` package for a field of the syntax tree.
 fn part_name(node: NodeKind, field: &'static str) -> &'static str {
     use NodeKind as K;
     match (node, field) {
@@ -246,7 +243,7 @@ struct Parts<'t> {
 }
 
 impl<'t> Parts<'t> {
-    fn of(tree: &'t FileTree, node: AnyNodeId) -> Self {
+    fn of(tree: &'t FileTree, node: AnyNodeId) -> Vec<Child> {
         let Range { start, end } = end_cut(tree, node);
         let mut parts = Self {
             tree,
@@ -257,7 +254,7 @@ impl<'t> Parts<'t> {
             out: vec![],
         };
         tree.arenas().walk_node(node, &mut parts);
-        parts
+        parts.out
     }
 
     fn part(&self, field: &'static str) -> &'static str {
@@ -292,12 +289,13 @@ impl Visitor for Parts<'_> {
             return;
         }
         let range = end_cut(self.tree, id);
-        let whole = text_range(self.tree, self.tree.arenas().span(id));
+        let span = self.tree.arenas().span(id);
+        let whole = text_range(self.tree, span);
         // A stray `;` is only a separator.
         if id.kind() != NodeKind::EmptyStmt {
             self.add(id.kind().name(), part, range, Some(id));
         }
-        let last = TokenIdx(self.tree.arenas().span(id).end().0 - 1);
+        let last = TokenIdx(span.end().0 - 1);
         if is_separator(self.tree, last) && whole.end <= self.end {
             self.separator(field, last);
         }

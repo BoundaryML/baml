@@ -508,80 +508,64 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
     if expanded.is_empty() {
         return;
     }
+    let to_written = |span: &mut Span| {
+        if let Some(file) = expanded.get(&span.file_id) {
+            span.range = file.written_range(db, span.range);
+        }
+    };
+    // The styled ranges are of the text with the marks.
+    let unmark = |message: &mut String, highlights: &mut Vec<_>| {
+        let shown = baml_base::without_variable_marks(message);
+        if shown != *message {
+            *message = shown;
+            highlights.clear();
+        }
+    };
     let mut kept: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
     for mut diagnostic in diagnostics.drain(..) {
         // The `#[...]` that is to blame.
         let maker = diagnostic.primary_span().and_then(|span| {
-            let file = expanded.get(&span.file_id)?;
+            let file = *expanded.get(&span.file_id)?;
             let expansion = file.expansion(db).as_ref()?;
             let start = span.range.start();
-            if expansion.is_made(start) {
-                Some(expansion.written_range(span.range))
+            let maker = if expansion.is_made(start) {
+                expansion.written_range(span.range)
             } else if diagnostic.id == DiagnosticId::UnreachableCode {
                 // What comes before the user's code can be a `return` of the macro.
-                expansion.made_before(file.text(db), start)
+                expansion.made_before(file.text(db), start)?
             } else {
-                None
-            }
-        });
-        let is_made = maker.is_some();
-        if is_made && diagnostic.severity == Severity::Warning {
-            // `#[retry(debug = false)]` can make an `if (false)`, which is fine.
-            let is_fine = diagnostic.id == DiagnosticId::ConditionAlwaysConstant;
-            // The user cannot change the macro of another package.
-            let is_foreign = || {
-                let file = diagnostic
-                    .primary_span()
-                    .and_then(|span| expanded.get(&span.file_id));
-                (file.zip(maker))
-                    .is_some_and(|(file, maker)| is_macro_of_dependency(db, *file, maker))
+                return None;
             };
-            if is_fine || is_foreign() {
+            Some((file, maker))
+        });
+        if let Some((file, maker)) = maker {
+            // `#[retry(debug = false)]` can make an `if (false)`, which is fine. And the
+            // user cannot change the macro of another package.
+            if diagnostic.severity == Severity::Warning
+                && (diagnostic.id == DiagnosticId::ConditionAlwaysConstant
+                    || is_macro_of_dependency(db, file, maker))
+            {
                 continue;
             }
-        }
-        if is_made {
             // The place shown is only the `#[...]`.
             say_that_it_is_made(&mut diagnostic);
         }
-        let spans = diagnostic
-            .annotations
-            .iter_mut()
-            .map(|annotation| &mut annotation.span)
-            .chain(
-                diagnostic
-                    .related_info
-                    .iter_mut()
-                    .map(|info| &mut info.span),
-            );
-        for span in spans {
-            if let Some(file) = expanded.get(&span.file_id) {
-                span.range = file.written_range(db, span.range);
-            }
-        }
-        if let Some(maker) = maker {
-            for annotation in &mut diagnostic.annotations {
-                if annotation.is_primary {
-                    annotation.span.range = maker;
-                }
-            }
-        }
-        // The styled ranges are of the text with the marks.
-        if diagnostic.message.contains(baml_base::VARIABLE_MARK) {
-            diagnostic.message = baml_base::without_variable_marks(&diagnostic.message);
-            diagnostic.message_highlights.clear();
-        }
-        for annotation in &mut diagnostic.annotations {
-            if let Some(message) = &mut annotation.message
-                && message.contains(baml_base::VARIABLE_MARK)
-            {
-                *message = baml_base::without_variable_marks(message);
-                annotation.message_highlights.clear();
-            }
+        unmark(&mut diagnostic.message, &mut diagnostic.message_highlights);
+        for info in &mut diagnostic.related_info {
+            to_written(&mut info.span);
         }
         // Copies of one declaration are all in its place.
         let mut places = Vec::new();
-        for annotation in std::mem::take(&mut diagnostic.annotations) {
+        for mut annotation in std::mem::take(&mut diagnostic.annotations) {
+            to_written(&mut annotation.span);
+            if let Some((_, maker)) = maker
+                && annotation.is_primary
+            {
+                annotation.span.range = maker;
+            }
+            if let Some(message) = &mut annotation.message {
+                unmark(message, &mut annotation.message_highlights);
+            }
             if !places.contains(&annotation) {
                 places.push(annotation);
             }
@@ -635,12 +619,10 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         for ld in &extra.lowering_diagnostics {
             // The macros of a file with a syntax error are not run, and that is
             // the error to fix.
-            let is_noise = !parse_errors.is_empty()
-                && matches!(ld, LoweringDiagnostic::UnexpandedMacro { .. });
-            if is_noise {
-                continue;
+            let is_unexpanded = matches!(ld, LoweringDiagnostic::UnexpandedMacro { .. });
+            if parse_errors.is_empty() || !is_unexpanded {
+                diagnostics.push(ld.to_diagnostic(file_id));
             }
-            diagnostics.push(ld.to_diagnostic(file_id));
         }
         // 2b. HIR2 semantic diagnostics (duplicate definitions, etc.)
         for hir_diag in &extra.diagnostics {
@@ -2724,6 +2706,7 @@ mod tests {
             written: written.to_string(),
             parts: origins,
             failures: vec![],
+            has_unrun: false,
         };
         file.set_expansion(&mut db)
             .to(Some(std::sync::Arc::new(expansion)));
@@ -2762,39 +2745,23 @@ mod tests {
 
     #[test]
     fn dead_code_is_blamed_on_the_macro_that_made_it() {
-        let written = "#[m]\nfunction f() -> int {\n  let x = 1;\n  x\n}\n";
-        let (head, body) = written[5..].split_at("function f() -> int ".len());
-        let body = body.trim_end();
-        let (db, file) = made_file(
-            written,
-            &[
-                (false, head),
-                (true, "{ return 1; "),
-                (false, body),
-                (true, " }\n"),
-            ],
-        );
-        let found_here = found(&db, file);
-        let [(DiagnosticId::UnreachableCode, message, place)] = found_here.as_slice() else {
-            panic!("{found_here:?}");
-        };
-        assert!(message.ends_with(" in the code that this macro made"));
-        assert_eq!(place, "#[m]");
-
-        // What the user made unreachable is shown there.
-        let written = "#[m]\nfunction f() -> int { return 1; 2 }\n";
-        let (head, body) = written[5..].split_at("function f() -> int ".len());
-        let body = body.trim_end();
-        let (db, file) = made_file(
-            written,
-            &[(false, head), (true, "{ "), (false, body), (true, " }\n")],
-        );
-        let found_here = found(&db, file);
-        let [(DiagnosticId::UnreachableCode, message, place)] = found_here.as_slice() else {
-            panic!("{found_here:?}");
-        };
-        assert!(!message.contains("macro"), "{message}");
-        assert_eq!(place, "2");
+        for (code, made, place) in [
+            ("{\n  let x = 1;\n  x\n}", "{ return 1; ", "#[m]"),
+            // What the user made unreachable is shown there.
+            ("{ return 1; 2 }", "{ ", "2"),
+        ] {
+            let head = "function f() -> int ";
+            let (db, file) = made_file(
+                &format!("#[m]\n{head}{code}\n"),
+                &[(false, head), (true, made), (false, code), (true, " }\n")],
+            );
+            let found = found(&db, file);
+            let [(DiagnosticId::UnreachableCode, message, at)] = found.as_slice() else {
+                panic!("{found:?}");
+            };
+            let is_blamed = message.ends_with(" in the code that this macro made");
+            assert_eq!((at.as_str(), is_blamed), (place, place == "#[m]"));
+        }
     }
 
     #[test]

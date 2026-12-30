@@ -28,7 +28,7 @@ use crate::{
     },
 };
 
-/// Output of [`compile_dynamic_package`]: the linked dynamic MIR program
+/// Output of [`DynamicPackage::compile`]: the linked dynamic MIR program
 /// (root package MIR + interface-only stubs), the new package's own serialized
 /// `PackageInterface` artifact, and the exact dependency-chain origin of every
 /// external `PackageIdx`.
@@ -177,14 +177,14 @@ impl DynamicPackage {
         Ok(Self { unit, input })
     }
 
-    /// The database, and what links a package of it that has the mounts of this
-    /// one.
-    pub fn parts(&mut self) -> (&mut ProjectDatabase, DynamicLinker<'_>) {
-        let linker = DynamicLinker {
+    /// The database, and what a package of it that has the mounts of this one is
+    /// linked with.
+    pub fn parts(&mut self) -> (&mut ProjectDatabase, DynamicMounts<'_>) {
+        let mounts = DynamicMounts {
             input: &self.input,
             language: &self.unit.language,
         };
-        (&mut self.unit.db, linker)
+        (&mut self.unit.db, mounts)
     }
 
     /// Checks the package and links it against stubs made from the interfaces.
@@ -193,11 +193,12 @@ impl DynamicPackage {
         let Ok(world) = world else {
             return Err(diagnostics);
         };
-        let linker = DynamicLinker {
+        let mounts = DynamicMounts {
             input: &self.input,
             language: &self.unit.language,
         };
-        let mut compiled = linker.link(&self.unit.db, self.unit.root, &world, opt)?;
+        let mut compiled =
+            link_dynamic_package(mounts, &self.unit.db, self.unit.root, &world, opt)?;
         compiled.warnings = diagnostics
             .into_iter()
             .filter(|diagnostic| !diagnostic.is_error())
@@ -206,234 +207,225 @@ impl DynamicPackage {
     }
 }
 
-/// [`DynamicPackage::load`] and [`DynamicPackage::compile`], for a package without
-/// macros.
-pub fn compile_dynamic_package(
-    input: &DynamicCompileRequest,
-    opt: OptLevel,
-) -> Result<CompiledDynamicPackage, Vec<UnitDiagnostic>> {
-    DynamicPackage::load(input)?.compile(opt)
-}
-
-/// Links checked packages against stubs made from the interfaces they mount.
+/// The packages that a [`DynamicPackage`] mounts.
 #[derive(Clone, Copy)]
-pub struct DynamicLinker<'a> {
+pub struct DynamicMounts<'a> {
     input: &'a UnitInput,
     language: &'a BTreeMap<LangPackage, BcuMeta>,
 }
 
-impl DynamicLinker<'_> {
-    /// Links the package `root`, which has the mounts of the [`DynamicPackage`].
-    pub fn link(
-        self,
-        db: &ProjectDatabase,
-        root: SourceRoot,
-        world: &CheckedWorld<'_>,
-        opt: OptLevel,
-    ) -> Result<CompiledDynamicPackage, Vec<UnitDiagnostic>> {
-        let fail = |message: String| vec![mount_error(message)];
-        let root_meta = world.export_interface();
-        let surface_bytes = root_meta
-            .encode_artifact()
-            .map_err(|err| fail(format!("encode PackageInterface: {err}")))?;
-        let root_bcu = lower_package(db, root, opt)
-            .as_ref()
-            .map_err(|err| fail(format!("MIR lowering failed: {err}")))?
-            .as_ref()
-            .clone();
+/// Links the checked package `root`, which has these mounts, against stubs made from
+/// their interfaces.
+pub fn link_dynamic_package(
+    DynamicMounts { input, language }: DynamicMounts<'_>,
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    world: &CheckedWorld<'_>,
+    opt: OptLevel,
+) -> Result<CompiledDynamicPackage, Vec<UnitDiagnostic>> {
+    let fail = |message: String| vec![mount_error(message)];
+    let root_meta = world.export_interface();
+    let surface_bytes = root_meta
+        .encode_artifact()
+        .map_err(|err| fail(format!("encode PackageInterface: {err}")))?;
+    let root_bcu = lower_package(db, root, opt)
+        .as_ref()
+        .map_err(|err| fail(format!("MIR lowering failed: {err}")))?
+        .as_ref()
+        .clone();
 
-        // The link's packages: the language's in the order its manifests give,
-        // then the mounted ones in the input's order.
-        let index = |at: usize| PackageIdx::new(u32::try_from(at).expect("pkg count fits u32"));
-        let layout = crate::db::stdlib_layout();
-        let mut index_of_language: HashMap<LangPackage, PackageIdx> = HashMap::new();
-        let mut mounted: Vec<MountedPackageInput<'_>> = Vec::new();
-        let mut origins: Vec<DynamicPackageOrigin> = Vec::new();
-        for package in &layout.packages {
-            let Some(lang) = LangPackage::from_manifest_name(package.name) else {
-                continue;
-            };
-            let edges = package
-                .dependencies
-                .iter()
-                .filter_map(|(edge, to)| {
-                    Some(PackageEdge {
-                        name: edge.clone(),
-                        target: *index_of_language.get(&LangPackage::from_manifest_name(to)?)?,
-                    })
-                })
-                .collect();
-            index_of_language.insert(lang, index(mounted.len()));
-            mounted.push(MountedPackageInput {
-                display_name: Name::new(package.name),
-                kind: PackageKind::Language(lang),
-                edges,
-                meta: &self.language[&lang],
-            });
-            origins.push(DynamicPackageOrigin::Language(lang));
-        }
-        // Then the packages the compile could read, in the order of its graph:
-        // the link sees the packages and the edges the compile saw.
-        let graph = self.input.graph();
-        let first = mounted.len();
-        let link_edges = |slot: DepSlot| -> Vec<PackageEdge> {
-            graph
-                .edges_of(slot)
-                .map(|(edge, to)| PackageEdge {
-                    name: edge.clone(),
-                    target: index(first + to),
-                })
-                .collect()
+    // The link's packages: the language's in the order its manifests give,
+    // then the mounted ones in the input's order.
+    let index = |at: usize| PackageIdx::new(u32::try_from(at).expect("pkg count fits u32"));
+    let layout = crate::db::stdlib_layout();
+    let mut index_of_language: HashMap<LangPackage, PackageIdx> = HashMap::new();
+    let mut mounted: Vec<MountedPackageInput<'_>> = Vec::new();
+    let mut origins: Vec<DynamicPackageOrigin> = Vec::new();
+    for package in &layout.packages {
+        let Some(lang) = LangPackage::from_manifest_name(package.name) else {
+            continue;
         };
-        // How each was first reached. The graph numbers its packages
-        // breadth-first, so walking the edge lists in that order finds each one
-        // in turn.
-        let mut reached: Vec<Option<DynamicPackageOrigin>> = vec![None; graph.interfaces().len()];
-        for slot in graph.table().slots() {
-            for (edge, to) in graph.edges_of(slot) {
-                if reached[to].is_none() {
-                    let edge = edge.to_string();
-                    reached[to] = Some(match slot.dependency_index() {
-                        None => DynamicPackageOrigin::Direct { edge },
-                        Some(parent) => DynamicPackageOrigin::Transitive {
-                            parent: index(first + parent),
-                            edge,
-                        },
-                    });
-                }
+        let edges = package
+            .dependencies
+            .iter()
+            .filter_map(|(edge, to)| {
+                Some(PackageEdge {
+                    name: edge.clone(),
+                    target: *index_of_language.get(&LangPackage::from_manifest_name(to)?)?,
+                })
+            })
+            .collect();
+        index_of_language.insert(lang, index(mounted.len()));
+        mounted.push(MountedPackageInput {
+            display_name: Name::new(package.name),
+            kind: PackageKind::Language(lang),
+            edges,
+            meta: &language[&lang],
+        });
+        origins.push(DynamicPackageOrigin::Language(lang));
+    }
+    // Then the packages the compile could read, in the order of its graph:
+    // the link sees the packages and the edges the compile saw.
+    let graph = input.graph();
+    let first = mounted.len();
+    let link_edges = |slot: DepSlot| -> Vec<PackageEdge> {
+        graph
+            .edges_of(slot)
+            .map(|(edge, to)| PackageEdge {
+                name: edge.clone(),
+                target: index(first + to),
+            })
+            .collect()
+    };
+    // How each was first reached. The graph numbers its packages
+    // breadth-first, so walking the edge lists in that order finds each one
+    // in turn.
+    let mut reached: Vec<Option<DynamicPackageOrigin>> = vec![None; graph.interfaces().len()];
+    for slot in graph.table().slots() {
+        for (edge, to) in graph.edges_of(slot) {
+            if reached[to].is_none() {
+                let edge = edge.to_string();
+                reached[to] = Some(match slot.dependency_index() {
+                    None => DynamicPackageOrigin::Direct { edge },
+                    Some(parent) => DynamicPackageOrigin::Transitive {
+                        parent: index(first + parent),
+                        edge,
+                    },
+                });
             }
         }
-        let metas = graph
-            .interfaces()
-            .iter()
-            .map(|interface| {
-                BcuMeta::decode_artifact(interface)
-                    .unwrap_or_else(|err| unreachable!("the graph decoded it: {err}"))
-            })
-            .collect::<Vec<_>>();
-        for (at, (meta, origin)) in metas.iter().zip(reached).enumerate() {
-            mounted.push(MountedPackageInput {
-                display_name: Name::new(
-                    meta.claimed
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| format!("pkg_{at}"))
-                        .as_str(),
-                ),
-                kind: PackageKind::Ordinary,
-                edges: link_edges(DepSlot::of_dependency_index(at)),
-                meta,
-            });
-            origins.push(
-                origin.unwrap_or_else(|| unreachable!("every package of a graph is reached")),
-            );
-        }
-        let mut root_edges = link_edges(DepSlot::SELF);
-        root_edges.extend(graph.aliases().iter().map(|(edge, lang)| PackageEdge {
-            name: Name::new(edge.as_str()),
-            target: index_of_language[lang],
-        }));
-
-        let root_name = Name::new(
-            self.input
-                .claim()
-                .identity
-                .name
-                .as_deref()
-                .unwrap_or("dynamic"),
-        );
-        let linked = link_dynamic(&mounted, root_name, root_edges, &root_meta, &root_bcu)
-            .map_err(|err| fail(format!("dynamic MIR link failed: {err}")))?;
-
-        Ok(CompiledDynamicPackage {
-            linked,
-            root_meta,
-            root_bcu,
-            surface_bytes,
-            origins,
-            warnings: Vec::new(),
+    }
+    let metas = graph
+        .interfaces()
+        .iter()
+        .map(|interface| {
+            BcuMeta::decode_artifact(interface)
+                .unwrap_or_else(|err| unreachable!("the graph decoded it: {err}"))
         })
+        .collect::<Vec<_>>();
+    for (at, (meta, origin)) in metas.iter().zip(reached).enumerate() {
+        mounted.push(MountedPackageInput {
+            display_name: Name::new(
+                meta.claimed
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("pkg_{at}"))
+                    .as_str(),
+            ),
+            kind: PackageKind::Ordinary,
+            edges: link_edges(DepSlot::of_dependency_index(at)),
+            meta,
+        });
+        origins.push(origin.unwrap_or_else(|| unreachable!("every package of a graph is reached")));
+    }
+    let mut root_edges = link_edges(DepSlot::SELF);
+    root_edges.extend(graph.aliases().iter().map(|(edge, lang)| PackageEdge {
+        name: Name::new(edge.as_str()),
+        target: index_of_language[lang],
+    }));
+
+    let root_name = Name::new(input.claim().identity.name.as_deref().unwrap_or("dynamic"));
+    let linked = link_dynamic(&mounted, root_name, root_edges, &root_meta, &root_bcu)
+        .map_err(|err| fail(format!("dynamic MIR link failed: {err}")))?;
+
+    Ok(CompiledDynamicPackage {
+        linked,
+        root_meta,
+        root_bcu,
+        surface_bytes,
+        origins,
+        warnings: Vec::new(),
+    })
+}
+
+/// Requests as a running program makes them, for tests.
+pub mod testing {
+    use super::{
+        DynamicCompileRequest, DynamicPackage, MacroRuns, MountedPackageNode, OptLevel,
+        language_nodes,
+    };
+
+    /// To compile a package that mounts only those of the language.
+    pub fn request(name: &str, files: &[(&str, &str)]) -> DynamicCompileRequest {
+        request_with(language_nodes(1), name, files)
+    }
+
+    fn request_with(
+        nodes: Vec<MountedPackageNode>,
+        name: &str,
+        files: &[(&str, &str)],
+    ) -> DynamicCompileRequest {
+        DynamicCompileRequest {
+            package_name: name.to_owned(),
+            files: files
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+                .collect(),
+            nodes,
+            direct_mounts: Vec::new(),
+            macros: MacroRuns::default(),
+        }
+    }
+
+    /// To compile a package that mounts the one of `mounted` as `alias`.
+    pub fn request_mounting(
+        alias: &str,
+        mounted: &DynamicCompileRequest,
+        name: &str,
+        files: &[(&str, &str)],
+    ) -> DynamicCompileRequest {
+        let compiled = DynamicPackage::load(mounted)
+            .and_then(|package| package.compile(OptLevel::One))
+            .expect("the mounted package compiles");
+        let mut request = request_with(mounted.nodes.clone(), name, files);
+        let id = 1 + request.nodes.len() as u64;
+        request.nodes.push(MountedPackageNode {
+            id,
+            name: mounted.package_name.clone(),
+            lang_name: None,
+            interface_bytes: compiled.surface_bytes,
+            edges: mounted.direct_mounts.clone(),
+        });
+        request.direct_mounts = vec![(alias.to_owned(), id)];
+        request
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        testing::{request, request_mounting},
+        *,
+    };
 
     #[test]
-    fn compile_dynamic_package_mounts_cross_namespace_and_transitive_interfaces() {
-        // 1. Compile stdlib once to get precompiled stdlib interfaces (like host `PackageObject::surface`).
-        let std_nodes = language_nodes(1);
-        let mut next_id = 1 + std_nodes.len() as u64;
-
-        // 2. Compile `leaf_a` with namespaced `sub/point.baml` (zero stdlib source parsing!).
-        let leaf_a = compile_dynamic_package(
-            &DynamicCompileRequest {
-                package_name: "leaf".to_owned(),
-                files: vec![(
-                    "sub/point.baml".to_owned(),
-                    "class Point { x: int }\nfunction make_point(x: int) -> Point { Point { x: x } }"
-                        .to_owned(),
-                )],
-                nodes: std_nodes.clone(),
-                direct_mounts: vec![],
-                macros: MacroRuns::default(),
-            },
-            OptLevel::One,
-        )
-        .expect("leaf_a compiles");
-        let leaf_a_id = next_id;
-        next_id += 1;
-
-        // 3. Compile `mid` mounting `leaf_a` under edge `"inner"`.
-        let mut nodes_mid = std_nodes;
-        nodes_mid.push(MountedPackageNode {
-            id: leaf_a_id,
-            name: "leaf".to_owned(),
-            lang_name: None,
-            interface_bytes: leaf_a.surface_bytes,
-            edges: vec![],
-        });
-        let mid = compile_dynamic_package(
-            &DynamicCompileRequest {
-                package_name: "mid".to_owned(),
-                files: vec![(
-                    "mid.baml".to_owned(),
-                    "function wrap(n: int) -> inner.sub.Point { inner.sub.make_point(n + 1) }"
-                        .to_owned(),
-                )],
-                nodes: nodes_mid.clone(),
-                direct_mounts: vec![("inner".to_owned(), leaf_a_id)],
-                macros: MacroRuns::default(),
-            },
-            OptLevel::One,
-        )
-        .expect("mid compiles");
-        let mid_id = next_id;
-
-        // 4. Compile `consumer` mounting `mid` (accesses transitive `leaf_a.sub.Point`!).
-        let mut nodes_consumer = nodes_mid;
-        nodes_consumer.push(MountedPackageNode {
-            id: mid_id,
-            name: "mid".to_owned(),
-            lang_name: None,
-            interface_bytes: mid.surface_bytes,
-            edges: vec![("inner".to_owned(), leaf_a_id)],
-        });
-        let consumer = compile_dynamic_package(
-            &DynamicCompileRequest {
-                package_name: "consumer".to_owned(),
-                files: vec![(
-                    "main.baml".to_owned(),
-                    "function run() -> int { mid.wrap(41).x }".to_owned(),
-                )],
-                nodes: nodes_consumer,
-                direct_mounts: vec![("mid".to_owned(), mid_id)],
-                macros: MacroRuns::default(),
-            },
-            OptLevel::One,
-        )
-        .expect("consumer compiles");
+    fn a_package_mounts_cross_namespace_and_transitive_interfaces() {
+        let leaf = request(
+            "leaf",
+            &[(
+                "sub/point.baml",
+                "class Point { x: int }\nfunction make_point(x: int) -> Point { Point { x: x } }",
+            )],
+        );
+        let mid = request_mounting(
+            "inner",
+            &leaf,
+            "mid",
+            &[(
+                "mid.baml",
+                "function wrap(n: int) -> inner.sub.Point { inner.sub.make_point(n + 1) }",
+            )],
+        );
+        // `consumer` uses `leaf.sub.Point`, which only `mid` mounts.
+        let consumer = request_mounting(
+            "mid",
+            &mid,
+            "consumer",
+            &[("main.baml", "function run() -> int { mid.wrap(41).x }")],
+        );
+        let consumer = DynamicPackage::load(&consumer)
+            .and_then(|package| package.compile(OptLevel::One))
+            .expect("consumer compiles");
 
         // Verify `consumer`'s root package has ONLY its own functions (zero stdlib/dep MIR bodies!).
         let root_pkg = consumer
@@ -445,7 +437,7 @@ mod tests {
             "consumer should only compile its own functions, got {:?}",
             root_pkg.func_range
         );
-        // Verify transitive origin recorded for `leaf_a`!
+        // Verify transitive origin recorded for `leaf`!
         assert!(
             consumer.origins.iter().any(
                 |o| matches!(o, DynamicPackageOrigin::Transitive { edge, .. } if edge == "inner")
@@ -467,42 +459,20 @@ macro function logged(f: ast.Function) -> ast.Item[] { [f] }
 inline function snippet() -> ast.Block { quote { 1 } }
 function tag(body: (role: string, ctx: int) -> string) -> string { body(\"\", 1) }
 class Tag { x: int }";
-        let std_nodes = language_nodes(1);
-        let tools_id = 1 + std_nodes.len() as u64;
-        let tools = compile_dynamic_package(
-            &DynamicCompileRequest {
-                package_name: "tools".to_owned(),
-                files: vec![
-                    ("sub/m.baml".to_owned(), macros.to_owned()),
-                    ("plain.baml".to_owned(), "const LIMIT = 1;".to_owned()),
-                ],
-                nodes: std_nodes.clone(),
-                direct_mounts: vec![],
-                macros: MacroRuns::default(),
-            },
-            OptLevel::One,
-        )
-        .expect("tools compiles");
-
-        let mut nodes = std_nodes;
-        nodes.push(MountedPackageNode {
-            id: tools_id,
-            name: "tools".to_owned(),
-            lang_name: None,
-            interface_bytes: tools.surface_bytes,
-            edges: vec![],
-        });
-        let request = DynamicCompileRequest {
-            package_name: "app".to_owned(),
-            files: vec![(
-                "main.baml".to_owned(),
-                "function run() -> ast.Block { tools.sub.snippet() }".to_owned(),
+        let tools = request(
+            "tools",
+            &[("sub/m.baml", macros), ("plain.baml", "const LIMIT = 1;")],
+        );
+        let app = request_mounting(
+            "tools",
+            &tools,
+            "app",
+            &[(
+                "main.baml",
+                "function run() -> ast.Block { tools.sub.snippet() }",
             )],
-            nodes,
-            direct_mounts: vec![("tools".to_owned(), tools_id)],
-            macros: MacroRuns::default(),
-        };
-        let package = DynamicPackage::load(&request).expect("app loads");
+        );
+        let package = DynamicPackage::load(&app).expect("app loads");
         let db = &package.unit.db;
         let edges = package.unit.root.dependencies(db);
         let tools = (edges.iter())

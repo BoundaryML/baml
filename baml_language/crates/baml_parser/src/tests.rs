@@ -962,11 +962,8 @@ fn an_implements_head_ends_an_unclosed_body() {
         "enum E {\n  A\n\nimplements I for C { }\n",
         "function f() -> C {\n  C { x: 1\n\nimplements I for C { }\n",
     ] {
-        assert!(
-            tree(text).contains("ImplementsFor"),
-            "{text}\n{}",
-            tree(text)
-        );
+        let tree = tree(text);
+        assert!(tree.contains("ImplementsFor"), "{text}\n{tree}");
     }
 }
 

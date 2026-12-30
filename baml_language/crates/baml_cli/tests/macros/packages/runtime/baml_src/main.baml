@@ -80,14 +80,23 @@ test "code with its own macros" {
             [f.with_body(quote { let one = $body; one + one })]
         }
 
+        macro function renames(f: ast.Function) -> ast.Item[] {
+            [f.with_body(f.body.map((n) -> {
+                if (n.is_call("old")) { n.with_callee("new") } else { n }
+            }))]
+        }
+
+        function new(text: string) -> string { "new " + text }
+
+        #[renames]
         #[between("<", ">")]
         #[twice]
         function main() -> string {
-            let one = "a";
+            let one = old(old("a"));
             one
         }
     `;
-    assert.equal(run(source), "<a><a>");
+    assert.equal(run(source), "<new new a><new new a>");
 }
 
 test "what a macro makes can have a macro on it" {
@@ -109,22 +118,6 @@ test "what a macro makes can have a macro on it" {
         function main() -> string { first() + " " + second() }
     `;
     assert.equal(run(source), "first:f second:f");
-}
-
-test "a macro looks into a body" {
-    let source = `
-        macro function renames(f: ast.Function) -> ast.Item[] {
-            [f.with_body(f.body.map((n) -> {
-                if (n.is_call("old")) { n.with_callee("new") } else { n }
-            }))]
-        }
-
-        function new(text: string) -> string { "new " + text }
-
-        #[renames]
-        function main() -> string { old(old("a")) }
-    `;
-    assert.equal(run(source), "new new a");
 }
 
 test "macros of a package that the code is given" {
@@ -218,15 +211,6 @@ test "an error in the code of a macro is where the macro is used" {
     ]);
 }
 
-test "a macro is not a function of the package" {
-    let package = reflect.Package.compile({ "main.baml": `
-        macro function same(f: ast.Function) -> ast.Item[] { [f] }
-        #[same]
-        function one() -> int { 1 }
-    ` });
-    assert.equal(package.functions().keys().collect(), ["root.one"]);
-}
-
 test "macros keep nothing for the next ones" {
     let source = `
         const SEEN: string[] = [];
@@ -243,10 +227,14 @@ test "macros keep nothing for the next ones" {
     assert.equal(run(source), "11");
 }
 
-test "a package can have any name" {
-    let item = reflect.Package.compile({
-        "main.baml": "macro function same(f: ast.Function) -> ast.Item[] { [f] }",
-    });
+test "a compiled package gives its macros, but not as functions" {
+    // It can have any name, also that of a parameter of the program that runs macros.
+    let item = reflect.Package.compile({ "main.baml": `
+        macro function same(f: ast.Function) -> ast.Item[] { [f] }
+        #[same]
+        function one() -> int { 1 }
+    ` });
+    assert.equal(item.functions().keys().collect(), ["root.one"]);
     let source = `
         #[item.same]
         function main() -> string { "ok" }

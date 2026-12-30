@@ -380,69 +380,55 @@ impl Parse for Attribute {
                 },
             );
         }
-        let path = match p.cur.eat_set::<NameToken>(Ident::KINDS) {
-            Some(head) => Ok(dotted_name(
-                p,
-                head,
-                Ident::KINDS,
-                "attribute name segment after dot",
-            )),
-            None => Err(p.missing("attribute name")),
-        };
+        let path = attr_path(p, "attribute name", "attribute name segment after dot");
         let args = attr_args(p, path.is_ok());
         p.alloc(mark, Attribute { at, path, args })
     }
 }
 
-/// `[name.segment(args)]` after the `#` of a macro attribute.
-impl Parse for MacroAttribute {
-    type Head = (Token!["#"], Token!["["]);
-    fn parse(p: &mut Parser<'_, '_>, (hash, l): Self::Head) -> Id<Self> {
-        let path = match p.cur.eat_set::<NameToken>(Ident::KINDS) {
-            Some(head) => Ok(dotted_name(
-                p,
-                head,
-                Ident::KINDS,
-                "macro name segment after dot",
-            )),
-            None => Err(p.missing("macro name")),
-        };
-        let args = attr_args(p, path.is_ok());
-        let mut r = p.expect::<punct::RBracket>();
-        if r.is_err() {
-            // The rest of the line can hold it: `#[a b]`.
-            let mut rest = p.cur;
-            while !rest.at_end() && !rest.at(TokenKind::RBracket) && !rest.has_newline_ahead() {
-                rest.skip();
-            }
-            if !rest.has_newline_ahead()
-                && let Some(found) = rest.eat::<punct::RBracket>()
-            {
-                p.cur = rest;
-                r = Ok(found);
-            }
+/// `#[name.segment(args)]`, with the cursor [`at_macro_attribute`].
+fn macro_attribute(p: &mut Parser<'_, '_>) -> Id<MacroAttribute> {
+    let (Some(hash), Some(l)) = (p.cur.eat::<punct::Hash>(), p.cur.eat::<punct::LBracket>()) else {
+        unreachable!("a macro attribute starts with `#[`")
+    };
+    let path = attr_path(p, "macro name", "macro name segment after dot");
+    let args = attr_args(p, path.is_ok());
+    let mut r = p.expect::<punct::RBracket>();
+    if r.is_err() {
+        // The rest of the line can hold it: `#[a b]`.
+        let mut rest = p.cur;
+        while !rest.at_end() && !rest.at(TokenKind::RBracket) && !rest.has_newline_ahead() {
+            rest.skip();
         }
-        p.alloc(
-            Mark::of(hash),
-            MacroAttribute {
-                hash,
-                l,
-                path,
-                args,
-                r,
-            },
-        )
+        if !rest.has_newline_ahead()
+            && let Some(found) = rest.eat::<punct::RBracket>()
+        {
+            p.cur = rest;
+            r = Ok(found);
+        }
     }
+    p.alloc(
+        Mark::of(hash),
+        MacroAttribute {
+            hash,
+            l,
+            path,
+            args,
+            r,
+        },
+    )
 }
 
-/// Eat the `#[` of a macro attribute.
-fn eat_macro_attribute_head(p: &mut Parser<'_, '_>) -> Option<(Token!["#"], Token!["["])> {
-    if !at_macro_attribute(p.cur) {
-        return None;
+/// The `name.segment` of an attribute.
+fn attr_path(
+    p: &mut Parser<'_, '_>,
+    name: &'static str,
+    segment: &'static str,
+) -> Result<Id<DottedName>, Missing> {
+    match p.cur.eat_set::<NameToken>(Ident::KINDS) {
+        Some(head) => Ok(dotted_name(p, head, Ident::KINDS, segment)),
+        None => Err(p.missing(name)),
     }
-    p.cur
-        .eat::<punct::Hash>()
-        .zip(p.cur.eat::<punct::LBracket>())
 }
 
 /// The `(args)` of an attribute whose name is there, parsed with normal call arguments.
@@ -558,11 +544,7 @@ fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
             parts.push(DocPart::Attribute(p.cur.range_from(mark)));
         } else if at_macro_attribute(p.cur) {
             let mark = p.cur.mark();
-            p.probe(|p| {
-                if let Some(head) = eat_macro_attribute_head(p) {
-                    MacroAttribute::parse(p, head);
-                }
-            });
+            p.probe(macro_attribute);
             parts.push(DocPart::Macro(p.cur.range_from(mark)));
         } else {
             return parts;
@@ -613,7 +595,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                 return AnyDoc::Attribute(alloc_attribute(p, tokens, owner));
             }
             if let DocPart::Macro(tokens) = part {
-                return AnyDoc::Macro(alloc_macro_attribute(p, tokens));
+                return AnyDoc::Macro(read_again(p, tokens, macro_attribute));
             }
             // The declaration's keyword has been read by now: each node
             // spans exactly its own line.
@@ -737,27 +719,26 @@ fn alloc_attribute(
             );
         }
     }
-    let after = p.cur;
-    p.cur.set_pos(after.sig_index(tokens.start()));
-    let at = p
-        .cur
-        .eat::<punct::At>()
-        .unwrap_or_else(|| unreachable!("an attribute was read at its `@`"));
-    let attribute = Attribute::parse(p, at);
-    p.cur = after;
-    attribute
+    read_again(p, tokens, |p| {
+        let at = p
+            .cur
+            .eat::<punct::At>()
+            .unwrap_or_else(|| unreachable!("an attribute was read at its `@`"));
+        Attribute::parse(p, at)
+    })
 }
 
-/// The node of the macro attribute read at `tokens`. Which declarations a
-/// macro goes on is for the macro to say.
-fn alloc_macro_attribute(p: &mut Parser<'_, '_>, tokens: TokenRange) -> Id<MacroAttribute> {
+/// What `read` makes of `tokens`, which the cursor has passed.
+fn read_again<T>(
+    p: &mut Parser<'_, '_>,
+    tokens: TokenRange,
+    read: impl FnOnce(&mut Parser<'_, '_>) -> T,
+) -> T {
     let after = p.cur;
     p.cur.set_pos(after.sig_index(tokens.start()));
-    let head = eat_macro_attribute_head(p)
-        .unwrap_or_else(|| unreachable!("a macro attribute was read at its `#[`"));
-    let attribute = MacroAttribute::parse(p, head);
+    let node = read(p);
     p.cur = after;
-    attribute
+    node
 }
 
 /// Docs that precede nothing they can document: one `Bogus` over their lines,

@@ -10,7 +10,6 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::OnceLock,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -96,6 +95,9 @@ pub struct ExtraLinkInputs {
     /// Extra native link arguments parsed (quote-aware) from
     /// `rustc --print=native-static-libs`.
     pub native_static_libs: Vec<String>,
+    /// Whether the linker and the sysroot that the environment names are for
+    /// another target.
+    pub ignore_env: bool,
 }
 
 /// Ambient toolchain discovery context shared across runtime, stdlib, LLD,
@@ -785,8 +787,12 @@ pub fn host_target_triple() -> String {
 /// An installed toolchain carries only its own host's archives. When building
 /// for another release target, the missing `lib/<target>/` directory is
 /// fetched once from that target's release archive and kept beside the host's.
-pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) -> Result<PathBuf> {
-    let env_val = target_os_var(RUNTIME_LIB_ENV, target_triple);
+pub(crate) fn resolve_runtime_lib(
+    explicit: Option<&Path>,
+    target_triple: &str,
+    ignore_env: bool,
+) -> Result<PathBuf> {
+    let env_val = target_os_var(RUNTIME_LIB_ENV, ignore_env);
     let env = ToolchainEnv::from_process();
     let not_found = match resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
     {
@@ -991,8 +997,9 @@ fn resolve_runtime_lib_in(
 pub(crate) fn resolve_native_compiler_lib(
     runtime_lib: &Path,
     target_triple: &str,
+    ignore_env: bool,
 ) -> Result<PathBuf> {
-    let env_val = target_os_var(NATIVE_COMPILER_LIB_ENV, target_triple);
+    let env_val = target_os_var(NATIVE_COMPILER_LIB_ENV, ignore_env);
     let env = ToolchainEnv::from_process();
     if let Some(raw) = env_val {
         let path = PathBuf::from(raw);
@@ -1033,7 +1040,7 @@ pub(crate) fn std_lib_search_dirs(
     runtime_lib_dir: Option<&Path>,
     target_triple: &str,
 ) -> Vec<PathBuf> {
-    let env_dir = target_os_var(STD_LIB_DIR_ENV, target_triple);
+    let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
     if let Some(dir) = explicit_dir
         .map(Path::to_path_buf)
         .or_else(|| env_dir.map(PathBuf::from))
@@ -1068,12 +1075,13 @@ pub(crate) fn resolve_std_libs<'a>(
     explicit_dir: Option<&Path>,
     runtime_lib: &Path,
     target_triple: &str,
+    ignore_env: bool,
 ) -> Result<Vec<PathBuf>> {
     let crates: Vec<&str> = needed_crates.into_iter().collect();
     if crates.is_empty() {
         return Ok(Vec::new());
     }
-    let env_dir = target_os_var(STD_LIB_DIR_ENV, target_triple);
+    let env_dir = target_os_var(STD_LIB_DIR_ENV, ignore_env);
     let env = ToolchainEnv::from_process();
     resolve_std_libs_in(
         &env,
@@ -1446,8 +1454,12 @@ pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
 
 /// Resolve the target sysroot directory containing CRT objects and C libraries
 /// (`crt1.o`/`libc.a` for musl, stub `.so`s / linker scripts for glibc).
-pub(crate) fn resolve_sysroot(target_triple: &str, runtime_lib: &Path) -> Result<PathBuf> {
-    let env_val = target_os_var(BAML_SYSROOT_ENV, target_triple);
+pub(crate) fn resolve_sysroot(
+    target_triple: &str,
+    runtime_lib: &Path,
+    ignore_env: bool,
+) -> Result<PathBuf> {
+    let env_val = target_os_var(BAML_SYSROOT_ENV, ignore_env);
     let mut env = ToolchainEnv::from_process();
     if env_val.is_none() && is_linux_musl(target_triple) {
         env = env.with_rustc_sysroot();
@@ -1596,13 +1608,13 @@ pub fn link_native_artifact(
 ) -> Result<()> {
     let host = host_target_triple();
     let is_host = target_triple == host;
-    let baml_cc = target_os_var(BAML_CC_ENV, target_triple);
+    let baml_cc = target_os_var(BAML_CC_ENV, extras.ignore_env);
     let linker_override = if is_linux(target_triple) && !is_host {
         // When cross-linking Linux targets from a non-Linux host (e.g. macOS),
         // do not let a host `CC=clang` hijack pure `baml-lld` cross-linking.
         baml_cc.clone()
     } else {
-        resolve_linker_override(target_triple)
+        resolve_linker_override(target_triple, extras.ignore_env)
     };
     validate_linker_target(target_triple, &host, linker_override.is_some())?;
 
@@ -1812,7 +1824,7 @@ fn is_runnable_file(path: &Path) -> bool {
 /// when the configured linker executable exists (and is executable on Unix)
 /// on disk or on `PATH`.
 pub(crate) fn linker_override_is_valid(target_triple: &str) -> bool {
-    let Some(raw) = resolve_linker_override(target_triple) else {
+    let Some(raw) = resolve_linker_override(target_triple, false) else {
         return true;
     };
     let (program, _) = parse_linker_command(&raw);
@@ -1860,11 +1872,11 @@ pub(crate) fn linker_override_is_valid(target_triple: &str) -> bool {
     false
 }
 
-fn resolve_linker_override(target_triple: &str) -> Option<OsString> {
+fn resolve_linker_override(target_triple: &str, ignore_env: bool) -> Option<OsString> {
     resolve_linker_override_from(
         target_triple,
-        target_os_var(BAML_CC_ENV, target_triple),
-        target_os_var(CC_ENV, target_triple),
+        target_os_var(BAML_CC_ENV, ignore_env),
+        target_os_var(CC_ENV, ignore_env),
     )
 }
 
@@ -2552,7 +2564,7 @@ fn invoke_linker(
             || (is_host
                 && output_kind == NativeOutputKind::SharedLibrary
                 && !explicit_lld
-                && resolve_sysroot(target_triple, runtime_lib).is_err());
+                && resolve_sysroot(target_triple, runtime_lib, extras.ignore_env).is_err());
 
         let version_script_path = if let LinkSymbols::ExportOnly(exports) = symbols {
             let script = staging_dir.join("exports.map");
@@ -2621,7 +2633,7 @@ fn invoke_linker(
         } else {
             // Pure `baml-lld` (`rust-lld`) ELF linking: zero `gcc`, zero `zig`.
             let lld_path = resolve_baml_lld()?;
-            let sysroot = resolve_sysroot(target_triple, runtime_lib)?;
+            let sysroot = resolve_sysroot(target_triple, runtime_lib, extras.ignore_env)?;
             let export_only = version_script_path
                 .as_ref()
                 .map(|(exports, path)| (*exports, path.as_path()));
@@ -2764,22 +2776,13 @@ fn format_linker_label(program: &OsStr, extra_args: &[OsString]) -> String {
     }
 }
 
-/// The target that `baml build --target` names.
-static BUILD_TARGET: OnceLock<String> = OnceLock::new();
-
-/// Says that this command builds for `target_triple`.
-pub(crate) fn set_build_target(target_triple: &str) {
-    let _ = BUILD_TARGET.set(target_triple.to_string());
-}
-
-/// [`non_empty_os_var`] for one that names a tool or a library for a target. It is
-/// for the target of the command: the macros of a program run here, and are not
-/// linked with a cross linker.
-fn target_os_var(name: &str, target_triple: &str) -> Option<OsString> {
-    let is_of_command = BUILD_TARGET
-        .get()
-        .is_none_or(|target| target == target_triple);
-    is_of_command.then(|| non_empty_os_var(name)).flatten()
+/// [`non_empty_os_var`] for one that names a tool or a library for a target, unless
+/// that is not the target that is built (`ignore_env`).
+fn target_os_var(name: &str, ignore_env: bool) -> Option<OsString> {
+    if ignore_env {
+        return None;
+    }
+    non_empty_os_var(name)
 }
 
 pub(crate) fn non_empty_os_var(name: &str) -> Option<OsString> {
@@ -3381,6 +3384,7 @@ mod tests {
             lib_dirs: vec![PathBuf::from("/tmp/custom_libs")],
             framework_dirs: Vec::new(),
             native_static_libs: vec!["-lunwind".into(), "-lc".into(), "-lm".into(), "-lz".into()],
+            ..ExtraLinkInputs::default()
         };
         let strs = lld_args_strings(
             lld,
@@ -3458,6 +3462,7 @@ mod tests {
                 "-lc".into(),
                 "-lcustom".into(),
             ],
+            ..ExtraLinkInputs::default()
         };
         let strs = lld_args_strings(
             lld,
@@ -3583,6 +3588,7 @@ mod tests {
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),
             native_static_libs: vec!["-lcustom".into(), "-lc".into(), "-lgcc".into()],
+            ..ExtraLinkInputs::default()
         };
         let strs = lld_args_strings(
             lld,

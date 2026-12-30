@@ -466,6 +466,7 @@ impl RunArgs {
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
         self.native_flags.validate(true)?;
+        crate::macros::configure(self.native_flags.rust, false);
         if self.recipe.is_some() && self.expression.is_some() {
             crate::usage_bail!("`--recipe` cannot be combined with `-e`/`--expression`.");
         }

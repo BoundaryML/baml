@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -277,6 +277,14 @@ pub struct ReferencedFile {
 /// A read job's answer to a request, ready to be sent.
 pub type Responder = Box<dyn FnOnce(Result<serde_json::Value, LspError>) + Send + 'static>;
 
+/// What a diagnostics job found.
+#[derive(Debug)]
+pub enum DiagnosticsPass {
+    Done(DiagnosticCandidate),
+    /// The root uses macros, which a second job runs without a snapshot.
+    RunMacros(ProjectCopy),
+}
+
 /// Everything the owner reacts to. Posted by hosts, timers, and pool jobs.
 pub enum OwnerEvent {
     RequestDone {
@@ -290,15 +298,9 @@ pub enum OwnerEvent {
     DiagnosticsDue {
         root: SourceRoot,
     },
-    /// The root uses macros, which are run without a snapshot.
-    MacrosDue {
-        root: SourceRoot,
-        copy: ProjectCopy,
-        is_cancelled: Arc<AtomicBool>,
-    },
     DiagnosticsResult {
         root: SourceRoot,
-        outcome: ReadOutcome<DiagnosticCandidate>,
+        outcome: ReadOutcome<DiagnosticsPass>,
     },
     /// Discovery finished: everything `folder` leads to, with the on-disk
     /// contents of the roots. It replaces what the folder led to before.

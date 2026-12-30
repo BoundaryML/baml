@@ -445,9 +445,7 @@ impl LoweringContext {
         let mut parts: Vec<InterpPart> = Vec::with_capacity(segments.len());
         let mut any_stmts = false;
         for seg in segments {
-            let span = self
-                .segments_span(std::slice::from_ref(seg))
-                .unwrap_or(span);
+            let span = self.segment_span(seg).unwrap_or(span);
             let part = match seg {
                 TemplateSegment::Text(s) => InterpPart::Value(
                     self.alloc_expr(Expr::Literal(Literal::String(s.clone())), span),
@@ -686,56 +684,55 @@ impl LoweringContext {
     /// The place in the source of the code in `segments`, if there is any. What a
     /// block tag declares is in scope only there.
     fn segments_span(&self, segments: &[TemplateSegment]) -> Option<TextRange> {
+        segments
+            .iter()
+            .filter_map(|segment| self.segment_span(segment))
+            .reduce(TextRange::cover)
+    }
+
+    fn segment_span(&self, segment: &TemplateSegment) -> Option<TextRange> {
         let expr = |id: ExprId| self.source_map.expr_span(id);
         let stmt = |id: StmtId| self.source_map.stmt_span(id);
-        let cover =
-            |spans: &[Option<TextRange>]| spans.iter().copied().flatten().reduce(TextRange::cover);
-        let spans: Vec<Option<TextRange>> = segments
-            .iter()
-            .map(|segment| match segment {
-                TemplateSegment::Text(_) => None,
-                TemplateSegment::Interp(block) | TemplateSegment::Effect { block, .. } => {
-                    Some(expr(*block))
-                }
-                TemplateSegment::For {
-                    binding,
-                    collection,
-                    body,
-                } => cover(&[
-                    Some(self.source_map.pattern_span(*binding)),
-                    Some(expr(*collection)),
-                    self.segments_span(body),
-                ]),
-                TemplateSegment::CStyleFor {
-                    init,
-                    cond,
-                    step,
-                    body,
-                } => cover(&[
-                    Some(stmt(*init)),
-                    Some(expr(*cond)),
-                    step.map(stmt),
-                    self.segments_span(body),
-                ]),
-                TemplateSegment::If {
-                    branches,
-                    else_body,
-                } => branches
-                    .iter()
-                    .flat_map(|branch| {
-                        [
-                            Some(expr(branch.condition)),
-                            self.segments_span(&branch.body),
-                        ]
-                    })
-                    .chain([else_body
-                        .as_ref()
-                        .and_then(|segments| self.segments_span(segments))])
-                    .flatten()
-                    .reduce(TextRange::cover),
-            })
-            .collect();
-        cover(&spans)
+        let with_body = |head: TextRange, body: &[TemplateSegment]| {
+            self.segments_span(body)
+                .map_or(head, |body| head.cover(body))
+        };
+        match segment {
+            TemplateSegment::Text(_) => None,
+            TemplateSegment::Interp(block) | TemplateSegment::Effect { block, .. } => {
+                Some(expr(*block))
+            }
+            TemplateSegment::For {
+                binding,
+                collection,
+                body,
+            } => {
+                let head = self.source_map.pattern_span(*binding);
+                Some(with_body(head.cover(expr(*collection)), body))
+            }
+            TemplateSegment::CStyleFor {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let head = stmt(*init).cover(expr(*cond));
+                let head = step.map_or(head, |step| head.cover(stmt(step)));
+                Some(with_body(head, body))
+            }
+            TemplateSegment::If {
+                branches,
+                else_body,
+            } => branches
+                .iter()
+                .map(|branch| with_body(expr(branch.condition), &branch.body))
+                .chain(
+                    else_body
+                        .as_deref()
+                        .and_then(|body| self.segments_span(body)),
+                )
+                .reduce(TextRange::cover),
+        }
     }
 
     /// The place in the source of the `body` of an `${if}`. One without code is
@@ -1042,9 +1039,7 @@ impl LoweringContext {
         span: TextRange,
     ) {
         for seg in segments {
-            let place = self
-                .segments_span(std::slice::from_ref(seg))
-                .unwrap_or(span);
+            let place = self.segment_span(seg).unwrap_or(span);
             match seg {
                 TemplateSegment::Text(s) => {
                     // __tt_cur = __tt_cur + "<text>";

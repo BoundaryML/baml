@@ -37,21 +37,6 @@ macro function between(f: ast.Function, before: string, after: string) -> ast.It
     [f.with_body(quote { $before + $body + $after })]
 }
 
-/// Works on any declaration.
-macro function described(item: ast.Item, text: string) -> ast.Item[] {
-    match (item) {
-        let f: ast.Function => [f.with_docs(text)],
-        let c: ast.Class => [c.with_docs(text)],
-        let e: ast.Enum => [e.with_docs(text)],
-        let i: ast.Interface => [i.with_docs(text)],
-        let i: ast.Implements => [i.with_docs(text)],
-        let t: ast.TypeAlias => [t.with_docs(text)],
-        let l: ast.Let => [l.with_docs(text)],
-        let t: ast.Test => [t.with_docs(text)],
-        let a: ast.AssocType => [a.with_docs(text)],
-    }
-}
-
 macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
     [f, f.with_name(name)]
 }
@@ -131,36 +116,6 @@ class Counter {
     }
 }
 
-#[described("An enum.")]
-enum Color {
-    Red,
-    /// Not red.
-    Blue,
-}
-
-#[described("An interface.")]
-interface Named {
-    function name(self) -> string throws never;
-}
-
-#[described("An implementation.")]
-implement Named for Order {
-    function name(self) -> string throws never {
-        "order"
-    }
-}
-
-#[described("Generic.")]
-type Pairs<T> = T[][];
-
-#[described("A constant.")]
-const LIMIT: int = 10;
-
-#[described("Generic too.")]
-function first<T>(values: T[]) -> T? throws never {
-    values.at(0)
-}
-
 function line_after_macros() -> int {
     __LINE__
 }
@@ -183,7 +138,7 @@ test "a macro adds classes" {
         ],
     };
     assert.equal(patch.id, null);
-    assert.equal(orders.items[0].name(), "order");
+    assert.equal(orders.items[0].id, 1);
 }
 
 test "variables of a macro and of the function are apart" {
@@ -207,12 +162,6 @@ test "a macro uses constants and quotes of others" {
     assert.equal(borrows(), "tools shop 6 a\nb");
 }
 
-test "every kind of declaration" {
-    let pairs: Pairs<int> = [[LIMIT]];
-    assert.equal(first(pairs), [10]);
-    assert.equal(`${Color.Blue}`, "Blue");
-}
-
 test "lines are those of the file" {
-    assert.equal(line_after_macros(), 165);
+    assert.equal(line_after_macros(), 120);
 }

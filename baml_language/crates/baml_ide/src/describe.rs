@@ -16,7 +16,7 @@ use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
     scope::{FileScopeId, ScopeKind},
 };
-use baml_compiler2_metrics::written_declaration;
+use baml_compiler2_metrics::declaration_source;
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
@@ -2434,17 +2434,13 @@ fn clean_body_source(
     file: SourceFile,
     range: TextRange,
 ) -> String {
-    match written_declaration(db, file, range) {
-        Some(written) => {
-            let tree = baml_parser::parse(file.written_text(db)).tree;
-            without_comments(&tree, written.source)
-        }
-        None => without_comments(&baml_parser::typed_tree(db, file), range),
-    }
+    let (tree, range) = declaration_source(db, file, range);
+    without_comments(&tree, range)
 }
 
 /// Slice a text range from file text, trimming leading blank lines.
-/// The source text over `range` with non-doc comments removed.
+/// The source text over `range` with non-doc comments removed, and with the
+/// variables of macros called what the macros call them.
 ///
 /// Comment removal is **CST-token based**: only `LINE_COMMENT` (excluding `///`
 /// docs) and `BLOCK_COMMENT` tokens are dropped. A `//`
@@ -2518,10 +2514,9 @@ fn without_comments(tree: &FileTree, range: TextRange) -> String {
     }
     out.push_str(&src[cursor..]);
 
-    out.trim_start_matches('\n').trim_end().to_string()
+    baml_base::without_variable_marks(out.trim_start_matches('\n').trim_end())
 }
 
-/// Find the 1-based line number and full line text at a byte offset.
 /// The line on which the user wrote the code at `offset`, or the macro that made
 /// it, and its number.
 fn line_at(
@@ -2533,6 +2528,7 @@ fn line_at(
     line_at_offset(file.written_text(db), written.start())
 }
 
+/// Find the 1-based line number and full line text at a byte offset.
 fn line_at_offset(text: &str, offset: text_size::TextSize) -> (usize, String) {
     let offset: usize = offset.into();
     let offset = offset.min(text.len());
@@ -3247,6 +3243,21 @@ inline function fast_add(a: int, b: int) -> int throws never {
             descs[0].shape.starts_with("inline function fast_add("),
             "expected `inline function fast_add(...)`, got: {}",
             descs[0].shape
+        );
+    }
+
+    #[test]
+    fn variables_of_macros_are_shown_as_the_macros_call_them() {
+        let total = baml_base::marked_variable("total", 12);
+        let mut builder = ProjectTest::builder();
+        builder.source(
+            "main.baml",
+            &format!("function f() -> int {{\n    let {total} = 1;\n    {total}\n}}\n"),
+        );
+        let desc = builder.build().describe("f").remove(0);
+        assert_eq!(
+            desc.full_body,
+            "function f() -> int {\n    let total = 1;\n    total\n}"
         );
     }
 }

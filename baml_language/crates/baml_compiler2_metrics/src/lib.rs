@@ -55,7 +55,7 @@ mod npath;
 mod structure;
 mod written;
 
-pub use written::{WrittenDeclaration, written_declaration, written_place};
+pub use written::{WrittenDeclaration, declaration_source, written_declaration, written_place};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMetrics {

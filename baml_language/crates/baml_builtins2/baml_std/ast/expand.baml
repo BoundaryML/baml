@@ -16,17 +16,15 @@ function _quote(file: string, hash: string, texts: string[], splices: Splice[]) 
             let code = _spliced(splices[i - 1], text);
             // `if (a) { b() } (c)` would call what is before the parenthesis.
             if (
-                code.length() > 0
-                    && code[0].text.starts_with("(")
+                code.pieces.length() > 0
+                    && code.pieces[0].text.starts_with("(")
                     && texts[i - 1].trim().ends_with("}")
             ) {
                 out.push(_made_up("\n"));
             }
-            for (let piece in code) {
-                out.push(piece);
-            }
+            _append(out, code.pieces);
             // The comma after a list of nothing: `f($args, 1)`.
-            if (code.is_empty()) {
+            if (code.pieces.is_empty()) {
                 let start = _start_of_code(text);
                 if (text.slice(start, start + 1) == ",") {
                     text = text.slice(0, start) + " " + text.slice(start + 1, text.length());
@@ -40,106 +38,105 @@ function _quote(file: string, hash: string, texts: string[], splices: Splice[]) 
             at: -1,
         });
     }
-    Block { _pieces: out }
+    Block {
+        _source: _Source { pieces: out },
+    }
 }
 
 /// (internal) Where the first code in `text` is, after blanks and comments.
 function _start_of_code(text: string) -> int throws never {
-    let at = 0;
-    while (at < text.length()) {
-        let end = if (" \t\r\n".includes(text.slice(at, at + 1))) {
-            at + 1
-        } else if (text.slice(at, at + 2) == "//") {
-            _after_text(text, "\n", at + 2)
-        } else if (text.slice(at, at + 2) == "/*") {
-            _after_text(text, "*/", at + 2)
-        } else {
-            return at;
-        };
-        at = end;
-    }
-    at
-}
-
-/// (internal) Where the first `end` from `at` on ends in `text`, or the end of it.
-function _after_text(text: string, end: string, at: int) -> int throws never {
-    let parts = text.slice(at, text.length()).split(end);
-    if (parts.length() < 2) {
-        text.length()
-    } else {
-        at + parts[0].length() + end.length()
-    }
+    let at = text.length() - text.trim_start().length();
+    let end: string = match (text.slice(at, at + 2)) {
+        "//" => "\n",
+        "/*" => "*/",
+        _ => return at,
+    };
+    let inside = at + 2;
+    let length: int = text.slice(inside, text.length()).index_of(end) else {
+        return text.length();
+    };
+    let after = inside + length + end.length();
+    after + _start_of_code(text.slice(after, text.length()))
 }
 
 /// (internal) The code that stands where a splice was, before `next`.
-function _spliced(splice: Splice, next: string) -> _Piece[] throws never {
+function _spliced(splice: Splice, next: string) -> _Source throws never {
     match (splice) {
-        let text: string => [_made_up(_string_literal(text))],
-        let value: bool => [_made_up(`${value}`)],
+        let text: string => _joined([_string_literal(text)]),
+        let value: bool => _joined([`${value}`]),
         let number: int | float => {
             let text = `${number}`
                 .replace_all("Infinity", "1e999")
                 .replace("NaN", "(0.0 / 0.0)");
             // `-1.abs()` is `-(1.abs())`.
-            [
-                _made_up(if (text.starts_with("-")) {
-                    `(${text})`
-                } else {
-                    text
-                }),
-            ]
+            let code = _joined([text]);
+            if (text.starts_with("-")) {
+                _in_parens(code)
+            } else {
+                code
+            }
         },
-        let name: Name => name._pieces,
+        let name: Name => name._source,
         let type: Type => {
             let after = next.trim();
             let continues = ["[", "?", "|"].some((c) -> { after.starts_with(c) });
             if (continues && _is_open(type)) {
-                [_made_up("("), ...type._pieces, _made_up(")")]
+                _in_parens(type._source)
             } else {
-                type._pieces
+                type._source
             }
         },
         // An operator next to it applies to all of it.
-        let expr: Expr => _in_parens(expr),
+        let expr: Expr => _in_parens(expr._source),
         // The arguments of a call, or the elements of a list.
-        let exprs: Expr[] => _separated(exprs.map(_in_parens), ", "),
+        let exprs: Expr[] => _separated(exprs.map((expr) -> { _in_parens(expr._source) }), ", "),
         let block: Block => _statements(block),
         let node: Node => if (node.kind == "Block") {
             _statements(node.to_block())
         } else if (_parentheses(node, null) == null) {
-            _pieces_of(node)
+            _source_of(node)
         } else {
-            [_made_up("("), ..._pieces_of(node), _made_up(")")]
+            _in_parens(_source_of(node))
         },
     }
 }
 
-/// (internal)
-function _in_parens(expr: Expr) -> _Piece[] throws never {
-    [_made_up("("), ...expr._pieces, _made_up(")")]
+/// (internal) Puts `more` at the end of `list`.
+function _append<T>(list: T[], more: T[]) -> void throws never {
+    for (let one in more) {
+        list.push(one);
+    }
+}
+
+/// (internal) The part `text` of `piece`, which starts `offset` bytes after it.
+function _cut(piece: _Piece, text: string, offset: int) -> _Piece throws never {
+    _Piece {
+        ...piece,
+        text: text,
+        at: if (piece.at < 0) {
+            -1
+        } else {
+            piece.at + offset
+        },
+    }
 }
 
 /// (internal) `block` with a `;` after its `{`. Without one, `{ }` is a map where
 /// an expression stands.
-function _statements(block: Block) -> _Piece[] throws never {
-    if (block._pieces.is_empty()) {
+function _statements(block: Block) -> _Source throws never {
+    let pieces = block._source.pieces;
+    if (pieces.is_empty()) {
         baml.sys.panic("a function without a body has no code to put into a quote");
     }
-    let first = block._pieces[0];
-    let rest = _Piece {
-        ...first,
-        text: first.text.slice(1, first.text.length()),
-        at: if (first.at < 0) { -1 } else { first.at + 1 },
-    };
-    [
-        _Piece {
-            ...first,
-            text: "{",
-        },
-        _made_up(";"),
-        rest,
-        ...block._pieces.slice(1, block._pieces.length()),
-    ]
+    let first = pieces[0];
+    _Source {
+        pieces: [
+            _cut(first, "{", 0),
+            _made_up(";"),
+            _cut(first, first.text.slice(1, first.text.length()), 1),
+            ...pieces.slice(1, pieces.length()),
+        ],
+    }
 }
 
 /// (internal) One declaration that a macro returned.
@@ -187,21 +184,33 @@ function _answers(
             };
             answer
         } catch_all_panics (e) {
-            // The program that this runs in was told to stop.
-            baml.panics.Cancelled => {
-                _end_if_cancelled();
-                _Err { Err: _message(e) }
-            },
-            _ => _Err { Err: _message(e) },
+            _ => _failed(e),
         }
     });
     baml.json.stringify(answers)
 }
 
-/// (internal) Throws if the task that runs this was told to stop. A macro can also
-/// wait for another task that was.
-function _end_if_cancelled() -> void throws never {
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+/// (internal) The answer for a macro, or a run of macros, that `error` ended. Throws
+/// if the task that runs this was told to stop: a macro can also wait for another
+/// task that was.
+function _failed(error: unknown) -> _Err throws never {
+    if (error is baml.panics.Cancelled) {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+    }
+    _Err {
+        Err: _message(error),
+    }
+}
+
+/// (internal) What a run of macros returns when `error` ended all of it.
+function _all_failed(error: unknown) -> string throws never {
+    // It ended this program too.
+    if let end: baml.panics.Exit = error {
+        throw end;
+    }
+    baml.json.stringify(_failed(error)) catch (e) {
+        _ => baml.sys.panic("text can be written as JSON"),
+    }
 }
 
 /// (internal) What to say about `error`, which a macro threw.
@@ -216,250 +225,267 @@ function _message(error: unknown) -> string throws never {
 
 /// (internal) The text of what a macro returned.
 function _print(items: Item[]) -> _Output[] throws never {
-    items.map(_print_item)
-}
-
-/// (internal)
-function _print_item(item: Item) -> _Output throws never {
-    match (item) {
-        let f: Function => _Output {
-            kind: "Function",
-            pieces: _function(f),
-        },
-        let c: Class => _Output {
-            kind: "Class",
-            pieces: [
-                ..._docs(c.docs),
-                ..._tags(c.tags),
-                ...c._head,
-                ...c.name._pieces,
-                ..._generics(c.generics),
-                _made_up(" { "),
-                ...c.fields.flat_map(_field),
-                ...c.methods.flat_map(_function),
-                ...c.implements.flat_map(_implements),
-                _made_up("}"),
-            ],
-        },
-        let e: Enum => _Output {
-            kind: "Enum",
-            pieces: [
-                ..._docs(e.docs),
-                ..._tags(e.tags),
-                ...e._head,
-                ...e.name._pieces,
-                _made_up(" { "),
-                ...e.variants.flat_map((v) -> {
-                    [
-                        ..._docs(v.docs),
-                        ...v._macros,
-                        ..._tags(v.tags),
-                        ...v.name._pieces,
-                        _made_up(", "),
-                    ]
-                }),
-                _made_up("}"),
-            ],
-        },
-        let i: Interface => _Output {
-            kind: "Interface",
-            pieces: [
-                ..._docs(i.docs),
-                ...i._head,
-                ...i.name._pieces,
-                ..._generics(i.generics),
-                ..._listed(" requires ", i.parents.map((one) -> { one._pieces })),
-                _made_up(" { "),
-                ...i.types.flat_map(_assoc_type),
-                ...i.fields.flat_map(_field),
-                ...i.methods.flat_map(_function),
-                _made_up("}"),
-            ],
-        },
-        let i: Implements => _Output {
-            kind: "Implements",
-            pieces: _implements(i),
-        },
-        let t: TypeAlias => _Output {
-            kind: "TypeAlias",
-            pieces: [
-                ..._docs(t.docs),
-                ...t._head,
-                ...t.name._pieces,
-                ..._generics(t.generics),
-                ..._after(" = ", t.type._pieces),
-                _made_up(";"),
-            ],
-        },
-        let l: Let => _Output {
-            kind: "Let",
-            pieces: [
-                ..._docs(l.docs),
-                ...l._head,
-                ...l.name._pieces,
-                ..._after(": ", l.type?._pieces),
-                ..._after(" = ", l.value._pieces),
-                _made_up(";"),
-            ],
-        },
-        let a: AssocType => _Output {
-            kind: "AssocType",
-            pieces: _assoc_type(a),
-        },
-        let t: Test => _Output {
-            kind: "Test",
-            pieces: [
-                ..._docs(t.docs),
-                ...t._head,
-                ...t.name._pieces,
-                ..._listed(" with ", t.runners.map((one) -> { one._pieces })),
-                _made_up(" "),
-                ...t.body._pieces,
-            ],
-        },
-    }
-}
-
-/// (internal)
-function _docs(docs: string?) -> _Piece[] throws never {
-    docs?.split("\n").map((line) -> {
-        _made_up(`\n/// ${line}\n`)
-    }) ?? []
-}
-
-/// (internal) `prefix` and the code, or nothing without code.
-function _after(prefix: string, code: _Piece[]?) -> _Piece[] throws never {
-    if (code == null) {
-        []
-    } else {
-        [_made_up(prefix), ...code]
-    }
-}
-
-/// (internal) `prefix` and all of `codes` with commas, or nothing without any.
-function _listed(prefix: string, codes: _Piece[][]) -> _Piece[] throws never {
-    if (codes.is_empty()) {
-        []
-    } else {
-        [_made_up(prefix), ..._separated(codes, ", ")]
-    }
-}
-
-/// (internal)
-function _field(f: Field) -> _Piece[] throws never {
-    [
-        ..._docs(f.docs),
-        ...f._macros,
-        ..._tags(f.tags),
-        ...f.name._pieces,
-        ..._after(": ", f.type._pieces),
-        _made_up(", "),
-    ]
-}
-
-/// (internal)
-function _assoc_type(a: AssocType) -> _Piece[] throws never {
-    [
-        ..._docs(a.docs),
-        ...a._head,
-        ...a.name._pieces,
-        ..._after(" extends ", a.bound?._pieces),
-        ..._after(" = ", a.type?._pieces),
-        _made_up(","),
-    ]
-}
-
-/// (internal)
-function _tags(tags: Tag[]) -> _Piece[] throws never {
-    tags.flat_map((tag) -> {
-        let args = tag.args.map((arg) -> {
-            match (arg.name) {
-                null => arg.value._pieces,
-                let name: Name => [...name._pieces, ..._after(" = ", arg.value._pieces)],
-            }
-        });
-        if (args.is_empty()) {
-            [_made_up("@"), ...tag.name._pieces, _made_up(" ")]
-        } else {
-            [
-                _made_up("@"),
-                ...tag.name._pieces,
-                _made_up("("),
-                ..._separated(args, ", "),
-                _made_up(") "),
-            ]
+    items.map((item) -> {
+        match (item) {
+            let f: Function => _output("Function", _function(f)),
+            let c: Class => _output("Class", _class(c)),
+            let e: Enum => _output("Enum", _enum(e)),
+            let i: Interface => _output("Interface", _interface(i)),
+            let i: Implements => _output("Implements", _implements(i)),
+            let t: TypeAlias => _output("TypeAlias", _type_alias(t)),
+            let l: Let => _output("Let", _let(l)),
+            let t: Test => _output("Test", _test(t)),
+            let a: AssocType => _output("AssocType", _assoc_type(a)),
         }
     })
 }
 
 /// (internal)
-function _generics(generics: Generic[]) -> _Piece[] throws never {
-    if (generics.is_empty()) {
-        return [];
+function _output(kind: string, source: _Source) -> _Output throws never {
+    _Output {
+        kind: kind,
+        pieces: source.pieces,
     }
-    let params = generics.map((g) -> {
-        let bounds = _separated(g.bounds.map((bound) -> { bound._pieces }), " & ");
-        [
-            ...g.name._pieces,
-            _made_up(if (bounds.is_empty()) { "" } else { " extends " }),
-            ...bounds,
-        ]
-    });
-    [_made_up("<"), ..._separated(params, ", "), _made_up(">")]
 }
 
 /// (internal)
-function _function(f: Function) -> _Piece[] throws never {
+function _function(f: Function) -> _Source throws never {
     let params = f.params.map((param) -> {
-        [
-            ...param.name._pieces,
-            ..._after(": ", param.type?._pieces),
-            ..._after(" = ", param.default?._pieces),
-        ]
+        _joined([
+            param.name._source,
+            _after(": ", param.type?._source),
+            _after(" = ", param.default?._source),
+        ])
     });
-    [
-        ..._docs(f.docs),
-        ...f._head,
-        ...f._keywords,
-        ...f.name._pieces,
-        ..._generics(f.generics),
-        _made_up("("),
-        ..._separated(params, ", "),
-        _made_up(")"),
-        ..._after(
-            " -> ",
-            // The `throws` of `-> () -> int throws E` is that of the function returned.
-            if (f.throws != null && _is_open(f.returns)) {
-                [_made_up("("), ...f.returns._pieces, _made_up(")")]
-            } else {
-                f.returns._pieces
-            },
-        ),
-        ..._after(" throws ", f.throws?._pieces),
-        _made_up(" "),
-        ...f.body._pieces,
-    ]
+    // The `throws` of `-> () -> int throws E` is that of the function returned.
+    let returns = if (f.throws != null && _is_open(f.returns)) {
+        _in_parens(f.returns._source)
+    } else {
+        f.returns._source
+    };
+    _joined([
+        _docs(f.docs),
+        f._head,
+        f.name._source,
+        _generics(f.generics),
+        "(",
+        _separated(params, ", "),
+        ") -> ",
+        returns,
+        _after(" throws ", f.throws?._source),
+        " ",
+        f.body._source,
+    ])
 }
 
 /// (internal)
-function _implements(i: Implements) -> _Piece[] throws never {
-    [
-        ..._docs(i.docs),
-        ...i._head,
-        ..._generics(i.generics),
-        ..._after(" ", i.interface_type._pieces),
-        ..._after(" for ", i.target?._pieces),
-        _made_up(" { "),
-        ...i.types.flat_map(_assoc_type),
-        ...i.links.flat_map((link) -> {
-            [
-                ..._docs(link.docs),
-                ...link.name._pieces,
-                ..._after(" as ", link.class_field._pieces),
-                _made_up(", "),
-            ]
-        }),
-        ...i.methods.flat_map(_function),
-        _made_up("}"),
-    ]
+function _class(c: Class) -> _Source throws never {
+    _joined([
+        _docs(c.docs),
+        _tags(c.tags),
+        c._head,
+        c.name._source,
+        _generics(c.generics),
+        " { ",
+        _each(c.fields, _field),
+        _each(c.methods, _function),
+        _each(c.implements, _implements),
+        "}",
+    ])
+}
+
+/// (internal)
+function _enum(e: Enum) -> _Source throws never {
+    _joined([
+        _docs(e.docs),
+        _tags(e.tags),
+        e._head,
+        e.name._source,
+        " { ",
+        _each(e.variants, _variant),
+        "}",
+    ])
+}
+
+/// (internal)
+function _interface(i: Interface) -> _Source throws never {
+    _joined([
+        _docs(i.docs),
+        i._head,
+        i.name._source,
+        _generics(i.generics),
+        _listed(" requires ", i.parents.map((one) -> { one._source })),
+        " { ",
+        _each(i.types, _assoc_type),
+        _each(i.fields, _field),
+        _each(i.methods, _function),
+        "}",
+    ])
+}
+
+/// (internal)
+function _implements(i: Implements) -> _Source throws never {
+    _joined([
+        _docs(i.docs),
+        i._head,
+        _generics(i.generics),
+        " ",
+        i.interface_type._source,
+        _after(" for ", i.target?._source),
+        " { ",
+        _each(i.types, _assoc_type),
+        _each(i.links, _field_link),
+        _each(i.methods, _function),
+        "}",
+    ])
+}
+
+/// (internal)
+function _type_alias(t: TypeAlias) -> _Source throws never {
+    _joined([
+        _docs(t.docs),
+        t._head,
+        t.name._source,
+        _generics(t.generics),
+        " = ",
+        t.type._source,
+        ";",
+    ])
+}
+
+/// (internal)
+function _let(l: Let) -> _Source throws never {
+    _joined([
+        _docs(l.docs),
+        l._head,
+        l.name._source,
+        _after(": ", l.type?._source),
+        " = ",
+        l.value._source,
+        ";",
+    ])
+}
+
+/// (internal)
+function _test(t: Test) -> _Source throws never {
+    _joined([
+        _docs(t.docs),
+        t._head,
+        t.name._source,
+        _listed(" with ", t.runners.map((one) -> { one._source })),
+        " ",
+        t.body._source,
+    ])
+}
+
+/// (internal)
+function _assoc_type(a: AssocType) -> _Source throws never {
+    _joined([
+        _docs(a.docs),
+        a._head,
+        a.name._source,
+        _after(" extends ", a.bound?._source),
+        _after(" = ", a.type?._source),
+        ",",
+    ])
+}
+
+/// (internal)
+function _field(f: Field) -> _Source throws never {
+    _joined([
+        _docs(f.docs),
+        f._head,
+        _tags(f.tags),
+        f.name._source,
+        ": ",
+        f.type._source,
+        ", ",
+    ])
+}
+
+/// (internal)
+function _variant(v: Variant) -> _Source throws never {
+    _joined([
+        _docs(v.docs),
+        v._head,
+        _tags(v.tags),
+        v.name._source,
+        ", ",
+    ])
+}
+
+/// (internal)
+function _field_link(link: FieldLink) -> _Source throws never {
+    _joined([
+        _docs(link.docs),
+        link.name._source,
+        " as ",
+        link.class_field._source,
+        ", ",
+    ])
+}
+
+/// (internal)
+function _docs(docs: string?) -> _Source throws never {
+    let lines = docs?.split("\n") ?? [];
+    _each(lines, (line) -> { _joined([`\n/// ${line}\n`]) })
+}
+
+/// (internal)
+function _tags(tags: Tag[]) -> _Source throws never {
+    _each(tags, (tag) -> {
+        let args = tag.args.map((arg) -> {
+            match (arg.name) {
+                null => arg.value._source,
+                let name: Name => _joined([name._source, " = ", arg.value._source]),
+            }
+        });
+        _joined([
+            "@",
+            tag.name._source,
+            _listed("(", args, suffix = ")"),
+            " ",
+        ])
+    })
+}
+
+/// (internal)
+function _generics(generics: Generic[]) -> _Source throws never {
+    let params = generics.map((g) -> {
+        let bounds = g.bounds.map((bound) -> { bound._source });
+        _joined([
+            g.name._source,
+            _listed(" extends ", bounds, separator = " & "),
+        ])
+    });
+    _listed("<", params, suffix = ">")
+}
+
+/// (internal) What `print` makes of each of `list`, in a row.
+function _each<T>(list: T[], print: (T) -> _Source throws never) -> _Source throws never {
+    _separated(list.map(print), "")
+}
+
+/// (internal) `prefix` and the code, or nothing without code.
+function _after(prefix: string, code: _Source?) -> _Source throws never {
+    if (code == null) {
+        _joined([])
+    } else {
+        _joined([prefix, code])
+    }
+}
+
+/// (internal) All of `sources` in a row between `prefix` and `suffix`, or nothing
+/// without any.
+function _listed(
+    prefix: string,
+    sources: _Source[],
+    separator: string = ", ",
+    suffix: string = "",
+) -> _Source throws never {
+    if (sources.is_empty()) {
+        _joined([])
+    } else {
+        _joined([prefix, _separated(sources, separator), suffix])
+    }
 }

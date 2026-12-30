@@ -12,6 +12,8 @@ pub struct Expansion {
     pub parts: Vec<ExpansionPart>,
     /// The macros that could not be run, or whose result cannot be used.
     pub failures: Vec<MacroFailure>,
+    /// Whether a `#[...]` was taken away without a result.
+    pub has_unrun: bool,
 }
 
 /// A run of the new text with one origin. It ends where the next part starts.
@@ -80,25 +82,6 @@ impl Expansion {
         }
     }
 
-    /// Whether a macro has no result in `text`, the new text. Its `#[...]` is then
-    /// blank there.
-    pub fn has_unrun_macro(&self, text: &str) -> bool {
-        let ends = (self
-            .parts
-            .iter()
-            .skip(1)
-            .map(|part| usize::from(part.start)))
-        .chain([text.len()]);
-        !self.failures.is_empty()
-            || self.parts.iter().zip(ends).any(|(part, end)| {
-                let PartOrigin::Written(at) = part.origin else {
-                    return false;
-                };
-                let (start, at) = (usize::from(part.start), usize::from(at));
-                text.get(start..end) != self.written.get(at..at + (end - start))
-            })
-    }
-
     /// The index of the part that `offset` is in.
     pub fn part_at(&self, offset: TextSize) -> usize {
         self.parts
@@ -107,9 +90,14 @@ impl Expansion {
     }
 }
 
+/// Whether `text` can use or declare a macro.
+pub fn may_use_macros(text: &str) -> bool {
+    text.contains("#[") || text.contains("macro")
+}
+
 /// What [`marked_variable`] puts after a name. It is legal in a name, so that no
 /// phase of the compiler has to know of it, and nothing that a user writes.
-pub const VARIABLE_MARK: &str = "__baml_macro";
+const VARIABLE_MARK: &str = "__baml_macro";
 
 /// What a variable that a macro declares is called in the new text:
 /// `total__baml_macro3`, where the number is that of the `#[...]`.
@@ -171,6 +159,7 @@ mod tests {
                 part(6, PartOrigin::Written(7.into())),
             ],
             failures: vec![],
+            has_unrun: false,
         };
         assert_eq!(expansion.written_range(range(0, 1)), attribute);
         assert_eq!(expansion.written_range(range(3, 5)), range(5, 7));
@@ -183,7 +172,5 @@ mod tests {
         assert_eq!(expansion.made_before(text, 2.into()), Some(attribute));
         assert_eq!(expansion.made_before(text, 3.into()), None);
         assert_eq!(expansion.made_before(text, 7.into()), Some(attribute));
-        assert!(!expansion.has_unrun_macro("XXabcYdef"));
-        assert!(expansion.has_unrun_macro(text));
     }
 }

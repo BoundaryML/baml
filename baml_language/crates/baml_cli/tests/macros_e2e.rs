@@ -10,9 +10,9 @@ mod native;
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::Path,
-    process::{Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -20,12 +20,14 @@ use std::{
 
 use native::{baml_cli_cmd, ensure_native_built};
 
-fn run(project: &Path, args: &[&str]) -> Output {
-    baml_cli_cmd(&ensure_native_built().baml_cli, args)
-        .current_dir(project)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run baml")
+fn command(folder: &Path, args: &[&str]) -> Command {
+    let mut command = baml_cli_cmd(&ensure_native_built().baml_cli, args);
+    command.current_dir(folder).stdin(Stdio::null());
+    command
+}
+
+fn run(folder: &Path, args: &[&str]) -> Output {
+    command(folder, args).output().expect("run baml")
 }
 
 fn text(output: &Output) -> String {
@@ -45,28 +47,27 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+fn write(folder: &Path, path: &str, text: &str) {
+    let path = folder.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
 /// A project with one file.
 fn project(source: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
-    fs::write(
-        folder.path().join("baml.toml"),
-        "[package]\nname = \"macros\"\n",
-    )
-    .unwrap();
-    fs::create_dir(folder.path().join("baml_src")).unwrap();
-    fs::write(folder.path().join("baml_src/main.baml"), source).unwrap();
+    write(folder.path(), "baml.toml", "[package]\nname = \"macros\"\n");
+    write(folder.path(), "baml_src/main.baml", source);
     common::install_matching_skill(folder.path());
     folder
 }
 
-/// Checks that `baml check` reports exactly `expected` for `source`, each as
-/// `line: message`.
-#[track_caller]
-fn check_reports(source: &str, expected: &[&str]) {
-    let folder = project(source);
-    let output = run(folder.path(), &["check", "--output-preset", "agent"]);
-    let printed = text(&output);
-    let found: Vec<String> = printed
+/// What `baml check` reports, each as `line: message`.
+fn errors(project: &Path) -> Vec<String> {
+    let printed = text(&run(project, &["check", "--output-preset", "agent"]));
+    // Shown when the test fails.
+    println!("{printed}");
+    printed
         .lines()
         .filter_map(|line| {
             let (place, message) = line.split_once(" error[")?;
@@ -75,8 +76,13 @@ fn check_reports(source: &str, expected: &[&str]) {
             let (_, message) = message.split_once("]: ")?;
             Some(format!("{line}: {message}"))
         })
-        .collect();
-    assert_eq!(found, expected, "{printed}");
+        .collect()
+}
+
+/// Checks that `baml check` reports exactly `expected` for `source`.
+#[track_caller]
+fn check_reports(source: &str, expected: &[&str]) {
+    assert_eq!(errors(project(source).path()), expected);
 }
 
 #[test]
@@ -126,28 +132,12 @@ function after() -> int {
 }
 
 #[test]
-fn a_macro_can_refuse_what_it_is_given() {
-    check_reports(
-        r#"macro function a(f: ast.Function) -> ast.Item[] throws string { throw "no" }
-macro function b(f: ast.Function) -> ast.Item[] { baml.sys.panic("never") }
-macro function c(f: ast.Function) -> ast.Item[] { [f] }
-
-#[a]
-function f1() -> int { 1 }
-#[b]
-function f2() -> int { 1 }
-#[c]
-function f3() -> int { 1 }
-"#,
-        &["5: `a` failed: no", "7: `b` failed: never"],
-    );
-}
-
-#[test]
-fn a_macro_goes_where_its_parameter_says() {
+fn a_macro_that_cannot_run_stops_only_itself() {
     check_reports(
         r#"macro function on_class(c: ast.Class) -> ast.Item[] { [c] }
 macro function on_function(f: ast.Function, text: string) -> ast.Item[] { [f] }
+macro function refuses(f: ast.Function) -> ast.Item[] throws string { throw "no" }
+macro function panics(f: ast.Function) -> ast.Item[] { baml.sys.panic("never") }
 function ordinary() -> int { 1 }
 
 #[on_class]
@@ -158,21 +148,34 @@ function b() -> int { 1 }
 function c() -> int { 1 }
 #[on_function(ordinary())]
 function d() -> int { 1 }
-#[on_function(1)]
+#[on_function]
 function e() -> int { 1 }
+#[on_function(1 // A comment that ends the arguments.
+)]
+function f() -> int { 1 }
+#[on_function("right" // one
+)]
+function g() -> int { 1 }
+#[refuses]
+function h() -> int { 1 }
+#[panics]
+function i() -> int { 1 }
 class C {
     #[on_class]
     x: int,
 }
 "#,
         &[
-            "5: `on_class` failed: mismatched types: expected `ast.Class`, found `ast.Function`",
-            "7: `ordinary` is not a macro: declare it as `macro function`",
-            "9: there is no macro `missing`",
-            "11: the arguments of `on_function` must be constants: strings, numbers, booleans, \
+            "7: `on_class` failed: mismatched types: expected `ast.Class`, found `ast.Function`",
+            "9: `ordinary` is not a macro: declare it as `macro function`",
+            "11: there is no macro `missing`",
+            "13: the arguments of `on_function` must be constants: strings, numbers, booleans, \
              null, or lists and maps of them",
-            "13: `on_function` failed: mismatched types: expected `string`, found `1`",
-            "16: a macro cannot go here",
+            "15: `on_function` failed: expected 1 argument(s), got 0",
+            "17: `on_function` failed: mismatched types: expected `string`, found `1`",
+            "23: `refuses` failed: no",
+            "25: `panics` failed: never",
+            "28: a macro cannot go here",
         ],
     );
 }
@@ -200,14 +203,6 @@ function b() -> int { 1 }
              needs a parameter for the declaration that it is on, like `f: ast.Function`",
             "8: this macro has a syntax error: expected ']', found integer",
         ],
-    );
-    check_reports(
-        r#"macro function sized(f: ast.Function, n: int) -> ast.Item[] { [f] }
-
-#[sized]
-function a() -> int { 1 }
-"#,
-        &["3: `sized` failed: expected 1 argument(s), got 0"],
     );
 }
 
@@ -241,12 +236,10 @@ function main() -> string { "" }
 "#,
     );
     let run_main = |answer: &str| {
-        fs::write(folder.path().join("answer.txt"), answer).unwrap();
+        write(folder.path(), "answer.txt", answer);
         // The path starts at the package, not where the command runs.
-        let output = baml_cli_cmd(&ensure_native_built().baml_cli, &["run", "main"])
-            .current_dir(folder.path().join("baml_src"))
+        let output = command(&folder.path().join("baml_src"), &["run", "main"])
             .env("MACRO_ANSWER", " set")
-            .stdin(Stdio::null())
             .output()
             .expect("run baml");
         text(&output)
@@ -325,16 +318,18 @@ macro function calls(f: ast.Function) -> ast.Item[] {
 function main() -> int {{ 10 }}
 "
     ));
-    fs::write(
-        folder.path().join("baml.toml"),
+    write(
+        folder.path(),
+        "baml.toml",
         "[package]\nname = \"macros\"\n[dependencies]\nlib = { path = \"lib\" }\n",
-    )
-    .unwrap();
-    let lib = folder.path().join("lib");
-    fs::create_dir_all(lib.join("baml_src")).unwrap();
-    fs::write(lib.join("baml.toml"), "[package]\nname = \"lib\"\n").unwrap();
+    );
+    write(
+        folder.path(),
+        "lib/baml.toml",
+        "[package]\nname = \"lib\"\n",
+    );
     let source = source.replace("{ 1 }", "{ 5 }");
-    fs::write(lib.join("baml_src/main.baml"), source).unwrap();
+    write(folder.path(), "lib/baml_src/main.baml", &source);
     let printed = text(&run(folder.path(), &["run", "main"]));
     assert!(printed.lines().any(|line| line == "16"), "{printed}");
 }
@@ -351,7 +346,7 @@ function f(n: int) -> int { n }
 "#,
         &[
             "5: the code this macro makes uses `n`, which the macro does not declare. A quote \
-             cannot use a variable of the code around it by name: splice an `ast.Name` or a \
+             cannot use a variable of the code around it by name: splice an `ast.Name` or an \
              `ast.Expr`",
         ],
     );
@@ -359,30 +354,25 @@ function f(n: int) -> int { n }
 
 #[test]
 fn a_quote_does_not_see_the_functions_around_it() {
+    // The path of a macro in another namespace starts at the package.
     let folder = project(
         r#"function helper() -> int { 1 }
 
-#[inner.calls]
+#[root.inner.calls]
 function f() -> int { 1 }
 "#,
     );
-    let inner = folder.path().join("baml_src/inner");
-    fs::create_dir(&inner).unwrap();
-    fs::write(
-        inner.join("inner.baml"),
-        "macro function calls(f: ast.Function) -> ast.Item[] {\n    \
-         [f.with_body(quote { helper() })]\n}\n",
-    )
-    .unwrap();
-    // The path of a macro in another namespace starts at the package.
-    let main = folder.path().join("baml_src/main.baml");
-    let source = fs::read_to_string(&main).unwrap();
-    fs::write(&main, source.replace("inner.calls", "root.inner.calls")).unwrap();
-    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
-    assert!(
-        printed.contains("unresolved name: `root.inner.helper` in the code that this macro made"),
-        "{printed}"
+    write(
+        folder.path(),
+        "baml_src/inner/inner.baml",
+        "macro function calls(f: ast.Function) -> ast.Item[] {
+    [f.with_body(quote { helper() })]
+}
+",
     );
+    let found = errors(folder.path());
+    let expected = "3: unresolved name: `root.inner.helper` in the code that this macro made";
+    assert!(found.iter().any(|error| error.starts_with(expected)));
 }
 
 #[test]
@@ -410,24 +400,7 @@ function main() -> int { f("a") }
 }
 
 #[test]
-fn an_argument_with_an_error_stops_only_its_macro() {
-    check_reports(
-        r#"macro function on(f: ast.Function, n: int) -> ast.Item[] { [f] }
-
-#[on(1 // one
-)]
-function a() -> int { 1 }
-#[on("a" // A comment that ends the arguments.
-)]
-function b() -> int { 1 }
-"#,
-        &["6: `on` failed: mismatched types: expected `int`, found `\"a\"`"],
-    );
-}
-
-#[test]
 fn a_macro_is_not_a_method() {
-    let message = "a macro";
     let folder = project(
         r#"interface I {
     macro function a(f: ast.Function) -> ast.Item[] { [f] }
@@ -439,14 +412,10 @@ class C {
 }
 "#,
     );
-    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    let found = errors(folder.path());
     for line in [2, 6] {
-        assert!(
-            printed
-                .lines()
-                .any(|text| text.contains(&format!(".baml:{line}:")) && text.contains(message)),
-            "{printed}"
-        );
+        let expected = format!("{line}: a macro cannot be a method");
+        assert!(found.iter().any(|error| error.starts_with(&expected)));
     }
 }
 
@@ -486,9 +455,7 @@ fn ticks_end(ticks: &Path) {
 fn a_macro_ends_when_the_command_is_killed() {
     let folder = project(TICKS);
     let ticks = folder.path().join("ticks.txt");
-    let mut command = baml_cli_cmd(&ensure_native_built().baml_cli, &["check"])
-        .current_dir(folder.path())
-        .stdin(Stdio::null())
+    let mut command = command(folder.path(), &["check"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -499,32 +466,14 @@ fn a_macro_ends_when_the_command_is_killed() {
     ticks_end(&ticks);
 }
 
-#[cfg(unix)]
-#[test]
-fn what_a_macro_starts_can_live_on() {
-    let folder = project(
-        r#"macro function starts(f: ast.Function) -> ast.Item[] {
-    baml.sys.subprocess("sleep", args = ["120"]);
-    [f]
-}
-
-#[starts]
-function a() -> int { 1 }
-"#,
-    );
-    let start = Instant::now();
-    let output = run(folder.path(), &["check"]);
-    assert!(output.status.success(), "{}", text(&output));
-    assert!(start.elapsed() < Duration::from_secs(110), "it waited");
-}
-
 /// The programs that a macro starts read and print something else than what it sends
-/// to the command.
+/// to the command, which does not wait for them.
 #[cfg(unix)]
 #[test]
 fn what_a_macro_starts_cannot_disturb_it() {
     let folder = project(
         r#"macro function starts(f: ast.Function) -> ast.Item[] {
+    baml.sys.subprocess("sleep", args = ["120"]);
     baml.sys.subprocess("sh", args = ["-c", "for i in $(seq 3000); do echo .; done"]);
     baml.sys.shell("cat; echo from the shell");
     baml.io.println("from the macro");
@@ -537,7 +486,9 @@ fn what_a_macro_starts_cannot_disturb_it() {
 function main() -> int { 1 }
 "#,
     );
+    let start = Instant::now();
     let output = run(folder.path(), &["run", "main"]);
+    assert!(start.elapsed() < Duration::from_secs(110), "it waited");
     let printed = String::from_utf8_lossy(&output.stdout);
     let shown = String::from_utf8_lossy(&output.stderr);
     assert_eq!(printed.trim(), "200000", "{shown}");
@@ -565,12 +516,10 @@ function b() -> int { 1 }
 function c() -> int { 1 }
 "#,
     );
-    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    let found = errors(folder.path());
     assert!(
-        printed.contains("`kills` failed: it stopped (signal: 9"),
-        "{printed}"
+        matches!(&found[..], [one] if one.starts_with("12: `kills` failed: it stopped (signal: 9"))
     );
-    assert!(!printed.contains("`logs` failed"), "{printed}");
     // None ran twice.
     let log = fs::read_to_string(folder.path().join("log.txt")).unwrap();
     assert_eq!(log, "a\nc\n");
@@ -587,10 +536,8 @@ function a() -> int { 1 }
     );
     let home = tempfile::tempdir().unwrap();
     let check = || {
-        let output = baml_cli_cmd(&ensure_native_built().baml_cli, &["check"])
-            .current_dir(folder.path())
+        let output = command(folder.path(), &["check"])
             .env("BAML_HOME", home.path())
-            .stdin(Stdio::null())
             .output()
             .expect("run baml");
         assert!(output.status.success(), "{}", text(&output));
@@ -655,6 +602,24 @@ function a() -> int {
     assert_eq!(lines("files", "main.baml"), 12);
 }
 
+/// The next message of `baml lsp`, or `None` when it has ended.
+fn read_message(output: &mut impl BufRead) -> Option<serde_json::Value> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        output.read_line(&mut line).ok().filter(|read| *read > 0)?;
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length: ") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    output.read_exact(&mut body).ok()?;
+    Some(serde_json::from_slice(&body).unwrap())
+}
+
 /// `baml lsp`, which is stopped when this is dropped.
 struct Editor {
     server: std::process::Child,
@@ -667,8 +632,7 @@ struct Editor {
 impl Editor {
     fn open(project: &Path) -> Self {
         let root = project.canonicalize().unwrap();
-        let mut server = baml_cli_cmd(&ensure_native_built().baml_cli, &["lsp"])
-            .current_dir(&root)
+        let mut server = command(&root, &["lsp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -677,25 +641,7 @@ impl Editor {
         let mut output = BufReader::new(server.stdout.take().unwrap());
         let (sender, messages) = mpsc::channel();
         thread::spawn(move || {
-            loop {
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    if output.read_line(&mut line).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    if let Some(value) = line.strip_prefix("Content-Length: ") {
-                        length = value.trim().parse().unwrap();
-                    }
-                    if line.trim().is_empty() {
-                        break;
-                    }
-                }
-                let mut body = vec![0; length];
-                if output.read_exact(&mut body).is_err() {
-                    return;
-                }
-                let message = serde_json::from_slice(&body).unwrap();
+            while let Some(message) = read_message(&mut output) {
                 if sender.send(message).is_err() {
                     return;
                 }
@@ -709,7 +655,7 @@ impl Editor {
             messages,
         };
         editor.send(serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "id": 1, "method": "initialize",
             "params": {
                 "processId": null,
                 "capabilities": {},
@@ -718,35 +664,32 @@ impl Editor {
         }));
         let reply = editor.messages.recv_timeout(Duration::from_mins(1));
         assert_eq!(reply.unwrap()["id"], 1);
-        editor.send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        editor.send(serde_json::json!({ "method": "initialized", "params": {} }));
         editor
     }
 
     /// Opens the file with `text`, or changes it to `text`.
     fn set_text(&mut self, text: &str) {
         self.version += 1;
-        let (uri, version) = (&self.file, self.version);
-        let message = if version == 1 {
-            serde_json::json!({
-                "jsonrpc": "2.0", "method": "textDocument/didOpen",
-                "params": { "textDocument": {
-                    "uri": uri, "languageId": "baml", "version": version, "text": text,
-                } },
-            })
+        let method = if self.version == 1 {
+            "textDocument/didOpen"
         } else {
-            serde_json::json!({
-                "jsonrpc": "2.0", "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": uri, "version": version },
-                    "contentChanges": [{ "text": text }],
-                },
-            })
+            "textDocument/didChange"
         };
-        self.send(message);
+        // Each reads its own part of this.
+        self.send(serde_json::json!({
+            "method": method,
+            "params": {
+                "textDocument": {
+                    "uri": self.file, "languageId": "baml", "version": self.version, "text": text,
+                },
+                "contentChanges": [{ "text": text }],
+            },
+        }));
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "it is called with json!")]
-    fn send(&mut self, message: serde_json::Value) {
+    fn send(&mut self, mut message: serde_json::Value) {
+        message["jsonrpc"] = "2.0".into();
         let body = message.to_string();
         let input = self.server.stdin.as_mut().unwrap();
         write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
@@ -820,19 +763,18 @@ function empty() -> OrderPatch {
 
 #[test]
 fn the_editor_stops_macros_that_never_end() {
-    let source = TICKS;
-    let folder = project(source);
+    let folder = project(TICKS);
     let ticks = folder.path().join("ticks.txt");
     let mut editor = Editor::open(folder.path());
-    editor.set_text(source);
+    editor.set_text(TICKS);
     ticks_start(&ticks);
-    editor.set_text(&source.replace(
+    editor.set_text(&TICKS.replace(
         "#[ticks]\nfunction a() -> int { 1 }",
         "function a() -> int { x }",
     ));
     editor.shows(&["9: unresolved name: `x`"]);
     ticks_end(&ticks);
-    editor.set_text(source);
+    editor.set_text(TICKS);
     ticks_start(&ticks);
     drop(editor.server.stdin.take());
     editor.server.wait().unwrap();
