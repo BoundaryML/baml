@@ -733,12 +733,7 @@ impl<'db> InferenceContext<'db> {
             position,
         ));
         self.write_reference_plan(own, anchor, &instantiation, own_offset);
-        // HOLE: a static of a class served from its package's interface,
-        // taken as a VALUE, registers nothing, so its bounds go unchecked.
-        let unchecked = matches!((own, method), (OwnArgs::Fresh, DeclRef::External(_)));
-        if !unchecked {
-            self.register_callable_instantiation(method, &instantiation, anchor);
-        }
+        self.register_callable_instantiation(method, &instantiation, anchor);
         self.write_member_resolution(
             record_at,
             MemberResolution::Method {
