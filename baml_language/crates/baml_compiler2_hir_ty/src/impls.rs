@@ -383,7 +383,7 @@ pub fn impl_facts<'db>(
         .collect();
     let ctx = crate::lower::lower_ctx_for_file(db, file)
         .with_frame(frame.clone())
-        .with_bounds(bounds_map.clone());
+        .with_bounds(bounds_map);
     let for_ty_plain =
         crate::lower::reject_holes(&ctx.lower_type_ref(&data.type_refs, data.for_target));
     // E0138, decided on the LOWERED form — never the normalized one.
