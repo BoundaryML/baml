@@ -1,12 +1,11 @@
 name: BAML SDK Release - Build Rust
 
-# Builds the Rust-specific SDK release artifact: the thin `baml_bridge` crate
+# Builds the Rust-specific SDK release artifact: the `baml_native` runtime crate
 # packaged for crates.io. Its deps are all crates.io deps, so the packaged
 # `.crate` builds in isolation — `cargo package`'s verify step proves it.
 #
-# The engine cdylib the crate dlopens at runtime is NOT built here: it is a
-# language-neutral artifact shared by every dylib-loader SDK, built once by
-# `build2-bridge-cffi.reusable.yaml`.
+# The library the crate loads at run time is the user's own program, built with
+# `baml build --shared`, so there is no engine library to publish with it.
 
 on:
   workflow_call:
@@ -37,7 +36,7 @@ defaults:
 
 jobs:
   package-crate:
-    name: package baml_bridge crate
+    name: package baml_native crate
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -68,7 +67,7 @@ jobs:
           set -euo pipefail
           # Guard the glob below against any stale artifact (a fresh CI
           # checkout has none, but keep the step idempotent).
-          rm -f target/package/baml_bridge-*.crate target/package/baml_bridge-*.crate.sha256
+          rm -f target/package/baml_native-*.crate target/package/baml_native-*.crate.sha256
           # --allow-dirty: the working tree carries the just-stamped version.
           # `cargo package` verifies by compiling the packaged crate in
           # isolation — its deps are all crates.io deps, so this proves the
@@ -76,7 +75,7 @@ jobs:
           # default: it relocates the `.crate` output too (to
           # <dir>/package/), so overriding it would move the artifact away
           # from the upload path below.
-          for pkg in baml_bridge baml_native; do
+          for pkg in baml_native; do
             cargo package -p "$pkg" --allow-dirty
             crate="$(ls target/package/${pkg}-*.crate)"
             (cd "$(dirname "$crate")" && sha256sum "$(basename "$crate")" > "$(basename "$crate").sha256")
@@ -89,8 +88,6 @@ jobs:
         with:
           name: rust-sdk-crate
           path: |
-            baml_language/target/package/baml_bridge-*.crate
-            baml_language/target/package/baml_bridge-*.crate.sha256
             baml_language/target/package/baml_native-*.crate
             baml_language/target/package/baml_native-*.crate.sha256
           if-no-files-found: error

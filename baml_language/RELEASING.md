@@ -15,7 +15,7 @@ Both the nightly and canary release channels follow this process:
    2. waits for `all-builds` to confirm that all builds succeeded
    3. publishes individual artifacts:
       1. uploads the toolchain to a GitHub release and assigns its tag to the source commit, e.g. `baml-language-0.18.0` or `baml-language-0.18.1-nightly.20260906.a`
-      2. publishes bridge packages and the version manifest (e.g. `pkg.boundaryml.com/manifest/v1/version/0.18.0.json`); the version manifest must be available before the Go package publishes
+      2. publishes the SDK runtimes and the version manifest (e.g. `pkg.boundaryml.com/manifest/v1/version/0.18.0.json`); the version manifest must be available before the Go package publishes
    4. after required publishing, package checks, and documentation succeed, makes the new release available via `baml toolchain update` by updating the `pkg.boundaryml.com` channel manifest (`canary.json` or `nightly.json`)
 3. Reports success or failure in Slack `#general`.
 4. Users can now pick up the new toolchain with `baml toolchain update`.
@@ -24,7 +24,7 @@ Both the nightly and canary release channels follow this process:
 
 - [Nightly release](#nightly-release): scheduled releases, version tags, and updating a nightly toolchain.
 - [Canary release](#canary-release): version-bump PRs, release tags, and updating a canary toolchain.
-- [What gets published](#what-gets-published): released toolchains, bridges, editor extensions, and documentation.
+- [What gets published](#what-gets-published): released toolchains, SDK runtimes, editor extensions, and documentation.
 - [BAML wrapper releases](#baml-wrapper-releases): the wrapper's separate version, publication, and package manager follow-through.
 
 ## Nightly release
@@ -39,7 +39,7 @@ Nightly releases are numbered like `0.18.1-nightly.20260906.a`
 
 ## Canary release
 
-1. Merge a PR into `main` to bump the release version in 20+ files in the repo: [release.toml](release.toml) and every BAML bridge's release version metadata, e.g. `pyproject.toml` or `package.json`. [Example](https://github.com/BoundaryML/baml/pull/4629).
+1. Merge a PR into `main` to bump the release version across the repo: [release.toml](release.toml) and the SDK runtimes' version metadata, e.g. `sdks/go/baml_go/version.go`. [Example](https://github.com/BoundaryML/baml/pull/4629).
 2. Once post-merge CI passes, automation creates the `baml-language-source-<sha>` tag and starts [release-baml-language.yml](../.github/workflows/release-baml-language.yml) with the `canary` channel and the new version.
 3. `release-baml-language.yml` runs, first building everything, then publishing the individual pieces, and updating the canary channel manifest once its prerequisites succeed.
 4. Users with `baml toolchain use canary -g` can now pick up the new release with `baml toolchain update`. This advances the active selector, so run it outside a project with a toolchain pin and with `BAML_TOOLCHAIN` unset to update the user default.
@@ -53,19 +53,10 @@ Canary and nightly releases ship the language toolchain and SDKs under the selec
   - Native build support in each toolchain archive: runtime and stdlib static archives (`lib/<target>/`) and the standalone Rust SDK (`rust/`). Before publishing, `verify-native-toolchain` installs the candidate with the official installer and checks, tests, runs and packs `examples/rust_ext` with `--native`; see [docs/native-toolchain.md](docs/native-toolchain.md).
   - `pkg.boundaryml.com` release manifests: `/manifest/v1/canary.json`, `/manifest/v1/nightly.json`, and `/manifest/v1/version/<version>.json`.
 - VS Code extension: `.vsix` (platform independent, packaged in the GitHub release and toolchain archives).
-- BAML bridges
-  - CFFI dynamic library: `.dylib`, `.so`, `.dll` (per-architecture, packaged in the GitHub release).
-  - Python package: PyPI `baml-bridge`, installed with `uv add baml-bridge` (per-architecture wheels).
-  - `typescript/node` npm package: `@boundaryml/baml-bridge` (with per-architecture native packages).
-  - `typescript/web` npm package: `@boundaryml/baml-bridge-web` (platform-independent WebAssembly).
-    - Includes bridges for browsers (Chrome, Firefox) and Cloudflare Workers.
-  - Java package: Maven Central `com.boundaryml:baml-bridge` (with per-architecture native JARs).
-  - Kotlin package: Maven Central `com.boundaryml:baml-bridge-kotlin`.
-  - Gradle plugin: Maven Central `com.boundaryml:baml-gradle-plugin` and the `com.boundaryml.baml` plugin marker; also published to the Gradle Plugin Portal for canary releases.
-  - C# package: NuGet `baml-bridge` (one package containing per-architecture native libraries).
-  - Rust crate: crates.io `baml_bridge`.
-  - Go release: the bridge runtime is pushed to `github.com/BoundaryML/baml-go` under a new version tag.
-  - Swift release: the bridge runtime is pushed to `github.com/BoundaryML/baml-swift` under a new version tag, with `BamlBridgeFFI-<version>.xcframework.zip` published on the GitHub release (macOS, iOS, and iOS Simulator).
+- SDK runtimes. Generated SDKs call the shared library that `baml build --shared` makes from the user's own project, so no engine library is published.
+  - Rust crate: crates.io `baml_native`.
+  - Go modules: `github.com/BoundaryML/baml-go` and its `bamllib` submodule, pushed under a new version tag (macOS and Linux).
+  - Python and TypeScript: nothing to publish. The generated code includes its runtime; TypeScript also needs `koffi` from npm.
 - Documentation: the generated developer reference at `developer.boundaryml.com`.
 
 # BAML wrapper releases
