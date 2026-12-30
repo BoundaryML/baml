@@ -956,6 +956,7 @@ fn function_recipe(
         identity: FunctionIdentityRecipe::Free(local_name(name)),
         owner: owner.into(),
         namespace: None,
+        is_macro: false,
         docstring: None,
         type_args: vec![],
         value_args: vec![],

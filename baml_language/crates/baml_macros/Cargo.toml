@@ -12,7 +12,6 @@ doctest = false
 workspace = true
 
 [dependencies]
-baml_bcu = { workspace = true }
 baml_db = { workspace = true }
 baml_parser = { workspace = true }
 baml_syntax = { workspace = true }

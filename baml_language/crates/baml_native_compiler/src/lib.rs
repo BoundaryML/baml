@@ -20,10 +20,6 @@ use baml_cranelift::{CompileOptions, RuntimeProfile, TargetTriple};
 use baml_native_plan::scion_plan::DynamicPackagePlan;
 use bex2_abi::{CompilerRequest, ScionCompileResponse, UnitDiagnostic};
 
-fn err_response(code: &str, message: impl Into<String>) -> ScionCompileResponse {
-    ScionCompileResponse::Err(vec![UnitDiagnostic::error(code, message)])
-}
-
 /// Compiles a [`CompilerRequest`] into a relocatable native [`bex2_abi::Scion`]
 /// (`ArenaImage` + `ScionCode::Native`) for the current host architecture.
 pub fn compile_scion(request: &CompilerRequest) -> ScionCompileResponse {
@@ -52,9 +48,13 @@ pub fn compile_scion(request: &CompilerRequest) -> ScionCompileResponse {
 mod c_abi {
     use std::alloc::{Layout, alloc, dealloc};
 
-    use bex2_abi::CompilerRequest;
+    use bex2_abi::{CompilerRequest, ScionCompileResponse, UnitDiagnostic};
 
-    use super::{compile_scion, err_response};
+    use super::compile_scion;
+
+    fn err_response(code: &str, message: impl Into<String>) -> ScionCompileResponse {
+        ScionCompileResponse::Err(vec![UnitDiagnostic::error(code, message)])
+    }
 
     unsafe extern "C" {
         fn baml_rt_register_native_compiler(

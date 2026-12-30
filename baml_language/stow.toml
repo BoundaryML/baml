@@ -220,7 +220,7 @@ reason = "Unlisted crates must not depend on baml_base."
 [[namespaces.dependency_rules]]
 pattern = "baml_type"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_ide", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_wasm"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_ide", "baml_macros", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_type."
 
 [[namespaces.dependency_rules]]

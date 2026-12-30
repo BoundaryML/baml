@@ -8,7 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use baml_bcu::ExportedFunction;
 use baml_db::{
     Name, ProjectDatabase, SourceFile, SourceRoot,
     baml_compiler2_hir::{
@@ -16,7 +15,9 @@ use baml_db::{
         package::package_items,
         resolve::{ResolvedName, resolve_name_at},
     },
-    baml_compiler2_hir_ty::package_interface::{exported_function_row, mounted_interface},
+    baml_compiler2_hir_ty::package_interface::{
+        ExportedFunction, exported_function_row, mounted_interface,
+    },
 };
 use baml_syntax::{
     nodes::{AnyId, AnyItem, AnyType, Directive, DirectiveKind, FileTree, MacroAttribute},
