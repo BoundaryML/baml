@@ -181,6 +181,21 @@ pub(crate) fn uncached_generic_alias_template(
     }
 }
 
+/// The template that unfolding the alias `name` instantiates. A generic alias
+/// on a cycle has none: it is an error at its declaration (E0068), and
+/// unfolding one instantiation of it only reaches the next.
+pub(crate) fn unfoldable_alias_template(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+) -> Option<(Vec<ParamTy>, Ty)> {
+    let template = uncached_generic_alias_template(db, name)?;
+    let on_cycle = !template.0.is_empty()
+        && crate::lower::package_alias_cycles(db, name.root())
+            .binary_search(name)
+            .is_ok();
+    (!on_cycle).then_some(template)
+}
+
 /// Hard node-count ceiling when materializing a plain [`Ty`] through generic
 /// alias substitution. Guards against exponential doubling chains like
 /// `Ai<T> = A(i-1)<(T, T)>` exhausting memory in the compiler.
@@ -295,7 +310,7 @@ pub fn uncached_generic_alias_def(
     name: &DeclName,
     args: &[Ty],
 ) -> Option<Ty> {
-    let (params, body) = uncached_generic_alias_template(db, name)?;
+    let (params, body) = unfoldable_alias_template(db, name)?;
     bounded_substitute_ty(&params, &body, args, MAX_PLAIN_TY_NODES)
 }
 
@@ -322,7 +337,7 @@ pub fn expand_generic_aliases(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
                     .iter()
                     .map(|a| go(db, a, active, remaining_budget))
                     .collect();
-                let (params, body) = uncached_generic_alias_template(db, name)?;
+                let (params, body) = unfoldable_alias_template(db, name)?;
                 let Some(expanded) =
                     bounded_substitute_into(&params, &body, &expanded_args, remaining_budget)
                 else {
@@ -390,7 +405,7 @@ impl TypeContext for Facts<'_> {
         if let Some(cached) = self.generic_alias_templates.borrow().get(name) {
             return cached.clone();
         }
-        let resolved = uncached_generic_alias_template(self.db, name);
+        let resolved = unfoldable_alias_template(self.db, name);
         self.generic_alias_templates
             .borrow_mut()
             .insert(name.clone(), resolved.clone());

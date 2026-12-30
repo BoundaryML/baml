@@ -88,7 +88,7 @@ fn subject_head_is_implementor(db: &dyn baml_compiler2_hir::Db, ty: &baml_type::
     subject_head_is_implementor_with(
         ty,
         |name| crate::facts::uncached_alias_def(db, name),
-        |name| crate::facts::uncached_generic_alias_template(db, name),
+        |name| crate::facts::unfoldable_alias_template(db, name),
     )
 }
 
@@ -581,7 +581,7 @@ impl TypeContext for AliasOnlyFacts<'_> {
     }
     fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, baml_type::Ty)> {
         self.memoized.as_ref().map_or_else(
-            || crate::facts::uncached_generic_alias_template(self.db, name),
+            || crate::facts::unfoldable_alias_template(self.db, name),
             |facts| facts.generic_alias_template(name),
         )
     }

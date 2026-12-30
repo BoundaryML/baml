@@ -16,17 +16,7 @@ impl InferenceContext<'_> {
 
     /// The type an alias head denotes, for the tiers that need a type's
     /// SHAPE - the recursive `baml.json.json` union answers structurally.
-    /// A generic alias on a cycle is an error at its declaration (E0068) and
-    /// stays a name: unfolding `Tree<T> = T | Tree<T>[]` against another of
-    /// its instantiations has no end.
     pub(super) fn expand_alias_ty(&self, ty: &Ty) -> Ty {
-        if let InferTy::GenericTypeAlias(name, _) = ty.kind()
-            && crate::lower::package_alias_cycles(self.db, name.root())
-                .binary_search(name)
-                .is_ok()
-        {
-            return ty.clone();
-        }
         crate::impls::expand_alias_head(ty, &self.facts)
     }
 
