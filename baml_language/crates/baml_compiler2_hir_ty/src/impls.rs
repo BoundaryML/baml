@@ -190,6 +190,10 @@ owned_salsa_value!(ImplFacts);
 /// very list — so the two can never drift.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImplHeaderResolution<'db> {
+    /// Resolving the block asks for the block itself, as
+    /// `type Item = (A as Source).Item` in `A`'s own `Source` block does.
+    /// `impl_data` reports it.
+    Cyclic,
     /// The header does not resolve to an interface (S17's diagnostic).
     Unresolved,
     /// The header resolves, but declares generic params that neither the
@@ -237,7 +241,10 @@ impl<'db> ImplHeaderResolution<'db> {
     pub fn resolved(&self) -> Option<&ImplFacts<'db>> {
         match self {
             Self::Resolved(facts) => Some(facts),
-            Self::Unresolved | Self::Poisoned { .. } | Self::NotImplementor { .. } => None,
+            Self::Cyclic
+            | Self::Unresolved
+            | Self::Poisoned { .. }
+            | Self::NotImplementor { .. } => None,
         }
     }
 
@@ -249,16 +256,24 @@ impl<'db> ImplHeaderResolution<'db> {
     pub fn for_display(&self) -> Option<&ImplFacts<'db>> {
         match self {
             Self::Resolved(facts) | Self::NotImplementor { facts, .. } => Some(facts),
-            Self::Unresolved | Self::Poisoned { .. } => None,
+            Self::Cyclic | Self::Unresolved | Self::Poisoned { .. } => None,
         }
     }
 }
 
 owned_salsa_value!(ImplHeaderResolution);
 
+fn impl_facts_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _block: ImplLoc<'db>,
+) -> ImplHeaderResolution<'db> {
+    ImplHeaderResolution::Cyclic
+}
+
 /// The resolution-relevant facts of one impl block, behind the header's
 /// validity decision ([`ImplHeaderResolution`]).
-#[salsa::tracked(returns(ref))]
+#[salsa::tracked(returns(ref), cycle_result = impl_facts_cycle_result)]
 pub fn impl_facts<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
@@ -357,101 +372,37 @@ pub fn impl_facts<'db>(
     if !unconstrained.is_empty() {
         return ImplHeaderResolution::Poisoned { unconstrained };
     }
-    // A mounted interface has no `InterfaceLoc`, so `impl_data` cannot use the
-    // source declaration's canonical associated-binding lowering for it. Do
-    // that work here, on the loc-free facts surface: visit members in the
-    // mounted declaration's order and expose each resolved pin on symbolic
-    // `Self`'s interface bound before lowering the next one. This is what makes
-    // `type Item = int; type Items = Self.Item[]` produce `Items = int[]`
-    // instead of retaining an unrepresentable recovery projection.
-    let associated_types = if let Some(crate::package_interface::ExportedType::Interface {
-        self_param,
-        generic_params: interface_params,
-        associated_types: declared_associated_types,
-        ..
-    }) = crate::package_interface::mounted_type_row(db, &interface.name)
-    {
-        let interface = interface.to_plain();
-        let for_ty = for_ty_pattern.to_plain();
-        // Match `lower_interface_associated_bindings`: lower binding values with
-        // a symbolic interface `Self`, then substitute the impl receiver only
-        // after sibling projections have had a chance to resolve through the
-        // progressively pinned bound. Lowering with the concrete receiver here
-        // loses that bound for blanket impls (`for T`) and makes an explicitly
-        // qualified `(Self as dep.I).Item` re-enter impl selection on itself.
-        let self_var = baml_type::Ty::TypeVar(self_param.clone());
-        let mut value_scope = params.clone();
-        value_scope.push(self_param.clone());
-        let mut value_bindings: baml_type::unify::TypeBindings = params
-            .iter()
-            .map(|param| (param.clone(), baml_type::Ty::TypeVar(param.clone())))
-            .collect();
-        value_bindings.insert(self_param.clone(), for_ty.clone());
-        let mut resolved_pins: Vec<(Name, baml_type::Ty)> = Vec::new();
-
-        for associated_type in declared_associated_types {
-            let ty = if let Some(binding) = data
-                .associated_type_bindings
-                .iter()
-                .find(|binding| binding.name == associated_type.name)
-                && let Some(type_ref) = binding.type_ref
-            {
-                let mut bounds = bounds_map.clone();
-                bounds.insert(
-                    self_param.clone(),
-                    vec![baml_type::Interface::new(
-                        interface.name.clone(),
-                        interface.generics.clone(),
-                        resolved_pins.clone().into(),
-                    )],
-                );
-                let lowered = crate::lower::reject_holes(
-                    &crate::lower::lower_ctx_for_file(db, file)
-                        .with_frame(value_scope.clone())
-                        .with_bounds(bounds)
-                        .with_self_ty(Some(self_var.clone()))
-                        .lower_type_ref(&data.type_refs, type_ref),
-                );
-                baml_type::unify::substitute_ty(&lowered, &value_bindings)
-            } else if let Some(default) = &associated_type.default {
-                crate::interfaces::realize_associated_default(
-                    default,
-                    interface_params,
-                    &interface.generics,
-                    self_param,
-                    &for_ty,
-                )
-            } else {
-                continue;
-            };
-            let ty = crate::interfaces::collapse_self_assoc_projections(
-                &ty,
-                &[&self_var, &for_ty],
-                Some(&interface.name),
-                &interface.generics,
-                &resolved_pins,
-            );
-            resolved_pins.push((associated_type.name.clone(), ty));
-        }
-
-        resolved_pins
-            .into_iter()
-            .map(|(name, ty)| (name, ClosedTy::from_plain(&ty)))
-            .collect()
+    // Only what the block writes is recorded; [`resolved_pin`] reads the
+    // interface for the rest.
+    let associated_types = if data.associated_type_bindings.is_empty() {
+        Vec::new()
     } else {
-        data.associated_type_bindings
-            .iter()
-            .filter_map(|binding| {
-                binding.type_ref.map(|type_ref| {
-                    (
-                        binding.name.clone(),
-                        ClosedTy::from_plain(&crate::lower::reject_holes(
-                            &ctx.lower_type_ref(&data.type_refs, type_ref),
-                        )),
-                    )
-                })
-            })
-            .collect()
+        let Some(declaration) = crate::layout::interface_ref_of(db, &interface.name) else {
+            return ImplHeaderResolution::Unresolved;
+        };
+        let package = baml_compiler2_hir::file_package::file_package(db, file);
+        crate::interfaces::lower_impl_associated_bindings(
+            db,
+            declaration,
+            &interface.name,
+            &interface.to_plain().generics,
+            &for_ty_pattern.to_plain(),
+            data,
+            baml_compiler2_hir::package::package_items(db, package.root),
+            &package.namespace_path,
+            &params,
+            &bounds_map,
+            // `impl_data` lowers the same bindings to report them.
+            &mut Vec::new(),
+        )
+        .into_iter()
+        .filter(|(name, _)| {
+            data.associated_type_bindings
+                .iter()
+                .any(|binding| binding.name == *name && binding.type_ref.is_some())
+        })
+        .map(|(name, ty)| (name, ClosedTy::from_plain(&ty)))
+        .collect()
     };
 
     let facts = ImplFacts {

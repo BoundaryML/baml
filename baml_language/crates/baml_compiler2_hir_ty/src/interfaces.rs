@@ -170,15 +170,6 @@ pub(crate) fn collapse_self_assoc_projections(
     })
 }
 
-/// One binding per param mapping it to itself as a rigid var — the identity
-/// substitution seed.
-fn identity_bindings(generic_params: &[ParamTy]) -> TypeBindings {
-    generic_params
-        .iter()
-        .map(|param| (param.clone(), Ty::TypeVar(param.clone())))
-        .collect()
-}
-
 pub(crate) fn append_params(parent: &[ParamTy], names: &[Name]) -> Vec<ParamTy> {
     let mut params = parent.to_vec();
     ParamTy::extend_frame(&mut params, names);
@@ -434,109 +425,109 @@ pub(crate) fn carried_bound_satisfies(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn lower_interface_associated_bindings<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-    iface: &baml_compiler2_hir::item_data::InterfaceData<'db>,
+/// The associated types of one realization of an interface, in declaration
+/// order: what `written` gives for a member, else, under `fill_defaults`, the
+/// member's default with `self_ty` for `Self`. Each member is resolved
+/// against the ones before it, so `type Items = Self.Item[]` reads the `Item`
+/// already found. Both closures take the members resolved so far.
+fn resolve_associated_members(
+    decls: &crate::layout::InterfaceAssocDecls,
+    interface: &DeclName,
     interface_args: &[Ty],
-    self_ty: &Ty,
-    // The arena the block bindings' `type_ref` ids index — the impl block's own
-    // `type_refs` (the bindings are written in the block's source).
-    binding_type_refs: &baml_compiler2_hir::type_ref::TypeRefStore,
-    block_associated_bindings: &[baml_compiler2_hir::item_data::AssociatedTypeBindingData],
-    binding_pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    binding_namespace_path: &[Name],
+    fill_defaults: bool,
+    self_ty: impl Fn(&[(Name, Ty)]) -> Ty,
+    mut written: impl FnMut(&Name, &[(Name, Ty)]) -> Option<Ty>,
+) -> Vec<(Name, Ty)> {
+    let self_var = Ty::TypeVar(decls.self_param.clone());
+    let mut resolved: Vec<(Name, Ty)> = Vec::new();
+    for (name, default) in &decls.members {
+        let self_ty = self_ty(&resolved);
+        let ty = match (written(name, &resolved), default) {
+            (Some(ty), _) => ty,
+            (None, Some(default)) if fill_defaults => realize_associated_default(
+                default,
+                &decls.params,
+                interface_args,
+                &decls.self_param,
+                &self_ty,
+            ),
+            (None, _) => continue,
+        };
+        let ty = collapse_self_assoc_projections(
+            &ty,
+            &[&self_var, &self_ty],
+            Some(interface),
+            interface_args,
+            &resolved,
+        );
+        resolved.push((name.clone(), ty));
+    }
+    resolved
+}
+
+/// The associated types an `implements` block gives `interface`, defaults
+/// included.
+///
+/// `Self` in a binding value lowers as a rigid type variable bounded by the
+/// interface with the members resolved so far, and only then becomes the
+/// for-type. Lowered as the for-type, `Self.Item` would ask the impls for the
+/// very block being lowered.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_impl_associated_bindings<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: crate::extern_loc::InterfaceRef<'db>,
+    interface_name: &DeclName,
+    interface_args: &[Ty],
+    for_ty: &Ty,
+    block: &baml_compiler2_hir::item_data::ImplBlockData<'db>,
+    package_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
+    ns_context: &[Name],
     generic_params: &[ParamTy],
-    caller_bounds: &TypeVarBoundsMap,
+    generic_bounds: &TypeVarBoundsMap,
     diagnostics: &mut Vec<TirTypeError>,
 ) -> Vec<(Name, Ty)> {
-    // A binding value (impl-block source) resolves names in the impl's own scope; an
-    // associated-type default (interface source) is lowered once — with a symbolic `Self` —
-    // by `interface_associated_type_default` and realized here at the impl's `self_ty`.
-    //
-    // A later binding references an earlier sibling as `Self.Item` (bare names are banned):
-    // `Self` lowers as a rigid type variable whose bound is the interface carrying the
-    // *already-resolved* pins, so the projection collapses to the earlier witness at
-    // lowering time. A residual symbolic `Self` substitutes to the for-type afterwards.
-    let frame = crate::lower::interface_frame(db, iface_loc);
-    let self_param = frame
-        .first()
-        .cloned()
-        .expect("interface frame starts with Self");
-    let iface_params = crate::lower::interface_declared_params(db, iface_loc);
-    let iface_qtn = interface_loc_qtn(db, iface_loc);
-    let mut value_scope = generic_params.to_vec();
-    value_scope.push(self_param.clone());
-    let mut value_bindings: TypeBindings = identity_bindings(generic_params);
-    value_bindings.insert(self_param.clone(), self_ty.clone());
-    let mut resolved_pins: Vec<(Name, Ty)> = Vec::new();
-    let default_bindings = baml_type::unify::bind_type_vars(&iface_params, interface_args);
-    let self_var = Ty::TypeVar(self_param.clone());
-
-    iface
-        .associated_types
-        .iter()
-        .filter_map(|assoc| {
-            let ty = if let Some(binding) = block_associated_bindings
+    let decls = crate::layout::interface_assoc_decls(db, interface);
+    let self_param = &decls.self_param;
+    let mut scope_params = generic_params.to_vec();
+    scope_params.push(self_param.clone());
+    let self_binding = TypeBindings::from_iter([(self_param.clone(), for_ty.clone())]);
+    resolve_associated_members(
+        &decls,
+        interface_name,
+        interface_args,
+        true,
+        |_| for_ty.clone(),
+        |name, resolved| {
+            let type_ref = block
+                .associated_type_bindings
                 .iter()
-                .find(|binding| binding.name == assoc.name)
-                && let Some(type_ref) = binding.type_ref
-            {
-                let mut bounds = caller_bounds.clone();
-                if let Some(qtn) = &iface_qtn {
-                    bounds.insert(
-                        self_param.clone(),
-                        vec![baml_type::Interface::new(
-                            qtn.clone(),
-                            interface_args.into(),
-                            resolved_pins.clone().into(),
-                        )],
-                    );
-                }
-                baml_type::unify::substitute_ty(
-                    &lower_ref_in(
-                        &LowerScope {
-                            db,
-                            package_items: binding_pkg_items,
-                            ns_context: binding_namespace_path,
-                            generic_params: &value_scope,
-                            bounds: &bounds,
-                            self_ty: Some(Ty::TypeVar(self_param.clone())),
-                        },
-                        binding_type_refs,
-                        type_ref,
-                        diagnostics,
-                    ),
-                    &value_bindings,
-                )
-            } else {
-                // Fill the omitted default at the impl's receiver: `Self` is the for-type, so a
-                // Self-referencing default (`type Items = Self.Item[]`) reduces through the impl.
-                let (default, _diags) =
-                    interface_associated_type_default(db, iface_loc, assoc.name.clone())?;
-                let realized = realize_associated_default(
-                    &default,
-                    &iface_params,
-                    interface_args,
-                    &self_param,
-                    self_ty,
-                );
-                baml_type::unify::substitute_ty(&realized, &default_bindings)
-            };
-            // A sibling reference (`type Items = Self.Item[]`) is a projection
-            // over `Self`; the earlier witness is its value.
-            let ty = collapse_self_assoc_projections(
-                &ty,
-                &[&self_var, self_ty],
-                iface_qtn.as_ref(),
-                interface_args,
-                &resolved_pins,
+                .find(|binding| binding.name == *name)?
+                .type_ref?;
+            let mut bounds = generic_bounds.clone();
+            bounds.insert(
+                self_param.clone(),
+                vec![baml_type::Interface::new(
+                    interface_name.clone(),
+                    interface_args.into(),
+                    resolved.into(),
+                )],
             );
-            resolved_pins.push((assoc.name.clone(), ty.clone()));
-            Some((assoc.name.clone(), ty))
-        })
-        .collect()
+            let lowered = lower_ref_in(
+                &LowerScope {
+                    db,
+                    package_items,
+                    ns_context,
+                    generic_params: &scope_params,
+                    bounds: &bounds,
+                    self_ty: Some(Ty::TypeVar(self_param.clone())),
+                },
+                &block.type_refs,
+                type_ref,
+                diagnostics,
+            );
+            Some(baml_type::unify::substitute_ty(&lowered, &self_binding))
+        },
+    )
 }
 
 pub(crate) fn complete_interface_associated_bindings_from_tys<'db>(

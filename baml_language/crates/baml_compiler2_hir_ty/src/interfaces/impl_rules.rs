@@ -12,7 +12,7 @@ use baml_type_runtime::contains_typevar;
 
 use super::{
     InterfaceImplOrigin, LowerScope, PatternMatchResult, interface_declared_param_bounds,
-    lower_interface_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
+    lower_impl_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
     match_ty_patterns_checked, normalized_arg_implements_bound, resolve_ref_to_interface,
 };
 use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
@@ -213,6 +213,14 @@ pub fn impl_data<'db>(
 ) -> Result<ImplData<'db>, ImplDataError> {
     use baml_compiler2_hir::item_data::{function_data, impl_block_data};
 
+    // The lowering below answers a cycle through this block with an error of
+    // its own; the cycle is what to report.
+    if matches!(
+        crate::impls::impl_facts(db, impl_loc),
+        crate::impls::ImplHeaderResolution::Cyclic
+    ) {
+        return Err(ImplDataError::CyclicHeader);
+    }
     let file = impl_loc.file(db);
     let block = impl_block_data(db, impl_loc);
 
@@ -338,21 +346,17 @@ pub fn impl_data<'db>(
     let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
 
     let mut assoc_diags = Vec::new();
-    // The impl's own generic bounds, so a `T.member` projection in a binding value
-    // (`type Item = T.Elem`) resolves through the impl generic's declared bound.
-    let impl_bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let associated_types = lower_interface_associated_bindings(
+    let associated_types = lower_impl_associated_bindings(
         db,
-        iface_loc,
-        iface_data,
+        baml_compiler2_hir::loc::DeclRef::Source(iface_loc),
+        &crate::lower::interface_qualified_name(db, iface_loc),
         &interface_args,
         &for_ty_pattern,
-        &block.type_refs,
-        &block.associated_type_bindings,
+        block,
         pkg_items,
         ns,
         &generic_param_names,
-        &impl_bounds,
+        &bounds,
         &mut assoc_diags,
     );
 
@@ -1062,7 +1066,7 @@ pub fn validate_impl_signatures<'db>(
             let out_of_body = block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody;
 
             let (facts, for_ty, validate_requires) = match crate::impls::impl_facts(db, impl_loc) {
-                ImplHeaderResolution::Unresolved => return diags,
+                ImplHeaderResolution::Cyclic | ImplHeaderResolution::Unresolved => return diags,
                 ImplHeaderResolution::Poisoned { unconstrained } => {
                     if out_of_body {
                         for name in unconstrained {
