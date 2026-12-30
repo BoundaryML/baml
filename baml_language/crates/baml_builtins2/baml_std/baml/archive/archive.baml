@@ -1,5 +1,7 @@
 /// Extracts tar.gz or zip, rejecting path traversal and conflicting normalized paths; ignores archive links.
-/// The destination must be an empty directory and cannot itself be a symlink.
+/// The destination must be an empty directory and cannot itself be a symlink. It is created if missing.
+/// The whole archive is checked before any of it is written.
+/// Files keep their permission bits, and those from a tar.gz their modification times.
 /// The destination may be partially populated on failure; use a staging directory and rename to publish.
 //rust:async
 rust "std_archive" function extract(

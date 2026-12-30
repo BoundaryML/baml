@@ -195,6 +195,15 @@ impl Fs {
         })
     }
 
+    /// Runs `op`, which computes for long, where it holds up no other task.
+    pub async fn compute<T: Send + 'static>(&self, op: impl FnOnce() -> T + Send + 'static) -> T {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Os(_) => op(),
+            Self::Host => spawn_blocking(op).await,
+        }
+    }
+
     pub async fn stat(&self, path: &Path, follow: bool) -> Result<Stat> {
         dispatch!(self, stat(path, follow))
     }

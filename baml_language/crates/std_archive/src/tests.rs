@@ -71,12 +71,7 @@ fn make_tar(entries: &[(tar::Header, &[u8])]) -> Vec<u8> {
 fn files(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let entries: Vec<_> = entries
         .iter()
-        .map(|(name, body)| {
-            (
-                tar_header(name, tar::EntryType::Regular, body.len()),
-                *body,
-            )
-        })
+        .map(|(name, body)| (tar_header(name, tar::EntryType::Regular, body.len()), *body))
         .collect();
     make_tar(&entries)
 }
@@ -136,7 +131,7 @@ fn extracts_bodies_of_every_size() {
         ("empty", b""),
         ("a/one", b"1"),
         ("a/chunk", &big[..256 * 1024]),
-        ("a/b/more", &big[..256 * 1024 + 1]),
+        ("a/b/more", &big[..=256 * 1024]),
         ("last", &big),
     ];
     let stored = make_zip(entries);
@@ -164,7 +159,10 @@ fn extracts_bodies_of_every_size() {
     }
 
     let mut corrupt = stored;
-    let at = corrupt.windows(5).position(|w| w == [1, 2, 3, 4, 5]).unwrap();
+    let at = corrupt
+        .windows(5)
+        .position(|w| w == [1, 2, 3, 4, 5])
+        .unwrap();
     corrupt[at] ^= 1;
     let dir = tempfile::tempdir().unwrap();
     let error = extract_to(&corrupt, Format::Zip, dir.path()).unwrap_err();
@@ -209,7 +207,8 @@ fn extended_tar_headers_are_limited() {
     long.set_size(name.len() as u64);
     long.set_cksum();
     let file = tar_header("file", tar::EntryType::Regular, 0);
-    let error = super::entries(&make_tar(&[(long, &name), (file, b"")]), Format::TarGz).unwrap_err();
+    let error =
+        super::entries(&make_tar(&[(long, &name), (file, b"")]), Format::TarGz).unwrap_err();
     assert!(error.contains("tar headers of one member"), "{error}");
 
     // Bodies have no limit.
@@ -222,4 +221,29 @@ fn extended_tar_headers_are_limited() {
         body.len() as u64
     );
     assert_eq!(read_file(&data, Format::TarGz, "after").unwrap(), b"1");
+}
+
+/// A sparse member can claim any length without storing it.
+#[test]
+fn sparse_members_are_skipped_without_reading_their_holes() {
+    let mut sparse = tar::Header::new_gnu();
+    sparse.as_mut_bytes()[..6].copy_from_slice(b"sparse");
+    sparse.set_entry_type(tar::EntryType::GNUSparse);
+    sparse.set_size(0);
+    sparse.set_mode(0o644);
+    let gnu = sparse.as_gnu_mut().unwrap();
+    let huge = 1_u64 << 62;
+    for field in [&mut gnu.sparse[0].offset, &mut gnu.realsize] {
+        field[0] = 0x80;
+        field[4..].copy_from_slice(&huge.to_be_bytes());
+    }
+    gnu.sparse[0].numbytes[..2].copy_from_slice(b"0\0");
+    sparse.set_cksum();
+    let file = tar_header("file", tar::EntryType::Regular, 1);
+    let data = make_tar(&[(sparse, b""), (file, b"1")]);
+    assert_eq!(
+        super::entries(&data, Format::TarGz).unwrap(),
+        ["file".to_owned()]
+    );
+    assert_eq!(read_file(&data, Format::TarGz, "file").unwrap(), b"1");
 }

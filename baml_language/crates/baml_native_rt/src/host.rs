@@ -468,6 +468,9 @@ pub fn ws_release(socket: WsSocket) {
 pub mod fs_proto {
     pub const READ_FILE: u32 = 1;
     pub const WRITE_FILE: u32 = 2;
+    /// The reply is `kind: u8`, `size: u64`, `is_executable: u8`,
+    /// `has_mtime: u8`, `mtime_ms: i64`, and, if the host knows it, the
+    /// permission bits as `mode: u32`.
     pub const STAT: u32 = 3;
     pub const READ_DIR: u32 = 4;
     pub const MKDIR: u32 = 5;

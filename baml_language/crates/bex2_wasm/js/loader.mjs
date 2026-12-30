@@ -412,8 +412,10 @@ function fsProvider(host, closeHandle) {
         break;
       case FsOp.CANONICALIZE:
         return encoder.encode(await call("realpath", str()));
-      case FsOp.CWD:
-        return encoder.encode(await call("cwd"));
+      case FsOp.CWD: {
+        const cwd = await call("cwd");
+        return typeof cwd === "string" ? encoder.encode(cwd) : new Uint8Array(cwd);
+      }
       case FsOp.MAKE_TEMP_DIR:
         return encoder.encode(await call("mkdtemp", str()));
       case FsOp.CHMOD:
@@ -543,6 +545,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
   };
 
   mkdirs("/tmp");
+  mkdirs(cwd);
   for (const [path, data] of Object.entries(initialFiles)) {
     mkdirs(`${path}/..`);
     setData(openFile(path), typeof data === "string" ? encoder.encode(data) : new Uint8Array(data));
@@ -553,7 +556,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
       cwd: () => cwd,
       readFile(path) {
         const file = findFile(path);
-        return file.data.subarray(0, file.size);
+        return file.data.slice(0, file.size);
       },
       writeFile: (path, data) => setData(openFile(path), data.slice()),
       stat(path) {
@@ -619,7 +622,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
         const start = Math.min(rec.pos, rec.file.size);
         const end = limit === 0 ? rec.file.size : Math.min(rec.file.size, start + limit);
         rec.pos = Math.max(rec.pos, end);
-        return rec.file.data.subarray(start, end);
+        return rec.file.data.slice(start, end);
       },
       write(h, chunk) {
         const rec = handle(h);
@@ -748,7 +751,8 @@ export function createNodeFs({ fs, constants: c, os, path: { sep } }) {
 
   const provider = fsProvider(
     {
-      cwd: () => process.cwd(),
+      // As bytes: `process.cwd()` replaces what is not valid UTF-8.
+      cwd: () => fs.realpath(".", { encoding: "buffer" }),
       readFile: (path) => fs.readFile(path),
       writeFile: (path, data) => fs.writeFile(path, data),
       async stat(path, follow) {
@@ -815,6 +819,7 @@ export function createNodeFs({ fs, constants: c, os, path: { sep } }) {
             file.pos += bytesWritten;
             return bytesWritten;
           }
+          if (chunk.length === 0) return 0;
           return enqueue(appends, file.appendsTo, async () => {
             const { bytesWritten } = await file.fh.write(chunk, 0, chunk.length, null);
             // This moved the system's position to the end of the write.

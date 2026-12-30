@@ -38,6 +38,8 @@ pub(crate) struct Member {
 pub(crate) enum Location {
     /// In the decompressed tar stream.
     Tar { start: u64, len: u64 },
+    /// In what the caller kept from [`scan`].
+    Kept { start: usize, end: usize },
     /// In the archive itself.
     Zip {
         start: u64,
@@ -175,8 +177,15 @@ fn scan_tar(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
         };
         visit(member, &mut entry).map_err(TarError::Member)?;
         // Reads on to the next header, which has a budget of its own.
-        io::copy(&mut entry, &mut io::sink())?;
-        budget.set(MAX_TAR_HEADER_BYTES);
+        if entry_type.is_gnu_sparse() {
+            // A few bytes can describe any length of zeros, which reading would
+            // produce one by one. The archive skips what is really there.
+            let stored = entry.header().entry_size()?.saturating_add(512);
+            budget.set(stored.saturating_add(MAX_TAR_HEADER_BYTES));
+        } else {
+            io::copy(&mut entry, &mut io::sink())?;
+            budget.set(MAX_TAR_HEADER_BYTES);
+        }
     }
     Ok(())
 }
@@ -185,6 +194,7 @@ fn scan_tar(data: &[u8], paths: &mut ArchivePaths, visit: Visit<'_>) -> Result<(
 /// Unlike the archive crates' readers this can be held while awaiting.
 pub(crate) struct Bodies<'a> {
     data: &'a [u8],
+    kept: &'a [u8],
     tar: GzDecoder<&'a [u8]>,
     tar_position: u64,
     current: Body<'a>,
@@ -194,14 +204,16 @@ enum Body<'a> {
     None,
     /// How many bytes are left.
     Tar(u64),
+    Kept(&'a [u8]),
     Stored(CrcReader<&'a [u8]>, u32),
     Deflated(CrcReader<DeflateDecoder<&'a [u8]>>, u32),
 }
 
 impl<'a> Bodies<'a> {
-    pub(crate) fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8], kept: &'a [u8]) -> Self {
         Self {
             data,
+            kept,
             tar: GzDecoder::new(data),
             tar_position: 0,
             current: Body::None,
@@ -220,6 +232,7 @@ impl<'a> Bodies<'a> {
                 self.tar_position = start;
                 Body::Tar(len)
             }
+            Location::Kept { start, end } => Body::Kept(&self.kept[start..end]),
             Location::Zip {
                 start,
                 len,
@@ -258,6 +271,7 @@ impl<'a> Bodies<'a> {
                     self.tar_position += n as u64;
                     n
                 }
+                Body::Kept(bytes) => bytes.read(rest)?,
                 Body::Stored(reader, crc) => read_checked(reader, *crc, rest)?,
                 Body::Deflated(reader, crc) => read_checked(reader, *crc, rest)?,
             };

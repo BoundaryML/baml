@@ -1497,6 +1497,26 @@ function try_node_lock(path: string) -> string {
   return "acquired";
 }
 
+function files_in_new_folders() -> string {
+  baml.fs.write("/new/a/one.txt", "1");
+  baml.fs.write("here.txt", "0");
+  let f = baml.fs.open("/new/b/two.txt", "w");
+  f.write("2");
+  f.close();
+  baml.fs.remove_dir_all("/missing");
+  baml.fs.write_atomic("/new/c/three.txt", "3");
+  let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
+  baml.archive.extract(zip, "zip", "/out");
+  let names = baml.glob.new("**/*.txt").scan("/");
+  return names.join(",") + "|" + baml.fs.read("/out/dir/x.txt");
+}
+
+function extract_only() -> string {
+  let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
+  baml.archive.extract(zip, "zip", "/out");
+  return "extracted";
+}
+
 function sleep_zero_loop(n: int) -> int {
   let i = 0;
   let z = baml.time.Duration.from_nanoseconds(0n);
@@ -1564,6 +1584,10 @@ function echo_val(v: int) -> int {
             "concurrent_file_reads",
             "--function",
             "try_node_lock",
+            "--function",
+            "files_in_new_folders",
+            "--function",
+            "extract_only",
             "--function",
             "sleep_zero_loop",
             "--function",
@@ -1746,6 +1770,45 @@ const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
     );
   }} finally {{
     rt.close();
+  }}
+}}
+
+// The rules for files are not the host's, so they hold on any filesystem. A host
+// that lacks a call that they need is reported, not worked around.
+{{
+  const zip = Buffer.from(
+    // One file, `dir/x.txt`, with mode 0644.
+    "UEsDBBQAAAAAAAAAIQCGphA2BQAAAAUAAAAJAAAAZGlyL3gudHh0aGVsbG9QSwECFAMUAAAAAAAAACEAhqYQNgUAAAAFAAAACQAAAAAAAAAAAAAApAEAAAAAZGlyL3gudHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA==",
+    "base64",
+  );
+  const fetch = async () => new Response(zip, {{ status: 200 }});
+  const rt = await mod.instantiate({{
+    fs: mod.createMemoryFs({{}}, {{ cwd: "/work" }}),
+    fetch,
+  }});
+  try {{
+    assert.equal(
+      await rt.call("files_in_new_folders", {{}}),
+      "new/a/one.txt,new/b/two.txt,new/c/three.txt,out/dir/x.txt,work/here.txt|hello",
+    );
+  }} finally {{
+    rt.close();
+  }}
+
+  const memory = mod.createMemoryFs();
+  const older = {{
+    ...memory,
+    exec: (kind, ...rest) =>
+      memory.exec(kind === mod.FsOp.FILE_SET_ATTRIBUTES ? 99 : kind, ...rest),
+  }};
+  const rt2 = await mod.instantiate({{ fs: older, fetch }});
+  try {{
+    await assert.rejects(
+      () => rt2.call("extract_only", {{}}),
+      (e) => e instanceof mod.BamlError && /HostUnavailable.*does not support/s.test(e.message),
+    );
+  }} finally {{
+    rt2.close();
   }}
 }}
 

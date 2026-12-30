@@ -10,34 +10,81 @@ use std_rawfs::{Attributes, Error, FileKind, Fs, Open, Result};
 use crate::{
     bindings::archive::Format,
     paths::{ArchivePaths, ROOT},
-    scan::{Bodies, Kind, scan},
+    scan::{Bodies, Kind, Location, append, scan},
 };
 
-/// How much of a file to hold in memory.
+/// How much to write at a time.
 const CHUNK: usize = 256 * 1024;
 
-pub(crate) async fn extract(fs: &Fs, data: &[u8], format: Format, destination: &str) -> Result<()> {
+/// How much of a tar's contents to keep from checking it until writing it.
+/// Anything beyond that is decompressed again, so size is not limited.
+const MAX_KEPT: u64 = 64 * 1024 * 1024;
+
+/// An archive that is safe to extract.
+struct Checked {
+    data: Vec<u8>,
+    paths: ArchivePaths,
+    /// Folders, and files with what to write and set.
+    members: Vec<(usize, Option<(Location, Attributes)>)>,
+    kept: Vec<u8>,
+}
+
+fn check(data: Vec<u8>, format: Format, needs_utf8: bool) -> std::result::Result<Checked, String> {
+    let mut members = Vec::new();
+    let mut kept = Vec::new();
+    let paths = scan(&data, format, |mut member, contents| {
+        if needs_utf8 && member.path.to_str().is_none() {
+            return Err("Path is not valid UTF-8".to_owned());
+        }
+        if let (Kind::File, Location::Tar { len, .. }) = (member.kind, member.body)
+            && len <= MAX_KEPT - kept.len() as u64
+        {
+            let start = kept.len();
+            append(contents, &mut kept)?;
+            member.body = Location::Kept {
+                start,
+                end: kept.len(),
+            };
+        }
+        let attributes = Attributes {
+            mode: member.mode.map(|mode| mode & 0o777),
+            modified_ms: member.modified_ms,
+        };
+        match member.kind {
+            Kind::Dir => members.push((member.node, None)),
+            Kind::File => members.push((member.node, Some((member.body, attributes)))),
+            // Left out.
+            Kind::Link | Kind::Other => {}
+        }
+        Ok(())
+    })?;
+    Ok(Checked {
+        data,
+        paths,
+        members,
+        kept,
+    })
+}
+
+pub(crate) async fn extract(
+    fs: &Fs,
+    data: Vec<u8>,
+    format: Format,
+    destination: &str,
+) -> Result<()> {
     let destination = empty_dir(fs, destination).await?;
 
     // The whole archive is checked before any of it is written.
-    let mut members = Vec::new();
-    let paths = scan(data, format, |member, _| {
-        // Links and special files are left out.
-        if matches!(member.kind, Kind::Dir | Kind::File) {
-            members.push((
-                member.node,
-                (member.kind == Kind::File).then_some((
-                    member.body,
-                    Attributes {
-                        mode: member.mode.map(|mode| mode & 0o777),
-                        modified_ms: member.modified_ms,
-                    },
-                )),
-            ));
-        }
-        Ok(())
-    })
-    .map_err(Error::other)?;
+    let needs_utf8 = matches!(fs, Fs::Host);
+    let Checked {
+        data,
+        paths,
+        members,
+        kept,
+    } = fs
+        .compute(move || check(data, format, needs_utf8))
+        .await
+        .map_err(Error::other)?;
 
     let mut folders = Folders {
         fs,
@@ -45,7 +92,7 @@ pub(crate) async fn extract(fs: &Fs, data: &[u8], format: Format, destination: &
         paths,
         created: HashSet::from([ROOT]),
     };
-    let mut bodies = Bodies::new(data);
+    let mut bodies = Bodies::new(&data, &kept);
     let mut chunk = vec![0; CHUNK];
     for (node, file) in members {
         let Some((body, attributes)) = file else {

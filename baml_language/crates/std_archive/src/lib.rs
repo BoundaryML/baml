@@ -35,7 +35,7 @@ impl crate::bindings::archive::Rust for Natives {
         destination: String,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
         Ok(Fs::run("baml.archive.extract", move |fs| async move {
-            extract::extract(&fs, &data, format, &destination).await
+            extract::extract(&fs, data, format, &destination).await
         })
         .await?)
     }

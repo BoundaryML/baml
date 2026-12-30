@@ -21,6 +21,26 @@
 macro_rules! for_each_corpus_suite {
     ($emit:ident) => {
         $emit! {
+            e2e_baml_suite_filesystem:
+                root = "baml_src",
+                suite = "filesystem",
+                files = [
+                    "fs/fs.baml",
+                    "fs/installation.baml",
+                    "fs/same_on_all_targets.baml",
+                    "glob/glob.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                // Node.js has no advisory file locks (documented on `baml.fs.lock`).
+                wasm_excludes = [
+                    "*install_held_lock_*",
+                    "*install_closed_lock_*",
+                    "*install_lock_file_*",
+                    "*install_atomic_replacement_*",
+                ],
+                cranelift_envs = [];
+
             e2e_baml_suite_reflect_type_of:
                 root = "baml_src",
                 suite = "reflect_type_of",

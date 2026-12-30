@@ -6,7 +6,10 @@
 use std::{
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -186,7 +189,10 @@ pub(crate) fn open(path: &Path, how: Open) -> Result<File> {
         .truncate(how.truncate)
         .create_new(how.create_new)
         .open(path)?;
-    Ok(File(Arc::new(Mutex::new(Some(file)))))
+    Ok(File(Arc::new(Shared {
+        file: Mutex::new(Some(file)),
+        closed: AtomicBool::new(false),
+    })))
 }
 
 pub(crate) fn lock(path: &Path, timeout_ms: i64, cancel: &CancelFlag) -> Result<std::fs::File> {
@@ -227,11 +233,18 @@ pub(crate) fn is_windows(_hint: &str) -> Result<bool> {
 }
 
 #[derive(Clone)]
-pub struct File(Arc<Mutex<Option<std::fs::File>>>);
+pub struct File(Arc<Shared>);
+
+struct Shared {
+    /// Locked for as long as a call takes.
+    file: Mutex<Option<std::fs::File>>,
+    /// Also readable during a call.
+    closed: AtomicBool,
+}
 
 impl File {
     fn guard(&self) -> MutexGuard<'_, Option<std::fs::File>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.file.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn with<T>(&self, op: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> Result<T> {
@@ -239,7 +252,7 @@ impl File {
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.guard().is_none()
+        self.0.closed.load(Ordering::Acquire)
     }
 
     pub(crate) fn read(&self, limit: usize) -> Result<Vec<u8>> {
@@ -260,7 +273,14 @@ impl File {
     }
 
     pub(crate) fn write(&self, data: &[u8]) -> Result<usize> {
-        self.with(|file| file.write(data))
+        self.with(|file| {
+            loop {
+                match file.write(data) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    result => return result,
+                }
+            }
+        })
     }
 
     pub(crate) fn seek(&self, to: SeekTo) -> Result<u64> {
@@ -295,7 +315,29 @@ impl File {
     }
 
     pub(crate) fn close(&self) -> Result<()> {
-        drop(self.guard().take());
+        let mut file = self.guard();
+        self.0.closed.store(true, Ordering::Release);
+        drop(file.take());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call can hold the file for as long as a pipe stays empty.
+    #[test]
+    fn a_busy_file_can_be_asked_whether_it_is_closed() {
+        let how = Open {
+            read: true,
+            ..Open::default()
+        };
+        let file = open(&std::env::current_exe().unwrap(), how).unwrap();
+        let call = file.guard();
+        assert!(!file.is_closed());
+        drop(call);
+        file.close().unwrap();
+        assert!(file.is_closed());
     }
 }

@@ -171,6 +171,20 @@ testset "fs_same_unix" {
             )
         }
 
+        test "glob_same_dangling_root" {
+            let result = same_dir("dangling", (dir) -> {
+                baml.fs.symlink("missing", `${dir}/link`);
+                let glob = baml.glob.new("**");
+                let strict = baml.glob.ScanOptions {
+                    cwd: `${dir}/link`,
+                    throw_error_on_broken_symlink: true,
+                };
+                let found = glob.scan(`${dir}/link`).length();
+                `${found} ${same_io_message(() -> { glob.scan(strict) }).split(dir)[0] ?? ""}`
+            });
+            assert.equal(result, "0 Broken symlink: ")
+        }
+
         test "archive_same_extract_does_not_follow_a_symlink_destination" {
             let result = same_dir("link", (dir) -> {
                 baml.fs.mkdir(`${dir}/real`, baml.fs.MkdirOptions { recursive: false });

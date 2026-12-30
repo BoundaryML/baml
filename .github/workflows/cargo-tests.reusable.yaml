@@ -938,7 +938,7 @@ jobs:
           cargo clippy --target wasm32-unknown-unknown \
             -p bex2_heap_types -p bex2_heap -p bex2_abi -p bex2_blocking \
             -p bex2_scheduler -p bex2_tokio_compat -p bex2_runtime -p baml_native_rt -p bex2_wasm \
-            -p std_fs -p std_http -p std_ws -p std_net -p std_process -p std_json -p std_archive \
+            -p std_rawfs -p std_fs -p std_glob -p std_http -p std_ws -p std_net -p std_process -p std_json -p std_archive \
             -- -D warnings
         working-directory: baml_language
 

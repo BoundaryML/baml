@@ -238,6 +238,7 @@ rust "std_fs" function canonicalize(path: string) -> string throws root.errors.I
 
 /// Writes through a unique temporary file beside destination, then atomically replaces it.
 /// Readers observe either the old complete file or the new complete file.
+/// Creates missing parent directories, and keeps the permissions of an existing file.
 //rust:async
 rust "std_fs" function write_atomic(path: string, content: uint8array) -> void throws root.errors.Io
 
@@ -263,5 +264,8 @@ rust "std_fs" class Lock {
 }
 
 /// Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
+///
+/// Node.js has no advisory file locks, so a program that runs there as
+/// WebAssembly panics with `HostUnavailable`.
 //rust:async
 rust "std_fs" function lock(path: string, timeout_ms: int) -> Lock throws root.errors.Io

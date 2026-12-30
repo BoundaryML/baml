@@ -17,6 +17,7 @@ class ScanOptions {
 /// A compiled glob pattern. Create one with `baml.glob.new(pattern)`.
 rust "std_glob" class Glob {
     /// Scans the filesystem and returns all paths matching this glob pattern.
+    /// Goes through each directory in the order of its sorted names.
     /// Pass a `string` start path or a `ScanOptions` object for more control.
     //rust:async
     rust function scan(self, start: string | ScanOptions) -> string[] throws root.errors.Io

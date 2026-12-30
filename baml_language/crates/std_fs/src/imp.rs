@@ -6,7 +6,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use std_rawfs::{Attributes, DirEntry as RawEntry, Error, FileKind, Fs, Open, SeekTo};
+use std_rawfs::{Attributes, DirEntry as RawEntry, Error, ErrorKind, FileKind, Fs, Open, SeekTo};
 
 use crate::bindings::{
     OwnedPanic, OwnedThrow,
@@ -339,12 +339,21 @@ impl crate::bindings::fs::Rust for Natives {
 
     async fn lock(path: String, timeout_ms: i64) -> IoResult<crate::fs::Lock> {
         let lock = Fs::run("baml.fs.lock", move |fs| async move {
-            creating_parents!(
-                fs,
-                &path,
-                "Failed to acquire lock '{path}'",
-                fs.lock(Path::new(&path), timeout_ms).await
-            )
+            let result = match fs.lock(Path::new(&path), timeout_ms).await {
+                Err(e) => match fs.create_parents_after(e, &path).await {
+                    Ok(()) => fs.lock(Path::new(&path), timeout_ms).await,
+                    Err(e) => Err(e),
+                },
+                ok => ok,
+            };
+            result.map_err(|e| match e {
+                // Callers compare the message of a timeout, so it stays as it is.
+                Error::Io {
+                    kind: ErrorKind::Other,
+                    ..
+                } => e,
+                e => e.context(format_args!("Failed to open lock file '{path}'")),
+            })
         })
         .await?;
         Ok(crate::fs::Lock(Mutex::new(Some(lock))))

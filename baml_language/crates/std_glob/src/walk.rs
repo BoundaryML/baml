@@ -26,6 +26,15 @@ fn walk_error(e: Error, path: &Path) -> Error {
     e.context(format_args!("Walk error: {}", path.to_string_lossy()))
 }
 
+/// `e` is why `path` could not be followed, which is only an error if asked for.
+fn broken_symlink(e: Error, path: &Path, cfg: &ScanConfig) -> Result<()> {
+    if cfg.throw_on_broken {
+        let path = path.to_string_lossy();
+        return Err(e.context(format_args!("Broken symlink: {path}")));
+    }
+    Ok(())
+}
+
 impl Walker {
     fn with_slashes(&self, path: &Path) -> String {
         let path = path.to_string_lossy();
@@ -75,12 +84,14 @@ pub(crate) async fn walk(fs: Fs, pattern: &GlobPattern, cfg: &ScanConfig) -> Res
     let walker = Walker { fs, windows };
     let fs = &walker.fs;
 
-    let stat = fs
-        .stat(&root, true)
-        .await
-        .map_err(|e| walk_error(e, &root))?;
-    if stat.kind != FileKind::Dir {
-        return Ok(Vec::new());
+    match fs.stat(&root, true).await {
+        Ok(stat) if stat.kind == FileKind::Dir => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if e.is_not_found() && fs.stat(&root, false).await.is_ok() => {
+            broken_symlink(e, &root, cfg)?;
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(walk_error(e, &root)),
     }
     let real = if cfg.follow_symlinks {
         Some(walker.real_path(&root).await?)
@@ -108,10 +119,7 @@ pub(crate) async fn walk(fs: Fs, pattern: &GlobPattern, cfg: &ScanConfig) -> Res
             kind = match fs.stat(&path, true).await {
                 Ok(stat) => stat.kind,
                 Err(e) if e.is_not_found() => {
-                    if cfg.throw_on_broken {
-                        let path = path.to_string_lossy();
-                        return Err(e.context(format_args!("Broken symlink: {path}")));
-                    }
+                    broken_symlink(e, &path, cfg)?;
                     continue;
                 }
                 Err(e) => return Err(walk_error(e, &path)),
