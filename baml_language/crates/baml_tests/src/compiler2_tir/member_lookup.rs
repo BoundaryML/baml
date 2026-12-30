@@ -77,3 +77,21 @@ class Box {
         &["E0003 unresolved name: `default.label`"],
     );
 }
+
+#[test]
+fn calling_a_field_an_interface_also_declares() {
+    assert_rejected(
+        r#"
+interface Shape { x: () -> int throws never }
+class Box {
+    x: () -> int throws never
+    implements Shape {}
+}
+function read(c: Box) -> int throws never { (c.x)() }
+function call(c: Box) -> int throws never { c.x() }
+"#,
+        &[
+            "E0001 calling a function-valued member requires parentheses: use `(obj.f)(...)` or `(t.0)(...)`",
+        ],
+    );
+}

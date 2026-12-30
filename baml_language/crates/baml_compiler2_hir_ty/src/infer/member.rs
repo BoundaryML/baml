@@ -202,6 +202,13 @@ impl<'db> InferenceContext<'db> {
                 };
                 return Some((ty, Some(resolution)));
             }
+            // The class's own field is the one a read finds.
+            MemberLookup::Ambiguous { is_field: true, .. }
+            | MemberLookup::FieldRequiresProjection { .. }
+                if self.class_field_access(receiver, member).is_some() =>
+            {
+                return None;
+            }
             MemberLookup::Ambiguous {
                 sources,
                 is_field,
