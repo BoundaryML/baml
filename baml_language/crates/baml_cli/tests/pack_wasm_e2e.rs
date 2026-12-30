@@ -1504,7 +1504,7 @@ function files_in_new_folders() -> string {
   f.write("2");
   f.close();
   baml.fs.remove_dir_all("/missing");
-  baml.fs.write_atomic("/new/c/three.txt", "3");
+  baml.fs.write_atomic("/new/c/three.txt", b"3");
   let zip = baml.http.fetch("https://files.example.test/a.zip").bytes();
   baml.archive.extract(zip, "zip", "/out");
   let names = baml.glob.new("**/*.txt").scan("/");

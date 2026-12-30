@@ -32,8 +32,11 @@ macro_rules! for_each_corpus_suite {
                 ],
                 excludes = [],
                 cranelift_excludes = [],
-                // Node.js has no advisory file locks (documented on `baml.fs.lock`).
+                // Node.js has no advisory file locks (documented on `baml.fs.lock`),
+                // and wasm has no `baml.sys.shell`, which makes the files that the
+                // `glob_scan_*` tests look for. `same_on_all_targets.baml` scans too.
                 wasm_excludes = [
+                    "*glob_scan_*",
                     "*install_held_lock_*",
                     "*install_closed_lock_*",
                     "*install_lock_file_*",
