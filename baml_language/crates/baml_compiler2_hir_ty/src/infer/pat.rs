@@ -2045,7 +2045,7 @@ impl<'db> InferenceContext<'db> {
                     .qualify_definition(Definition::Interface(interface), short);
                 crate::impls::interface_default_impl(self.db, &qtn).is_some()
                     || crate::impls::is_compare_interface(self.db, &qtn)
-                    || !crate::impls::impl_candidates(self.db, ty, &qtn).is_empty()
+                    || !crate::impls::impl_candidates(self.db, ty, &qtn, None).is_empty()
             }
             Some(_) | None => true,
         }

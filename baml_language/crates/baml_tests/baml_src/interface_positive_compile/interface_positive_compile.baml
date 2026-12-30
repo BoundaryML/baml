@@ -1060,3 +1060,23 @@ test "bound_member_shadows_the_one_it_requires" {
         },
     )
 }
+
+// A program compiled at run time reads the stdlib from its interface, where the
+// implementations have no source block.
+test "mounted_impl_applies_to_a_type_not_yet_inferred" {
+    root.compiler.AssertCompiles(
+        {
+            "mounted_impl_applies_to_a_type_not_yet_inferred.baml": `
+                function first() -> int? {
+                    let xs = [];
+                    let it = xs.iter();
+                    xs.push(1);
+                    match (it.next()) {
+                        baml.iter.Done => null,
+                        let i: int => i,
+                    }
+                }
+            `,
+        },
+    )
+}

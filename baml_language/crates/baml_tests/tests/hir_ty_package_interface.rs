@@ -1337,6 +1337,56 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
     assert_mounted_blanket_impl_resolves_self_associated_binding_symbolically();
 }
 
+/// A goal that still carries an inference variable sees the implementations
+/// of a mounted package, as it sees those of a source one.
+#[test]
+fn a_mounted_impl_applies_to_a_type_not_yet_inferred() {
+    let library = r#"
+interface First {
+    type Item
+    function first(self) -> Self.Item? throws never
+}
+class Cell<T> {
+    values: T[]
+    implements First {
+        type Item = T
+        function first(self) -> T? throws never { self.values.at(0) }
+    }
+}
+function read<T extends First>(source: T) -> (T as First).Item? throws never {
+    source.first()
+}
+"#;
+    let consumer = r#"
+function probed() -> int? throws never {
+    let values = [];
+    let found = app.Cell { values: values }.first();
+    values.push(1);
+    found
+}
+function selected() -> int? throws never {
+    let values = [];
+    let found = app.read(app.Cell { values: values });
+    values.push(1);
+    found
+}
+"#;
+    let mut source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    source.file("main.baml", consumer);
+    assert_no_diagnostic_errors(&source);
+
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-open-goal"));
+    mounted.mount("app", blob);
+    mounted.file("main.baml", consumer);
+    assert_no_diagnostic_errors(&mounted);
+}
+
 #[test]
 fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     let mut library = ProjectDatabase::new();

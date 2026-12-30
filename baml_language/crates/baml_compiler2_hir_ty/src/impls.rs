@@ -600,6 +600,14 @@ pub enum ResolvedImplFacts<'db> {
 }
 
 impl<'db> ResolvedImplFacts<'db> {
+    /// The header these facts carry, wherever the block is declared.
+    fn header(self) -> &'db ImplHeader {
+        match self {
+            Self::Source { facts, .. } => facts,
+            Self::External { facts, .. } => facts,
+        }
+    }
+
     /// The block these facts describe, wherever it is declared.
     pub fn block(&self) -> crate::extern_loc::ImplRef<'db> {
         match self {
@@ -633,7 +641,6 @@ impl<'db> ResolvedImplFacts<'db> {
 impl std::ops::Deref for ResolvedImplFacts<'_> {
     type Target = ImplHeader;
 
-    /// The header these facts carry, wherever the block is declared.
     fn deref(&self) -> &ImplHeader {
         match self {
             Self::Source { facts, .. } => facts,
@@ -1310,7 +1317,7 @@ fn impls_for_type_cached<'db>(
 /// Coarse concrete head of an impl `for`-target or receiver type, used to index
 /// impl blocks per package without losing any candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum ImplForHead {
+pub(crate) enum ImplForHead {
     Int,
     Bigint,
     Float,
@@ -1336,7 +1343,7 @@ impl ImplForHead {
     /// Aliases, type variables, unions, interfaces, literals, enum variants,
     /// and projections return `None` so they stay in the conservative wildcard
     /// bucket / fallback path.
-    fn of(ty: &Ty) -> Option<Self> {
+    pub(crate) fn of(ty: &Ty) -> Option<Self> {
         Some(match ty.kind() {
             InferTy::Int => Self::Int,
             InferTy::Bigint => Self::Bigint,
@@ -1596,57 +1603,38 @@ pub(crate) fn exported_impl_facts(row: &crate::package_interface::ExportedImpl) 
     }
 }
 
-/// Every impl block implementing `interface_name`, drawn from the
-/// packages the goal's qualified names point into plus the interface's
-/// own package - SELECTION's candidate set (rustc's candidate assembly
-/// for a goal that may still carry inference variables). The orphan
-/// rule makes these roots complete, exactly as in `search_roots`.
+/// The implementations of `interface` that may apply to `goal`, a type that may
+/// still carry inference variables. The orphan rule makes the packages that
+/// `goal` and the interface name complete, exactly as in [`search_roots`].
 pub(crate) fn impl_candidates<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     goal: &Ty,
-    interface_name: &DeclName,
-) -> Vec<&'db ImplFacts<'db>> {
-    let lang = lang_roots(db);
-    let mut roots: Vec<baml_base::SourceRoot> = vec![interface_name.root()];
-    collect_packages(lang, goal, &mut roots);
+    interface: &DeclName,
+    for_head: Option<&ImplForHead>,
+) -> Vec<&'db ImplHeader> {
+    let mut roots = vec![interface.root()];
+    collect_packages(lang_roots(db), goal, &mut roots);
     roots.sort();
     roots.dedup();
-    let mut out = Vec::new();
-    for package in roots {
-        for &block in package_impl_locs(db, package) {
-            if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
-                continue;
-            }
-            if let Some(facts) = impl_facts(db, block).resolved()
-                && facts.interface.name == *interface_name
-            {
-                out.push(facts);
-            }
-        }
-    }
-    out
+    roots
+        .into_iter()
+        .flat_map(|package| package_impl_candidates(db, package, Some(interface), for_head))
+        .map(ResolvedImplFacts::header)
+        .filter(|header| header.interface.name == *interface)
+        .collect()
 }
 
-/// Every impl block `viewer` can see, for the method PROBE's candidate
-/// assembly: the receiver's interface is unknown there, so no name
-/// filter applies - every visible package, the same walk the ground
-/// registry (`impls_for_type`) does.
-pub(crate) fn all_impl_facts(
-    db: &dyn baml_compiler2_hir::Db,
+/// Every implementation `viewer` can see that may apply to a type with this
+/// head: the method probe does not know the interface.
+pub(crate) fn visible_impls<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
-) -> Vec<&ImplFacts<'_>> {
-    let mut out = Vec::new();
-    for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
-        for &block in package_impl_locs(db, package) {
-            if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
-                continue;
-            }
-            if let Some(facts) = impl_facts(db, block).resolved() {
-                out.push(facts);
-            }
-        }
-    }
-    out
+    for_head: Option<&ImplForHead>,
+) -> impl Iterator<Item = &'db ImplHeader> {
+    baml_compiler2_hir::package::visible_packages(db, viewer)
+        .iter()
+        .flat_map(move |&package| package_impl_candidates(db, package, None, for_head))
+        .map(ResolvedImplFacts::header)
 }
 
 /// Whether `name` is the stdlib's `baml.json.json`, never a user alias with
@@ -2294,12 +2282,9 @@ fn resolve_within_depth<'db>(
     let mut saw_exhausted = false;
     let concrete_head = ImplForHead::of(&concrete);
     'search: for package in search_roots(db, &concrete, interface) {
-        for facts in package_impl_candidates(
-            db,
-            package,
-            Some(&interface.name),
-            concrete_head.as_ref(),
-        ) {
+        for facts in
+            package_impl_candidates(db, package, Some(&interface.name), concrete_head.as_ref())
+        {
             let bindings = match match_impl_head(db, &facts, &concrete, interface, &eq) {
                 HeadMatch::Matched(bindings) => bindings,
                 HeadMatch::Mismatch => continue,
@@ -2520,12 +2505,7 @@ pub(crate) fn first_failing_bound(
     let eq = AliasOnlyFacts::new(db);
     let head = ImplForHead::of(&expand_alias_head(concrete, &eq));
     for package in search_roots(db, concrete, interface) {
-        for facts in package_impl_candidates(
-            db,
-            package,
-            Some(&interface.name),
-            head.as_ref(),
-        ) {
+        for facts in package_impl_candidates(db, package, Some(&interface.name), head.as_ref()) {
             let mut bindings = FxHashMap::default();
             if facts.interface.name != interface.name
                 || match_impl_subject(db, &facts, concrete, interface, &mut bindings, &eq)
