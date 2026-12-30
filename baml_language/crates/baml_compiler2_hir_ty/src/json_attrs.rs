@@ -18,6 +18,7 @@ use text_size::TextRange;
 use crate::{
     diagnostics::TirTypeError,
     extern_loc::{ClassRef, extern_class_row},
+    facts::{MAX_PLAIN_TY_NODES, bounded_substitute_ty},
     package_interface::{ExportedFieldAttrs, exported_field_attrs},
     tags::{checked_class_tags, stdlib_class_tags, stdlib_field_tags},
 };
@@ -418,12 +419,23 @@ fn tag_error(
             {
                 untagged.push(member);
             }
-            Ty::Class(head, _) => {
+            Ty::Class(head, args) => {
                 // A name that resolves to no class was already reported.
                 let Some(class) = crate::layout::class_ref_of(db, head) else {
                     continue;
                 };
-                let fields = class_json_fields(db, class);
+                let mut fields = class_json_fields(db, class);
+                // A tag can be one of the member's type arguments.
+                if !args.is_empty() {
+                    let params = crate::layout::class_generic_params(db, class);
+                    for (_, ty, _) in fields.to_mut() {
+                        if let Some(instance) =
+                            bounded_substitute_ty(&params, ty, args, MAX_PLAIN_TY_NODES)
+                        {
+                            *ty = instance;
+                        }
+                    }
+                }
                 let is_fallback = fields.iter().any(|(_, _, attrs)| attrs.json_fallback);
                 if is_fallback && fallback.is_none() {
                     fallback = Some((head.clone(), literals(db, &fields, aliased)));

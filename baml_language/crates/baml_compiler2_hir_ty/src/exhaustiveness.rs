@@ -947,9 +947,22 @@ fn is_inhabited_default<C: PatCtx + ?Sized>(
 
 // ── Matrix and rows ──────────────────────────────────────────────────────────
 
+/// What a row asks of one column: a value must match every pattern here, and
+/// none is a wildcard, so an empty slot accepts anything. A slot holds more
+/// than one pattern when an interface pattern names several fields that a
+/// class links to the same field of its own.
+type Slot<'p> = Vec<&'p DPat>;
+
+/// Add `pat` to what `slot` already asks.
+fn constrain<'p>(slot: &mut Slot<'p>, pat: &'p DPat) {
+    if !matches!(pat.ctor, Ctor::Wildcard) {
+        slot.push(pat);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Row<'p> {
-    pats: Vec<&'p DPat>,
+    pats: Vec<Slot<'p>>,
     /// Source-arm index (for unreachable-arm reporting). Multiple rows can
     /// share an arm idx if the arm contains an or-pattern that was expanded.
     arm: ArmId,
@@ -972,9 +985,13 @@ impl<'p> Matrix<'p> {
         let rows = arms
             .iter()
             .enumerate()
-            .map(|(i, p)| Row {
-                pats: vec![p],
-                arm: ArmId(i),
+            .map(|(i, p)| {
+                let mut slot = Slot::new();
+                constrain(&mut slot, p);
+                Row {
+                    pats: vec![slot],
+                    arm: ArmId(i),
+                }
             })
             .collect();
         Self {
@@ -990,45 +1007,30 @@ impl<'p> Matrix<'p> {
         &self.col_tys[0]
     }
 
-    /// Specialize: keep only rows whose column-0 ctor is covered by `ctor`,
-    /// projecting their sub-patterns into the leading columns. Wildcards in
-    /// column 0 are expanded to wildcards in each new sub-column.
+    /// Specialize: keep only rows whose column-0 patterns all cover `ctor`,
+    /// projecting their sub-patterns into the leading columns. A column a
+    /// pattern doesn't mention stays unconstrained.
     ///
-    /// Special case: when `ctor` is `Or`, expand each row whose head is `Or`
-    /// into one row per alternative (sharing source `ArmId`), and pass
-    /// non-Or rows through unchanged. Column count stays the same. This
+    /// Special case: when `ctor` is `Or`, expand each row with an `Or` in
+    /// column 0 into one row per alternative (sharing source `ArmId`), and
+    /// pass other rows through unchanged. Column count stays the same. This
     /// matches rustc's approach — Or-pattern alternatives become independent
     /// rows, but their `useful` flags aggregate at the source-arm level
     /// because they share an `ArmId`.
-    fn specialize<'a>(
-        &self,
-        cx: &dyn PatCtx,
-        ctor: &Ctor,
-        sub_tys: &[Ty],
-        wild_pad: &'a [DPat],
-    ) -> Matrix<'a>
-    where
-        'p: 'a,
-    {
+    fn specialize(&self, cx: &dyn PatCtx, ctor: &Ctor, sub_tys: &[Ty]) -> Matrix<'p> {
         if matches!(ctor, Ctor::Or) {
             let mut new_rows = Vec::new();
             for row in &self.rows {
-                let head = row.pats[0];
-                let tail = &row.pats[1..];
-                match &head.ctor {
-                    Ctor::Or => {
-                        for alt in &head.fields {
-                            let mut pats: Vec<&DPat> = vec![alt];
-                            pats.extend_from_slice(tail);
-                            new_rows.push(Row { pats, arm: row.arm });
-                        }
-                    }
-                    _ => {
-                        new_rows.push(Row {
-                            pats: row.pats.clone(),
-                            arm: row.arm,
-                        });
-                    }
+                let head = &row.pats[0];
+                let Some(or_idx) = head.iter().position(|pat| matches!(pat.ctor, Ctor::Or)) else {
+                    new_rows.push(row.clone());
+                    continue;
+                };
+                for alt in &head[or_idx].fields {
+                    let mut new_row = row.clone();
+                    new_row.pats[0].remove(or_idx);
+                    constrain(&mut new_row.pats[0], alt);
+                    new_rows.push(new_row);
                 }
             }
             return Matrix {
@@ -1037,85 +1039,17 @@ impl<'p> Matrix<'p> {
             };
         }
 
-        let arity = sub_tys.len();
         let mut new_rows = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
-            let head = row.pats[0];
-            let tail = &row.pats[1..];
-            match &head.ctor {
-                Ctor::Wildcard => {
-                    let mut pats: Vec<&DPat> = (0..arity).map(|i| &wild_pad[i]).collect();
-                    pats.extend_from_slice(tail);
-                    new_rows.push(Row { pats, arm: row.arm });
-                }
-                _ => {
-                    let interface_projection = match (&head.ctor, ctor) {
-                        (Ctor::Interface(iface_ty), Ctor::Class(class_qtn, class_args)) => {
-                            cx.interface_field_projection_for_class(iface_ty, class_qtn, class_args)
-                        }
-                        _ => None,
-                    };
-                    if !head.ctor.covers(ctor, cx) && interface_projection.is_none() {
-                        // Row's pattern doesn't accept any value of shape
-                        // `ctor`. Skip — this row can't contribute to this
-                        // specialization.
-                        continue;
-                    }
-
-                    // Project the row's fields into the `arity` slots.
-                    // Default to wildcards; then place the head's actual
-                    // fields at their correct positions.
-                    //
-                    // For a `Variable{prefix, suffix}` slice projecting onto
-                    // a wider arity (Fixed(N) with N > prefix+suffix, or
-                    // a wider Variable), prefix fields stay at indices
-                    // 0..prefix; suffix fields shift to the rightmost
-                    // positions: arity-suffix..arity. The middle gets
-                    // wildcards. Without this shift, suffix patterns would
-                    // misalign — e.g., `[..rest, true]` would (wrongly)
-                    // cover `[true, false]`.
-                    let mut pats: Vec<&DPat> = (0..arity).map(|i| &wild_pad[i]).collect();
-                    let head_arity = head.fields.len();
-                    match interface_projection {
-                        Some(projection) => {
-                            for (interface_idx, class_idx) in projection.into_iter().enumerate() {
-                                if let Some(fld) = head.fields.get(interface_idx)
-                                    && class_idx < arity
-                                {
-                                    pats[class_idx] = fld;
-                                }
-                            }
-                        }
-                        None => match &head.ctor {
-                            Ctor::Slice(SliceShape::Variable { prefix, suffix })
-                                if head_arity != arity =>
-                            {
-                                for (i, fld) in head.fields.iter().enumerate() {
-                                    let new_idx = if i < *prefix {
-                                        i
-                                    } else {
-                                        // Suffix slot j (counted from end of
-                                        // head's suffix): j = i - prefix from
-                                        // start; rightmost position is
-                                        // arity - suffix + j.
-                                        debug_assert!(i >= *prefix && i < prefix + suffix);
-                                        i + arity - head_arity
-                                    };
-                                    pats[new_idx] = fld;
-                                }
-                            }
-                            _ => {
-                                for (i, fld) in head.fields.iter().enumerate() {
-                                    if i < arity {
-                                        pats[i] = fld;
-                                    }
-                                }
-                            }
-                        },
-                    }
-                    pats.extend_from_slice(tail);
-                    new_rows.push(Row { pats, arm: row.arm });
-                }
+            let mut pats: Vec<Slot<'p>> = vec![Slot::new(); sub_tys.len()];
+            // A pattern that accepts no value of shape `ctor` drops the row:
+            // it can't contribute to this specialization.
+            if row.pats[0]
+                .iter()
+                .all(|head| project_fields(cx, head, ctor, &mut pats))
+            {
+                pats.extend_from_slice(&row.pats[1..]);
+                new_rows.push(Row { pats, arm: row.arm });
             }
         }
         let mut col_tys = sub_tys.to_vec();
@@ -1125,6 +1059,66 @@ impl<'p> Matrix<'p> {
             col_tys,
         }
     }
+}
+
+/// The class slots an interface pattern's fields land in when it is read as a
+/// pattern on the class `ctor`.
+fn interface_projection(cx: &dyn PatCtx, head: &DPat, ctor: &Ctor) -> Option<Vec<usize>> {
+    match (&head.ctor, ctor) {
+        (Ctor::Interface(iface_ty), Ctor::Class(class_qtn, class_args)) => {
+            cx.interface_field_projection_for_class(iface_ty, class_qtn, class_args)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `head` accepts values of shape `ctor`.
+fn accepts_shape(cx: &dyn PatCtx, head: &DPat, ctor: &Ctor) -> bool {
+    head.ctor.covers(ctor, cx) || interface_projection(cx, head, ctor).is_some()
+}
+
+/// Add the fields of `head` to the slots of `ctor` they constrain; several can
+/// land in one slot. False when `head` accepts no value of that shape.
+fn project_fields<'p>(
+    cx: &dyn PatCtx,
+    head: &'p DPat,
+    ctor: &Ctor,
+    slots: &mut [Slot<'p>],
+) -> bool {
+    let arity = slots.len();
+    let head_arity = head.fields.len();
+    if let Some(projection) = interface_projection(cx, head, ctor) {
+        for (fld, class_idx) in head.fields.iter().zip(projection) {
+            if let Some(slot) = slots.get_mut(class_idx) {
+                constrain(slot, fld);
+            }
+        }
+        return true;
+    }
+    if !head.ctor.covers(ctor, cx) {
+        return false;
+    }
+    // For a `Variable{prefix, suffix}` slice projecting onto a wider arity
+    // (Fixed(N) with N > prefix+suffix, or a wider Variable), prefix fields
+    // stay at indices 0..prefix; suffix fields shift to the rightmost
+    // positions: arity-suffix..arity. The middle stays unconstrained. Without
+    // this shift, suffix patterns would misalign — e.g., `[..rest, true]`
+    // would (wrongly) cover `[true, false]`.
+    let suffix_start = match &head.ctor {
+        Ctor::Slice(SliceShape::Variable { prefix, .. }) if head_arity != arity => *prefix,
+        _ => head_arity,
+    };
+    for (i, fld) in head.fields.iter().enumerate() {
+        let idx = if i < suffix_start {
+            i
+        } else {
+            i + arity - head_arity
+        };
+        if let Some(slot) = slots.get_mut(idx) {
+            constrain(slot, fld);
+        }
+    }
+    true
 }
 
 // ── Algorithm ────────────────────────────────────────────────────────────────
@@ -1307,15 +1301,29 @@ fn compute_exhaustiveness(
         reachability_only,
     } = split_ctors(cx, &col_ty, matrix);
 
+    // Two patterns on one slot can overlap without either covering the other
+    // (two interface tests), and then no branch stands for the values both
+    // accept. Such a row covers nothing, and is never called unreachable: that
+    // is an error, and nothing here proves it.
+    for row in &matrix.rows {
+        let head = &row.pats[0];
+        if head.len() > 1
+            && !split.iter().chain(&reachability_only).any(|ctor| {
+                matches!(ctor, Ctor::Or) || head.iter().all(|pat| accepts_shape(cx, pat, ctor))
+            })
+            && let Some(useful) = arm_useful.get_mut(row.arm.0)
+        {
+            *useful = true;
+        }
+    }
+
     for (ctor, in_alphabet) in split
         .iter()
         .map(|c| (c, true))
         .chain(reachability_only.iter().map(|c| (c, false)))
     {
         let sub_tys = ctor_sub_tys(cx, ctor, &col_ty);
-        let wild_pad: Vec<DPat> = sub_tys.iter().cloned().map(DPat::wildcard).collect();
-
-        let sub_matrix = matrix.specialize(cx, ctor, &sub_tys, &wild_pad);
+        let sub_matrix = matrix.specialize(cx, ctor, &sub_tys);
         let mut sub_witnesses = WitnessMatrix::empty();
         compute_exhaustiveness(cx, &sub_matrix, &mut sub_witnesses, arm_useful);
 
@@ -1394,7 +1402,7 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
     if matrix
         .rows
         .iter()
-        .any(|row| matches!(&row.pats[0].ctor, Ctor::Or))
+        .any(|row| row.pats[0].iter().any(|pat| matches!(pat.ctor, Ctor::Or)))
     {
         return CtorSplit::alphabet(vec![Ctor::Or], vec![]);
     }
@@ -1648,13 +1656,10 @@ fn collect_column_ctors(matrix: &Matrix<'_>) -> Vec<Ctor> {
     let mut out = Vec::new();
     let mut has_wildcard = false;
     for row in &matrix.rows {
-        let head = row.pats[0];
-        match &head.ctor {
-            Ctor::Wildcard => has_wildcard = true,
-            other => {
-                if seen.insert(other.clone()) {
-                    out.push(other.clone());
-                }
+        has_wildcard |= row.pats[0].is_empty();
+        for pat in &row.pats[0] {
+            if seen.insert(pat.ctor.clone()) {
+                out.push(pat.ctor.clone());
             }
         }
     }

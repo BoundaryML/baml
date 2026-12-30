@@ -282,3 +282,40 @@ fn an_enum_or_alias_head_does_not_compile() {
         assert!(compile(LIBRARY, &consumer).is_err(), "{consumer}");
     }
 }
+
+/// Two interface fields linked to one class field both constrain it.
+#[test]
+fn fields_linked_to_one_class_field_all_constrain_it() {
+    let library = "
+interface I { a: bool
+  b: bool }
+class X { v: bool
+  implements I { a as v
+    b as v } }
+interface P { function p(self) -> int throws never }
+interface Q { function q(self) -> int throws never }
+interface Two { l: unknown
+  r: unknown }
+class Any { v: unknown
+  implements Two { l as v
+    r as v } }";
+    for arm in [
+        "app.I { a: true }",
+        "app.I { b: true }",
+        "app.I { a: true, b: true }",
+        "app.I { a: true, b: false }",
+    ] {
+        rejects(
+            library,
+            &format!("function f(x: app.X) -> int throws never {{ match (x) {{ {arm} => 1 }} }}"),
+            &["E0062"],
+        );
+    }
+    accepts(
+        library,
+        "
+function each(x: app.X) -> int throws never { match (x) { app.I { a: true } => 1, app.I { b: false } => 2 } }
+function both(x: app.X) -> int throws never { match (x) { app.I { a: true | false, b: true } => 1, app.X { v: false } => 2 } }
+function overlap(x: app.Any) -> int throws never { match (x) { app.Two { l: let l: app.P, r: let r: app.Q } => 1, _ => 2 } }",
+    );
+}

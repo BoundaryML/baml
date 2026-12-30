@@ -1,7 +1,7 @@
 //! Tagged templates, `@` tags, trace hooks and static method values of a
 //! package served from its interface.
 
-use super::{accepts, assert_same, compile, shapes};
+use super::{accepts, assert_same, compile, rejects, shapes};
 
 /// Each item of one consumer is refused alike in every shape, with one error
 /// that has the item's code and says its words; an item with no code has no
@@ -500,4 +500,31 @@ fn a_tag_argument_is_never_an_unread_constant() {
         library,
         "const MINE = \"n\"\nclass A { @sap.Alias(name = MINE) x: int, @sap.Alias(name = \"l\") y: int }\nfunction f() -> string throws never { app.NAME }",
     );
+}
+
+/// A tag can be a type argument of the union's member.
+#[test]
+fn a_json_fallback_union_reads_tags_from_type_arguments() {
+    let library = "class Tagged<T> { type: T }";
+    let rest = "class Rest { type: \"UNKNOWN\"
+ @baml.json.Fallback raw: map<string, json> }";
+    accepts(
+        library,
+        &format!(
+            "{rest}
+type Same<T> = T
+type One = Rest | app.Tagged<\"a\">
+type Two = Rest | app.Tagged<\"a\"> | app.Tagged<Same<\"b\">>
+function f(one: One, two: Two) -> int throws never {{ 1 }}"
+        ),
+    );
+    for member in ["app.Tagged<string>", "app.Tagged<\"a\"> | app.Tagged<int>"] {
+        rejects(
+            library,
+            &format!(
+                "{rest}\ntype R = Rest | {member}\nfunction f(r: R) -> int throws never {{ 1 }}"
+            ),
+            &["E0186"],
+        );
+    }
 }

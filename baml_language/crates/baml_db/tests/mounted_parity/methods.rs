@@ -396,3 +396,20 @@ function path() -> int throws never { let b = app.empty(); let n = b.make() + b.
 function member() -> int throws never { let b = app.empty(); let n = [b][0].make() + [b][0].give(4); b.items.push(1); n }",
     );
 }
+
+/// A default's result can go straight to a variable a lambda captures, or to
+/// a field.
+#[test]
+fn a_default_call_writes_to_any_destination() {
+    accepts(
+        "interface F { function make() -> int throws never { 7 }
+  function use(self) -> int throws never { 8 } }",
+        "
+class Out { n: int }
+class A { implements app.F {
+  function make() -> int throws never { let x: int = 0; let run = () -> int { x = default.make(); x }; run() }
+  function use(self) -> int throws never {
+    let y: int = 0; let get = () -> int { y }; y = default.use();
+    let out = Out { n: 0 }; out.n = default.use(); get() + out.n } } }",
+    );
+}

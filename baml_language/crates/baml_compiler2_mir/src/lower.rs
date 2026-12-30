@@ -9775,16 +9775,19 @@ impl<'db> LoweringContext<'_, 'db> {
             all_args.extend(self.lower_call_arg_operands(expr_id, args)?);
             let argument_layout = self.call_argument_layout(expr_id, all_args.len() - ntypeargs)?;
             let target = self.builder.create_block();
+            let (call_dest, projection) =
+                self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
             self.emit_call(
                 callee_op,
                 all_args,
                 ntypeargs,
                 argument_layout,
                 self.call_trace_arg(expr_id).is_some(),
-                dest,
+                call_dest.clone(),
                 target,
             )?;
             self.builder.set_current_block(target);
+            self.store_call_result_in_new_block(call_dest, projection);
             return Ok(());
         }
         // BEP-044: intercept Path forms whose final segment is a method
