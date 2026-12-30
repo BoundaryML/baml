@@ -15,6 +15,8 @@
 //! `TypeArgRef` templates) are **never** devirtualized, preserving open-world
 //! grafting soundness.
 
+use std::borrow::Cow;
+
 use baml_base::Name;
 use baml_bcu::{
     FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
@@ -24,6 +26,7 @@ use baml_bcu::{
         StatementKind, Terminator, TyTemplate, TyTemplateInterface,
     },
 };
+use baml_type::Literal;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -152,6 +155,7 @@ impl<'a> ImplIndex<'a> {
                 RuleMatch::Refuted
             };
         };
+        let concrete = &concrete_base(concrete);
         let mut saw_indeterminate = false;
         for &rule in candidates {
             let slot_count = rule.generic_arity.max(rule.generic_param_bounds.len());
@@ -915,6 +919,23 @@ fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<
         return concrete_class_from_rvalue(value);
     }
     None
+}
+
+/// The type whose impls a value of type `ty` uses: a literal type has its
+/// primitive's, an enum variant its enum's. The run time's impl selection
+/// widens the same way (`concrete_base` in `bex2_runtime`).
+fn concrete_base(ty: &RealizedTy) -> Cow<'_, RealizedTy> {
+    match ty {
+        RealizedTy::Literal(literal, _) => Cow::Owned(match literal {
+            Literal::Int(_) => RealizedTy::Int,
+            Literal::Bigint(_) => RealizedTy::Bigint,
+            Literal::Float(_) => RealizedTy::Float,
+            Literal::String(_) => RealizedTy::String,
+            Literal::Bool(_) => RealizedTy::Bool,
+        }),
+        RealizedTy::EnumVariant(id, _) => Cow::Owned(RealizedTy::Enum(*id)),
+        other => Cow::Borrowed(other),
+    }
 }
 
 /// Match a `TyTemplate` pattern against a concrete `RealizedTy`, binding

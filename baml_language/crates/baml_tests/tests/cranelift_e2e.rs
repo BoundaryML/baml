@@ -2937,6 +2937,83 @@ function main_test() -> int throws never {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "31");
 }
 
+/// A literal type or an enum variant satisfies a bound that its primitive or
+/// enum satisfies, to the optimizer as to the run time.
+#[test]
+fn e2e_devirtualize_agrees_with_runtime_on_literal_and_variant_bounds() {
+    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
+
+    let src = r#"
+interface Describe {
+    function describe(self) -> string throws never;
+}
+
+default implements<T> Describe for T {
+    function describe(self) -> string throws never { "default" }
+}
+
+interface Tag {
+    function tag(self) -> string throws never;
+}
+
+enum Color { Red, Green }
+
+implements Tag for int {
+    function tag(self) -> string throws never { "int" }
+}
+implements Tag for Color {
+    function tag(self) -> string throws never { "color" }
+}
+
+class Box<T> { value: T }
+
+implements<T extends Tag> Describe for Box<T> {
+    function describe(self) -> string throws never { "tagged" }
+}
+
+function show(x: Describe) -> string throws never { x.describe() }
+
+function literal() -> string throws never { show(Box<1> { value: 1 }) }
+function variant() -> string throws never { show(Box<Color.Red> { value: Color.Red }) }
+function untagged() -> string throws never { show(Box<"a"> { value: "a" }) }
+
+function main_test() -> string throws never {
+    `${literal()} ${variant()} ${untagged()}`
+}
+"#;
+
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let opt_level = options.opt_level;
+        assert_eq!(
+            compile_and_run_single(src, "main_test", &[], &[], options),
+            "tagged tagged default",
+            "at {opt_level:?}"
+        );
+    }
+
+    let program = link_single_package(src, OptLevel::Two);
+    let show = find_root_func(&program, "show");
+    for name in ["literal", "variant", "untagged"] {
+        let (_, func) = program.func(find_root_func(&program, name));
+        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+            panic!("`{name}` should be a bytecode MIR function");
+        };
+        assert!(
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                // `show` makes the call through the interface: one left here
+                // would hide it.
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
+}
+
 #[test]
 fn e2e_scalar_unary_ops_and_union_operators() {
     let src = r#"
