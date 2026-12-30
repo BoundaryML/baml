@@ -34,24 +34,11 @@ pub struct EntryPoint(AbiSlot<FnPtr>);
 impl EntryPoint {
     /// # Safety
     ///
-    /// `fn_ptr` must refer to a compiled entry point matching the calling
-    /// convention of the callable object that holds it.
-    #[expect(unsafe_code)]
-    pub const unsafe fn from_fn_ptr(fn_ptr: FnPtr) -> Self {
-        Self(AbiSlot::new(fn_ptr))
-    }
-
-    /// # Safety
-    ///
     /// `ptr` must be the address of a compiled entry point matching the calling
     /// convention of the callable object that holds it.
     #[expect(unsafe_code)]
     pub const unsafe fn from_ptr(ptr: NonNull<u8>) -> Self {
         Self(AbiSlot::new(FnPtr::from_ptr(ptr)))
-    }
-
-    pub const fn as_fn_ptr(self) -> FnPtr {
-        self.0.get()
     }
 
     pub const fn as_ptr(self) -> NonNull<u8> {

@@ -37,24 +37,6 @@ pub struct TlsStream<S> {
 }
 
 impl<S> TlsStream<S> {
-    /// Borrows the underlying transport `S`.
-    #[inline]
-    pub fn get_ref(&self) -> &S {
-        &self.io
-    }
-
-    /// Mutably borrows the underlying transport `S`.
-    #[inline]
-    pub fn get_mut(&mut self) -> &mut S {
-        &mut self.io
-    }
-
-    /// Borrows the underlying [`rustls::Connection`].
-    #[inline]
-    pub fn connection(&self) -> &Connection {
-        &self.conn
-    }
-
     /// Returns the negotiated ALPN protocol bytes (e.g., `b"h2"` or `b"http/1.1"`).
     #[inline]
     pub fn alpn_protocol(&self) -> Option<&[u8]> {

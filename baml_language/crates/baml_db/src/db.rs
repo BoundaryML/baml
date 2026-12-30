@@ -149,7 +149,7 @@ pub enum SourceRootError {
 /// compiler `Db` traits. It provides high-level APIs for:
 /// - Source-root management (add/remove roots, longest-prefix lookup)
 /// - File management within a root (add/update/remove files)
-/// - Diagnostics collection via `check()`
+/// - Diagnostics collection via `collect_compiler2_diagnostics`
 ///
 /// ## Example
 ///
@@ -159,8 +159,7 @@ pub enum SourceRootError {
 /// let root = db.add_source_root(SourceRootSpec::new("/my/project", SourceRootKind::Workspace))?;
 /// db.add_or_update_file_in(root, Path::new("/my/project/main.baml"), "class Foo {}");
 ///
-/// let result = db.check();
-/// for diag in &result.diagnostics {
+/// for diag in &collect_compiler2_diagnostics(&db) {
 ///     println!("{}", diag.message);
 /// }
 /// ```

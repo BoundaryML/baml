@@ -114,15 +114,6 @@ impl From<CodegenTy> for Ty<crate::TypeName> {
 }
 
 impl CodegenTy {
-    /// The runtime type a codegen type names: media as its `baml.media`
-    /// class or interface, and an associated-type projection (`T.Item`) as
-    /// `unknown`, as the codegen family gave it before it carried
-    /// projections.
-    #[must_use]
-    pub fn to_runtime(&self) -> crate::RuntimeTy<crate::TypeName> {
-        reinterpret(&self.projections_unknown())
-    }
-
     /// This type with each associated-type projection as `unknown`, and
     /// canonical again (two projections in one union are one `unknown`):
     /// the type the codegen family gave before it carried projections. A
@@ -262,16 +253,6 @@ mod tests {
         );
         // Canonical already: unchanged.
         assert_eq!(item_of_t().canonicalize(), item_of_t());
-    }
-
-    #[test]
-    fn a_projection_is_unknown_at_run_time() {
-        use crate::RuntimeTy;
-        assert_eq!(item_of_t().to_runtime(), RuntimeTy::Unknown);
-        assert_eq!(
-            CodegenTy::List(Box::new(item_of_t())).to_runtime(),
-            RuntimeTy::List(Box::new(RuntimeTy::Unknown))
-        );
     }
 
     #[test]

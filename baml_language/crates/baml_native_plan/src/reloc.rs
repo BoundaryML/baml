@@ -30,15 +30,6 @@ impl IdRelocation {
         Self::default()
     }
 
-    /// Whether this relocation is the identity.
-    pub fn is_identity(&self) -> bool {
-        let is_id = |v: &[u32]| v.iter().enumerate().all(|(i, &x)| i as u64 == u64::from(x));
-        is_id(&self.type_defs)
-            && is_id(&self.globals)
-            && is_id(&self.packages)
-            && self.type_index_base == 0
-    }
-
     /// The runtime `TypeDefId` of `tid`.
     pub fn type_def(&self, tid: TypeDefId) -> TypeDefId {
         self.type_defs

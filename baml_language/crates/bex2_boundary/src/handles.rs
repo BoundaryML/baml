@@ -53,7 +53,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use bex2_abi::{OSWorker, Runtime, value_as_raw_ptr};
+use bex2_abi::{OSWorker, value_as_raw_ptr};
 use bex2_heap::{RootVisitor, SafepointCoordinator};
 use bex2_heap_types::Value;
 
@@ -275,12 +275,6 @@ impl HandleTable {
             }
             Arc::clone(safepoint)
         });
-    }
-
-    /// Makes the table a root of `runtime`'s collector (once), from a thread
-    /// that is not a running mutator.
-    pub fn attach_runtime(&self, runtime: &Runtime) {
-        self.attach(&runtime.safepoint);
     }
 
     /// The handle of `value` for bytes the host receives (rooted by the

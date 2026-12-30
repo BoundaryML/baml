@@ -260,12 +260,6 @@ impl CancelNode {
         (self.flags.load(LoomOrdering::Acquire) & CANCEL_FLAG_SHARDED) != 0
     }
 
-    /// Returns the current generation stored in this node.
-    #[inline]
-    pub fn generation(&self) -> u32 {
-        self.generation.load(LoomOrdering::Acquire)
-    }
-
     /// Attaches an explicit `baml.spawn.CancelToken` to this node.
     ///
     /// If `tok` is already cancelled, immediately cascades cancellation through
@@ -2212,11 +2206,6 @@ impl ChannelInner {
     #[inline]
     pub fn send_waiter_count(&self) -> usize {
         self.state.lock().send_waiters.len
-    }
-
-    #[inline]
-    pub fn recv_waiter_count(&self) -> usize {
-        self.state.lock().recv_waiters.len
     }
 
     /// Counts queued waiters whose task has finished transitioning into `TASK_PARKED`.

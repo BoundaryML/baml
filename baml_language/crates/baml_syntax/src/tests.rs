@@ -245,11 +245,6 @@ fn token_navigation() {
     assert_eq!(tokens.prev_significant(TokenIdx(11)), Some(TokenIdx(9)));
     assert_eq!(tokens.next_significant(TokenIdx(9)), Some(TokenIdx(11)));
     assert_eq!(tokens.next_significant(TokenIdx(11)), None);
-    assert!(tokens.joined_to_prev(TokenIdx(7)), "`f(` are adjacent");
-    assert!(
-        !tokens.joined_to_prev(TokenIdx(11)),
-        "`, b` are separated by trivia"
-    );
     assert!(TokenKind::Type.is_contextual_keyword() && !TokenKind::Type.is_keyword());
     assert_eq!(TokenKind::Arrow.describe(), "->");
 }

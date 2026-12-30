@@ -501,16 +501,6 @@ impl OsThreadHandle {
     }
 
     #[inline]
-    pub fn is_main(&self) -> bool {
-        self.inner.is_main
-    }
-
-    #[inline]
-    pub fn is_in_loop(&self) -> bool {
-        self.inner.is_in_loop()
-    }
-
-    #[inline]
     pub fn request_shutdown(&self) -> bool {
         self.inner.request_shutdown()
     }
@@ -565,11 +555,6 @@ impl OsThreadInner {
                 .get()
                 .is_some_and(|&id| id == thread::current().id())
         }
-    }
-
-    #[inline]
-    pub fn is_in_loop(&self) -> bool {
-        self.in_loop_flag.load(Ordering::Acquire)
     }
 
     /// Signals this thread's idle loop to exit once all queued items have been drained.
