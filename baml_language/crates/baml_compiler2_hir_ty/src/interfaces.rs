@@ -88,6 +88,11 @@ pub(crate) fn collapse_self_assoc_projections(
 /// environment that read only one lane would judge an alias it cannot see as
 /// an opaque head, which the overlap engine takes to be disjoint from
 /// everything — a coherence hole.
+///
+/// Lowering leaves projections in an alias's value: `type X = Self.B`, filled
+/// in for an interface the alias names, is one. What they stand for is found
+/// here, so that a type which reads its aliases from this map holds none that
+/// is known.
 #[salsa::tracked(returns(ref))]
 pub fn package_resolved_aliases(
     db: &dyn baml_compiler2_hir::Db,
@@ -96,7 +101,15 @@ pub fn package_resolved_aliases(
     let dependencies = baml_compiler2_hir::package::package_dependency_closure(db, package);
     std::iter::once(&package)
         .chain(dependencies)
-        .flat_map(|&package| crate::lower::own_alias_values(db, package))
+        .flat_map(|&package| {
+            let facts = crate::facts::Facts::new(db, package);
+            crate::lower::own_alias_values(db, package)
+                .into_iter()
+                .map(move |(name, value)| {
+                    let value = crate::impls::reduce_alias_value(&facts, &name, &value);
+                    (name, value)
+                })
+        })
         .collect()
 }
 

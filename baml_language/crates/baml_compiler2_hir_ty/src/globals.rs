@@ -267,15 +267,15 @@ fn syntax_callees<'db>(
 /// `structural`, an interface and its method, those of what a tuple, list or map
 /// holds, and of the fields of a class with no such method of its own.
 ///
-/// `within` holds the classes whose fields are being read. A field that leads
-/// back to one of them, maybe at a larger type each time, adds only the types
-/// it is written with: the class's own fields are already being read.
+/// `within` holds the classes whose fields are being read, each with the size
+/// of its type. The walk ends at a larger type of one of them, which is what
+/// `class Grow<T> { tail: Grow<(T, T)>? }` leads to at every step.
 fn collect_operands(
     db: &dyn baml_compiler2_hir::Db,
     facts: &AliasOnlyFacts<'_>,
     ty: &Ty,
     structural: Option<&(InferInterface, Name)>,
-    within: &mut Vec<baml_type::DeclName>,
+    within: &mut Vec<(baml_type::DeclName, usize)>,
     types: &mut Vec<Ty>,
 ) {
     /// Ends the walk of an alias that names a larger type at every step.
@@ -285,7 +285,6 @@ fn collect_operands(
         return;
     }
     types.push(ty.clone());
-    let recurs = matches!(ty.kind(), InferTy::Class(name, _) if within.contains(name));
     let mut collect = |ty: &Ty| collect_operands(db, facts, ty, structural, within, types);
     match (ty.kind(), structural) {
         (InferTy::Union(members), _) => members.iter().for_each(collect),
@@ -295,15 +294,21 @@ fn collect_operands(
             collect(key);
             collect(value);
         }
-        (InferTy::Class(_, args), Some(_)) if recurs => args.iter().for_each(collect),
         (InferTy::Class(name, args), Some((interface, method)))
             if resolve_impl(db, &ty, interface)
                 .is_none_or(|own| own.provided_method(db, method).is_none()) =>
         {
+            let size = node_count(&ty);
+            if within
+                .iter()
+                .any(|(outer, outer_size)| outer == name && *outer_size < size)
+            {
+                return;
+            }
             let fields = layout::class_ref_of(db, name)
                 .map(|class| layout::class_fields(db, class))
                 .unwrap_or_default();
-            within.push(name.clone());
+            within.push((name.clone(), size));
             for (_, field) in fields {
                 if let Some(field) = try_interned_ty(&field) {
                     let field = substitute_params(&field, args);
@@ -314,6 +319,12 @@ fn collect_operands(
         }
         _ => {}
     }
+}
+
+fn node_count(ty: &Ty) -> usize {
+    let mut count = 1;
+    baml_type::interned::for_each_child(ty.kind(), |child| count += node_count(child));
+    count
 }
 
 /// What a global's initializer refers to.

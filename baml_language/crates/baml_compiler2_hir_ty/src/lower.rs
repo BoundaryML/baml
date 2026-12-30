@@ -3157,8 +3157,9 @@ pub(crate) fn own_alias_values(
 }
 
 /// The aliases of `root` that name no type, sorted: those on a cycle through
-/// an alias with parameters ([`crate::alias::package_alias_cycles`]), and those
-/// that expand to themselves without passing through a constructor.
+/// an alias with parameters ([`crate::alias::package_alias_cycles`]), those
+/// that expand to themselves without passing through a constructor, and those
+/// whose own value decides what they are ([`type_alias_value_as_type`]).
 #[salsa::tracked(returns(ref))]
 pub fn package_invalid_aliases(
     db: &dyn baml_compiler2_hir::Db,
@@ -3171,6 +3172,17 @@ pub fn package_invalid_aliases(
                 crate::alias::package_alias_cycles(db, root)
                     .rejected()
                     .cloned(),
+            )
+            .chain(
+                crate::layout::package_aliases(db, root).filter_map(|alias| {
+                    let DeclRef::Source(source) = alias else {
+                        return None;
+                    };
+                    let reads_itself = type_alias_value_position(db, source)
+                        == TypePosition::Existential
+                        && type_alias_value_as_type(db, source).is_none();
+                    reads_itself.then(|| crate::layout::alias_head(db, alias))
+                }),
             )
             .collect();
     invalid.sort();
@@ -3283,17 +3295,35 @@ fn type_alias_value_position<'db>(
     }
 }
 
-#[salsa::tracked(returns(ref))]
+/// `None` for an alias that has to be read to find out what it is, which
+/// [`package_invalid_aliases`] reports:
+///
+/// ```baml
+/// type A = null | (Y as I<A>).Out
+/// ```
+///
+/// Choosing the block of `Y` that implements `I<A>` compares `A` with the
+/// arguments the blocks are written with. Names alone do not show whether a
+/// projection does that ([`crate::alias`]).
+#[salsa::tracked(returns(ref), cycle_result = alias_reads_itself)]
 fn type_alias_value_as_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
-) -> baml_type::Ty {
-    lower_type_alias_rhs(
+) -> Option<baml_type::Ty> {
+    Some(lower_type_alias_rhs(
         db,
         alias,
         ConcreteProjections::Resolve,
         TypePosition::Existential,
-    )
+    ))
+}
+
+fn alias_reads_itself<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _alias: TypeAliasLoc<'db>,
+) -> Option<baml_type::Ty> {
+    None
 }
 
 fn lower_type_alias_rhs<'db>(
@@ -3325,7 +3355,9 @@ pub fn type_alias_value<'db>(
     alias: TypeAliasLoc<'db>,
 ) -> baml_type::Ty {
     match type_alias_value_position(db, alias) {
-        TypePosition::Existential => type_alias_value_as_type(db, alias).clone(),
+        TypePosition::Existential => type_alias_value_as_type(db, alias)
+            .clone()
+            .unwrap_or_else(baml_type::Ty::error),
         _ => type_alias_body_resolved(db, alias).clone(),
     }
 }

@@ -2026,6 +2026,20 @@ pub(crate) fn reduce_projections_plain(
         .to_plain()
 }
 
+/// `value`, what the alias `name` stands for, with the projections `facts`
+/// decide reduced. A mention of the alias itself stays one.
+pub(crate) fn reduce_alias_value(
+    facts: &crate::facts::Facts<'_>,
+    name: &DeclName,
+    value: &baml_type::Ty,
+) -> baml_type::Ty {
+    let (reduced, _) =
+        reduce_closed_projections_inner(facts, &interned_ty(value), 8, &mut vec![name.clone()]);
+    ClosedTy::try_from(&reduced)
+        .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
+        .to_plain()
+}
+
 /// Fuel-bounded projection reduction over GROUND types for the registry
 /// matcher - rustc's associated-type normalization during winnowing,
 /// recursion-limited: a requested pin `Output = string` must meet an
