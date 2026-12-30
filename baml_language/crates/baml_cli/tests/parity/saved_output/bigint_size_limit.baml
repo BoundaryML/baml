@@ -14,7 +14,7 @@ function bits_of(f: () -> bigint throws never) -> string {
   }
 }
 
-function main() -> string {
+function bigint_size_limit() -> string {
   let big = shl(1n, 200000000n);
   let results = [
     bits_of(() -> bigint { shl(1n, 1000000000n) }),

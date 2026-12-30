@@ -35,7 +35,6 @@ function boom() -> int throws Boom { throw Boom { code: 3 } }
 function thrown_tuple() -> int throws (int,) { throw (1,) }
 function exits(code: int) -> int { baml.sys.exit(code) }
 "#,
-    wasm: WASM,
     rows: &[
         json!(
             "plain",

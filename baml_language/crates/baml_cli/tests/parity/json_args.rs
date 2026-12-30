@@ -59,7 +59,6 @@ function big_equal(v: bigint, w: bigint) -> bool { v == w }
 function renamed(v: Renamed) -> string { `${v.a} ${v.b}` }
 function aliased(v: Aliased) -> int { v.a ?? -1 }
 "#,
-    wasm: WASM,
     rows: &[
         // Bigint literal types.
         json!("big_lit", r#"{"v":5}"#, prints("true")).known(

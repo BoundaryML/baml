@@ -1,6 +1,6 @@
 //! Environment variables, standard input, URLs, times and random numbers.
 
-use crate::{Program, WASM, WASM_FULL, json, prints, throws};
+use crate::{Program, WASM, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -15,7 +15,6 @@ function to_zone(s: string, zone: string) -> int {
     o.hours() * 60 + o.minutes()
 }
 "#,
-    wasm: WASM_FULL,
     rows: &[
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("é=1")).env(&[("PARITY_VALUE", "é=1")]),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("unset")),

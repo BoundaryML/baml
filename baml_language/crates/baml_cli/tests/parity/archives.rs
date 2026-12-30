@@ -12,7 +12,6 @@ function extract_mtime(data: string) -> int {
 function read_tar(data: string, name: string) -> int { baml.archive.read_file(uint8array.from_base64(data), "tar.gz", name).length() }
 
 "#,
-    wasm: WASM,
     rows: &[
         // Two entries of the same name.
         json!("extract_zip", r#"{"data":"UEsDBBQAAAAAAAAAIQC379yDAQAAAAEAAAABAAAAYTFQSwMEFAAAAAAAAAAhAA2+1RoBAAAAAQAAAAEAAABhMlBLAQIUAxQAAAAAAAAAIQC379yDAQAAAAEAAAABAAAAAAAAAAAAAACkgQAAAABhUEsBAhQDFAAAAAAAAAAhAA2+1RoBAAAAAQAAAAEAAAAAAAAAAAAAAKSBIAAAAGFQSwUGAAAAAAIAAgBeAAAAQAAAAAAA"}"#, prints("1")).known(WASM, throws("duplicate entries"), "refuses two entries of one name"),
