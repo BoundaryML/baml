@@ -796,10 +796,11 @@ fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
     }
     for &tid in &cx.reach.types {
         if let LocalTypeDecl::Class(cls) = &cx.program.type_def(tid).1.decl
-            && cls
-                .fields
-                .iter()
-                .any(|f| matches!(f.ty, baml_type::RuntimeTy::AssociatedTypeProjection { .. }))
+            && cls.fields.iter().any(|f| {
+                baml_type::contains_ty_where(f.ty.as_ty(), &|t| {
+                    matches!(t, baml_type::Ty::AssociatedTypeProjection { .. })
+                })
+            })
         {
             return true;
         }
