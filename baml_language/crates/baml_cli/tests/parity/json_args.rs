@@ -162,7 +162,7 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
         json!("big_key_count", r#"{"v":{"5":1,"5":2}}"#, prints("1")),
         // The type of a field declared as `T.Out` is the associated type.
         json!("assoc", r#"{"h":{"v":1}}"#, prints("1")),
-        json!("assoc", r#"{"h":{"v":1.5}}"#, refuses("invalid value for parameter `h`")),
+        json!("assoc", r#"{"h":{"v":1.5}}"#, refuses("invalid value for parameter `h`: .v: expected integer")),
         json!("assoc", r#"{"h":{}}"#, refuses("missing required field `v`")),
         // `json` holds what the text says.
         json!("echo_json", r#"{"v":{"zip":"02139"}}"#, prints(r#"{"zip":"02139"}"#)),
@@ -185,8 +185,8 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
         json!("num", r#"{"v":1e400,"v":1}"#, prints("1")),
         json!("int_key_text", r#"{"v":{"1":1,"01":2,"+1":3}}"#, prints("1 3")),
         // Large numbers. A float too large for its type is refused in any spelling.
-        json!("float_text", r#"{"v":1e309}"#, refuses("")),
-        json!("float_text", r#"{"v":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}"#, refuses("")),
+        json!("float_text", r#"{"v":1e309}"#, refuses("number out of range")),
+        json!("float_text", r#"{"v":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}"#, refuses("number out of range")),
         json!("float_text", r#"{"v":36893488147419107329}"#, prints("36893488147419110000.0")),
         json!("big_equal", r#"{"v":-18446744073709551616,"w":"-018446744073709551616"}"#, prints("true")),
         json!("renamed", r#"{"v":{"a":1,"b":2}}"#, prints("2 1")),
