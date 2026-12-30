@@ -451,7 +451,16 @@ fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<
     let owner = match item_data::method_owner(db, function) {
         Some(MethodOwner::Class(class)) => &item_data::class_data(db, class).name,
         Some(MethodOwner::Interface(interface)) => &item_data::interface_data(db, interface).name,
-        Some(MethodOwner::Impl(_)) | None => return name.clone(),
+        Some(MethodOwner::Impl(block)) => {
+            let facts = crate::impls::impl_facts(db, block).resolved();
+            match facts.map(|facts| facts.for_ty_pattern.to_plain()) {
+                Some(baml_type::Ty::Class(head, _) | baml_type::Ty::Enum(head)) => {
+                    return Name::new(format!("{}.{name}", head.name()));
+                }
+                _ => return name.clone(),
+            }
+        }
+        None => return name.clone(),
     };
     Name::new(format!("{owner}.{name}"))
 }
@@ -508,4 +517,31 @@ pub fn let_init_throw_diagnostics<'db>(
             thrown: inference.throws.clone(),
         },
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cycle_names_the_owner_of_an_impl_method() {
+        let (db, root) = crate::test_heads::make_test_db(
+            "\
+interface I { function g(self) -> int throws never }
+class C { n: int
+    implements I { function g(self) -> int throws never { A } }
+}
+class E { n: int }
+implement I for E { function g(self) -> int throws never { C { n: 1 }.g() } }
+const A: int = E { n: 1 }.g()
+",
+        );
+        let plan = package_global_init_plan(&db, root);
+        let chains: Vec<Vec<&str>> = plan
+            .cycles
+            .iter()
+            .map(|cycle| cycle.chain.iter().map(Name::as_str).collect())
+            .collect();
+        assert_eq!(chains, [["A", "E.g", "C.g", "A"]]);
+    }
 }
