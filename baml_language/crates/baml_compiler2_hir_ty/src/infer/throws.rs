@@ -384,13 +384,22 @@ impl<'db> InferenceContext<'db> {
         fn go(
             this: &InferenceContext<'_>,
             ty: &Ty,
+            unfolded: &mut Vec<Ty>,
             panics: &mut Vec<Ty>,
             rest: &mut Vec<Ty>,
         ) {
             let expanded = this.expand_alias_ty(ty);
+            if expanded != *ty {
+                // An alias met again adds no leaf; one met on its own
+                // unfolding (`type A = A | A[]`) would never bottom out.
+                if unfolded.contains(ty) {
+                    return;
+                }
+                unfolded.push(ty.clone());
+            }
             if let InferTy::Union(members) = expanded.kind() {
                 for member in members {
-                    go(this, member, panics, rest);
+                    go(this, member, unfolded, panics, rest);
                 }
             } else if this.is_panic_leaf(&expanded) {
                 panics.push(expanded);
@@ -399,7 +408,7 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let (mut panics, mut rest) = (Vec::new(), Vec::new());
-        go(self, ty, &mut panics, &mut rest);
+        go(self, ty, &mut Vec::new(), &mut panics, &mut rest);
         (panics, rest)
     }
 
