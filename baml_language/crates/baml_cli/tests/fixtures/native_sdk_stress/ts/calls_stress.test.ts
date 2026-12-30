@@ -20,8 +20,8 @@ async function settle(cond: () => boolean, seconds = 30): Promise<boolean> {
   const end = performance.now() + seconds * 1000;
   while (performance.now() < end) {
     if (cond()) return true;
-    s.cs_churn_sync(50_000);
-    s.cs_collect_sync();
+    await s.cs_churn(50_000);
+    await s.cs_collect();
     gc();
     await sleep(10);
   }
@@ -48,8 +48,8 @@ describe("calls under load", () => {
   it("deep re-entry", async () => {
     const down = async (n: number): Promise<number> => await s.cs_descend(down, n - 1);
     expect(await s.cs_descend(down, 40)).toBe(40);
-    // A sync call inside each callback.
-    expect(await s.cs_descend((n) => s.cs_churn_sync(n) * 0 + n, 3)).toBe(4);
+    // An async call inside each callback.
+    expect(await s.cs_descend(async (n) => (await s.cs_churn(n)) * 0 + n, 3)).toBe(4);
   });
 
   it("callbacks from spawned tasks", async () => {
@@ -83,12 +83,12 @@ describe("calls under load", () => {
     gc();
     const base = stats().handles;
     for (let i = 0; i < 2000; i++) {
-      const add = s.cs_adder_sync(i);
+      const add = await s.cs_adder(i);
       expect(add.callSync(1)).toBe(i + 1);
       const box = await s.cs_box((x) => x + i);
       expect(await s.cs_unbox(box, 1)).toBe(i + 1);
-      // The function value passed back into a sync call (no host function).
-      expect(s.cs_unbox_sync(await s.cs_box(add), 0)).toBe(i);
+      // The function value passed back into BAML.
+      expect(await s.cs_unbox(await s.cs_box(add), 0)).toBe(i);
     }
     expect(await settle(() => stats().handles <= base + 5)).toBe(true);
   }, 120_000);

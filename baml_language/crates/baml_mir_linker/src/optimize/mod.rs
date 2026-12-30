@@ -29,11 +29,10 @@ use std::cmp::Ordering;
 
 use baml_base::Name;
 pub(crate) use baml_bcu::mir::passes::{
-    apply_subst_to_statement, apply_subst_to_terminator, call_destination, count_local_defs,
-    count_local_uses, defines, for_each_place_in_statement, for_each_place_in_terminator,
-    for_each_read_local_in_statement, predecessors, rewrite_block_ids_in_terminator,
-    rewrite_block_ids_in_terminator_with_map, rewrite_locals_in_statement,
-    rewrite_locals_in_terminator, terminator_defined_local, terminator_defines, values::Liveness,
+    count_local_defs, count_local_uses, defines, for_each_place_in_statement,
+    for_each_place_in_terminator, for_each_read_local_in_statement, predecessors,
+    rewrite_block_ids_in_terminator, rewrite_locals_in_statement, rewrite_locals_in_terminator,
+    terminator_defines, values::Liveness,
 };
 use baml_bcu::{
     FuncKey, LocalTypeDecl, LocalTypeDef,
@@ -41,7 +40,15 @@ use baml_bcu::{
         AggregateKind, BlockId, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, Place,
         RuntimeInterface, RuntimeTy, Rvalue, StatementKind, Terminator,
         memory::{ClobberModel, IndexTraps},
-        passes::{effects, keep_alive::simplify_keep_alives, redundancy, values},
+        passes::{
+            cleanup::{
+                eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
+                propagate_copies, release_body_cells, reorder_blocks_rpo,
+            },
+            effects,
+            keep_alive::simplify_keep_alives,
+            redundancy, values,
+        },
     },
 };
 use baml_type::RuntimeFunctionParamTy;
@@ -399,27 +406,27 @@ fn optimize_body(
     for _ in 0..MAX_FIXPOINT_ITERS {
         let before = body_size(body);
         cleanup::strip_nops(body);
-        cleanup::eliminate_dead_blocks(body);
-        cleanup::merge_passthrough_blocks(body);
+        eliminate_dead_blocks(body);
+        merge_passthrough_blocks(body);
         cleanup::merge_linear_blocks(body);
         let mut changed = false;
         if let Some(o2) = o2 {
             changed |= values::fold_constants(body, arity);
-            cleanup::eliminate_dead_blocks(body);
+            eliminate_dead_blocks(body);
             changed |= scalar_replace::run(&o2.types, body, arity);
         }
         effects::remove_trivial_drops(body, clobber_model(body));
         values::eliminate_dead_stores(body, arity, opt, clobber_model(body));
-        cleanup::propagate_copies(body, arity);
+        propagate_copies(body, arity);
         simplify_keep_alives(body, arity);
         refine_finalizable_flags(type_defs, body);
         cleanup::strip_nops(body);
         if let Some(o2) = o2 {
             changed |= scalar_replace::settle_type_changes(&o2.types, body);
         }
-        cleanup::release_body_cells(body);
-        cleanup::eliminate_dead_locals(body, arity);
-        cleanup::merge_passthrough_blocks(body);
+        release_body_cells(body);
+        eliminate_dead_locals(body, arity, clobber_model(body));
+        merge_passthrough_blocks(body);
         if !changed && body_size(body) == before {
             break;
         }
@@ -432,8 +439,8 @@ fn optimize_body(
             arity,
             clobber_model,
             |body| {
-                cleanup::eliminate_dead_blocks(body);
-                cleanup::eliminate_dead_locals(body, arity);
+                eliminate_dead_blocks(body);
+                eliminate_dead_locals(body, arity, clobber_model(body));
             },
             &mut |body, place| {
                 facts
@@ -444,8 +451,8 @@ fn optimize_body(
         scalar_replace::settle_type_changes(&o2.types, body);
     }
     values::materialize_operand_prefixes(body);
-    cleanup::eliminate_dead_blocks(body);
-    cleanup::reorder_blocks_rpo(body);
+    eliminate_dead_blocks(body);
+    reorder_blocks_rpo(body);
 }
 
 // ============================================================================

@@ -170,7 +170,7 @@ impl<T> From<T> for OptionalArg<T> {
 /// class, enum and union it emits; nothing outside generated code needs them.
 #[doc(hidden)]
 pub mod codec {
-    use crate::{DecodeError, Reader, Writer};
+    use super::{DecodeError, Reader, Writer};
 
     /// A Rust type's BAML type, written as `baml_lib_describe` writes types
     /// (classes and enums by `qualified_name`): what a generic function is
@@ -245,7 +245,7 @@ pub mod codec {
     impl<T: EncodeDynamic> Throw for T {
         fn throw(&self, w: &mut Writer<'_>) -> u32 {
             self.encode_dynamic(w);
-            crate::host::REPLY_THREW
+            super::host::REPLY_THREW
         }
     }
 

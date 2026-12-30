@@ -11,7 +11,7 @@ use bex2_abi::{
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
     OS_WORKER_RUST_DEPTH_OFFSET, value_to_parts,
 };
-use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout, write_out};
 use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Value};
 
 use crate::{
@@ -1707,8 +1707,6 @@ unsafe extern "C" fn dispatch_rust_async_closure_trampoline(
     #[allow(clippy::cast_possible_truncation)]
     let target: RustAsyncStartFn = unsafe { std::mem::transmute(fn_addr as usize) };
     let outcome = unsafe { target(worker, args, arg_count, out) };
-    if !out_outcome.is_null() {
-        unsafe { *out_outcome = outcome };
-    }
+    unsafe { write_out(out_outcome, outcome) };
     worker
 }

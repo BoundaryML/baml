@@ -1,7 +1,7 @@
 //! Shared routing: turns a `baml_sdkgen_types::Name` into the leaf `index.ts`
 //! directory path (under `baml_sdk/`) where that symbol's TypeScript
 //! representation lives. Single source of truth for per-symbol placement;
-//! `to_source_code` uses this to enumerate leaves and interior
+//! `generate` uses this to enumerate leaves and interior
 //! directories, and later phases reuse it when resolving cross-leaf type
 //! references.
 //!

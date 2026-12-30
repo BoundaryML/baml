@@ -13,7 +13,7 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	baml_go "github.com/boundaryml/baml-go"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 func TestAFunctionFieldBamlReturned(t *testing.T) {

@@ -98,6 +98,7 @@ baml build
 baml bridge
 baml bridge build
   --backend <BACKEND>
+  --client-mode <MODE>
   --destination <PATH>
   --embed-telemetry [default: false]
   --language <LANGUAGE>
@@ -107,6 +108,7 @@ baml bridge build
   -F, --features <FEATURES>
   -p, --package <NAME>
 baml bridge add
+  --client-mode <MODE>
   --destination <PATH>
   --language <LANGUAGE>
   --name <NAME>

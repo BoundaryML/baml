@@ -1889,6 +1889,11 @@ struct VirtualFieldTarget {
     field_index: u32,
 }
 
+/// The internal error for a `?.member` assignment target with no enclosing
+/// optional chain to exit to.
+const OPTIONAL_MEMBER_OUTSIDE_CHAIN: &str =
+    "an optional member access in assignment position outside an optional chain";
+
 /// A class field as one receiver type sees it.
 struct FieldSlot {
     /// The field's position in the class's layout.
@@ -9189,8 +9194,9 @@ impl LoweringContext<'_, '_> {
         // Push shared null exit — Optional* nodes inside will jump here on null
         self.chain_null_exits.push((bb_null, None));
 
-        // Lowering the target triggers the null check at each `?.` node, so
-        // the value runs only when the chain reaches the place.
+        // Lower the target (this will trigger null checks at each ?. node),
+        // then the value, and assign. An interface field has no `Place`; see
+        // `AstStmt::Assign`.
         if !self.try_lower_virtual_field_assign(inner_target, value)? {
             let place = self.lower_lvalue(inner_target)?;
             self.lower_expr(value, place)?;
@@ -13476,10 +13482,10 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     /// The [`VirtualFieldTarget`] an assignment target denotes when it is an
-    /// interface-field access, for every spelling: `a.b` reaches MIR as a
+    /// interface-field access, for any spelling: `a.b` reaches MIR as a
     /// multi-segment `Path` when its root is a local, and as a `MemberAccess` when the
-    /// base is a general expression; `a?.b` is an `OptionalMemberAccess`, whose null
-    /// test exits to the enclosing chain. `None` for an ordinary place.
+    /// base is a general expression; `a?.b`, inside an optional chain, is an
+    /// `OptionalMemberAccess`. `None` for an ordinary place.
     ///
     /// Every fallible step runs *before* any operand is lowered, so a `None` leaves no
     /// emitted code behind. That ordering is load-bearing: the caller falls through to
@@ -13491,7 +13497,9 @@ impl<'db> LoweringContext<'_, 'db> {
         target: AstExprId,
     ) -> Lowered<Option<VirtualFieldTarget>> {
         match &self.body.exprs[target] {
-            AstExpr::MemberAccess { base, member } => {
+            expr @ (AstExpr::MemberAccess { base, member }
+            | AstExpr::OptionalMemberAccess { base, member }) => {
+                let optional = matches!(expr, AstExpr::OptionalMemberAccess { .. });
                 let (base, field) = (*base, member.clone());
                 let Some(view) = self.virtual_field_assign_view(target, base, &field)? else {
                     return Ok(None);
@@ -13500,31 +13508,14 @@ impl<'db> LoweringContext<'_, 'db> {
                 else {
                     return Ok(None);
                 };
-                let recv_op = self.lower_to_operand(base)?;
-                let receiver = self.operand_to_local(recv_op, self.expr_ty(base)?);
-                Ok(Some(VirtualFieldTarget {
-                    receiver,
-                    field,
-                    iface,
-                    field_index,
-                }))
-            }
-            AstExpr::OptionalMemberAccess { base, member } => {
-                let (base, field) = (*base, member.clone());
-                let Some(view) = self.virtual_field_assign_view(target, base, &field)? else {
-                    return Ok(None);
+                let (recv_op, recv_ty) = if optional {
+                    let (present, present_ty) =
+                        self.lvalue_present_base(target, base, OPTIONAL_MEMBER_OUTSIDE_CHAIN)?;
+                    (Operand::Copy(present), present_ty)
+                } else {
+                    (self.lower_to_operand(base)?, self.expr_ty(base)?)
                 };
-                let Some((iface, field_index)) = self.virtual_field_wire_target(&view, &field)
-                else {
-                    return Ok(None);
-                };
-                let (present, present_ty) = self.lvalue_present_base(
-                    target,
-                    base,
-                    "an optional member access in assignment position outside an optional \
-                     chain",
-                )?;
-                let receiver = self.copied_out(present, present_ty);
+                let receiver = self.operand_to_local(recv_op, recv_ty);
                 Ok(Some(VirtualFieldTarget {
                     receiver,
                     field,
@@ -14523,12 +14514,8 @@ impl LoweringContext<'_, '_> {
 
                 // Project the member from the base narrowed past its null
                 // test — no second evaluation.
-                let (base_place, present_ty) = self.lvalue_present_base(
-                    expr_id,
-                    base_id,
-                    "an optional member access in assignment position outside an optional \
-                     chain",
-                )?;
+                let (base_place, present_ty) =
+                    self.lvalue_present_base(expr_id, base_id, OPTIONAL_MEMBER_OUTSIDE_CHAIN)?;
                 if let RuntimeTy::Class(tn, _) = &present_ty {
                     if let Some(idx) =
                         layout::class_field_index(self.db, self.class_ref_of(tn)?, &member_name)
@@ -14547,17 +14534,15 @@ impl LoweringContext<'_, '_> {
                         base_id,
                     ));
                 }
-                // Dynamic map access
-                let key_local = self.temp(RuntimeTy::String);
-                self.assign_constant(
-                    Place::local(key_local),
-                    Constant::String(member_name.to_string()),
-                );
-                Ok(Place::Index {
-                    base: Box::new(base_place),
-                    index: key_local,
-                    kind: IndexKind::Map,
-                })
+                // TIR rejects `?.member` assignment on every other base; see
+                // `lower_member_access_with_base`.
+                Err(self.internal_error(
+                    &format!(
+                        "MIR failed to resolve optional member assignment target \
+                         .{member_name} on `{present_ty:?}`: TIR recorded no resolution for it"
+                    ),
+                    base_id,
+                ))
             }
             AstExpr::OptionalIndex { base, index } => {
                 let base_id = *base;

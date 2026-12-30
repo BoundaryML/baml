@@ -20,7 +20,6 @@ pub use core_types::*;
 pub use files::*;
 pub use lang::*;
 pub use language::*;
-pub use qualified_name::{BAML_STD_PREFIX, Namespace, QualifiedName};
 pub use source_path::{InvalidSourcePath, SourcePath};
 
 /// The method name of the `baml.Cleanup` finalizer interface (BEP-042 / BEP-093).

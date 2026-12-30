@@ -4,7 +4,7 @@
 //! receiver-specific missing-member diagnostics. The remaining tests retain
 //! their focused optional-call, container-establishment, and inference cases.
 
-use super::support::{expr_type_in_function, make_db, render_tir};
+use super::support::{expr_type_in_function, make_db, render_tir, tir_of};
 use crate::engine::TestDbExt;
 
 #[test]
@@ -93,9 +93,7 @@ function capture(text: string) -> string {
 
 #[test]
 fn builtin_container_string_method_matrix() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 // array_length_returns_int
 function array_length_returns_int(arr: int[]) -> int { arr.length() }
@@ -164,14 +162,12 @@ function snapshot_builtin_method_calls(
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file));
+    insta::assert_snapshot!(output);
 }
 
 #[test]
 fn media_instance_method_matrix() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 // image_url_returns_optional_string
 function image_url_returns_optional_string(img: image) -> string? { img.url() }
@@ -192,14 +188,12 @@ function audio_base64_returns_string(a: audio) -> string { a.base64() }
 function video_name_returns_optional_string(v: video) -> string? { v.name() }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file));
+    insta::assert_snapshot!(output);
 }
 
 #[test]
 fn media_static_constructor_matrix() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 // image_static_from_url
 function image_static_from_url() -> image { image.from_url("example.com/img.png", null) }
@@ -214,14 +208,12 @@ function audio_static_from_file() -> audio { audio.from_file("song.mp3", null) }
 function video_static_from_url() -> video { video.from_url("example.com/v.mp4", null) }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file));
+    insta::assert_snapshot!(output);
 }
 
 #[test]
 fn builtin_missing_method_matrix() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 // image_missing_method_produces_unresolved_member
 function image_missing_method(img: image) -> int { img.nonexistent() }
@@ -236,7 +228,6 @@ function map_missing_method(m: map<string, int>) -> int { m.bogus() }
 function string_missing_method(s: string) -> int { s.doesNotExist() }
 "#,
     );
-    let output = render_tir(&db, file);
     for expected in [
         "type `image` has no member `nonexistent`",
         "type `int[]` has no member `nonexistent`",
@@ -252,9 +243,7 @@ function string_missing_method(s: string) -> int { s.doesNotExist() }
 
 #[test]
 fn user_defined_array_does_not_bridge_like_builtin_array() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 class Array<T> {}
 
@@ -267,8 +256,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-
-    let tir = render_tir(&db, file);
     assert!(
         tir.contains("type mismatch: expected Array<int>, got int[]"),
         "expected nominal user.Array<T> to stay distinct from builtin int[], got:\n{tir}"
@@ -279,16 +266,14 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn optional_call_basic() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(callback: ((x: int) -> int throws never)?) -> int? {
     return callback?.(42)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(callback: ((x: int) -> int throws never) | null) -> int | null throws never {
       { : never
         return callback?.(42) : int | null
@@ -299,16 +284,14 @@ function f(callback: ((x: int) -> int throws never)?) -> int? {
 
 #[test]
 fn optional_call_generic_map() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(arr: int[]?) -> int[]? {
     return arr?.map?.((x: int) -> int { x + 1 })
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(arr: int[] | null) -> int[] | null throws never {
       { : never
         return arr?.map?.((x: int) -> int { ... }) : int[] | null
@@ -321,16 +304,14 @@ function f(arr: int[]?) -> int[]? {
 
 #[test]
 fn direct_optional_method_call_generic_map() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(arr: int[]?) -> int[]? {
     return arr?.map((x) -> { x + 1 })
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(arr: int[] | null) -> int[] | null throws never {
       { : never
         return arr?.map((x) -> { ... }) : int[] | null
@@ -343,16 +324,14 @@ function f(arr: int[]?) -> int[]? {
 
 #[test]
 fn optional_call_arg_type_checking() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(callback: ((x: int) -> int throws never)?) -> int? {
     return callback?.("wrong")
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @r#"
+    insta::assert_snapshot!(output, @r#"
     function user.f(callback: ((x: int) -> int throws never) | null) -> int | null throws never {
       { : never
         return callback?.("wrong") : int | null
@@ -364,9 +343,7 @@ function f(callback: ((x: int) -> int throws never)?) -> int? {
 
 #[test]
 fn optional_call_checks_higher_order_function_arguments() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int? throws never {
   let risky = (x: int) -> int throws string {
@@ -377,7 +354,7 @@ function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int?
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @r#"
+    insta::assert_snapshot!(output, @r#"
     function user.demo(cb: (((x: int) -> int throws never) -> int throws never) | null) -> int | null throws never {
       { : int | null
         let risky = : (x: int) -> int throws string
@@ -396,9 +373,7 @@ function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int?
 
 #[test]
 fn optional_call_through_type_alias() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 type MaybeFn = ((x: int) -> int throws never)?
 function f(callback: MaybeFn) -> int? {
@@ -406,7 +381,7 @@ function f(callback: MaybeFn) -> int? {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     type user.MaybeFn = ((x: int) -> int throws never) | null
     function user.f(callback: user.MaybeFn) -> int | null throws never {
       { : never
@@ -418,9 +393,7 @@ function f(callback: MaybeFn) -> int? {
 
 #[test]
 fn optional_field_access_through_type_alias() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class User { name: string }
 type MaybeUser = User?
@@ -429,7 +402,7 @@ function f(u: MaybeUser) -> string? {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     class user.User {
       name: string
     }
@@ -444,9 +417,7 @@ function f(u: MaybeUser) -> string? {
 
 #[test]
 fn optional_index_through_type_alias() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 type MaybeInts = int[]?
 function f(xs: MaybeInts) -> int? {
@@ -454,7 +425,7 @@ function f(xs: MaybeInts) -> int? {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     type user.MaybeInts = int[] | null
     function user.f(xs: user.MaybeInts) -> int | null throws never {
       { : never
@@ -466,16 +437,14 @@ function f(xs: MaybeInts) -> int? {
 
 #[test]
 fn optional_call_expected_nonoptional_still_mismatches() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(cb: ((x: int) -> int throws never)?) -> int {
     return cb?.(1)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(cb: ((x: int) -> int throws never) | null) -> int throws never {
       { : never
         return cb?.(1) : int | null
@@ -487,16 +456,14 @@ function f(cb: ((x: int) -> int throws never)?) -> int {
 
 #[test]
 fn optional_call_nullable_return_preserves_phase0() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(cb: ((x: int) -> string? throws never)?) -> string? {
     return cb?.(1)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(cb: ((x: int) -> string | null throws never) | null) -> string | null throws never {
       { : never
         return cb?.(1) : string | null
@@ -507,9 +474,7 @@ function f(cb: ((x: int) -> string? throws never)?) -> string? {
 
 #[test]
 fn optional_call_null_short_circuit_still_checks_args() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> null {
     let cb = null
@@ -517,7 +482,6 @@ function f() -> null {
 }
 "#,
     );
-    let output = render_tir(&db, file);
     assert!(
         output.contains("unresolved name: unknown_name"),
         "Expected unresolved-name diagnostic from argument inference, got:\n{output}"
@@ -526,9 +490,7 @@ function f() -> null {
 
 #[test]
 fn optional_call_null_short_circuit_does_not_emit_call_diagnostics() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> null {
     let cb = null
@@ -536,7 +498,6 @@ function f() -> null {
 }
 "#,
     );
-    let output = render_tir(&db, file);
     assert!(
         !output.contains("argument(s)"),
         "Did not expect call-site arity diagnostics for statically-null optional call, got:\n{output}"
@@ -545,9 +506,7 @@ function f() -> null {
 
 #[test]
 fn optional_call_null_short_circuit_respects_expected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> int {
     let cb = null
@@ -555,7 +514,7 @@ function f() -> int {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f() -> int throws never {
       { : never
         let cb = null : null
@@ -568,9 +527,7 @@ function f() -> int {
 
 #[test]
 fn optional_push_establishes_element_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> null {
     let xs = []
@@ -580,7 +537,7 @@ function f() -> null {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @r#"
+    insta::assert_snapshot!(output, @r#"
     function user.f() -> null throws never {
       { : never
         let xs = [] : int[]
@@ -599,9 +556,7 @@ fn empty_array_reassignment_keeps_declared_element_type() {
     // empty would otherwise become an adoptable evolving-never local, and a
     // later `push` would establish a wrong element type under the declared one
     // (unsound). `push("hello")` must be rejected against the retained `int[]`.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 function f() -> null {
     let x: int[] = [1]
@@ -611,7 +566,6 @@ function f() -> null {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     // hir_ty keeps literal grain in mismatch payloads (ruled render family).
     assert!(
         tir.contains("type mismatch: expected int, got \"hello\""),
@@ -627,9 +581,7 @@ fn generic_construction_cannot_infer_param_from_empty_field() {
     // unspecialized form would otherwise reach MIR lowering carrying a bare type
     // variable and trip `tir2_to_template`'s `unreachable!`; the diagnostic keeps
     // the program out of lowering (which only runs error-free).
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 class Box<T> {
     items: T[]
@@ -640,7 +592,6 @@ function f() -> int {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(
         tir.contains("cannot infer type parameter `T`"),
         "expected `Box {{ items: [] }}` to report an uninferrable `T`; got:\n{tir}"
@@ -652,15 +603,12 @@ fn container_param_default_element_error_reported_once() {
     // Regression (H1): a container-literal param default with a mismatched
     // element must report the element error exactly once. The default was
     // previously typed twice (infer then check), duplicating the diagnostic.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 class Money { cents: bigint }
 function pay(items: Money[] = [Money { cents: 1 }]) -> int { 0 }
 "#,
     );
-    let tir = render_tir(&db, file);
     let count = tir.matches("expected bigint, got 1").count();
     assert_eq!(
         count, 1,
@@ -675,9 +623,7 @@ fn generic_construction_reports_phantom_param() {
     // instantiation slot is E0002 wherever it was minted (a written argument
     // or an annotation is what determines it). A field-constrained param
     // infers from its field and is not reported.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 class Pair<T, U> {
     first: T[]
@@ -688,7 +634,6 @@ function f() -> int {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(
         tir.contains("cannot infer type parameter `U`"),
         "phantom param `U` (used by no field) is unsolved and must be reported; got:\n{tir}"
@@ -704,9 +649,7 @@ fn assignment_nested_empty_container_adopts_declared_type() {
     // Regression (M2): reassigning a nested empty literal to a declared
     // nested-container local adopts the declared element types *recursively* —
     // the inner `[]` must not leak an unresolved element type under `int[][]`.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 function f() -> null {
     let x: int[][] = [[1]]
@@ -715,7 +658,6 @@ function f() -> null {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     // The outer renders `int[][]` only if the inner `[]` adopted `int[]`;
     // without recursive adoption it would render the evolving-never `_[][]`.
     assert!(
@@ -729,9 +671,7 @@ fn catch_handler_empty_array_adopts_expected_type() {
     // Regression (M1): in a checking position a catch handler body adopts the
     // expected type — an empty `[]` handler becomes the declared element type,
     // not `unknown`.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 enum Err { Boom }
 function risky(x: int) -> int[] throws Err {
@@ -745,7 +685,6 @@ function f() -> int[] {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(
         tir.contains("[] : int[]"),
         "catch handler `[]` should adopt `int[]`; got:\n{tir}"
@@ -754,9 +693,7 @@ function f() -> int[] {
 
 #[test]
 fn direct_optional_push_establishes_element_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> null {
     let xs = []
@@ -766,7 +703,7 @@ function f() -> null {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @r#"
+    insta::assert_snapshot!(output, @r#"
     function user.f() -> null throws never {
       { : never
         let xs = [] : int[]
@@ -781,16 +718,14 @@ function f() -> null {
 
 #[test]
 fn optional_push_returns_optional_int() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]?) -> int? {
     return xs?.push?.(2)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(xs: int[] | null) -> int | null throws never {
       { : never
         return xs?.push?.(2) : int | null
@@ -801,9 +736,7 @@ function f(xs: int[]?) -> int? {
 
 #[test]
 fn push_establishment_updates_let_binding_type_for_function_values() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function cb() -> int {
     return 1
@@ -816,7 +749,7 @@ function f() -> null {
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.cb() -> int throws never {
       { : never
         return 1 : 1
@@ -1225,16 +1158,14 @@ function f() -> null {
 
 #[test]
 fn plain_push_fast_path_still_checked_against_expected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> string {
     return xs.push(1)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(xs: int[]) -> string throws never {
       { : never
         return xs.push(1) : int
@@ -1246,16 +1177,14 @@ function f(xs: int[]) -> string {
 
 #[test]
 fn optional_push_fast_path_still_checked_against_expected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]?) -> string {
     return xs?.push?.(1)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(xs: int[] | null) -> string throws never {
       { : never
         return xs?.push?.(1) : int | null
@@ -1267,16 +1196,14 @@ function f(xs: int[]?) -> string {
 
 #[test]
 fn optional_call_lambda_contextual_typing() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(arr: int[]?) -> int[]? {
     return arr?.map?.((x) -> { x + 1 })
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(arr: int[] | null) -> int[] | null throws never {
       { : never
         return arr?.map?.((x) -> { ... }) : int[] | null
@@ -1289,16 +1216,14 @@ function f(arr: int[]?) -> int[]? {
 
 #[test]
 fn optional_call_lambda_with_explicit_types() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(arr: int[]?) -> int[]? {
     return arr?.map?.((x: int) -> int { x + 1 })
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(arr: int[] | null) -> int[] | null throws never {
       { : never
         return arr?.map?.((x: int) -> int { ... }) : int[] | null
@@ -1311,16 +1236,14 @@ function f(arr: int[]?) -> int[]? {
 
 #[test]
 fn optional_call_builtin_string_method() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(s: string?) -> string[]? {
     return s?.split?.(",")
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @r#"
+    insta::assert_snapshot!(output, @r#"
     function user.f(s: string | null) -> string[] | null throws never {
       { : never
         return s?.split?.(",") : string[] | null
@@ -1331,16 +1254,14 @@ function f(s: string?) -> string[]? {
 
 #[test]
 fn optional_call_builtin_map_method() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(m: map<string, int>?) -> baml.iter.Iterator<Item = string, Error = never>? {
     return m?.keys?.()
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(m: map<string, int> | null) -> baml.iter.Iterator<Error = never, Item = string> | null throws never {
       { : never
         return m?.keys?.() : baml.iter.Iterator<Error = never, Item = string> | null
@@ -1351,16 +1272,14 @@ function f(m: map<string, int>?) -> baml.iter.Iterator<Item = string, Error = ne
 
 #[test]
 fn optional_call_unnecessary_chaining_diagnostic() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(callback: (x: int) -> int) -> int? {
     return callback?.(42)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(callback: (x: int) -> int throws __effect_param_0) -> int | null throws never {
       { : never
         return callback?.(42) : int
@@ -1372,9 +1291,7 @@ function f(callback: (x: int) -> int) -> int? {
 
 #[test]
 fn parenthesized_optional_method_call_breaks_chain() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class User {
     function getName(self) -> string { self.name }
@@ -1386,7 +1303,6 @@ function f(u: User?) -> string {
 }
 "#,
     );
-    let output = render_tir(&db, file);
     // hir_ty types the failed call with the error sentinel
     // (replace-with-error; TIR used `unknown`).
     assert!(
@@ -1401,16 +1317,14 @@ function f(u: User?) -> string {
 
 #[test]
 fn optional_call_arity_mismatch() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(callback: ((x: int) -> int throws never)?) -> int? {
     return callback?.(1, 2)
 }
 "#,
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f(callback: ((x: int) -> int throws never) | null) -> int | null throws never {
       { : never
         return callback?.(1, 2) : int | null
@@ -1422,9 +1336,7 @@ function f(callback: ((x: int) -> int throws never)?) -> int? {
 
 #[test]
 fn index_assignment_establishment_updates_let_binding_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> int {
     let xs = []
@@ -1433,7 +1345,6 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     // hir_ty types the evolving empty through inference vars - the binding
     // solves straight to `int[]` (no separate evolving display).
@@ -1449,9 +1360,7 @@ function f() -> int {
 
 #[test]
 fn lambda_body_container_establishment_does_not_leak_to_parent_scope() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> int {
     let xs = []
@@ -1465,7 +1374,6 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     // hir_ty solves the parent's evolving empty to `int[]` directly.
     assert!(
@@ -1480,9 +1388,7 @@ function f() -> int {
 
 #[test]
 fn for_body_container_assignment_establishes_outer_type() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> int {
     let xs = []
@@ -1494,7 +1400,6 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     // hir_ty solves the element from the FIRST establishment (string) and
     // re-judges the later push at finalize with literal grain.
@@ -1510,9 +1415,7 @@ function f() -> int {
 
 #[test]
 fn refutable_array_pattern_is_rejected_in_for_binding() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(rows: int[][]) -> int {
     let total = 0
@@ -1523,7 +1426,6 @@ function f(rows: int[][]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("refutable pattern in for-let binding"),
@@ -1533,9 +1435,7 @@ function f(rows: int[][]) -> int {
 
 #[test]
 fn or_pattern_same_binding_with_conflicting_types_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class A {
     field: int
@@ -1552,7 +1452,6 @@ function f(value: A | B) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("Or-pattern alternatives bind `x` with conflicting types"),
@@ -1562,9 +1461,7 @@ function f(value: A | B) -> int {
 
 #[test]
 fn class_destructure_unknown_field_in_let_reports_field_error() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class Point {
     value: int
@@ -1577,7 +1474,6 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("class `Point` has no field `valeu`"),
@@ -1595,9 +1491,7 @@ function f() -> int {
 
 #[test]
 fn class_destructure_unknown_field_in_match_does_not_make_next_arm_unreachable() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class Point {
     x: int
@@ -1612,7 +1506,6 @@ function f(p: Point) -> string {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("class `Point` has no field `xx`"),
@@ -1627,9 +1520,7 @@ function f(p: Point) -> string {
 /// Ensures an unknown-field arm suppresses usefulness diagnostics.
 #[test]
 fn class_destructure_unknown_field_arm_does_not_emit_non_exhaustive_match() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class A {
     value: int
@@ -1647,7 +1538,6 @@ function f(v: A | B) -> string {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("class `A` has no field `valeu`"),
@@ -1661,9 +1551,7 @@ function f(v: A | B) -> string {
 
 #[test]
 fn class_destructure_unknown_field_in_for_binding_reports_field_error() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class Item {
     value: int
@@ -1677,7 +1565,6 @@ function f(items: Item[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("class `Item` has no field `valeu`"),
@@ -1695,9 +1582,7 @@ function f(items: Item[]) -> int {
 
 #[test]
 fn mixed_or_pattern_preserves_partial_expected_type_for_generic_return() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class A {
     field: int
@@ -1713,7 +1598,6 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     // hir_ty's dump renders the call as written (no synthetic turbofish).
     assert!(
@@ -1729,9 +1613,7 @@ fn projection_typed_field_access_reduces_through_the_class_argument() {
     // instantiation as the projection's reduction, never the error
     // sentinel: the field's declaring interface comes from the class's
     // bounds, which every lowering of the field type must carry.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 interface HasOut {
     type Out
@@ -1750,7 +1632,6 @@ function f() -> int {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(
         tir.contains("p.v : int"),
         "the projection-typed field reads as `int`; got:\n{tir}"
@@ -1763,9 +1644,7 @@ function f() -> int {
 
 #[test]
 fn typed_wildcard_match_exhaustiveness_narrowing_and_nested_patterns() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
 interface Named {
     name: string,
@@ -1827,7 +1706,6 @@ function nested_typed_wildcards(xs: (int | string)[], b: Box, pair: (int | strin
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(
         !tir.contains("  !! ") && !tir.contains("!error"),
         "typed wildcard patterns should typecheck cleanly and exhaustively, got:\n{tir}"

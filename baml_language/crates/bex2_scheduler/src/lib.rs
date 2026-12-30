@@ -53,7 +53,7 @@ use std::{ffi::c_void, ptr::NonNull, sync::Arc};
 
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtError, RtPanic, array_storage_data_ptr, enum_variant_to_value,
-    value_as_raw_ptr, value_from_parts, value_layout,
+    value_as_raw_ptr, value_from_parts, value_layout, write_out,
 };
 use bex2_heap_types::{
     ArrayObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR, FUTURE_READY,
@@ -167,6 +167,36 @@ fn raw_enum_ptr(en: *const u8) -> Option<ThinPtr<EnumObject>> {
 // C-ABI Exports for Compiled BAML Concurrency Builtins
 // ============================================================================
 
+/// Shared body of the direct `spawn` exports: calls `spawn` with the worker's
+/// scheduler and stores the future it returns in `out`. Panics in BAML and stores
+/// `null` when the worker has no scheduler.
+///
+/// # Safety
+///
+/// `worker` must be valid and anchored, and `out` must be null or a valid slot.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+unsafe fn spawn_with(
+    worker: *mut OSWorker,
+    out: *mut Value,
+    spawn: impl FnOnce(&BexScheduler, &mut OSWorker) -> Value,
+) {
+    // SAFETY: Caller guarantees `worker` is valid and anchored.
+    let w = unsafe { &mut *worker };
+    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
+        let sched_ptr = std::ptr::from_ref(sched);
+        // SAFETY: `sched` is alive while `worker` executes.
+        spawn(unsafe { &*sched_ptr }, w)
+    } else {
+        w.throw_panic(RtPanic::UserPanic(
+            "spawn called without an active BexScheduler",
+        ));
+        Value::NULL
+    };
+    // SAFETY: Caller passed a valid `out` slot or null.
+    unsafe { write_out(out, fut) };
+}
+
 /// Direct C-ABI `spawn { body }` (modifier-free: zero `SwitchFrame` stack switch,
 /// zero `baml.spawn.Plan` allocation, zero heap `CancelToken` allocation!).
 ///
@@ -179,22 +209,13 @@ pub unsafe extern "C" fn baml_rt_spawn_closure(
     entry_pay: u64,
     out: *mut Value,
 ) {
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
-    let w = unsafe { &mut *worker };
     let entry_val = value_from_parts(entry_hdr, entry_pay);
-    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
-        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
-        let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, Value::NULL) }
-    } else {
-        w.throw_panic(bex2_abi::RtPanic::UserPanic(
-            "spawn called without an active BexScheduler",
-        ));
-        Value::NULL
-    };
-    if !out.is_null() {
-        // SAFETY: Caller passed a valid `out` slot.
-        unsafe { *out = fut };
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_closure_direct(w, entry_val, Value::NULL)
+        });
     }
 }
 
@@ -209,23 +230,14 @@ pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
     ty_pay: u64,
     out: *mut Value,
 ) {
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
-    let w = unsafe { &mut *worker };
     let entry_val = value_from_parts(entry_hdr, entry_pay);
     let ty_val = value_from_parts(ty_hdr, ty_pay);
-    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
-        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
-        let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, ty_val) }
-    } else {
-        w.throw_panic(RtPanic::UserPanic(
-            "spawn called without an active BexScheduler",
-        ));
-        Value::NULL
-    };
-    if !out.is_null() {
-        // SAFETY: Caller passed a valid `out` slot.
-        unsafe { *out = fut };
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_closure_direct(w, entry_val, ty_val)
+        });
     }
 }
 
@@ -241,22 +253,13 @@ pub unsafe extern "C" fn baml_rt_spawn_plan_direct(
     packed_slots: u64,
     out: *mut Value,
 ) {
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
-    let w = unsafe { &mut *worker };
     let plan_val = value_from_parts(plan_hdr, plan_pay);
-    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
-        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
-        let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_plan_direct(w, plan_val, packed_slots) }
-    } else {
-        w.throw_panic(RtPanic::UserPanic(
-            "spawn called without an active BexScheduler",
-        ));
-        Value::NULL
-    };
-    if !out.is_null() {
-        // SAFETY: Caller passed a valid `out` slot.
-        unsafe { *out = fut };
+    // SAFETY: Caller guarantees `worker` is valid and anchored, and `out` is a
+    // valid slot or null.
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_plan_direct(w, plan_val, packed_slots)
+        });
     }
 }
 
@@ -412,9 +415,7 @@ pub unsafe extern "C" fn baml_rt_future_state(
     } else {
         Value::int(status as i64)
     };
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }
 
 /// `Future._id(self) -> int`.
@@ -441,9 +442,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_new(
 ) {
     let w = unsafe { &mut *worker };
     let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), CancelTokenInner::new());
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `CancelToken.any(tokens: CancelToken[]) -> CancelToken`.
@@ -474,9 +473,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_any(
     }
     let combined = CancelTokenInner::any(&parents);
     let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), combined);
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `CancelToken.cancel(self) -> int` (`1` if transitioned, `0` if already cancelled).
@@ -525,9 +522,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         w.throw_error(RtError::InvalidArgument(
             "Semaphore capacity must be positive",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
 
@@ -538,9 +533,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         SemaphoreInner::new(1, cap)
     };
     let inst = w.alloc_rust_arc(raw_class_ptr(sem_cls), sem);
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `Semaphore.capacity(self) -> int`.
@@ -575,22 +568,16 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit(
     let w = unsafe { &mut *worker };
     let val = value_from_parts(sem_hdr, sem_pay);
     let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let Some(sched) = Scheduler::from_worker(w) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let hold = sched.semaphores.admit_single(&sem);
     let handle = w.alloc_rust_handle(None, PermitHandle::Raw(hold));
-    if !out.is_null() {
-        unsafe { *out = handle };
-    }
+    unsafe { write_out(out, handle) };
 }
 
 /// `Semaphore._admit(self) -> Permit` (admits or queues on `sem`, returning a `Permit`
@@ -606,15 +593,11 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
     let w = unsafe { &mut *worker };
     let val = value_from_parts(sem_hdr, sem_pay);
     let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let Some(sched) = Scheduler::from_worker(w) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let hold = sched.semaphores.admit_single(&sem);
@@ -624,9 +607,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
         wake_gate: sched.wake_gate(),
     };
     let inst = w.alloc_rust_handle(raw_class_ptr(permit_cls), PermitHandle::Guarded(guard));
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `baml.sync._admitted(permit: Permit) -> bool`.
@@ -734,9 +715,7 @@ pub unsafe extern "C" fn baml_rt_sync_held(
     } else {
         key
     };
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }
 
 /// `baml.sync._enter(held) -> $rust_type?` (returns `Value::NULL` if acquired immediately,
@@ -752,15 +731,11 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
     let key = value_from_parts(key_hdr, key_pay);
     let task_ptr = w.ext.current_task.cast::<BexTask>();
     let Some(sched) = Scheduler::from_worker(w) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     if task_ptr.is_null() {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     }
     let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
@@ -784,9 +759,7 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
         None => Value::NULL,
         Some(ticket) => w.alloc_rust_arc(None, ticket),
     };
-    if !out.is_null() {
-        unsafe { *out = result };
-    }
+    unsafe { write_out(out, result) };
 }
 
 /// `baml.sync._exit(held) -> void`.
@@ -874,9 +847,7 @@ pub unsafe extern "C" fn baml_rt_channel_new(
         ChannelInner::bounded(usize::try_from(capacity).unwrap_or(usize::MAX))
     };
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 #[inline]
@@ -928,18 +899,14 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
 ) -> i64 {
     let w = unsafe { &*worker };
     let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
     let mut skipped = Vec::new();
     let (status, val, wake) =
         Scheduler::apply_try_recv_outcome(w.heap(), ch, ch.try_recv(&mut skipped));
     wake_channel_peers(w, wake, skipped);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
     i64::from(status)
 }
 
@@ -977,9 +944,7 @@ pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: u64, ch_pay: u64, out:
         Some(cap) => Value::int(cap as i64),
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// Computes the monotonic deadline (ns) from an optional `bigint` nanosecond timeout:
@@ -1089,9 +1054,7 @@ pub unsafe extern "C" fn baml_rt_task_id_current(
         w.direct_task_id()
     };
     let inst = w.alloc_rust_handle_cloneable(raw_class_ptr(task_id_cls), TaskIdInner(id));
-    if !out.is_null() {
-        unsafe { *out = inst };
-    }
+    unsafe { write_out(out, inst) };
 }
 
 /// `TaskId.eq(self, other: TaskId) -> bool throws never`.
@@ -1119,9 +1082,7 @@ pub unsafe extern "C" fn baml_rt_task_id_hash(
     buf[..8].copy_from_slice(b"TaskId\0\0");
     buf[8..].copy_from_slice(&id.to_le_bytes());
     let bytes_val = w.alloc_bytes_val(&buf);
-    if !out.is_null() {
-        unsafe { *out = bytes_val };
-    }
+    unsafe { write_out(out, bytes_val) };
 }
 
 /// `TaskId.to_string(self) -> string throws never` (renders `"TaskId(<n>)"`).
@@ -1136,9 +1097,7 @@ pub unsafe extern "C" fn baml_rt_task_id_to_string(
     let id = unsafe { borrow_task_id(id_hdr, id_pay) }.map_or(0, |t| t.0);
     let text = format!("TaskId({id})");
     let s = w.alloc_string_val(&text);
-    if !out.is_null() {
-        unsafe { *out = s };
-    }
+    unsafe { write_out(out, s) };
 }
 
 // ── baml.sys.OsThread methods ───────────────────────────────────────────────
@@ -1166,9 +1125,7 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
         w.throw_error(RtError::InvalidArgument(
             "OsThread.spawn: name must be a string or null",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -1179,9 +1136,7 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
             w.throw_error(RtError::InvalidArgument(
                 "OsThread.spawn: stack_size must be positive",
             ));
-            if !out.is_null() {
-                unsafe { *out = Value::NULL };
-            }
+            unsafe { write_out(out, Value::NULL) };
             return;
         }
         Some(usize::try_from(sz).unwrap_or(usize::MAX))
@@ -1189,25 +1144,19 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
         w.throw_error(RtError::InvalidArgument(
             "OsThread.spawn: stack_size must be an int or null",
         ));
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
     match w.in_native(|| os_thread::spawn_os_thread(name_opt.as_deref(), stack_opt)) {
         Ok(handle) => {
             let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
-            if !out.is_null() {
-                unsafe { *out = inst };
-            }
+            unsafe { write_out(out, inst) };
         }
         Err(err) => {
             let msg = format!("OsThread.spawn failed: {err}");
             w.throw_error(RtError::InvalidArgument(&msg));
-            if !out.is_null() {
-                unsafe { *out = Value::NULL };
-            }
+            unsafe { write_out(out, Value::NULL) };
         }
     }
 }
@@ -1223,17 +1172,13 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_main(
     match os_thread::main_thread() {
         Some(handle) => {
             let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
-            if !out.is_null() {
-                unsafe { *out = inst };
-            }
+            unsafe { write_out(out, inst) };
         }
         None => {
             w.throw_error(RtError::InvalidArgument(
                 "OsThread.main is unavailable in this host environment",
             ));
-            if !out.is_null() {
-                unsafe { *out = Value::NULL };
-            }
+            unsafe { write_out(out, Value::NULL) };
         }
     }
 }
@@ -1277,7 +1222,5 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_hash(
     buf[..8].copy_from_slice(b"OsThread");
     buf[8..].copy_from_slice(&addr.to_le_bytes());
     let bytes_val = w.alloc_bytes_val(&buf);
-    if !out.is_null() {
-        unsafe { *out = bytes_val };
-    }
+    unsafe { write_out(out, bytes_val) };
 }

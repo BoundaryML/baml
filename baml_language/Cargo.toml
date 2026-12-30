@@ -210,7 +210,6 @@ fancy-regex = { version = "0.19" }
 ignore = { version = "0.4" }
 base64 = "0.22"
 # LZ4 frames compress the bytecode that generated SDKs embed.
-lz4_flex = { version = "0.13" }
 reqwest = { version = "0.13.1", default-features = false, features = [
   "stream",
 ] }
