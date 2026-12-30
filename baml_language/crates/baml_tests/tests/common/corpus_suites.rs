@@ -577,7 +577,10 @@ macro_rules! for_each_corpus_suite {
                     "*override_rendering_terminates_on_cycles_through_tuples*",
                 ],
                 cranelift_excludes = [],
-                wasm_excludes = [],
+                wasm_excludes = [
+                    // Holds two 32 MiB bigints; the default wasm heap limit is 64 MiB.
+                    "*test_bigint_add_and_sub_at_the_cap*",
+                ],
                 cranelift_envs = [];
 
             e2e_baml_suite_virtual_call_layout:

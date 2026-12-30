@@ -1231,22 +1231,11 @@ impl Rvalue {
         match self {
             Self::Use(op) | Self::Narrow(op) | Self::Widen(op) => operand(op),
             Self::BinaryOp {
-                op, left, right, ..
-            } => {
-                matches!(
-                    op,
-                    BinOp::Eq
-                        | BinOp::Ne
-                        | BinOp::Lt
-                        | BinOp::Le
-                        | BinOp::Gt
-                        | BinOp::Ge
-                        | BinOp::BitAnd
-                        | BinOp::BitOr
-                        | BinOp::BitXor
-                ) && operand(left)
-                    && operand(right)
-            }
+                op,
+                kind,
+                left,
+                right,
+            } => !op.can_trap(*kind) && operand(left) && operand(right),
             Self::UnaryOp { op, operand: arg } => {
                 matches!(
                     op,
@@ -1478,6 +1467,37 @@ impl BinOp {
             self,
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
         )
+    }
+
+    /// Whether evaluating this operator on operands of `kind` can raise a
+    /// catchable panic (`baml.panics.*`). The optimizer keeps an evaluation
+    /// that can, and every backend checks for the panic after one.
+    ///
+    /// On `int` and `bigint`, `/` and `%` raise `DivisionByZero` for a zero
+    /// divisor, and `<<` and `>>` raise `NegativeBitShift` for a negative
+    /// count. A `bigint` `+`, `-`, `*` or `<<` whose result is past
+    /// `MAX_BIGINT_BITS` raises `AllocFailure`; the operands decide that, so
+    /// it is a panic like the others. `bigint` `/`, `%` and `>>` never give a
+    /// result wider than their operands, and the runtime does not cap bitwise
+    /// and/or/xor, whose result is at most one bit wider.
+    /// `int` arithmetic wraps, `float` arithmetic gives `±Infinity` or `NaN`,
+    /// `string + string` concatenates, and a comparison gives a `bool`.
+    pub const fn can_trap(self, kind: OperandKind) -> bool {
+        match self {
+            BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr => {
+                matches!(kind, OperandKind::Int | OperandKind::Bigint)
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul => matches!(kind, OperandKind::Bigint),
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor => false,
+        }
     }
 
     /// The name of the typed instruction this operator is on operands of `kind`,

@@ -4120,11 +4120,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Val(rv),
                     ],
                 );
-                // Only division and shifts can raise.
-                if matches!(
-                    op_tag,
-                    BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
-                ) {
+                if op.can_trap(kind) {
                     self.emit_exception_check(unwind);
                 }
                 Ok(LoweredVal::Boxed(res))

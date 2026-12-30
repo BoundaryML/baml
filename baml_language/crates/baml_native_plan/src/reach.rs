@@ -16,10 +16,10 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
+        AggregateKind, AllocHeapOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
         InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
-        MirVisitor, Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy,
-        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        MirVisitor, Operand, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
@@ -2812,13 +2812,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::PackageConst(_) => true,
             Rvalue::Heap { op, .. } => op.may_throw(),
-            Rvalue::BinaryOp { op, kind, .. } => matches!(
-                (kind, op),
-                (
-                    OperandKind::Int | OperandKind::Bigint,
-                    BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                )
-            ),
+            Rvalue::BinaryOp { op, kind, .. } => op.can_trap(*kind),
             _ => false,
         };
         if throws {
