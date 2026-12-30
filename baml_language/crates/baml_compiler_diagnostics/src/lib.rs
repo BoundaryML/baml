@@ -37,7 +37,6 @@ pub mod render;
 pub mod runtime_type;
 pub mod to_diagnostic;
 
-// Re-export the unified diagnostic types
 pub use diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, ToDiagnostic};
 pub use errors::NameError;
 pub use highlight::{
@@ -47,6 +46,5 @@ pub use highlight::{
 pub use message::{
     DiagnosticIdentifierKind, DiagnosticMessageHighlight, DiagnosticMessageKind, DiagnosticText,
 };
-// Re-export the rendering functions and types
 pub use render::{RenderConfig, render_diagnostic};
 pub use to_diagnostic::typed_parse_error_diagnostic;

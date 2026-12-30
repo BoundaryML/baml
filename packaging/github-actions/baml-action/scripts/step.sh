@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Runs one step of the BAML action: check, fmt, test, or codequality.
 set -euo pipefail
 
 step="${1:?usage: step.sh check|fmt|test|codequality}"
@@ -7,7 +6,6 @@ project="${INPUT_PROJECT:-.}"
 work="${RUNNER_TEMP:?}/baml-action"
 mkdir -p "$work"
 
-# CI is not an agent, and its logs have no terminal to color or animate.
 flags=(--color never)
 
 # The flag that names a project directory was renamed from `--project` to
@@ -40,8 +38,6 @@ run_fmt() {
   baml_in "$project" fmt --check
 }
 
-# Fetches commit $1 if this (often shallow) checkout lacks it; fails if it
-# can't.
 ensure_commit() {
   local root
   root="$(git -C "$project" rev-parse --show-toplevel 2>/dev/null)" || return 1
@@ -90,8 +86,6 @@ measure() {
   baml_in "$dir" codequality --output-format json >"$out"
 }
 
-# Prints the base branch's report path, or nothing if the base can't be
-# measured. A base without the project directory has no functions yet.
 measure_base() {
   local root prefix base_dir
   root="$(git -C "$project" rev-parse --show-toplevel)"
@@ -122,7 +116,6 @@ post_comment() {
 
   local marker existing
   marker="$(head -n1 "$body")"
-  # $ENV is jq's, not the shell's.
   # shellcheck disable=SC2016
   existing="$(MARKER="$marker" gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
     --jq '.[] | select(.body | startswith($ENV.MARKER)) | .id')" || {
