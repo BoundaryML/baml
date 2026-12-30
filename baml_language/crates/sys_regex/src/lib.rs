@@ -2,7 +2,7 @@
 //!
 //! Shared by two callers that must agree exactly:
 //!
-//! - `bex_vm`'s `baml.regex` builtins, which compile and run patterns at
+//! - `std_regex`, the `baml.regex` builtins, which compile and run patterns at
 //!   runtime.
 //! - The compiler's TIR pass, which compiles a *constant* pattern argument at
 //!   build time so a bad pattern is a source diagnostic instead of a runtime

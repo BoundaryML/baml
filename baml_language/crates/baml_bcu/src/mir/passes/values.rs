@@ -1,13 +1,13 @@
 //! Scalar constant folding, branch/diamond simplification, dead store
 //! elimination, and infallible operand-prefix materialization.
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::values`.
 
-use baml_bcu::mir::{
+use rustc_hash::FxHashMap;
+
+use crate::mir::{
     BasicBlock, BinOp, Constant, Local, LocalDecl, MirFunctionBody, Operand, OperandKind, OptLevel,
     Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
+    memory::ClobberModel,
 };
-use rustc_hash::FxHashMap;
 
 fn scalar(constant: &Constant) -> bool {
     matches!(
@@ -29,7 +29,7 @@ fn scalar(constant: &Constant) -> bool {
 /// out), and the local would then hold one it is not declared to.
 ///
 /// Returns `true` if any statement or terminator was rewritten.
-pub(super) fn fold_constants(body: &mut MirFunctionBody, arity: usize) -> bool {
+pub fn fold_constants(body: &mut MirFunctionBody, arity: usize) -> bool {
     let defs = super::count_local_defs(body);
     let mut constants: FxHashMap<Local, Operand> = FxHashMap::default();
     let mut changed = false;
@@ -348,7 +348,12 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) -> bool {
 /// Uses a flat 64-bit packed bitset (`blocks × ceil(locals / 64)`) and two
 /// reusable scratch buffers so the fixpoint loop performs zero per-block heap
 /// allocations and unions 64 locals per bitwise OR.
-pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
+pub fn eliminate_dead_stores(
+    body: &mut MirFunctionBody,
+    arity: usize,
+    opt: OptLevel,
+    model: ClobberModel,
+) {
     let words = body.locals.len().div_ceil(64);
     if words == 0 {
         return;
@@ -358,7 +363,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
     let mut exceptional = vec![0u64; words];
     // Compute `effects::Analysis` lazily only when a dead store has an RHS that
     // is not unconditionally discardable; keep `body` unmodified until after
-    // the sweep so a lazy `Analysis::new(body)` sees the exact original IR.
+    // the sweep so a lazy `Analysis::new` sees the exact original IR.
     let mut effects: Option<super::effects::Analysis> = None;
     let mut pending_nops: Vec<(usize, usize)> = Vec::new();
     for index in 0..body.blocks.len() {
@@ -376,6 +381,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
                 value,
             } = &statement.kind
                 && local.0 > arity
+                // Debugger-visible stores must survive at O0, even if overwritten.
                 && (opt != OptLevel::Zero || body.locals[local.0].name.is_none())
                 && !bitset_get(&live, local.0)
             {
@@ -385,7 +391,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
                     false
                 } else {
                     let analysis =
-                        effects.get_or_insert_with(|| super::effects::Analysis::new(body));
+                        effects.get_or_insert_with(|| super::effects::Analysis::new(body, model));
                     analysis.discardable[index][statement_index]
                 }
             } else {
@@ -421,14 +427,14 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
 }
 
 /// Which locals may still be read, per block and local.
-pub(crate) struct Liveness {
+pub struct Liveness {
     words: usize,
     on_entry: Vec<u64>,
     before_terminator: Vec<u64>,
 }
 
 impl Liveness {
-    pub(crate) fn of(body: &MirFunctionBody) -> Self {
+    pub fn of(body: &MirFunctionBody) -> Self {
         let words = body.locals.len().div_ceil(64);
         let on_entry = live_in(body, words);
         let mut before_terminator = Vec::with_capacity(on_entry.len());
@@ -445,12 +451,12 @@ impl Liveness {
         }
     }
 
-    pub(crate) fn on_entry(&self, block: usize, local: usize) -> bool {
+    pub fn on_entry(&self, block: usize, local: usize) -> bool {
         bitset_get(&self.on_entry[block * self.words..], local)
     }
 
     /// Just before the block's terminator, whose own reads count.
-    pub(crate) fn before_terminator(&self, block: usize, local: usize) -> bool {
+    pub fn before_terminator(&self, block: usize, local: usize) -> bool {
         bitset_get(&self.before_terminator[block * self.words..], local)
     }
 }
@@ -581,7 +587,7 @@ fn bitset_union(into: &mut [u64], from: &[u64]) {
 /// Put infallible constants before the next call producing a consumer operand.
 /// This exposes mixed prefixes like `[f(), 2, g()]` without moving any effectful
 /// evaluation. Stackification may still reject carrying and inline the constant.
-pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
+pub fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
     let mut calls = FxHashMap::default();
@@ -712,4 +718,166 @@ fn constant_type(constant: &Constant) -> Option<RuntimeTy> {
         Constant::Null => RuntimeTy::Null,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binary(op: BinOp, left: Constant, right: Constant) -> Rvalue {
+        let kind = match left {
+            Constant::Float(_) => OperandKind::Float,
+            Constant::String(_) => OperandKind::String,
+            Constant::Bool(_) => OperandKind::Bool,
+            _ => OperandKind::Int,
+        };
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left: Operand::Constant(left),
+            right: Operand::Constant(right),
+        }
+    }
+
+    #[test]
+    fn integer_folding_wraps_and_preserves_zero_divisor_panics() {
+        let min = baml_type::int::MIN;
+        let max = baml_type::int::MAX;
+        for (op, left) in [(BinOp::Div, 1), (BinOp::Mod, 1)] {
+            assert!(
+                fold(&binary(op, Constant::Int(left), Constant::Int(0))).is_none(),
+                "{left} {op:?} 0"
+            );
+        }
+        for (op, left, right, expected) in [
+            (BinOp::Add, max, 1, min),
+            (BinOp::Sub, min, 1, max),
+            (BinOp::Mul, max, 2, -2),
+            (BinOp::Div, min, -1, min),
+            (BinOp::Mod, min, -1, 0),
+        ] {
+            assert!(
+                matches!(
+                    fold(&binary(op, Constant::Int(left), Constant::Int(right))),
+                    Some(Constant::Int(value)) if value == expected
+                ),
+                "{left} {op:?} {right}"
+            );
+        }
+        assert!(matches!(
+            fold(&Rvalue::UnaryOp {
+                op: UnaryOp::Neg(OperandKind::Int),
+                operand: Operand::Constant(Constant::Int(min)),
+            }),
+            Some(Constant::Int(value)) if value == min
+        ));
+        for (op, expected) in [
+            (BinOp::Add, 8),
+            (BinOp::Sub, 4),
+            (BinOp::Mul, 12),
+            (BinOp::Div, 3),
+            (BinOp::Mod, 0),
+            (BinOp::BitAnd, 2),
+            (BinOp::BitOr, 6),
+            (BinOp::BitXor, 4),
+            (BinOp::Shl, 24),
+            (BinOp::Shr, 1),
+        ] {
+            assert!(matches!(
+                fold(&binary(op, Constant::Int(6), Constant::Int(2))),
+                Some(Constant::Int(value)) if value == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn float_folding_rejects_zero_division_and_nonfinite_values() {
+        for (op, left, right) in [
+            (BinOp::Div, 1.0, 0.0),
+            (BinOp::Div, 1.0, -0.0),
+            (BinOp::Mul, f64::MAX, 2.0),
+            (BinOp::Add, f64::INFINITY, 1.0),
+            (BinOp::Add, f64::NAN, 1.0),
+        ] {
+            assert!(fold(&binary(op, Constant::Float(left), Constant::Float(right))).is_none());
+        }
+        for (op, expected) in [
+            (BinOp::Add, 8.0_f64),
+            (BinOp::Sub, 4.0),
+            (BinOp::Mul, 12.0),
+            (BinOp::Div, 3.0),
+        ] {
+            assert!(matches!(
+                fold(&binary(op, Constant::Float(6.0), Constant::Float(2.0))),
+                Some(Constant::Float(value)) if value.to_bits() == expected.to_bits()
+            ));
+        }
+    }
+
+    #[test]
+    fn scalar_unary_ops_fold_cleanly_and_guard_nonfinite_floats() {
+        let unary = |op, c| Rvalue::UnaryOp {
+            op,
+            operand: Operand::Constant(c),
+        };
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatAbs, Constant::Float(-3.5))),
+            Some(Constant::Float(v)) if v.to_bits() == 3.5_f64.to_bits()
+        ));
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatSqrt, Constant::Float(9.0))),
+            Some(Constant::Float(v)) if v.to_bits() == 3.0_f64.to_bits()
+        ));
+        assert!(fold(&unary(UnaryOp::FloatSqrt, Constant::Float(-1.0))).is_none());
+        assert!(fold(&unary(UnaryOp::FloatAbs, Constant::Float(f64::NAN))).is_none());
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatFloor, Constant::Float(-1.5))),
+            Some(Constant::Float(v)) if v.to_bits() == (-2.0_f64).to_bits()
+        ));
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatCeil, Constant::Float(-1.5))),
+            Some(Constant::Float(v)) if v.to_bits() == (-1.0_f64).to_bits()
+        ));
+        assert!(matches!(
+            fold(&unary(UnaryOp::FloatTrunc, Constant::Float(-3.7))),
+            Some(Constant::Float(v)) if v.to_bits() == (-3.0_f64).to_bits()
+        ));
+        assert_eq!(
+            fold(&unary(UnaryOp::FloatTruncToInt, Constant::Float(-3.7))),
+            Some(Constant::Int(-3))
+        );
+        assert!(fold(&unary(UnaryOp::FloatTruncToInt, Constant::Float(f64::NAN))).is_none());
+        assert_eq!(
+            fold(&unary(UnaryOp::IntClz, Constant::Int(1))),
+            Some(Constant::Int(63))
+        );
+        assert_eq!(
+            fold(&unary(UnaryOp::IntCtz, Constant::Int(8))),
+            Some(Constant::Int(3))
+        );
+        assert_eq!(
+            fold(&unary(UnaryOp::IntPopcnt, Constant::Int(7))),
+            Some(Constant::Int(3))
+        );
+    }
+
+    #[test]
+    fn string_folding_obeys_the_allocation_limit() {
+        assert!(matches!(
+            fold(&binary(
+                BinOp::Add,
+                Constant::String("a".repeat(4095)),
+                Constant::String("b".into()),
+            )),
+            Some(Constant::String(value)) if value.len() == 4096 && value.ends_with('b')
+        ));
+        assert!(
+            fold(&binary(
+                BinOp::Add,
+                Constant::String("a".repeat(4096)),
+                Constant::String("b".into()),
+            ))
+            .is_none()
+        );
+    }
 }

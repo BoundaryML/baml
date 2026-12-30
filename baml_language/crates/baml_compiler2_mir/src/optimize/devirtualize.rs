@@ -19,20 +19,19 @@
 //! interface, whoever declares it and whenever it is loaded. Nothing here
 //! assumes an interface has no other implementors.
 
-use std::collections::HashMap;
-
 use baml_base::Name;
+use baml_bcu::mir::passes::{defines, predecessors, terminator_defines};
 use baml_compiler2_hir::item_data::impl_block_data;
 use baml_compiler2_hir_ty::{
     impls::{ResolvedImplFacts, resolve_impl},
     layout,
 };
 use baml_type::interned::{InferInterface, Ty};
+use rustc_hash::FxHashMap;
 
-use super::inline::{defines, terminator_defines};
 use crate::{
     AggregateKind, BcuLookup, BlockId, Local, MirFunctionBody, Operand, Place, Rvalue,
-    StatementKind, Terminator, TyTemplate, TyTemplateInterface, TypeDefId,
+    StatementKind, TyTemplate, TyTemplateInterface, TypeDefId,
 };
 
 /// The most statements and terminators copied to give each way into a join
@@ -64,27 +63,6 @@ enum Trace {
         chain: Vec<BlockId>,
     },
     Unknown,
-}
-
-/// Each block's predecessors, without repeats. A block's handler is a
-/// successor of it: a throw anywhere in the block continues there.
-fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
-    let mut predecessors: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
-    for block in &body.blocks {
-        let successors = block
-            .terminator
-            .iter()
-            .flat_map(Terminator::successors)
-            .chain(block.unwind);
-        for successor in successors {
-            // A block's edges are added together, so a repeat of one is the
-            // last entry.
-            if predecessors[successor.0].last() != Some(&block.id) {
-                predecessors[successor.0].push(block.id);
-            }
-        }
-    }
-    predecessors
 }
 
 /// Follow `local` back from just before statement `end` of `block` to the
@@ -339,7 +317,7 @@ fn split(
         .collect();
     let mut copies: Vec<Vec<BlockId>> = vec![chain.to_vec()];
     for way in &ways[1..] {
-        let renumbered: HashMap<BlockId, BlockId> = chain
+        let renumbered: FxHashMap<BlockId, BlockId> = chain
             .iter()
             .enumerate()
             .map(|(offset, block)| (*block, BlockId(body.blocks.len() + offset)))
@@ -352,7 +330,7 @@ fn split(
             }
             body.blocks.push(copy);
         }
-        let entered = HashMap::from([(join, renumbered[&join])]);
+        let entered = FxHashMap::from_iter([(join, renumbered[&join])]);
         if let Some(terminator) = &mut body.blocks[way.0].terminator {
             super::rewrite_block_ids_in_terminator_with_map(terminator, &entered);
         }

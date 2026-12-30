@@ -268,7 +268,8 @@ export const getBepOverview = internalQuery({
 export const create = mutation({
   args: {
     secret: v.string(),
-    number: v.number(),
+    // Ignored: the number is chosen below. Still accepted because the site sends it.
+    number: v.optional(v.number()),
     title: v.string(),
     shepherds: v.array(v.id("users")),
     content: v.optional(v.string()),
@@ -294,15 +295,8 @@ export const create = mutation({
       .order("desc")
       .first();
 
-    let bepNumber = Math.max(args.number, (latestBep?.number ?? 0) + 1);
-    while (true) {
-      const existing = await ctx.db
-        .query("beps")
-        .withIndex("by_number", (q) => q.eq("number", bepNumber))
-        .unique();
-      if (!existing) break;
-      bepNumber += 1;
-    }
+    // Never taken from the caller: one huge number would push every later BEP past it.
+    const bepNumber = (latestBep?.number ?? 0) + 1;
 
     const bepId = await ctx.db.insert("beps", {
       number: bepNumber,
