@@ -10,8 +10,8 @@
 //!   (via `box_payload_vtable`) plus a `roots: ArrayObject`, and return
 //!   `HOOK_STEP_CALL` (or `HOOK_STEP_TAIL_CALL` for single-step tail calls
 //!   with zero driver allocation).
-//! - Display text and JSON output have one walk each ([`crate::display`],
-//!   [`crate::json_encode`]). It runs on the worker's roots until it stops at a
+//! - Display text and JSON output have one walk each (`display`,
+//!   `json_encode`). It runs on the worker's roots until it stops at a
 //!   hook; its driver here then moves the roots to the pool, runs the hook, and
 //!   continues the same walk.
 //! - Inside the other drivers, leaves and non-hooked subtrees delegate
@@ -528,7 +528,7 @@ enum HookFormatResume {
 }
 
 struct HookExceptionFormatter {
-    sub: FormatDriver,
+    sub: Box<FormatDriver>,
     fallback: &'static str,
 }
 
@@ -554,7 +554,7 @@ impl HookExceptionFormatter {
         val: Value,
         fallback: &'static str,
     ) -> HookFormatStart {
-        let mut sub = FormatDriver::new();
+        let mut sub = Box::new(FormatDriver::new());
         match sub.start(w, pool, val, false) {
             DriverStep::Call(c) => HookFormatStart::NeedCall(c, Self { sub, fallback }),
             DriverStep::Done(msg) => HookFormatStart::Ready(msg),

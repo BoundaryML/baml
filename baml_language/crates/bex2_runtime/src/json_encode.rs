@@ -1,11 +1,11 @@
 //! Turning BAML values into JSON.
 //!
-//! One [`Encoder`] walks a value and reports what it finds to a [`JsonSink`]:
-//! [`JsonText`] writes text (`baml.json.stringify`, and every value a program
-//! returns to its host, on native and wasm alike), and [`JsonTree`] builds the
+//! One `Encoder` walks a value and reports what it finds to a `JsonSink`:
+//! `JsonText` writes text (`baml.json.stringify`, and every value a program
+//! returns to its host, on native and wasm alike), and `JsonTree` builds the
 //! [`JsonNode`] behind `baml.json.from`.
 //!
-//! The walk stops at a class with a custom `ToJson` hook ([`Encoded::Hook`]).
+//! The walk stops at a class with a custom `ToJson` hook (`Encoded::Hook`).
 //! `resumable::JsonEncodeDriver` runs the hook and continues the walk. Wasm
 //! programs without such hooks do not link that driver.
 
@@ -355,6 +355,7 @@ pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
 /// `val` must be a live `BigInt`.
 pub(crate) unsafe fn write_bigint(val: Value, out: &mut String) {
     let raw = value_as_raw_ptr(val);
+    #[allow(clippy::cast_possible_truncation)]
     let limbs = unsafe {
         let obj = ThinPtr::<BigIntObject>::from_addr(std::ptr::NonNull::new_unchecked(raw.cast()));
         std::slice::from_raw_parts(bigint_limbs_ptr(raw), *obj.as_ref().limb_count() as usize)
@@ -830,6 +831,7 @@ enum FrameKind {
     Members(Vec<Member>),
 }
 
+#[derive(Clone, Copy)]
 struct Task {
     val: Value,
     opts: JsonWriteOpts,
@@ -1367,7 +1369,7 @@ unsafe fn push_children(
             }
             for (i, field) in fields.iter().enumerate() {
                 let child = unsafe { instance_field(val, cls, i) };
-                if !(opts.aliased && field.attrs.skip) && !child.is_null() {
+                if !(child.is_null() || (opts.aliased && field.attrs.skip)) {
                     roots.push(w, child);
                 }
             }
