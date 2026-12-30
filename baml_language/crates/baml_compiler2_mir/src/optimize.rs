@@ -8,7 +8,9 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    convert::Infallible,
     fmt,
+    ops::ControlFlow,
 };
 
 pub(crate) use baml_bcu::mir::passes::{rewrite_locals_in_statement, rewrite_locals_in_terminator};
@@ -25,6 +27,7 @@ use baml_bcu::mir::{
         redundancy, rewrite_block_ids_in_terminator, rewrite_block_ids_in_terminator_with_map,
         values,
     },
+    visit::{LocalUse, MirVisitor, PlaceUse},
 };
 
 use crate::{
@@ -608,6 +611,25 @@ fn optimize_body(
 // Phase 4: Post-optimization MIR validation
 // ============================================================================
 
+/// Reports each whole place, with how it is used, and each local mentioned
+/// outside a place. The locals inside a place are left to `place`.
+struct Uses<P, L> {
+    place: P,
+    local: L,
+}
+
+impl<P: FnMut(&Place, PlaceUse), L: FnMut(Local)> MirVisitor<'_> for Uses<P, L> {
+    fn visit_place(&mut self, place: &Place, use_: PlaceUse) -> ControlFlow<Infallible> {
+        (self.place)(place, use_);
+        ControlFlow::Continue(())
+    }
+
+    fn visit_local(&mut self, local: &Local, _use: LocalUse) -> ControlFlow<Infallible> {
+        (self.local)(*local);
+        ControlFlow::Continue(())
+    }
+}
+
 /// Verify MIR structural invariants after optimization.
 ///
 /// Run through [`verify`]. Catches invariant drift between
@@ -709,187 +731,29 @@ fn verify_mir<'db>(
         }
     };
 
-    let check_operand = |op: &Operand, ctx: &str| match op {
-        Operand::Copy(p) | Operand::Move(p) => check_place(p, ctx),
-        Operand::Constant(_) => {}
-    };
-
+    // The visitor matches every statement and terminator exhaustively, so a new
+    // kind cannot skip this check: it is the one cheap tripwire for a
+    // reference to a retired local.
     for block in &body.blocks {
         let blk = format!("{:?}", block.id);
+        let mut uses = Uses {
+            place: |place: &Place, _| check_place(place, &blk),
+            local: |local| check_local(local, &blk),
+        };
         for stmt in &block.statements {
-            match &stmt.kind {
-                crate::StatementKind::Assign { destination, value } => {
-                    check_place(destination, &blk);
-                    match value {
-                        crate::Rvalue::Use(op)
-                        | crate::Rvalue::Narrow(op)
-                        | crate::Rvalue::Widen(op) => check_operand(op, &blk),
-                        crate::Rvalue::BinaryOp { left, right, .. } => {
-                            check_operand(left, &blk);
-                            check_operand(right, &blk);
-                        }
-                        crate::Rvalue::UnaryOp { operand, .. }
-                        | crate::Rvalue::Convert { operand, .. } => check_operand(operand, &blk),
-                        crate::Rvalue::Uint8Array(_) => {}
-                        crate::Rvalue::Array(_, elems) | crate::Rvalue::ConcatStrings(elems) => {
-                            for e in elems {
-                                check_operand(e, &blk);
-                            }
-                        }
-                        crate::Rvalue::Map(_, _, entries) => {
-                            for (k, v) in entries {
-                                check_operand(k, &blk);
-                                check_operand(v, &blk);
-                            }
-                        }
-                        crate::Rvalue::Aggregate { fields, .. } => {
-                            for f in fields {
-                                check_operand(f, &blk);
-                            }
-                        }
-                        crate::Rvalue::Discriminant(p)
-                        | crate::Rvalue::TypeTag(p)
-                        | crate::Rvalue::Len(p)
-                        | crate::Rvalue::IsOmitted(p)
-                        | crate::Rvalue::Take(p) => check_place(p, &blk),
-                        crate::Rvalue::IsType { operand, .. }
-                        | crate::Rvalue::IsTypeTag { operand, .. }
-                        | crate::Rvalue::SatisfiesBound { ty: operand, .. } => {
-                            check_operand(operand, &blk);
-                        }
-                        crate::Rvalue::MakeClosure { captures, .. } => {
-                            for cap in captures {
-                                check_operand(cap, &blk);
-                            }
-                        }
-                        crate::Rvalue::MakeVirtualFunction { type_args, .. } => {
-                            for arg in type_args {
-                                check_operand(arg, &blk);
-                            }
-                        }
-                        crate::Rvalue::Heap { args, .. } => {
-                            for arg in args {
-                                check_operand(arg, &blk);
-                            }
-                        }
-                        crate::Rvalue::MakeBoundMethod { receiver, .. }
-                        | crate::Rvalue::MakeVirtualBoundMethod { receiver, .. }
-                        | crate::Rvalue::VirtualFieldAccess { receiver, .. } => {
-                            check_operand(receiver, &blk);
-                        }
-                        crate::Rvalue::MakeGenericFunctionFromValue { value, .. } => {
-                            check_operand(value, &blk);
-                        }
-                        crate::Rvalue::LoadType { .. }
-                        | crate::Rvalue::TraceHookSettings { .. }
-                        | crate::Rvalue::Site(_)
-                        | crate::Rvalue::PackageConst(_)
-                        | crate::Rvalue::MakeGenericFunction { .. } => {
-                            // LoadType takes no local operands — nothing to check.
-                        }
-                    }
-                }
-                crate::StatementKind::VirtualFieldStore {
-                    receiver, value, ..
-                } => {
-                    check_operand(receiver, &blk);
-                    check_operand(value, &blk);
-                }
-                crate::StatementKind::StoreGlobal { value, .. } => check_operand(value, &blk),
-                crate::StatementKind::Intrinsic { args, .. } => {
-                    for arg in args {
-                        check_operand(arg, &blk);
-                    }
-                }
-                crate::StatementKind::Drop(p) => check_place(p, &blk),
-                crate::StatementKind::FreshCell { local, .. } => check_local(*local, &blk),
-                // Exhaustive rather than wildcarded: an operand-carrying
-                // statement kind that skips this check loses the one cheap
-                // tripwire for a reference to a retired local.
-                crate::StatementKind::Nop => {}
-            }
+            let ControlFlow::Continue(()) = uses.visit_statement_kind(&stmt.kind);
         }
     }
 
     // 4b. Also check Local references in terminators.
     for block in &body.blocks {
         let blk = format!("{:?}", block.id);
+        let mut uses = Uses {
+            place: |place: &Place, _| check_place(place, &blk),
+            local: |local| check_local(local, &blk),
+        };
         if let Some(term) = &block.terminator {
-            match term {
-                Terminator::Branch { condition, .. } => check_operand(condition, &blk),
-                Terminator::NarrowBind {
-                    source,
-                    destination,
-                    ..
-                } => {
-                    check_operand(source, &blk);
-                    check_local(*destination, &blk);
-                }
-                Terminator::Switch { discriminant, .. } => check_operand(discriminant, &blk),
-                Terminator::Call {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                }
-                | Terminator::CallValue {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    check_operand(callee, &blk);
-                    for a in args {
-                        check_operand(a, &blk);
-                    }
-
-                    check_place(destination, &blk);
-                }
-                Terminator::VirtualCall {
-                    args, destination, ..
-                } => {
-                    // No callee operand — the method is resolved at runtime from `iface`.
-                    for a in args {
-                        check_operand(a, &blk);
-                    }
-
-                    check_place(destination, &blk);
-                }
-                Terminator::HeapCall {
-                    type_args,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    for ta in type_args {
-                        check_operand(ta, &blk);
-                    }
-                    for a in args {
-                        check_operand(a, &blk);
-                    }
-                    check_place(destination, &blk);
-                }
-                Terminator::Spawn { plan, future, .. } => {
-                    check_operand(plan, &blk);
-                    check_place(future, &blk);
-                }
-                Terminator::Await {
-                    future,
-                    destination,
-                    ..
-                } => {
-                    check_place(future, &blk);
-                    check_place(destination, &blk);
-                }
-                Terminator::Throw { value } => {
-                    check_operand(value, &blk);
-                }
-                Terminator::Rethrow { value, context } => {
-                    check_operand(value, &blk);
-                    check_operand(context, &blk);
-                }
-                Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-            }
+            let ControlFlow::Continue(()) = uses.visit_terminator(term);
         }
     }
 
@@ -1737,10 +1601,6 @@ fn verify_definite_assignment<'db>(
                 }
             }
         };
-        let read_operand = |state: &State, operand: &Operand| match operand {
-            Operand::Copy(place) | Operand::Move(place) => read_place(state, place),
-            Operand::Constant(_) => {}
-        };
         // A destination: its projections are reads, and a captured local is
         // written only through its cell, which must exist.
         let write_place = |state: &State, place: &Place| match place {
@@ -1809,89 +1669,37 @@ fn verify_definite_assignment<'db>(
                         read_local(&state, *local, "carrying re-cell of");
                     }
                 }
-                crate::StatementKind::Drop(place) => read_place(&state, place),
-                crate::StatementKind::Intrinsic { args, .. } => {
-                    for arg in args {
-                        read_operand(&state, arg);
+                kind @ (crate::StatementKind::Drop(_)
+                | crate::StatementKind::Intrinsic { .. }
+                | crate::StatementKind::VirtualFieldStore { .. }
+                | crate::StatementKind::StoreGlobal { .. }
+                | crate::StatementKind::Nop) => {
+                    let ControlFlow::Continue(()) = Uses {
+                        place: |place: &Place, _| read_place(&state, place),
+                        local: |_| {},
                     }
+                    .visit_statement_kind(kind);
                 }
-                crate::StatementKind::VirtualFieldStore {
-                    receiver, value, ..
-                } => {
-                    read_operand(&state, receiver);
-                    read_operand(&state, value);
-                }
-                crate::StatementKind::StoreGlobal { value, .. } => read_operand(&state, value),
-                crate::StatementKind::Nop => {}
             }
             transfer(&mut state, &stmt.kind);
         }
 
-        match block.terminator.as_ref() {
-            Some(Terminator::Branch { condition, .. }) => read_operand(&state, condition),
-            Some(Terminator::NarrowBind { source, .. }) => read_operand(&state, source),
-            Some(Terminator::Switch { discriminant, .. }) => read_operand(&state, discriminant),
+        match &block.terminator {
             Some(Terminator::Return) => read_local(&state, Local(0), "return of"),
-            Some(
-                Terminator::Call {
-                    callee,
-                    args,
-                    destination,
-                    ..
+            // The local a `NarrowBind` binds is written, not read.
+            Some(terminator) => {
+                let ControlFlow::Continue(()) = Uses {
+                    place: |place: &Place, use_| match use_ {
+                        PlaceUse::Write => write_place(&state, place),
+                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read | PlaceUse::Drop => {
+                            read_place(&state, place);
+                        }
+                    },
+                    local: |_| {},
                 }
-                | Terminator::CallValue {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                },
-            ) => {
-                read_operand(&state, callee);
-                for arg in args {
-                    read_operand(&state, arg);
-                }
-                write_place(&state, destination);
+                .visit_terminator(terminator);
             }
-            Some(Terminator::VirtualCall {
-                args, destination, ..
-            }) => {
-                for arg in args {
-                    read_operand(&state, arg);
-                }
-                write_place(&state, destination);
-            }
-            Some(Terminator::HeapCall {
-                type_args,
-                args,
-                destination,
-                ..
-            }) => {
-                for ta in type_args {
-                    read_operand(&state, ta);
-                }
-                for arg in args {
-                    read_operand(&state, arg);
-                }
-                write_place(&state, destination);
-            }
-            Some(Terminator::Spawn { plan, future, .. }) => {
-                read_operand(&state, plan);
-                write_place(&state, future);
-            }
-            Some(Terminator::Await {
-                future,
-                destination,
-                ..
-            }) => {
-                read_place(&state, future);
-                write_place(&state, destination);
-            }
-            Some(Terminator::Throw { value }) => read_operand(&state, value),
-            Some(Terminator::Rethrow { value, context }) => {
-                read_operand(&state, value);
-                read_operand(&state, context);
-            }
-            Some(Terminator::Goto { .. } | Terminator::Unreachable) | None => {}
+            None => {}
         }
     }
 }

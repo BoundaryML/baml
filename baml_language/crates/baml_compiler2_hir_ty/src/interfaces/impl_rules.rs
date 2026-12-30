@@ -1781,30 +1781,6 @@ pub struct ResolvedImpl<'db> {
 /// be satisfied by *another* blanket, so bound-checking re-enters the resolver.
 const BLANKET_IMPL_BOUND_DEPTH: u32 = 16;
 
-/// Whether `ty` is a concrete receiver — a value whose runtime type pins a
-/// single static impl. A bare blanket `implement<T> I for T` applies ONLY to
-/// these.
-fn is_concrete_receiver(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::Class(..)
-            | Ty::Enum(..)
-            | Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::List(..)
-            | Ty::Map { .. }
-            | Ty::Future(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst
-    )
-}
-
 /// Substitute an interface bound's own generics + associated types through
 /// `bindings` — a bound may reference sibling impl params.
 pub fn substitute_interface(
@@ -2191,7 +2167,7 @@ fn match_impl_head<'db>(
     };
     if let Ty::TypeVar(name) = for_ty_pattern.as_ref()
         && param_names.contains(name)
-        && !is_concrete_receiver(concrete.as_ref())
+        && !concrete.is_concrete()
     {
         return ImplHeadMatch::Mismatch;
     }

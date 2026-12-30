@@ -2354,4 +2354,25 @@ pub(crate) mod support {
         db.workspace(std::path::Path::new("."));
         db
     }
+
+    /// The rendered TIR of `source` as the only file of a fresh database.
+    ///
+    /// Diagnostics are part of the render (`!!` lines); they do not fail here.
+    #[track_caller]
+    pub fn tir_of(source: &str) -> String {
+        let mut db = make_db();
+        let file = db.file("test.baml", source);
+        render_tir(&db, file)
+    }
+
+    /// [`tir_of`] each `(label, source)`, each in its own database, under
+    /// `=== label ===` headings.
+    #[track_caller]
+    pub fn render_labeled_cases(cases: &[(&str, &str)]) -> String {
+        cases
+            .iter()
+            .map(|(label, source)| format!("=== {label} ===\n{}", tir_of(source).trim_end()))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
 }

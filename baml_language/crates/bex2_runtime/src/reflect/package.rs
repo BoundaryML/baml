@@ -5,7 +5,8 @@ use std::{ffi::c_void, ptr::NonNull};
 
 use baml_type::{RealizedTy, normalize::TypeContext, type_kind::TypeKind};
 use bex2_abi::{
-    OSWorker, TAG_OBJ_FUNCTION, TAG_OBJ_GENERIC, instance_slots_ptr, value_as_raw_ptr, value_layout,
+    OSWorker, TAG_OBJ_FUNCTION, TAG_OBJ_GENERIC, instance_slots_ptr, value_as_raw_ptr,
+    value_layout, write_out,
 };
 use bex2_heap_types::{
     LocalName, MapEntry, Object, ObjectLayout, PackageObject, RawFunctionObject, ThinPtr, TypeHead,
@@ -172,9 +173,7 @@ pub unsafe extern "C" fn baml_rt_current_package(
     pkg_idx: usize,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(pkg_ptr) = program_of(w).and_then(|p| {
         u32::try_from(pkg_idx)
@@ -188,9 +187,7 @@ pub unsafe extern "C" fn baml_rt_current_package(
         return;
     };
     let val = alloc_package_val(w, pkg_ptr);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 // ============================================================================
@@ -204,9 +201,7 @@ pub unsafe extern "C" fn reflect_package_root(
     _argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let Some(pkg_ptr) =
         program_of(w).and_then(super::super::static_materialize::MaterializedProgram::root_package)
@@ -215,9 +210,7 @@ pub unsafe extern "C" fn reflect_package_root(
         return;
     };
     let val = alloc_package_val(w, pkg_ptr);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// `reflect.Package.find_class(self, name: string) -> reflect.Class? throws never`
@@ -227,9 +220,7 @@ pub unsafe extern "C" fn reflect_package_find_class(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -237,9 +228,7 @@ pub unsafe extern "C" fn reflect_package_find_class(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -267,9 +256,7 @@ pub unsafe extern "C" fn reflect_package_find_class(
     } else {
         Value::NULL
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.find_enum(self, name: string) -> reflect.Enum? throws never`
@@ -279,9 +266,7 @@ pub unsafe extern "C" fn reflect_package_find_enum(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -289,9 +274,7 @@ pub unsafe extern "C" fn reflect_package_find_enum(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -314,9 +297,7 @@ pub unsafe extern "C" fn reflect_package_find_enum(
     } else {
         Value::NULL
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.find_interface(self, name: string) -> reflect.Interface? throws never`
@@ -326,9 +307,7 @@ pub unsafe extern "C" fn reflect_package_find_interface(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -336,9 +315,7 @@ pub unsafe extern "C" fn reflect_package_find_interface(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -366,9 +343,7 @@ pub unsafe extern "C" fn reflect_package_find_interface(
     } else {
         Value::NULL
     };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.find_function<F>(self, name: string) -> F? throws reflect.errors.CompilationError`
@@ -378,9 +353,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -390,9 +363,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
         return;
     };
     let Some(name_str) = read_string_arg(name_val) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let (ns, bare) = parse_local_name(&name_str);
@@ -400,9 +371,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
     let Some(MapEntry { value: fn_ptr, .. }) =
         listed_functions(&pkg).find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
     else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -424,9 +393,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
             );
             return;
         }
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
 
@@ -462,9 +429,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
         return;
     }
 
-    if !out.is_null() {
-        unsafe { *out = fn_val };
-    }
+    unsafe { write_out(out, fn_val) };
 }
 
 /// `reflect.Package.classes(self) -> map<string, reflect.Class> throws never`
@@ -474,9 +439,7 @@ pub unsafe extern "C" fn reflect_package_classes(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -524,9 +487,7 @@ pub unsafe extern "C" fn reflect_package_classes(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.enums(self) -> map<string, reflect.Enum> throws never`
@@ -536,9 +497,7 @@ pub unsafe extern "C" fn reflect_package_enums(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -579,9 +538,7 @@ pub unsafe extern "C" fn reflect_package_enums(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.interfaces(self) -> map<string, reflect.Interface> throws never`
@@ -591,9 +548,7 @@ pub unsafe extern "C" fn reflect_package_interfaces(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -641,9 +596,7 @@ pub unsafe extern "C" fn reflect_package_interfaces(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.functions(self) -> map<string, reflect.Function> throws never`
@@ -653,9 +606,7 @@ pub unsafe extern "C" fn reflect_package_functions(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -694,9 +645,7 @@ pub unsafe extern "C" fn reflect_package_functions(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 /// `reflect.Package.globals(self) -> map<string, unknown> throws never`
@@ -706,9 +655,7 @@ pub unsafe extern "C" fn reflect_package_globals(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -742,9 +689,7 @@ pub unsafe extern "C" fn reflect_package_globals(
     }
     let res = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
 fn find_global_impl(
@@ -797,9 +742,7 @@ pub unsafe extern "C" fn reflect_package_get_global(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -818,9 +761,7 @@ pub unsafe extern "C" fn reflect_package_find_global(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -839,9 +780,7 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -851,9 +790,7 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
         .map(|p| p.dynamic_packages().package_diagnostics(pkg_ptr))
         .unwrap_or_default();
     let arr = super::alloc_diagnostics_array(w, &diags);
-    if !out.is_null() {
-        unsafe { *out = arr };
-    }
+    unsafe { write_out(out, arr) };
 }
 
 /// `reflect.Package._with_types` — dynamic package view synthesis (not supported in static reflection).
@@ -863,9 +800,7 @@ pub unsafe extern "C" fn reflect_package_with_types(
     _argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     throw_user_panic(
         w,

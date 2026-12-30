@@ -216,18 +216,6 @@ impl<P> QualifiedTypeName<P> {
         }
     }
 
-    /// [`map_key`](Self::map_key) for a fallible conversion.
-    pub fn try_map_key<Q, E>(
-        &self,
-        f: impl FnOnce(&P) -> Result<Q, E>,
-    ) -> Result<QualifiedTypeName<Q>, E> {
-        Ok(QualifiedTypeName {
-            pkg: f(&self.pkg)?,
-            namespace: self.namespace.clone(),
-            name: self.name.clone(),
-        })
-    }
-
     /// The `[...namespace, name]` path inside the package, as borrowed
     /// strings — the builtin registries are keyed this way.
     fn path_in_package(&self) -> Vec<&str> {

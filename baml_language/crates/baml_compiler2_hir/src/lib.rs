@@ -52,7 +52,7 @@ use crate::{
 /// `Db` trait chain.
 ///
 /// Provides the source-root table (the packages, their files, and their
-/// dependency edges) plus the compile-cache seed inputs ([`inputs`]). Use
+/// dependency edges) plus the owner-set inputs ([`inputs`]). Use
 /// `file_semantic_index` for HIR queries.
 #[salsa::db]
 pub trait Db: salsa::Database {
@@ -61,15 +61,6 @@ pub trait Db: salsa::Database {
     /// See [`baml_base::SourceRootTable`] for the order invariant
     /// (`Stdlib` < `Dependency` < `Workspace` < `Dynamic`).
     fn source_roots(&self) -> baml_base::SourceRootTable;
-
-    /// Per-file throw-analysis facts seeded from a previous compile.
-    ///
-    /// When present, `throw_inference::file_throw_facts` returns the seeded
-    /// facts for a file instead of re-walking its body. Defaults to `None`:
-    /// every other database compiles honestly.
-    fn seeded_throw_facts(&self) -> Option<inputs::SeededThrowFacts> {
-        None
-    }
 
     /// The stdlib packages' resolved typed interfaces from a previous compile,
     /// keyed by package name.
@@ -98,18 +89,6 @@ pub trait Db: salsa::Database {
         &self,
         _root: baml_base::SourceRoot,
     ) -> Option<(Vec<baml_base::SourceRoot>, Vec<u8>)> {
-        None
-    }
-
-    /// Per-function `callable_throws` values from a previous compile, keyed by
-    /// (source path, item-tree `LocalItemId`).
-    ///
-    /// When present, `callable::callable_throws` returns the seeded `Ty` for a
-    /// clean function instead of inferring its body. Cutting `callable_throws`
-    /// removes the last cold `infer_scope_types` pull a dirty file otherwise
-    /// forces on its clean callees. Defaults to `None`: every other database
-    /// infers honestly.
-    fn seeded_callable_throws(&self) -> Option<inputs::SeededCallableThrows> {
         None
     }
 

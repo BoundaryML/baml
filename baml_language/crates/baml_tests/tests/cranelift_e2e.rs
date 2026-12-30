@@ -1307,6 +1307,45 @@ function main_test() -> string throws never {
     }
 }
 
+/// A blanket impl runs for tuple and function receivers with and without the
+/// optimizer: called directly, through the interface and through a bound, and
+/// as the bound that selects another impl.
+#[test]
+fn e2e_blanket_impl_on_tuple_and_function_receivers_o0_and_o2() {
+    let src = r#"
+interface Label { function label(self) -> string throws never; }
+implements<T> Label for T {
+    function label(self) -> string throws never { reflect.Type.of<Self>().to_string() }
+}
+
+class Box<T> { item: T }
+interface Pick { function pick(self) -> string throws never; }
+default implements<T> Pick for T { function pick(self) -> string throws never { "default" } }
+implements<T extends Label> Pick for Box<T> {
+    function pick(self) -> string throws never { "box" }
+}
+
+function double(x: int) -> int throws never { x * 2 }
+function via(value: Label) -> string throws never { value.label() }
+function bound<T extends Label>(value: T) -> string throws never { value.label() }
+function pick_via(value: Pick) -> string throws never { value.pick() }
+
+function main_test() -> string throws never {
+    let pair = (1, "a");
+    let f = double;
+    let boxed = Box<(int, string)> { item: pair };
+    `${pair.label()};${via(pair)};${bound(pair)}|${f.label()};${via(f)};${bound(f)}|${boxed.pick()};${pick_via(boxed)}`
+}
+"#;
+    let tuple = "(int, string)";
+    let function = "(int) -> int throws never";
+    let expected = format!("{tuple};{tuple};{tuple}|{function};{function};{function}|box;box");
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let out = compile_and_run_single(src, "main_test", &[], &[], options);
+        assert_eq!(out, expected, "failed at opt={:?}", options.opt_level);
+    }
+}
+
 // ============================================================================
 // 13. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
 // ============================================================================

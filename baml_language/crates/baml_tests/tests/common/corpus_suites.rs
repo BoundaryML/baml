@@ -709,6 +709,7 @@ macro_rules! for_each_corpus_suite {
                 root = "native_baml_src",
                 suite = "native_only",
                 files = [
+                    "impl_matching/blanket_impl_on_tuples_and_functions.baml",
                     "impl_matching/generic_function_type_impl.baml",
                     "impl_matching/large_union_without_a_match.baml",
                     "impl_matching/union_binding_across_members.baml",

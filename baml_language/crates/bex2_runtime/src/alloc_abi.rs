@@ -3,7 +3,9 @@
 
 use std::ptr::NonNull;
 
-use bex2_abi::{OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout};
+use bex2_abi::{
+    OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout, write_out,
+};
 use bex2_heap_types::{
     CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
     StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
@@ -41,9 +43,7 @@ pub unsafe extern "C" fn baml_rt_alloc_instance(
         Some(cls) => unsafe { (*worker).alloc_instance_val(cls) },
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a string (`SmallStringObject` if `<= 29` bytes, `StringObject` backed
@@ -62,9 +62,7 @@ pub unsafe extern "C" fn baml_rt_alloc_string(
     };
     let s = std::str::from_utf8(bytes).unwrap_or("");
     let val = unsafe { (*worker).alloc_string_val(s) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a substring slice referencing `parent` by UTF-8 byte `[byte_offset .. byte_offset + byte_len)`.
@@ -157,9 +155,7 @@ pub unsafe extern "C" fn baml_rt_alloc_array(
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let val = w.alloc_array_val(cap, ty);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates an empty `MapObject` with initial capacity `cap`.
@@ -179,9 +175,7 @@ pub unsafe extern "C" fn baml_rt_alloc_map(
     let kty = key_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let vty = val_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let val = w.alloc_map_val(cap, kty, vty);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a `TupleObject` from `len` element values and optional `len`
@@ -219,9 +213,7 @@ pub unsafe extern "C" fn baml_rt_alloc_tuple(
         }
         w.alloc_tuple_val(&pairs)
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a `ClosureObject` from `type_arg_count` type arguments and `cap_count` captured values.
@@ -259,9 +251,7 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
             caps,
         )
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a `CellObject` holding `initial`.
@@ -273,9 +263,7 @@ pub unsafe extern "C" fn baml_rt_alloc_cell(
     out: *mut Value,
 ) {
     let val = unsafe { (*worker).alloc_cell_val(value_from_parts(initial_hdr, initial_pay)) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates a `BoundMethodObject` binding `receiver`.
@@ -303,9 +291,7 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method(
         },
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Explicitly triggers a Stop-The-World Cheney garbage-collection cycle.

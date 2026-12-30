@@ -16,7 +16,7 @@ use bex2_abi::{
     CompiledFnSymbol, FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables,
     TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
     register_async_op_root_visitor, register_compiled_fn_symbols, register_native_debug_info,
-    rust_instance_to_value, value_as_raw_ptr,
+    rust_instance_to_value, value_as_raw_ptr, write_out,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
@@ -185,9 +185,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_string(
     };
     let s = std::str::from_utf8(bytes).unwrap_or("");
     let val = w.alloc_string_val(s);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 #[unsafe(no_mangle)]
@@ -204,9 +202,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bytes(
         unsafe { std::slice::from_raw_parts(ptr, len) }
     };
     let val = w.alloc_bytes_val(bytes);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Returns 0 if there is not enough memory.
@@ -248,9 +244,7 @@ pub unsafe extern "C" fn baml_native_rt_bytes_get(
         return 0;
     };
     let byte = cell.load(Ordering::Acquire);
-    if !out.is_null() {
-        unsafe { *out = byte };
-    }
+    unsafe { write_out(out, byte) };
     1
 }
 
@@ -337,9 +331,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bigint(
         let bi = num_bigint::BigInt::from_signed_bytes_le(bytes);
         crate::ops::alloc_num_bigint(w, &bi)
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 #[unsafe(no_mangle)]
@@ -398,9 +390,7 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
         };
         unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Returns a `TypeObject` `Value` for a non-generic class (`is_enum == false`) or enum (`is_enum == true`) descriptor pointer.
@@ -426,9 +416,7 @@ pub unsafe extern "C" fn baml_native_rt_type_named(
     } else {
         unsafe { Value::object(TAG_OBJ_TYPE, w.sentinels().unknown_type.cast::<Object>()) }
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Writes the type whose only value is the string, int or bool in root `slot`.
@@ -485,9 +473,7 @@ pub unsafe extern "C" fn baml_native_rt_type_compound(
         _ => RealizedTy::Unknown,
     };
     let val = crate::reflect::alloc_type_val(w, ty);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 // ============================================================================
@@ -531,9 +517,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_array(
         }
     }
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = arr_val };
-    }
+    unsafe { write_out(out, arr_val) };
 }
 
 #[unsafe(no_mangle)]
@@ -580,9 +564,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_map(
     }
     let final_map = w.get_root(r_map);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = final_map };
-    }
+    unsafe { write_out(out, final_map) };
 }
 
 #[unsafe(no_mangle)]
@@ -600,9 +582,7 @@ pub unsafe extern "C" fn baml_native_rt_array_new_typed(
         .unwrap_or_else(|| w.sentinels().unknown_type);
     let arr_val = w.alloc_array_val(cap, elem_ty_ptr);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = arr_val };
-    }
+    unsafe { write_out(out, arr_val) };
 }
 
 #[unsafe(no_mangle)]
@@ -687,9 +667,7 @@ pub unsafe extern "C" fn baml_native_rt_array_pop(
         crate::ops::unlock_container(obj);
         val
     };
-    if !out.is_null() {
-        unsafe { *out = popped };
-    }
+    unsafe { write_out(out, popped) };
     1
 }
 
@@ -760,9 +738,7 @@ pub unsafe extern "C" fn baml_native_rt_map_new_typed(
         .unwrap_or(unknown_ty);
     let map_val = w.alloc_map_val(cap, k_ty_ptr, v_ty_ptr);
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = map_val };
-    }
+    unsafe { write_out(out, map_val) };
 }
 
 #[unsafe(no_mangle)]
@@ -838,9 +814,7 @@ pub unsafe extern "C" fn baml_native_rt_map_get(
     w.pop_roots_to(mark);
     match found {
         Ok(Some(v)) => {
-            if !out.is_null() {
-                unsafe { *out = v };
-            }
+            unsafe { write_out(out, v) };
             1
         }
         _ => 0,
@@ -894,9 +868,7 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
     let removed = unsafe { crate::ops::map_finish_remove_locked(w, obj, probe_res) };
     w.pop_roots_to(mark);
     if was_present {
-        if !out.is_null() {
-            unsafe { *out = removed };
-        }
+        unsafe { write_out(out, removed) };
         1
     } else {
         0
@@ -938,9 +910,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_tuple(
         })
         .collect();
     let tup_val = w.alloc_tuple_val(&pairs);
-    if !out.is_null() {
-        unsafe { *out = tup_val };
-    }
+    unsafe { write_out(out, tup_val) };
 }
 
 // ============================================================================
@@ -957,9 +927,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_instance_by_class(
 ) {
     let w = unsafe { &mut *worker };
     let Some(nn) = NonNull::new(class_ptr.cast_mut().cast::<()>()) else {
-        if !out.is_null() {
-            unsafe { *out = Value::NULL };
-        }
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let cls = unsafe { ThinPtr::<ClassObject>::from_addr(nn) };
@@ -987,9 +955,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_instance_by_class(
         }
     }
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = inst_val };
-    }
+    unsafe { write_out(out, inst_val) };
 }
 
 #[unsafe(no_mangle)]
@@ -1013,9 +979,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_rust_class_by_class(
     let payload = unsafe { RustInstanceData::new(owned_data, vt) };
     let ri = unsafe { w.alloc_rust_instance(cls, payload, &[]) };
     let val = unsafe { rust_instance_to_value(ri) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Allocates an object of Rust class `class` that owns `data`. The type in
@@ -1096,9 +1060,7 @@ pub unsafe extern "C" fn baml_native_rt_get_root(
     out: *mut Value,
 ) {
     let v = unsafe { (*worker).get_root(slot) };
-    if !out.is_null() {
-        unsafe { *out = v };
-    }
+    unsafe { write_out(out, v) };
 }
 
 #[unsafe(no_mangle)]
@@ -1531,9 +1493,7 @@ pub unsafe extern "C" fn baml_native_rt_async_root_get(
     assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_get");
     let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
     let v = op.roots[slot as usize];
-    if !out.is_null() {
-        unsafe { *out = v };
-    }
+    unsafe { write_out(out, v) };
 }
 
 /// Begins a scope of root slots and returns where the one around it began.
@@ -1820,9 +1780,7 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
     out_value: *mut Value,
 ) -> u64 {
     if worker_header.is_null() || op_ptr.is_null() {
-        if !out_value.is_null() {
-            unsafe { *out_value = Value::NULL };
-        }
+        unsafe { write_out(out_value, Value::NULL) };
         return NATIVE_ASYNC_DONE;
     }
 
@@ -2027,9 +1985,7 @@ pub unsafe extern "C" fn baml_native_rt_type_array_elem(
     };
     let elem_val = crate::reflect::alloc_type_val(w, elem_ty);
     let slot = w.push_root(elem_val);
-    if !out_slot.is_null() {
-        unsafe { *out_slot = slot };
-    }
+    unsafe { write_out(out_slot, slot) };
     1
 }
 
@@ -2055,12 +2011,8 @@ pub unsafe extern "C" fn baml_native_rt_type_map_kv(
     let k_slot = w.push_root(k_val);
     let v_val = crate::reflect::alloc_type_val(w, v_ty);
     let v_slot = w.push_root(v_val);
-    if !out_k_slot.is_null() {
-        unsafe { *out_k_slot = k_slot };
-    }
-    if !out_v_slot.is_null() {
-        unsafe { *out_v_slot = v_slot };
-    }
+    unsafe { write_out(out_k_slot, k_slot) };
+    unsafe { write_out(out_v_slot, v_slot) };
     1
 }
 
@@ -2234,9 +2186,7 @@ pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
         let msg = format!("UNIMPLEMENTED_NATIVE_STDLIB: {name}");
         w.throw_panic(RtPanic::UserPanic(&msg));
     }
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
 }
 
 // ============================================================================
@@ -2427,9 +2377,7 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
         }
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
 /// Returns `1` if `val` is a `baml.sys.OsThread` `RustInstanceObject`, `0` otherwise.
@@ -2457,7 +2405,5 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_type_object(
         .resolve_or_synth_well_known(WellKnownClass::OsThread);
     let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
     let val = crate::reflect::alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }

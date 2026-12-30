@@ -271,10 +271,8 @@ name = "baml_artifact"
 version = "0.0.0-beta"
 dependencies = [
  "baml_version",
- "base64 0.22.1",
  "borsh",
  "log",
- "lz4_flex",
  "sha2",
  "thiserror 2.0.18",
 ]
@@ -822,10 +820,8 @@ dependencies = [
 name = "baml_sdkgen_types"
 version = "0.0.0-beta"
 dependencies = [
- "baml_artifact",
  "baml_base",
  "baml_type",
- "borsh",
  "fs2",
  "num-bigint",
  "serde",
@@ -833,7 +829,6 @@ dependencies = [
  "sha2",
  "strum",
  "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3368,15 +3363,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lz4_flex"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ef0d4ed8669f8f8826eb00dc878084aa8f253506c4fd5e8f58f5bce72ddb97e"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4706,7 +4692,6 @@ dependencies = [
 name = "sdkgen_typescript_shared"
 version = "0.0.0-beta"
 dependencies = [
- "baml_artifact",
  "baml_base",
  "baml_sdkgen_types",
 ]
@@ -5813,12 +5798,6 @@ dependencies = [
  "sha1",
  "thiserror 2.0.18",
 ]
-
-[[package]]
-name = "twox-hash"
-version = "2.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8464ec13c3691491391d9fce00f6416c9a48e46972f72d7865688be2080192c9"
 
 [[package]]
 name = "typeid"
