@@ -73,3 +73,14 @@ function no_source(x: int | ()) -> int {
 function function_type(f: () -> ()) -> int {
     f
 }
+
+// Written in another file, whose names need not resolve here: canonical.
+function other_file() -> int {
+    elsewhere(1);
+    elsewhere(())
+}
+
+// The interpolation's own `null` check is synthesized, not written.
+function interpolated(a: bool) -> string {
+    `${ if (a) { "one" } }`
+}

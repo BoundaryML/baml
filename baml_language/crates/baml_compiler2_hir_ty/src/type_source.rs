@@ -24,6 +24,7 @@ use baml_compiler2_hir::{
     item_data::{function_data, function_source_map},
     loc::FunctionLoc,
 };
+use baml_syntax::nodes::NodeKind;
 use baml_type::interned::{InferTy, Ty, for_each_child};
 use text_size::TextRange;
 
@@ -114,14 +115,50 @@ impl TypeSource<'_> {
             TypeSource::Annotation(id) => spans.type_refs?.span(id),
             TypeSource::UnitLiteral(expr) => spans.body?.expr_span(expr),
         };
+        // Lowering synthesizes types and unit values with the span of the
+        // construct they stand for, and that is no type to quote.
+        let written = match self {
+            TypeSource::UnitLiteral(_) => UNIT_LITERAL,
+            _ => TYPE,
+        };
         let text = one_line(spans.file.text(db), range)?;
-        // Lowering stands the unit value in for an expression that is missing,
-        // whose span is not a unit literal's.
-        if matches!(self, TypeSource::UnitLiteral(_)) && !matches!(text, "()" | "null") {
-            return None;
-        }
-        Some(text.to_owned())
+        is_written_as(db, spans.file, range, written).then(|| text.to_owned())
     }
+}
+
+/// The nodes that write a type: the types, and the patterns an ascription
+/// reads as one.
+const TYPE: &[NodeKind] = &[
+    NodeKind::PathType,
+    NodeKind::LiteralType,
+    NodeKind::ParenType,
+    NodeKind::TupleType,
+    NodeKind::OptionalType,
+    NodeKind::ArrayType,
+    NodeKind::UnionType,
+    NodeKind::QualifiedPath,
+    NodeKind::TypePattern,
+    NodeKind::ParenPattern,
+    NodeKind::TuplePattern,
+    NodeKind::UnionPattern,
+];
+
+/// The nodes that write the unit value: `()` and `null`.
+const UNIT_LITERAL: &[NodeKind] = &[NodeKind::TupleExpr, NodeKind::LiteralExpr];
+
+/// Whether the tree of `file` has a node of one of `kinds` at exactly `range`.
+fn is_written_as(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+    kinds: &[NodeKind],
+) -> bool {
+    let tree = baml_parser::typed_tree(db, file);
+    let index = baml_parser::tree_index(db, file);
+    index
+        .ancestors(index.covering_node(&tree, range))
+        .take_while(|&node| tree.tokens().text_range(tree.arenas().span(node)) == range)
+        .any(|node| kinds.contains(&node.kind()))
 }
 
 /// The source at `range` when it is fit to quote inline: present, on one
