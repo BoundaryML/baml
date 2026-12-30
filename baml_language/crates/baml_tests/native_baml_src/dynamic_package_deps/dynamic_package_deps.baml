@@ -425,3 +425,79 @@ test "failing dynamic package init throws and rolls back cleanly" {
     });
     assert.equal(ok_pkg.get_function<() -> int>("root.value")(), 99)
 }
+
+// ----------------------------------------------------------------------------
+// Virtual calls from the host to classes with many type parameters
+// ----------------------------------------------------------------------------
+
+interface Labeled {
+    function label(self, prefix: string) -> string throws never
+    function label_with<X>(self, prefix: string) -> string throws never
+}
+
+class HostLabeled {
+    implements Labeled {
+        function label(self, prefix: string) -> string { prefix + "host" }
+        function label_with<X>(self, prefix: string) -> string {
+            prefix + "host+" + reflect.Type.of<X>().to_string()
+        }
+    }
+}
+
+function labels(x: unknown) -> string throws never {
+    match (x) {
+        let l: Labeled => l.label("a:") + " " + l.label_with<bool[]>("b:"),
+        _ => "not Labeled",
+    }
+}
+
+// A compiled call sets aside room for 16 type arguments of an implementation it
+// cannot see yet. 17 do not fit.
+test "virtual calls pass every type argument of a runtime-compiled class" {
+    let pkg = reflect.Package.compile(
+        {
+            "wide.baml": `
+class Wide16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> {
+    implements host.dynamic_package_deps.Labeled {
+        function label(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T1>().to_string() + "," + reflect.Type.of<T16>().to_string()
+        }
+        function label_with<X>(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T16>().to_string() + "+" + reflect.Type.of<X>().to_string()
+        }
+    }
+}
+
+function make16() -> unknown throws never {
+    Wide16<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float> {}
+}
+
+class Wide17<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> {
+    implements host.dynamic_package_deps.Labeled {
+        function label(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T1>().to_string() + "," + reflect.Type.of<T17>().to_string()
+        }
+        function label_with<X>(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T17>().to_string() + "+" + reflect.Type.of<X>().to_string()
+        }
+    }
+}
+
+function make17() -> unknown throws never {
+    Wide17<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, int> {}
+}
+
+`,
+        },
+        packages = { "host": reflect.Package.current() },
+    );
+    let make16 = pkg.get_function<() -> unknown>("root.make16");
+    let make17 = pkg.get_function<() -> unknown>("root.make17");
+
+    assert.equal(labels(HostLabeled {}), "a:host b:host+bool[]");
+    assert.equal(labels(make16()), "a:int,float b:float+bool[]");
+    assert.equal(labels(make17()), "a:int,int b:int+bool[]");
+    // Again, now that the first calls have been resolved.
+    assert.equal(labels(make16()), "a:int,float b:float+bool[]");
+    assert.equal(labels(make17()), "a:int,int b:int+bool[]")
+}

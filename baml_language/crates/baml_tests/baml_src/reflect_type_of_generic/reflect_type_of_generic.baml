@@ -373,3 +373,66 @@ test "ten_type_args" {
         "reflect_type_of_generic.Ten<int, string, bool, float, int, string, bool, float, int, string>",
     ])
 }
+
+// `==` and `to_string` find an implementation that covers only some
+// instantiations of a class (here `Last = int`) while the program runs. That
+// implementation can have any number of type parameters: 16 fit the space the
+// runtime sets aside, 17 do not.
+
+class Sixteen<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, Last> {
+    n: int
+}
+
+implements<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> baml.ops.Equals for Sixteen<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, int> {
+    function eq(self, other: Self) -> bool {
+        reflect.Type.of<T16>().to_string() == "float"
+    }
+
+    function hash(self, state: baml.hash.Hasher) -> void {
+        0.hash(state)
+    }
+}
+
+implements<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> baml.ToString for Sixteen<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, int> {
+    function to_string(self) -> string {
+        reflect.Type.of<T1>().to_string() + "," + reflect.Type.of<T16>().to_string()
+    }
+}
+
+function sixteen_box(n: int) -> Sixteen<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, int> {
+    Sixteen<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, int> { n: n }
+}
+
+test "sixteen_type_args_in_a_conditional_implementation" {
+    assert.is_true([sixteen_box(1)] == [sixteen_box(2)]);
+    assert.equal(`${[sixteen_box(1)]}`, "[int,float]")
+}
+
+class Seventeen<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, Last> {
+    n: int
+}
+
+implements<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> baml.ops.Equals for Seventeen<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, int> {
+    function eq(self, other: Self) -> bool {
+        reflect.Type.of<T17>().to_string() == "int"
+    }
+
+    function hash(self, state: baml.hash.Hasher) -> void {
+        0.hash(state)
+    }
+}
+
+implements<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> baml.ToString for Seventeen<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, int> {
+    function to_string(self) -> string {
+        reflect.Type.of<T1>().to_string() + "," + reflect.Type.of<T17>().to_string()
+    }
+}
+
+function seventeen_box(n: int) -> Seventeen<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, int, int> {
+    Seventeen<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, int, int> { n: n }
+}
+
+test "seventeen_type_args_in_a_conditional_implementation" {
+    assert.is_true([seventeen_box(1)] == [seventeen_box(2)]);
+    assert.equal(`${[seventeen_box(1)]}`, "[int,int]")
+}

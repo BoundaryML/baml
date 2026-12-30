@@ -5730,7 +5730,11 @@ unsafe fn write_realized_frame_type_args(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) {
-    let n_frame = frame.len().min(type_arg_cap);
+    let n_frame = frame.len();
+    if n_frame > type_arg_cap {
+        unsafe { write_out(out_n_frame, n_frame) };
+        return;
+    }
     if n_frame == 0 || out_type_args.is_null() {
         return;
     }
@@ -5763,8 +5767,12 @@ unsafe fn fill_default_method_frame_args(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) {
-    let n_frame = (1 + effective_iface_args).min(type_arg_cap);
-    if n_frame == 0 || out_type_args.is_null() {
+    let n_frame = 1 + effective_iface_args;
+    if n_frame > type_arg_cap {
+        unsafe { write_out(out_n_frame, n_frame) };
+        return;
+    }
+    if out_type_args.is_null() {
         return;
     }
     // Fast path: primitive receiver or sentinel `RealizedTy` (zero allocs).
@@ -5809,12 +5817,16 @@ unsafe fn try_fill_direct_impl_frame_args(
     out_n_frame: *mut usize,
 ) -> bool {
     use crate::reflect::type_context::max_slot_in_template;
-    let n_frame = frame_tmpls.len().min(type_arg_cap);
+    let n_frame = frame_tmpls.len();
+    if n_frame > type_arg_cap {
+        unsafe { write_out(out_n_frame, n_frame) };
+        return true;
+    }
     if n_frame == 0 || out_type_args.is_null() {
         return true;
     }
     let mut max_needed = 0usize;
-    for tmpl in &frame_tmpls[..n_frame] {
+    for tmpl in frame_tmpls {
         let TyTemplate::TypeArgRef(slot) = tmpl else {
             return false;
         };
@@ -5848,7 +5860,7 @@ unsafe fn try_fill_direct_impl_frame_args(
             return false;
         }
     }
-    for (i, tmpl) in frame_tmpls[..n_frame].iter().enumerate() {
+    for (i, tmpl) in frame_tmpls.iter().enumerate() {
         let TyTemplate::TypeArgRef(slot) = tmpl else {
             return false;
         };
@@ -5871,6 +5883,11 @@ unsafe fn try_fill_direct_impl_frame_args(
 /// zero-allocation fast path for simple `TypeArgRef` frames and default methods.
 ///
 /// Returns null (with `w.has_exception() == true`) if no implementation exists.
+///
+/// `*out_n_frame` is the number of type arguments the method's frame has. When that is
+/// more than `type_arg_cap`, none are written and the caller must not call the method
+/// with `out_type_args`: it resolves again with enough room, or calls through
+/// `baml_rt_virtual_call_prepare`, which has no limit.
 ///
 /// A resolution on a primitive, a class instance, an array or a map is
 /// remembered per worker (see `WorkerRuntimeHeader::virtual_cache`) and
@@ -5975,12 +5992,16 @@ pub unsafe fn resolve_virtual_trampoline(
         } else {
             unsafe { *out_n_frame }
         };
-        let frame: Option<Box<[usize]>> = (0..n_frame)
-            .map(|i| {
-                crate::reflect::type_val_to_ptr(unsafe { *out_type_args.add(i) })
-                    .map(|ty| ty.addr().as_ptr() as usize)
-            })
-            .collect();
+        let frame: Option<Box<[usize]>> = if n_frame <= type_arg_cap {
+            (0..n_frame)
+                .map(|i| {
+                    crate::reflect::type_val_to_ptr(unsafe { *out_type_args.add(i) })
+                        .map(|ty| ty.addr().as_ptr() as usize)
+                })
+                .collect()
+        } else {
+            None
+        };
         if let Some(frame) = frame {
             let cache = &mut w.ext.virtual_cache;
             if cache.len() >= VIRTUAL_CACHE_LIMIT {

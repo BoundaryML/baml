@@ -5547,7 +5547,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                         self.builder.switch_to_block(fallback_bb);
                         let fb_res = self.lower_virtual_call_resolve_and_invoke(
-                            recv,
+                            *self_arg,
                             &eval_args,
                             &eval_type_args,
                             &eval_iface_args,
@@ -5561,7 +5561,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         merge_res
                     } else {
                         self.lower_virtual_call_resolve_and_invoke(
-                            recv,
+                            *self_arg,
                             &eval_args,
                             &eval_type_args,
                             &eval_iface_args,
@@ -6276,7 +6276,7 @@ impl<'a> FuncLowerer<'a, '_> {
     #[allow(clippy::too_many_arguments)]
     fn lower_virtual_call_resolve_and_invoke(
         &mut self,
-        recv: GcVal,
+        self_arg: usize,
         eval_args: &[GcVal],
         eval_type_args: &[GcVal],
         eval_iface_args: &[GcVal],
@@ -6303,7 +6303,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 max_frame_type_args = max_frame_type_args.max(rule.generic_arity);
             }
         }
-        if self.symbols.scion.is_some() || self.reach.has_runtime_compile() {
+        // A package loaded later can bring an implementor whose frame has any
+        // number of type arguments; a call that needs more than fit here goes
+        // through `baml_rt_virtual_call_prepare`.
+        let open_world = self.symbols.scion.is_some() || self.reach.has_runtime_compile();
+        if open_world {
             max_frame_type_args = max_frame_type_args.max(16);
         }
 
@@ -6335,7 +6339,7 @@ impl<'a> FuncLowerer<'a, '_> {
             |r| &r.virtual_resolve,
             &[
                 RtArg::Mutator,
-                RtArg::Val(recv),
+                RtArg::Val(eval_args[self_arg]),
                 RtArg::Raw(iface_ptr),
                 RtArg::ValSliceWithLen(eval_iface_args),
                 RtArg::Raw(midx_val),
@@ -6345,6 +6349,46 @@ impl<'a> FuncLowerer<'a, '_> {
             ],
             unwind,
         );
+
+        let wide_call = open_world.then(|| {
+            let done_bb = self.builder.create_block();
+            let done_res = self.append_gc_block_param(done_bb);
+            let wide_bb = self.builder.create_block();
+            self.builder.set_cold_block(wide_bb);
+            let fits_bb = self.builder.create_block();
+            let n_frame =
+                self.builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), n_frame_addr, 0);
+            let wide = self
+                .builder
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThan, n_frame, cap_val);
+            self.builder.ins().brif(wide, wide_bb, &[], fits_bb, &[]);
+
+            self.builder.switch_to_block(wide_bb);
+            let self_arg_val = self.builder.ins().iconst(types::I64, imm(self_arg));
+            let null = self.builder.ins().iconst(types::I64, 0);
+            let res = self.prepare_and_call_trampoline(
+                |r| &r.virtual_call_prepare,
+                &[
+                    RtArg::Mutator,
+                    RtArg::Raw(iface_ptr),
+                    RtArg::ValSliceWithLen(eval_iface_args),
+                    RtArg::Raw(midx_val),
+                    RtArg::Raw(self_arg_val),
+                    RtArg::ValSliceWithLen(eval_type_args),
+                    RtArg::ValSliceWithLen(eval_args),
+                    RtArg::Raw(null),
+                    RtArg::Raw(null),
+                ],
+                unwind,
+            );
+            self.builder.ins().jump(done_bb, &[res.as_block_arg()]);
+
+            self.builder.switch_to_block(fits_bb);
+            (done_bb, done_res)
+        });
 
         let total_ntypeargs = if max_frame_type_args == 0 {
             self.no_safepoint(|ns| {
@@ -6382,7 +6426,12 @@ impl<'a> FuncLowerer<'a, '_> {
             TypeArgv::Raw(type_buf_base, total_ntypeargs),
         );
         self.emit_exception_check(unwind);
-        res
+        let Some((done_bb, done_res)) = wide_call else {
+            return res;
+        };
+        self.builder.ins().jump(done_bb, &[res.as_block_arg()]);
+        self.builder.switch_to_block(done_bb);
+        done_res
     }
 
     /// Lowers a `Terminator::VirtualCall` carrying named/optional slots in

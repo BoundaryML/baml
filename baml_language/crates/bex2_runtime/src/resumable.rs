@@ -357,22 +357,33 @@ unsafe fn resolve_virtual_hook_call(
     method_idx: u32,
     r_arg1: Option<usize>,
 ) -> Option<HookCall> {
-    let mut frame_ta = [Value::NULL; 16];
-    let mut n_frame = 0usize;
-    let recv = pool.get(w, r_recv);
-    let fn_ptr = unsafe {
-        resolve_virtual_trampoline(
-            w,
-            recv,
-            iface,
-            ptr::null(),
-            0,
-            method_idx,
-            frame_ta.as_mut_ptr(),
-            frame_ta.len(),
-            &raw mut n_frame,
-        )
+    let resolve = |w: &mut OSWorker, frame_ta: &mut [Value]| {
+        let mut n_frame = 0usize;
+        let recv = pool.get(w, r_recv);
+        let fn_ptr = unsafe {
+            resolve_virtual_trampoline(
+                w,
+                recv,
+                iface,
+                ptr::null(),
+                0,
+                method_idx,
+                frame_ta.as_mut_ptr(),
+                frame_ta.len(),
+                &raw mut n_frame,
+            )
+        };
+        (fn_ptr, n_frame)
     };
+    let mut inline_ta = [Value::NULL; 16];
+    let mut wide_ta: Vec<Value>;
+    let mut frame_ta = &mut inline_ta[..];
+    let (mut fn_ptr, mut n_frame) = resolve(w, frame_ta);
+    if n_frame > frame_ta.len() {
+        wide_ta = vec![Value::NULL; n_frame];
+        frame_ta = &mut wide_ta;
+        (fn_ptr, n_frame) = resolve(w, frame_ta);
+    }
     if fn_ptr.is_null() {
         return None;
     }
