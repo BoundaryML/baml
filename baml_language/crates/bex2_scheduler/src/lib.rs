@@ -79,15 +79,10 @@ pub use pkg_init::{
     ASYNC_START_PENDING, ASYNC_START_READY, ASYNC_START_THREW, RustAsyncStartFn,
     RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_task_closure,
     baml_rt_program_init_once, baml_rt_rust_async_closure_trampoline,
-    baml_rt_rust_closure_trampoline, call_program_init_in_task, ensure_package_initialized,
-    task_await_future, task_io_wait, task_program_init_once, task_sleep_ns, task_spawn_simple,
-    task_yield,
+    baml_rt_rust_closure_trampoline, call_program_init_in_task, task_await_future, task_io_wait,
+    task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
-pub use pkg_init::{
-    DynamicPackageDesc, DynamicPackageSlot, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP,
-    PKG_INIT_WAIT, PackageInitState, PackageInitTable, RustTaskTrampolineFn,
-    allocate_dynamic_package_id, baml_rt_pkg_init_begin, baml_rt_pkg_init_end,
-};
+pub use pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn};
 #[cfg(not(stackless))]
 pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
