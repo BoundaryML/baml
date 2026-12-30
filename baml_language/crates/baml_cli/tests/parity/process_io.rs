@@ -8,7 +8,7 @@ function add(a: int, b: int = 2) -> int { a + b }
 function env(name: string) -> string { baml.env.get(name) ?? "unset" }
 function ask() -> string { baml.io.input(null) }
 "#,
-    own_hooks: false,
+    wasm: WASM,
     rows: &[
         argv("add", &["--a", "1"], prints("3")),
         argv("add", &["--a=1", "--b", "-5"], prints("-4")),

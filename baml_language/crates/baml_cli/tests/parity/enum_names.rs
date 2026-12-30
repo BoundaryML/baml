@@ -1,6 +1,6 @@
 //! The names enum variants go by in JSON.
 
-use crate::{Program, WASM_SMALL, json, prints, refuses};
+use crate::{Program, WASM, WASM_SMALL, json, prints, refuses};
 
 /// The small codec goes by declared names and `@sap.Alias`, not by renames.
 const NAMES: &str = "ignores `@baml.json.Rename` and accepts `@sap.Alias`";
@@ -59,7 +59,7 @@ function stringify(c: Color) -> string { baml.json.stringify([c]) }
 
 function decode(s: string) -> string { declared(baml.json.decode<Color>(s)) }
 "#,
-    own_hooks: false,
+    wasm: WASM,
     rows: &[
         // A variant goes by its rename, and not by its declared name.
         json!("echo", r#"{"c":"red"}"#, prints(r#""red""#)).known(WASM_SMALL, refuses("unknown variant `red` for enum `Color`"), NAMES),

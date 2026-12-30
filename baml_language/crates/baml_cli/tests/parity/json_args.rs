@@ -1,6 +1,6 @@
 //! How JSON arguments are decoded.
 
-use crate::{Program, WASM_SMALL, json, prints, refuses};
+use crate::{Program, WASM, WASM_SMALL, json, prints, refuses};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -35,7 +35,7 @@ function number_union(v: float | int) -> string { match (v) { let i: int => "int
 function name_union(v: string | Color) -> string { match (v) { let c: Color => "enum", let s: string => "string" } }
 function big_key_count(v: map<bigint, int>) -> int { v.length() }
 "#,
-    own_hooks: false,
+    wasm: WASM,
     rows: &[
         // Bigint literal types.
         json!("big_lit", r#"{"v":5}"#, prints("true")).known(

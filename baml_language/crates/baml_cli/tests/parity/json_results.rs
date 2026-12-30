@@ -1,6 +1,6 @@
 //! How results are written as JSON.
 
-use crate::{Program, WASM_SMALL, json, prints, throws};
+use crate::{Program, WASM, WASM_SMALL, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -13,8 +13,9 @@ function number(x: float) -> float { x }
 function big() -> map<string, bigint> { { "n": 36893488147419103232n } }
 function color_keys() -> map<Color, Color> { { Color.Red: Color.Green } }
 function same_text_keys() -> map<int | string, int> { { 1: 10, "1": 20 } }
+function trailing_newline(x: string) -> string { x }
 "#,
-    own_hooks: false,
+    wasm: WASM,
     rows: &[
         json!(
             "plain",
@@ -39,6 +40,12 @@ function same_text_keys() -> map<int | string, int> { { 1: 10, "1": 20 } }
             WASM_SMALL,
             prints(r#"{"1":10,"1":20}"#),
             "writes the key twice",
+        ),
+        json!("trailing_newline", r#"{"x":"a"}"#, prints("a")),
+        json!("trailing_newline", r#"{"x":"a\n"}"#, prints("a\n")).known(
+            WASM,
+            prints("a"),
+            "adds no newline after a result that ends with one",
         ),
     ],
 };

@@ -2,7 +2,7 @@
 //! `baml.reflect` make wasm link the canonical type comparison, so this program
 //! must not use them.
 
-use crate::{Program, WASM_SMALL, json, prints};
+use crate::{Program, WASM, WASM_SMALL, json, prints};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -12,7 +12,7 @@ function mk<T>(value: T) -> Box<T> { Box<T> { value: value } }
 function union_order(a: int, b: int) -> bool { mk<int | string>(a) == mk<string | int>(b) }
 function same_type(a: int, b: int) -> bool { mk<int | string>(a) == mk<int | string>(b) }
 "#,
-    own_hooks: false,
+    wasm: WASM,
     rows: &[
         json!("union_order", r#"{"a":1,"b":1}"#, prints("true")).known(
             WASM_SMALL,

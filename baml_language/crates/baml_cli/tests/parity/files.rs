@@ -10,7 +10,7 @@ function write_read(path: string, text: string) -> string {
 }
 function read(path: string) -> string { baml.fs.read(path) }
 "#,
-    own_hooks: false,
+    wasm: WASM,
     rows: &[
         json!(
             "write_read",

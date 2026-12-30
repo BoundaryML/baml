@@ -32,6 +32,9 @@
 //! is what the others are compared with, so a wrong native result is a wrong
 //! row or a native bug.
 //!
+//! The programs in `tests/parity/saved_output/` have no arguments and print a
+//! lot, so their expected output is in a file next to each.
+//!
 //! For a new program, add a file and list it in `programs!` below. Program-wide
 //! switches hide bugs too: `is` checks and `baml.reflect` make wasm link the
 //! canonical type comparison, so keep them out of programs that test equality.
@@ -92,6 +95,47 @@ programs!(
     type_equality,
 );
 
+/// Programs whose `main` prints a lot, compared with saved output. Nothing
+/// crosses the JSON boundary, so one wasm build is enough.
+macro_rules! saved_output {
+    ($($name:ident: $wasm:expr),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                const PROGRAM: Program = Program {
+                    source: include_str!(
+                        concat!("parity/saved_output/", stringify!($name), ".baml")
+                    ),
+                    wasm: $wasm,
+                    rows: &[argv(
+                        "main",
+                        &[],
+                        Outcome::PrintsFile(include_str!(
+                            concat!("parity/saved_output/", stringify!($name), ".out")
+                        )),
+                    )],
+                };
+                check(stringify!($name), &PROGRAM);
+            }
+        )*
+    };
+}
+
+saved_output!(
+    bigint_operators: WASM_SMALL,
+    bigint_size_limit: WASM_SMALL,
+    classes_and_matches: WASM_SMALL,
+    collections: WASM_SMALL,
+    control_flow: WASM_SMALL,
+    exceptions_and_closures: WASM_SMALL,
+    float_operators: WASM_SMALL,
+    generics_and_tuples: WASM_SMALL,
+    int_operators: WASM_SMALL,
+    runtime_hooks: WASM_FULL,
+    strings: WASM_SMALL,
+    tail_call_stack_args: WASM_SMALL,
+);
+
 // ============================================================================
 // The table
 // ============================================================================
@@ -99,9 +143,9 @@ programs!(
 /// One BAML program and the calls to make on every build of it.
 pub(crate) struct Program {
     pub(crate) source: &'static str,
-    /// The source has custom JSON hooks, so wasm always links the full codec
-    /// and there is no `WasmSmall` build.
-    pub(crate) own_hooks: bool,
+    /// The wasm builds to compare with native: [`WASM`], unless the source has
+    /// custom JSON hooks, which make wasm link the full codec ([`WASM_FULL`]).
+    pub(crate) wasm: &'static [Build],
     pub(crate) rows: &'static [Row],
 }
 
@@ -113,14 +157,17 @@ pub(crate) enum Build {
 }
 
 pub(crate) const WASM_SMALL: &[Build] = &[Build::WasmSmall];
-#[allow(dead_code)] // For rows that only the full codec gets wrong.
 pub(crate) const WASM_FULL: &[Build] = &[Build::WasmFull];
 pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Outcome {
-    /// Exit 0 and exactly this on stdout, less one final newline.
+    /// Exit 0 and exactly this on stdout, less the final newline that ends
+    /// every printed result.
     Prints(&'static str),
+    /// Exit 0 and the text of this saved file on stdout. Newlines at the end
+    /// are ignored: `trailing_newline` in `json_results.rs` covers them.
+    PrintsFile(&'static str),
     /// This exit code, nothing on stdout, and this text within stderr.
     Fails(i32, &'static str),
 }
@@ -249,6 +296,11 @@ impl Ran {
                 self.exit == Some(0)
                     && self.stdout.strip_suffix('\n').unwrap_or(&self.stdout) == text
             }
+            Outcome::PrintsFile(text) => {
+                let text = text.replace("\r\n", "\n");
+                self.exit == Some(0)
+                    && self.stdout.trim_end_matches('\n') == text.trim_end_matches('\n')
+            }
             Outcome::Fails(exit, text) => {
                 self.exit == Some(exit) && self.stdout.is_empty() && self.stderr.contains(text)
             }
@@ -304,8 +356,8 @@ fn check_codec(build: Build, command: &[PathBuf]) {
     let full = ran.stderr.contains("DecodeError");
     assert!(
         ran.is(row.expected) && full == (build != Build::WasmSmall),
-        "{build:?} has the wrong JSON codec (full: {full}). If the program has a custom JSON \
-         hook of its own, set `own_hooks`.\n{ran}"
+        "{build:?} has the wrong JSON codec (full: {full}). A program with a custom JSON hook of \
+         its own needs `wasm: WASM_FULL`.\n{ran}"
     );
 }
 
@@ -414,11 +466,7 @@ fn check(name: &str, program: &Program) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (dir, functions) = (tmp.path(), &functions);
 
-    let builds: &[Build] = if program.own_hooks {
-        &[Build::Native, Build::WasmFull]
-    } else {
-        &[Build::Native, Build::WasmSmall, Build::WasmFull]
-    };
+    let builds = [&[Build::Native], program.wasm].concat();
     let commands = std::thread::scope(|scope| {
         let threads: Vec<_> = builds
             .iter()
