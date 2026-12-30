@@ -3,14 +3,14 @@
 //! Contains everything that depends only on MIR and the `bex2` runtime data
 //! model—reachability, runtime import signatures & effects, table-driven heap
 //! op lowerings, static metadata serialization, safepoint analysis, MIR
-//! pattern matchers, ID relocation, and shared compilation root/pack types.
+//! pattern matchers, link keys, and shared compilation root/pack types.
 //! Builds cleanly for `wasm32-unknown-unknown` with zero Cranelift dependency.
 
 pub mod debug_info;
 pub mod heap_ops;
+pub mod link_keys;
 pub mod patterns;
 pub mod reach;
-pub mod reloc;
 pub use bex2_abi::{runtime_imports, with_runtime_imports};
 pub mod safepoint;
 pub mod scion_plan;

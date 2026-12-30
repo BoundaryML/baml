@@ -500,8 +500,7 @@ impl FnCx<'_, '_> {
                         .variants
                         .expect("variant table allocated when variant_idx is populated");
                     self.push_table_ptr(t, vi as usize);
-                    let tid = self.m.reloc.type_def(*enum_ref);
-                    let tag = truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(tid)));
+                    let tag = truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(*enum_ref)));
                     self.ptr_val(tag.raw())
                 }
             }
@@ -552,7 +551,7 @@ impl FnCx<'_, '_> {
                     let addr = self.scion_global_addr(g, *gid);
                     self.load_val(addr, 0)
                 } else {
-                    let slot = self.m.reloc.global_slot(*gid);
+                    let slot = gid.as_usize();
                     self.load_val(g, u32_of(slot * VALUE_SIZE))
                 }
             }
@@ -933,8 +932,7 @@ impl FnCx<'_, '_> {
                     self.i(I::I32Load(mem(0, 2)));
                     Operand::Local(self.pop_i32())
                 } else {
-                    let idx = self.m.reloc.package(pkg);
-                    Operand::I32(idx.cast_signed())
+                    Operand::I32(pkg.raw().cast_signed())
                 };
                 Val::Boxed(self.rt_out_check(RtImport::CurrentPackage, &[A::W, A::P(pkg_arg)])?)
             }
@@ -1700,8 +1698,7 @@ impl FnCx<'_, '_> {
                 self.i(I::I32Load(mem(0, 2)));
                 Operand::Local(self.pop_i32())
             } else {
-                let ty_idx = local_idx + self.m.reloc.type_index_base as usize;
-                Operand::I32(len32(ty_idx))
+                Operand::I32(len32(local_idx))
             };
             let s = self.val_slice(tas);
             return self.rt_out(

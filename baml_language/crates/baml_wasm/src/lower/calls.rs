@@ -406,9 +406,7 @@ impl<'a> FnCx<'_, 'a> {
             .map(|(k, t)| {
                 let key = match k {
                     SwitchKey::Int(n) => *n,
-                    SwitchKey::Class(tid) => {
-                        typetag::CLASS_BASE + i64::from(self.m.reloc.type_def(*tid).raw())
-                    }
+                    SwitchKey::Class(tid) => typetag::CLASS_BASE + i64::from(tid.raw()),
                 };
                 (key, t.0)
             })

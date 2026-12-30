@@ -4,15 +4,16 @@
 //! - Liveness-based local allocator compaction
 //! - Interference-based spill-slot sharing & clean-in-slot dirty tracking
 //! - Zero scalar reloads on normal call return paths
-//! - Single-pass dynamic `.wasm` emission
+//! - Position-independent scion `.wasm` emission
 
-use std::process::Command;
+use std::{convert::Infallible, process::Command};
 
 use baml_wasm::{
     Callee, DataReloc, Effects, EmitError, ExportedDataSym, Function, FunctionAbi, Inst,
-    LocalClass, ModuleBases, ModuleBuilder, Operand, OverflowAction, ParamKind, ResultBox,
-    ResumeDelivery, RuntimeConfig, SafepointCall, Terminator, WorkerLayout, validate_module,
+    LocalClass, ModuleBuilder, Operand, OverflowAction, ParamKind, ResultBox, ResumeDelivery,
+    RuntimeConfig, SafepointCall, ScionWasmOutput, Terminator, WorkerLayout, validate_module,
 };
+use bex2_abi::{ArenaDefinition, HostSymbol, ImageLayout};
 use wasm_encoder::{Instruction, ValType};
 
 fn test_layout() -> WorkerLayout {
@@ -24,10 +25,16 @@ fn test_layout() -> WorkerLayout {
     }
 }
 
+/// Finishes a scion module that has no static data.
+fn finish_scion(mb: ModuleBuilder) -> ScionWasmOutput {
+    let (_, layout) =
+        ImageLayout::lay_out(ArenaDefinition::<Infallible, HostSymbol>::default()).expect("layout");
+    mb.finish_scion(&layout).expect("finish_scion")
+}
+
 #[test]
 fn gc_verifier_rejects_derived_pointer_across_safepoint() {
-    let mut mb =
-        ModuleBuilder::new_dynamic(RuntimeConfig::new(test_layout()), ModuleBases::default());
+    let mut mb = ModuleBuilder::new_scion(RuntimeConfig::new(test_layout()));
     let rt_fn = mb.import_function("env", "baml_rt_noop", &[], &[]);
     let ov_fn = mb.import_function("env", "baml_rt_overflow", &[], &[]);
     let fid = mb.declare_baml_function("bad_derived", &[], &[]);
@@ -71,8 +78,7 @@ fn gc_verifier_rejects_derived_pointer_across_safepoint() {
 
 #[test]
 fn local_allocator_compacts_200_sequential_temporaries() {
-    let mut mb =
-        ModuleBuilder::new_dynamic(RuntimeConfig::new(test_layout()), ModuleBases::default());
+    let mut mb = ModuleBuilder::new_scion(RuntimeConfig::new(test_layout()));
     let fid = mb.declare_baml_function("many_temps", &[], &[ValType::I64]);
     let mut f = Function::new("many_temps", FunctionAbi::Baml, &[], &[ValType::I64]);
     let b0 = f.entry();
@@ -91,11 +97,11 @@ fn local_allocator_compacts_200_sequential_temporaries() {
     f.terminate(b0, Terminator::Return(vec![Operand::Local(prev)]));
 
     mb.define_function(fid, &f).expect("define_function");
-    let out = mb.finish_dynamic().expect("finish_dynamic");
+    let out = finish_scion(mb);
 
     // Inspect the emitted wasm code section to verify local count is tiny (<= 6, not 201)!
     let mut local_count = 0u32;
-    for payload in wasmparser::Parser::new(0).parse_all(&out.bytes) {
+    for payload in wasmparser::Parser::new(0).parse_all(&out.wasm_bytes) {
         if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
             let reader = body.get_locals_reader().unwrap();
             for item in reader {
@@ -114,7 +120,7 @@ fn local_allocator_compacts_200_sequential_temporaries() {
 fn spill_slot_sharing_and_clean_in_slot_tracking() {
     let mut cfg = RuntimeConfig::new(test_layout());
     cfg.engine_stack_charge = false;
-    let mut mb = ModuleBuilder::new_dynamic(cfg, ModuleBases::default());
+    let mut mb = ModuleBuilder::new_scion(cfg);
     let rt_gc = mb.import_function("env", "baml_rt_gc", &[], &[]);
     let ov_fn = mb.import_function("env", "baml_rt_ov", &[], &[]);
     let fid = mb.declare_baml_function("share_and_clean", &[], &[ValType::I64, ValType::I64]);
@@ -201,46 +207,27 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
     );
 
     mb.define_function(fid, &f).expect("define");
-    let out = mb.finish_dynamic().expect("finish_dynamic");
-    assert_eq!(out.site_count, 3);
+    let out = finish_scion(mb);
 
-    // 1. Decode site table from the emitted Wasm data section and verify slot sharing:
+    // 1. Decode the site table and verify slot sharing:
     //    frame header (16B) + ONE shared Value slot (16B) = 32B across all 3 sites,
     //    all referencing the same Value slot offset.
-    let site_table_addr = out.seg_addrs[out.site_table_seg.index() as usize];
-    let mut site_bytes: Option<Vec<u8>> = None;
     let mut slot_store_count = 0usize;
-    for payload in wasmparser::Parser::new(0).parse_all(&out.bytes) {
-        match payload.expect("valid wasm") {
-            wasmparser::Payload::DataSection(reader) => {
-                for seg in reader {
-                    let seg = seg.expect("data segment");
-                    if let wasmparser::DataKind::Active { offset_expr, .. } = seg.kind {
-                        let mut ops = offset_expr.get_operators_reader();
-                        if let Ok(wasmparser::Operator::I32Const { value }) = ops.read()
-                            && value.cast_unsigned() == site_table_addr
-                        {
-                            site_bytes = Some(seg.data.to_vec());
-                        }
-                    }
+    for payload in wasmparser::Parser::new(0).parse_all(&out.wasm_bytes) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = payload.expect("valid wasm") {
+            let mut ops = body.get_operators_reader().expect("ops");
+            while !ops.eof() {
+                if let wasmparser::Operator::I64Store { memarg } = ops.read().expect("op")
+                    && (memarg.offset == 16 || memarg.offset == 24)
+                {
+                    slot_store_count += 1;
                 }
             }
-            wasmparser::Payload::CodeSectionEntry(body) => {
-                let mut ops = body.get_operators_reader().expect("ops");
-                while !ops.eof() {
-                    if let wasmparser::Operator::I64Store { memarg } = ops.read().expect("op")
-                        && (memarg.offset == 16 || memarg.offset == 24)
-                    {
-                        slot_store_count += 1;
-                    }
-                }
-            }
-            _ => {}
         }
     }
-    let raw = site_bytes.expect("site table data segment must be present");
-    assert_eq!(raw.len() % 4, 0);
-    let words: Vec<u32> = raw
+    assert_eq!(out.site_table.len() % 4, 0);
+    let words: Vec<u32> = out
+        .site_table
         .as_chunks::<4>()
         .0
         .iter()
@@ -497,8 +484,7 @@ fn relocatable_object_links_cleanly_with_real_rust_lld() {
 
 #[test]
 fn backedge_fuel_poll_pointing_to_loop_header_stays_reducible() {
-    let mut mb =
-        ModuleBuilder::new_dynamic(RuntimeConfig::new(test_layout()), ModuleBases::default());
+    let mut mb = ModuleBuilder::new_scion(RuntimeConfig::new(test_layout()));
     let rt_yield = mb.import_function("env", "baml_rt_yield", &[], &[]);
     let ov_fn = mb.import_function("env", "baml_rt_ov", &[], &[]);
     let fid = mb.declare_baml_function(
@@ -584,12 +570,12 @@ fn backedge_fuel_poll_pointing_to_loop_header_stays_reducible() {
     f.terminate(exit, Terminator::Return(vec![Operand::Local(acc)]));
 
     mb.define_function(fid, &f).expect("define sum_loop");
-    let out = mb.finish_dynamic().expect("finish_dynamic");
+    let out = finish_scion(mb);
 
     // Verify `sum_loop` has 1 clean wasm loop and ZERO `br_table` inside the loop!
     let mut loops = 0usize;
     let mut br_tables_inside_loop = 0usize;
-    for payload in wasmparser::Parser::new(0).parse_all(&out.bytes) {
+    for payload in wasmparser::Parser::new(0).parse_all(&out.wasm_bytes) {
         if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
             let mut ops = body.get_operators_reader().unwrap();
             let mut func_loops = 0usize;

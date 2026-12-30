@@ -137,10 +137,11 @@ pub enum Inst {
     FuncTableIndex(FuncId),
     /// Push the `OSWorker` address as `i32`.
     WorkerAddr,
-    /// Push the address of `segment + offset` as `i32` (relocated in `.o`,
-    /// constant in dynamic `.wasm`).
+    /// Push the address of `segment + offset` as `i32` (`.o` mode
+    /// only, relocated).
     DataAddr { segment: DataSegId, offset: u32 },
-    /// Push the address of a named data symbol + `offset` as `i32` (relocated in `.o`).
+    /// Push the address of a named data symbol + `offset` as `i32` (`.o` mode
+    /// only, relocated).
     DataSymAddr { symbol: String, offset: u32 },
     /// Push `my + offset` as `i32`.
     FrameAddr(u32),
@@ -154,7 +155,7 @@ pub enum Inst {
         id: IdIn<section::Data>,
         addend: u32,
     },
-    /// Push `site_id` (`i32.const` in `.o`/dynamic mode, or `env.__baml_site_base + id` in scion mode).
+    /// Push `site_id` (`i32.const` in `.o` mode, or `env.__baml_site_base + id` in scion mode).
     SiteId(u32),
     /// `return_call` (produced by the planner from [`Terminator::TailCall`]).
     ReturnCall(FuncId),

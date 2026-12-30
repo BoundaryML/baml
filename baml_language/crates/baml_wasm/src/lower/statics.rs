@@ -1,5 +1,4 @@
-//! Static data emission using relocatable [`DataSegId`] / [`DataReloc`] so BOTH
-//! Option A `.o` (linked by `wasm-ld`) and dynamic `.wasm` share one code path.
+//! Static data emission for the relocatable `.o`, using [`DataSegId`] / [`DataReloc`].
 //!
 //! Key properties:
 //! - 4-byte `FnPtr` entries in `__baml_static_fn_ptrs` (`R_WASM_TABLE_INDEX_I32`),
@@ -9,13 +8,12 @@
 //! - Real exported `BAML_PROGRAM` descriptor symbol (`no_strip: true`).
 
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
-use baml_mir_linker::PackageIdx;
 use baml_native_plan::{
     CompileRoots,
+    link_keys::link_keys,
     reach::{TypeKey, format_func_display_name, runtime_ty_to_type_key, template_to_type_key},
-    reloc::link_keys,
     static_meta::{
-        ClassHookFuncs, RuntimeTable, StaticMetadataPlan, prepare_static_metadata_relocated,
+        ClassHookFuncs, RuntimeTable, StaticMetadataPlan, prepare_static_metadata,
         prepare_static_metadata_with_surfaces,
     },
 };
@@ -38,8 +36,8 @@ use bex2_abi::{
     PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
     PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PD_DATA_BASE, PD_DATA_LEN, PD_EXPORT_TABLE_ADDR,
-    PD_FLAG_CAN_COMPILE, PD_FLAG_DYNAMIC, PD_FLAGS, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT,
-    PD_GLOBAL_BASE, PD_GLOBAL_COUNT, PD_GLOBAL_DEF_COUNT, PD_HOST_IMAGE_ADDR, PD_HOST_IMAGE_LEN,
+    PD_FLAG_CAN_COMPILE, PD_FLAGS, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_BASE,
+    PD_GLOBAL_COUNT, PD_GLOBAL_DEF_COUNT, PD_HOST_IMAGE_ADDR, PD_HOST_IMAGE_LEN,
     PD_INIT_TRAMPOLINE, PD_LINK_KEYS_ADDR, PD_LINK_KEYS_LEN, PD_PACK_DISPATCH_ADDR, PD_PACKAGE_ID,
     PD_SITE_BASE, PD_SITE_COUNT, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN,
     PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_TYPE_DEF_BASE, PD_TYPE_DEF_COUNT,
@@ -63,7 +61,7 @@ use rustc_hash::FxHashMap;
 use super::{CompileError, ModCx, PackMode, Target, stubs::Stubs, u32_of};
 use crate::{
     ir::{DataSegId, FuncId},
-    module::{DataReloc, ExportedDataSym},
+    module::{DataReloc, ExportedDataSym, OBJECT_SITE_BASE},
 };
 
 /// Segment ids of static data tables referenced by lowered code.
@@ -223,19 +221,11 @@ pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataP
             &bep092,
         )
     } else {
-        prepare_static_metadata_relocated(
-            cx.program,
-            cx.reach,
-            &stubs.trampolines,
-            &hooks,
-            &bep092,
-            &cx.reloc,
-        )
+        prepare_static_metadata(cx.program, cx.reach, &stubs.trampolines, &hooks, &bep092)
     }
 }
 
-/// Emits all static data segments and the `BAML_PROGRAM` descriptor; returns the
-/// descriptor's [`DataSegId`].
+/// Emits all static data segments and the `BAML_PROGRAM` descriptor.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn emit_statics(
     cx: &mut ModCx<'_>,
@@ -243,7 +233,7 @@ pub(crate) fn emit_statics(
     pack: Option<&PackMode>,
     plan: &StaticMetadataPlan<FuncId>,
     stubs: &Stubs,
-) -> Result<DataSegId, CompileError> {
+) -> Result<(), CompileError> {
     let mut pool = BytesPool::default();
 
     let meta_seg = cx.mb.add_data_segment(
@@ -378,14 +368,8 @@ pub(crate) fn emit_statics(
         cx.statics.raw_bytes.push(seg);
     }
 
-    let no_roots = CompileRoots::default();
-    let export_roots = if matches!(cx.target, Target::Dynamic(_)) {
-        &no_roots
-    } else {
-        roots
-    };
     let (exported_count, export_table_seg, patches) =
-        emit_export_table(cx, &mut pool, export_roots, stubs);
+        emit_export_table(cx, &mut pool, roots, stubs);
 
     let mut t = StructWriter::new(STATIC_TABLES_SIZE);
     let st = &cx.statics;
@@ -463,7 +447,7 @@ pub(crate) fn emit_statics(
 
     let pack_seg = emit_pack_dispatch(cx, &mut pool, pack, exported_count)?;
 
-    // Build `BAML_PROGRAM` descriptor (v1 for plain static, v2 for dynamic / runtime-compile).
+    // Build `BAML_PROGRAM` descriptor (v1 for plain static, v2 for runtime-compile hosts).
     let is_v2 = !matches!(cx.target, Target::Static);
     let num_words = if is_v2 {
         PROGRAM_DESCRIPTOR_V2_WORDS
@@ -471,7 +455,6 @@ pub(crate) fn emit_statics(
         PROGRAM_DESCRIPTOR_WORDS
     };
     let mut dw = StructWriter::new(num_words * 4);
-    let bases = cx.mb.bases();
 
     dw.u32(
         PD_VERSION * 4,
@@ -491,7 +474,7 @@ pub(crate) fn emit_statics(
     dw.relocs.push(DataReloc::SiteTableAddr {
         at: u32_of(PD_SITE_TABLE_ADDR * 4),
     });
-    dw.u32(PD_SITE_BASE * 4, bases.site_base);
+    dw.u32(PD_SITE_BASE * 4, OBJECT_SITE_BASE);
     dw.relocs.push(DataReloc::SiteCount {
         at: u32_of(PD_SITE_COUNT * 4),
     });
@@ -501,21 +484,18 @@ pub(crate) fn emit_statics(
     dw.data_addr_u32(PD_EXPORT_TABLE_ADDR * 4, export_table_seg, 0);
     dw.data_addr_u32(PD_PACK_DISPATCH_ADDR * 4, pack_seg, 0);
     dw.u32(PD_GLOBAL_COUNT * 4, u32_of(cx.program.globals.len()));
-    dw.u32(PD_DATA_BASE * 4, bases.data_base);
-    dw.relocs.push(DataReloc::DataLen {
-        at: u32_of(PD_DATA_LEN * 4),
-    });
-    dw.u32(PD_TABLE_BASE * 4, bases.table_base);
-    dw.relocs.push(DataReloc::TableLen {
-        at: u32_of(PD_TABLE_LEN * 4),
-    });
+    // `wasm-ld` places the data and the table, so these words say nothing about them.
+    dw.u32(PD_DATA_BASE * 4, 0);
+    dw.u32(PD_DATA_LEN * 4, 0);
+    dw.u32(PD_TABLE_BASE * 4, 1);
+    dw.u32(PD_TABLE_LEN * 4, 0);
 
-    if is_v2 {
-        fill_descriptor_v2(cx, plan, &mut dw);
+    if let Target::StaticWithImage(image) = cx.target {
+        fill_descriptor_v2(cx, plan, image, &mut dw);
     }
 
     let desc_size = u32_of(dw.buf.len());
-    let desc_seg = cx.mb.add_data_segment(
+    cx.mb.add_data_segment(
         ".rodata.BAML_PROGRAM",
         8,
         dw.buf,
@@ -527,49 +507,25 @@ pub(crate) fn emit_statics(
             no_strip: true,
         }],
     );
-    Ok(desc_seg)
+    Ok(())
 }
 
 fn fill_descriptor_v2(
     cx: &mut ModCx<'_>,
     plan: &StaticMetadataPlan<FuncId>,
+    image: &[u8],
     dw: &mut StructWriter,
 ) {
     let program = cx.program;
-    let type_index_count = u32_of(cx.reach.static_types.len());
-    let (defines, image) = match cx.target {
-        Target::Static => return,
-        Target::StaticWithImage(image) => {
-            dw.u32(PD_FLAGS * 4, PD_FLAG_CAN_COMPILE);
-            dw.u32(PD_PACKAGE_ID * 4, cx.reloc.package(program.root_package));
-            dw.u32(PD_TYPE_DEF_BASE * 4, 0);
-            dw.u32(PD_TYPE_DEF_COUNT * 4, u32_of(program.type_defs.len()));
-            dw.u32(PD_GLOBAL_BASE * 4, 0);
-            dw.u32(PD_GLOBAL_DEF_COUNT * 4, u32_of(program.globals.len()));
-            let all: Vec<PackageIdx> = program.packages.iter().map(|p| p.idx).collect();
-            (all, Some(image.clone()))
-        }
-        Target::Dynamic(spec) => {
-            dw.u32(PD_FLAGS * 4, PD_FLAG_DYNAMIC);
-            dw.u32(PD_PACKAGE_ID * 4, cx.reloc.package(spec.package));
-            dw.u32(PD_TYPE_DEF_BASE * 4, spec.type_def_base);
-            dw.u32(PD_TYPE_DEF_COUNT * 4, spec.type_def_count);
-            dw.u32(PD_GLOBAL_BASE * 4, spec.global_base);
-            dw.u32(PD_GLOBAL_DEF_COUNT * 4, spec.global_count);
-            let used = (0..program.globals.len())
-                .map(|g| cx.reloc.global_slot(baml_bcu::GlobalId::new(u32_of(g))) + 1)
-                .max()
-                .unwrap_or(0);
-            dw.u32(
-                PD_GLOBAL_COUNT * 4,
-                u32_of(used).max(spec.global_base + spec.global_count),
-            );
-            (vec![spec.package], None)
-        }
-    };
-    dw.u32(PD_TYPE_INDEX_BASE * 4, cx.reloc.type_index_base);
-    dw.u32(PD_TYPE_INDEX_COUNT * 4, type_index_count);
-    let keys = link_keys(program, cx.reach, plan, &cx.reloc, &defines);
+    dw.u32(PD_FLAGS * 4, PD_FLAG_CAN_COMPILE);
+    dw.u32(PD_PACKAGE_ID * 4, program.root_package.raw());
+    dw.u32(PD_TYPE_DEF_BASE * 4, 0);
+    dw.u32(PD_TYPE_DEF_COUNT * 4, u32_of(program.type_defs.len()));
+    dw.u32(PD_GLOBAL_BASE * 4, 0);
+    dw.u32(PD_GLOBAL_DEF_COUNT * 4, u32_of(program.globals.len()));
+    dw.u32(PD_TYPE_INDEX_BASE * 4, 0);
+    dw.u32(PD_TYPE_INDEX_COUNT * 4, u32_of(cx.reach.static_types.len()));
+    let keys = link_keys(program, cx.reach, plan);
     let key_bytes = borsh::to_vec(&keys).expect("link keys serialize");
     let key_len = u32_of(key_bytes.len());
     let key_seg = cx.mb.add_data_segment(
@@ -581,18 +537,15 @@ fn fill_descriptor_v2(
     );
     dw.data_addr_u32(PD_LINK_KEYS_ADDR * 4, key_seg, 0);
     dw.u32(PD_LINK_KEYS_LEN * 4, key_len);
-    if let Some(image) = image {
-        let img_len = u32_of(image.len());
-        let img_seg = cx.mb.add_data_segment(
-            ".rodata.__baml_host_image",
-            8,
-            image,
-            Vec::new(),
-            Vec::new(),
-        );
-        dw.data_addr_u32(PD_HOST_IMAGE_ADDR * 4, img_seg, 0);
-        dw.u32(PD_HOST_IMAGE_LEN * 4, img_len);
-    }
+    let img_seg = cx.mb.add_data_segment(
+        ".rodata.__baml_host_image",
+        8,
+        image.to_vec(),
+        Vec::new(),
+        Vec::new(),
+    );
+    dw.data_addr_u32(PD_HOST_IMAGE_ADDR * 4, img_seg, 0);
+    dw.u32(PD_HOST_IMAGE_LEN * 4, u32_of(image.len()));
 }
 
 /// Writes the export table. Returns `(exported_func_count, export_table_seg, patches)`
@@ -743,10 +696,7 @@ fn emit_export_table(
                 base + EXPORTED_GLOBAL_NAME_LEN_OFFSET,
                 lg.name.as_str(),
             );
-            gw.usize(
-                base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET,
-                cx.reloc.global_slot(gid),
-            );
+            gw.usize(base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, gid.as_usize());
             let k = runtime_ty_to_type_key(&lg.ty);
             rel.push((base + EXPORTED_GLOBAL_TY_OFFSET, type_idx(&k)));
         }

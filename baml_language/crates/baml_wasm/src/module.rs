@@ -1,7 +1,7 @@
 //! Dual WebAssembly module builder supporting BOTH:
 //! 1. **Relocatable `.o` output** (`finish_object`) consumed by `wasm-ld`
 //!    (`--gc-sections`) for Option A AOT static linking.
-//! 2. **Single-pass dynamic `.wasm` output** (`finish_dynamic`) for Layer 8
+//! 2. **Position-independent scion `.wasm` output** (`finish_scion`) for
 //!    `reflect.Package.compile` runtime module loading.
 //!
 //! Imports and defined functions may be declared in any order; `FuncId`s are
@@ -10,14 +10,13 @@
 
 use rustc_hash::FxHashMap;
 use wasm_encoder::{
-    CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind,
-    ExportSection, Function as WasmFunction, FunctionSection, GlobalType, ImportSection,
-    Instruction, MemoryType, Module, NameMap, NameSection, RefType, TableType, TypeSection,
-    ValType,
+    CodeSection, ConstExpr, ElementSection, Elements, EntityType, Function as WasmFunction,
+    FunctionSection, GlobalType, ImportSection, Instruction, MemoryType, Module, NameMap,
+    NameSection, RefType, TableType, TypeSection, ValType,
 };
 
 use crate::{
-    config::{ModuleBases, RuntimeConfig, WorkerAddr},
+    config::{RuntimeConfig, WorkerAddr},
     error::EmitError,
     ir::{DataSegId, FuncId, Function, Inst, ParamKind, TypeId},
     obj::{ObjectInput, encode_object},
@@ -48,10 +47,6 @@ pub enum DataReloc {
     SiteTableAddr { at: u32 },
     /// Patch a 4-byte `u32` at `at` with the final site count.
     SiteCount { at: u32 },
-    /// Patch a 4-byte `u32` at `at` with `data_len` (dynamic mode; `0` in `.o` mode).
-    DataLen { at: u32 },
-    /// Patch a 4-byte `u32` at `at` with `table_len` (dynamic mode; `0` in `.o` mode).
-    TableLen { at: u32 },
 }
 
 /// An exported data symbol defined inside a `DataSegment`.
@@ -100,17 +95,6 @@ enum FuncEntry {
     },
 }
 
-/// Result of finishing a dynamic `.wasm` module.
-#[derive(Clone, Debug)]
-pub struct DynamicModuleOutput {
-    pub bytes: Vec<u8>,
-    pub data_len: u32,
-    pub table_len: u32,
-    pub site_count: u32,
-    pub site_table_seg: DataSegId,
-    pub seg_addrs: Vec<u32>,
-}
-
 /// Result of finishing a relocatable scion `.wasm` module (base-global mode).
 #[derive(Clone, Debug)]
 pub struct ScionWasmOutput {
@@ -127,22 +111,19 @@ pub struct ObjectOutput {
     pub defined_functions: usize,
 }
 
-/// Builds a WebAssembly module (either relocatable `.o` or dynamic `.wasm`).
 /// Function symbol export entry recorded by [`ModuleBuilder`].
 #[derive(Debug, Clone)]
 pub(crate) struct FuncExport {
     pub(crate) name: String,
-    /// When `true`, marks the symbol as a public Wasm export (`WASM_SYM_EXPORTED`
-    /// in `.o` mode, export section entry in dynamic mode). When `false`, emits
+    /// When `true`, marks the symbol as a public Wasm export (`WASM_SYM_EXPORTED`). When `false`, emits
     /// a linker-only non-stripped symbol (`WASM_SYM_NO_STRIP`) without adding it
     /// to the final Wasm export section.
     pub(crate) public_export: bool,
 }
 
+/// Builds a WebAssembly module (either relocatable `.o` or scion `.wasm`).
 pub struct ModuleBuilder {
     config: RuntimeConfig,
-    /// `Some(bases)` for fixed-base dynamic `.wasm` mode; `None` for `.o` or scion mode.
-    dynamic_bases: Option<ModuleBases>,
     /// `true` when building a position-independent scion `.wasm` module whose
     /// arena/table/site bases are supplied via imported immutable `i32` globals.
     scion_mode: bool,
@@ -156,8 +137,6 @@ pub struct ModuleBuilder {
     func_results: Vec<usize>,
     import_map: FxHashMap<(String, String), FuncId>,
     exported_funcs: FxHashMap<FuncId, FuncExport>,
-    /// Exported immutable `i32` globals pointing at data segments (dynamic mode).
-    exported_data_globals: Vec<(String, DataSegId)>,
     segments: Vec<DataSegment>,
     sites: Vec<SiteEntry>,
     site_debug_chains: Vec<u32>,
@@ -167,39 +146,26 @@ pub struct ModuleBuilder {
     deferred_error: Option<EmitError>,
 }
 
+/// The first site id of a relocatable `.o` module.
+pub(crate) const OBJECT_SITE_BASE: u32 = 1;
+
 impl ModuleBuilder {
     /// Starts a builder for Option A relocatable `.o` output.
     pub fn new_object(config: RuntimeConfig) -> Self {
-        Self::new_inner(config, None, false)
-    }
-
-    /// Starts a builder for single-pass dynamic `.wasm` output with fixed bases.
-    pub fn new_dynamic(config: RuntimeConfig, bases: ModuleBases) -> Self {
-        assert!(bases.table_base >= 1, "table_base must be >= 1");
-        assert!(bases.site_base >= 1, "site_base must be >= 1");
-        Self::new_inner(config, Some(bases), false)
+        Self::new_inner(config, false)
     }
 
     /// Starts a builder for a relocatable base-global scion `.wasm` module
     /// (zero Wasm `DataSection`; arena/table/site bases imported as immutable
     /// `i32` globals `env.__baml_{ro,data,table,site}_base`).
     pub fn new_scion(config: RuntimeConfig) -> Self {
-        Self::new_inner(config, None, true)
+        Self::new_inner(config, true)
     }
 
-    fn new_inner(
-        config: RuntimeConfig,
-        dynamic_bases: Option<ModuleBases>,
-        scion_mode: bool,
-    ) -> Self {
-        let next_site_id = if scion_mode {
-            0
-        } else {
-            dynamic_bases.map_or(1, |b| b.site_base)
-        };
+    fn new_inner(config: RuntimeConfig, scion_mode: bool) -> Self {
+        let next_site_id = if scion_mode { 0 } else { OBJECT_SITE_BASE };
         Self {
             config,
-            dynamic_bases,
             scion_mode,
             types: Vec::new(),
             type_map: FxHashMap::default(),
@@ -208,7 +174,6 @@ impl ModuleBuilder {
             func_results: Vec::new(),
             import_map: FxHashMap::default(),
             exported_funcs: FxHashMap::default(),
-            exported_data_globals: Vec::new(),
             segments: Vec::new(),
             sites: Vec::new(),
             site_debug_chains: Vec::new(),
@@ -221,10 +186,6 @@ impl ModuleBuilder {
 
     pub fn config(&self) -> &RuntimeConfig {
         &self.config
-    }
-
-    pub fn is_object_mode(&self) -> bool {
-        self.dynamic_bases.is_none() && !self.scion_mode
     }
 
     /// Reserves a 0-based local slot in this scion module's indirect function
@@ -256,7 +217,7 @@ impl ModuleBuilder {
     /// Reusing an existing `(module, name)` with the exact same signature
     /// returns its existing [`FuncId`]. Calling again with a different
     /// parameter or result signature records a signature-conflict error that
-    /// `finish_object` / `finish_dynamic` will return.
+    /// `finish_object` / `finish_scion` will return.
     pub fn import_function(
         &mut self,
         module: &str,
@@ -363,8 +324,7 @@ impl ModuleBuilder {
         }
     }
 
-    /// Exports a defined function publicly under `export_name` (`WASM_SYM_EXPORTED`
-    /// in `.o` mode and an entry in the Wasm export section in dynamic mode).
+    /// Exports a defined function publicly under `export_name` (`WASM_SYM_EXPORTED`).
     pub fn export_function(&mut self, func: FuncId, export_name: &str) {
         self.exported_funcs.insert(
             func,
@@ -387,17 +347,6 @@ impl ModuleBuilder {
                 public_export: false,
             },
         );
-    }
-
-    /// Exports an immutable `i32` global holding the address of `seg` (used in
-    /// dynamic `.wasm` mode for `BAML_PROGRAM`; in `.o` mode, use `ExportedDataSym`).
-    pub fn export_data_global(&mut self, name: &str, seg: DataSegId) {
-        self.exported_data_globals.push((name.to_string(), seg));
-    }
-
-    /// Returns the dynamic `ModuleBases` if in dynamic mode, or default bases (`0, 1, 1`) in `.o` mode.
-    pub fn bases(&self) -> ModuleBases {
-        self.dynamic_bases.unwrap_or_default()
     }
 
     /// Adds a static data segment and returns its [`DataSegId`].
@@ -434,21 +383,6 @@ impl ModuleBuilder {
         }
         s.relocs.extend(relocs);
         s.exported_symbols.extend(exported_symbols);
-    }
-
-    /// Reserves a dynamic table slot for `func` (used only in dynamic mode).
-    fn dynamic_table_index(&mut self, func: FuncId) -> Result<u32, EmitError> {
-        if let Some(&idx) = self.table_slots.get(&func) {
-            return Ok(idx);
-        }
-        let base = self.dynamic_bases.map_or(1, |b| b.table_base);
-        let idx = base
-            .checked_add(to_u32(self.table_funcs.len()))
-            .filter(|i| i.checked_add(1).is_some())
-            .ok_or_else(|| EmitError::Module("dynamic function table index overflow".into()))?;
-        self.table_slots.insert(func, idx);
-        self.table_funcs.push(func);
-        Ok(idx)
     }
 
     /// Plans, compacts, GC-verifies, and structures `func` into its pre-declared `FuncId`,
@@ -489,40 +423,19 @@ impl ModuleBuilder {
         }
 
         // Snapshot builder state so a failed plan/structure attempt leaves no
-        // dangling resume thunk declaration or reserved dynamic table slot.
+        // dangling resume thunk declaration.
         let saved_funcs_len = self.funcs.len();
-        let saved_table_len = self.table_funcs.len();
 
         // Reserve a resume thunk if this function has any suspendable safepoint.
-        let (thunk_func, thunk_table_index) = if needs_resume_thunk(func) {
+        let thunk_func = needs_resume_thunk(func).then(|| {
             let thunk_name = format!("{}__resume", func.name());
-            let tf = self.declare_function(&thunk_name, &[ValType::I32], &[]);
-            let tbl_idx = if self.dynamic_bases.is_some() {
-                match self.dynamic_table_index(tf) {
-                    Ok(idx) => idx,
-                    Err(e) => {
-                        self.funcs.truncate(saved_funcs_len);
-                        self.func_is_import.truncate(saved_funcs_len);
-                        self.func_results.truncate(saved_funcs_len);
-                        return Err(e);
-                    }
-                }
-            } else {
-                0
-            };
-            (Some(tf), tbl_idx)
-        } else {
-            (None, 0)
-        };
+            self.declare_function(&thunk_name, &[ValType::I32], &[])
+        });
 
         let rollback_thunk = |this: &mut Self| {
             this.funcs.truncate(saved_funcs_len);
             this.func_is_import.truncate(saved_funcs_len);
             this.func_results.truncate(saved_funcs_len);
-            if let Some(tf) = thunk_func {
-                this.table_slots.remove(&tf);
-                this.table_funcs.truncate(saved_table_len);
-            }
         };
 
         let ctx = PlanCtx {
@@ -530,7 +443,6 @@ impl ModuleBuilder {
             func_is_import: &self.func_is_import,
             func_results: &self.func_results,
             first_site_id: self.next_site_id,
-            thunk_table_index,
             thunk_func,
         };
         let mut pf = match plan(func, &ctx) {
@@ -586,16 +498,12 @@ impl ModuleBuilder {
     }
 
     /// Encodes the accumulated site table into a new data segment and returns its [`DataSegId`].
-    pub fn emit_site_table_segment(&mut self) -> (DataSegId, u32) {
+    fn emit_site_table_segment(&mut self) -> (DataSegId, u32) {
         let (bytes, relocs) = encode_site_table_with_relocs(&self.sites);
-        let data_relocs: Vec<DataReloc> = if self.dynamic_bases.is_none() {
-            relocs
-                .into_iter()
-                .map(|(at, func)| DataReloc::FuncTableIndex { at, func })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let data_relocs = relocs
+            .into_iter()
+            .map(|(at, func)| DataReloc::FuncTableIndex { at, func })
+            .collect();
         let seg = self.add_data_segment(
             ".rodata.__baml_site_table",
             4,
@@ -604,17 +512,6 @@ impl ModuleBuilder {
             Vec::new(),
         );
         (seg, to_u32(self.sites.len()))
-    }
-
-    pub fn site_count(&self) -> u32 {
-        to_u32(self.sites.len())
-    }
-
-    pub fn defined_function_count(&self) -> usize {
-        self.funcs
-            .iter()
-            .filter(|f| matches!(f, FuncEntry::Defined { .. }))
-            .count()
     }
 
     /// Reorders `funcs` into `[imports..., defined...]` and rewrites all `FuncId`
@@ -727,9 +624,7 @@ impl ModuleBuilder {
                     | DataReloc::DataSymAddr { at, .. }
                     | DataReloc::FuncTableIndex { at, .. }
                     | DataReloc::SiteTableAddr { at }
-                    | DataReloc::SiteCount { at }
-                    | DataReloc::DataLen { at }
-                    | DataReloc::TableLen { at } => *at as usize,
+                    | DataReloc::SiteCount { at } => *at as usize,
                 };
                 if at.checked_add(4).is_none_or(|end| end > len) {
                     return Err(EmitError::Module(format!(
@@ -760,14 +655,14 @@ impl ModuleBuilder {
         if let Some(err) = self.deferred_error.take() {
             return Err(err);
         }
-        if self.dynamic_bases.is_some() {
+        if self.scion_mode {
             return Err(EmitError::Module(
-                "cannot finish a dynamic-mode builder as a relocatable object".into(),
+                "cannot finish a scion-mode builder as a relocatable object".into(),
             ));
         }
         self.validate_segments()?;
         let (site_table_seg, site_count) = self.emit_site_table_segment();
-        // Resolve meta relocations (`SiteTableAddr`, `SiteCount`, `DataLen`, `TableLen`) in `.o` mode.
+        // Resolve meta relocations (`SiteTableAddr`, `SiteCount`) in `.o` mode.
         for seg in &mut self.segments {
             let mut kept = Vec::with_capacity(seg.relocs.len());
             for r in std::mem::take(&mut seg.relocs) {
@@ -787,11 +682,6 @@ impl ModuleBuilder {
                     DataReloc::SiteCount { at } => {
                         let a = at as usize;
                         seg.bytes[a..a + 4].copy_from_slice(&site_count.to_le_bytes());
-                    }
-                    DataReloc::DataLen { at } | DataReloc::TableLen { at } => {
-                        // Explicitly zeroed in `.o` mode (wasm-ld manages linear memory & table).
-                        let a = at as usize;
-                        seg.bytes[a..a + 4].copy_from_slice(&0u32.to_le_bytes());
                     }
                     other => kept.push(other),
                 }
@@ -819,382 +709,6 @@ impl ModuleBuilder {
             bytes,
             site_count,
             defined_functions,
-        })
-    }
-
-    /// Finishes as a standalone single-pass dynamic `.wasm` module.
-    #[allow(clippy::too_many_lines)]
-    pub fn finish_dynamic(mut self) -> Result<DynamicModuleOutput, EmitError> {
-        if let Some(err) = self.deferred_error.take() {
-            return Err(err);
-        }
-        let bases = self
-            .dynamic_bases
-            .ok_or_else(|| EmitError::Module("builder was not created in dynamic mode".into()))?;
-        self.validate_segments()?;
-        let (site_table_seg, site_count) = self.emit_site_table_segment();
-
-        let (imports, defined, exported_funcs, mut func_to_slot, mut table_funcs) =
-            Self::finalize_func_order(
-                self.funcs,
-                self.exported_funcs,
-                &mut self.segments,
-                &mut self.sites,
-                self.table_slots,
-                self.table_funcs,
-            )?;
-
-        // 1. Lay out all data segments sequentially from `bases.data_base`.
-        //    When `bases.data_base == 0`, reserve 8 bytes of leading padding so
-        //    no static segment (especially static metadata) ever lands at null
-        //    address `0` (which the runtime treats as absent/uninitialized).
-        let mut cursor = if bases.data_base == 0 {
-            8
-        } else {
-            bases.data_base
-        };
-        let mut seg_addrs = Vec::with_capacity(self.segments.len());
-        let mut sym_addrs: FxHashMap<String, u32> = FxHashMap::default();
-        for seg in &self.segments {
-            let align = seg.align.max(1);
-            if !align.is_power_of_two() {
-                return Err(EmitError::Module(format!(
-                    "data segment `{}` alignment {align} is not a power of two",
-                    seg.name
-                )));
-            }
-            cursor = cursor
-                .checked_next_multiple_of(align)
-                .ok_or_else(|| EmitError::Module("data segment alignment exceeds 4 GiB".into()))?;
-            let addr = cursor;
-            seg_addrs.push(addr);
-            for sym in &seg.exported_symbols {
-                let sym_addr = addr.checked_add(sym.offset).ok_or_else(|| {
-                    EmitError::Module(format!(
-                        "exported data symbol `{}` address overflow ({addr} + {})",
-                        sym.name, sym.offset
-                    ))
-                })?;
-                sym_addrs.insert(sym.name.clone(), sym_addr);
-            }
-            cursor = cursor
-                .checked_add(to_u32(seg.bytes.len()))
-                .ok_or_else(|| EmitError::Module("data segments exceed 4 GiB".into()))?;
-        }
-        let data_len = cursor - bases.data_base;
-
-        // 2. Collect all functions referenced by `FuncTableIndex` in code or data.
-        let mut ensure_table_slot = |fid: FuncId| -> Result<u32, EmitError> {
-            if let Some(&idx) = func_to_slot.get(&fid) {
-                return Ok(idx);
-            }
-            let idx = bases
-                .table_base
-                .checked_add(to_u32(table_funcs.len()))
-                .filter(|i| i.checked_add(1).is_some())
-                .ok_or_else(|| EmitError::Module("dynamic function table index overflow".into()))?;
-            func_to_slot.insert(fid, idx);
-            table_funcs.push(fid);
-            Ok(idx)
-        };
-
-        for df in &defined {
-            for inst in &df.body {
-                if let Inst::FuncTableIndex(fid) = inst {
-                    ensure_table_slot(*fid)?;
-                }
-            }
-        }
-        for seg in &self.segments {
-            for r in &seg.relocs {
-                if let DataReloc::FuncTableIndex { func, .. } = r {
-                    ensure_table_slot(*func)?;
-                }
-            }
-        }
-
-        // 3. Patch all data segment relocations in-place.
-        let table_len = to_u32(table_funcs.len());
-        if table_len > 0 && bases.table_base.checked_add(table_len).is_none() {
-            return Err(EmitError::Module(
-                "dynamic function table range overflows u32".into(),
-            ));
-        }
-        for seg in &mut self.segments {
-            for r in &seg.relocs {
-                let (at, val) = match r {
-                    DataReloc::DataAddr { at, target, addend } => {
-                        let base = seg_addrs[target.index() as usize];
-                        let resolved = base.checked_add(*addend).ok_or_else(|| {
-                            EmitError::Module(format!(
-                                "dynamic data relocation overflow ({base} + {addend}) in segment `{}`",
-                                seg.name
-                            ))
-                        })?;
-                        (*at as usize, resolved)
-                    }
-                    DataReloc::DataSymAddr { at, symbol, addend } => {
-                        let base = *sym_addrs.get(symbol).ok_or_else(|| {
-                            EmitError::Module(format!(
-                                "unresolved data symbol `{symbol}` in dynamic module"
-                            ))
-                        })?;
-                        let resolved = base.checked_add(*addend).ok_or_else(|| {
-                            EmitError::Module(format!(
-                                "dynamic data symbol `{symbol}` relocation overflow ({base} + {addend})"
-                            ))
-                        })?;
-                        (*at as usize, resolved)
-                    }
-                    DataReloc::FuncTableIndex { at, func } => (*at as usize, func_to_slot[func]),
-                    DataReloc::SiteTableAddr { at } => {
-                        let addr = if site_count == 0 {
-                            0
-                        } else {
-                            seg_addrs[site_table_seg.index() as usize]
-                        };
-                        (*at as usize, addr)
-                    }
-                    DataReloc::SiteCount { at } => (*at as usize, site_count),
-                    DataReloc::DataLen { at } => (*at as usize, data_len),
-                    DataReloc::TableLen { at } => (*at as usize, table_len),
-                };
-                seg.bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
-            }
-        }
-
-        // 4. Emit standard wasm sections.
-        let mut module = Module::new();
-
-        let mut type_sec = TypeSection::new();
-        for (params, results) in &self.types {
-            type_sec
-                .ty()
-                .function(params.iter().copied(), results.iter().copied());
-        }
-        module.section(&type_sec);
-
-        let mut import_sec = ImportSection::new();
-        import_sec.import(
-            &self.config.memory_import.module,
-            &self.config.memory_import.name,
-            EntityType::Memory(MemoryType {
-                minimum: 0,
-                maximum: None,
-                memory64: false,
-                shared: false,
-                page_size_log2: None,
-            }),
-        );
-        import_sec.import(
-            &self.config.table_import.module,
-            &self.config.table_import.name,
-            EntityType::Table(TableType {
-                element_type: RefType::FUNCREF,
-                minimum: 0,
-                maximum: None,
-                table64: false,
-                shared: false,
-            }),
-        );
-        let worker_global_idx = match &self.config.worker {
-            WorkerAddr::ImportedGlobal(imp) => {
-                import_sec.import(
-                    &imp.module,
-                    &imp.name,
-                    EntityType::Global(GlobalType {
-                        val_type: ValType::I32,
-                        mutable: false,
-                        shared: false,
-                    }),
-                );
-                Some(0u32)
-            }
-            WorkerAddr::Constant(_) => None,
-            WorkerAddr::DataSymbol(_) => {
-                return Err(EmitError::Module(
-                    "dynamic mode requires WorkerAddr::ImportedGlobal or Constant".into(),
-                ));
-            }
-        };
-        for imp in &imports {
-            import_sec.import(&imp.module, &imp.name, EntityType::Function(imp.ty.index()));
-        }
-        module.section(&import_sec);
-
-        let mut func_sec = FunctionSection::new();
-        for df in &defined {
-            func_sec.function(df.ty.index());
-        }
-        module.section(&func_sec);
-
-        // Defined immutable `i32` globals for `exported_data_globals` (e.g. `BAML_PROGRAM`).
-        let first_defined_global = u32::from(worker_global_idx.is_some());
-        if !self.exported_data_globals.is_empty() {
-            let mut global_sec = wasm_encoder::GlobalSection::new();
-            for (_, seg) in &self.exported_data_globals {
-                let addr = seg_addrs[seg.index() as usize];
-                global_sec.global(
-                    GlobalType {
-                        val_type: ValType::I32,
-                        mutable: false,
-                        shared: false,
-                    },
-                    &ConstExpr::i32_const(addr.cast_signed()),
-                );
-            }
-            module.section(&global_sec);
-        }
-
-        if exported_funcs.values().any(|e| e.public_export)
-            || !self.exported_data_globals.is_empty()
-        {
-            let mut exports: Vec<(ExportKind, u32, &str)> = exported_funcs
-                .iter()
-                .filter(|(_, exp)| exp.public_export)
-                .map(|(fid, exp)| (ExportKind::Func, fid.index(), exp.name.as_str()))
-                .collect();
-            for (i, (name, _)) in self.exported_data_globals.iter().enumerate() {
-                exports.push((
-                    ExportKind::Global,
-                    first_defined_global + to_u32(i),
-                    name.as_str(),
-                ));
-            }
-            exports.sort_by_key(|(_, _, name)| *name);
-            let mut export_sec = ExportSection::new();
-            for (kind, idx, name) in exports {
-                export_sec.export(name, kind, idx);
-            }
-            module.section(&export_sec);
-        }
-
-        if !table_funcs.is_empty() {
-            let mut elem_sec = ElementSection::new();
-            let indices: Vec<u32> = table_funcs.iter().map(|f| f.index()).collect();
-            elem_sec.active(
-                Some(0),
-                &ConstExpr::i32_const(bases.table_base.cast_signed()),
-                Elements::Functions(indices.into()),
-            );
-            module.section(&elem_sec);
-        }
-
-        let mut code_sec = CodeSection::new();
-        for df in &defined {
-            let mut wf = WasmFunction::new_with_locals_types(df.extra_locals.iter().copied());
-            for inst in &df.body {
-                match inst {
-                    Inst::Wasm(w) => {
-                        wf.instruction(w);
-                    }
-                    Inst::Call(fid) => {
-                        wf.instruction(&Instruction::Call(fid.index()));
-                    }
-                    Inst::ReturnCall(fid) => {
-                        wf.instruction(&Instruction::ReturnCall(fid.index()));
-                    }
-                    Inst::CallIndirect(ty) => {
-                        wf.instruction(&Instruction::CallIndirect {
-                            type_index: ty.index(),
-                            table_index: 0,
-                        });
-                    }
-                    Inst::ReturnCallIndirect(ty) => {
-                        wf.instruction(&Instruction::ReturnCallIndirect {
-                            type_index: ty.index(),
-                            table_index: 0,
-                        });
-                    }
-                    Inst::FuncTableIndex(fid) => {
-                        wf.instruction(&Instruction::I32Const(func_to_slot[fid].cast_signed()));
-                    }
-                    Inst::WorkerAddr => match &self.config.worker {
-                        WorkerAddr::ImportedGlobal(_) => {
-                            wf.instruction(&Instruction::GlobalGet(
-                                worker_global_idx.expect("worker global imported"),
-                            ));
-                        }
-                        WorkerAddr::Constant(addr) => {
-                            wf.instruction(&Instruction::I32Const(addr.cast_signed()));
-                        }
-                        WorkerAddr::DataSymbol(_) => unreachable!(),
-                    },
-                    Inst::DataAddr { segment, offset } => {
-                        let base = seg_addrs[segment.index() as usize];
-                        let addr = base.checked_add(*offset).ok_or_else(|| {
-                            EmitError::Module(format!(
-                                "dynamic code DataAddr overflow ({base} + {offset})"
-                            ))
-                        })?;
-                        wf.instruction(&Instruction::I32Const(addr.cast_signed()));
-                    }
-                    Inst::DataSymAddr { symbol, offset } => {
-                        let base = *sym_addrs.get(symbol).ok_or_else(|| {
-                            EmitError::Module(format!("unresolved data symbol `{symbol}`"))
-                        })?;
-                        let addr = base.checked_add(*offset).ok_or_else(|| {
-                            EmitError::Module(format!(
-                                "dynamic code DataSymAddr `{symbol}` overflow ({base} + {offset})"
-                            ))
-                        })?;
-                        wf.instruction(&Instruction::I32Const(addr.cast_signed()));
-                    }
-                    Inst::SiteId(id) => {
-                        wf.instruction(&Instruction::I32Const(id.cast_signed()));
-                    }
-                    Inst::ArenaRoAddr { .. } | Inst::ArenaDataAddr { .. } => {
-                        return Err(EmitError::Module(
-                            "ArenaRoAddr/ArenaDataAddr are scion-mode only".into(),
-                        ));
-                    }
-                    Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
-                    Inst::KeepAlive(..) => unreachable!("KeepAlive lowered during planning"),
-                }
-            }
-            wf.instruction(&Instruction::End);
-            code_sec.function(&wf);
-        }
-        module.section(&code_sec);
-
-        if !self.segments.is_empty() {
-            let mut data_sec = DataSection::new();
-            for (seg, &addr) in self.segments.iter().zip(&seg_addrs) {
-                if !seg.bytes.is_empty() {
-                    data_sec.active(
-                        0,
-                        &ConstExpr::i32_const(addr.cast_signed()),
-                        seg.bytes.iter().copied(),
-                    );
-                }
-            }
-            module.section(&data_sec);
-        }
-
-        if self.config.emit_names {
-            let mut names = NameSection::new();
-            let mut func_names = NameMap::new();
-            for (i, imp) in imports.iter().enumerate() {
-                func_names.append(to_u32(i), &imp.name);
-            }
-            let num_imports = to_u32(imports.len());
-            for (i, df) in defined.iter().enumerate() {
-                func_names.append(num_imports + to_u32(i), &df.name);
-            }
-            names.functions(&func_names);
-            module.section(&names);
-        }
-
-        let bytes = module.finish();
-        validate_module(&bytes)?;
-
-        Ok(DynamicModuleOutput {
-            bytes,
-            data_len,
-            table_len,
-            site_count,
-            site_table_seg,
-            seg_addrs,
         })
     }
 
@@ -1313,10 +827,9 @@ impl ModuleBuilder {
                 next_global += 1;
                 Some(g)
             }
-            WorkerAddr::Constant(_) => None,
             WorkerAddr::DataSymbol(_) => {
                 return Err(EmitError::Module(
-                    "scion mode requires WorkerAddr::ImportedGlobal or Constant".into(),
+                    "scion mode requires WorkerAddr::ImportedGlobal".into(),
                 ));
             }
         };
@@ -1396,9 +909,6 @@ impl ModuleBuilder {
                             wf.instruction(&Instruction::GlobalGet(
                                 worker_global_idx.expect("worker global imported"),
                             ));
-                        }
-                        WorkerAddr::Constant(addr) => {
-                            wf.instruction(&Instruction::I32Const(addr.cast_signed()));
                         }
                         WorkerAddr::DataSymbol(_) => unreachable!(),
                     },

@@ -162,7 +162,7 @@ fn declare_stubs_inner(cx: &mut ModCx<'_>, scion: bool) -> Stubs {
                 self_kind: sk,
                 min_arity,
                 is_panic,
-                inst_hdr: instance_value_header(cx.reloc.type_def(tid), is_panic),
+                inst_hdr: instance_value_header(tid, is_panic),
             });
         }
     }

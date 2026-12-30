@@ -3,8 +3,8 @@
 //! Emits either:
 //! - a **relocatable `.o` object file** ([`compile_object`], [`compile_object_with_image`])
 //!   for Option A linking via `baml-lld -flavor wasm --gc-sections`, or
-//! - a **single-pass standalone dynamic `.wasm` module** ([`compile_dynamic`],
-//!   [`compile`]) for `reflect.Package.compile` and unit tests.
+//! - a **position-independent scion `.wasm` module** ([`compile_dynamic_scion`])
+//!   for `reflect.Package.compile`.
 
 mod calls;
 mod func;
@@ -19,11 +19,10 @@ mod values;
 use std::{cell::RefCell, collections::BTreeSet, convert::Infallible};
 
 use baml_bcu::{FuncId as MirFuncId, FuncKey, GlobalId, LocalTypeDecl, TypeDefId, mir::OptLevel};
-use baml_mir_linker::{LinkedMirProgram, PackageIdx};
+use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
     CompileRoots,
     reach::{CompiledFuncId, HookKind, ReachOptions, ReachableSet, seed_language_roots},
-    reloc::IdRelocation,
     runtime_imports::RtImport,
     scion_plan::{BakedScionArena, DynamicPackagePlan, bake_dynamic_package_arena},
 };
@@ -37,7 +36,7 @@ use rustc_hash::FxHashMap;
 use wasm_encoder::ValType;
 
 use crate::{
-    config::{ModuleBases, RuntimeConfig, WorkerLayout},
+    config::{RuntimeConfig, WorkerLayout},
     error::EmitError,
     ir::{FuncId, Function, FunctionAbi, Inst, Operand, ParamKind, Terminator, TypeId},
     module::ModuleBuilder,
@@ -122,19 +121,13 @@ pub struct ImportedFunction {
     pub results: Vec<wasm_encoder::ValType>,
 }
 
-/// Result of compiling MIR to WebAssembly (either relocatable `.o` or dynamic `.wasm`).
+/// Result of compiling MIR to a relocatable WebAssembly `.o`.
 #[derive(Debug, Clone)]
 pub struct WasmObject {
-    /// Encoded bytes (`.o` for [`compile_object`], `.wasm` for [`compile_dynamic`]/[`compile`]).
+    /// Encoded `.o` bytes.
     pub bytes: Vec<u8>,
-    /// Bytes of linear memory used from `data_base` (dynamic mode; 0 in `.o` mode).
-    pub data_len: u32,
-    /// Table slots used from `table_base` (dynamic mode; 0 in `.o` mode).
-    pub table_len: u32,
     /// Number of safepoint sites emitted.
     pub site_count: u32,
-    /// Absolute address of `BAML_PROGRAM` descriptor (dynamic mode; 0 in `.o` mode).
-    pub descriptor_addr: u32,
     /// Imported functions, in declaration order.
     pub imports: Vec<ImportedFunction>,
     /// Rust crates whose `rust` functions the program calls.
@@ -192,7 +185,6 @@ pub(crate) struct ModCx<'a> {
     pub(crate) may_suspend: Vec<bool>,
     pub(crate) recursive_scc: Vec<u32>,
     pub(crate) tramp_ty: TypeId,
-    pub(crate) reloc: IdRelocation,
     pub(crate) target: &'a Target,
     pub(crate) scion: Option<RefCell<ScionLowerState<'a>>>,
     pub(crate) debug: baml_native_plan::debug_info::DebugTableBuilder,
@@ -210,39 +202,11 @@ impl ModCx<'_> {
     }
 }
 
-/// A package compiled at run time, to load into a running program.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DynamicSpec {
-    pub reloc: IdRelocation,
-    pub package: PackageIdx,
-    pub type_def_base: u32,
-    pub type_def_count: u32,
-    pub global_base: u32,
-    pub global_count: u32,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Target {
     #[default]
     Static,
     StaticWithImage(Vec<u8>),
-    Dynamic(DynamicSpec),
-}
-
-impl Target {
-    pub(crate) const fn reloc(&self) -> Option<&IdRelocation> {
-        match self {
-            Self::Dynamic(d) => Some(&d.reloc),
-            _ => None,
-        }
-    }
-}
-
-/// Output mode: relocatable `.o` (Option A `wasm-ld`) vs dynamic `.wasm`.
-#[derive(Debug, Clone, Copy)]
-enum OutputMode {
-    Object,
-    Dynamic(ModuleBases),
 }
 
 /// Compiles a linked program to a **relocatable `.o` object file** for Option A
@@ -253,14 +217,7 @@ pub fn compile_object(
     pack: Option<&PackMode>,
     options: &CompileOptions,
 ) -> Result<WasmObject, CompileError> {
-    compile_impl(
-        program,
-        roots,
-        pack,
-        OutputMode::Object,
-        options,
-        &Target::Static,
-    )
+    compile_impl(program, roots, pack, options, &Target::Static)
 }
 
 /// [`compile_object`] for a program that can compile packages at run time via
@@ -276,44 +233,6 @@ pub fn compile_object_with_image(
         program,
         roots,
         pack,
-        OutputMode::Object,
-        options,
-        &Target::StaticWithImage(host_image),
-    )
-}
-
-/// Compiles a linked program to a standalone dynamic `.wasm` module (with fixed bases).
-pub fn compile(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack: Option<&PackMode>,
-    bases: ModuleBases,
-    options: &CompileOptions,
-) -> Result<WasmObject, CompileError> {
-    compile_impl(
-        program,
-        roots,
-        pack,
-        OutputMode::Dynamic(bases),
-        options,
-        &Target::Static,
-    )
-}
-
-/// [`compile`] with an embedded `host_image` for dynamic mode.
-pub fn compile_with_image(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack: Option<&PackMode>,
-    bases: ModuleBases,
-    options: &CompileOptions,
-    host_image: Vec<u8>,
-) -> Result<WasmObject, CompileError> {
-    compile_impl(
-        program,
-        roots,
-        pack,
-        OutputMode::Dynamic(bases),
         options,
         &Target::StaticWithImage(host_image),
     )
@@ -404,7 +323,6 @@ pub fn compile_dynamic_scion(
         may_suspend: analysis.may_suspend,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
-        reloc: IdRelocation::default(),
         target: &target,
         scion: None,
         debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
@@ -530,45 +448,13 @@ pub fn reachable_user_rust_crates(
     .collect()
 }
 
-/// Compiles a dynamic package for `reflect.Package.compile` (single-pass `.wasm`).
-pub fn compile_dynamic(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-    bases: ModuleBases,
-    options: &CompileOptions,
-    spec: DynamicSpec,
-) -> Result<WasmObject, CompileError> {
-    compile_impl(
-        program,
-        roots,
-        None,
-        OutputMode::Dynamic(bases),
-        options,
-        &Target::Dynamic(spec),
-    )
-}
-
 fn compile_impl(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
     pack: Option<&PackMode>,
-    mode: OutputMode,
     options: &CompileOptions,
     target: &Target,
 ) -> Result<WasmObject, CompileError> {
-    if let OutputMode::Dynamic(bases) = mode {
-        if bases.table_base == 0 {
-            return Err(CompileError::Emit(EmitError::Module(
-                "dynamic table_base must be >= 1".into(),
-            )));
-        }
-        if bases.site_base == 0 {
-            return Err(CompileError::Emit(EmitError::Module(
-                "dynamic site_base must be >= 1".into(),
-            )));
-        }
-    }
-
     // When compiling a host that enables `reflect.Package.compile`
     // (`StaticWithImage`), seed every built-in language-package declaration so
     // `program.o` emits all stdlib `__baml_class_*` / `__baml_enum_*` slots and
@@ -587,20 +473,13 @@ fn compile_impl(
         effective_roots,
         ReachOptions {
             runtime_compile_natives: true,
-            open_world: matches!(mode, OutputMode::Dynamic(_))
-                || matches!(target, Target::StaticWithImage(_)),
+            open_world: matches!(target, Target::StaticWithImage(_)),
         },
     );
 
-    let mut config = match mode {
-        OutputMode::Object => RuntimeConfig::for_object(worker_layout()),
-        OutputMode::Dynamic(_) => RuntimeConfig::new(worker_layout()),
-    };
+    let mut config = RuntimeConfig::for_object(worker_layout());
     config.emit_names = options.emit_names;
-    let mut mb = match mode {
-        OutputMode::Object => ModuleBuilder::new_object(config),
-        OutputMode::Dynamic(bases) => ModuleBuilder::new_dynamic(config, bases),
-    };
+    let mut mb = ModuleBuilder::new_object(config);
     let tramp_ty = mb.func_type(&stubs::TRAMPOLINE_PARAMS, &[]);
 
     let mut internal = Vec::with_capacity(reach.funcs.len());
@@ -624,7 +503,6 @@ fn compile_impl(
         may_suspend: analysis.may_suspend,
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
-        reloc: target.reloc().cloned().unwrap_or_default(),
         target,
         scion: None,
         debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
@@ -633,7 +511,7 @@ fn compile_impl(
     let stubs = stubs::declare_stubs(&mut cx);
     cx.trampolines.clone_from(&stubs.trampolines);
     let plan = statics::prepare_plan(&mut cx, &stubs);
-    let desc_seg = statics::emit_statics(&mut cx, roots, pack, &plan, &stubs)?;
+    statics::emit_statics(&mut cx, roots, pack, &plan, &stubs)?;
 
     for (i, spec) in reach.funcs.iter().enumerate() {
         let f = func::lower_function(&mut cx, spec)?;
@@ -641,9 +519,7 @@ fn compile_impl(
     }
     stubs::define_stubs(&mut cx, &stubs)?;
 
-    if matches!(mode, OutputMode::Object) {
-        emit_register_hooks(&mut cx, &stubs)?;
-    }
+    emit_register_hooks(&mut cx, &stubs)?;
 
     if options.export_functions {
         for (i, spec) in reach.funcs.iter().enumerate() {
@@ -659,46 +535,18 @@ fn compile_impl(
         Vec::new()
     };
 
-    match mode {
-        OutputMode::Object => {
-            let out = cx.mb.finish_object()?;
-            Ok(WasmObject {
-                bytes: out.bytes,
-                data_len: 0,
-                table_len: 0,
-                site_count: out.site_count,
-                descriptor_addr: 0,
-                imports,
-                needed_rust_crates: reach.needed_rust_crates.clone(),
-                needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
-                rust_fn_symbols,
-                functions: reach.funcs.len(),
-                defined_functions: out.defined_functions,
-                static_type_count,
-            })
-        }
-        OutputMode::Dynamic(_) => {
-            cx.mb
-                .export_data_global(bex2_abi::PROGRAM_DESCRIPTOR_EXPORT, desc_seg);
-            let defined_functions = cx.mb.defined_function_count();
-            let out = cx.mb.finish_dynamic()?;
-            let descriptor_addr = out.seg_addrs[desc_seg.index() as usize];
-            Ok(WasmObject {
-                bytes: out.bytes,
-                data_len: out.data_len,
-                table_len: out.table_len,
-                site_count: out.site_count,
-                descriptor_addr,
-                imports,
-                needed_rust_crates: reach.needed_rust_crates.clone(),
-                needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
-                rust_fn_symbols,
-                functions: reach.funcs.len(),
-                defined_functions,
-                static_type_count,
-            })
-        }
-    }
+    let out = cx.mb.finish_object()?;
+    Ok(WasmObject {
+        bytes: out.bytes,
+        site_count: out.site_count,
+        imports,
+        needed_rust_crates: reach.needed_rust_crates.clone(),
+        needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
+        rust_fn_symbols,
+        functions: reach.funcs.len(),
+        defined_functions: out.defined_functions,
+        static_type_count,
+    })
 }
 
 /// Returns `true` when the program requires the full resumable host-boundary

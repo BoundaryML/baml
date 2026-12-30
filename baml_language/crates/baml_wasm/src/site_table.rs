@@ -49,11 +49,12 @@ impl RefSlot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteEntry {
     pub frame_size: u32,
-    /// Absolute table index (dynamic `.wasm` mode), or `0` if non-suspendable
-    /// or waiting for an `R_WASM_TABLE_INDEX_I32` relocation in `.o` mode.
+    /// Index of the resume thunk in the function table, or `0` if there is none
+    /// or the word is patched later: by an `R_WASM_TABLE_INDEX_I32` relocation
+    /// in `.o` mode, by `ModuleBuilder::finish_scion` in scion mode.
     pub thunk_table_index: u32,
-    /// The resume thunk's `FuncId` (used by relocatable `.o` encoding to emit
-    /// an `R_WASM_TABLE_INDEX_I32` relocation on the `thunk_table_index` word).
+    /// The resume thunk's `FuncId`, which the `thunk_table_index` word is
+    /// patched with.
     pub thunk_func: Option<FuncId>,
     pub refs: Vec<RefSlot>,
 }

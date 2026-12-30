@@ -212,10 +212,9 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     // Pre-register worker data symbol if configured.
     let worker_data_sym = match &input.config.worker {
         WorkerAddr::DataSymbol(name) => Some(get_or_add_data_sym(name)?),
-        WorkerAddr::Constant(_) => None,
         WorkerAddr::ImportedGlobal(_) => {
             return Err(EmitError::Module(
-                "relocatable .o mode requires WorkerAddr::DataSymbol or Constant".into(),
+                "relocatable .o mode requires WorkerAddr::DataSymbol".into(),
             ));
         }
     };
@@ -416,10 +415,7 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
                             addend: None,
                         });
                     }
-                    DataReloc::SiteTableAddr { .. }
-                    | DataReloc::SiteCount { .. }
-                    | DataReloc::DataLen { .. }
-                    | DataReloc::TableLen { .. } => {
+                    DataReloc::SiteTableAddr { .. } | DataReloc::SiteCount { .. } => {
                         unreachable!("meta relocations resolved before encode_object");
                     }
                 }
@@ -554,9 +550,6 @@ fn encode_relocatable_inst(
                     index: sym,
                     addend: Some(0),
                 });
-            }
-            WorkerAddr::Constant(addr) => {
-                wasm_encoder::Encode::encode(&Instruction::I32Const(addr.cast_signed()), body);
             }
             WorkerAddr::ImportedGlobal(_) => unreachable!("rejected earlier"),
         },

@@ -1,26 +1,5 @@
-//! Inputs that depend on the target runtime or link mode: worker layout,
-//! import names, and (for dynamic modules) reserved bases.
-
-/// Absolute addresses and indices reserved for one dynamic program module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModuleBases {
-    /// First byte of linear memory reserved for this module's static data.
-    pub data_base: u32,
-    /// First table slot reserved for this module's functions (at least 1).
-    pub table_base: u32,
-    /// First site id reserved for this module (at least 1).
-    pub site_base: u32,
-}
-
-impl Default for ModuleBases {
-    fn default() -> Self {
-        Self {
-            data_base: 0,
-            table_base: 1,
-            site_base: 1,
-        }
-    }
-}
+//! Inputs that depend on the target runtime or link mode: worker layout and
+//! import names.
 
 /// A `(module, name)` import name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -44,10 +23,8 @@ pub enum WorkerAddr {
     /// Relocatable `.o` mode: an undefined data symbol resolved by `wasm-ld`
     /// (`R_WASM_MEMORY_ADDR_SLEB` on `BAML_WASM_WORKER`).
     DataSymbol(String),
-    /// Dynamic `.wasm` mode: an imported immutable `i32` global (`env.BAML_WASM_WORKER`).
+    /// Scion `.wasm` mode: an imported immutable `i32` global (`env.BAML_WASM_WORKER`).
     ImportedGlobal(ImportName),
-    /// Test / fixed-address mode: a constant address.
-    Constant(u32),
 }
 
 /// Byte offsets of the worker fields that compiled code touches.
@@ -81,7 +58,7 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    /// Default configuration for dynamic modules (`env.memory`,
+    /// Default configuration for scion modules (`env.memory`,
     /// `env.__indirect_function_table`, `env.BAML_WASM_WORKER` global).
     pub fn new(layout: WorkerLayout) -> Self {
         Self {
