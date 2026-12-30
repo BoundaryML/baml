@@ -810,6 +810,9 @@ enum TaggedTagIssue {
     NotAFunction,
     NotMarked,
     BadBodyParam,
+    /// A parameter after `body` has no default. A template passes only
+    /// `body`, so the call could not be made.
+    RequiredParam(usize),
 }
 
 /// What the lowering→inference ingestion does with a written `_` hole.
@@ -1645,6 +1648,9 @@ enum PendingDiag<'db> {
     },
     TagArgNotConstant {
         expr: ExprId,
+        /// The constant of a served package whose value the interface does
+        /// not carry, when that is the reason.
+        unread: Option<baml_type::DeclName>,
     },
 }
 
@@ -2579,10 +2585,15 @@ fn infer_body_impl<'db>(
                         ctx.infer_expr(arena, *expr_id, &Expectation::None);
                     }
                 }
-                if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
-                    ty.has_error()
-                }) {
-                    ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });
+                if let Err(crate::tags::NotConstant { unread }) =
+                    crate::tags::const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
+                        ty.has_error()
+                    })
+                {
+                    ctx.report(PendingDiag::TagArgNotConstant {
+                        expr: *expr_id,
+                        unread,
+                    });
                 }
             }
             ctx.check_tag_values(arena);
@@ -3848,6 +3859,17 @@ impl<'db> InferenceContext<'db> {
                                 });
                                 (Ty::error(), FxHashMap::default())
                             } else {
+                                let required = params.iter().skip(1).position(|param| {
+                                    param.mode == baml_type::FunctionParamMode::Required
+                                });
+                                if let Some(index) = required {
+                                    self.report(PendingDiag::TaggedTagInvalid {
+                                        at: *tag,
+                                        name: tag_name,
+                                        func,
+                                        kind: TaggedTagIssue::RequiredParam(index + 1),
+                                    });
+                                }
                                 let mut template_params = FxHashMap::default();
                                 if let Some(first) = params.first()
                                     && let InferTy::Function {
@@ -14917,6 +14939,23 @@ impl<'db> InferenceContext<'db> {
                                     "the first parameter must be `body: (...) -> baml.TaggedString`",
                                 ),
                             ),
+                            TaggedTagIssue::RequiredParam(index) => (
+                                TirTypeError::TaggedTagRequiredParam {
+                                    name,
+                                    param: func
+                                        .and_then(|func| {
+                                            callable_signature(self.db, func)
+                                                .params
+                                                .get(index)?
+                                                .name
+                                                .clone()
+                                        })
+                                        .unwrap_or_else(|| {
+                                            baml_type::Name::new(format!("#{}", index + 1))
+                                        }),
+                                },
+                                Some("every parameter after `body` must have a default"),
+                            ),
                         };
                         // A served package's tag has no location to point at.
                         let related = match (func, note) {
@@ -15933,9 +15972,9 @@ impl<'db> InferenceContext<'db> {
                         });
                         continue;
                     }
-                    PendingDiag::TagArgNotConstant { expr } => {
+                    PendingDiag::TagArgNotConstant { expr, unread } => {
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::TagArgNotConstant,
+                            error: TirTypeError::TagArgNotConstant { unread },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),

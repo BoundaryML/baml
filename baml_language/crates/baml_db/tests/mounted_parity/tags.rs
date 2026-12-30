@@ -147,6 +147,73 @@ function nested() -> string { app.greet`${app.closed`in ${name}`} ${times}` }
 }
 
 #[test]
+fn a_tag_leaves_the_parameters_after_its_body_to_their_defaults() {
+    let library = r#"
+class E { m: string }
+//baml:tagged_string
+function count(body: (name: string) -> baml.TaggedString throws never, n: int = 3) -> string throws never {
+    body("P").parts[0]
+}
+//baml:tagged_string
+function call(body: (name: string) -> baml.TaggedString throws never, cb: (() -> int)? = null) -> string throws never {
+    body("P").parts[0]
+}
+//baml:tagged_string
+function many(body: () -> baml.TaggedString, cb: (() -> int)? = null, n: int = 3, s: string = "s") -> int {
+    body(); n
+}
+//baml:tagged_string
+function raises(body: () -> baml.TaggedString throws E, cb: (() -> int)? = null) -> int { body(); 1 }
+//baml:tagged_string
+function takes(body: (f: () -> int throws never) -> baml.TaggedString, cb: (() -> int)? = null) -> string {
+    body(() -> int throws never { 1 }).parts[0]
+}
+//baml:tagged_string
+function needs(body: (name: string) -> baml.TaggedString throws never, n: int) -> string throws never { "x" }
+//baml:tagged_string
+function needs_cb(body: () -> baml.TaggedString, cb: () -> int, n: int = 1) -> int { body(); cb() }
+"#;
+    // The same tags declared by the consumer itself take the same road.
+    let own = library.replace("function ", "function own_");
+    let uses = |prefix: &str, function: &str| {
+        format!(
+            r#"
+function {function}a() -> string {{ {prefix}count`x ${{name}}` }}
+function {function}b() -> string {{ {prefix}call`x ${{name}}` }}
+function {function}c() -> int {{ {prefix}many`x ${{1}}` }}
+function {function}d() -> int {{ {prefix}raises`x` }}
+function {function}e() -> string {{ {prefix}takes`x ${{f()}}` }}
+"#
+        )
+    };
+    accepts(
+        library,
+        &format!("{own}{}{}", uses("app.", "m"), uses("own_", "o")),
+    );
+    refuses(
+        library,
+        &[
+            (&own, "", ""),
+            (
+                "function a() -> string { app.needs`x ${name}` }",
+                "E0001",
+                "parameter `n` has no default",
+            ),
+            (
+                "function b() -> int { app.needs_cb`x` }",
+                "E0001",
+                "parameter `cb` has no default",
+            ),
+            (
+                "function c() -> string { own_needs`x` }",
+                "E0001",
+                "parameter `n` has no default",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn the_standard_prompt_tags_work() {
     let library = "class Unused { x: int }";
     accepts(
@@ -428,8 +495,14 @@ fn a_tag_argument_is_never_an_unread_constant() {
     let consumer = "class A { @sap.Alias(name = app.NAME) x: int }";
     let shapes = shapes(library, consumer);
     assert!(shapes.source.errors.is_empty());
-    assert_eq!(shapes.mounted.errors, ["E0037"]);
-    assert_eq!(shapes.runtime.errors, ["E0037"]);
+    for report in [&shapes.mounted, &shapes.runtime] {
+        assert_eq!(report.errors, ["E0037"]);
+        let said = &report.diagnostics[0];
+        assert!(
+            said.contains("`app.NAME` cannot be used in a tag argument"),
+            "{said}"
+        );
+    }
     assert!(compile(library, consumer).is_err());
     accepts(
         library,

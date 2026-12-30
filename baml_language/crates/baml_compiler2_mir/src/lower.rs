@@ -6413,22 +6413,40 @@ impl<'db> LoweringContext<'_, 'db> {
         };
 
         // ── Body-lambda params + closure type from the tag's `body` param. ──
+        // The checker accepts only a tag whose frame is all effects of its
+        // callback parameters: a tag with type parameters of its own needs
+        // explicit arguments, which a template cannot write. No effect is
+        // kept for a template's closure, and every other parameter is
+        // omitted, so each slot is `never`.
         let frame = callable_generic_frame(self.db, tag_callee).params;
-        let Some(Tir2Ty::Function {
-            params: declared_params,
-            ret: declared_ret,
-            throws: declared_throws,
-        }) = baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
-            .params
+        if !frame
+            .iter()
+            .all(|param| baml_type::is_synthetic_effect_param(param.name()))
+        {
+            return Err(self.internal_error(
+                "a tagged-template tag with a type parameter the template does not determine",
+                expr_id,
+            ));
+        }
+        let frame_tys = vec![Tir2Ty::Never; frame.len()];
+        let declared =
+            &baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee).params;
+        let closure = declared
             .first()
-            .map(|param| &param.ty)
+            .map(|param| baml_type::substitute_params(&param.ty, &frame, &frame_tys));
+        let Some(
+            closure @ Tir2Ty::Function {
+                params: closure_params,
+                ..
+            },
+        ) = &closure
         else {
             return Err(self.internal_error(
                 "tagged-template tag has no function-typed `body` parameter",
                 expr_id,
             ));
         };
-        let body_params: Vec<(Name, RuntimeTy)> = declared_params
+        let body_params: Vec<(Name, RuntimeTy)> = closure_params
             .iter()
             .enumerate()
             .map(|(i, param)| {
@@ -6439,29 +6457,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 (name, self.runtime().convert(&param.ty))
             })
             .collect();
-        // The checker accepts only a tag whose frame is the effect of its
-        // `body` parameter (a tag with type parameters of its own needs
-        // explicit arguments, which a template cannot write). The checker
-        // keeps no effect for a template's closure, so that slot is `never`.
-        for param in frame.iter() {
-            if **declared_throws != Tir2Ty::TypeVar(param.clone()) {
-                return Err(self.internal_error(
-                    "a tagged-template tag with a type parameter the template does not determine",
-                    expr_id,
-                ));
-            }
-        }
-        let closure_throws = if frame.is_empty() {
-            (**declared_throws).clone()
-        } else {
-            Tir2Ty::Never
-        };
-        let closure_ty = self.runtime().convert(&Tir2Ty::Function {
-            params: declared_params.clone(),
-            ret: declared_ret.clone(),
-            throws: Box::new(closure_throws.clone()),
-        });
-        let frame_tys = vec![closure_throws; frame.len()];
+        let closure_ty = self.runtime().convert(closure);
 
         // ── Static segment layout (text + interp only) → fixed-array fast path
         //    (M4e.1a). `None` ⇒ a `${for}`/`${if}` block is present, so the
@@ -6473,10 +6469,17 @@ impl<'db> LoweringContext<'_, 'db> {
         let closure_op =
             self.build_tagged_body_closure(expr_id, body, &body_params, closure_ty, static_layout)?;
 
-        // ── Emit `tag(closure)` → dest. The result is the template's value. ──
+        // ── Emit `tag(closure)` → dest, every parameter after `body` left to
+        //    its default. The result is the template's value. ──
         let mut args = self.emit_frame_type_arg_ops(&frame_tys);
         let ntypeargs = args.len();
         args.push(closure_op);
+        args.extend(
+            declared
+                .iter()
+                .skip(1)
+                .map(|_| Operand::Constant(Constant::OmittedArg)),
+        );
         let tag_callee_id = self.interner.intern_func(tag_callee);
         let callee = Operand::Constant(Constant::Function(tag_callee_id));
         let target = self.builder.create_block();
