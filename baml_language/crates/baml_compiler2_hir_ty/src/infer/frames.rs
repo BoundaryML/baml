@@ -12,8 +12,11 @@ use baml_compiler2_hir::body::BodyOwnerId;
 use baml_type::interned::Ty;
 use rustc_hash::FxHashMap;
 
-use super::{Diverges, FileScopeId, InferenceContext, UnitSite, flow::LoopFrame};
-use crate::diagnostics::{LoopControlBarrier, ReturnContext};
+use super::{
+    Diverges, FileScopeId, InferenceContext, StmtId, UnitSite, flow::LoopFrame,
+    pending::PendingDiag,
+};
+use crate::diagnostics::{DiagnosticLocation, LoopControlBarrier, ReturnContext};
 
 /// One frame of control state; see the module doc.
 pub(super) struct ControlFrame {
@@ -93,26 +96,6 @@ pub(super) struct ReturnFrame {
     pub scoped_bindings_floor: usize,
 }
 
-/// Why a `break`/`continue` written at some point has no loop to take it:
-/// the innermost frame has no loop open, so the statement would leave the
-/// frame's construct instead.
-pub(super) enum LoopControlEscape {
-    /// A `defer` body (BEP-042) inside a loop.
-    Defer,
-    /// No loop at all, or a loop that cannot be left from inside the frame's
-    /// construct (a lambda body, a template interpolation).
-    OutsideLoop(LoopControlBarrier),
-}
-
-/// Why a `return` written at some point is rejected: it would leave a
-/// construct that is not a function body.
-pub(super) enum ReturnEscape {
-    /// A `defer` body (BEP-042).
-    Defer,
-    /// An expression context ([`ReturnContext`]).
-    Outside(ReturnContext),
-}
-
 /// A value a frame returns, with the implicit units it carries when the
 /// frame expects no type: they are judged against the frame's other values
 /// when it closes ([`InferenceContext::join_units`]).
@@ -122,7 +105,7 @@ pub(super) struct Returned {
     pub units: Vec<UnitSite>,
 }
 
-impl InferenceContext<'_> {
+impl<'db> InferenceContext<'db> {
     /// The innermost frame.
     pub(super) fn control_frame(&self) -> &ControlFrame {
         self.frames.last()
@@ -155,19 +138,12 @@ impl InferenceContext<'_> {
     }
 
     /// The metadata scope expression lookups key under right now: the
-    /// innermost callable frame's, down to the owner's.
+    /// innermost callable frame's that has one, down to the owner's.
     pub(super) fn current_scope(&self) -> Option<FileScopeId> {
-        self.frames
-            .iter()
-            .rev()
-            .find_map(|frame| match &frame.kind {
-                FrameKind::Callable {
-                    scope: Some(scope), ..
-                } => Some(*scope),
-                FrameKind::Callable { scope: None, .. }
-                | FrameKind::Defer
-                | FrameKind::Template { .. } => None,
-            })
+        self.frames.iter().rev().find_map(|frame| match frame.kind {
+            FrameKind::Callable { scope, .. } => scope,
+            FrameKind::Defer | FrameKind::Template { .. } => None,
+        })
     }
 
     /// The frame a `return` written here leaves: the innermost callable.
@@ -193,57 +169,79 @@ impl InferenceContext<'_> {
             .unwrap_or_else(|| unreachable!("the owner frame is a callable"))
     }
 
-    /// What a `return` written here would leave other than a function body.
+    /// Why the `return` at `at` is rejected, if it is: it would leave a
+    /// construct that is not a function body.
     /// The innermost frame decides: a `defer` body or template interpolation
     /// is left before any callable around it, a lambda's `return` is its
     /// own, and with no frame nested in the owner's the owner itself may be
     /// an expression (a global's initializer, a parameter default), whose
     /// value is its last expression.
-    pub(super) fn return_escape(&self) -> Option<ReturnEscape> {
+    pub(super) fn return_escape(&self, at: &DiagnosticLocation) -> Option<PendingDiag<'db>> {
         let (_, nested) = self.frames.split_first();
-        match nested.last().map(|frame| &frame.kind) {
-            Some(FrameKind::Callable { .. }) => None,
-            Some(FrameKind::Defer) => Some(ReturnEscape::Defer),
-            Some(FrameKind::Template { .. }) => {
-                Some(ReturnEscape::Outside(ReturnContext::TemplateInterpolation))
+        let context = match nested.last().map(|frame| &frame.kind) {
+            Some(FrameKind::Callable { .. }) => return None,
+            Some(FrameKind::Defer) => {
+                return Some(PendingDiag::DeferEscape {
+                    at: at.clone(),
+                    keyword: "return",
+                });
             }
+            Some(FrameKind::Template { .. }) => ReturnContext::TemplateInterpolation,
             None => match self.owner {
-                BodyOwnerId::Function(_) => None,
-                BodyOwnerId::ParameterDefaults(_) => {
-                    Some(ReturnEscape::Outside(ReturnContext::ParameterDefault))
-                }
-                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
-                    Some(ReturnEscape::Outside(ReturnContext::TagArgument))
-                }
-                BodyOwnerId::Let(_) => self
-                    .global_initializer()
-                    .map(|name| ReturnEscape::Outside(ReturnContext::GlobalInitializer { name })),
+                BodyOwnerId::Function(_) => return None,
+                BodyOwnerId::ParameterDefaults(_) => ReturnContext::ParameterDefault,
+                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => ReturnContext::TagArgument,
+                BodyOwnerId::Let(_) => ReturnContext::GlobalInitializer {
+                    name: self.global_initializer()?,
+                },
             },
-        }
+        };
+        Some(PendingDiag::ReturnOutsideFunctionBody {
+            at: at.clone(),
+            context,
+        })
     }
 
-    /// What a `break`/`continue` written here would escape, when no loop
-    /// in the innermost frame can take it: with no loop open in any frame
-    /// there is simply none, otherwise the innermost frame's construct is
-    /// what stands between the statement and the loop around it.
-    pub(super) fn loop_control_escape(&self) -> Option<LoopControlEscape> {
+    /// Why the `break`/`continue` at `stmt` is rejected, if it is. It binds to
+    /// the innermost loop of its own frame, and leaves it from the body only:
+    /// one in a header slot is refused. With no loop open
+    /// in any frame there is simply none; otherwise the innermost frame's
+    /// construct is what stands between the statement and the loop around it.
+    pub(super) fn loop_control_escape(
+        &self,
+        stmt: StmtId,
+        keyword: &'static str,
+    ) -> Option<PendingDiag<'db>> {
         let frame = self.control_frame();
         if !frame.loops.is_empty() {
-            return None;
+            return self
+                .loop_header()
+                .map(|slot| PendingDiag::LoopControlInLoopHeader {
+                    stmt,
+                    keyword,
+                    slot,
+                });
         }
-        if self.frames.iter().all(|frame| frame.loops.is_empty()) {
-            return Some(LoopControlEscape::OutsideLoop(LoopControlBarrier::NoLoop));
-        }
-        Some(match &frame.kind {
-            FrameKind::Defer => LoopControlEscape::Defer,
-            FrameKind::Template { .. } => {
-                LoopControlEscape::OutsideLoop(LoopControlBarrier::Template)
+        let barrier = if self.frames.iter().all(|frame| frame.loops.is_empty()) {
+            LoopControlBarrier::NoLoop
+        } else {
+            match &frame.kind {
+                FrameKind::Defer => {
+                    return Some(PendingDiag::DeferEscape {
+                        at: DiagnosticLocation::Stmt(stmt),
+                        keyword,
+                    });
+                }
+                FrameKind::Template { .. } => LoopControlBarrier::Template,
+                // A loop is open in some outer frame, so this callable is a
+                // lambda, not the owner.
+                FrameKind::Callable { .. } => LoopControlBarrier::Lambda,
             }
-            // A loop is open in some outer frame, so this callable is a
-            // lambda, not the owner.
-            FrameKind::Callable { .. } => {
-                LoopControlEscape::OutsideLoop(LoopControlBarrier::Lambda)
-            }
+        };
+        Some(PendingDiag::LoopControlOutsideLoop {
+            stmt,
+            keyword,
+            barrier,
         })
     }
 

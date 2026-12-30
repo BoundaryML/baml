@@ -115,8 +115,6 @@ impl<'db> InferenceContext<'db> {
                                 &self.viewpoint(),
                                 self.db,
                                 DeclRef::Source(function),
-                                user_params,
-                                false,
                                 false,
                             )
                         })
@@ -177,8 +175,7 @@ impl<'db> InferenceContext<'db> {
                     .collect();
                 let specialization_example_is_safe =
                     user.iter().all(|(_, bounds)| bounds.is_empty());
-                let shape_ty =
-                    generic_function_value_ty(self.db, callable, &user_params, false, false);
+                let shape_ty = generic_function_value_ty(self.db, callable, false);
                 let has_phantom_param = user_params
                     .iter()
                     .any(|param| !ty_mentions_param(&shape_ty, param));

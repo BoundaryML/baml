@@ -1,8 +1,9 @@
-//! Statement typing: `let`, assignment, `while` and block-scoped `let type`.
+//! Statement typing: `let` and `let … else`, assignment, loops and their jumps,
+//! and block-scoped `let type`.
 
 use super::*;
 
-impl<'db> InferenceContext<'db> {
+impl InferenceContext<'_> {
     pub(super) fn infer_stmt(&mut self, body: &ExprBody, stmt: StmtId) {
         match &body.stmts[stmt] {
             Stmt::Expr(expr) => {
@@ -56,31 +57,9 @@ impl<'db> InferenceContext<'db> {
                 // A rejected jump still ends the flow as written, but records
                 // no edge, and the reachability pass does not report the
                 // code after it: the rejection is the only report it gets.
-                let rejected = match self.loop_control_escape() {
-                    Some(frames::LoopControlEscape::Defer) => Some(PendingDiag::DeferEscape {
-                        at: crate::diagnostics::DiagnosticLocation::Stmt(stmt),
-                        keyword: edge.keyword(),
-                    }),
-                    Some(frames::LoopControlEscape::OutsideLoop(barrier)) => {
-                        Some(PendingDiag::LoopControlOutsideLoop {
-                            stmt,
-                            keyword: edge.keyword(),
-                            barrier,
-                        })
-                    }
-                    // A loop is left from its body: a jump in a header slot
-                    // (rustc's E0590 rule) is refused.
-                    None => self
-                        .loop_header()
-                        .map(|slot| PendingDiag::LoopControlInLoopHeader {
-                            stmt,
-                            keyword: edge.keyword(),
-                            slot,
-                        }),
-                };
-                match rejected {
-                    Some(diag) => {
-                        self.report(diag);
+                match self.loop_control_escape(stmt, edge.keyword()) {
+                    Some(rejection) => {
+                        self.report(rejection);
                         self.loop_verdicts.rejected_jumps.insert(stmt);
                         self.mark_rejected_jump();
                     }
@@ -112,85 +91,21 @@ impl<'db> InferenceContext<'db> {
                 after,
                 ..
             } => {
-                let roots = [BodyNode::Expr(*condition), BodyNode::Expr(*loop_body)]
-                    .into_iter()
-                    .chain(after.map(BodyNode::Stmt));
-                self.infer_while(body, stmt, roots, *loop_body, *after, |this| {
-                    this.set_loop_header(Some(LoopHeaderSlot::WhileCondition));
-                    let (_, facts) = this.check_condition(body, *condition);
-                    this.set_loop_header(None);
-                    // A statically true condition has no false edge.
-                    let misses = !this.condition_is_statically_true(body, *condition);
-                    (facts, misses)
-                });
+                self.infer_while(body, stmt, None, *condition, *loop_body, *after);
             }
             Stmt::WhileLet {
                 pattern,
                 scrutinee,
                 body: loop_body,
             } => {
-                let roots = [BodyNode::Expr(*scrutinee), BodyNode::Expr(*loop_body)];
-                self.infer_while(body, stmt, roots, *loop_body, None, |this| {
-                    this.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
-                    let facts = this.infer_pattern_test(body, *scrutinee, *pattern, false);
-                    this.set_loop_header(None);
-                    (facts, true)
-                });
+                self.infer_while(body, stmt, Some(*pattern), *scrutinee, *loop_body, None);
             }
             Stmt::For {
                 binding,
                 collection,
                 body: loop_body,
             } => {
-                // The collection is evaluated once, at loop entry, so it is
-                // typed in the entry flow.
-                let collection_ty = self.infer_expr(body, *collection, &Expectation::None);
-                let resolved = self.table.resolve_completely(&collection_ty);
-                let collection_ty = self.matrix_scrut(&resolved);
-                // List elements directly; a collection that never produces
-                // a value yields no element (the bottom type is iterable, as
-                // it is everything); everything else through the Iterator
-                // protocol (the `iter.Iterable` Item projection).
-                let element = match collection_ty.kind() {
-                    InferTy::List(element) => element.clone(),
-                    InferTy::Never => Ty::never(),
-                    _ => self.iteration_item(&collection_ty, *collection),
-                };
-                let outcome = self.lower_pattern(body, *binding, &element);
-                if !outcome.covers_type
-                    && !outcome.matched_ty.has_error()
-                    && !element.has_error()
-                    && !element.has_infer()
-                {
-                    self.report(PendingDiag::RefutableLet {
-                        pat: *binding,
-                        context: crate::diagnostics::IrrefutableContextKind::ForLet,
-                    });
-                }
-                // The exits: zero iterations (the entry flow, where the
-                // collection completes), the end of the last iteration, every
-                // `continue` (the header it returns to may end the loop) and
-                // every `break`. The body is typed with the facts about the
-                // bindings it assigns dropped, which covers every iteration
-                // after the first, and where the collection completes: a
-                // collection that never does leaves the body dead.
-                let entry_edge = (self.diverges() == Diverges::Maybe).then(|| self.flow.clone());
-                for havoced in self.assigned_bindings(body, *loop_body) {
-                    self.flow.remove(&havoced);
-                }
-                self.enter_loop();
-                self.infer_expr(body, *loop_body, &Expectation::Discarded);
-                let body_end = (self.diverges() == Diverges::Maybe).then(|| self.flow.clone());
-                let frame = self.leave_loop();
-                let exits = entry_edge
-                    .into_iter()
-                    .chain(body_end)
-                    .chain(frame.continues)
-                    .chain(frame.breaks)
-                    .collect();
-                // Only a diverging collection leaves no exit; the code
-                // after the loop is as unreachable as after it.
-                self.continue_from(exits);
+                self.infer_for(body, *binding, *collection, *loop_body);
             }
             Stmt::Missing => {
                 let mut children = Vec::new();
@@ -207,44 +122,119 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// A `while` or `while let` loop. The loop discipline (no fixpoint):
-    /// drop the facts about every binding the loop assigns anywhere (`roots`:
-    /// its header, body and update slot), since each evaluation after the
-    /// first follows the earlier writes; then type each once. `header` types
-    /// the test in that flow and returns its facts, and whether it can miss.
-    /// The body runs under the true facts, the update slot where the body
+    /// The flow at the current point, if execution reaches it.
+    fn reaching_flow(&self) -> Option<flow::Flow> {
+        (self.diverges() == Diverges::Maybe).then(|| self.flow.clone())
+    }
+
+    /// Drops the facts about every binding that `roots` assign: the parts of
+    /// a loop are typed once each, and every evaluation after the first
+    /// follows the earlier writes.
+    fn forget_assigned(&mut self, body: &ExprBody, roots: impl IntoIterator<Item = BodyNode>) {
+        for binding in self.assigned_bindings_in(body, roots) {
+            self.flow.remove(&binding);
+        }
+    }
+
+    /// A `for let` loop. Its exits are zero iterations (the entry flow, where
+    /// the collection completes), the end of the last iteration, every
+    /// `continue` (the header it returns to may end the loop) and every
+    /// `break`.
+    fn infer_for(
+        &mut self,
+        body: &ExprBody,
+        binding: PatId,
+        collection: ExprId,
+        loop_body: ExprId,
+    ) {
+        // The collection is evaluated once, at loop entry, so it is typed in
+        // the entry flow.
+        let collection_ty = self.infer_expr(body, collection, &Expectation::None);
+        let resolved = self.table.resolve_completely(&collection_ty);
+        let collection_ty = self.matrix_scrut(&resolved);
+        // List elements directly; a collection that never produces a value
+        // yields no element (the bottom type is iterable, as it is
+        // everything); everything else through the Iterator protocol (the
+        // `iter.Iterable` Item projection).
+        let element = match collection_ty.kind() {
+            InferTy::List(element) => element.clone(),
+            InferTy::Never => Ty::never(),
+            _ => self.iteration_item(&collection_ty, collection),
+        };
+        let outcome = self.lower_pattern(body, binding, &element);
+        if !outcome.covers_type
+            && !outcome.matched_ty.has_error()
+            && !element.has_error()
+            && !element.has_infer()
+        {
+            self.report(PendingDiag::RefutableLet {
+                pat: binding,
+                context: crate::diagnostics::IrrefutableContextKind::ForLet,
+            });
+        }
+        // A collection that never completes leaves the body dead.
+        let entry_edge = self.reaching_flow();
+        self.forget_assigned(body, [BodyNode::Expr(loop_body)]);
+        self.enter_loop();
+        self.infer_expr(body, loop_body, &Expectation::Discarded);
+        let body_end = self.reaching_flow();
+        let frame = self.leave_loop();
+        let exits = entry_edge
+            .into_iter()
+            .chain(body_end)
+            .chain(frame.continues)
+            .chain(frame.breaks)
+            .collect();
+        // Only a diverging collection leaves no exit; the code after the loop
+        // is as unreachable as after it.
+        self.continue_from(exits);
+    }
+
+    /// A `while` loop, or a `while let` with its `pattern`; `tested` is the
+    /// condition or the scrutinee. The loop discipline (no fixpoint): drop
+    /// the facts about every binding the loop assigns anywhere (its header,
+    /// body and update slot `after`), then type each part once. The body runs
+    /// under the header's true facts, the update slot where the body
     /// completes and where every `continue` lands. The loop's exits are the
     /// header's miss edge (its false facts) and the body's `break`s (a header
     /// holds no jump: E0188); the post-loop flow is their merge, and the code
     /// after the loop is reachable exactly when some exit is. The miss edge
-    /// leaves the havoced flow, so a zero-iteration loop keeps no body
-    /// narrowing (B-735).
-    pub(super) fn infer_while(
+    /// leaves the flow without the dropped facts, so a zero-iteration loop
+    /// keeps no body narrowing (B-735).
+    fn infer_while(
         &mut self,
         body: &ExprBody,
         stmt: StmtId,
-        roots: impl IntoIterator<Item = BodyNode>,
+        pattern: Option<PatId>,
+        tested: ExprId,
         loop_body: ExprId,
         after: Option<StmtId>,
-        header: impl FnOnce(&mut Self) -> (CondFacts, bool),
     ) {
-        for binding in self.assigned_bindings_in(body, roots) {
-            self.flow.remove(&binding);
-        }
+        let roots = [BodyNode::Expr(tested), BodyNode::Expr(loop_body)];
+        self.forget_assigned(body, roots.into_iter().chain(after.map(BodyNode::Stmt)));
         self.enter_loop();
-        let (facts, misses) = header(self);
+        let (facts, may_miss) = match pattern {
+            Some(pattern) => {
+                self.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
+                (self.infer_pattern_test(body, tested, pattern, false), true)
+            }
+            None => {
+                self.set_loop_header(Some(LoopHeaderSlot::WhileCondition));
+                let (_, facts) = self.check_condition(body, tested);
+                (facts, !self.condition_is_statically_true(body, tested))
+            }
+        };
+        self.set_loop_header(None);
         // The miss edge exists only where the header completes: a header
         // that always returns leaves none, and its body is dead code that
         // records no edge.
-        let header_completes = self.diverges() == Diverges::Maybe;
+        let header_misses = may_miss && self.diverges() == Diverges::Maybe;
         let header_flow = self.flow.clone();
         self.apply_facts(&facts.when_true);
         self.infer_expr(body, loop_body, &Expectation::Discarded);
         if let Some(after) = after {
             let mut reaching = self.take_continues();
-            if self.diverges() == Diverges::Maybe {
-                reaching.push(self.flow.clone());
-            }
+            reaching.extend(self.reaching_flow());
             // Nothing reaching the update slot leaves it dead code.
             self.continue_from(reaching);
             self.set_loop_header(Some(LoopHeaderSlot::ForUpdate));
@@ -253,7 +243,7 @@ impl<'db> InferenceContext<'db> {
         }
         let frame = self.leave_loop();
         let mut exits = frame.breaks;
-        if header_completes && misses {
+        if header_misses {
             let mut miss_edge = header_flow.clone();
             miss_edge.extend(facts.when_false);
             exits.push(miss_edge);
@@ -274,36 +264,19 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// Whether a loop condition is `true` on every iteration.
-    ///
-    /// The oracle is the condition's INFERRED TYPE, not its syntax, so its
-    /// reach is wider than the literal `while (true)`. Anything that lands on
-    /// the literal type `true` answers yes:
-    ///
-    /// - the literal itself, which is also matched syntactically so the
-    ///   answer never depends on inference succeeding;
-    /// - a constant fold — comparisons over literal operands close under
-    ///   `const_fold_binary`, so `while (1 == 1)` qualifies;
-    /// - a flow-narrowed binding — after `if (c is true)`, `while (c)` sees
-    ///   the narrowed `true`;
-    /// - a call whose return type is declared `-> true`.
-    ///
-    /// All of those are genuinely true on every iteration, which is what
-    /// divergence needs. Narrowed bindings stay sound because a loop havocs
-    /// every binding it assigns before the condition is checked, so a
-    /// binding the loop can falsify is no longer narrowed here. A condition
-    /// that merely happens to be true at runtime is not, and must not be,
-    /// recognized. `for (;;)` is out of scope: its empty condition lowers to
-    /// `Expr::Missing`, not to a literal.
+    /// Whether a loop condition is truthy on every iteration, so that the loop
+    /// has no false exit. The condition's inferred types decide, not its
+    /// syntax: a constant fold (`1 == 1`), a call that returns `true`, a
+    /// binding narrowed to `true` and any always-truthy value (`"x"`, an
+    /// instance, `flag || true`) count beside the literal. A narrowed binding
+    /// is sound because the loop has already dropped the facts about every
+    /// binding it assigns. `for (;;)` does not count: its empty condition is
+    /// `Expr::Missing`.
     pub(super) fn condition_is_statically_true(
         &mut self,
         body: &ExprBody,
         condition: ExprId,
     ) -> bool {
-        // Truthiness (B-1563) widens "statically true" beyond the literal
-        // `true`: any always-truthy condition (`while ("x")`, an instance,
-        // a closure, `flag || true`) has no exit edge. The walk is
-        // reachability's, on the types resolved so far.
         reachability::static_condition(
             body,
             &mut |expr| {
@@ -334,7 +307,9 @@ impl<'db> InferenceContext<'db> {
         // The statement checks each bound at run time. A miss runs the
         // `else` block, which must diverge like a `let … else`; a bounded
         // statement without one is reported where it is visited.
-        self.finish_let_else(body, else_branch, &FxHashMap::default());
+        if let Some(else_branch) = else_branch {
+            self.finish_let_else(body, else_branch, &FxHashMap::default());
+        }
         // The parameter's identity is its statement's index in the body:
         // exact (two statements never share an index) and source-derived,
         // so it is stable across runs. A scoped parameter never leaves its
@@ -443,78 +418,52 @@ impl<'db> InferenceContext<'db> {
         if self.scoped_type_bindings.len() == checkpoint {
             return block_ty;
         }
-        let outer_universe = u32::try_from(checkpoint)
-            .unwrap_or_else(|_| unreachable!("a body's open scoped bindings fit in u32"));
         let at = tail.unwrap_or(block);
-        let closing: Vec<baml_type::ParamTy> = self.scoped_type_bindings[checkpoint..]
-            .iter()
-            .map(|binding| binding.parameter.clone())
-            .collect();
-        self.generalize_closing_scope(outer_universe, &closing, at);
+        self.generalize_closing_scope(checkpoint, at);
+        let closed = self.scoped_type_bindings.split_off(checkpoint);
         // After the leak check, not before: the check itself relates types and
         // may refuse one on a road with no anchor, and this block's tail is the
         // last place such a refusal can be reported against the binding it
         // names.
         for (param, value) in std::mem::take(&mut self.journals.anchorless_escapes) {
-            if closing.contains(&param) {
+            if closed.iter().any(|binding| binding.parameter == param) {
                 self.report_scoped_type_escape(at, &param, &value, ScopedTypeEscapeKind::Inferred);
             } else {
                 self.journals.anchorless_escapes.push((param, value));
             }
         }
-        self.scoped_type_bindings.truncate(checkpoint);
-        self.table.close_scopes_to(outer_universe);
-        let narrowed: Vec<(BindingId, Ty)> = self
-            .flow
-            .iter()
-            .filter(|(_, ty)| ty.has_typevar() || ty.has_infer())
-            .map(|(binding, ty)| (*binding, ty.clone()))
-            .collect();
-        for (binding, ty) in narrowed {
-            if self.escaping_scoped_param(&ty).is_some() {
-                self.flow.remove(&binding);
-            }
-        }
+        let mut flow = std::mem::take(&mut self.flow);
+        flow.retain(|_, ty| self.escaping_scoped_param(ty).is_none());
+        self.flow = flow;
         let Some(escaped) = self.escaping_scoped_param(&block_ty) else {
             return block_ty;
         };
-        match expected {
+        let context = match expected {
             // Nobody reads the value, so its slot takes the top type: no
-            // reader can observe the binding through it.
-            //
-            // The top type rather than `null`, which would be a claim: the
-            // block DID produce a value of some type, and MIR still lowers the
-            // expression that made it. `unknown` says "something, and nobody
-            // is looking", which is what a discarded position means; `null`
-            // would say the expression yields the unit value and put every
-            // later reader of this slot's type at odds with the code. Nothing is
-            // erased by it either - the interior tables keep the rigid type,
-            // and this fills only the discarded slot.
-            Expectation::Discarded => Ty::intern(InferTy::Unknown),
-            Expectation::HasType(context) => {
-                let context = self.table.resolve_completely(context);
-                // Where the unit type is expected the value is not leaving
-                // at all: it is one the author did not discard, and reports
-                // as that.
-                if let Some(tail) = tail
-                    && self.is_unit_ty(&context)
-                {
-                    self.unit_positions
-                        .insert(tail, (value_tail(body, tail), UnitContext::Block));
-                    self.check_fits(tail, &block_ty, &context);
-                    return Ty::error();
-                }
-                let context = self
-                    .escaping_scoped_param(&context)
-                    .is_none()
-                    .then_some(context);
-                self.publish_scoped_value(at, &escaped, &block_ty, context)
-            }
-            Expectation::None => self.publish_scoped_value(at, &escaped, &block_ty, None),
+            // reader can observe the binding through it. Not `null`, which
+            // would claim that the block yields the unit value: it did
+            // produce a value of some type, and MIR still lowers the
+            // expression that made it.
+            Expectation::Discarded => return Ty::intern(InferTy::Unknown),
             // The context is already diagnosed; a second report here would
             // only cascade.
-            Expectation::Erroneous => Ty::error(),
+            Expectation::Erroneous => return Ty::error(),
+            Expectation::HasType(context) => Some(self.table.resolve_completely(context)),
+            Expectation::None => None,
+        };
+        // Where the unit type is expected the value is not leaving at all: it
+        // is one the author did not discard, and reports as that.
+        if let Some(tail) = tail
+            && let Some(context) = &context
+            && self.is_unit_ty(context)
+        {
+            self.unit_positions
+                .insert(tail, (value_tail(body, tail), UnitContext::Block));
+            self.check_fits(tail, &block_ty, context);
+            return Ty::error();
         }
+        let context = context.filter(|context| self.escaping_scoped_param(context).is_none());
+        self.publish_scoped_value(at, &escaped, &block_ty, context)
     }
 
     /// A value typed by a binding that is closing leaves only through a
@@ -531,44 +480,54 @@ impl<'db> InferenceContext<'db> {
     ) -> Ty {
         if let Some(context) = context
             && !context.has_infer()
+            && self.sub_at(at, value, &context)
         {
-            let saved_anchor = self.obligation_anchor.replace(at);
-            let fits = self.sub(value, &context);
-            self.obligation_anchor = saved_anchor;
-            if fits {
-                return context;
-            }
+            return context;
         }
         self.report_scoped_type_escape(at, escaped, value, ScopedTypeEscapeKind::Value)
     }
 
-    /// The first binding `ty` mentions (through solved variables) that the
-    /// return frame with `floor` opened — at or past `floor` in the binding
-    /// stack — and so closes before the frame publishes its value.
+    /// The first block-scoped parameter `ty` mentions (through solved
+    /// variables) that is `wanted`, given the bindings now open.
+    fn find_scoped_param(
+        &mut self,
+        ty: &Ty,
+        wanted: impl Fn(&[ScopedTypeBinding], &baml_type::ParamTy) -> bool,
+    ) -> Option<baml_type::ParamTy> {
+        let ty = self.table.resolve_completely(ty);
+        first_scoped_param(&ty, &|param| wanted(&self.scoped_type_bindings, param))
+    }
+
+    /// The first binding `ty` mentions that sits at or past `floor` in the
+    /// binding stack. With a return frame's floor it is one the frame opened,
+    /// which closes before the frame publishes its value; with a block's, one
+    /// the block closes.
     pub(super) fn frame_scoped_param(
         &mut self,
         ty: &Ty,
         floor: usize,
     ) -> Option<baml_type::ParamTy> {
         debug_assert!(floor <= self.scoped_type_bindings.len());
-        let ty = self.table.resolve_completely(ty);
-        let mut escaped = None;
-        scoped_params_in(&ty, &mut |param| {
-            if escaped.is_none()
-                && self.scoped_type_bindings[floor..]
-                    .iter()
-                    .any(|binding| &binding.parameter == param)
-            {
-                escaped = Some(param.clone());
-            }
-        });
-        escaped
+        self.find_scoped_param(ty, |open, param| {
+            open[floor..]
+                .iter()
+                .any(|binding| &binding.parameter == param)
+        })
     }
 
-    /// rustc's leak check at a scope exit. A variable minted inside the
-    /// block outlives it (as the block's value, in an outer binding's
-    /// bounds, in a deferred obligation), so once the block's parameters
-    /// die it may not be solved to one of them. A variable whose bounds
+    /// The first block-scoped parameter `ty` mentions whose binding is no
+    /// longer in scope.
+    pub(super) fn escaping_scoped_param(&mut self, ty: &Ty) -> Option<baml_type::ParamTy> {
+        self.find_scoped_param(ty, |open, param| {
+            !open.iter().any(|binding| &binding.parameter == param)
+        })
+    }
+
+    /// The leak check at a scope exit, for the block that opened the
+    /// bindings from `checkpoint` on; it closes their universes. A variable
+    /// minted inside the block outlives it (as the block's value, in an outer
+    /// binding's bounds, in a deferred obligation), so once the block's
+    /// parameters die it may not be solved to one of them. A variable whose bounds
     /// already mention a closing parameter IS a value of that parameter and
     /// is solved now, while the parameter is still open, so the block's
     /// value check sees it; every other open variable the block minted
@@ -580,12 +539,9 @@ impl<'db> InferenceContext<'db> {
     /// filled with `Error`. This is the same universe rule the deposit
     /// applies eagerly, applied at the last moment the bound's anchor is
     /// still the right place to report.
-    pub(super) fn generalize_closing_scope(
-        &mut self,
-        outer_universe: u32,
-        closing: &[baml_type::ParamTy],
-        at: ExprId,
-    ) {
+    fn generalize_closing_scope(&mut self, checkpoint: usize, at: ExprId) {
+        let outer_universe = u32::try_from(checkpoint)
+            .unwrap_or_else(|_| unreachable!("a body's open scoped bindings fit in u32"));
         loop {
             let mut progressed = false;
             for var in self.table.unsolved_vars_deeper_than(outer_universe) {
@@ -594,7 +550,7 @@ impl<'db> InferenceContext<'db> {
                     .lowers
                     .iter()
                     .chain(bounds.uppers.iter())
-                    .any(|bound| self.closing_param_in(&bound.ty, closing).is_some());
+                    .any(|bound| self.frame_scoped_param(&bound.ty, checkpoint).is_some());
                 if decides_a_closing_param && self.try_solve_bounded_var(var, &bounds) {
                     progressed = true;
                 }
@@ -628,41 +584,7 @@ impl<'db> InferenceContext<'db> {
             );
             self.refuse_with_error_fill(var);
         }
-    }
-
-    /// The first parameter of `closing` that `ty` mentions through solved
-    /// variables.
-    pub(super) fn closing_param_in(
-        &mut self,
-        ty: &Ty,
-        closing: &[baml_type::ParamTy],
-    ) -> Option<baml_type::ParamTy> {
-        let ty = self.table.resolve_completely(ty);
-        let mut found = None;
-        scoped_params_in(&ty, &mut |param| {
-            if found.is_none() && closing.contains(param) {
-                found = Some(param.clone());
-            }
-        });
-        found
-    }
-
-    /// The first block-scoped parameter `ty` mentions (through solved
-    /// variables) whose binding is no longer in scope.
-    pub(super) fn escaping_scoped_param(&mut self, ty: &Ty) -> Option<baml_type::ParamTy> {
-        let ty = self.table.resolve_completely(ty);
-        let mut escaped = None;
-        scoped_params_in(&ty, &mut |param| {
-            if escaped.is_none()
-                && !self
-                    .scoped_type_bindings
-                    .iter()
-                    .any(|binding| &binding.parameter == param)
-            {
-                escaped = Some(param.clone());
-            }
-        });
-        escaped
+        self.table.close_scopes_to(outer_universe);
     }
 
     /// Fills a class an escape refusal just reported on with `Error`: a
@@ -734,17 +656,17 @@ impl<'db> InferenceContext<'db> {
             // come out, and dropping the whole contribution would lose that
             // fact from an inferred clause and from a `catch`'s arm set, where
             // a missing fact changes arm reachability rather than just wording.
-            let members = match self.table.resolve_completely(&contribution).kind() {
-                InferTy::Union(members) => members.to_vec(),
-                _ => continue,
+            let resolved = self.table.resolve_completely(&contribution);
+            let InferTy::Union(members) = resolved.kind() else {
+                continue;
             };
             let publishable: Vec<Ty> = members
-                .into_iter()
+                .iter()
                 .filter(|member| self.escaping_scoped_param(member).is_none())
+                .cloned()
                 .collect();
             if !publishable.is_empty() {
-                let publishable = self.union_of(&publishable);
-                kept.push((at, publishable));
+                kept.push((at, self.union_of(&publishable)));
             }
         }
         kept
@@ -795,13 +717,12 @@ impl<'db> InferenceContext<'db> {
         initializer: Option<ExprId>,
         else_branch: Option<ExprId>,
     ) {
-        if else_branch.is_some() {
-            // let-else is REFUTABLE (Rust's let-else): every pattern -
-            // the ascribed-bind form (`let o: Ok = r else ..`) included
-            // - is a pattern TEST against the synthesized initializer,
-            // narrowing to the matched type; the else arm covers the
-            // residual, so the initializer is never CHECKED against the
-            // written type.
+        if let Some(else_branch) = else_branch {
+            // let-else is REFUTABLE: every pattern - the ascribed-bind form
+            // (`let o: Ok = r else ..`) included - is a pattern TEST against
+            // the synthesized initializer, narrowing to the matched type;
+            // the else arm covers the residual, so the initializer is never
+            // CHECKED against the written type.
             let outcome = self.infer_let_destructure(body, pattern, initializer, true);
             let binding = initializer.and_then(|init| self.narrowable_binding(body, init));
             let facts = self.pattern_facts(binding, &outcome);
@@ -809,60 +730,41 @@ impl<'db> InferenceContext<'db> {
             self.apply_facts(&facts.when_true);
             return;
         }
-        match &body.patterns[pattern] {
-            Pattern::Bind { subpat, .. } => {
-                // The `let` rule decides check-vs-synthesize from the
-                // leading ascription alone; the pattern itself then
-                // lowers through the ONE recursive walk match arms use
-                // (r-a's `infer_top_pat` shape) - so chains
-                // (`let x: let y`) and structural subpatterns
-                // (`let xs: [..]: int[]`) record every binding.
-                let subpat = *subpat;
-                let annotation = subpat.and_then(|sub| self.pattern_ascription_ty(body, sub));
-                let settled = match annotation {
-                    Some(annotation_ty) => {
-                        if let Some(init) = initializer {
-                            self.check_expr(body, init, &annotation_ty);
-                        }
-                        annotation_ty
-                    }
-                    None => match initializer {
-                        Some(init) => {
-                            let init_ty = self.infer_expr(body, init, &Expectation::None);
-                            self.widen_fresh(&init_ty)
-                        }
-                        None => Ty::error(),
-                    },
-                };
-                self.lower_pattern(body, pattern, &settled);
+        // The leading ascription alone decides check-vs-synthesize: a
+        // binding's, or the whole pattern of a typed wildcard
+        // (`let _: T = expr` lowers to a pure type ascription). The pattern
+        // then lowers through the one recursive walk match arms use, so
+        // chains (`let x: let y`) and structural subpatterns
+        // (`let xs: [..]: int[]`) record every binding.
+        let (binds, ascription) = match &body.patterns[pattern] {
+            Pattern::Bind { subpat, .. } => (true, *subpat),
+            _ => (false, Some(pattern)),
+        };
+        let annotation = ascription.and_then(|pat| self.pattern_ascription_ty(body, pat));
+        let settled = match (annotation, initializer) {
+            (Some(annotation), Some(init)) => {
+                self.check_expr(body, init, &annotation);
+                annotation
             }
-            // Typed wildcard `let _: T = expr` (lowered to a pure type
-            // ascription pattern): check the initializer against the written
-            // type just like `let x: T = expr`, without introducing a binding.
-            Pattern::Type(_) | Pattern::Or(_) => {
-                if let Some(annotation_ty) = self.pattern_ascription_ty(body, pattern) {
-                    if let Some(init) = initializer {
-                        self.check_expr(body, init, &annotation_ty);
-                    }
-                    self.lower_pattern(body, pattern, &annotation_ty);
-                } else {
-                    self.infer_let_destructure(body, pattern, initializer, false);
-                }
-            }
-            // Destructures: the pattern walk records each binding's type
-            // itself; the let-level entry keeps the initializer type for
-            // the pattern node (refutability is S17's diagnostic).
-            _ => {
+            (Some(annotation), None) => annotation,
+            (None, _) if !binds => {
                 self.infer_let_destructure(body, pattern, initializer, false);
+                return;
             }
-        }
+            (None, Some(init)) => {
+                let init_ty = self.infer_expr(body, init, &Expectation::None);
+                self.widen_fresh(&init_ty)
+            }
+            (None, None) => Ty::error(),
+        };
+        self.lower_pattern(body, pattern, &settled);
     }
 
-    /// Assignment typing. The value checks against the DECLARED binding
-    /// type - never the narrowed overlay (B-618: a narrowed local may be
-    /// re-assigned anything its declaration admits) - then the overlay
-    /// re-narrows to the assigned value when it provably fits (the
-    /// narrow-on-assign rule), else clears to declared.
+    /// Assignment typing. The value checks against the type the place is
+    /// DECLARED with - never the narrowed overlay (B-618: a narrowed local may
+    /// be re-assigned anything its declaration admits) - then a binding's
+    /// overlay re-narrows to the assigned value when it provably fits, else
+    /// clears to declared.
     pub(super) fn infer_assign(
         &mut self,
         body: &ExprBody,
@@ -870,165 +772,102 @@ impl<'db> InferenceContext<'db> {
         value: ExprId,
         op: Option<baml_compiler2_ast::AssignOp>,
     ) {
-        let mut place = target;
-        if let Expr::OptionalChain { expr } = body.exprs[place] {
-            place = expr;
-        }
+        // The place a `?.` chain ends at.
+        let place = match body.exprs[target] {
+            Expr::OptionalChain { expr } => expr,
+            _ => target,
+        };
         if let Expr::MemberAccess { member, .. } | Expr::OptionalMemberAccess { member, .. } =
             &body.exprs[place]
+            && member.as_str().parse::<u32>().is_ok()
         {
-            if member.as_str().parse::<u32>().is_ok() {
-                self.infer_expr(body, target, &Expectation::None);
-                self.infer_expr(body, value, &Expectation::None);
-                self.report(PendingDiag::TupleElementAssign { expr: target });
-                return;
-            }
-        }
-        // An INDEX target (`xs[0] = v`, `xs[0] += v`): the element type
-        // comes from the same `baml.ops.Index` dispatch as a read, the
-        // value checks against it (expectation propagation - an empty
-        // literal on the right adopts the element type), and a compound
-        // op dispatches on (element, value) with the result checked
-        // against the element. No binding narrows: the container's
-        // declared element type is the contract.
-        if let Expr::Index { base, index } = &body.exprs[target] {
-            let (base, index) = (*base, *index);
-            let element = self.infer_index(body, target, base, index, false, true);
-            self.result.type_of_expr.insert(target, element.clone());
-            match op {
-                None => {
-                    if !element.has_error() {
-                        self.check_expr(body, value, &element);
-                    } else {
-                        self.infer_expr(body, value, &Expectation::None);
-                    }
-                }
-                Some(op) => {
-                    let rhs = self.infer_expr(body, value, &Expectation::None);
-                    let result = self.compound_op_result(value, op, &element, &rhs);
-                    if !element.has_error() && !self.sub(&result, &element) {
-                        self.result.type_mismatches.insert(value, (element, result));
-                    }
-                }
-            }
+            self.infer_expr(body, target, &Expectation::None);
+            self.infer_expr(body, value, &Expectation::None);
+            self.report(PendingDiag::TupleElementAssign { expr: target });
             return;
         }
         let binding = self.narrowable_binding(body, target);
-        let declared = binding.map(|binding| self.binding_declared_ty(binding));
-        // A MEMBER/PLACE target (`a.b[i].f = v`) types as an ordinary
-        // place expression (r-a's `infer_assignee_expr` mirrors
-        // expression inference for assignee position): the chain's types
-        // and resolutions RECORD - MIR's field-slot road resolves the
-        // store through them instead of falling to the dynamic
-        // string-keyed store - and the place's type is the value's
-        // expectation (TIR checks the assigned value against the field
-        // type the same way).
-        //
-        // A `?.` target (`a?.f = v`) stores only when the chain reaches the
-        // place, so the value checks against the place's own type: the `null`
-        // the chain adds for a skipped link is not a value the place admits.
-        // It is read from the place, not peeled off the chain's type, because
-        // a nullable field does admit null.
-        let place_ty = (binding.is_none() && op.is_none()).then(|| {
-            let target_ty = self.infer_expr(body, target, &Expectation::None);
-            if place == target {
-                target_ty
-            } else {
-                self.result.type_of_expr[&place].clone()
+        let is_index = matches!(body.exprs[target], Expr::Index { .. });
+        let target_ty = match (binding, &body.exprs[target]) {
+            (Some(binding), _) => {
+                let declared = self.binding_declared_ty(binding);
+                self.result.type_of_expr.insert(target, declared.clone());
+                declared
             }
-        });
+            // The same `baml.ops.Index` dispatch as a read, but not through
+            // `infer_expr`: storing into a `never[]` reads no `never`, so it
+            // does not diverge.
+            (None, Expr::Index { base, index }) => {
+                let element = self.infer_index(body, target, *base, *index, false);
+                self.result.type_of_expr.insert(target, element.clone());
+                element
+            }
+            // Any other place (`a.b[i].f = v`) types as an ordinary
+            // expression, so that the chain's types and resolutions RECORD:
+            // MIR resolves the store's field slot through them.
+            (None, _) => self.infer_expr(body, target, &Expectation::None),
+        };
         let assigned = match op {
-            None => match (&declared, &place_ty) {
-                (Some(declared), _) if !declared.has_error() => {
-                    self.check_expr(body, value, declared)
-                }
-                (_, Some(place)) if !place.has_error() => self.check_expr(body, value, place),
-                (Some(_), _) | (_, Some(_)) => {
-                    self.infer_expr(body, value, &Expectation::Erroneous)
-                }
-                (None, None) => self.infer_expr(body, value, &Expectation::None),
-            },
+            None => {
+                // A `?.` target (`a?.f = v`) stores only when the chain
+                // reaches the place, so the value checks against the place's
+                // own type: the `null` the chain adds for a skipped link is
+                // not a value the place admits. It is read from the place,
+                // not peeled off the chain's type, because a nullable field
+                // does admit null.
+                let admitted = if place == target {
+                    target_ty.clone()
+                } else {
+                    self.result.type_of_expr[&place].clone()
+                };
+                // An erroneous element leaves the value without a context,
+                // so the value still reports what is wrong with itself.
+                let expected = (!is_index || !admitted.has_error()).then_some(&admitted);
+                self.check_against(body, value, expected)
+            }
             Some(op) => {
-                // Compound assignment: `target op value` through the same
-                // operator machinery, the result checked against declared.
-
-                let lhs = binding
-                    .map(|binding| self.binding_flow_ty(binding))
-                    .unwrap_or_else(|| self.infer_expr(body, target, &Expectation::None));
-                // An optional-chain place (`user?.id += 1`) SKIPS on
-                // null - the op only runs when the chain produces a
-                // value, so it dispatches on the peeled type (the
-                // corpus pins the skip semantics).
-                let lhs = if matches!(body.exprs[target], Expr::OptionalChain { .. }) {
-                    // Outside the chain's own frame, so the null is removed
-                    // here; MIR reads the place at this type.
-                    let resolved = self.structurally_resolve(&lhs);
+                let lhs = if let Some(binding) = binding {
+                    // The place is recorded at its declared type, the one it
+                    // is written at; MIR reads it at this one.
+                    let held = self.binding_flow_ty(binding);
+                    self.result.present_types.insert(target, held.clone());
+                    held
+                } else if place != target {
+                    // An optional-chain place (`user?.id += 1`) SKIPS on
+                    // null: the op only runs when the chain produces a value,
+                    // so it dispatches on the peeled type. Outside the
+                    // chain's own frame, so the null is removed here; MIR
+                    // reads the place at this type.
+                    let resolved = self.structurally_resolve(&target_ty);
                     let present = self.remove_null(&resolved);
                     self.result.present_types.insert(target, present.clone());
                     present
                 } else {
-                    // The place is recorded at its declared type, the one it
-                    // is written at; MIR reads it at this one.
-                    if binding.is_some() {
-                        self.result.present_types.insert(target, lhs.clone());
-                    }
-                    lhs
+                    target_ty.clone()
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
                 let result = self.compound_op_result(value, op, &lhs, &rhs);
-                if let Some(declared) = &declared
-                    && !declared.has_error()
-                    && !self.sub(&result, declared)
+                // Only a narrowable binding and an index place judge the
+                // result; a member or a captured local does not.
+                if (binding.is_some() || is_index)
+                    && !target_ty.has_error()
+                    && !self.sub(&result, &target_ty)
                 {
                     self.result
                         .type_mismatches
-                        .insert(value, (declared.clone(), result.clone()));
+                        .insert(value, (target_ty.clone(), result.clone()));
                 }
                 result
             }
         };
-        // A top-level binding is written once, by `$init`, and then shared by
-        // every call: the binding itself never changes. Only a target that
-        // IS the global (`x = v`, `root.ns.x += v`) is refused — `x.f = v` and
-        // `x[i] = v` change what the global holds, not the binding.
-        if binding.is_none()
-            && let Expr::Path(segments) = &body.exprs[target]
-            && let Some(path) = self.result.path_resolutions.get(&target)
-            && let PathBase::Global {
-                binding: global,
-                segments: base_segments,
-            } = path.base
-            && base_segments == segments.len()
-        {
-            let name = match global {
-                DeclRef::Source(binding) => {
-                    baml_compiler2_hir::item_data::let_data(self.db, binding)
-                        .name
-                        .clone()
-                }
-                DeclRef::External(binding) => binding.head(self.db).name().clone(),
-            };
-            self.report(PendingDiag::AssignmentToGlobal { target, name });
-        }
-        if let Some(declared) = &declared {
-            self.result.type_of_expr.insert(target, declared.clone());
-        }
         self.check_assignment_target(body, target);
         if let Some(binding) = binding {
-            // The overlay narrows to the assigned value's OWN type
-            // (B-618's rule; TS narrows assignments to the literal the
-            // same way): an assignment is a flow fact, not a binding
-            // site, so ruling 1's widening does not apply - the fresh
-            // literal survives into the overlay and still widens
-            // wherever it later reaches a real binding or join.
+            // The overlay narrows to the assigned value's OWN type: an
+            // assignment is a flow fact, not a binding site, so the fresh
+            // literal survives into the overlay and still widens wherever it
+            // later reaches a real binding or join.
             let narrowed = self.table.resolve_completely(&assigned);
-            let fits = match &declared {
-                Some(declared) if !declared.has_error() => {
-                    self.provable_subtype(&narrowed, declared)
-                }
-                _ => false,
-            };
-            if fits {
+            if !target_ty.has_error() && self.provable_subtype(&narrowed, &target_ty) {
                 self.flow.insert(binding, narrowed);
             } else {
                 self.flow.remove(&binding);
@@ -1036,20 +875,10 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// Reports a target that names something other than a place: a method, or a
-    /// path to a declaration.
-    pub(super) fn check_assignment_target(&mut self, body: &ExprBody, target: ExprId) {
-        let names_a_method = match self.result.member_resolutions.get(&target) {
-            Some(MemberResolution::Method { .. }) => true,
-            Some(
-                MemberResolution::Field { .. }
-                | MemberResolution::InterfaceVirtualField { .. }
-                | MemberResolution::Variant { .. }
-                | MemberResolution::Free { .. },
-            )
-            | None => false,
-        };
-        if names_a_method {
+    /// Reports a target that names something other than a place that can be
+    /// written: a top-level binding, a method, or a path to a declaration.
+    fn check_assignment_target(&mut self, body: &ExprBody, target: ExprId) {
+        if let Some(MemberResolution::Method { .. }) = self.result.member_resolutions.get(&target) {
             let path = match &body.exprs[target] {
                 Expr::Path(segments) => segments
                     .last()
@@ -1072,18 +901,35 @@ impl<'db> InferenceContext<'db> {
             .get(&target)
             .map(|path| &path.base)
         {
-            Some(PathBase::Global { .. } | PathBase::Variant { .. }) => return,
+            // A top-level binding is written once, by `$init`, and then shared
+            // by every call: the binding itself never changes. Only a target
+            // that IS the global (`x = v`, `root.ns.x += v`) is refused —
+            // `x.f = v` changes what the global holds, not the binding.
+            Some(&PathBase::Global {
+                binding: global,
+                segments: base_segments,
+            }) => {
+                if base_segments == segments.len() {
+                    let name = match global {
+                        DeclRef::Source(binding) => {
+                            baml_compiler2_hir::item_data::let_data(self.db, binding)
+                                .name
+                                .clone()
+                        }
+                        DeclRef::External(binding) => binding.head(self.db).name().clone(),
+                    };
+                    self.report(PendingDiag::AssignmentToGlobal { target, name });
+                }
+                return;
+            }
+            Some(PathBase::Variant { .. }) => return,
             Some(PathBase::Local) | None => {}
         }
-        let resolves_to_local = self
-            .metadata_key(target)
-            .and_then(|key| self.index.path_resolution(key))
-            .is_some_and(|resolution| {
-                matches!(
-                    resolution,
-                    baml_compiler2_hir::semantic_index::PathResolution::Local(_)
-                )
-            });
+        let resolves_to_local = matches!(
+            self.metadata_key(target)
+                .and_then(|key| self.index.path_resolution(key)),
+            Some(baml_compiler2_hir::semantic_index::PathResolution::Local(_))
+        );
         if resolves_to_local
             || self
                 .result
@@ -1101,8 +947,7 @@ impl<'db> InferenceContext<'db> {
     /// a pure type ascription: a `Pattern::Type`, or an OR of type
     /// ascriptions - `let v: int | string` parses its annotation as an
     /// or-pattern, and the binding's recorded type is the WRITTEN union
-    /// (ruling 3: bindings record what the user wrote; narrowing is for
-    /// uses). Structural sub-patterns return None (the destructure walk
+    /// (narrowing is for uses). Structural sub-patterns return None (the destructure walk
     /// owns those).
     pub(super) fn pattern_ascription_ty(&mut self, body: &ExprBody, sub: PatId) -> Option<Ty> {
         match &body.patterns[sub] {
@@ -1111,45 +956,42 @@ impl<'db> InferenceContext<'db> {
                 Some(self.lower_body_annotation(type_ref))
             }
             Pattern::Or(alternatives) => {
-                let alternatives = alternatives.clone();
-                let mut members = Vec::new();
-                for alt in alternatives {
-                    members.push(self.pattern_ascription_ty(body, alt)?);
-                }
-                Some(Ty::union(members))
+                let members: Option<Vec<Ty>> = alternatives
+                    .iter()
+                    .map(|&alt| self.pattern_ascription_ty(body, alt))
+                    .collect();
+                Some(Ty::union(members?))
             }
             _ => None,
         }
     }
 
     /// The `let ... else` tail: the else branch runs where the pattern
-    /// failed (`when_false`) and must diverge; the check itself is an S17
-    /// diagnostic. Its divergence does not leak past the let.
-    pub(super) fn finish_let_else(
+    /// failed (`when_false`) and must diverge. Its divergence does not leak
+    /// past the let.
+    fn finish_let_else(
         &mut self,
         body: &ExprBody,
-        else_branch: Option<ExprId>,
+        else_branch: ExprId,
         when_false: &FxHashMap<BindingId, Ty>,
     ) {
-        if let Some(else_expr) = else_branch {
-            let saved_flow = self.flow.clone();
-            self.apply_facts(when_false);
-            let saved = self.diverges();
-            self.set_diverges(Diverges::Maybe);
-            let got = self.infer_expr(body, else_expr, &Expectation::None);
-            let branch_diverges = self.diverges();
-            self.set_diverges(saved);
-            self.flow = saved_flow;
-            let resolved = self.table.resolve_completely(&got);
-            if branch_diverges != Diverges::Always
-                && !resolved.has_error()
-                && !matches!(resolved.kind(), InferTy::Never)
-            {
-                self.report(PendingDiag::LetElseMustDiverge {
-                    expr: else_expr,
-                    got,
-                });
-            }
+        let saved_flow = self.flow.clone();
+        self.apply_facts(when_false);
+        let saved = self.diverges();
+        self.set_diverges(Diverges::Maybe);
+        let got = self.infer_expr(body, else_branch, &Expectation::None);
+        let branch_diverges = self.diverges();
+        self.set_diverges(saved);
+        self.flow = saved_flow;
+        let resolved = self.table.resolve_completely(&got);
+        if branch_diverges != Diverges::Always
+            && !resolved.has_error()
+            && !matches!(resolved.kind(), InferTy::Never)
+        {
+            self.report(PendingDiag::LetElseMustDiverge {
+                expr: else_branch,
+                got,
+            });
         }
     }
 }

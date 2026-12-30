@@ -209,7 +209,7 @@ impl ut::UnifyValue for VarValue {
 
 /// Every inference variable `ty` names, in walk order (`ty` is expected to
 /// be resolved, so each is an open class or an alias of one).
-fn collect_infer_vars(ty: &Ty, out: &mut Vec<InferVar>) {
+pub(super) fn collect_infer_vars(ty: &Ty, out: &mut Vec<InferVar>) {
     if !ty.has_infer() {
         return;
     }
@@ -398,28 +398,6 @@ impl InferenceTable {
     /// the class was minted, or one this table never saw bound. `None` for
     /// a solved class - its solution was judged when it was made.
     pub fn escaping_scoped_param(&mut self, var: InferVar, ty: &Ty) -> Option<ParamTy> {
-        fn walk(
-            scoped_params: &FxHashMap<u32, u32>,
-            universe: u32,
-            ty: &Ty,
-            escaped: &mut Option<ParamTy>,
-        ) {
-            if escaped.is_some() || !ty.has_typevar() {
-                return;
-            }
-            if let InferTy::TypeVar(param) = ty.kind()
-                && param.is_scoped()
-                && scoped_params
-                    .get(&param.index())
-                    .is_none_or(|depth| *depth > universe)
-            {
-                *escaped = Some(param.clone());
-                return;
-            }
-            for_each_child(ty.kind(), |child| {
-                walk(scoped_params, universe, child, escaped);
-            });
-        }
         // No body binds a scoped parameter in the common case, and this
         // sits on every solve and bound deposit: skip the resolution walk.
         if self.scoped_params.is_empty() {
@@ -429,9 +407,11 @@ impl InferenceTable {
             return None;
         };
         let ty = self.resolve_completely(ty);
-        let mut escaped = None;
-        walk(&self.scoped_params, universe, &ty, &mut escaped);
-        escaped
+        super::first_scoped_param(&ty, &|param| {
+            self.scoped_params
+                .get(&param.index())
+                .is_none_or(|depth| *depth > universe)
+        })
     }
 
     /// Allocates a fresh variable of `policy`, as a type.

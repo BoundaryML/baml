@@ -1,10 +1,10 @@
-//! Operator dispatch through interfaces (README decision 4): `a + b` IS
+//! Operator dispatch through interfaces: `a + b` IS
 //! `Implements(lhs, baml.ops.Add<rhs>)` with the impl's `Output` as the
-//! result. Since I1 this is a thin facade over the real impl registry
-//! (`crate::impls`) - blanket impls, in-class implements blocks, and
-//! user-defined operator impls all resolve through the same path as
-//! every other interface fact. Rewriting primitive cases to single
-//! instructions is MIR's job at lowering, invisible to inference.
+//! result. A thin facade over the impl registry (`crate::impls`): blanket
+//! impls, in-class implements blocks, and user-defined operator impls all
+//! resolve through the same path as every other interface fact. Rewriting
+//! primitive cases to single instructions is MIR's job at lowering, invisible
+//! to inference.
 
 use baml_type::{
     DeclName, Name,
@@ -120,7 +120,7 @@ pub(crate) fn has_own_equality(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool
 /// The impl goal an operator application poses: `baml.ops.<interface>` with
 /// the rhs operand filling the single generic slot when present. `None`
 /// when the `baml` package is not installed, so no operator interface exists.
-fn operator_goal(
+pub(crate) fn operator_goal(
     db: &dyn baml_compiler2_hir::Db,
     interface: &str,
     rhs: Option<&Ty>,
@@ -128,10 +128,7 @@ fn operator_goal(
     let baml = baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Baml)?;
     Some(InferInterface::new(
         DeclName::in_root(baml, vec![Name::new("ops")], Name::new(interface)),
-        rhs.cloned()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
+        rhs.cloned().into_iter().collect(),
         Box::new([]),
     ))
 }

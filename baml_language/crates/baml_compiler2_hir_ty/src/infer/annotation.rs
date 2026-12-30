@@ -133,7 +133,7 @@ impl<'db> InferenceContext<'db> {
         // declared bounds. Hole-carrying annotations defer to `finish`
         // so their holes solve first and then every head (generic aliases,
         // classes, interfaces) has its declared bounds checked.
-        let mut instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
+        let mut instantiated = self.instantiate_holes(&lowered, type_ref);
         if lowered.contains_hole() {
             let scoped_bounds = self
                 .scoped_type_bindings
@@ -481,7 +481,11 @@ impl<'db> InferenceContext<'db> {
     /// lowering is pure and emits var-less hole nodes for `_`; the inference
     /// side instantiates each hole as a fresh table variable, filled from
     /// context.
-    pub(super) fn instantiate_holes(&mut self, ty: &baml_type::LoweringTy, at: HoleAnchor) -> Ty {
+    pub(super) fn instantiate_holes(
+        &mut self,
+        ty: &baml_type::LoweringTy,
+        at: BodyTypeRefId,
+    ) -> Ty {
         self.ingest_lowered(ty, IngestHoles::Anchored(at))
     }
 

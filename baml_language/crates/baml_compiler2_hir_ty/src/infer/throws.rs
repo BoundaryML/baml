@@ -109,7 +109,7 @@ impl<'db> InferenceContext<'db> {
         }
 
         let had_facts = !facts.is_empty();
-        let mut arm_tys = vec![base_ty];
+        let mut values = vec![(base, base_ty)];
         let mut all_arms_diverge = Diverges::Always;
         let clause_facts = facts.clone();
         // Whether an earlier arm in this clause traps every panic (via a
@@ -283,7 +283,7 @@ impl<'db> InferenceContext<'db> {
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_arms_diverge = all_arms_diverge.and(self.diverges());
             exit_flows.extend(self.end_branch(entry_flow));
-            arm_tys.push(arm_ty);
+            values.push((arm.body, arm_ty));
             // What is left of the facts is the next arm's world and, at
             // the end, the rethrow.
             facts = left;
@@ -307,16 +307,7 @@ impl<'db> InferenceContext<'db> {
         for fact in &facts {
             self.record_throw(base, fact);
         }
-        let parts = std::iter::once(base)
-            .chain(clause.arms.iter().map(|&arm| body.catch_arms[arm].body))
-            .zip(&arm_tys)
-            .map(|(value, ty)| (ty.clone(), self.take_units(value)))
-            .collect();
-        let units = self.join_units(parts, expected);
-        if !units.is_empty() {
-            self.unjudged_units.insert(catch_expr, units);
-        }
-        self.join(&arm_tys)
+        self.join_branches(catch_expr, &values, expected)
     }
 
     /// E0062 for a clause that must cover what reaches it: `unhandled` are

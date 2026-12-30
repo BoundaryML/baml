@@ -135,7 +135,7 @@ impl<'db> InferenceContext<'db> {
         let entry_diverges = self.diverges();
         let mut entry_flow = self.flow.clone();
         let mut arm_flows = Vec::new();
-        let mut arm_tys = Vec::new();
+        let mut arm_values = Vec::new();
         let mut matrix_arms: Vec<DPat> = Vec::new();
         let mut matrix_arm_bodies: Vec<ExprId> = Vec::new();
         let mut any_pattern_error = false;
@@ -167,7 +167,7 @@ impl<'db> InferenceContext<'db> {
             }
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_diverge = all_diverge.and(self.diverges());
-            arm_tys.push(arm_ty);
+            arm_values.push((arm.body, arm_ty));
             // A later arm runs after this guard, whether or not it passed:
             // the facts about what it writes do not reach that arm. Where it
             // writes the scrutinee, what an arm matches is no longer what
@@ -223,12 +223,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(flow) = self.merge_reaching(arm_flows) {
             self.flow = flow;
         }
-        let parts = arms
-            .iter()
-            .zip(&arm_tys)
-            .map(|(&arm, ty)| (ty.clone(), self.take_units(body.match_arms[arm].body)))
-            .collect();
-        let units = self.join_units(parts, expected);
+        let (joined, units) = self.join_values(&arm_values, expected);
         // An unknown-FIELD in some arm's class pattern makes that arm's
         // matrix row a lie (the bad field dropped out), so usefulness
         // verdicts are noise - same suppression as an errored pattern.
@@ -267,10 +262,8 @@ impl<'db> InferenceContext<'db> {
                     warning: false,
                 });
             }
-            if !units.is_empty() {
-                self.unjudged_units.insert(match_expr, units);
-            }
-            return self.join(&arm_tys);
+            self.carry_units(match_expr, units);
+            return joined;
         };
         // An errored arm pattern makes the reachability verdicts noise
         // (TIR's pattern_had_error suppression).
@@ -301,10 +294,8 @@ impl<'db> InferenceContext<'db> {
             self.result.non_exhaustive_matches.insert(match_expr);
             return Ty::error();
         }
-        if !units.is_empty() {
-            self.unjudged_units.insert(match_expr, units);
-        }
-        self.join(&arm_tys)
+        self.carry_units(match_expr, units);
+        joined
     }
 
     /// The scrutinee demand every pattern site shares (the

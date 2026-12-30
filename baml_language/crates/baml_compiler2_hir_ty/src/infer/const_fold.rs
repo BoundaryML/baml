@@ -1,7 +1,12 @@
 //! Literal types of constant arithmetic.
 
+use baml_compiler2_ast::BinaryOp;
+
 use super::*;
 
+/// The literal type of a negated numeric literal. `None` for the literals
+/// `-` does not apply to. An int wraps, as the VM's does: `-int.min_value()`
+/// is `int.min_value()`.
 pub(super) fn negate_literal(lit: &Literal, freshness: Freshness) -> Option<Ty> {
     let negated = match lit {
         Literal::Int(n) => Literal::Int(n.wrapping_neg()),
@@ -18,22 +23,15 @@ pub(super) fn negate_literal(lit: &Literal, freshness: Freshness) -> Option<Ty> 
 }
 
 /// Fold a binary operator over two literal TYPES into the literal
-/// result - literal types are closed under the builtin operators
-/// (RULING 2026-08-07; TIR's `try_fold_binary` lifted to the interned
-/// layer; a deliberate divergence from TS, which never folds).
-/// Freshness merges - fresh operands make a fresh result, so bindings
+/// result: literal types are closed under the builtin operators.
+/// Freshness merges - one fresh operand makes a fresh result, so bindings
 /// still widen (`let x = 1n + 2n` is `bigint`; only checked positions
 /// see `3n`). `None` skips the fold: non-literal operands, mixed
 /// bases, and any result the VM could not materialize (the bigint
-/// allocation cap, division by zero, non-finite floats) -
-/// the unfolded dispatch result stands and the runtime raises the
+/// allocation cap, division by zero, a negative shift count, non-finite
+/// floats) - the unfolded dispatch result stands and the runtime raises the
 /// same catchable error the through-a-variable path gets.
-pub(super) fn const_fold_binary(
-    op: baml_compiler2_ast::BinaryOp,
-    lhs: &Ty,
-    rhs: &Ty,
-) -> Option<Ty> {
-    use baml_compiler2_ast::BinaryOp;
+pub(super) fn const_fold_binary(op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
     let (InferTy::Literal(a, a_fresh), InferTy::Literal(b, b_fresh)) = (lhs.kind(), rhs.kind())
     else {
         return None;
@@ -42,139 +40,110 @@ pub(super) fn const_fold_binary(
         (Freshness::Regular, Freshness::Regular) => Freshness::Regular,
         _ => Freshness::Fresh,
     };
-    let lit = |value: Literal| Ty::intern(InferTy::Literal(value, freshness));
-    let boolean = |value: bool| Some(lit(Literal::Bool(value)));
-    let int = |value: i64| Some(lit(Literal::Int(value)));
+    let folded = fold_literals(op, a, b)?;
+    Some(Ty::intern(InferTy::Literal(folded, freshness)))
+}
+
+fn fold_literals(op: BinaryOp, a: &Literal, b: &Literal) -> Option<Literal> {
     match (a, b) {
         (Literal::Int(a), Literal::Int(b)) => {
             let (a, b) = (*a, *b);
-            match op {
+            Some(Literal::Int(match op {
                 // Int arithmetic wraps, as the VM's does.
-                BinaryOp::Add => int(a.wrapping_add(b)),
-                BinaryOp::Sub => int(a.wrapping_sub(b)),
-                BinaryOp::Mul => int(a.wrapping_mul(b)),
-                BinaryOp::Div if b != 0 => int(a.wrapping_div(b)),
-                BinaryOp::Mod if b != 0 => int(a.wrapping_rem(b)),
-                BinaryOp::BitAnd => Some(lit(Literal::Int(a & b))),
-                BinaryOp::BitOr => Some(lit(Literal::Int(a | b))),
-                BinaryOp::BitXor => Some(lit(Literal::Int(a ^ b))),
-                // The same semantic value used by the VM defines folding.
-                // Negative counts remain unfolded so runtime dispatch raises
-                // the typed `NegativeBitShift` panic.
-                BinaryOp::Shl => int(baml_type::int::shl(a, b).ok()?),
-                BinaryOp::Shr => int(baml_type::int::shr(a, b).ok()?),
-                BinaryOp::Eq => boolean(a == b),
-                BinaryOp::Ne => boolean(a != b),
-                BinaryOp::Lt => boolean(a < b),
-                BinaryOp::Le => boolean(a <= b),
-                BinaryOp::Gt => boolean(a > b),
-                BinaryOp::Ge => boolean(a >= b),
-                _ => None,
-            }
+                BinaryOp::Add => a.wrapping_add(b),
+                BinaryOp::Sub => a.wrapping_sub(b),
+                BinaryOp::Mul => a.wrapping_mul(b),
+                BinaryOp::Div if b != 0 => a.wrapping_div(b),
+                BinaryOp::Mod if b != 0 => a.wrapping_rem(b),
+                BinaryOp::BitAnd => a & b,
+                BinaryOp::BitOr => a | b,
+                BinaryOp::BitXor => a ^ b,
+                BinaryOp::Shl => baml_type::int::shl(a, b).ok()?,
+                BinaryOp::Shr => baml_type::int::shr(a, b).ok()?,
+                _ => return fold_comparison(op, &a, &b),
+            }))
         }
         (Literal::Bigint(a), Literal::Bigint(b)) => {
-            use num_bigint::{BigInt, Sign};
-            let capped = |value: BigInt| {
-                (value.bits() <= baml_type::MAX_BIGINT_BITS).then(|| lit(Literal::Bigint(value)))
+            use baml_type::MAX_BIGINT_BITS;
+            use num_bigint::Sign;
+            let value = match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Sub => a - b,
+                // The runtime refuses a product by its operands' sizes, before
+                // it multiplies.
+                BinaryOp::Mul if a.bits().saturating_add(b.bits()) <= MAX_BIGINT_BITS => a * b,
+                BinaryOp::Div if b.sign() != Sign::NoSign => a / b,
+                BinaryOp::Mod if b.sign() != Sign::NoSign => a % b,
+                BinaryOp::BitAnd => a & b,
+                BinaryOp::BitOr => a | b,
+                BinaryOp::BitXor => a ^ b,
+                BinaryOp::Shl => {
+                    // Past the cap the runtime reports the failed allocation.
+                    let shift = u64::try_from(b).ok()?;
+                    if a.bits().saturating_add(shift) > MAX_BIGINT_BITS {
+                        return None;
+                    }
+                    a << shift
+                }
+                // Shifting out every bit leaves the sign (`0n` / `-1n`), and
+                // so does any larger count.
+                BinaryOp::Shr if b.sign() != Sign::Minus => {
+                    a >> u64::try_from(b).unwrap_or(u64::MAX).min(a.bits())
+                }
+                _ => return fold_comparison(op, a, b),
             };
-            match op {
-                BinaryOp::Add => capped(a + b),
-                BinaryOp::Sub => capped(a - b),
-                BinaryOp::Mul => {
-                    // Pre-flight matching `Instruction::MulBigint`.
-                    if a.bits().saturating_add(b.bits()) > baml_type::MAX_BIGINT_BITS {
-                        return None;
-                    }
-                    capped(a * b)
-                }
-                BinaryOp::Div if b.sign() != Sign::NoSign => capped(a / b),
-                BinaryOp::Mod if b.sign() != Sign::NoSign => capped(a % b),
-                BinaryOp::BitAnd => capped(a & b),
-                BinaryOp::BitOr => capped(a | b),
-                BinaryOp::BitXor => capped(a ^ b),
-                // Shl growth is bounded by the allocation cap; a count
-                // past `usize` (or past the cap) defers to the runtime
-                // AllocFailure. Shr cannot grow: huge counts saturate
-                // to `0n` / `-1n`, mirroring `Instruction::ShrBigint`.
-                BinaryOp::Shl if b.sign() != Sign::Minus => {
-                    let shift = usize::try_from(b).ok()?;
-                    if a.bits().saturating_add(u64::try_from(shift).ok()?)
-                        > baml_type::MAX_BIGINT_BITS
-                    {
-                        return None;
-                    }
-                    capped(a << shift)
-                }
-                BinaryOp::Shr if b.sign() != Sign::Minus => match usize::try_from(b) {
-                    Ok(shift) => capped(a >> shift),
-                    Err(_) => capped(if a.sign() == Sign::Minus {
-                        BigInt::from(-1)
-                    } else {
-                        BigInt::ZERO
-                    }),
-                },
-                BinaryOp::Eq => boolean(a == b),
-                BinaryOp::Ne => boolean(a != b),
-                BinaryOp::Lt => boolean(a < b),
-                BinaryOp::Le => boolean(a <= b),
-                BinaryOp::Gt => boolean(a > b),
-                BinaryOp::Ge => boolean(a >= b),
-                _ => None,
-            }
+            (value.bits() <= MAX_BIGINT_BITS).then_some(Literal::Bigint(value))
         }
-        (Literal::Float(a_text), Literal::Float(b_text)) => {
-            let a: f64 = a_text.parse().ok()?;
-            let b: f64 = b_text.parse().ok()?;
-            let float = |value: f64| Some(lit(Literal::Float(format_float(value)?)));
-            // The comparisons below are plain IEEE, not BAML's total float
-            // order (`bex_vm_types::float_order`, which the runtime opcodes
-            // use). The two agree on every finite value — they differ only on
-            // NaN — and a float LITERAL is always finite: source has no NaN
-            // spelling and `format_float` refuses to fold a non-finite result.
-            // A NaN-valued literal type would break that, so it would have to
-            // route these six through the total order instead.
-            match op {
-                BinaryOp::Add => float(a + b),
-                BinaryOp::Sub => float(a - b),
-                BinaryOp::Mul => float(a * b),
-                BinaryOp::Div if b != 0.0 => float(a / b),
-                BinaryOp::Mod if b != 0.0 => float(a % b),
-                #[allow(clippy::float_cmp)] // Intentional: literal float equality.
-                BinaryOp::Eq => boolean(a == b),
-                #[allow(clippy::float_cmp)] // Intentional: literal float inequality.
-                BinaryOp::Ne => boolean(a != b),
-                BinaryOp::Lt => boolean(a < b),
-                BinaryOp::Le => boolean(a <= b),
-                BinaryOp::Gt => boolean(a > b),
-                BinaryOp::Ge => boolean(a >= b),
-                _ => None,
-            }
+        (Literal::Float(a), Literal::Float(b)) => {
+            let a: f64 = a.parse().ok()?;
+            let b: f64 = b.parse().ok()?;
+            let value = match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Sub => a - b,
+                BinaryOp::Mul => a * b,
+                BinaryOp::Div if b != 0.0 => a / b,
+                BinaryOp::Mod if b != 0.0 => a % b,
+                // Plain IEEE comparison, where the runtime uses BAML's total
+                // float order. The two differ only on NaN, and a float
+                // LITERAL is always finite: source has no NaN spelling and
+                // `format_float` refuses to fold a non-finite result. A NaN
+                // literal type would need the runtime's order here.
+                _ => return fold_comparison(op, &a, &b),
+            };
+            format_float(value).map(Literal::Float)
         }
-        (Literal::Bool(a), Literal::Bool(b)) => match op {
-            BinaryOp::And => boolean(*a && *b),
-            BinaryOp::Or => boolean(*a || *b),
-            BinaryOp::Eq => boolean(a == b),
-            BinaryOp::Ne => boolean(a != b),
-            _ => None,
-        },
+        (Literal::Bool(a), Literal::Bool(b)) => Some(Literal::Bool(match op {
+            BinaryOp::And => *a && *b,
+            BinaryOp::Or => *a || *b,
+            BinaryOp::Eq => a == b,
+            BinaryOp::Ne => a != b,
+            _ => return None,
+        })),
         (Literal::String(a), Literal::String(b)) => match op {
-            BinaryOp::Add => Some(lit(Literal::String(format!("{a}{b}")))),
-            BinaryOp::Eq => boolean(a == b),
-            BinaryOp::Ne => boolean(a != b),
-            BinaryOp::Lt => boolean(a < b),
-            BinaryOp::Le => boolean(a <= b),
-            BinaryOp::Gt => boolean(a > b),
-            BinaryOp::Ge => boolean(a >= b),
-            _ => None,
+            BinaryOp::Add => Some(Literal::String(format!("{a}{b}"))),
+            _ => fold_comparison(op, a, b),
         },
         _ => None,
     }
 }
 
+/// `a op b` for the comparison operators; `None` for any other.
+fn fold_comparison<T: PartialOrd>(op: BinaryOp, a: &T, b: &T) -> Option<Literal> {
+    Some(Literal::Bool(match op {
+        BinaryOp::Eq => a == b,
+        BinaryOp::Ne => a != b,
+        BinaryOp::Lt => a < b,
+        BinaryOp::Le => a <= b,
+        BinaryOp::Gt => a > b,
+        BinaryOp::Ge => a >= b,
+        _ => return None,
+    }))
+}
+
 /// A folded float formatted so it always reads back as a float (a
 /// trailing `.0` when the value prints integral); non-finite results
 /// refuse the fold.
-pub(super) fn format_float(value: f64) -> Option<String> {
+fn format_float(value: f64) -> Option<String> {
     if !value.is_finite() {
         return None;
     }

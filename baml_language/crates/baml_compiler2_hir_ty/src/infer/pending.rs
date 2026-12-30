@@ -33,8 +33,7 @@ pub(super) enum PendingDiag<'db> {
         name: baml_type::Name,
         suggestions: Box<[baml_type::Name]>,
     },
-    /// A `return` in an expression that is not a function body
-    /// ([`frames::ReturnEscape::Outside`]).
+    /// A `return` in an expression that is not a function body.
     ReturnOutsideFunctionBody {
         at: crate::diagnostics::DiagnosticLocation,
         context: crate::diagnostics::ReturnContext,

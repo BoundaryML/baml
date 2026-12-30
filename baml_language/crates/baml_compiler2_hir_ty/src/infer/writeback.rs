@@ -508,7 +508,7 @@ impl<'db> InferenceContext<'db> {
         crate::diagnostics::DiagnosticLocation,
         crate::diagnostics::TirTypeError,
     )> {
-        let mut by_anchor: Vec<(HoleAnchor, bool)> = Vec::new();
+        let mut by_anchor: Vec<(BodyTypeRefId, bool)> = Vec::new();
         for (var, at) in std::mem::take(&mut self.hole_vars) {
             let resolved = self.table.resolve_completely(&Ty::infer_var(var));
             let open_roots = self.table.open_roots_in(&resolved);
@@ -523,12 +523,10 @@ impl<'db> InferenceContext<'db> {
             .into_iter()
             .filter(|&(_, any_solved)| !any_solved)
             .map(|(at, _)| {
-                let location = match at {
-                    HoleAnchor::TypeRef(type_ref) => {
-                        crate::diagnostics::DiagnosticLocation::BodyTypeRef(type_ref)
-                    }
-                };
-                (location, crate::diagnostics::TirTypeError::CannotInferType)
+                (
+                    crate::diagnostics::DiagnosticLocation::BodyTypeRef(at),
+                    crate::diagnostics::TirTypeError::CannotInferType,
+                )
             })
             .collect()
     }
