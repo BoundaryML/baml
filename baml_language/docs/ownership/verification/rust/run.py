@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check every ```baml snippet of ownership.md (sections 0-10) against rustc's borrow checker.
+"""Check every ```baml snippet of ownership.md against rustc's borrow checker.
 
-snippets/sSS_NN.rs     section SS, snippet NN (00 = the shared classes).
+snippets/NAME.rs       NAME comes from the question or heading above the snippet.
     `code //~ ERR <code> [@earlier] [ELSE replacement]` marks the line the doc calls an error.
     `ERR accepted:<why>` = rustc is known to accept that line.
     Each file is compiled once without its ERR lines (must pass) and once per ERR line (must fail there).
@@ -20,18 +20,24 @@ T0 = time.time()
 
 
 def doc_blocks():
-    out, sec, n, cur = {}, 0, 0, None
+    """each snippet is named after the question (or heading) above it, so moving it around changes nothing"""
+    out, cur, head, sub, seen = {}, None, "start", "", {}
     for i, l in enumerate(DOC.read_text().splitlines(), 1):
-        if m := re.match(r"## (\d+)\.", l):
-            sec, n = int(m[1]), 0
-        if sec > 10:
-            break
-        if l.startswith("```baml"):
-            n += 1
-            cur = {"line": i, "first": None, "errs": [], "text": ""}
-        elif cur and l.startswith("```"):
-            out[f"s{sec:02}_{n:02}"], cur = cur, None
-        elif cur:
+        if cur is None:
+            m = re.match(r"\*\*(.+?)\*\*", l)
+            if l.startswith("#"):
+                head, sub = re.sub(r"^#+ [\d. ]*", "", l), ""
+            elif m and not l.startswith("**`mut`"):
+                sub = m[1]
+            if l.startswith("```baml"):
+                cur = {"line": i, "first": None, "errs": [], "text": ""}
+        elif l.startswith("```"):
+            k = head if sub.rstrip(".") in ("", "Simplest form", "The idea") else sub
+            k = re.sub(r"[^a-z0-9]+", "_", k.lower()).strip("_")
+            k = re.sub(r"^you_want_(to_|the_|a_)?", "", k)[:48].strip("_")
+            seen[k] = seen.get(k, 0) + 1
+            out[k + (f"_{seen[k]}" if seen[k] > 1 else "")], cur = cur, None
+        else:
             cur["first"] = cur["first"] or l.strip()
             cur["text"] += " ".join(l.split()) + "\n"
             if "// error" in l:
@@ -65,7 +71,7 @@ MARK = re.compile(r"^(?P<code>.*?)\s*//~ ERR (?P<exp>\S+)(?P<early> @earlier)?(?
 
 def main():
     blocks, bad, jobs = doc_blocks(), [], []
-    files = {p.stem: p.read_text().splitlines() for p in sorted((HERE / "snippets").glob("s*.rs"))}
+    files = {p.stem: p.read_text().splitlines() for p in sorted((HERE / "snippets").glob("*.rs"))}
     for k in sorted(blocks.keys() ^ files.keys()):
         bad.append(f"{k}: in the doc or in snippets/, but not both")
     for k in blocks.keys() & files.keys():
@@ -91,7 +97,7 @@ def main():
         ares = dict(zip(adv, ex.map(lambda a: rustc(adv[a], tmp, a), adv)))
 
     tally, nerr = {}, 0
-    print(f"{'sec':>3} {'#':>2} {'doc line':>8}  {'doc says':8} {'rustc says':10} {'code':9} verdict")
+    print(f"{'snippet':50} {'doc line':>8}  {'doc says':8} {'rustc says':10} {'code':9} verdict")
     for (k, keep, _), errs in zip(jobs, res):
         b = blocks.get(k, {"line": 0, "errs": []})
         if keep is None:
@@ -105,7 +111,7 @@ def main():
             says, exp, codes = "error", m["exp"], {e[0] for e in errs}
             if exp.startswith("accepted:"):
                 v = "DIFFERS, not as recorded" if errs else {"BAML-only": "not-expressible (BAML-only rule: frozen)",
-                     "no-clause": "not-expressible (Rust has no loans clause)", "doc-stricter": "differs: doc stricter"}[exp[9:]]
+                     "no-clause": "not-expressible (Rust has no lends clause)", "doc-stricter": "differs: doc stricter"}[exp[9:]]
             elif not errs:
                 v = "DIFFERS"
             elif codes != {exp}:
@@ -117,7 +123,7 @@ def main():
         if "DIFFERS" in v:
             bad.append(f"{k}: {v} {errs}")
         tally[v] = tally.get(v, 0) + 1
-        print(f"{int(k[1:3]):>3} {int(k[4:]):>2} {line:>8}  {says:8} {'error' if errs else 'ok':10} {' '.join(sorted(codes)) or '-':9} {v}")
+        print(f"{k:50} {line:>8}  {says:8} {'error' if errs else 'ok':10} {' '.join(sorted(codes)) or '-':9} {v}")
     print(f"\n{len(files)} snippets, {nerr} error lines, {len(jobs)} compiles")
     for v, n in sorted(tally.items()):
         print(f"  {n:3} {v}")

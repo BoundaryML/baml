@@ -6,7 +6,7 @@ from base import *
 T = {
  'no shared changes': 'scope { spawn |mut xs| { xs.push(1); }; spawn { print(ys); }; spawn |mut s| { print(fan(mut s)); }; }',
  'two short locks': 'scope { spawn { own v = m.lock() + 1; m.lock() = v; }; spawn { m.lock() += 1; }; }',
- 'sends': 'own t = r.sender(); own u = r.sender(); spawn detached |own t| { t.send([1]); t.send([2]); }; spawn detached |own u| { u.send([3]); }; print(await r.receive(), await r.receive(), await r.receive());',
+ 'sends': 'own t = r.sender(); own u = r.sender(); process_spawn |own t| { t.send([1]); t.send([2]); }; process_spawn |own u| { u.send([3]); }; print(await r.receive(), await r.receive(), await r.receive());',
  'error in the scope': '{ scope { spawn |mut xs| { xs.push(1); log("io"); xs.push(2); }; throw "e"; } } catch { print(xs); }',
  'await in a lock': 'scope { own f = spawn { log("io"); 5 }; spawn { borrow mut c = m.lock(); c += 1; log("io"); c += 1; }; spawn { m.lock() += 1; }; borrow mut c = m.lock(); c += await f; }',
  'lock held, others wait': 'scope { spawn { borrow mut c = m.lock(); log("io"); c += 1; }; spawn { m.lock() += 1; }; }',

@@ -127,6 +127,11 @@ class P:
         while not self.acc('}'):
             if self.p() == 'function':
                 f = self.fn(name); c.methods[f.name] = f
+            elif self.acc('implements'):            # `implements baml.Drop { function drop(mut self) ... }`
+                self.adv()
+                while self.acc('.'): self.adv()
+                self.exp('{')
+                while not self.acc('}'): f = self.fn(name); c.methods[f.name] = f
             else:
                 m = self.acc('mut'); n = self.adv(); self.exp(':')
                 c.fields[n] = (m, self.type()); self.acc(',')
@@ -148,18 +153,16 @@ class P:
                 self.exp(':'); ps.append((mode, n, self.type()))
             self.acc(',')
         ret, rmut = ('void',), False
-        if self.acc('->'):
-            if self.p() == 'mut' and not self.p(1) == '(':
-                rmut = self.acc('mut')
-            ret = self.type()
+        if self.acc('->'): ret = self.type()
         loans = None
-        if self.acc('loans'):
-            self.exp('{'); loans = []
+        if self.acc('lends'):                       # `lends mut { ... }`: the caller may change the result
+            rmut = self.acc('mut'); self.exp('{'); loans = []
             while not self.acc('}'):
                 m = self.acc('mut'); r = self.adv(); fs = []
                 while self.acc('.'):
                     fs.append(self.adv())
                 loans.append((m, r, tuple(fs))); self.acc(',')
+        if self.acc('throws'): self.type()
         return Fn(name, ps, ret, rmut, loans, self.block(), line, static, cls)
 
     def block(self):
@@ -194,6 +197,9 @@ class P:
             if self.acc(':'): ty = self.type()
             self.exp('='); e = self.expr(); self.acc(';')
             return N('own', line, x=n, ty=ty, e=e)
+        if t in ('immortal', 'const'):
+            self.adv(); n = self.adv(); self.exp('='); e = self.expr(); self.acc(';')
+            return N('immortal', line, x=n, e=e, const=t == 'const')
         if t == 'borrow':
             self.adv(); m = self.acc('mut'); pt = self.pat()
             self.exp('='); e = self.expr(); self.acc(';')
@@ -203,7 +209,7 @@ class P:
             return N('drop', line, x=n)
         if t == 'defer' and self.p(1) == '{':
             self.adv(); return N('defer', line, b=self.block())
-        if t == 'loan':
+        if t == 'lend':
             self.adv(); e = self.expr(); self.acc(';')
             return N('loan', line, e=e)
         if t == 'if':
@@ -223,7 +229,12 @@ class P:
         if t == 'scope' and self.p(1) == '{':
             self.adv(); return N('scope', line, b=self.block())
         if t == '{':
-            b = self.block(); return N('blockstmt', line, b=b)
+            b = self.block()
+            if self.acc('catch'): return N('try', line, b=b, c=self.block())
+            return N('blockstmt', line, b=b)
+        if t == 'throw':
+            self.adv(); e = self.expr(); self.acc(';')
+            return N('throw', line, e=e)
         e = self.expr()
         if self.p() in ('=', '+=', '-='):
             op = self.adv(); r = self.expr(); self.acc(';')
@@ -308,8 +319,8 @@ class P:
             return N('array', line, es=es)
         if v == '{':
             return self.block()
-        if v == 'spawn':
-            self.adv(); d = self.acc('detached'); cs = self.caps()
+        if v in ('spawn', 'process_spawn'):
+            self.adv(); d = v == 'process_spawn'; cs = self.caps()
             return N('spawn', line, detached=d, caps=cs, b=self.block())
         if k == 'id':
             self.adv()

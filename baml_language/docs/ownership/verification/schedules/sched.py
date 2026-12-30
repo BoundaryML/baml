@@ -596,7 +596,7 @@ class World:
             yield from w.stmt(T, s, f)
 
     def loan(w, T, e, f):
-        need = f.ret_mut or (bool(f.loans) and all(m for m, _, _ in f.loans))
+        need = f.ret_mut
         p = yield from w.place(T, e)
         if p:
             if not (e.k == 'var' and p[2].own): yield from w.touch(T, p[0], need, p[1], e.line, acc=False)

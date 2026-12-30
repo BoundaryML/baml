@@ -6,18 +6,18 @@ PRE = open(os.path.dirname(os.path.abspath(__file__)) + '/prelude_fuzz.baml').re
 EXTRA = PRE + '''
 class Pair { mut c: Cursor z: Zip<int, int> }
 class Hold { mut z: Zip<int, int> }
-function ident(mut c: Cursor) -> Cursor loans { mut c } { loan c }
-function inner(mut c: Cursor) -> int[] loans { mut c.items } { loan c.items }
-function peek(z: Zip<int, int>) -> int[] loans { z.first } { loan z.first }
-function cur(mut z: Zip<int, int>) -> int loans { mut z.curr } { loan z.curr }
-function wrap(mut xs: int[]) -> Cursor loans { mut xs } { borrow mut c = Cursor { items: mut xs, at: 0 }; loan c }
-function grow(mut xs: int[]) -> int[] loans { xs } { xs.push(1); loan xs }
-function either(mut a: int[], mut b: int[]) -> int[] loans { mut a, mut b } { if (a.length() < b.length()) { loan a } else { loan b } }
-function made() -> mut int[] loans { } { own t = [1]; defer { t.push(2); } loan t }
-function open(mut f: Foo) -> mut Car[] loans { mut f } { f.items.push(Car { name: "door" }); defer { f.items = []; } loan f.items }
-function tail(a: int[], b: int[]) -> int[] loans { a, b } { defer { print(b); } loan a }
-function lent(own c: Cursor, a: int[]) -> mut Cursor loans { a } { defer { c.items.push(a.length()); } loan c }
-function mlock(h: Handle<Cursor>) -> mut Cursor loans { h } { defer { print(h); } loan h.lock() }
+function ident(mut c: Cursor) -> Cursor lends mut { mut c } { lend c }
+function inner(mut c: Cursor) -> int[] lends mut { mut c.items } { lend c.items }
+function peek(z: Zip<int, int>) -> int[] lends { z.first } { lend z.first }
+function cur(mut z: Zip<int, int>) -> int lends mut { mut z.curr } { lend z.curr }
+function wrap(mut xs: int[]) -> Cursor lends mut { mut xs } { borrow mut c = Cursor { items: mut xs, at: 0 }; lend c }
+function grow(mut xs: int[]) -> int[] lends { xs } { xs.push(1); lend xs }
+function either(mut a: int[], mut b: int[]) -> int[] lends mut { mut a, mut b } { if (a.length() < b.length()) { lend a } else { lend b } }
+function made() -> int[] lends mut { } { own t = [1]; defer { t.push(2); } lend t }
+function open(mut f: Foo) -> Car[] lends mut { mut f } { f.items.push(Car { name: "door" }); defer { f.items = []; } lend f.items }
+function tail(a: int[], b: int[]) -> int[] lends { a, b } { defer { print(b); } lend a }
+function lent(own c: Cursor, a: int[]) -> Cursor lends mut { a } { defer { c.items.push(a.length()); } lend c }
+function mlock(h: Handle<Cursor>) -> Cursor lends mut { h } { defer { print(h); } lend h.lock() }
 function eat(own f: Foo) -> int { f.car_counts() }
 '''
 PP = parse(EXTRA)
@@ -128,9 +128,9 @@ class Gen:
         if q < .60:
             b = g.simple()
             if 'None' in b or 'drop' in b: return None
-            d = 'detached ' if r.random() < .15 else ''
-            if r.random() < .5: return (f'spawn {d}{g.caps(b)} {{ {b} }};', 0, {})
-            n = g.fresh(); return (f'own {n} = spawn {d}{g.caps(b)} {{ {b} }};', 0, {n: 'fut'})
+            d = 'process_' if r.random() < .15 else ''
+            if r.random() < .5: return (f'{d}spawn {g.caps(b)} {{ {b} }};', 0, {})
+            n = g.fresh(); return (f'own {n} = {d}spawn {g.caps(b)} {{ {b} }};', 0, {n: 'fut'})
         if q < .62:
             fs = [n for n, t in g.all().items() if t == 'fut']
             return (f'await {r.choice(fs)};', 0, {}) if fs else None

@@ -438,7 +438,7 @@ class Interp:
             self.stmt(s, f)
 
     def loan(self, e, f):
-        need = f.ret_mut or (bool(f.loans) and all(m for m, _, _ in f.loans))
+        need = f.ret_mut
         p = self.place(e)
         if p and e.k == 'var':
             b = self.look(e.x)

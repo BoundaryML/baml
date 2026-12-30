@@ -7,7 +7,7 @@ class Foo {
   function new(own car: Car) -> Foo { Foo { items: [car], name: "garage" } }
   function car_counts(self) -> int { self.items.length() }
   function register(mut self, index: int, name: string) -> void { self.items[index].name = name; }
-  function get(mut self, index: int) -> Car loans { mut self.items } { loan self.items[index] }
+  function get(mut self, index: int) -> Car lends mut { mut self.items } { lend self.items[index] }
 }
 class Zip<T, U> { first: T[] second: U[] mut curr: int }
 class Cursor {
@@ -19,10 +19,10 @@ function total(foo: Foo) -> int { foo.car_counts() }
 function reset(mut xs: int[]) -> void { xs.push(0); }
 function append(mut to: int[], from: int[]) -> void { to.push(from.length()); }
 function archive(own xs: int[]) -> void { drop xs; }
-function smallest<T>(a: T[], b: T[]) -> T[] loans { a, b } {
-  if (a.length() < b.length()) { loan a } else { loan b }
+function smallest<T>(a: T[], b: T[]) -> T[] lends { a, b } {
+  if (a.length() < b.length()) { lend a } else { lend b }
 }
-function zip<T>(a: T[], b: T[]) -> mut Zip<T, T> loans { a, b } {
+function zip<T>(a: T[], b: T[]) -> Zip<T, T> lends mut { a, b } {
   borrow mut z = Zip { first: a, second: b, curr: 0 };
-  loan z
+  lend z
 }

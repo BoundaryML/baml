@@ -68,7 +68,7 @@ class Gen:
             cap = '|' + ', '.join(f'{m} {p}' for p, m in cs.items()) + '| ' if cs else ''
             res, ty = r.choice((('', None), ('', None), ('[1]', F), ('2', FI)) if not g.focus else (('', None), ('[1]', F), ('[1]', F), ('2', FI)))
             uses = {p.split('.')[0] if cs.get(p.split('.')[0]) else p: cs.get(p.split('.')[0]) or m for p, m in us.items()}
-            v = g.fresh(); sp = f'spawn {"detached " if det else ""}{cap}{{ {body} {res} }};'
+            v = g.fresh(); sp = f'{"process_" if det else ""}spawn {cap}{{ {body} {res} }};'
             return (f'own {v} = {sp}', uses, {v: ty}) if ty else (sp, uses, {})
         b, us = g.seq(env, r.choice((2, 3, 3, 4)), depth - 1)
         if q < .95 or g.plain: return f'scope {{ {b} }}', us, {}

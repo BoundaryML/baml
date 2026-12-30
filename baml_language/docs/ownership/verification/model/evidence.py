@@ -8,15 +8,15 @@ from fuzz import ok, bad, PP, GT
 # found by hand where random search is slow; each is accepted only with the rule off
 WITNESS = {
  'once': 'own f = () -> |own xs| { archive(own xs); };\nf();\nf();',
- 'detached-borrow': '{ own t = [1];\nspawn detached { print(t); };\n}',
+ 'detached-borrow': '{ own t = [1];\nprocess_spawn { print(t); };\n}',
  'escape-block': 'borrow x = {\n  own t = [1, 2];\n  borrow y = t;\n  y\n};\nprint(x);',
- 'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] loans { a } { defer { print(b); } loan a }\nborrow x = f(xs, ys);\ndrop ys;\nprint(x);',
- 'result-mut': 'function f(mut p: int[]) -> Two loans { mut p } { borrow t = Two { l: p, r: p }; loan t }\nclass Two { mut l: int[] mut r: int[] }\nborrow mut t = f(mut xs);\nborrow a = t.l;\nt.r.push(1);\nprint(a);',
+ 'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] lends { a } { defer { print(b); } lend a }\nborrow x = f(xs, ys);\ndrop ys;\nprint(x);',
+ 'result-mut': 'function f(mut p: int[]) -> Two lends mut { mut p } { borrow t = Two { l: p, r: p }; lend t }\nclass Two { mut l: int[] mut r: int[] }\nborrow mut t = f(mut xs);\nborrow a = t.l;\nt.r.push(1);\nprint(a);',
  'task-local': 'scope {\n own t = [1];\n spawn { print(t); };\n}',
  'store-borrow': 'own x = smallest(xs, ys);\nprint(xs);',
  'guard': 'own q = Mutex.new(Cursor { items: [1], at: 0 });\nborrow mut c = q.lock().items;\nborrow mut d = q.lock();\nd.step();\nprint(c);',
  'capture-mut': 'xs.for_each((q) -> { xs.push(1); });',
- 'loans-clause': 'function f(a: int[], b: int[]) -> int[] loans { a } { loan b }\nborrow x = f(xs, ys);\nys.push(1);\nprint(x);',
+ 'loans-clause': 'function f(a: int[], b: int[]) -> int[] lends { a } { lend b }\nborrow x = f(xs, ys);\nys.push(1);\nprint(x);',
 }
 
 def knock1(rule):

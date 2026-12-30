@@ -5,24 +5,26 @@ import random, sys, time
 from base import *
 import small as sm
 
-EXTRA = {'guard': ['spawn { borrow mut c = k.lock().a; c.push(1); };'], 'detached-borrow': ['spawn detached { print(xs); };'],
+EXTRA = {'guard': ['spawn { borrow mut c = k.lock().a; c.push(1); };'], 'detached-borrow': ['process_spawn { print(xs); };'],
  'capture-mut': ['spawn { n += 1; };', 'spawn { xs.push(1); };'], 'escape-block': ['spawn { print(xs); };'],
  'need-mut': ['borrow b = xs;', 'spawn |mut b| { b.push(5); };'], 'store-borrow': ['tx.send(lent(xs));', 'own t = lent(xs);', 'spawn |mut t| { t.push(5); };'],
  'give-borrowed': ['spawn { tx.send(own xs); };', 'tx.send(own b);', 'spawn |own b| { b.push(5); };'], 'take-part': ['spawn { tx.send(s.a); };', 'own t = s.a;', 'spawn |mut s| { s.a.push(1); };', 'spawn |mut t| { t.push(1); };'],
- 'immortal-look': ['spawn { g.a.push(1); };', 'spawn detached { borrow mut v = g.a; v.push(1); };', 'print(g);']}
+ 'immortal-look': ['spawn { g.a.push(1); };', 'process_spawn { borrow mut v = g.a; v.push(1); };', 'print(g);']}
 WITNESS = {
+ 'closure-kind': 'function both(say: () -> void) -> void { scope { spawn { say(); }; spawn { say(); }; } }\nboth(() -> |mut xs| { xs.push(1); });',
+ 'no-copy': 'scope { own f = spawn { [1] }; own h = f.copy(); own a = await f; own b = await h; a.push(1); print(b); }',
  'once': 'own f = () -> |own xs| { eat(own xs); };\nscope { spawn |own f| { f(); f(); }; }',
- 'loans-clause': 'function f(a: int[], mut b: int[]) -> int[] loans { a } { loan b }\nborrow x = f(xs, mut ys);\nscope { spawn |mut ys| { ys.push(1); }; print(x); }',
- 'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] loans { a } { defer { print(b); } loan a }\nborrow x = f(xs, ys);\nscope { spawn |mut ys| { ys.push(1); }; drop x; }',
- 'result-mut': 'function f(a: int[]) -> mut int[] loans { a } { loan a }\nscope { spawn { borrow mut v = f(xs); v.push(1); }; spawn { print(xs); }; }',
- 'own-view': 'own f = () -> { print(xs); };\nspawn detached |own f| { f(); };',
+ 'loans-clause': 'function f(a: int[], mut b: int[]) -> int[] lends { a } { lend b }\nborrow x = f(xs, mut ys);\nscope { spawn |mut ys| { ys.push(1); }; print(x); }',
+ 'cleanup-clause': 'function f(a: int[], b: int[]) -> int[] lends { a } { defer { print(b); } lend a }\nborrow x = f(xs, ys);\nscope { spawn |mut ys| { ys.push(1); }; drop x; }',
+ 'result-mut': 'function f(a: int[]) -> int[] lends mut { a } { lend a }\nscope { spawn { borrow mut v = f(xs); v.push(1); }; spawn { print(xs); }; }',
+ 'own-view': 'own f = () -> { print(xs); };\nprocess_spawn |own f| { f(); };',
  'view-mut-from-look': 'class V { mut l: int[] }\nfunction f(a: int[]) -> void { borrow mut v = V { l: a }; v.l.push(1); }\nscope { spawn { f(xs); }; spawn { f(xs); }; }',
  'frozen-field': 'class Z { items: int[] }\nscope { spawn { print(xs); }; borrow mut v = Z { items: xs }; v.items.push(1); }',
  'defer-needs': 'scope { spawn { own t = [1, 2]; defer { print(t); } if (n < 1) { eat(own t); throw "e"; } }; }',
  'hide-shares': 'scope { own t = [1]; spawn |own t| { print(t); }; own t = [9]; }',
  'read-lent-mut': 'scope { spawn |mut xs| { xs.push(1); }; print(xs); }', 'write-lent': 'scope { spawn { print(xs); }; xs.push(1); }',
 }
-CONCURRENT = [r for r in RULES if r not in ('mark', 'defer-any-exit')]
+CONCURRENT = [r for r in RULES if r not in ('mark', 'array-owns', 'defer-any-exit')]
 DUTY = {'nojoin': 0, 'nojoin-error': 0, 'early-free': 0, 'defer-cancel': 1, 'no-unwind': 1, 'norelease': 0, 'exit-early': 0, 'own-shares': 0, 'hide-shares': 0}
 S0 = GLOBALS + START
 

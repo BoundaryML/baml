@@ -20,19 +20,28 @@ RULES = {
     'frozen-field': 'a field without `mut` never changes',
     'own-view': 'an object made of borrows cannot be owned',
     'view-mut-from-look': 'a `mut` field cannot be filled from a look under `borrow mut`',
-    'loans-clause': 'everything loaned is listed in `loans`',
+    'loans-clause': 'everything lent is listed in `lends`',
+    'defer-needs': 'a name a defer uses cannot be given away or dropped',
     'cleanup-clause': 'what runs after a loan touches only what the clause lists',
-    'result-mut': 'a changeable result needs `mut` on the result or on every source',
+    'result-mut': 'a changeable result says `lends mut`, and comes from something changeable',
     'escape-block': 'a borrow cannot leave the block its source lives in',
     'store-borrow': 'a borrow cannot be stored',
+    'array-owns': 'an array owns its elements, also under `borrow`',
     'scope-holds': 'a task keeps its borrows until the scope ends',
     'task-local': 'a task cannot borrow what was made inside its scope',
-    'detached-borrow': 'a detached task cannot borrow',
-    'once': 'a closure that gives something away is called once',
-    'guard': 'a lock stays with the name that took it, in the function that took it',
+    'detached-borrow': 'a background task cannot borrow',
+    'once': 'a closure that gives away or drops something is called once',
+    'closure-kind': 'a closure that changes something is not passed where one that only looks is expected',
+    'no-copy': 'futures and closures cannot be copied',
+    'guard': 'to keep a borrow, what it came from needs a name in the same block',
     'mark': '`own` / `mut` must be written at the call',
     'capture-mut': 'a closure lists what it changes',
+    'catch-dead': 'what may have been given away before a throw is dead in the `catch`',
+    'immortal-look': 'a global lives for the whole program and is only looked at',
+    'defer-any-exit': 'second opinion on `defer-needs`: run every pending `defer` at every place an error or a cancel can leave',  # off by default
 }
+DOC = ('defer-any-exit',)           # off by default; `second=True` turns it on
+PLAIN = DOC  # off=DOC checks exactly the documented rules
 COPY = ('int', 'string', 'bool', 'void', 'float')
 UNK = ('?',)
 
@@ -51,7 +60,7 @@ def overlap(a, b):
 class Var:
     def __init__(s, uid, name, mode, ty, depth, param=False):
         s.uid, s.name, s.mode, s.ty, s.depth, s.param = uid, name, mode, ty, depth, param
-        s.status, s.why, s.allowed, s.frozen_own, s.guard, s.waits = 'live', '', None, False, False, False
+        s.status, s.why, s.allowed, s.frozen_own, s.guard, s.waits = 'live', '', None, False, False, False; s.imm = False
 
 
 class Loan:
@@ -66,10 +75,11 @@ class Val:
 
 
 class Checker:
-    def __init__(self, src='', prelude='', off=()):
+    def __init__(self, src='', prelude='', off=(), second=False):
+        self.held, self.seen = [], set()
         self.cls, self.fns, self.main = {}, {}, []
-        self.off, self.errs, self.uid = set(off), [], 0
-        self.quiet = False
+        self.off, self.errs, self.uid = set(off) | set(() if second else DOC), [], 0; self.imm = {}
+        self.quiet = False; self.nodefer = False; self.exits = 0
         if prelude: self.load(prelude)
         self.quiet = False
         if src: self.load(src)
@@ -89,6 +99,11 @@ class Checker:
 
     # ---------------------------------------------------------------- driver
     def check(self, globals_=None):
+        self.start()  # globals are known everywhere
+        for s in self.main:
+            if s.k == 'immortal':
+                t = self.owned(s.e, f'`{s.x}`'); self.imm[s.x] = t
+                if s.const and self.holds(t, ('Handle', 'Channel', 'Sender', 'Future', 'fn')): self.errs.append((s.line, 'const', f'`{s.x}` can change, make it `immortal`'))
         for f in self.new: self.check_fn(f)
         self.start()
         for n, t in (globals_ or {}).items(): self.declare(n, 'own', t)
@@ -98,7 +113,7 @@ class Checker:
 
     def start(self):
         self.vars, self.loans, self.depth, self.scopes, self.frames = {}, [], 0, [], [[]]
-        self.names = [{}]; self.track = None
+        self.names = [{}]; self.track = None; self.catches = []; self.immv = {}
 
     def check_fn(self, f):
         self.start(); self.fn = f
@@ -109,7 +124,7 @@ class Checker:
                 v = self.look(r)
                 if v and v.mode == 'own': self.errs.append((f.line, 'type', f'`{r}` is yours, a clause lists what the caller still owns'))
                 if m and v and (v.mode != 'mut' or not self.mutable_fields(v.ty, fs)):
-                    self.err(f.line, 'need-mut', f'`mut {r}` in loans needs `mut` all the way')
+                    self.err(f.line, 'need-mut', f'`mut {r}` in `lends` needs `mut` all the way')
         self.push()
         t = self.stmts(f.body.ss, want=f)
         self.pop(f.body.end)
@@ -123,25 +138,34 @@ class Checker:
 
     def look(self, n):
         for d in reversed(self.names):
-            if n in d: return self.vars[d[n]]
+            if n in d:
+                self.seen.add(d[n]); return self.vars[d[n]]
+        if n in self.imm:  # each body looks at a global by itself
+            if n not in self.immv:
+                self.uid += 1; v = Var(self.uid, n, 'look' if self.on('immortal-look') else 'mut', self.imm[n], 0); v.imm = True
+                self.vars[v.uid] = v; self.immv[n] = v
+            return self.immv[n]
 
     def push(self):
         self.depth += 1; self.names.append({}); self.frames.append([])
 
     def pop(self, line):
-        fr = self.frames[-1]
+        fr = self.frames[-1]; n0 = self.exits; waits = any(not isinstance(u, tuple) and self.vars[u].waits and self.vars[u].status == 'live' for u in fr)
         while fr:                                   # names end and defers run in one reverse order
             u = fr.pop()
-            if isinstance(u, tuple): self.run_defer(*u)
+            if isinstance(u, tuple): self.held.pop(); self.run_defer(*u)
             else: self.end_var(self.vars[u], line, 'escape-block')
+        for gone, held in self.catches:  # a `defer` gave it away, or failed while tasks still run
+            gone.update(u for u, v in self.vars.items() if v.status != 'live')
+            if waits or self.exits > n0: self.hold_tasks(held)
         self.frames.pop()
         self.names.pop(); self.depth -= 1
 
     def run_defer(self, body, names):
         keep = self.names, self.scopes, self.fn, self.frames, self.depth
         self.names, self.scopes, self.fn, self.frames = names + [{}], [], None, [[]]
-        self.depth += 1
-        self.body(body)
+        self.depth += 1; nd, self.nodefer = self.nodefer, True
+        self.body(body); self.nodefer = nd
         self.names, self.scopes, self.fn, self.frames, self.depth = keep
 
     def after_loan(self, line):
@@ -149,20 +173,40 @@ class Checker:
         s0 = self.snap(); clause = self.clause(self.fn); stop = lambda u: u.param and u.mode != 'own'
         def need(path, m, at, held=''):
             for q, qm in self.resolve(path, m, at, 'guard', stop):
-                if not q[1] and is_copy(self.vars[q[0]].ty) and not qm: continue      # a parameter's own copy
+                if not q[1] and is_copy(self.vars[q[0]].ty) and not qm and self.vars[q[0]].mode != 'mut': continue      # a parameter's own copy
                 if not any(cq[0] == q[0] and cq[1] == q[1][:len(cq[1])] and (cm or not qm) for cm, cq in clause):
-                    self.err(at, 'cleanup-clause', (f'`{held}` ends after the loan, drop it or' if held else 'this runs after the loan ends,') + f' add `{"mut " * qm}{".".join((self.vars[q[0]].name,) + q[1])}` to `loans`')
+                    self.err(at, 'cleanup-clause', (f'`{held}` ends after the loan, drop it or' if held else 'this runs after the loan ends,') + f' add `{"mut " * qm}{".".join((self.vars[q[0]].name,) + q[1])}` to `lends`')
         for fr in self.frames:
             for u in fr:
                 if not isinstance(u, tuple) and self.vars[u].waits and self.vars[u].status == 'live':
                     for l in list(self.loans):
                         if l.holder == u: need(l.path, l.mut, line, self.vars[u].name)
-        saved, self.track = self.track, need
+        saved, self.track = self.track, need; h0 = list(self.held)
         for fr in reversed(self.frames):
             for u in reversed(fr):
-                if isinstance(u, tuple): self.run_defer(*u)
+                if isinstance(u, tuple): self.held.pop(); self.run_defer(*u)
                 else: self.loans = [l for l in self.loans if l.holder != u]
-        self.track = saved; self.restore(s0)
+        self.track = saved; self.held = h0; self.restore(s0)
+
+  # an error or a cancel may leave from here
+    def hold_tasks(self, held): held.update({l.key(): l for l in self.loans if any(l.holder == sid for sid, _ in self.scopes)})
+
+    def exitpoint(self, line):
+        self.exits += 1
+        for gone, held in self.catches:                          # tasks of a scope around the `catch` still run in it
+            gone.update(u for u, v in self.vars.items() if v.status != 'live')
+            self.hold_tasks(held)
+        if not self.on('defer-any-exit') or not any(isinstance(u, tuple) for fr in self.frames for u in fr): return
+        s0 = self.snap(); errs, self.errs = self.errs, []; h0 = list(self.held); cs, self.catches = self.catches, []; off = self.depth - (len(self.frames) - 1)
+        sids = {sid: d for sid, d in self.scopes}
+        self.loans = [l for l in self.loans if not isinstance(l.holder, str) or l.holder in sids]
+        for i in range(len(self.frames) - 1, -1, -1):
+            for u in reversed(list(self.frames[i])):
+                if isinstance(u, tuple): self.held.pop(); self.run_defer(*u)
+                else: self.end_var(self.vars[u], line, 'escape-block')
+            self.loans = [l for l in self.loans if sids.get(l.holder, -1) != i + off]
+        new, self.errs = self.errs, errs; self.held = h0; self.catches = cs; self.restore(s0)
+        if new: self.err(line, 'defer-any-exit', f'if this fails, the `defer` that then runs is wrong: {new[0][2]}')
 
     def end_var(self, v, line, rule):
         if v.status == 'live':
@@ -171,6 +215,11 @@ class Checker:
                     self.err(line, rule, f'`{v.name}` is lent to {l.what}')
         self.loans = [l for l in self.loans if l.holder != v.uid]
         if v.status == 'live': v.status, v.why = 'dead', 'ended'
+
+    def keep_for_defer(self, v, line):
+        """True if a pending `defer` uses this name, so it stays alive"""
+        if not self.on('defer-needs') or not any(v.uid in h for h in self.held): return False
+        self.err(line, 'defer-needs', f'a `defer` above still needs `{v.name}`'); return True
 
     def snap(self): return ({u: (v.status, v.why) for u, v in self.vars.items()}, list(self.loans))
 
@@ -197,10 +246,25 @@ class Checker:
         return (t[0],) + tuple(self.sub(x, m) if isinstance(x, tuple) else x for x in t[1:])
 
     def unify(self, a, b, m):
-        if not (isinstance(a, tuple) and isinstance(b, tuple)): return
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and a and b): return
+        if isinstance(a[0], tuple):                  # a closure's parameters
+            for x, y in zip(a, b): self.unify(x, y, m)
+            return
         if len(a) == 1 and len(a[0]) == 1 and a[0].isupper(): m.setdefault(a[0], b); return
         if a[0] == b[0]:
             for x, y in zip(a[1:], b[1:]): self.unify(x, y, m)
+
+    def holds(self, t, kinds, seen=()):
+        """is one of these kinds of thing anywhere inside a value of type t?"""
+        if t[0] in kinds: return True
+        if t[0] == 'fn' or t in seen: return False
+        c = self.cls.get(t[0])
+        return any(self.holds(self.ftype(t, f)[1], kinds, seen + (t,)) for f in (c.fields if c else ())) or any(isinstance(x, tuple) and x and self.holds(x, kinds, seen + (t,)) for x in t[1:])
+
+    def fits(self, want, got, line):
+        """a closure may do less than its type says, never more"""
+        if want[0] == got[0] == 'fn' and 'look mut once'.split().index(got[1]) > 'look mut once'.split().index(want[1]):
+            self.err(line, 'closure-kind', f'this closure {"changes something" if got[1] == "mut" else "can be called only once"}, the type says it {"only looks" if want[1] == "look" else "can be called again"}')
 
     def mutable_fields(self, t, fs):
         for f in fs:
@@ -227,6 +291,7 @@ class Checker:
             if not p: return None
             self.value(e.i)
             t = p[1][1] if p[1][0] == 'arr' else UNK
+            self.exitpoint(e.line)
             path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + ('*',))
             return (path, t, p[2], p[3], p[4] + ('*',))
         return None
@@ -261,6 +326,7 @@ class Checker:
         elif p[4]: self.err(line, 'take-part', f'`{self.pname(p)}` is still owned by `{v.name}`')
         self.access(p, 'give', line)
         if v.mode == 'own' and not p[4]:
+            if self.keep_for_defer(v, line): return
             v.status, v.why = 'moved', f'was given to {to}'
             self.gave.append(v.uid) if hasattr(self, 'gave') else None
 
@@ -290,7 +356,7 @@ class Checker:
     def lit_owned(self, e):
         c = self.cls[e.c]; m = {}
         for n, mk, x in e.fs:
-            t = self.owned(x, f'`{e.c}`'); self.unify(c.fields[n][1], t, m)
+            t = self.owned(x, f'`{e.c}`'); self.unify(c.fields[n][1], t, m); self.fits(c.fields[n][1], t, x.line)
         return (e.c,) + tuple(m.get(t, UNK) for t in c.tparams)
 
     def value(self, e, line=None):
@@ -311,7 +377,7 @@ class Checker:
         if k == 'field' or k == 'index':       # part of a temporary, e.g. foo.get(0).name
             v = self.value(e.e)
             t = self.ftype(v.ty, e.f)[1] if k == 'field' else (v.ty[1] if v.ty[0] == 'arr' else UNK)
-            r = Val(t, v.srcs, v.mut); r.guard, r.lent = v.guard and 'part', v.lent
+            r = Val(t, v.srcs, v.mut); r.guard, r.lent = '' if is_copy(t) else 'part', not is_copy(t)
             return r
         if k == 'block': return self.block_value(e)
         if k == 'await':
@@ -319,6 +385,7 @@ class Checker:
             if q:
                 self.give(q, e.line, '`await`'); t = q[1]
             else: t = self.value(e.e).ty
+            self.exitpoint(e.line)
             return Val(t[1] if t[0] == 'Future' else UNK)
         if k == 'spawn': return self.spawn(e)
         if k == 'lambda': return self.lam(e)
@@ -344,11 +411,12 @@ class Checker:
 
     def resolve(self, path, m, line, rule, stop):
         u = self.vars[path[0]]
+        if u.imm: return []  # outlives everything
         if stop(u): return [(path, m)]
         if u.mode == 'own':                         # a function's own values wait for the loan, a block's don't
             if rule == 'escape-block': self.err(line, rule, f'`{u.name}` ends here')
             return []
-        if u.guard and rule == 'escape-block': self.err(line, 'guard', f'the lock held by `{u.name}` ends here')
+        if (u.guard or u.waits) and rule == 'escape-block': self.err(line, 'guard', f'the loan held by `{u.name}` ends here')
         out = []
         for l in self.loans:
             if l.holder == u.uid: out += self.resolve(l.path, l.mut, line, rule, stop)
@@ -360,7 +428,7 @@ class Checker:
         if f is None and e.k == 'call':
             v = self.look(name)
             if v: return self.call_closure(e, v)
-            self.args_read(e.args); return Val(UNK if name not in ('print', 'log') else ('void',))
+            self.args_read(e.args); self.exitpoint(e.line); return Val(UNK if name not in ('print', 'log') else ('void',))
         params = list(f.params); binds = {}; tys = {}; tmp = 'tmp%d' % self.uid; self.uid += 1
         items = []
         if recv is not None:
@@ -372,21 +440,22 @@ class Checker:
             p = self.place(x)
             if mode == 'own':
                 ty = self.owned(x, f'`{name}`', need_mark=mk != 'recv', mark=mk)
-                self.unify(t, ty, tys); binds[n] = ('val', [])
+                self.unify(t, ty, tys); self.fits(t, ty, x.line); binds[n] = ('val', [])
             elif p:
-                self.unify(t, p[1], tys); borrows.append((mode, n, mk, x, p))
+                self.unify(t, p[1], tys); self.fits(t, p[1], x.line); borrows.append((mode, n, mk, x, p))
             elif x.k == 'lambda': borrows.append((mode, n, mk, x, None))
             else:
                 if x.k == 'lit': v = self.view(x, mode == 'mut')
+                elif self.no_silent_give(x): v = Val(UNK)
                 else: v = self.value(x)
                 self.unify(t, v.ty, tys)
                 if mode == 'mut' and v.srcs and not v.mut: self.err(x.line, 'need-mut', 'only a look')
                 for s, m in v.srcs: self.add_loan(s, m, tmp, 'this call', x.line)
-                binds[n] = ('val', v.srcs); guards |= {n} if v.guard else set()
+                binds[n] = ('val', v.srcs); guards |= set() if is_copy(v.ty) else {n}      # nobody named this value
         borrows.sort(key=lambda b: b[4] is None)
         for mode, n, mk, x, p in borrows:
             if p is None:
-                v = self.lam(x)
+                v = self.lam(x); self.fits(next((t for mo, nn, t in f.params if nn == n), UNK), v.ty, x.line)
                 for s, m in v.srcs: self.add_loan(s, m, tmp, 'this call', x.line)
                 binds[n] = ('val', v.srcs); continue
             fnm = next((t for mo, nn, t in f.params if nn == n), UNK)
@@ -395,6 +464,7 @@ class Checker:
             self.loans.append(Loan(p[0], mode == 'mut', tmp, 'this call'))
             binds[n] = ('place', p)
         self.loans = [l for l in self.loans if l.holder != tmp]
+        if name not in ('length', 'push', 'sender', 'send', 'receive'): self.exitpoint(e.line)
         rt = self.sub(f.ret, tys)
         if f.loans is None: return Val(rt)
         srcs = []
@@ -407,7 +477,7 @@ class Checker:
                     path = (path[0], path[1] + (x,))
                 srcs.append((path, m))
             else: srcs += [(s, mm or m) for s, mm in b]
-        mut = f.ret_mut or (bool(f.loans) and all(m for m, _, _ in f.loans))
+        mut = f.ret_mut
         if not mut and not self.on('result-mut'): mut = True
         r = Val(rt, srcs, mut); r.lent = True
         if any(q in guards for _, q, _ in f.loans): r.guard = 'part'
@@ -416,11 +486,11 @@ class Checker:
     def args_read(self, args):
         for m, x in args:
             if m == 'own': self.owned(x, 'a call', True, m)
-            else: self.value(x)
+            elif not self.no_silent_give(x): self.value(x)
 
     def call_closure(self, e, v):
         self.args_read(e.args)
-        k = v.ty[1] if v.ty[0] == 'fn' else 'look'
+        k = v.ty[1] if v.ty[0] == 'fn' else 'look'; self.exitpoint(e.line)
         if v.ty[0] != 'fn' and v.ty != UNK: self.errs.append((e.line, 'type', 'not a closure'))
         p = self.place(N('var', e.line, x=v.name))
         if k == 'mut': self.access(p, 'change', e.line)
@@ -436,7 +506,7 @@ class Checker:
         ('arr', 'swap'): ('mut', ['look', 'look'], ('void',)),
         ('arr', 'for_each'): ('look', ['fn'], ('void',)), ('arr', 'par_each'): ('look', ['fnlook'], ('void',)),
         ('Channel', 'sender'): ('look', [], ('Sender',)), ('Sender', 'send'): ('look', ['own'], ('void',)),
-        ('Channel', 'receive'): ('look', [], ('Future', UNK)),
+        ('Channel', 'receive'): ('look', [], ('Future', UNK)),  # the element type of a declared `Channel<T>`
     }
 
     def method(self, e):
@@ -450,16 +520,17 @@ class Checker:
         if p: rt = p[1]
         else: rv = self.value(e.r); rt = rv.ty
         if e.name == 'copy':
+            if self.holds(rt, ('Future', 'fn')): self.err(e.line, 'no-copy', 'a future cannot be copied' if not self.holds(rt, ('fn',)) else 'a closure cannot be copied')
             if p: self.access(p, False, e.line)
             return Val(rt)
         if rt[0] == 'Handle' and e.name == 'lock':
             if p: self.access(p, False, e.line)
-            r = Val(rt[1], [(p[0], False)] if p else rv.srcs, True); r.guard, r.lent = 'whole', True
+            self.exitpoint(e.line)
+            r = Val(rt[1], [(p[0], False)] if p else rv.srcs, True); r.guard, r.lent = 'part' if rv else 'whole', True
             return r
         c = self.cls.get(rt[0])
         if c and e.name in c.methods:
             r = self.call(e, c.methods[e.name], e.r)
-            if rv and rv.guard: r.guard = 'part'
             return r
         b = self.BUILTIN.get((rt[0], e.name))
         if not b:
@@ -467,6 +538,7 @@ class Checker:
             if p: self.access(p, False, e.line)
             self.args_read(e.args); return Val(UNK)
         mode, ps, ret = b
+        if rt[0] == 'Channel' and len(rt) > 1: ret = (ret[0], rt[1])
         f = Fn(e.name, [(mode, 'self', rt)] + [('look' if m.startswith('fn') else m, f'a{i}', UNK) for i, m in enumerate(ps)],
                rt[1] if ret == 'T' else ret, False, None, None, e.line, False)
         if rt[0] == 'arr':
@@ -532,7 +604,7 @@ class Checker:
                 p = self.place(x)
                 if not p: self.access(p, False, e.line); continue
                 if m == 'own':
-                    self.owned(x, 'the closure'); inner[n] = ('own', v.ty, None)
+                    self.err(e.line, 'take-part', 'capture a whole name with `own`') if fs else None; self.owned(x, 'the closure'); inner[n] = ('own', v.ty, None)
                 else:
                     kind = 'mut'; self.access(p, 'change', e.line)
                     if not p: continue
@@ -541,27 +613,29 @@ class Checker:
                     inner[n] = ('mut', v.ty, (old[2] if old else []) + [p[0][1]])
         for x in uses:
             p = self.place(x); v = p[3]
+            if v.imm: continue  # not a capture
             r = x
             while r.k != 'var': r = r.e
             if r.x in listed:
-                if any(m == 'own' or (overlap((0, p[0][1]), (0, self.trunc(fs)))) for m, fs in listed[r.x]): continue
+                if any(m == 'own' or p[0][1][:len(fs)] == fs for m, fs in listed[r.x]): continue
+                if any(overlap((0, p[0][1]), (0, fs)) for m, fs in listed[r.x]): self.err(x.line, 'read-lent-mut', 'looks at more than the listed field')
             elif is_copy(p[1]) and not p[4]:
                 self.access(p, False, x.line); inner[r.x] = ('look', v.ty, []); continue
             else: inner.setdefault(r.x, ('look', v.ty, []))
             self.access(p, False, x.line); srcs.append((p[0], False))
         # body, in its own world
-        sub = Checker(off=self.off); sub.cls, sub.fns, sub.errs = self.cls, self.fns, self.errs
+        sub = Checker(off=self.off, second=True); sub.imm = self.imm; sub.cls, sub.fns, sub.errs = self.cls, self.fns, self.errs
         sub.start(); sub.fn = None; sub.gave = []; sub.uid = self.uid + 1000
         for n, (m, t, allowed) in inner.items():
             w = sub.declare(n, m, t); w.param = True
             w.allowed = allowed if m != 'own' else None
             w.frozen_own = m == 'own' and not spawn
         owned = {w.uid for w in sub.vars.values() if w.mode == 'own'}
-        for n, t in ps: sub.declare(n, 'look' if t and not is_copy(t) else 'own', t)
+        for n, t in ps: sub.declare(n, 'own' if t and is_copy(t) else 'look', t)
         sub.push(); r = sub.stmts(e.b.ss, value=True) or Val(('void',)); sub.pop(e.b.end)
         self.uid = sub.uid + 1
         if owned & set(sub.gave): kind = 'once'
-        if r.srcs and not is_copy(r.ty): self.err(e.b.line, 'store-borrow', 'a closure cannot return a borrow')
+        if (r.srcs or r.lent) and not is_copy(r.ty): self.err(e.b.line, 'store-borrow', 'a closure cannot return a borrow')
         uniq = list(dict.fromkeys(srcs))
         return Val(('fn', kind, tuple(t for _, t in ps), r.ty), uniq, kind == 'mut' or True)
 
@@ -570,7 +644,7 @@ class Checker:
     def spawn(self, e):
         v = self.lam(e, True)
         if e.detached:
-            if v.srcs: self.err(e.line, 'detached-borrow', 'a detached task cannot borrow')
+            if v.srcs: self.err(e.line, 'detached-borrow', 'a background task cannot borrow')
         else:
             if not self.scopes: self.err(e.line, 'escape-block', '`spawn` needs a `scope`')
             else:
@@ -598,8 +672,9 @@ class Checker:
             elif x.k == 'lit':
                 v = self.view(x, mut and fm); s = v.srcs; lent |= v.lent; self.unify(ft, v.ty, m)
             elif x.k in ('call', 'method'):
-                v = self.value(x); self.err(x.line, 'guard', 'name the lock first') if v.guard and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; lent |= v.lent and not is_copy(v.ty); self.unify(ft, v.ty, m)
+                v = self.value(x); self.err(x.line, 'guard', 'name this first') if (v.lent or v.srcs) and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; lent |= v.lent and not is_copy(v.ty); self.unify(ft, v.ty, m)
                 if s and fm and mut and not v.mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, this is only a look')
+            elif self.no_silent_give(x): s = []
             else: s = []; self.unify(ft, self.owned(x, f'`{e.c}`'), m)
             for path, k in s:
                 self.loans.append(Loan(path, k, tmp, 'this object')); srcs.append((path, k))
@@ -613,6 +688,15 @@ class Checker:
                 self.err(line, 'write-lent' if mut else 'read-lent-mut', f'already lent to {l.what}')
         self.loans.append(Loan(path, mut, holder, what))
 
+    def no_silent_give(self, e):
+        """an array owns its elements, so under `borrow` a plain name in one would vanish into it"""
+        for m, x in e.es if e.k == 'array' else ():
+            p = self.place(x)
+            if p and m != 'own' and not is_copy(p[1]) and p[1][0] != 'Handle': self.err(x.line, 'array-owns', f'an array owns its elements, copy `{self.pname(p)}`')
+            elif self.no_silent_give(x): return True
+            else: continue
+            return self.on('array-owns')
+
     def borrowed(self, e, mut):
         """evaluate e under borrow / borrow mut: Val with sources"""
         p = self.place(e)
@@ -620,8 +704,9 @@ class Checker:
             self.access(p, 'change' if mut else False, e.line)
             return Val(p[1], [(p[0], mut)], mut)
         if e.k == 'lit': return self.view(e, mut)
+        if self.no_silent_give(e): return Val(UNK)
         v = self.value(e)
-        if v.guard == 'part' and (v.srcs or v.lent): self.err(e.line, 'guard', 'name the lock first')
+        if v.guard == 'part' and (v.srcs or v.lent): self.err(e.line, 'guard', 'name what this came from first')
         if mut and not v.mut: self.err(e.line, 'result-mut', 'this result is only a look')
         return v
 
@@ -652,8 +737,12 @@ class Checker:
         elif k == 'drop':
             v = self.look(s.x); p = self.place(N('var', line, x=s.x))
             if not p: self.value(N('var', line, x=s.x)); return
+            if v.imm: self.err(line, 'immortal-look', f'`{s.x}` is never dropped'); return
             self.access(p, 'drop', line)
+            if self.keep_for_defer(v, line): return
             self.end_var(v, line, 'write-lent'); v.status, v.why = 'dropped', 'was dropped'
+            if v.waits: self.exitpoint(line)  # the cleanup that waited may fail
+            if hasattr(self, 'gave') and v.mode == 'own': self.gave.append(v.uid)
         elif k == 'assign':
             t = self.owned(s.r, 'an assignment') if s.op == '=' else self.value(s.r).ty
             p = self.place(s.l)
@@ -661,14 +750,27 @@ class Checker:
                 v = self.value(s.l)
                 if v.srcs and not v.mut: self.err(line, 'need-mut', 'this is only a look')
                 return
-            if s.op == '=' and p[3].status == 'moved' and p[3].mode == 'own' and not p[4]:
-                p[3].status = 'live'           # refilling an empty name
             self.access(p, 'change', line)
         elif k == 'if':
             self.value(s.c); s0 = self.snap()
+            out = lambda b: bool(b and b.ss) and b.ss[-1].k == 'throw'  # a branch that throws never joins
             self.body(s.a, want); s1 = self.snap(); self.restore(s0)
             if s.b: self.body(s.b, want)
-            self.join(s1)
+            if out(s.a): pass
+            elif out(s.b): self.restore(s1)
+            else: self.join(s1)
+        elif k == 'throw':
+            if self.nodefer: self.errs.append((line, 'type', 'a `defer` cannot throw'))
+            self.owned(s.e, 'the error'); self.exitpoint(line)
+        elif k == 'try':
+            s0 = self.snap(); self.catches.append((set(), {}))
+            self.body(s.b); gone, held = self.catches.pop(); s1 = self.snap(); self.restore(s0)
+            if self.on('catch-dead'):
+                for u in gone:
+                    if u in s0[0] and self.vars[u].status == 'live': self.vars[u].status, self.vars[u].why = 'moved', 'may have been given away before the error'
+            ks = {l.key() for l in self.loans}; open_ = {sid for sid, _ in self.scopes}
+            self.loans += [l for k, l in held.items() if k not in ks and l.holder in open_]
+            self.body(s.c); self.join(s1)
         elif k == 'while':
             for _ in range(2):
                 self.value(s.c); s0 = self.snap(); self.body(s.b); self.join(s0)
@@ -678,8 +780,15 @@ class Checker:
             sid = 'scope%d' % self.uid; self.uid += 1
             self.scopes.append((sid, self.depth + 1)); self.body(s.b); self.scopes.pop()
             self.loans = [l for l in self.loans if l.holder != sid]
+            self.exitpoint(line)
         elif k == 'blockstmt': self.body(s.b, want)
-        elif k == 'defer': self.frames[-1].append((s.b, [dict(d) for d in self.names]))
+        elif k == 'immortal':
+            if self.fn or self.depth: self.errs.append((line, 'type', f'`{s.x}` belongs at the top of the file'))  # done in check()
+        elif k == 'defer':
+            names = [dict(d) for d in self.names]; s0 = self.snap(); last = self.uid; keep, self.seen = self.seen, set()
+            self.run_defer(s.b, names); used = {u for u in self.seen if u <= last}
+            self.restore(s0); self.seen = keep | used
+            self.frames[-1].append((s.b, names)); self.held.append(used)
         elif k == 'loan': self.loan(s, self.fn)
         else: raise Exception(k)
 
@@ -693,7 +802,7 @@ class Checker:
 
     def ret(self, s, f):
         if f.loans is not None:
-            self.err(s.line, 'store-borrow', 'use `loan`'); return
+            self.err(s.line, 'store-borrow', 'use `lend`'); return
         self.owned(s.e, 'the caller')
 
     def bind(self, pat, mut, v, line, what=None):
@@ -705,7 +814,7 @@ class Checker:
             for m, n in pat[2]:
                 fm, ft = self.ftype(v.ty, n)
                 if m and not fm: self.err(line, 'frozen-field', f'`{n}` is frozen')
-                w = self.declare(n, 'mut' if m else 'look', ft); holders.append((w, m, n))
+                w = self.declare(n, 'mut' if m else 'look', ft); w.waits = v.lent; holders.append((w, m, n))
             for path, pm in v.srcs:
                 if m and not self.writable_path(path): self.err(line, 'need-mut', 'only a look')
                 for w, m, n in holders:
@@ -713,7 +822,7 @@ class Checker:
                     self.loans.append(Loan(q, m, w.uid, f'`{n}`'))
         else:
             for n in pat[1]:
-                w = self.declare(n, 'mut' if mut else 'look', UNK)
+                w = self.declare(n, 'mut' if mut else 'look', UNK); w.waits = v.lent
                 for path, m in v.srcs: self.loans.append(Loan(path, m, w.uid, f'`{n}`'))
 
     def writable_path(self, path): return self.vars[path[0]].mode != 'look'
@@ -743,26 +852,25 @@ class Checker:
 
     def loan(self, s, f):
         if f is None or f.loans is None:
-            self.errs.append((s.line, 'type', 'no `loans` in the signature')); return
-        all_mut = bool(f.loans) and all(m for m, _, _ in f.loans)
-        need = f.ret_mut or all_mut
+            self.errs.append((s.line, 'type', 'no `lends` in the signature')); return
+        need = f.ret_mut
         p = self.place(s.e)
         if p and p[3].mode != 'own' and not p[4] and not p[3].param:       # a named borrow is passed on whole
             v0 = p[3]; self.access(p, False, s.line)
             v = Val(p[1], [(l.path, l.mut) for l in self.loans if l.holder == v0.uid], v0.mode == 'mut')
         else:
-            covered = need if f.ret_mut or all_mut else p and any(m and overlap((q[0], q[1]), p[0]) for m, q in self.clause(f))
+            covered = need or p and any(m and overlap((q[0], q[1]), p[0]) for m, q in self.clause(f))
             if p and need and not self.writable(p):
                 self.err(s.line, 'result-mut', f'`{self.pname(p)}` is only a look, the result says `mut`')
                 v = Val(p[1], [(p[0], False)], True)
             else: v = self.borrowed(s.e, bool(covered and self.writable(p)) if p else need)
             if p and p[3].param and p[3].mode == 'mut' and need: v.srcs = [(p[0], True)]
-        if v.guard == 'part': self.err(s.line, 'guard', 'name the lock first')
+        if v.guard == 'part': self.err(s.line, 'guard', 'name what this came from first')
         if need and not v.mut: self.err(s.line, 'result-mut', 'this is only a look, the result says `mut`')
         for path, m in v.srcs:
             for q, qm in self.resolve(path, m, s.line, 'loans-clause', lambda u: u.param and u.mode != 'own'):
                 ok = any(cq[0] == q[0] and cq[1] == q[1][:len(cq[1])] and (cm or not qm) for cm, cq in self.clause(f))
-                if not ok: self.err(s.line, 'loans-clause', f'`{self.vars[q[0]].name}` is not in `loans`')
+                if not ok: self.err(s.line, 'loans-clause', f'`{self.vars[q[0]].name}` is not in `lends`')
         self.after_loan(s.line)
 
     def clause(self, f):
