@@ -527,20 +527,24 @@ impl InferenceContext<'_> {
         first: Flow,
         rest: impl IntoIterator<Item = Flow>,
     ) -> Flow {
-        rest.into_iter().fold(first, |merged, flow| {
-            merged
-                .into_iter()
-                .filter_map(|(binding, ty)| {
+        let rest: Vec<Flow> = rest.into_iter().collect();
+        first
+            .into_iter()
+            .filter_map(|(binding, ty)| {
+                let mut types = vec![ty];
+                for flow in &rest {
                     let other = flow.get(&binding)?;
-                    let joined = if ty == *other {
-                        ty
-                    } else {
-                        self.join(&[ty, other.clone()])
-                    };
-                    Some((binding, joined))
-                })
-                .collect()
-        })
+                    if !types.contains(other) {
+                        types.push(other.clone());
+                    }
+                }
+                let joined = match types.len() {
+                    1 => types.remove(0),
+                    _ => self.join(&types),
+                };
+                Some((binding, joined))
+            })
+            .collect()
     }
 
     /// [`Self::merge_flows`] over paths that may all have diverged: `None`
