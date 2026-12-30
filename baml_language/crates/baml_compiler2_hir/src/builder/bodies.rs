@@ -164,7 +164,6 @@ impl BodyWalker<'_, '_> {
                     ScopeKind::MatchArm,
                     source_map.expr_span(*then_branch),
                     *pattern,
-                    DefinitionSite::PatternBinding(*pattern),
                     [*then_branch],
                 );
                 if let Some(else_branch) = else_branch {
@@ -181,7 +180,6 @@ impl BodyWalker<'_, '_> {
                         ScopeKind::MatchArm,
                         source_map.match_arm_span(id),
                         arm.pattern,
-                        DefinitionSite::PatternBinding(arm.pattern),
                         arm.guard.into_iter().chain([arm.body]),
                     );
                 }
@@ -257,7 +255,8 @@ impl BodyWalker<'_, '_> {
                 self.bind_pattern(*pattern, DefinitionSite::Statement(stmt), span.end());
             }
             // Each loop opens a scope spanning the statement, around the
-            // body's own block scope.
+            // body's own block scope. The scope covers the collection, which
+            // does not see the names: they start after it.
             ast::Stmt::For {
                 binding: pattern,
                 collection: scrutinee,
@@ -269,8 +268,11 @@ impl BodyWalker<'_, '_> {
                 body,
             } => {
                 self.walk_expr(*scrutinee);
-                let site = DefinitionSite::Statement(stmt);
-                self.walk_arm(ScopeKind::Block, span, *pattern, site, [*body]);
+                let visible_from = self.source_map.expr_span(*scrutinee).end();
+                self.with_scope(ScopeKind::Block, span, |this| {
+                    this.bind_pattern(*pattern, DefinitionSite::Statement(stmt), visible_from);
+                    this.walk_expr(*body);
+                });
             }
             ast::Stmt::While {
                 condition,
@@ -296,12 +298,15 @@ impl BodyWalker<'_, '_> {
         kind: ScopeKind,
         range: TextRange,
         pattern: ast::PatId,
-        site: DefinitionSite,
         exprs: impl IntoIterator<Item = ast::ExprId>,
     ) {
         self.with_scope(kind, range, |this| {
             let visible_from = this.source_map.pattern_span(pattern).start();
-            this.bind_pattern(pattern, site, visible_from);
+            this.bind_pattern(
+                pattern,
+                DefinitionSite::PatternBinding(pattern),
+                visible_from,
+            );
             for expr in exprs {
                 this.walk_expr(expr);
             }
@@ -333,7 +338,6 @@ impl BodyWalker<'_, '_> {
                     ScopeKind::CatchArm,
                     source_map.catch_arm_span(id),
                     arm.pattern,
-                    DefinitionSite::PatternBinding(arm.pattern),
                     [arm.body],
                 );
             }
