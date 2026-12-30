@@ -212,13 +212,9 @@ class VersionToolTests(unittest.TestCase):
             return result.group(1)
 
         return {
-            "rust_native": match(
-                "baml_language/sdks/rust/bridge_native/Cargo.toml",
-                r'^version = "([^"]+)"$',
-            ),
-            "go": match(
-                "baml_language/sdks/go/baml_go/version.go",
-                r'^const ToolchainVersion = "([^"]+)"$',
+            "baml_version": match(
+                "baml_language/crates/baml_version/src/lib.rs",
+                r'^pub const CANONICAL_VERSION: &str = "([^"]+)";$',
             ),
             "vsix": json_version("typescript2/app-vscode-ext/package.json"),
         }
@@ -270,12 +266,11 @@ class VersionToolTests(unittest.TestCase):
 
         self.run_tool("stamp", "--plan", str(plan_path))
         versions = self.surface_versions()
-        for sdk in (
-            "rust_native",
-            "go",
+        for surface in (
+            "baml_version",
             "vsix",
         ):
-            self.assertEqual(versions[sdk], canonical)
+            self.assertEqual(versions[surface], canonical)
         # Restoring committed Canary metadata exercises sync after a
         # prerelease stamp and proves nightly values do not remain behind.
         self.run_tool("sync")
@@ -304,34 +299,21 @@ class VersionToolTests(unittest.TestCase):
         )
 
     def test_exact_named_field_checks_reject_loose_version_text(self) -> None:
-        go_version = (
+        baml_version = (
             self.root
-            / "baml_language/sdks/go/baml_go/version.go"
+            / "baml_language/crates/baml_version/src/lib.rs"
         )
-        go_version.write_text(
-            'package baml_go\n\n'
-            'const ToolchainVersion = "9.9.9"\n'
-            'const BridgeRuntimeVersion = "v1.2.3"\n'
-            'const DecoyVersion = "1.2.3"\n',
+        baml_version.write_text(
+            'pub const CANONICAL_VERSION: &str = "9.9.9";\n'
+            'pub const PYPI_VERSION: &str = "1.2.3";\n'
+            'pub const CHANNEL: &str = "canary";\n'
+            'const STABLE_VERSION: &str = "1.2.3";\n'
+            'const DECOY: &str = "1.2.3";\n',
             encoding="utf-8",
         )
         result = self.run_tool("check", check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("go toolchain version", result.stderr)
-
-        self.run_tool("sync")
-        rust_native = (
-            self.root
-            / "baml_language/sdks/rust/bridge_native/Cargo.toml"
-        )
-        rust_native.write_text(
-            '[package]\nname = "baml_native"\nversion = "9.9.9"\n'
-            'decoy = "1.2.3"\n',
-            encoding="utf-8",
-        )
-        result = self.run_tool("check", check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("rust native Cargo.toml version", result.stderr)
+        self.assertIn("baml_version::CANONICAL_VERSION", result.stderr)
 
     def test_nightly_letter_advances_past_the_nights_published_tags(self) -> None:
         # `already_cut` used to sit on top of this; the letter scan is what it
