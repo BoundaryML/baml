@@ -298,18 +298,34 @@ impl<'p, 'a> Scan<'p, 'a> {
                 [only] if next != Some(dyn_tag::NULL) => self.dynamic_as(only, depth),
                 _ => self.dynamic(depth),
             },
-            Ty::List(elem) if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+            Ty::List(elem)
+                if matches!(
+                    next,
+                    Some(dyn_tag::LIST | dyn_tag::TUPLE | dyn_tag::TYPED_TUPLE)
+                ) =>
+            {
                 self.charge(depth)?;
-                let _ = self.u8()?;
+                let tag = self.u8()?;
+                if tag == dyn_tag::TYPED_TUPLE {
+                    self.blob()?;
+                }
                 let n = self.count()?;
                 for _ in 0..n {
                     self.dynamic_as(elem, depth + 1)?;
                 }
                 Ok(())
             }
-            Ty::Tuple(items) if matches!(next, Some(dyn_tag::LIST | dyn_tag::TUPLE)) => {
+            Ty::Tuple(items)
+                if matches!(
+                    next,
+                    Some(dyn_tag::LIST | dyn_tag::TUPLE | dyn_tag::TYPED_TUPLE)
+                ) =>
+            {
                 self.charge(depth)?;
-                let _ = self.u8()?;
+                let tag = self.u8()?;
+                if tag == dyn_tag::TYPED_TUPLE {
+                    self.blob()?;
+                }
                 let n = self.count()?;
                 for i in 0..n {
                     self.dynamic_as(items.get(i).unwrap_or(&Ty::Unknown), depth + 1)?;
@@ -382,6 +398,14 @@ impl<'p, 'a> Scan<'p, 'a> {
             }
             dyn_tag::HOST_VALUE => self.token(),
             dyn_tag::TYPE => self.blob(),
+            dyn_tag::TYPED_TUPLE => {
+                self.blob()?;
+                let n = self.count()?;
+                for _ in 0..n {
+                    self.dynamic(depth + 1)?;
+                }
+                Ok(())
+            }
             // Library → host only, or only in a typed union position.
             _ => Err(()),
         }

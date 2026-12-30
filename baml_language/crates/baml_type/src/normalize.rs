@@ -174,11 +174,10 @@ fn is_any_class<H: Head, C: TypeContext<H>>(head: &H, ctx: &C) -> bool {
 /// Starting fuel for projection reduction: the maximum length of a reduction
 /// chain (`(A as I).X` → `(B as J).Y` → …) before a projection is left opaque (the
 /// canonical algebra) or its realization fails (the runtime). Generous for any
-/// real program; bounds a cyclic `type A = (C as I).B` / `type B = (C as J).A`
-/// (itself a declaration-level error caught elsewhere) so both the `from_ty` walk
-/// here and the runtime `TyTemplate::substitute` reduction terminate instead of
-/// recursing forever. Shared by both paths so the single limit shrinks in one
-/// place once declaration-level cycle rejection lands.
+/// real program. A binding that leads back to itself is rejected at its
+/// declaration and reads as the error type, so this is the backstop for a chain
+/// that only a particular use makes long. Shared by the `from_ty` walk here and
+/// the runtime `TyTemplate::substitute` reduction.
 pub(crate) const PROJECTION_REDUCTION_FUEL: u32 = 256;
 
 /// The result of reducing an associated-type projection `(base as I).member`
@@ -354,21 +353,6 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// and the algebra degrades conservatively (opaque, never equated; "not
     /// necessarily equivalent") rather than panicking or over-equating.
     fn alias_def(&self, name: &H) -> Option<Ty<H>>;
-
-    /// Return `(generic_params, body)` for a generic type alias, if known.
-    ///
-    /// Runtime contexts never see generic aliases (they vanish before
-    /// `RuntimeTy`), so the default returns `None`.
-    fn generic_alias_template(&self, _name: &H) -> Option<(Vec<ParamTy>, Ty<H>)> {
-        None
-    }
-
-    /// The type a generic type alias `name<args..>` expands to (after
-    /// substituting `params -> args`), or `None` if unknown.
-    fn generic_alias_def(&self, name: &H, args: &[Ty<H>]) -> Option<Ty<H>> {
-        let (params, body) = self.generic_alias_template(name)?;
-        Some(crate::substitute_params(&body, &params, args))
-    }
 
     /// Whether the non-interface, non-type-variable `concrete` type implements
     /// `interface`, accounting for the interface's generic
@@ -875,7 +859,6 @@ fn can_normalize_to_unknown<H: Head>(ty: &Ty<H>) -> bool {
         Ty::Unknown
             | Ty::Union(_)
             | Ty::TypeAlias(_)
-            | Ty::GenericTypeAlias(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::TypeVar(_)
     )
@@ -1056,9 +1039,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(NormalTy::contains_mu)
             }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(NormalTy::contains_mu)
-            }
+            NormalTy::Class(_, args) => args.iter().any(NormalTy::contains_mu),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::contains_mu)
                     || bindings.iter().any(|(_, t)| t.contains_mu())
@@ -1164,7 +1145,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::RecVar(_)
             | NormalTy::TypeVar(_)
             | NormalTy::OpaqueAlias(_)
-            | NormalTy::OpaqueGenericAlias(..)
             | NormalTy::Never
             | NormalTy::Unknown
             | NormalTy::Error => return None,
@@ -1186,8 +1166,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Error
             | NormalTy::TypeVar(_)
             | NormalTy::AssociatedTypeProjection { .. }
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::OpaqueGenericAlias(..) => false,
+            | NormalTy::OpaqueAlias(_) => false,
             NormalTy::Int
             | NormalTy::Bigint
             | NormalTy::Float
@@ -1376,7 +1355,6 @@ macro_rules! family_head_category {
             | $($member)::+::Tuple(_)
             | $($member)::+::Union(_)
             | $($member)::+::TypeAlias(_)
-            | $($member)::+::GenericTypeAlias(..)
             | $($member)::+::TypeVar(_)
             | $($member)::+::AssociatedTypeProjection { .. }
             | $($member)::+::Unknown
@@ -1536,9 +1514,6 @@ enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     /// An alias the context could not resolve — opaque, equal only to the same
     /// unresolved alias (fail-safe; never equated to an expansion).
     OpaqueAlias(H),
-    /// A generic alias the context could not resolve — opaque, equal only to
-    /// the same unresolved generic alias at equal arguments.
-    OpaqueGenericAlias(H, Vec<NormalTy<H, P>>),
     // Special forms
     /// Bottom — a subtype of every type.
     Never,
@@ -1752,14 +1727,6 @@ impl<H: Head> NormalTy<H, Named> {
                     body
                 }
             }
-            Ty::GenericTypeAlias(qn, args) => {
-                if fuel > 0
-                    && let Some(def) = ctx.generic_alias_def(qn, args)
-                {
-                    return Self::from_ty(&def, ctx, expanding, fuel - 1);
-                }
-                NormalTy::OpaqueGenericAlias(qn.clone(), Self::from_tys(args, ctx, expanding, fuel))
-            }
         }
     }
 
@@ -1780,9 +1747,7 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::RecVar(v) => v == var,
             // A nested μ shadowing the same name rebinds it; stop descending.
             NormalTy::Mu { binder: v, body } => v != var && body.mentions_rec_var(var),
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(|a| a.mentions_rec_var(var))
-            }
+            NormalTy::Class(_, args) => args.iter().any(|a| a.mentions_rec_var(var)),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(|a| a.mentions_rec_var(var))
                     || bindings.iter().any(|(_, t)| t.mentions_rec_var(var))
@@ -1924,10 +1889,6 @@ impl<H: Head> NormalTy<H, Named> {
             // phase the variable itself carries.
             NormalTy::Mu { body, .. } => body.legacy_render(),
             NormalTy::RecVar(qn) | NormalTy::OpaqueAlias(qn) => Ty::TypeAlias(qn.clone()),
-            NormalTy::OpaqueGenericAlias(qn, args) => Ty::GenericTypeAlias(
-                qn.clone(),
-                args.iter().map(NormalTy::legacy_render).collect(),
-            ),
         }
     }
 
@@ -2057,12 +2018,6 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::EnumVariant(qn, v) => NormalTy::EnumVariant(qn, v),
             NormalTy::TypeVar(name) => NormalTy::TypeVar(name),
             NormalTy::OpaqueAlias(qn) => NormalTy::OpaqueAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn,
-                args.into_iter()
-                    .map(|a| a.resolve_binders(stack, saw_mu))
-                    .collect(),
-            ),
             NormalTy::Never => NormalTy::Never,
             NormalTy::Unknown => NormalTy::Unknown,
             NormalTy::Error => NormalTy::Error,
@@ -2184,12 +2139,6 @@ impl<H: Head> NormalTy<H> {
                     NormalTy::Tuple(elements)
                 }
             }
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn,
-                args.into_iter()
-                    .map(|a| a.canonicalize(ctx, saw_mu, assumptions))
-                    .collect(),
-            ),
             leaf @ (NormalTy::Int
             | NormalTy::Bigint
             | NormalTy::Float
@@ -2683,9 +2632,6 @@ impl<H: Head> NormalTy<H> {
                  are closed and render recursion via their binder's display"
             ),
             NormalTy::OpaqueAlias(qn) => Ty::TypeAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => {
-                Ty::GenericTypeAlias(qn, args.into_iter().map(NormalTy::into_ty).collect())
-            }
         }
     }
 }
@@ -2737,9 +2683,6 @@ impl<H: Head> NormalTy<H> {
             // this order already, and never as its body.
             NormalTy::Mu { .. } => self,
             NormalTy::Class(head, args) => NormalTy::Class(head, all(args)),
-            NormalTy::OpaqueGenericAlias(head, args) => {
-                NormalTy::OpaqueGenericAlias(head, all(args))
-            }
             NormalTy::Interface(head, args, bindings) => NormalTy::Interface(
                 head,
                 all(args),
@@ -2796,8 +2739,7 @@ impl<H: Head> NormalTy<H> {
         let heads = |a: &H, b: &H| order.ordering(a, b);
         let each = |a: &[NormalTy<H>], b: &[NormalTy<H>]| Self::cmp_all_written(a, b, order);
         match (self, other) {
-            (NormalTy::Class(a, a_args), NormalTy::Class(b, b_args))
-            | (NormalTy::OpaqueGenericAlias(a, a_args), NormalTy::OpaqueGenericAlias(b, b_args)) => {
+            (NormalTy::Class(a, a_args), NormalTy::Class(b, b_args)) => {
                 heads(a, b).then_with(|| each(a_args, b_args))
             }
             (
@@ -2915,7 +2857,6 @@ impl<H: Head> NormalTy<H> {
                 | NormalTy::Enum(_)
                 | NormalTy::EnumVariant(..)
                 | NormalTy::OpaqueAlias(_)
-                | NormalTy::OpaqueGenericAlias(..)
                 | NormalTy::List(_)
                 | NormalTy::Map { .. }
                 | NormalTy::Union(_)
@@ -3119,9 +3060,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(NormalTy::has_unguarded_mu)
             }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(NormalTy::has_unguarded_mu)
-            }
+            NormalTy::Class(_, args) => args.iter().any(NormalTy::has_unguarded_mu),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::has_unguarded_mu)
                     || bindings.iter().any(|(_, t)| t.has_unguarded_mu())
@@ -3318,9 +3257,7 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(|m| m.has_free_rec_var(depth))
             }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(|a| a.has_free_rec_var(depth))
-            }
+            NormalTy::Class(_, args) => args.iter().any(|a| a.has_free_rec_var(depth)),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(|a| a.has_free_rec_var(depth))
                     || bindings.iter().any(|(_, t)| t.has_free_rec_var(depth))
@@ -3431,12 +3368,6 @@ impl<H: Head> NormalTy<H> {
                 interface: Box::new(interface.replace_rec_var(depth, replacement)),
                 member: member.clone(),
             },
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn.clone(),
-                args.iter()
-                    .map(|a| a.replace_rec_var(depth, replacement))
-                    .collect(),
-            ),
             // Leaves and non-matching indices are untouched.
             NormalTy::RecVar(_)
             | NormalTy::Int
@@ -3740,9 +3671,6 @@ impl NormalTy {
                  are closed and render recursion via their binder's display"
             ),
             NormalTy::OpaqueAlias(qn) => K::TypeAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => {
-                K::GenericTypeAlias(qn, args.into_iter().map(NormalTy::into_interned).collect())
-            }
         })
     }
 
@@ -3945,29 +3873,6 @@ impl NormalTy<DefaultCompilerHead, Named> {
                     body
                 }
             }
-            K::GenericTypeAlias(qn, args) => {
-                let plain_args: Vec<Ty> = args
-                    .iter()
-                    .map(|ty| {
-                        interned::ClosedTy::try_from(ty)
-                            .unwrap_or_else(|_| {
-                                unreachable!(
-                                    "inference variable reached type normalization inside a generic alias"
-                                )
-                            })
-                            .to_plain()
-                    })
-                    .collect();
-                if fuel > 0
-                    && let Some(def) = ctx.generic_alias_def(qn, &plain_args)
-                {
-                    return Self::from_ty(&def, ctx, expanding, fuel - 1);
-                }
-                NormalTy::OpaqueGenericAlias(
-                    qn.clone(),
-                    Self::from_interned_all(args, ctx, expanding, fuel),
-                )
-            }
         }
     }
 
@@ -3991,7 +3896,6 @@ fn interned_can_normalize_to_unknown(ty: &interned::Ty) -> bool {
         K::Unknown
             | K::Union(_)
             | K::TypeAlias(_)
-            | K::GenericTypeAlias(..)
             | K::AssociatedTypeProjection { .. }
             | K::TypeVar(_)
             | K::InferVar { .. }

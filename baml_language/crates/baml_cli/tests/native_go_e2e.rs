@@ -28,7 +28,10 @@ use std::{
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_go");
-const GO_SDK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdks/go/baml_go");
+const BAMLLIB_GO_SUM: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../sdks/go/baml_go/bamllib/go.sum"
+);
 
 struct Project {
     module: PathBuf,
@@ -197,7 +200,7 @@ fn project() -> &'static Project {
             dir.join("baml.toml"),
             "[package]\nname = \"native_go\"\n\n\
              [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\n\
-             sdk_import_path = \"baml.local/sdk/baml_sdk\"\nbackend = \"native\"\ndestination = \"gen\"\n",
+             sdk_import_path = \"baml.local/sdk/baml_sdk\"\ndestination = \"gen\"\n",
         )
         .unwrap();
         let d = dir.to_str().unwrap();
@@ -249,15 +252,10 @@ fn project() -> &'static Project {
         }
         fs::write(
             module.join("go.mod"),
-            "module baml.local/sdk\n\ngo 1.25.0\n\nrequire (\n\
-             \tgithub.com/ebitengine/purego v0.11.3\n\
-             \tgoogle.golang.org/protobuf v1.36.6\n)\n",
+            "module baml.local/sdk\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
         )
         .unwrap();
-        let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
-        let mut sum = fs::read_to_string(sdk.join("go.sum")).unwrap();
-        sum.push_str(&fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap());
-        fs::write(module.join("go.sum"), sum).unwrap();
+        fs::copy(BAMLLIB_GO_SUM, module.join("go.sum")).unwrap();
         Project { module, lib }
     })
 }
@@ -314,7 +312,7 @@ fn go_native_sysop_overrides() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"go_sysops\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
@@ -354,17 +352,12 @@ fn go_native_sysop_overrides() {
 
     let module = dir.join("module");
     copy_dir(&dir.join("gen/baml_sdk"), &module.join("baml_sdk"));
-    let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
     fs::write(
         module.join("go.mod"),
-        "module baml.local/sysops\n\ngo 1.25.0\n\nrequire (\n\
-         \tgithub.com/ebitengine/purego v0.11.3\n\
-         \tgoogle.golang.org/protobuf v1.36.6\n)\n",
+        "module baml.local/sysops\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
     )
     .unwrap();
-    let mut sum = fs::read_to_string(sdk.join("go.sum")).unwrap();
-    sum.push_str(&fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap());
-    fs::write(module.join("go.sum"), sum).unwrap();
+    fs::copy(BAMLLIB_GO_SUM, module.join("go.sum")).unwrap();
     fs::write(
         module.join("sysops_test.go"),
         r#"package sysops_test
@@ -462,7 +455,7 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     fs::write(
         alpha_dir.join("baml.toml"),
         "[package]\nname = \"alpha\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_alpha\"\nsdk_import_path = \"baml.local/multi/sdk_alpha\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_alpha\"\nsdk_import_path = \"baml.local/multi/sdk_alpha\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
@@ -488,7 +481,7 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     fs::write(
         beta_dir.join("baml.toml"),
         "[package]\nname = \"beta\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_beta\"\nsdk_import_path = \"baml.local/multi/sdk_beta\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_beta\"\nsdk_import_path = \"baml.local/multi/sdk_beta\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
@@ -534,17 +527,12 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     let module = dir.join("module");
     copy_dir(&alpha_dir.join("gen/sdk_alpha"), &module.join("sdk_alpha"));
     copy_dir(&beta_dir.join("gen/sdk_beta"), &module.join("sdk_beta"));
-    let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
     fs::write(
         module.join("go.mod"),
-        "module baml.local/multi\n\ngo 1.25.0\n\nrequire (\n\
-         \tgithub.com/ebitengine/purego v0.11.3\n\
-         \tgoogle.golang.org/protobuf v1.36.6\n)\n",
+        "module baml.local/multi\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
     )
     .unwrap();
-    let mut sum = fs::read_to_string(sdk.join("go.sum")).unwrap();
-    sum.push_str(&fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap());
-    fs::write(module.join("go.sum"), sum).unwrap();
+    fs::copy(BAMLLIB_GO_SUM, module.join("go.sum")).unwrap();
     fs::write(
         module.join("multi_test.go"),
         r#"package multi_test

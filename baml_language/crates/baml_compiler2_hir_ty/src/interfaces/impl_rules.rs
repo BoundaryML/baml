@@ -11,9 +11,8 @@ use baml_type::{
 use baml_type_runtime::contains_typevar;
 
 use super::{
-    InterfaceImplOrigin, LowerScope, PatternMatchResult, interface_declared_param_bounds,
-    lower_interface_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
-    match_ty_patterns_checked, normalized_arg_implements_bound, resolve_ref_to_interface,
+    InterfaceImplOrigin, LowerScope, interface_declared_param_bounds, lower_ref_in,
+    lower_ref_in_at, match_ty_patterns, normalized_arg_implements_bound, resolve_ref_to_interface,
 };
 use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
 
@@ -337,24 +336,7 @@ pub fn impl_data<'db>(
     };
     let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
 
-    let mut assoc_diags = Vec::new();
-    // The impl's own generic bounds, so a `T.member` projection in a binding value
-    // (`type Item = T.Elem`) resolves through the impl generic's declared bound.
-    let impl_bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let associated_types = lower_interface_associated_bindings(
-        db,
-        iface_loc,
-        iface_data,
-        &interface_args,
-        &for_ty_pattern,
-        &block.type_refs,
-        &block.associated_type_bindings,
-        pkg_items,
-        ns,
-        &generic_param_names,
-        &impl_bounds,
-        &mut assoc_diags,
-    );
+    let associated_types = crate::impl_bindings::impl_associated_types(db, impl_loc);
 
     // Conformance, computed alongside lowering: E0126/E0113/E0115 plus field-link
     // and associated-binding hygiene. (Signature conformance is phase 5.)
@@ -608,11 +590,7 @@ pub fn impl_data<'db>(
     let diagnostics: Vec<(TirTypeError, ImplDiagnosticLocation)> = interface_target_diags
         .into_iter()
         .map(|e| (e, ImplDiagnosticLocation::InterfaceTarget))
-        .chain(
-            assoc_diags
-                .into_iter()
-                .map(|e| (e, ImplDiagnosticLocation::InterfaceTarget)),
-        )
+        .chain(associated_types.diagnostics.iter().cloned())
         .chain(conformance_diags)
         .chain(
             for_target_diags
@@ -640,7 +618,11 @@ pub fn impl_data<'db>(
         generic_params,
         diagnostics,
         methods,
-        associated_types,
+        associated_types: associated_types
+            .types
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.to_plain()))
+            .collect(),
         field_links,
         origin,
     })
@@ -1104,20 +1086,11 @@ pub fn validate_impl_signatures<'db>(
             else {
                 return diags;
             };
-            // The written `type Name = V` values' own errors, located as
-            // `impl_data` locates them for a source interface.
-            let mut binding_errors = Vec::new();
-            crate::impls::mounted_associated_bindings(
-                db,
-                impl_loc,
-                &interface,
-                &for_ty,
-                Some(&mut binding_errors),
-            );
             diags.extend(
-                binding_errors
-                    .into_iter()
-                    .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
+                crate::impl_bindings::impl_associated_types(db, impl_loc)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
             );
             if out_of_body {
                 if block.is_default {
@@ -1193,7 +1166,7 @@ pub fn validate_impl_signatures<'db>(
             // The source-interface path's binding-bound check, here over the
             // header's realized bindings and the exported row's bound.
             let realized_pins: Vec<(Name, baml_type::Ty)> = facts
-                .associated_types
+                .associated_types(db)
                 .iter()
                 .map(|(name, ty)| (name.clone(), ty.to_plain()))
                 .collect();
@@ -1820,9 +1793,9 @@ pub fn substitute_interface(
 /// Three-valued outcome of looking up an `implements` block for a realized
 /// `(interface, concrete implementor)` pair.
 ///
-/// Distinguishes a proved absence (`NotFound`) from alias-expansion exhaustion
-/// (`Exhausted`) so coherence checks never refute an overlap on an exhausted
-/// match.
+/// Distinguishes a proved absence (`NotFound`) from a search that ran out of
+/// depth (`Exhausted`), so coherence never refutes an overlap on a search it
+/// did not finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImplLookup<'db> {
     /// A unique matching `implements` block was found.
@@ -1830,12 +1803,12 @@ pub enum ImplLookup<'db> {
     /// Every candidate `implements` block was provably refuted.
     NotFound,
     /// At least one candidate could neither be matched nor refuted because
-    /// alias expansion or blanket-bound recursion hit its limit.
+    /// blanket-bound recursion hit its limit.
     Exhausted,
 }
 
 /// Three-valued [`get_implements_block`] distinguishing proved non-existence
-/// from alias-expansion exhaustion.
+/// from a search that ran out of depth.
 pub fn lookup_implements_block<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
@@ -1877,7 +1850,7 @@ fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
         }
     };
     match ty {
-        Ty::Class(qtn, args) | Ty::GenericTypeAlias(qtn, args) => {
+        Ty::Class(qtn, args) => {
             push(qtn, out);
             for a in args {
                 collect_ty_packages(a, out);
@@ -2019,9 +1992,7 @@ pub fn type_implements_interface(
             let Ok(data) = impl_data(db, impl_loc).as_ref() else {
                 continue;
             };
-            let ImplHeadMatch::Matched(bindings) =
-                match_impl_head(db, data, concrete, interface, aliases)
-            else {
+            let Some(bindings) = match_impl_head(db, data, concrete, interface, aliases) else {
                 continue;
             };
             if impl_bounds_hold_symbolic(data, &bindings, &mut is_subtype) {
@@ -2068,13 +2039,9 @@ fn lookup_implements_block_within_depth<'db>(
             };
             // Structural match: exact interface head, the bare-blanket guard,
             // joint for-type + interface-arg unification, and associated pins.
-            let bindings = match match_impl_head(db, data, concrete_ty, requested_iface, aliases) {
-                ImplHeadMatch::Matched(bindings) => bindings,
-                ImplHeadMatch::Mismatch => continue,
-                ImplHeadMatch::Exhausted => {
-                    saw_exhausted = true;
-                    continue;
-                }
+            let Some(bindings) = match_impl_head(db, data, concrete_ty, requested_iface, aliases)
+            else {
+                continue;
             };
 
             // Generic bounds must hold: a bound `T extends I` is satisfied iff
@@ -2140,12 +2107,6 @@ fn lookup_implements_block_within_depth<'db>(
     }
 }
 
-enum ImplHeadMatch {
-    Matched(TypeBindings),
-    Mismatch,
-    Exhausted,
-}
-
 /// Structurally match one impl against a requested `(concrete, interface)`.
 /// Declared generic *bounds* are NOT checked here.
 fn match_impl_head<'db>(
@@ -2154,11 +2115,11 @@ fn match_impl_head<'db>(
     concrete: &Ty,
     requested_iface: &baml_type::Interface,
     aliases: &dyn baml_type::unify::AliasMap,
-) -> ImplHeadMatch {
+) -> Option<TypeBindings> {
     if interface_loc_qtn(db, data.interface).as_ref() != Some(&requested_iface.name)
         || data.interface_args.len() != requested_iface.generics.len()
     {
-        return ImplHeadMatch::Mismatch;
+        return None;
     }
     let alias_ctx = baml_type::unify::AliasEquivCtx {
         aliases,
@@ -2170,30 +2131,18 @@ fn match_impl_head<'db>(
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
-    let mut steps = super::MAX_ALIAS_STEPS;
-    let Some(for_ty_pattern) =
-        super::expand_alias_head_for_match(&data.for_ty_pattern, &alias_ctx, &mut steps)
-    else {
-        return ImplHeadMatch::Exhausted;
-    };
-    let Some(concrete) = super::expand_alias_head_for_match(concrete, &alias_ctx, &mut steps)
-    else {
-        return ImplHeadMatch::Exhausted;
-    };
-    if let Ty::TypeVar(name) = for_ty_pattern.as_ref()
+    let for_ty_pattern = baml_type::unify::expand_alias_head(&data.for_ty_pattern, &alias_ctx);
+    let concrete = baml_type::unify::expand_alias_head(concrete, &alias_ctx);
+    if let Ty::TypeVar(name) = &for_ty_pattern
         && param_names.contains(name)
         && !concrete.is_concrete()
     {
-        return ImplHeadMatch::Mismatch;
+        return None;
     }
     let mut pairs: Vec<(&Ty, &Ty)> = Vec::with_capacity(1 + requested_iface.generics.len());
-    pairs.push((for_ty_pattern.as_ref(), concrete.as_ref()));
+    pairs.push((&for_ty_pattern, &concrete));
     pairs.extend(data.interface_args.iter().zip(&requested_iface.generics));
-    let bindings = match match_ty_patterns_checked(&pairs, &param_names, &alias_ctx) {
-        PatternMatchResult::Matched(bindings) => bindings,
-        PatternMatchResult::Mismatch => return ImplHeadMatch::Mismatch,
-        PatternMatchResult::Exhausted => return ImplHeadMatch::Exhausted,
-    };
+    let bindings = match_ty_patterns(&pairs, &param_names, &alias_ctx)?;
 
     let associated_types_agree =
         requested_iface
@@ -2207,11 +2156,7 @@ fn match_impl_head<'db>(
                     None => true,
                 }
             });
-    if associated_types_agree {
-        ImplHeadMatch::Matched(bindings)
-    } else {
-        ImplHeadMatch::Mismatch
-    }
+    associated_types_agree.then_some(bindings)
 }
 
 /// Whether every declared bound the match *pinned* holds, discharged through
@@ -2449,7 +2394,7 @@ implement Marker for Box<int> {}
     }
 
     #[test]
-    fn coherence_detects_overlap_through_65_nested_wrap_aliases_and_lookup_reports_exhausted() {
+    fn coherence_detects_overlap_through_65_nested_alias_uses() {
         let mut wrap65_t = String::from("T");
         let mut int_lists65 = String::from("int");
         for _ in 0..65 {
@@ -2459,46 +2404,17 @@ implement Marker for Box<int> {}
         let source = format!(
             r#"
 type Wrap<T> = T[]
-type Loop<T> = Loop<T>[]
-type Bad<T> = Bad<T[]>
 class Box<T> {{ value: T }}
 interface Ready {{}}
 interface Marker {{}}
-interface CyclicIface {{}}
-interface BadIface {{}}
-interface CyclicMarker {{}}
 implement<T> Ready for Box<{wrap65_t}> {{}}
 implement<T extends Ready> Marker for T {{}}
 implement Marker for Box<{int_lists65}> {{}}
-implement<T> CyclicIface for Loop<T> {{}}
-implement<T> BadIface for Bad<T> {{}}
-implement<T extends BadIface> CyclicMarker for T {{}}
-implement CyclicMarker for int {{}}
 "#
         );
         let (db, root) = crate::test_heads::make_test_db(&source);
         let violations = crate::coherence::package_coherence_diagnostics(&db, root);
-        assert_eq!(
-            violations.len(),
-            2,
-            "expected Wrap^65 definite overlap + Bad<T> exhausted-bound indeterminate overlap, got {violations:?}"
-        );
+        assert_eq!(violations.len(), 1, "expected overlap, got {violations:?}");
         assert!(!violations[0].indeterminate);
-        assert!(violations[1].indeterminate);
-
-        let aliases = crate::interfaces::normalized_alias_map(&db, root);
-        let loop_int = Ty::GenericTypeAlias(
-            DeclName::in_root(root, Vec::new(), Name::new("Loop")),
-            Box::new([Ty::Int]),
-        );
-        let cyclic_iface = baml_type::Interface::new(
-            DeclName::in_root(root, Vec::new(), Name::new("CyclicIface")),
-            Box::new([]),
-            Box::new([]),
-        );
-        assert_eq!(
-            lookup_implements_block(&db, root, &loop_int, &cyclic_iface, aliases),
-            ImplLookup::Exhausted
-        );
     }
 }

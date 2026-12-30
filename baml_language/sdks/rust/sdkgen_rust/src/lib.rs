@@ -617,8 +617,15 @@ pub fn to_source_code_for_backend(
                     #![allow(
                         non_camel_case_types,
                         non_snake_case,
+                        clippy::bool_comparison,
+                        clippy::collapsible_match,
                         clippy::doc_lazy_continuation,
-                        clippy::type_complexity
+                        clippy::doc_overindented_list_items,
+                        clippy::let_and_return,
+                        clippy::needless_question_mark,
+                        clippy::result_large_err,
+                        clippy::type_complexity,
+                        clippy::wrong_self_convention
                     )]
 
                     #native_root
@@ -636,8 +643,15 @@ pub fn to_source_code_for_backend(
                     #![allow(
                         non_camel_case_types,
                         non_snake_case,
+                        clippy::bool_comparison,
+                        clippy::collapsible_match,
                         clippy::doc_lazy_continuation,
-                        clippy::type_complexity
+                        clippy::doc_overindented_list_items,
+                        clippy::let_and_return,
+                        clippy::needless_question_mark,
+                        clippy::result_large_err,
+                        clippy::type_complexity,
+                        clippy::wrong_self_convention
                     )]
 
                     // Root BAML names yield to every name this root binds

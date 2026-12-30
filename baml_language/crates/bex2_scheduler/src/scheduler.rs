@@ -970,8 +970,8 @@ pub struct BexScheduler {
 }
 
 /// Embedder hook fired when a spawned task under an embedder call (`embedder_data != 0`)
-/// settles its future with an error: `(ctx, worker, call_id, future, error)`.
-pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value);
+/// settles its future with an error: `(ctx, worker, call_id, future, error, context)`.
+pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value, Value);
 
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1314,11 +1314,21 @@ impl BexScheduler {
         let hook = worker.in_native(|| self.task_failed_hook.lock().unwrap());
         let error = worker.get_root(r_error);
         worker.pop_roots_to(mark);
-        // Reload `t.future` after `in_native` in case GC moved the future object.
+        // Reload `t.future` and `t.thrown_context` after `in_native` in case GC moved them.
         let future = unsafe { (*task).future };
+        let thrown_context = unsafe { (*task).thrown_context };
         if let Some((f, ctx)) = *hook {
             // SAFETY: Caller contract of `set_task_failed_hook`; lock held across call.
-            unsafe { f(ctx as *const c_void, worker, call_id, future, error) };
+            unsafe {
+                f(
+                    ctx as *const c_void,
+                    worker,
+                    call_id,
+                    future,
+                    error,
+                    thrown_context,
+                );
+            };
         }
     }
 
@@ -2705,6 +2715,7 @@ impl BexScheduler {
                                     worker,
                                     RootCallEnd::Threw {
                                         value: msg,
+                                        context: Value::NULL,
                                         cancelled: false,
                                     },
                                 );
@@ -3816,9 +3827,11 @@ impl BexScheduler {
         if let Some(call) = t.root_call.take() {
             let end = if t.has_exception != 0 {
                 let exc = t.thrown_value;
+                let context = t.thrown_context;
                 let cancelled = self.is_cancelled_exception(exc);
                 RootCallEnd::Threw {
                     value: exc,
+                    context,
                     cancelled,
                 }
             } else {
