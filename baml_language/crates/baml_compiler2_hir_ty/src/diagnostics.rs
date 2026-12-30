@@ -1780,6 +1780,9 @@ impl TirTypeError {
                  class, interface or `implements` block"
                     .to_string()
             }
+            Self::DefaultParamForwardReference { param, referenced } if param == referenced => {
+                format!("default for parameter `{param}` cannot reference `{param}` itself")
+            }
             Self::DefaultParamForwardReference { param, referenced } => format!(
                 "default for parameter `{param}` cannot reference later parameter `{referenced}`"
             ),

@@ -402,10 +402,7 @@ impl<'db> InferenceContext<'db> {
             // argument, the UFCS shape.
             Expr::QualifiedPath { member, .. } => {
                 let own = OwnArgs::Call(call);
-                Some((
-                    self.qualified_path_value(callee, member, own, Some(callee)),
-                    false,
-                ))
+                Some((self.qualified_path_value(callee, member, own), false))
             }
             Expr::Path(segments) => self.path_callee(call, callee, segments),
             Expr::MemberAccess { base, member } => {
@@ -415,9 +412,7 @@ impl<'db> InferenceContext<'db> {
                 let qualified = match &body.exprs[*base] {
                     Expr::Path(segments) if !self.path_resolves_locally(*base) => {
                         let head = self.item_head(*base, segments);
-                        self.type_qualified_member_callee(
-                            call, *base, head, segments, member, callee,
-                        )
+                        self.type_qualified_member_callee(call, head, segments, member, callee)
                     }
                     _ => None,
                 };
@@ -481,7 +476,7 @@ impl<'db> InferenceContext<'db> {
         if names_item
             && let Some((member, qualifier)) = qualified
             && let Some(fn_ty) =
-                self.interface_static_value(head, qualifier, member, own, call, Some(callee))
+                self.interface_static_value(head, qualifier, member, own, call, callee)
         {
             return Some((fn_ty, false));
         }
@@ -524,7 +519,7 @@ impl<'db> InferenceContext<'db> {
             // instantiate fresh alongside the method's own.
             if let Some((member, qualifier)) = qualified
                 && let Some(fn_ty) =
-                    self.class_static_value(head, qualifier, member, own, call, Some(callee))
+                    self.class_static_value(head, qualifier, member, own, call, callee)
             {
                 return Some((fn_ty, false));
             }

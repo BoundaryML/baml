@@ -94,8 +94,8 @@ use crate::{
         TirTypeError, UnitContext,
     },
     extern_loc::{
-        ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_method,
-        extern_class_row, extern_function_row, extern_interface_method, mounted_class_loc,
+        ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_row,
+        extern_function_row, extern_interface_method, mounted_class_loc,
     },
     facts::Facts,
     infer::unify::InferenceTable,
@@ -106,13 +106,9 @@ use crate::{
     render::Spell,
 };
 
-/// Negate a numeric literal into the negative literal TYPE (ruling 2:
-/// `-1` is a type, TS parity). Freshness carries through. `None` skips
-/// the fold for non-numeric literals. Int negation wraps as the VM's does:
-/// `-int.min_value()` is `int.min_value()`.
-/// Where a type-qualified reference's OWN generic args come from -
-/// r-a's `substs_from_path` split: the call site's turbofish channel,
-/// or fresh variables for a value-position reference.
+/// Where a type-qualified reference's OWN generic args come from: the call
+/// site's turbofish channel, or fresh variables for a value-position
+/// reference.
 #[derive(Clone, Copy)]
 enum OwnArgs {
     Call(ExprId),
@@ -123,10 +119,12 @@ enum OwnArgs {
 }
 
 impl OwnArgs {
-    fn call_id(self) -> Option<ExprId> {
+    /// The same source once its qualifier has consumed the call's first
+    /// `consumed` written type arguments.
+    fn with_consumed(self, consumed: usize) -> OwnArgs {
         match self {
-            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => Some(call),
-            OwnArgs::Fresh => None,
+            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => OwnArgs::CallSkip(call, consumed),
+            OwnArgs::Fresh => OwnArgs::Fresh,
         }
     }
 
@@ -167,7 +165,8 @@ struct ResolvedTypeAliasInfo {
 /// The written/alias-carried halves of a qualified item reference's qualifier:
 /// an optional written `Self` type (present in `(Base as I).item` and impl
 /// statics, absent in `Alias.item`), plus any pinned interface generic
-/// arguments and associated-type bindings.
+/// arguments and associated-type bindings. Empty for a bare `Interface.item`.
+#[derive(Default)]
 struct WrittenQualifier {
     qself: Option<Ty>,
     generics: Vec<Ty>,
@@ -947,6 +946,9 @@ fn infer_body_impl<'db>(
             ctx.register_property_shorthands(arena);
             for (index, default) in defaults.params.iter().enumerate() {
                 let Some(default) = default else { continue };
+                // A default runs only when its argument is omitted: what it
+                // does to the flow is not known to have happened in the next.
+                let skip = ctx.skip_point();
                 match ctx.param_tys.get(index).cloned() {
                     Some(param_ty) if !param_ty.has_error() => {
                         ctx.check_expr(arena, default.expr.expr(), &param_ty);
@@ -955,6 +957,9 @@ fn infer_body_impl<'db>(
                         ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
                     }
                 }
+                // No binding is narrowed where the first default starts, so
+                // there is no refinement a write in this one could end.
+                ctx.rejoin_skipped(skip, &FxHashSet::default());
             }
             ctx.check_tag_values(arena);
             ctx.backfill_untyped_patterns(arena);
@@ -1702,27 +1707,6 @@ pub(crate) fn ty_mentions_param(ty: &Ty, param: &baml_type::ParamTy) -> bool {
     let mut found = false;
     walk(ty, param, &mut found);
     found
-}
-
-/// The user-written portion of a function's flattened generic frame. Owner
-/// parameters precede it and compiler-created callback-effect parameters
-/// follow it, so neither group should make a function value require explicit
-/// specialization.
-fn function_user_generic_params<'a, 'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    signature: &'a crate::lower::FunctionSignature,
-) -> &'a [baml_type::ParamTy] {
-    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
-    let end = signature
-        .generic_params
-        .len()
-        .checked_sub(data.synthetic_effect_params.len())
-        .expect("synthetic effect parameters are a suffix of the generic frame");
-    let start = end
-        .checked_sub(data.user_generic_params.len())
-        .expect("user parameters precede synthetic effects in the generic frame");
-    &signature.generic_params[start..end]
 }
 
 fn signature_mentions_param(

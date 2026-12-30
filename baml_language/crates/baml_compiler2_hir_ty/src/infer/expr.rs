@@ -660,7 +660,7 @@ impl<'db> InferenceContext<'db> {
                 // generic suffix is fresh: only a call site can spell a
                 // turbofish, exactly as for the two path spellings.
                 let member = member.clone();
-                self.qualified_path_value(expr, &member, OwnArgs::Fresh, Some(expr))
+                self.qualified_path_value(expr, &member, OwnArgs::Fresh)
             }
             Expr::Upcast { base, .. } => {
                 // Rust's qualified trait path (`<X as Parent<i32>>`,

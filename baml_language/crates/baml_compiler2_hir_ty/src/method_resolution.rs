@@ -150,7 +150,7 @@ pub(crate) fn interface_named<'db>(
     }
 }
 
-fn interface_method<'db>(
+pub(crate) fn interface_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
     name: &Name,

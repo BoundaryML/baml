@@ -17,8 +17,8 @@ use baml_type::{DeclName, FunctionParamMode, FunctionParamTy, ParamTy};
 
 use crate::{
     extern_loc::{
-        FunctionRef, extern_class_method, extern_function_named, extern_function_row,
-        extern_owner_generics, extern_signature_ty,
+        FunctionRef, extern_function_named, extern_function_row, extern_owner_generics,
+        extern_signature_ty,
     },
     lower::{
         DeclaredThrows, declared_throws, function_generic_bounds, function_generic_frame,
@@ -235,17 +235,8 @@ pub fn lang_class_method<'db>(
     class: &str,
     method: &str,
 ) -> Option<FunctionRef<'db>> {
-    let root = lang_roots(db).get(package)?;
-    let class = Name::new(class);
-    let method = Name::new(method);
-    if is_served_from_interface(db, root) {
-        let head = DeclName::in_root(root, Vec::new(), class);
-        return extern_class_method(db, &head, &method).map(DeclRef::External);
-    }
-    let Definition::Class(class) = package_items(db, root).lookup_type(&[], &class)? else {
-        return None;
-    };
-    crate::method_resolution::class_method(db, DeclRef::Source(class), &method)
+    let class = crate::layout::lang_class(db, package, &[], class)?;
+    crate::method_resolution::class_method(db, class, &Name::new(method))
 }
 
 /// The callable's own short name, for diagnostics and display.
