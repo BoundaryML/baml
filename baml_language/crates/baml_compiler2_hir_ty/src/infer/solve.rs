@@ -704,12 +704,6 @@ impl<'db> InferenceContext<'db> {
         names
     }
 
-    /// The pattern-reachability oracle over this scope (TIR's
-    /// `pattern_overlap_verdict`, its inputs rebuilt from the hir world):
-    /// can `pat` and `member` share a value under some realization of the
-    /// in-scope rigid params? `Yes`/`Unknown` = possible, `No` = provably
-    /// dead. Trust a `No` only when both inputs pass
-    /// `baml_type::unify::all_typevars_within` for this scope's frame.
     /// The failing bound of an ALMOST-matching blanket impl for an
     /// interface expectation - `None` when no impl's implementor shape
     /// matches the value, or every matching impl's bounds hold (the
@@ -720,23 +714,15 @@ impl<'db> InferenceContext<'db> {
         actual: &Ty,
         expected: &Ty,
     ) -> Option<baml_type::Ty> {
-        if actual.has_infer() || expected.has_infer() {
-            return None;
-        }
-        let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-        let pkg = info.root;
-        let aliases = self.overlap_alias_map();
-        crate::interfaces::first_failing_impl_bound(
-            self.db,
-            pkg,
-            &rendered_plain(actual),
-            &rendered_plain(expected),
-            aliases,
-            |a, b| baml_type::normalize::is_subtype(a, b, &self.facts),
-        )
-        .map(|(_param, bound, _actual_arg)| bound)
+        crate::impls::first_failing_bound(&self.facts, actual, &InferInterface::of_ty(expected)?)
     }
 
+    /// The pattern-reachability oracle over this scope (TIR's
+    /// `pattern_overlap_verdict`, its inputs rebuilt from the hir world):
+    /// can `pat` and `member` share a value under some realization of the
+    /// in-scope rigid params? `Yes`/`Unknown` = possible, `No` = provably
+    /// dead. Trust a `No` only when both inputs pass
+    /// `baml_type::unify::all_typevars_within` for this scope's frame.
     pub(super) fn pattern_overlap_verdict(
         &self,
         pat: &baml_type::Ty,
@@ -761,53 +747,6 @@ impl<'db> InferenceContext<'db> {
                 implements: &implements,
             },
         )
-    }
-
-    /// The oracle's alias input: every alias visible to the body's package
-    /// (own plus dependency closure), bodies pre-folded to `nf`'s canonical
-    /// union form - see `baml_type::unify` for why raw bodies mis-decide
-    /// alias-obscured unions at invariant positions.
-    pub(super) fn overlap_alias_map(
-        &self,
-    ) -> &std::collections::HashMap<baml_type::DeclName, baml_type::Ty> {
-        self.overlap_aliases.get_or_init(|| {
-            use baml_compiler2_hir::contributions::Definition;
-            use baml_type::normalize::TypeContext as _;
-            let mut aliases = std::collections::HashMap::new();
-            let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-            let pkg = info.root;
-            let mut packages = vec![pkg];
-            packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-                self.db, pkg,
-            ));
-            for pkg_id in packages {
-                let items = baml_compiler2_hir::package::package_items(self.db, pkg_id);
-                for ns in items.namespaces.values() {
-                    for (name, def) in &ns.types {
-                        let Definition::TypeAlias(loc) = def else {
-                            continue;
-                        };
-                        let def_info = baml_compiler2_hir::file_package::file_package(
-                            self.db,
-                            loc.file(self.db),
-                        );
-                        let qtn = baml_type::DeclName::in_root(
-                            def_info.root,
-                            def_info.namespace_path,
-                            name.clone(),
-                        );
-                        aliases
-                            .entry(qtn)
-                            .or_insert_with(|| crate::lower::type_alias_value(self.db, *loc));
-                    }
-                }
-            }
-            let enum_variants = |qtn: &baml_type::DeclName| self.facts.enum_variants(qtn);
-            for body in aliases.values_mut() {
-                *body = baml_type::unify::nf(body, &enum_variants);
-            }
-            aliases
-        })
     }
 
     /// Re-drives bounds accumulated on classes DIRECT unification has since
