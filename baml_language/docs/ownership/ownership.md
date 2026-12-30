@@ -1503,7 +1503,7 @@ Everything is in `verification/`, next to this file in the repo.
 - **`const` never changes, `immortal` never goes away.**
 - **Stuck tasks are cancelled,** but only when we can prove they're stuck.
 - **Ending borrows early.** No. Every borrow lasts to `drop` or the end of the block, whether it is direct or lent by a function. Ending all of them after the last use would run cleanup early, so a lock you take but never mention again would open straight away. Direct borrows have no cleanup, so ending only those early can be added later without changing what any working program does.
-- **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default.
+- **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default. To catch it, put the borrow in a block and catch on the block: `{ borrow x = f(); … } catch (e) { … }`.
 - **Showing that a loan has cleanup.** No. The signature lists what is locked, and doesn't say that code runs when the borrow ends.
 
 ## Still open
