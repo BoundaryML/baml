@@ -432,7 +432,7 @@ pub(crate) fn callable_type_as_written<'db>(
     })
 }
 
-/// [`callable_type_as_written`] instantiated at `instantiation`, one type per
+/// The callable as a value of function type at `instantiation`, one type per
 /// frame slot.
 pub fn instantiate_callable_signature<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
