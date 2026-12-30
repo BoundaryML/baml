@@ -491,10 +491,7 @@ impl<'db> InferenceContext<'db> {
             && root.as_str() == "default"
             && let Some(found) = self.default_member(member)
         {
-            let bound = found
-                .method
-                .is_some_and(|method| callable_takes_self(self.db, method));
-            return Some((self.interface_member_callee(found, call), bound));
+            return Some((self.interface_member_callee(found, callee, call), true));
         }
         let template_param = self.template_param_heads(head, segments);
         if names_item && !template_param {

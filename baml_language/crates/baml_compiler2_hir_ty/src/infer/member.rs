@@ -149,7 +149,7 @@ impl<'db> InferenceContext<'db> {
             {
                 self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
             }
-            return (self.interface_member_callee(found, call), None);
+            return (self.interface_member_callee(found, member_expr, call), None);
         }
         if self.class_field_access(&receiver, member).is_some() {
             self.report(PendingDiag::FunctionFieldNeedsParens { expr: member_expr });
@@ -174,7 +174,7 @@ impl<'db> InferenceContext<'db> {
         let failure = match lookup_member(self.db, self.viewer(), &self.facts, receiver, member) {
             MemberLookup::NotFound => return None,
             MemberLookup::Inherent { method, class_args } => {
-                if self.reject_selfless_method(method, member, at) {
+                if self.reject_selfless_method(method, at) {
                     return Some((Ty::error(), None));
                 }
                 if call.is_none() && !self.suppressed(Suppress::MemberProbe) {
@@ -195,14 +195,9 @@ impl<'db> InferenceContext<'db> {
                 ));
             }
             MemberLookup::Interface(found) => {
-                if let Some(method) = found.method
-                    && self.reject_selfless_method(method, member, at)
-                {
-                    return Some((Ty::error(), None));
-                }
                 let resolution = found.resolution.clone();
                 let ty = match call {
-                    Some(call) => self.interface_member_callee(found, call),
+                    Some(call) => self.interface_member_callee(found, at, call),
                     None => self.interface_member_value(found, at),
                 };
                 return Some((ty, Some(resolution)));
@@ -343,6 +338,9 @@ impl<'db> InferenceContext<'db> {
         let Some(method) = member.method else {
             return member.ty;
         };
+        if self.reject_selfless_method(method, at) {
+            return Ty::error();
+        }
         if callable_signature(self.db, method)
             .generic_params
             .is_empty()
@@ -387,13 +385,14 @@ impl<'db> InferenceContext<'db> {
     pub(super) fn interface_member_callee(
         &mut self,
         member: InterfaceMember<'db>,
+        at: ExprId,
         call: ExprId,
     ) -> Ty {
         if member.method.is_none() {
             self.report(PendingDiag::FunctionFieldNeedsParens { expr: call });
             return Ty::error();
         }
-        self.interface_member_type(member, call, Some(call))
+        self.interface_member_type(member, at, Some(call))
     }
 
     /// Rejects a `self`-less method reached through a value receiver
@@ -401,12 +400,7 @@ impl<'db> InferenceContext<'db> {
     /// such a call needs, and lowering would pass it as the first real
     /// parameter; the type-qualified spellings are the only roads. The
     /// diagnostic names the method's interface, or its class when inherent.
-    fn reject_selfless_method(
-        &mut self,
-        method: FunctionRef<'db>,
-        member: &Name,
-        at: ExprId,
-    ) -> bool {
+    fn reject_selfless_method(&mut self, method: FunctionRef<'db>, at: ExprId) -> bool {
         if callable_takes_self(self.db, method) {
             return false;
         }
@@ -414,7 +408,7 @@ impl<'db> InferenceContext<'db> {
             self.report(PendingDiag::SelflessInstanceMember {
                 expr: at,
                 interface_name: self.declaring_interface_of_method(method),
-                member: member.clone(),
+                member: callable_display_name(self.db, method).clone(),
             });
         }
         true
@@ -433,6 +427,10 @@ impl<'db> InferenceContext<'db> {
     /// to delegate to. `None` anywhere else, for ordinary resolution.
     pub(super) fn default_member(&mut self, member: &Name) -> Option<InterfaceMember<'db>> {
         let function = self.owner_function()?;
+        // `default` stands for `self` seen as the interface.
+        if !callable_takes_self(self.db, DeclRef::Source(function)) {
+            return None;
+        }
         let written = method_interface_target(self.db, function).as_ref()?;
         let target_ty = self.lower.lower_type_ref_at(
             &written.type_refs,

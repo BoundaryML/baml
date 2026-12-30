@@ -1,0 +1,79 @@
+//! Member accesses that are rejected, one test per rule. What a member access
+//! that is accepted resolves to is pinned by the caret fixtures in
+//! `type_spec/fixtures/`.
+
+use super::support::make_db;
+use crate::engine::TestDbExt;
+
+/// Checks that `source` is rejected with exactly `expected`, each a
+/// diagnostic's code and message.
+#[track_caller]
+fn assert_rejected(source: &str, expected: &[&str]) {
+    let mut db = make_db();
+    db.file("test.baml", source);
+    let actual: Vec<String> = baml_db::collect_compiler2_diagnostics(&db)
+        .iter()
+        .map(|diag| format!("{} {}", diag.id.code(), diag.message_with_primary_label()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+const SELFLESS_MAKE: &str = "E0001 method `make` on interface `Maker` has no `self` receiver, so \
+     it cannot be called on a value — qualify the type instead: \
+     `(SomeImplementor as Maker).make(...)`";
+
+/// The receiver's type is settled only after the call, by `x.push`.
+#[test]
+fn selfless_method_on_a_receiver_still_being_inferred() {
+    assert_rejected(
+        r#"
+interface Maker { function make(n: int) -> int throws never }
+implement<T> Maker for T[] { function make(n: int) -> int throws never { n } }
+function f() -> int throws never {
+    let x = [];
+    let made = x.make(7);
+    x.push("a");
+    made
+}
+"#,
+        &[SELFLESS_MAKE],
+    );
+}
+
+#[test]
+fn selfless_method_on_default() {
+    assert_rejected(
+        r#"
+interface Maker {
+    function make() -> string throws never { "made" }
+    function describe(self) -> string throws never
+}
+class Box {
+    implements Maker {
+        function describe(self) -> string throws never { default.make() }
+    }
+}
+"#,
+        &[SELFLESS_MAKE],
+    );
+}
+
+/// `default` is `self` seen as the interface, so a method without one has no
+/// `default` either.
+#[test]
+fn default_in_a_selfless_method() {
+    assert_rejected(
+        r#"
+interface Shape {
+    function label(self) -> string throws never { "shape" }
+    function kind() -> string throws never
+}
+class Box {
+    implements Shape {
+        function kind() -> string throws never { default.label() }
+    }
+}
+"#,
+        &["E0003 unresolved name: `default.label`"],
+    );
+}
