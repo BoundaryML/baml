@@ -1055,9 +1055,36 @@ pub fn direct_requires_closure_plain(
     root: &baml_type::Interface,
     self_ty: &baml_type::Ty,
 ) -> Vec<baml_type::Interface> {
+    plain_requires_closure(db, root, self_ty, &|_| true)
+}
+
+/// The part of `root`'s `requires` closure that leads to an interface
+/// `target` accepts. No other `requires` target is read, so a target's own
+/// arguments can be resolved through this.
+pub(crate) fn requires_leading_to(
+    db: &dyn baml_compiler2_hir::Db,
+    root: &baml_type::Interface,
+    self_ty: &baml_type::Ty,
+    target: &dyn Fn(&DeclName) -> bool,
+) -> Vec<baml_type::Interface> {
+    plain_requires_closure(db, root, self_ty, &|head| {
+        crate::layout::interface_ref_of(db, head).is_some_and(|interface| {
+            crate::layout::interface_requires_closure(db, interface)
+                .into_iter()
+                .any(|reached| target(&crate::layout::interface_head(db, reached)))
+        })
+    })
+}
+
+fn plain_requires_closure(
+    db: &dyn baml_compiler2_hir::Db,
+    root: &baml_type::Interface,
+    self_ty: &baml_type::Ty,
+    wanted: &dyn Fn(&DeclName) -> bool,
+) -> Vec<baml_type::Interface> {
     let root = InferInterface::from_constraint(root);
     let self_ty = interned_ty(self_ty);
-    direct_requires_closure(db, &root, &self_ty)
+    requires_closure_where(db, &root, &self_ty, wanted)
         .into_iter()
         .map(|reference| {
             baml_type::Interface::try_from(&reference)
@@ -3266,6 +3293,15 @@ pub fn direct_requires_closure(
     root: &InferInterface,
     self_ty: &Ty,
 ) -> Vec<InferInterface> {
+    requires_closure_where(db, root, self_ty, &|_| true)
+}
+
+fn requires_closure_where(
+    db: &dyn baml_compiler2_hir::Db,
+    root: &InferInterface,
+    self_ty: &Ty,
+    wanted: &dyn Fn(&DeclName) -> bool,
+) -> Vec<InferInterface> {
     let mut out = Vec::new();
     let mut queue = vec![root.clone()];
     let mut budget = REQUIRES_CLOSURE_FUEL;
@@ -3274,7 +3310,7 @@ pub fn direct_requires_closure(
             break;
         }
         budget -= 1;
-        for required in direct_requires(db, &current, self_ty) {
+        for required in direct_requires_where(db, &current, self_ty, wanted) {
             if required.name != root.name && !out.contains(&required) {
                 out.push(required.clone());
                 queue.push(required);
@@ -3284,56 +3320,34 @@ pub fn direct_requires_closure(
     out
 }
 
-/// The realized direct `requires` targets of `of`, for subject
-/// `self_ty`: lowered in the full interface frame (so `Self` and
-/// sibling associated names resolve), realized by the shared positional
-/// instantiation.
+/// The realized direct `requires` targets of `of`, for subject `self_ty`.
 pub(crate) fn direct_requires(
     db: &dyn baml_compiler2_hir::Db,
     of: &InferInterface,
     self_ty: &Ty,
 ) -> Vec<InferInterface> {
-    if let Some(crate::package_interface::ExportedType::Interface {
-        generic_params,
-        requires,
-        ..
-    }) = crate::package_interface::mounted_type_row(db, &of.name)
-    {
-        let Some(instantiation) =
-            crate::method_resolution::interface_instantiation(self_ty, of, generic_params.len())
-        else {
-            return Vec::new();
-        };
-        return requires
-            .iter()
-            .map(InferInterface::from_constraint)
-            .map(|required| {
-                required.map_types(|ty| crate::lower::substitute_params(ty, &instantiation))
-            })
-            .collect();
-    }
-    let Some((interface, data)) = assoc_realization_env(db, of) else {
+    direct_requires_where(db, of, self_ty, &|_| true)
+}
+
+fn direct_requires_where(
+    db: &dyn baml_compiler2_hir::Db,
+    of: &InferInterface,
+    self_ty: &Ty,
+    wanted: &dyn Fn(&DeclName) -> bool,
+) -> Vec<InferInterface> {
+    let Some(interface) = crate::layout::interface_ref_of(db, &of.name) else {
         return Vec::new();
     };
-    let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
-        .with_frame(crate::lower::interface_frame(db, interface))
-        .with_bounds(crate::lower::interface_scope_bounds(db, interface));
-    let Some(instantiation) =
-        crate::method_resolution::interface_instantiation(self_ty, of, data.generic_params.len())
+    let arity = crate::layout::interface_arity(db, interface);
+    let Some(instantiation) = crate::method_resolution::interface_instantiation(self_ty, of, arity)
     else {
         return Vec::new();
     };
-    data.requires
-        .iter()
-        .filter_map(|&required| {
-            let target = InferInterface::of_ty(&interned_ty(&crate::lower::reject_holes(
-                &ctx.lower_type_ref_at(
-                    &data.type_refs,
-                    required,
-                    crate::lower::TypePosition::ConstraintHead,
-                ),
-            )))?;
-            Some(target.map_types(|ty| crate::lower::substitute_params(ty, &instantiation)))
+    crate::layout::interface_required(db, interface, wanted)
+        .into_iter()
+        .map(|required| {
+            InferInterface::from_constraint(required)
+                .map_types(|ty| crate::lower::substitute_params(ty, &instantiation))
         })
         .collect()
 }

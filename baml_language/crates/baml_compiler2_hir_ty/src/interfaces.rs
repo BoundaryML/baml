@@ -342,8 +342,9 @@ fn complete_associated_types(
     }
 }
 
-/// `root` and every interface it requires, realized for `subject`, a type
-/// known to implement `root` with the pins `root` writes.
+/// `root` and the interfaces it requires on the way to one `target` accepts,
+/// realized for `subject`, a type known to implement `root` with the pins
+/// `root` writes.
 ///
 /// An existential root denotes one complete instantiation, so
 /// `fill_defaults` completes each interface. A rigid subject (a bound's type
@@ -354,9 +355,10 @@ fn realized_requires_closure(
     root: &baml_type::Interface,
     subject: &Ty,
     fill_defaults: bool,
+    target: &dyn Fn(&DeclName) -> bool,
 ) -> Vec<baml_type::Interface> {
     let mut closure: Vec<baml_type::Interface> = Vec::new();
-    let required = crate::impls::direct_requires_closure_plain(db, root, subject);
+    let required = crate::impls::requires_leading_to(db, root, subject, target);
     for interface in std::iter::once(root.clone()).chain(required) {
         // `requires Parent<Item = Self.Item>` reads the pin off an interface
         // that comes before `Parent` here.
@@ -1173,7 +1175,11 @@ fn realize_qualifier_through_roots(
 ) -> Option<baml_type::Interface> {
     let proof = roots
         .iter()
-        .flat_map(|root| realized_requires_closure(db, root, subject, fill_defaults))
+        .flat_map(|root| {
+            realized_requires_closure(db, root, subject, fill_defaults, &|head| {
+                *head == qualifier.name
+            })
+        })
         .find(|candidate| carried_bound_satisfies(facts, candidate, qualifier))?;
     Some(baml_type::Interface {
         name: proof.name,
@@ -1203,13 +1209,14 @@ fn resolve_through_roots(
             declarers.push(interface);
         }
     };
+    let declares = |head: &DeclName| interface_declares_member(db, head, member, ns);
     for root in roots {
-        if interface_declares_member(db, &root.name, member, ns) {
+        if declares(&root.name) {
             push(&mut declarers, root);
             continue;
         }
-        for interface in realized_requires_closure(db, &root, subject, fill_defaults) {
-            if interface_declares_member(db, &interface.name, member, ns) {
+        for interface in realized_requires_closure(db, &root, subject, fill_defaults, &declares) {
+            if declares(&interface.name) {
                 push(&mut declarers, interface);
             }
         }

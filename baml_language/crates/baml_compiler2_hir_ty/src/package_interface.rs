@@ -1651,19 +1651,15 @@ fn lower_interface_export<'db>(
 
     let self_ty = baml_type::Ty::TypeVar(self_param.clone());
     let mut requires: Vec<baml_type::Interface> = Vec::new();
-    for &required in &data.requires {
-        let Some(root) = crate::lower::reject_holes(&ctx.lower_type_ref_at(
-            &data.type_refs,
-            required,
-            crate::lower::TypePosition::ConstraintHead,
-        ))
-        .as_interface() else {
-            continue;
-        };
-        if !requires.contains(&root) {
+    for root in crate::layout::interface_required(
+        db,
+        baml_compiler2_hir::loc::DeclRef::Source(interface_loc),
+        &|_| true,
+    ) {
+        if !requires.contains(root) {
             requires.push(root.clone());
         }
-        for inherited in crate::impls::direct_requires_closure_plain(db, &root, &self_ty) {
+        for inherited in crate::impls::direct_requires_closure_plain(db, root, &self_ty) {
             if !requires.contains(&inherited) {
                 requires.push(inherited);
             }

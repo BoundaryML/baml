@@ -1179,36 +1179,137 @@ pub fn interface_method_names<'db>(
     }
 }
 
-/// The interfaces `interface` DIRECTLY requires, by head. A source
-/// declaration's targets are lowered as constraint heads; an exported row
-/// carries its transitive closure, of which the direct targets are a
-/// subset — the closure walk below is what makes the two agree.
-fn interface_requires_heads<'db>(
+/// How many generic parameters `interface` declares (`Self` is not one).
+pub(crate) fn interface_arity<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
-) -> Vec<DeclName> {
+) -> usize {
     match interface {
-        DeclRef::Source(interface) => {
-            let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-            let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
-            let items = baml_compiler2_hir::package::package_items(db, package.root);
-            data.requires
-                .iter()
-                .filter_map(|&target| {
-                    crate::interfaces::resolve_ref_to_interface_name(
-                        db,
-                        &data.type_refs,
-                        target,
-                        items,
-                        &package.namespace_path,
-                    )
-                })
-                .collect()
-        }
+        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
+            .generic_params
+            .len(),
+        DeclRef::External(interface) => extern_interface_row(db, interface).generic_params.len(),
+    }
+}
+
+/// The interface each written `requires` target of `interface` names, by
+/// position. Names alone, so it never asks what a target's arguments mean.
+#[salsa::tracked(returns(ref))]
+fn source_required_heads<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+) -> Vec<Option<DeclName>> {
+    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+    let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
+    let items = baml_compiler2_hir::package::package_items(db, package.root);
+    data.requires
+        .iter()
+        .map(|&target| {
+            crate::interfaces::resolve_ref_to_interface_name(
+                db,
+                &data.type_refs,
+                target,
+                items,
+                &package.namespace_path,
+            )
+        })
+        .collect()
+}
+
+/// The written `requires` target at `position`, over the interface's frame.
+///
+/// One query per target, because a target's arguments may be found through
+/// another one: `requires P, Q<Self.Item>` reads `Item` off `P`. Reaching the
+/// target itself on the way starts from its name with unknown arguments:
+/// `requires B<Self.X>` is fine when `B` in turn requires the interface that
+/// declares `X`, which its argument has no part in. A target whose arguments do
+/// depend on themselves (`requires Q<Self.Item>` where `Q` declares `Item`)
+/// names no type and is `None`.
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = source_required_unknown,
+    cycle_fn = source_required_settle
+)]
+fn source_required<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    position: usize,
+) -> Option<Interface> {
+    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+    let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
+        .with_frame(crate::lower::interface_frame(db, interface))
+        .with_bounds(crate::lower::interface_scope_bounds(db, interface));
+    crate::lower::reject_holes(&ctx.lower_type_ref_at(
+        &data.type_refs,
+        data.requires[position],
+        crate::lower::TypePosition::ConstraintHead,
+    ))
+    .as_interface()
+}
+
+fn source_required_unknown<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    position: usize,
+) -> Option<Interface> {
+    let head = source_required_heads(db, interface)[position].as_ref()?;
+    let arity = interface_arity(db, interface_ref_of(db, head)?);
+    Some(Interface::new(
+        head.clone(),
+        vec![Ty::Error; arity].into(),
+        Box::new([]),
+    ))
+}
+
+fn source_required_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _cycle: &salsa::Cycle<'_>,
+    _last: &Option<Interface>,
+    required: Option<Interface>,
+    _interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    _position: usize,
+) -> Option<Interface> {
+    required.filter(|required| !baml_type::contains_error(&required.to_ty()))
+}
+
+/// The interfaces `interface` directly requires whose head `wanted` accepts,
+/// over the interface's own frame. The other targets are not lowered.
+///
+/// An exported row lists its whole closure rather than its direct targets.
+pub(crate) fn interface_required<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    wanted: &dyn Fn(&DeclName) -> bool,
+) -> Vec<&'db Interface> {
+    match interface {
+        DeclRef::Source(interface) => source_required_heads(db, interface)
+            .iter()
+            .enumerate()
+            .filter(|(_, head)| head.as_ref().is_some_and(wanted))
+            .filter_map(|(position, _)| source_required(db, interface, position).as_ref())
+            .collect(),
         DeclRef::External(interface) => extern_interface_row(db, interface)
             .requires
             .iter()
-            .map(|required: &Interface| required.name.clone())
+            .filter(|required| wanted(&required.name))
+            .collect(),
+    }
+}
+
+fn interface_requires_heads<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<&'db DeclName> {
+    match interface {
+        DeclRef::Source(interface) => source_required_heads(db, interface)
+            .iter()
+            .flatten()
+            .collect(),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .requires
+            .iter()
+            .map(|required| &required.name)
             .collect(),
     }
 }
@@ -1231,7 +1332,7 @@ pub fn interface_requires_closure<'db>(
         }
         out.push(current);
         for head in interface_requires_heads(db, current) {
-            if let Some(parent) = interface_ref_of(db, &head) {
+            if let Some(parent) = interface_ref_of(db, head) {
                 queue.push_back(parent);
             }
         }
