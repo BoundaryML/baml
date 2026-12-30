@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use baml_base::Name;
 use baml_compiler2_hir::loc::DeclRef;
@@ -111,7 +114,7 @@ struct ArmedDefer {
 
 // ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
 
-use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty, normalize::TypeContext};
+use baml_type::{Ty as Tir2Ty, normalize::TypeContext};
 
 /// Build the [`ResolvedAliases`] type-alias environment for a package: every
 /// alias visible to it (its own plus its dependency closure's), whichever lane
@@ -512,244 +515,81 @@ fn plain_interface_ty(bound: &baml_type::Interface) -> Tir2Ty {
     bound.to_ty()
 }
 
-/// Whether `ty` contains an associated-type projection node at any depth.
-///
-/// The companion of [`baml_type_runtime::contains_typevar`] for the
-/// other symbolic node kind: `contains_typevar` sees a projection only through
-/// its base/interface *type variables*, so a projection whose base is already
-/// concrete (`(int as Foo).Assoc` left unresolved by inference) slips past it.
-/// Template lowering must route either symbolic kind through the structured
-/// template arms rather than asserting realizedness.
-fn tir_contains_projection(ty: &Tir2Ty) -> bool {
-    match ty {
-        Tir2Ty::AssociatedTypeProjection { .. } => true,
-        Tir2Ty::List(inner) => tir_contains_projection(inner),
-        Tir2Ty::Map {
-            key: k, value: v, ..
-        } => tir_contains_projection(k) || tir_contains_projection(v),
-        Tir2Ty::Union(members) | Tir2Ty::Tuple(members) => {
-            members.iter().any(tir_contains_projection)
-        }
-        Tir2Ty::Class(_, type_args) => type_args.iter().any(tir_contains_projection),
-        Tir2Ty::Interface(_, type_args, associated_bindings) => {
-            type_args.iter().any(tir_contains_projection)
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| tir_contains_projection(ty))
-        }
-        Tir2Ty::Future(value, error) => {
-            tir_contains_projection(value) || tir_contains_projection(error)
-        }
-        Tir2Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|param| tir_contains_projection(&param.ty))
-                || tir_contains_projection(ret)
-                || tir_contains_projection(throws)
-        }
-        _ => false,
-    }
-}
-
-/// Whether `ty` contains any symbolic node — a type variable or an
-/// associated-type projection — that has no realized runtime form and must be
-/// lowered through the structured template arms.
-fn tir_contains_symbolic(ty: &Tir2Ty) -> bool {
-    baml_type_runtime::contains_typevar(ty) || tir_contains_projection(ty)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TemplateMode {
-    Value,
-    Pattern,
-}
-
-fn lower_tir_template(
-    ty: &Tir2Ty,
+/// `ty` as a template over `generic_layout`'s frame: a type variable becomes
+/// its frame slot, a projection stays structured, and every other leaf takes
+/// its run-time form, aliases expanded. Fails with the first type variable the
+/// frame has no slot for.
+fn lower_tir_template<'t>(
+    ty: &'t Tir2Ty,
     resolved: &RuntimeLowering<'_>,
     generic_layout: &RuntimeGenericLayout,
-    mode: TemplateMode,
-) -> Option<TyTemplate> {
-    match ty {
-        // An associated type is never a frame slot (`function_generic_frame`):
-        // `Self.X` stays a structured projection over the `Self` slot and
-        // reduces through the resolver at use. Looking `X` up in the layout by
-        // NAME would hand a same-named parameter appended after the frame — a
-        // block-scoped `type X = …` — the implementor's binding.
+) -> Result<TyTemplate, &'t ParamTy> {
+    let lower = |ty: &'t Tir2Ty| lower_tir_template(ty, resolved, generic_layout);
+    let lower_all = |tys: &'t [Tir2Ty]| tys.iter().map(lower).collect::<Result<Box<[_]>, _>>();
+    let lower_bindings = |bindings: &'t [(Name, Tir2Ty)]| {
+        bindings
+            .iter()
+            .map(|(name, ty)| Ok((name.clone(), lower(ty)?)))
+            .collect::<Result<Box<[_]>, _>>()
+    };
+    Ok(match ty {
+        // Always a projection template, never a frame slot: associated types
+        // are not frame slots (`function_generic_frame`), so `Self.X` stays a
+        // structured projection over the `Self` slot and reduces through the
+        // resolver at use. Looking `X` up in the layout by NAME would hand a
+        // same-named parameter — a generic `Item`, a block-scoped
+        // `type X = …` — the implementor's binding.
         Tir2Ty::AssociatedTypeProjection {
             base,
             interface,
             member,
-            ..
-        } => {
-            // Always a projection template, never a frame slot: associated
-            // types are not frame slots, so a `Self.X` here has no slot to
-            // reference. (A name-based slot shortcut for `member` lived
-            // here from the slotted era; after de-slotting it could only ever
-            // match a GENERIC that happens to share the member's name —
-            // `function pick<Item>(...) -> Self.Item` — silently substituting
-            // the own generic for the projection.)
-            Some(TyTemplate::AssociatedTypeProjection {
-                base: Box::new(lower_tir_template(base, resolved, generic_layout, mode)?),
-                interface: Box::new(TyTemplateInterface {
-                    name: interface.name.clone(),
-                    generics: interface
-                        .generics
-                        .iter()
-                        .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                    associated_types: interface
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| {
-                            Some((
-                                name.clone(),
-                                lower_tir_template(ty, resolved, generic_layout, mode)?,
-                            ))
-                        })
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                }),
-                member: member.clone(),
-            })
-        }
-        Tir2Ty::TypeVar(param) => {
-            if let Some(index) = generic_layout.slot(param) {
-                Some(TyTemplate::TypeArgRef(index))
-            } else if mode == TemplateMode::Value {
-                unreachable!("type variable not found in type args: {param}")
-            } else {
-                None
-            }
-        }
-        Tir2Ty::List(inner) => Some(TyTemplate::list(lower_tir_template(
-            inner,
-            resolved,
-            generic_layout,
-            mode,
-        )?)),
-        Tir2Ty::Map {
-            key: k, value: v, ..
-        } => Some(TyTemplate::map(
-            lower_tir_template(k, resolved, generic_layout, mode)?,
-            lower_tir_template(v, resolved, generic_layout, mode)?,
-        )),
-        Tir2Ty::Union(parts) => Some(TyTemplate::union(
-            parts
-                .iter()
-                .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                .collect::<Option<Vec<_>>>()?,
-        )),
-        Tir2Ty::Tuple(parts) => Some(TyTemplate::Tuple(
-            parts
-                .iter()
-                .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        Tir2Ty::Class(qtn, type_args) => {
-            if mode == TemplateMode::Pattern || type_args.iter().any(tir_contains_symbolic) {
-                Some(TyTemplate::class(
-                    qtn.clone(),
-                    type_args
-                        .iter()
-                        .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                ))
-            } else {
-                let resolved_args: Vec<RuntimeTy> =
-                    type_args.iter().map(|ty| resolved.convert(ty)).collect();
-                Some(realized_leaf_template(&RuntimeTy::Class(
-                    qtn.clone(),
-                    resolved_args.into(),
-                )))
-            }
-        }
-        Tir2Ty::Interface(qtn, type_args, associated_bindings) => {
-            if mode == TemplateMode::Pattern
-                || type_args.iter().any(tir_contains_symbolic)
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| tir_contains_symbolic(ty))
-            {
-                Some(TyTemplate::interface(
-                    qtn.clone(),
-                    type_args
-                        .iter()
-                        .map(|ty| lower_tir_template(ty, resolved, generic_layout, mode))
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                    associated_bindings
-                        .iter()
-                        .map(|(name, ty)| {
-                            Some((
-                                name.clone(),
-                                lower_tir_template(ty, resolved, generic_layout, mode)?,
-                            ))
-                        })
-                        .collect::<Option<Vec<_>>>()?
-                        .into(),
-                ))
-            } else {
-                let resolved_args: Vec<RuntimeTy> =
-                    type_args.iter().map(|ty| resolved.convert(ty)).collect();
-                let resolved_bindings = associated_bindings
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), resolved.convert(ty)))
-                    .collect();
-                Some(realized_leaf_template(&RuntimeTy::Interface(
-                    qtn.clone(),
-                    resolved_args.into(),
-                    resolved_bindings,
-                )))
-            }
-        }
+        } => TyTemplate::AssociatedTypeProjection {
+            base: Box::new(lower(base)?),
+            interface: Box::new(TyTemplateInterface {
+                name: interface.name.clone(),
+                generics: lower_all(&interface.generics)?,
+                associated_types: lower_bindings(&interface.associated_types)?,
+            }),
+            member: member.clone(),
+        },
+        Tir2Ty::TypeVar(param) => TyTemplate::TypeArgRef(generic_layout.slot(param).ok_or(param)?),
+        Tir2Ty::List(inner) => TyTemplate::list(lower(inner)?),
+        Tir2Ty::Map { key, value } => TyTemplate::map(lower(key)?, lower(value)?),
+        Tir2Ty::Union(parts) => TyTemplate::Union(lower_all(parts)?),
+        Tir2Ty::Tuple(parts) => TyTemplate::Tuple(lower_all(parts)?),
+        Tir2Ty::Class(qtn, type_args) => TyTemplate::class(qtn.clone(), lower_all(type_args)?),
+        Tir2Ty::Interface(qtn, type_args, associated_bindings) => TyTemplate::interface(
+            qtn.clone(),
+            lower_all(type_args)?,
+            lower_bindings(associated_bindings)?,
+        ),
         Tir2Ty::Function {
             params,
             ret,
             throws,
-            ..
-        } => {
-            let mode = TemplateMode::Value;
-            Some(TyTemplate::Function {
-                params: params
-                    .iter()
-                    .map(|param| {
-                        Some(baml_type::TyTemplateFunctionParamTy {
-                            name: param.name.clone(),
-                            ty: lower_tir_template(&param.ty, resolved, generic_layout, mode)?,
-                            mode: param.mode,
-                        })
+        } => TyTemplate::Function {
+            params: params
+                .iter()
+                .map(|param| {
+                    Ok(baml_type::TyTemplateFunctionParamTy {
+                        name: param.name.clone(),
+                        ty: lower(&param.ty)?,
+                        mode: param.mode,
                     })
-                    .collect::<Option<Vec<_>>>()?
-                    .into(),
-                ret: Box::new(lower_tir_template(ret, resolved, generic_layout, mode)?),
-                throws: Box::new(lower_tir_template(throws, resolved, generic_layout, mode)?),
-            })
+                })
+                .collect::<Result<_, _>>()?,
+            ret: Box::new(lower(ret)?),
+            throws: Box::new(lower(throws)?),
+        },
+        Tir2Ty::Future(value, error) => {
+            TyTemplate::Future(Box::new(lower(value)?), Box::new(lower(error)?))
         }
-        Tir2Ty::Future(value, error) => Some(TyTemplate::Future(
-            Box::new(lower_tir_template(
-                value,
-                resolved,
-                generic_layout,
-                TemplateMode::Value,
-            )?),
-            Box::new(lower_tir_template(
-                error,
-                resolved,
-                generic_layout,
-                TemplateMode::Value,
-            )?),
-        )),
-        other => Some(realized_leaf_template(&resolved.convert(other))),
-    }
+        // A leaf, or an alias and all it expands to: no type variable in it.
+        leaf => TyTemplate::from(
+            RealizedTy::try_from(resolved.convert(leaf))
+                .unwrap_or_else(|e| unreachable!("a leaf template must be realized: {e}")),
+        ),
+    })
 }
 
 /// The checker → MIR crossing for one package: alias expansion, with every
@@ -797,6 +637,12 @@ fn is_slotless_effect_param(param: &ParamTy) -> bool {
     !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
 }
 
+/// `ty` with every [slotless effect parameter](is_slotless_effect_param)
+/// `unknown`.
+fn erase_slotless_effect_params(ty: &Tir2Ty) -> Tir2Ty {
+    baml_type_runtime::erase_typevars_matching(ty, &is_slotless_effect_param)
+}
+
 /// Convert a `Tir2Ty` to `TyTemplate`, mapping each type variable to its
 /// canonical runtime frame index.
 pub fn tir2_to_template(
@@ -804,10 +650,10 @@ pub fn tir2_to_template(
     resolved: &RuntimeLowering<'_>,
     generic_params: &[ParamTy],
 ) -> TyTemplate {
-    let ty = baml_type_runtime::erase_typevars_matching(ty, &is_slotless_effect_param);
+    let ty = erase_slotless_effect_params(ty);
     let generic_layout = RuntimeGenericLayout::new(generic_params);
-    lower_tir_template(&ty, resolved, &generic_layout, TemplateMode::Value)
-        .unwrap_or_else(|| unreachable!("value template lowering is infallible"))
+    lower_tir_template(&ty, resolved, &generic_layout)
+        .unwrap_or_else(|param| unreachable!("type variable not found in type args: {param}"))
 }
 
 /// Lower a realized interface **constraint** to its template form: each generic
@@ -839,18 +685,6 @@ pub(crate) fn tir2_interface_to_template(
             .map(|(n, t)| (n.clone(), tir2_to_template(t, resolved, generic_params)))
             .collect(),
     }
-}
-
-/// A resolved `RuntimeTy` with no residual type variables, as a leaf template:
-/// it narrows to a [`RealizedTy`] (proving realizedness) and widens into a
-/// `Concrete`-equivalent `TyTemplate`. Panics if the type still contains a type
-/// variable — callers guarantee realizedness (see the `tir_contains_symbolic`
-/// gate), so a failure is a compiler invariant violation, not silent erasure.
-fn realized_leaf_template(ty: &RuntimeTy) -> TyTemplate {
-    TyTemplate::from(
-        RealizedTy::try_from(ty.clone())
-            .unwrap_or_else(|e| unreachable!("realized-leaf template must be realized: {e}")),
-    )
 }
 
 /// Whether every value of `ty` is a raw `int` — the precondition an integer
@@ -890,7 +724,7 @@ fn tir2_to_pattern_template(
     generic_params: &[ParamTy],
 ) -> Option<TyTemplate> {
     let generic_layout = RuntimeGenericLayout::new(generic_params);
-    lower_tir_template(ty, resolved, &generic_layout, TemplateMode::Pattern)
+    lower_tir_template(ty, resolved, &generic_layout).ok()
 }
 
 /// Convert an already-resolved `baml_type::RuntimeTy` into a complete
@@ -898,9 +732,7 @@ fn tir2_to_pattern_template(
 ///
 /// This is used for `IsType` pattern-matching where the pattern type comes
 /// through `convert_tir_ty_for_runtime`, which keeps type variables faithful —
-/// so a pattern like `(int) -> T` still carries `T` by name here. A realized
-/// type becomes a `Concrete`-equivalent leaf (the VM's tag / class-identity
-/// fast paths); a composite decomposes structurally.
+/// so a pattern like `(int) -> T` still carries `T` by name here.
 ///
 /// FIXME(typevar-templates): a residual `TypeVar`/projection yields `None` —
 /// validated here at construction, and emitted as a fail-closed branch by
@@ -912,83 +744,7 @@ fn tir2_to_pattern_template(
 /// instead. Once that is verified across every body kind, collapse this into
 /// the infallible realized conversion.
 pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<TyTemplate> {
-    match ty {
-        // See the FIXME above: an unresolved type variable or projection is
-        // reported at construction rather than smuggled by name.
-        RuntimeTy::TypeVar(..) | RuntimeTy::AssociatedTypeProjection { .. } => None,
-        RuntimeTy::List(inner) => Some(TyTemplate::list(ty_to_pattern_template_from_resolved_ty(
-            inner,
-        )?)),
-        RuntimeTy::Map { key, value, .. } => Some(TyTemplate::map(
-            ty_to_pattern_template_from_resolved_ty(key)?,
-            ty_to_pattern_template_from_resolved_ty(value)?,
-        )),
-        RuntimeTy::Union(members) => Some(TyTemplate::union(
-            members
-                .iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?,
-        )),
-        RuntimeTy::Tuple(elements) => Some(TyTemplate::Tuple(
-            elements
-                .iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        RuntimeTy::Class(tn, args) if !args.is_empty() => Some(TyTemplate::class(
-            tn.clone(),
-            args.iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        // Interfaces decompose so the membership test keeps its instantiation
-        // (args + associated bindings).
-        RuntimeTy::Interface(tn, args, assoc) => Some(TyTemplate::interface(
-            tn.clone(),
-            args.iter()
-                .map(ty_to_pattern_template_from_resolved_ty)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-            assoc
-                .iter()
-                .map(|(name, ty)| {
-                    Some((name.clone(), ty_to_pattern_template_from_resolved_ty(ty)?))
-                })
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        )),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => Some(TyTemplate::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Some(baml_type::TyTemplateFunctionParamTy {
-                        name: p.name.clone(),
-                        ty: ty_to_pattern_template_from_resolved_ty(&p.ty)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-            ret: Box::new(ty_to_pattern_template_from_resolved_ty(ret)?),
-            throws: Box::new(ty_to_pattern_template_from_resolved_ty(throws)?),
-        }),
-        RuntimeTy::Future(value, error) => Some(TyTemplate::Future(
-            Box::new(ty_to_pattern_template_from_resolved_ty(value)?),
-            Box::new(ty_to_pattern_template_from_resolved_ty(error)?),
-        )),
-        // A realized leaf (incl. a monomorphic class): narrow and widen. A
-        // non-realized value would be a composite handled above or a residual
-        // type variable handled at the top — a failure is a compiler invariant
-        // violation, not silent erasure.
-        other => Some(realized_leaf_template(other)),
-    }
+    RealizedTy::try_from(ty.clone()).ok().map(TyTemplate::from)
 }
 
 /// The value an enclosing `match` scrutinizes, for the coarse-tag proofs.
@@ -1691,7 +1447,7 @@ use baml_compiler2_ast::{
     TypeExprKind as AstTypeExprKind, UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
-    body::{FunctionBody, LetBody, let_body, let_body_source_map},
+    body::{BodyOwnerId, FunctionBody, LetBody, let_body},
     file_semantic_index,
     loc::{FunctionLoc, LetLoc},
     package::{is_precompiled_stdlib, lang_roots, package_items},
@@ -1914,6 +1670,7 @@ struct ParentBody {
     builder: MirBuilder,
     binding_locals: HashMap<BindingId, Local>,
     catch_rethrow_locals: Vec<(Local, Local)>,
+    match_scrutinee: Option<MatchScrutinee>,
     exit_block: BlockId,
     loop_context: Option<LoopContext>,
     /// `Some` when the closure body has a cleanup region of its own.
@@ -2015,7 +1772,8 @@ struct LoweringContext<'a, 'db> {
     /// holding the scrutinee — to decide whether a coarse `LIST`/`MAP` tag
     /// suffices in place of a structural element check (see
     /// [`parametric_arm_tag_sufficient`]). `None` outside a match, and the local
-    /// guard keeps `is` / standalone tests element-precise even inside one.
+    /// guard keeps `is` / standalone tests element-precise even inside one. A
+    /// closure body starts with `None`, since its locals are its own.
     match_scrutinee: Option<MatchScrutinee>,
 
     /// Stable values read while testing patterns, keyed by pattern identity.
@@ -2039,9 +1797,12 @@ struct LoweringContext<'a, 'db> {
     // The inference result of that arena: it types the expressions being
     // lowered, lambdas within it included.
     inference: &'db crate::inference_provider::InferenceResult<'db>,
+    /// What [`Self::expr_ty`] answered so far for the expressions `inference`
+    /// types, under the bounds `facts` has now.
+    expr_tys: std::cell::RefCell<FxHashMap<AstExprId, RuntimeTy>>,
 
     // AST expression body and source map
-    body: AstExprBody,
+    body: Cow<'a, AstExprBody>,
     source_map: Option<AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
@@ -2844,60 +2605,84 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments)]
+    /// The context that lowers `owner`'s body, `body`: a function's, a
+    /// top-level `let`'s initializer, or the arguments of a declaration's
+    /// tags.
     fn new(
         db: &'db dyn crate::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
-        func_loc: FunctionLoc<'db>,
+        owner: BodyOwnerId<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
-        expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
+        body: &'a AstExprBody,
         opt: crate::OptLevel,
     ) -> Self {
-        let file = func_loc.file(db);
+        use baml_compiler2_hir::item_data;
 
-        let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
-        // The scope this function opened, from the recorded item↔scope index.
+        let file = owner.file(db);
+        // The scope the owner opened, from the recorded item↔scope index.
         // Exact — no span match, so synthesized `0..0` functions resolve correctly.
-        let func_scope_id = baml_compiler2_hir::item_data::function_scope(db, func_loc)
-            .expect("every item-tree function has a recorded scope")
+        let scope = baml_compiler2_hir::body::body_scope(db, owner)
+            .expect("every body owner has a recorded scope")
             .file_scope_id(db);
 
-        // --- Inference: the body's and parameter defaults' results ---
-        // Lookups dispatch through the `tir_*` accessors.
-        let inference = tables.body();
-        let expr_body = with_bare_value_bases(expr_body, inference);
-
-        // --- The package's alias environment and interface pre-filter ---
-        let pkg_info = file_package(db, file);
-        let pkg_id = pkg_info.root;
+        let mut arity = 0;
         // The per-param bound CONJUNCTIONS (the dispatch view), from hir_ty's
         // function_generic_bounds - the ONE declaration-bounds road (class
         // prefix, interface Self env with its Self bound — associated types
         // are projections, not slots — impl generics, own params). `T extends A & B`
         // keeps both conjuncts.
-        let generic_param_bounds: FxHashMap<ParamTy, Vec<baml_type::Interface>> =
-            baml_compiler2_hir_ty::lower::function_generic_bounds(db, func_loc)
-                .into_iter()
-                .map(|(param, conjunction)| {
-                    (
-                        param,
-                        conjunction
-                            .iter()
-                            .filter_map(|bound| plain_interface_ty(bound).as_interface())
-                            .collect(),
+        let mut generic_param_bounds = FxHashMap::default();
+        let mut is_inline_lowering = false;
+        // The function whose parameters and frame the body reads. The tags on
+        // a function are written outside it, and read neither.
+        let mut func_loc = None;
+        let mut let_loc = None;
+        let name = match owner {
+            BodyOwnerId::Function(function) => {
+                func_loc = Some(function);
+                arity = baml_compiler2_hir::signature::function_signature(db, function)
+                    .params
+                    .len();
+                generic_param_bounds =
+                    baml_compiler2_hir_ty::lower::function_generic_bounds(db, function)
+                        .into_iter()
+                        .map(|(param, conjunction)| {
+                            (
+                                param,
+                                conjunction
+                                    .iter()
+                                    .filter_map(|bound| plain_interface_ty(bound).as_interface())
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                let data = item_data::function_data(db, function);
+                is_inline_lowering = data.is_inline
+                    && baml_compiler2_hir_ty::inline_analysis::inline_target_violation(
+                        db, function,
                     )
-                })
-                .collect();
+                    .is_none();
+                &data.name
+            }
+            BodyOwnerId::Let(binding) => {
+                let_loc = Some(binding);
+                &item_data::let_data(db, binding).name
+            }
+            BodyOwnerId::ClassTags(class) => &item_data::class_data(db, class).name,
+            BodyOwnerId::EnumTags(enm) => &item_data::enum_data(db, enm).name,
+            BodyOwnerId::FunctionTags(function) => &item_data::function_data(db, function).name,
+            BodyOwnerId::ParameterDefaults(_) => {
+                unreachable!("parameter defaults are lowered in their function's prologue")
+            }
+        };
 
-        // Class/enum/interface schema + resolved aliases, memoized per package
-        // (was rebuilt — and every class field re-lowered — per function).
+        // Lookups dispatch through the `tir_*` accessors.
+        let inference = tables.body();
+        // The package's alias environment and interface pre-filter, memoized
+        // per package.
+        let pkg_id = file_package(db, file).root;
         let pkg_data = package_lowering_data(db, pkg_id);
-
-        // --- Determine arity from function signature ---
-        let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
-        let arity = sig.params.len();
 
         LoweringContext {
             db,
@@ -2908,7 +2693,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self_binding: None,
             loop_context: None,
             catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten in lower_function_body
+            exit_block: BlockId(0), // placeholder; overwritten by `open_body`
             tables,
             facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
                 db,
@@ -2921,183 +2706,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             evaluated: HashMap::new(),
             atomic_pattern_test: false,
             testing_caught_error: false,
-            current_scope: func_scope_id,
-            current_metadata_scope: MetadataScope::Body(func_scope_id),
+            current_scope: scope,
+            current_metadata_scope: if owner.is_tags() {
+                MetadataScope::TagArg(scope)
+            } else {
+                MetadataScope::Body(scope)
+            },
             inference,
-            body: expr_body,
-            source_map,
+            expr_tys: std::cell::RefCell::default(),
+            body: with_bare_value_bases(Cow::Borrowed(body), inference),
+            source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
-            func_loc: Some(func_loc),
-            let_loc: None,
-            source_param_scope: Some(func_scope_id),
-            scope_func_name: Some(func_data.name.clone()),
-            is_inline_lowering: func_data.is_inline
-                && baml_compiler2_hir_ty::inline_analysis::inline_target_violation(db, func_loc)
-                    .is_none(),
-            pending_lambdas: Vec::new(),
-            scoped_type_binding_params: Vec::new(),
-            capture_indices: None,
-            transitive_captures_needed: Vec::new(),
-            tagged_body_param_bindings: HashMap::new(),
-            resolved_aliases: &pkg_data.resolved_aliases,
-            interface_method_names: &pkg_data.interface_method_names,
-            defer_stack: Vec::new(),
-            keep_alive_stack: Vec::new(),
-            temp_keep_alives: Vec::new(),
-            synthetic_ordinals: SyntheticOrdinals::default(),
-            chain_null_exits: Vec::new(),
-            opt,
-        }
-    }
-
-    /// Create a lowering context for a top-level let binding.
-    ///
-    /// The let binding has no parameters — arity 0, no `func_loc`.
-    /// Type information is gathered from the `ScopeKind::Let` scope.
-    #[expect(clippy::too_many_arguments)]
-    fn new_for_let(
-        db: &'db dyn crate::Db,
-        interner: &'a mut ModuleInterner<'db>,
-        func_id: FuncId,
-        let_loc: LetLoc<'db>,
-        tables: crate::inference_provider::InferenceTables<'db>,
-        expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
-        opt: crate::OptLevel,
-    ) -> Self {
-        let file = let_loc.file(db);
-
-        let let_name = baml_compiler2_hir::item_data::let_data(db, let_loc)
-            .name
-            .clone();
-        let let_scope_id = baml_compiler2_hir::item_data::let_scope(db, let_loc)
-            .expect("every item-tree let has a recorded scope")
-            .file_scope_id(db);
-
-        // --- Inference: the initializer's results ---
-        // Lookups dispatch through the `tir_*` accessors.
-        let inference = tables.body();
-        let expr_body = with_bare_value_bases(expr_body, inference);
-
-        // --- The package's alias environment and interface pre-filter ---
-        let pkg_id = file_package(db, file).root;
-        // Memoized per package (was rebuilt per let binding).
-        let pkg_data = package_lowering_data(db, pkg_id);
-
-        LoweringContext {
-            db,
-            interner,
-            builder: MirBuilder::new(InlineCallee::Func(func_id), 0),
-            binding_locals: HashMap::new(),
-            binding_types: HashMap::new(),
-            self_binding: None,
-            loop_context: None,
-            catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten in lower_let_body_inner
-            tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
-            lambda_param_tir_types: FxHashMap::default(),
-            match_scrutinee: None,
-            tested_pattern_values: HashMap::new(),
-            evaluated: HashMap::new(),
-            atomic_pattern_test: false,
-            testing_caught_error: false,
-            current_scope: let_scope_id,
-            current_metadata_scope: MetadataScope::Body(let_scope_id),
-            inference,
-            body: expr_body,
-            source_map,
-            file,
-            func_loc: None,
-            let_loc: Some(let_loc),
-            source_param_scope: None,
-            scope_func_name: Some(let_name),
-            is_inline_lowering: false,
-            resolved_aliases: &pkg_data.resolved_aliases,
-            interface_method_names: &pkg_data.interface_method_names,
-            defer_stack: Vec::new(),
-            keep_alive_stack: Vec::new(),
-            temp_keep_alives: Vec::new(),
-            synthetic_ordinals: SyntheticOrdinals::default(),
-            pending_lambdas: Vec::new(),
-            scoped_type_binding_params: Vec::new(),
-            capture_indices: None,
-            transitive_captures_needed: Vec::new(),
-            tagged_body_param_bindings: HashMap::new(),
-            chain_null_exits: Vec::new(),
-            opt,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_for_tag_owner(
-        db: &'db dyn crate::Db,
-        interner: &'a mut ModuleInterner<'db>,
-        func_id: FuncId,
-        owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
-        tables: crate::inference_provider::InferenceTables<'db>,
-        expr_body: AstExprBody,
-        source_map: Option<AstSourceMap>,
-        opt: crate::OptLevel,
-    ) -> Self {
-        let file = owner.file(db);
-        let owner_name = match owner {
-            baml_compiler2_hir::body::BodyOwnerId::ClassTags(class) => {
-                baml_compiler2_hir::item_data::class_data(db, class)
-                    .name
-                    .clone()
-            }
-            baml_compiler2_hir::body::BodyOwnerId::EnumTags(enm) => {
-                baml_compiler2_hir::item_data::enum_data(db, enm)
-                    .name
-                    .clone()
-            }
-            baml_compiler2_hir::body::BodyOwnerId::FunctionTags(function) => {
-                baml_compiler2_hir::item_data::function_data(db, function)
-                    .name
-                    .clone()
-            }
-            _ => unreachable!("new_for_tag_owner only accepts a declaration's tags"),
-        };
-        let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every tagged declaration has a recorded tag scope")
-            .file_scope_id(db);
-
-        let inference = tables.body();
-        let expr_body = with_bare_value_bases(expr_body, inference);
-
-        let pkg_id = file_package(db, file).root;
-        let pkg_data = package_lowering_data(db, pkg_id);
-
-        LoweringContext {
-            db,
-            interner,
-            builder: MirBuilder::new(InlineCallee::Func(func_id), 0),
-            binding_locals: HashMap::new(),
-            binding_types: HashMap::new(),
-            self_binding: None,
-            loop_context: None,
-            catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0),
-            tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
-            lambda_param_tir_types: FxHashMap::default(),
-            match_scrutinee: None,
-            tested_pattern_values: HashMap::new(),
-            evaluated: HashMap::new(),
-            atomic_pattern_test: false,
-            testing_caught_error: false,
-            current_scope: scope_id,
-            current_metadata_scope: MetadataScope::TagArg(scope_id),
-            inference,
-            body: expr_body,
-            source_map,
-            file,
-            func_loc: None,
-            let_loc: None,
-            source_param_scope: None,
-            scope_func_name: Some(owner_name),
-            is_inline_lowering: false,
+            func_loc,
+            let_loc,
+            source_param_scope: func_loc.map(|_| scope),
+            scope_func_name: Some(name.clone()),
+            is_inline_lowering,
             resolved_aliases: &pkg_data.resolved_aliases,
             interface_method_names: &pkg_data.interface_method_names,
             defer_stack: Vec::new(),
@@ -3292,77 +2916,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         local
     }
 
-    fn runtime_ty_may_contain_cleanup(
-        &self,
-        ty: &RuntimeTy,
-        visited: &mut rustc_hash::FxHashSet<(DeclName, usize)>,
-    ) -> bool {
-        match ty {
-            RuntimeTy::Int
-            | RuntimeTy::Bigint
-            | RuntimeTy::Float
-            | RuntimeTy::String
-            | RuntimeTy::Bool
-            | RuntimeTy::Null
-            | RuntimeTy::Uint8Array
-            | RuntimeTy::Literal(..)
-            | RuntimeTy::Enum(_)
-            | RuntimeTy::EnumVariant(..)
-            | RuntimeTy::Type
-            | RuntimeTy::Resource
-            | RuntimeTy::PromptAst
-            | RuntimeTy::Never => false,
-            RuntimeTy::Function { .. } => true,
-            RuntimeTy::Future(val, err) => {
-                self.runtime_ty_may_contain_cleanup(val, visited)
-                    || self.runtime_ty_may_contain_cleanup(err, visited)
-            }
-            RuntimeTy::Class(head, args) => {
-                if args
-                    .iter()
-                    .any(|a| self.runtime_ty_may_contain_cleanup(a, visited))
-                {
-                    return true;
-                }
-                if !visited.insert((head.clone(), args.len())) {
-                    return false;
-                }
-                let Some(class_ref) = layout::class_ref_of(self.db, head) else {
-                    return true;
-                };
-                if crate::escape::may_finalize(self.db, self.file.source_root(self.db), &class_ref)
-                {
-                    return true;
-                }
-                let generic_params = layout::class_generic_params(self.db, class_ref);
-                layout::class_fields(self.db, class_ref)
-                    .iter()
-                    .any(|(_, fty)| {
-                        self.tir_ty_may_contain_cleanup(fty, &generic_params, args, visited)
-                    })
-            }
-            RuntimeTy::List(elem) => self.runtime_ty_may_contain_cleanup(elem, visited),
-            RuntimeTy::Map { key, value } => {
-                self.runtime_ty_may_contain_cleanup(key, visited)
-                    || self.runtime_ty_may_contain_cleanup(value, visited)
-            }
-            RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
-                .iter()
-                .any(|e| self.runtime_ty_may_contain_cleanup(e, visited)),
-            RuntimeTy::Interface(..)
-            | RuntimeTy::TypeAlias(_)
-            | RuntimeTy::TypeVar(_)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Unknown => true,
-        }
+    /// Whether a value of `ty` may hold a `baml.Cleanup` finalizer.
+    fn may_contain_cleanup(&self, ty: &RuntimeTy) -> bool {
+        self.ty_may_contain_cleanup(ty.as_ty(), &[], &mut FxHashSet::default())
     }
 
-    fn tir_ty_may_contain_cleanup(
+    /// [`Self::may_contain_cleanup`] of a type written in the scope of
+    /// `clean_params`, type parameters whose arguments hold no finalizer. Any
+    /// other type variable may be anything.
+    ///
+    /// `visited` holds the classes this walk has entered. A `false` that met
+    /// one of them says nothing on its own: only the whole walk's answer does.
+    fn ty_may_contain_cleanup(
         &self,
         ty: &Tir2Ty,
-        class_generic_params: &[ParamTy],
-        class_type_args: &[RuntimeTy],
-        visited: &mut rustc_hash::FxHashSet<(DeclName, usize)>,
+        clean_params: &[ParamTy],
+        visited: &mut FxHashSet<(DeclName, usize)>,
     ) -> bool {
         match ty {
             Tir2Ty::Int
@@ -3380,30 +2949,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             | Tir2Ty::PromptAst
             | Tir2Ty::Never
             | Tir2Ty::Error => false,
-            Tir2Ty::Function { .. } => true,
-            Tir2Ty::Future(val, err) => {
-                self.tir_ty_may_contain_cleanup(val, class_generic_params, class_type_args, visited)
-                    || self.tir_ty_may_contain_cleanup(
-                        err,
-                        class_generic_params,
-                        class_type_args,
-                        visited,
-                    )
-            }
-            Tir2Ty::TypeVar(param) => class_generic_params
-                .iter()
-                .position(|p| p.name() == param.name())
-                .and_then(|idx| class_type_args.get(idx))
-                .is_none_or(|arg| self.runtime_ty_may_contain_cleanup(arg, visited)),
+            Tir2Ty::TypeVar(param) => clean_params.iter().all(|p| p.name() != param.name()),
             Tir2Ty::Class(head, args) => {
-                if args.iter().any(|a| {
-                    self.tir_ty_may_contain_cleanup(
-                        a,
-                        class_generic_params,
-                        class_type_args,
-                        visited,
-                    )
-                }) {
+                if args
+                    .iter()
+                    .any(|arg| self.ty_may_contain_cleanup(arg, clean_params, visited))
+                {
                     return true;
                 }
                 if !visited.insert((head.clone(), args.len())) {
@@ -3416,36 +2967,27 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 {
                     return true;
                 }
-                let inner_params = layout::class_generic_params(self.db, class_ref);
-                // Every type argument in `args` already returned `false` above,
-                // so any field referencing a bound inner type parameter cannot
-                // hold a `baml.Cleanup` value.
-                let inner_args = vec![RuntimeTy::Int; args.len()];
+                // Every argument answered `false` above. A parameter past the
+                // last argument has none.
+                let params = layout::class_generic_params(self.db, class_ref);
+                let clean_params = &params[..args.len().min(params.len())];
                 layout::class_fields(self.db, class_ref)
                     .iter()
-                    .any(|(_, fty)| {
-                        self.tir_ty_may_contain_cleanup(fty, &inner_params, &inner_args, visited)
-                    })
+                    .any(|(_, field)| self.ty_may_contain_cleanup(field, clean_params, visited))
             }
-            Tir2Ty::List(elem) => self.tir_ty_may_contain_cleanup(
-                elem,
-                class_generic_params,
-                class_type_args,
-                visited,
-            ),
-            Tir2Ty::Map { key, value } => {
-                self.tir_ty_may_contain_cleanup(key, class_generic_params, class_type_args, visited)
-                    || self.tir_ty_may_contain_cleanup(
-                        value,
-                        class_generic_params,
-                        class_type_args,
-                        visited,
-                    )
+            Tir2Ty::List(_)
+            | Tir2Ty::Map { .. }
+            | Tir2Ty::Tuple(_)
+            | Tir2Ty::Union(_)
+            | Tir2Ty::Future(..) => {
+                let mut found = false;
+                ty.visit_children(&mut |child| {
+                    found = found || self.ty_may_contain_cleanup(child, clean_params, visited);
+                });
+                found
             }
-            Tir2Ty::Tuple(elems) | Tir2Ty::Union(elems) => elems.iter().any(|e| {
-                self.tir_ty_may_contain_cleanup(e, class_generic_params, class_type_args, visited)
-            }),
-            Tir2Ty::Interface(..)
+            Tir2Ty::Function { .. }
+            | Tir2Ty::Interface(..)
             | Tir2Ty::TypeAlias(_)
             | Tir2Ty::AssociatedTypeProjection { .. }
             | Tir2Ty::Unknown => true,
@@ -3454,10 +2996,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn push_keep_alive(&mut self, local: Local) {
         let ty = self.local_decl_ty(local);
-        let mut visited = rustc_hash::FxHashSet::default();
-        if self.runtime_ty_may_contain_cleanup(&ty, &mut visited)
-            && !self.keep_alive_stack.contains(&local)
-        {
+        if self.may_contain_cleanup(&ty) && !self.keep_alive_stack.contains(&local) {
             self.keep_alive_stack.push(local);
         }
     }
@@ -3511,10 +3050,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return;
         }
         let ty = self.local_decl_ty(local);
-        let mut visited = rustc_hash::FxHashSet::default();
-        if self.runtime_ty_may_contain_cleanup(&ty, &mut visited)
-            && !self.temp_keep_alives.contains(&local)
-        {
+        if self.may_contain_cleanup(&ty) && !self.temp_keep_alives.contains(&local) {
             self.temp_keep_alives.push(local);
         }
     }
@@ -4017,6 +3553,25 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn convert_tir_ty_for_runtime(&self, ty: &Tir2Ty) -> RuntimeTy {
+        // A leaf that names no declaration is its own normal form.
+        if matches!(
+            ty,
+            Tir2Ty::Int
+                | Tir2Ty::Bigint
+                | Tir2Ty::Float
+                | Tir2Ty::String
+                | Tir2Ty::Bool
+                | Tir2Ty::Null
+                | Tir2Ty::Uint8Array
+                | Tir2Ty::Literal(..)
+                | Tir2Ty::Type
+                | Tir2Ty::Resource
+                | Tir2Ty::PromptAst
+                | Tir2Ty::Unknown
+                | Tir2Ty::Never
+        ) {
+            return self.runtime().convert(ty);
+        }
         // Resolve associated-type projections against the bounds the compiler
         // knows statically; anything still symbolic — a `TypeVar` or a
         // projection off one — is kept faithfully so the runtime can resolve it
@@ -4027,77 +3582,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // An effect parameter with no frame slot is erased first, so the
         // normal form is of the type MIR declares: a union the erasure gave
         // an `unknown` member is `unknown`.
-        let erased = Self::runtime_ready_ty(ty.clone());
+        // The error sentinel is not handled here: a checked world carries none
+        // (`baml_db::CheckedWorld`'s walker), and the conversion refuses one.
+        let erased = erase_slotless_effect_params(ty);
         self.runtime()
             .convert(&self.resolve_ty_projections(&erased))
-    }
-
-    /// A checked type's runtime representation: literal freshness is a
-    /// compile-time property and drops, and a slotless effect parameter has
-    /// no frame slot to name. The error sentinel is NOT handled here - a
-    /// checked world carries none (`baml_db::CheckedWorld`'s walker), and
-    /// one that slipped through is refused loudly by the conversion.
-    fn runtime_ready_ty(ty: Tir2Ty) -> Tir2Ty {
-        match ty {
-            Tir2Ty::TypeVar(param) if is_slotless_effect_param(&param) => Tir2Ty::Unknown,
-            Tir2Ty::Literal(lit, _freshness) => Tir2Ty::Literal(lit, baml_type::Freshness::Regular),
-            Tir2Ty::Class(name, args) => {
-                Tir2Ty::Class(name, args.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Interface(name, args, bindings) => Tir2Ty::Interface(
-                name,
-                args.into_iter().map(Self::runtime_ready_ty).collect(),
-                bindings
-                    .into_iter()
-                    .map(|(name, ty)| (name, Self::runtime_ready_ty(ty)))
-                    .collect(),
-            ),
-            Tir2Ty::List(inner) => Tir2Ty::List(Box::new(Self::runtime_ready_ty(*inner))),
-            Tir2Ty::Map { key, value } => Tir2Ty::Map {
-                key: Box::new(Self::runtime_ready_ty(*key)),
-                value: Box::new(Self::runtime_ready_ty(*value)),
-            },
-            Tir2Ty::Union(types) => {
-                Tir2Ty::Union(types.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Tuple(types) => {
-                Tir2Ty::Tuple(types.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Function {
-                params,
-                ret,
-                throws,
-            } => Tir2Ty::Function {
-                params: params
-                    .into_iter()
-                    .map(|param| Tir2FunctionParamTy {
-                        name: param.name,
-                        ty: Self::runtime_ready_ty(param.ty),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(Self::runtime_ready_ty(*ret)),
-                throws: Box::new(Self::runtime_ready_ty(*throws)),
-            },
-            Tir2Ty::Future(value, error) => Tir2Ty::Future(
-                Box::new(Self::runtime_ready_ty(*value)),
-                Box::new(Self::runtime_ready_ty(*error)),
-            ),
-            Tir2Ty::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-            } => Tir2Ty::AssociatedTypeProjection {
-                base: Box::new(Self::runtime_ready_ty(*base)),
-                // The interface annotation carries component types (generics and
-                // associated-type bindings); erase compiler-only types within them
-                // too, matching the `Tir2Ty::Interface` arm above. (The field is an
-                // `Interface` after the interface-object refactor, not a `Ty`.)
-                interface: Box::new(interface.map_tys(|ty| Self::runtime_ready_ty(ty.clone()))),
-                member,
-            },
-            other => other,
-        }
     }
 
     /// The interface *view* a receiver of this static type dispatches through, for
@@ -5149,8 +4638,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// [`Self::tir_expr_type`] as a runtime type.
     fn expr_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
-        self.tir_expr_type(expr_id)
-            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+        if let Some(ty) = self.expr_tys.borrow().get(&expr_id) {
+            return Ok(ty.clone());
+        }
+        let ty = self.convert_tir_ty_for_runtime(self.tir_expr_type(expr_id)?);
+        self.expr_tys.borrow_mut().insert(expr_id, ty.clone());
+        Ok(ty)
     }
 
     /// Compute the `TyTemplate` slice for the class-level type args of a class
@@ -5709,6 +5202,26 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         func_data: &baml_compiler2_hir::item_data::FunctionData,
         parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
+        if (0..func_data.params.len()).all(|i| parameter_defaults.param_default(i).is_none()) {
+            return Ok(());
+        }
+        // The defaults share an arena of their own.
+        let inference = self.tables.parameter_defaults().ok_or_else(|| {
+            self.internal_error_here("a parameter default in an owner with no parameters")
+        })?;
+        let defaults = &parameter_defaults.defaults;
+        let saved_body = std::mem::replace(
+            &mut self.body,
+            with_bare_value_bases(Cow::Owned(defaults.exprs.clone()), inference),
+        );
+        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
+        let saved_metadata_scope = std::mem::replace(
+            &mut self.current_metadata_scope,
+            MetadataScope::ParameterDefault(self.current_scope),
+        );
+        let saved_inference = std::mem::replace(&mut self.inference, inference);
+        let saved_expr_tys = self.expr_tys.take();
+
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
                 continue;
@@ -5746,11 +5259,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.set_current_block(default_block);
             let value_place = self.value_place(value);
             self.with_temp_scope(|this| {
-                this.lower_default_expr(
-                    default_ref.expr.expr(),
-                    &parameter_defaults.defaults,
-                    value_place.clone(),
-                )
+                this.lower_expr(default_ref.expr.expr(), value_place.clone())
             })?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(next_block);
@@ -5764,28 +5273,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.set_current_block(next_block);
             self.push_keep_alive(value);
         }
-        Ok(())
-    }
 
-    fn lower_default_expr(
-        &mut self,
-        expr_id: AstExprId,
-        defaults: &baml_compiler2_ast::FunctionDefaults,
-        dest: Place,
-    ) -> Lowered<()> {
-        let inference = self.tables.parameter_defaults().ok_or_else(|| {
-            self.internal_error_here("a parameter default in an owner with no parameters")
-        })?;
-        let saved_body = std::mem::replace(
-            &mut self.body,
-            with_bare_value_bases(defaults.exprs.clone(), inference),
-        );
-        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
-        let saved_metadata_scope = self.current_metadata_scope;
-        self.current_metadata_scope = MetadataScope::ParameterDefault(self.current_scope);
-        let saved_inference = std::mem::replace(&mut self.inference, inference);
-        self.lower_expr(expr_id, dest)?;
         self.inference = saved_inference;
+        self.expr_tys = saved_expr_tys.into();
         self.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
         self.body = saved_body;
@@ -6087,6 +5577,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             builder: std::mem::replace(&mut self.builder, MirBuilder::new(callee.clone(), arity)),
             binding_locals: std::mem::take(&mut self.binding_locals),
             catch_rethrow_locals: std::mem::take(&mut self.catch_rethrow_locals),
+            match_scrutinee: self.match_scrutinee.take(),
             exit_block: self.exit_block,
             loop_context: self.loop_context.take(),
             defer_stack: own_defers.then(|| std::mem::take(&mut self.defer_stack)),
@@ -6151,6 +5642,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.builder = parent.builder;
         self.binding_locals = parent.binding_locals;
         self.catch_rethrow_locals = parent.catch_rethrow_locals;
+        self.match_scrutinee = parent.match_scrutinee;
         self.exit_block = parent.exit_block;
         self.loop_context = parent.loop_context;
         if let Some(defer_stack) = parent.defer_stack {
@@ -13681,6 +13173,7 @@ impl LoweringContext<'_, '_> {
                 if !binding.bounds.is_empty() {
                     self.facts
                         .add_bounds(binding.parameter.clone(), binding.bounds.clone());
+                    self.expr_tys.get_mut().clear();
                 }
                 self.emit_scoped_type_binding(&binding, else_branch)?;
             }
@@ -17074,7 +16567,7 @@ pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) ->
     let root = file_package(db, binding.file(db)).root;
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
     let normalized = baml_type::normalize::normalize(&value, &facts);
-    Some(RuntimeLowering::of(db, root).convert(&LoweringContext::runtime_ready_ty(normalized)))
+    Some(RuntimeLowering::of(db, root).convert(&erase_slotless_effect_params(&normalized)))
 }
 
 /// A global's initializer lowered directly into `interner`: no parameters,
@@ -17228,12 +16721,11 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
     let owner_body = baml_compiler2_hir::body::body(db, tag.owner);
-    let expr_body = owner_body.expr_body().cloned().unwrap_or_default();
-    let source_map = baml_compiler2_hir::body::body_source_map(db, tag.owner);
+    let expr_body = owner_body
+        .expr_body()
+        .unwrap_or_else(|| unreachable!("a declaration's tags have an arena"));
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
-    let mut ctx = LoweringContext::new_for_tag_owner(
-        db, interner, func_id, tag.owner, tables, expr_body, source_map, opt,
-    );
+    let mut ctx = LoweringContext::new(db, interner, func_id, tag.owner, tables, expr_body, opt);
     let body = ctx.lower_tag_thunk_inner(tag)?;
     let lambdas = std::mem::take(&mut ctx.pending_lambdas);
 
@@ -17284,21 +16776,22 @@ fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
 /// is read from the recorded base (`tir_declared_base`), so a road that goes
 /// by a segment's spelling has to rule a declared base out first. Expression
 /// ids, spans, and every other node are unchanged.
-fn with_bare_value_bases(
-    mut body: AstExprBody,
+fn with_bare_value_bases<'a>(
+    mut body: Cow<'a, AstExprBody>,
     tables: &crate::inference_provider::InferenceResult<'_>,
-) -> AstExprBody {
+) -> Cow<'a, AstExprBody> {
     for (&expr, resolved) in &tables.path_resolutions {
         let base_segments = resolved.base.written_segments();
         if base_segments > 1
-            && let AstExpr::Path(path) = &mut body.exprs[expr]
+            && let AstExpr::Path(path) = &body.exprs[expr]
             && path.len() >= base_segments
         {
             let bare = path[base_segments - 1..].to_vec();
-            *path = match path.origin() {
+            let bare = match path.origin() {
                 baml_base::PathOrigin::Written => baml_base::Path::new(bare),
                 baml_base::PathOrigin::Compiler => baml_base::Path::compiler_item(bare),
             };
+            body.to_mut().exprs[expr] = AstExpr::Path(bare);
         }
     }
     body
@@ -17312,10 +16805,9 @@ fn lower_let_body_impl<'db>(
     opt: crate::OptLevel,
 ) -> Result<(MirFunctionBody, Vec<MirFunction>), MirInternalError> {
     let body = let_body(db, let_loc);
-    let source_map = let_body_source_map(db, let_loc);
 
     let expr_body = match body.as_ref() {
-        LetBody::Expr(expr_body) => expr_body.clone(),
+        LetBody::Expr(expr_body) => expr_body,
         LetBody::Missing => {
             // No initializer: `_0 = const null`, declared `null`.
             let mut block = BasicBlock::new(BlockId(0));
@@ -17343,8 +16835,14 @@ fn lower_let_body_impl<'db>(
         }
     };
     let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
-    let mut ctx = LoweringContext::new_for_let(
-        db, interner, func_id, let_loc, tables, expr_body, source_map, opt,
+    let mut ctx = LoweringContext::new(
+        db,
+        interner,
+        func_id,
+        BodyOwnerId::Let(let_loc),
+        tables,
+        expr_body,
+        opt,
     );
     let mir_body = ctx.lower_let_body_inner()?;
     let lambdas = std::mem::take(&mut ctx.pending_lambdas);
@@ -17403,7 +16901,6 @@ pub(crate) fn lower_function_direct<'db>(
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let source_map = baml_compiler2_hir::body::function_body_source_map(db, func_loc);
     let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
     let arity = sig.params.len();
 
@@ -17414,10 +16911,9 @@ pub(crate) fn lower_function_direct<'db>(
                 db,
                 interner,
                 func_id,
-                func_loc,
+                BodyOwnerId::Function(func_loc),
                 tables,
-                expr_body.clone(),
-                source_map,
+                expr_body,
                 opt,
             );
             ctx.lower_function_body()
