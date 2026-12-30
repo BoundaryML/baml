@@ -136,7 +136,7 @@ fn checked_declaration<'db>(
     let expected = Ty::from_plain(&baml_type::Ty::Union(
         vec![trace_type("Options"), baml_type::Ty::Null].into(),
     ));
-    let settings = crate::impls::interned_ty(&trace_type("Settings"));
+    let settings = Ty::from_plain(&trace_type("Settings"));
     let mut context = InferenceContext::new(
         db,
         owner,
@@ -194,14 +194,16 @@ fn checked_declaration<'db>(
         && required != 0
         && required != params.len() + 1
     {
-        let expected_params: String = params
+        let expected_params = params
             .iter()
-            .map(|param| format!("{}: {}, ", param.name, param.ty.spell(&viewpoint)))
-            .collect();
+            .map(|param| format!("{}: {}", param.name, param.ty.spell(&viewpoint)))
+            .chain(["settings: trace.Settings".to_string()])
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut diagnostic = invalid(&format!(
             "The hook has {required} required parameter(s), but this target needs {}.\n\
              Expected hook signature: \
-             ({expected_params}settings: trace.Settings) -> trace.Options? throws never\n\
+             ({expected_params}) -> trace.Options? throws never\n\
              help: Accept the target's arguments in declaration order, followed by settings, or \
              use a hook callable without arguments.",
             params.len() + 1,
@@ -219,7 +221,7 @@ fn checked_declaration<'db>(
     if required != Some(0) {
         let targets = params.iter().enumerate().map(|(index, param)| {
             let name = Name::new(format!("$trace_hook_arg_{index}"));
-            (name, crate::impls::interned_ty(&param.ty))
+            (name, Ty::from_plain(&param.ty))
         });
         for (name, ty) in targets.chain([(Name::new("$trace_hook_settings"), settings)]) {
             inputs.insert(name.clone(), ty);
@@ -241,10 +243,7 @@ fn checked_declaration<'db>(
             .call_plans
             .get(&call)
             .map_or(&[][..], |plan| plan.type_args.as_slice());
-        let throws = crate::lower::substitute_params(
-            &crate::impls::interned_ty(&defaults.throws),
-            type_args,
-        );
+        let throws = crate::lower::substitute_params(&Ty::from_plain(&defaults.throws), type_args);
         context.record_throw(call, &throws);
         // Preserve this instantiated effect through writeback so diagnostics
         // can distinguish a throwing default from the hook body's effects.
@@ -252,7 +251,7 @@ fn checked_declaration<'db>(
         context.result.type_of_expr.insert(effect, throws);
         effect
     });
-    context.check_inferred(call, result.clone(), &expected);
+    let result = context.check_inferred(call, result, &expected);
     context.result.type_of_expr.insert(call, result);
     let result = context.finish(Some(&body));
     let default_only_throws = matches!(
@@ -306,21 +305,22 @@ fn checked_declaration<'db>(
                 DiagnosticLocation::Expr(expr) => arg_index(expr),
                 _ => None,
             };
-            let mut related = Vec::new();
             let reason = match &diagnostic.error {
-                TirTypeError::TypeMismatch { expected, got } => match input {
-                    Some(index) => {
-                        let reason;
-                        (reason, related) = input_mismatch(index, expected, got);
-                        reason
+                TirTypeError::TypeMismatch { expected, got } => {
+                    if let Some(index) = input {
+                        let (reason, related) = input_mismatch(index, expected, got);
+                        return TirDiagnostic {
+                            related,
+                            ..invalid(&reason)
+                        };
                     }
-                    None => format!(
+                    format!(
                         "The hook returns `{}`, but must return `trace.Options` or `null`.\n\
                          help: Return tracing options (for example `trace.span(inputs = true)`) \
                          or `null` to keep the current settings.",
                         got.spell(&viewpoint)
-                    ),
-                },
+                    )
+                }
                 TirTypeError::ThrowsContractViolation { extra, .. } => {
                     let (source, inside) = if default_only_throws {
                         (
@@ -348,11 +348,8 @@ fn checked_declaration<'db>(
                 ),
                 other => other.render(&viewpoint),
             };
-            if related.is_empty() {
-                related.extend(declared_here());
-            }
             TirDiagnostic {
-                related,
+                related: declared_here().into_iter().collect(),
                 ..invalid(&reason)
             }
         })

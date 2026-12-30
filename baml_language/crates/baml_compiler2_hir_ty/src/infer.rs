@@ -73,9 +73,9 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 pub(crate) use self::result::WorkingResult;
 pub use self::result::{
-    Adjust, Adjustment, CallPlan, CallTypeArgPlan, InferenceResult, MemberResolution, MethodCallee,
-    ParamBinding, PathBase, Receiver, RecordedSite, ResolvedPath, ResolvedPathSegment,
-    ScopedTypeBinding, WrittenSegment,
+    CallPlan, CallTypeArgPlan, InferenceResult, MemberResolution, MethodCallee, ParamBinding,
+    PathBase, Receiver, RecordedSite, ResolvedPath, ResolvedPathSegment, ScopedTypeBinding,
+    WrittenSegment,
 };
 use self::{
     const_fold::{const_fold_binary, negate_literal},

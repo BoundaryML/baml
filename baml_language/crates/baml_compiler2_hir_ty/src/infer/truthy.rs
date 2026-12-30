@@ -12,12 +12,10 @@
 //! always-truthy `while` condition is no finding there, since the loop is
 //! left from its body or not at all.
 //!
-//! Layering: the checker DECIDES here and records an [`Adjust::Truthy`]
-//! adjustment on the
-//! condition expression; MIR synthesizes the coercion structurally from
-//! `expr_adjustments`; the VM's branch opcodes stay strict-bool. A
-//! condition already typed `bool` records nothing and lowers exactly as
-//! before.
+//! Layering: the checker DECIDES here and records the condition in
+//! `truthy_conditions`; MIR synthesizes the coercion from that, and the
+//! VM's branch opcodes stay strict-bool. A condition already typed `bool`
+//! records nothing.
 
 use baml_compiler2_ast::{Expr, ExprBody, ExprId};
 use baml_type::{
@@ -26,7 +24,7 @@ use baml_type::{
 };
 
 use super::{
-    Adjust, Adjustment, InferenceContext, WorkingResult,
+    InferenceContext, WorkingResult,
     flow::{CondFacts, TestPosition},
 };
 
@@ -144,7 +142,7 @@ impl<'db> InferenceContext<'db> {
 
     /// Type a branch condition (`if`/`while`/guard) and return what each
     /// outcome proves: any type is accepted, a non-`bool` records the
-    /// Truthy adjustment for MIR, and a statically-decided branch warns.
+    /// truthiness coercion for MIR, and a statically-decided branch warns.
     ///
     /// Inference runs with NO expectation - a `bool` expectation would
     /// wrongly pin type variables the condition is free to leave open
@@ -161,9 +159,9 @@ impl<'db> InferenceContext<'db> {
     /// an operand of `&&`/`||`, and the operand of `!` (B-1563). Infer with
     /// no expectation, bail on error, defer open types to `finish`, decide
     /// closed ones. `coerce` distinguishes a condition or an `&&`/`||`
-    /// operand (records `Adjust::Truthy`) from a `!` operand (records
+    /// operand (recorded) from a `!` operand (records
     /// nothing - `OpCode::Not` performs the truthiness coercion itself, so
-    /// a recorded adjustment would be dead metadata with no MIR consumer);
+    /// a record would have no MIR consumer);
     /// everything else - acceptance and the always-constant warning - is
     /// identical, and keeping it in one place is what stops the positions
     /// drifting apart again.
@@ -194,13 +192,7 @@ impl<'db> InferenceContext<'db> {
         }
         if Self::needs_truthy_coercion(&resolved) {
             if coerce {
-                self.result.expr_adjustments.insert(
-                    operand,
-                    Box::new([Adjustment {
-                        kind: Adjust::Truthy,
-                        target: Ty::bool(),
-                    }]),
-                );
+                self.result.truthy_conditions.insert(operand);
             }
             self.push_always_const_warning(operand, resolved, is_literal);
         }
@@ -210,7 +202,7 @@ impl<'db> InferenceContext<'db> {
     /// Deferred half of `check_condition` (B-1563): conditions whose type
     /// was still open at check time decide here on the finalized
     /// `type_of_expr` entry. Runs in `finish` after type finalization and
-    /// before the S17 diagnostic materialization, writing into the SAME
+    /// before the diagnostics are finalized, writing into the SAME
     /// tables the eager path writes (`result` is already taken from
     /// `self.result` at this point in `finish`).
     pub(super) fn decide_deferred_conditions(&mut self, result: &mut WorkingResult<'db>) {
@@ -231,13 +223,7 @@ impl<'db> InferenceContext<'db> {
                 // `OpCode::Not` coerces itself. It still owes the
                 // warning.
                 if coerce {
-                    result.expr_adjustments.insert(
-                        condition,
-                        Box::new([Adjustment {
-                            kind: Adjust::Truthy,
-                            target: Ty::bool(),
-                        }]),
-                    );
+                    result.truthy_conditions.insert(condition);
                 }
                 self.push_always_const_warning(condition, resolved, is_literal);
             }
@@ -281,7 +267,7 @@ pub(crate) struct PendingCondition {
     /// Written-literal conditions are exempt from the always-constant
     /// warning.
     pub(crate) is_literal: bool,
-    /// Branch conditions record `Adjust::Truthy`; `!` operands do not
+    /// Branch conditions are recorded; `!` operands are not
     /// (`OpCode::Not` coerces itself).
     pub(crate) coerce: bool,
 }

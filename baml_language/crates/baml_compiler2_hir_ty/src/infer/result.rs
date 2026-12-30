@@ -284,27 +284,6 @@ impl<'db, T> ResolvedPath<'db, T> {
     }
 }
 
-/// A recorded coercion step at an expression, consumed structurally by
-/// MIR lowering - rust-analyzer's `Adjustment { kind, target }` exactly
-/// (their infer.rs Adjust family: NeverToAny/Deref/Borrow/Pointer; BAML
-/// has ONE adjustment kind today). The source shape is `type_of_expr`;
-/// the target shape is here.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Adjustment<T = baml_type::Ty> {
-    pub kind: Adjust,
-    /// The post-adjustment type (the expectation the value was adapted
-    /// to).
-    pub target: T,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Adjust {
-    /// A condition position holding a non-`bool` value (B-1563): lowering
-    /// synthesizes the truthiness test (`null`/`false`/zero/empty are
-    /// falsy) so the branch itself stays strict-bool.
-    Truthy,
-}
-
 /// One call's argument-to-parameter matching and solved instantiation,
 /// keyed by the CALL expression. Rust needs no analog (no named/default
 /// arguments); the prior art is Swift's Sema-recorded argument matching
@@ -441,9 +420,10 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// evaluates and installs them. MIR consumes this identity instead of
     /// rebuilding a synthetic parameter from syntax.
     pub type_bindings: FxHashMap<StmtId, ScopedTypeBinding>,
-    /// Coercion steps per expression (r-a's `expr_adjustments` shape).
-    /// MIR synthesizes the recorded coercions instead of re-deciding.
-    pub expr_adjustments: FxHashMap<ExprId, Box<[Adjustment<T>]>>,
+    /// Conditions holding a non-`bool` value (B-1563): lowering tests their
+    /// truthiness (`null`, `false`, zero and empty are falsy), so the branch
+    /// itself stays strict-bool.
+    pub truthy_conditions: rustc_hash::FxHashSet<ExprId>,
     /// The type a null test leaves, keyed by the expression that tests:
     /// for each optional link (`a?.b`, `a?.[i]`, `f?.(..)`, `a?.m(..)`'s
     /// callee) the type of the value it reads past the test, and for
@@ -486,7 +466,7 @@ impl<T> InferenceResult<'_, T> {
             path_resolutions: FxHashMap::default(),
             call_plans: FxHashMap::default(),
             type_bindings: FxHashMap::default(),
-            expr_adjustments: FxHashMap::default(),
+            truthy_conditions: rustc_hash::FxHashSet::default(),
             present_types: FxHashMap::default(),
             equality_tests: FxHashMap::default(),
             unknown_throws_param: None,
@@ -663,7 +643,7 @@ impl<'db, T> InferenceResult<'db, T> {
             path_resolutions,
             call_plans,
             type_bindings,
-            expr_adjustments,
+            truthy_conditions,
             present_types,
             equality_tests,
             unknown_throws_param,
@@ -716,47 +696,22 @@ impl<'db, T> InferenceResult<'db, T> {
                 .map(|(expr, plan)| Ok((expr, plan.try_map_types(&mut convert)?)))
                 .collect::<Result<_, E>>()?,
             type_bindings,
-            expr_adjustments: expr_adjustments
-                .into_iter()
-                .map(|(expr, adjustments)| {
-                    let adjustments = Vec::from(adjustments)
-                        .into_iter()
-                        .map(|adjustment| {
-                            Ok(Adjustment {
-                                kind: adjustment.kind,
-                                target: convert(adjustment.target)?,
-                            })
-                        })
-                        .collect::<Result<_, E>>()?;
-                    Ok((expr, adjustments))
-                })
-                .collect::<Result<_, E>>()?,
+            truthy_conditions,
             present_types: table(present_types, &mut convert)?,
             equality_tests,
             unknown_throws_param,
         })
     }
 
-    /// What the callee expression of a call resolves to. A value-rooted
-    /// `a.b.c()` records its members in `path_resolutions`, and the call
-    /// targets the last one.
+    /// What the callee expression of a call resolves to; for a value-rooted
+    /// `a.b.c()`, its last member.
     pub fn callee_resolution(&self, callee: ExprId) -> Option<&MemberResolution<'db, T>> {
-        self.member_resolutions.get(&callee).or_else(|| {
-            self.path_resolutions
-                .get(&callee)
-                .and_then(|path| path.members.last())
-                .and_then(|segment| segment.resolution.as_ref())
-        })
+        self.member_resolutions.get(&callee)
     }
 
-    /// Whether `expr` holds a condition the checker marked for truthiness
-    /// coercion ([`Adjust::Truthy`]).
+    /// Whether `expr` is one of [`Self::truthy_conditions`].
     pub fn is_truthy_condition(&self, expr: ExprId) -> bool {
-        self.expr_adjustments.get(&expr).is_some_and(|adjustments| {
-            adjustments
-                .iter()
-                .any(|adjustment| matches!(adjustment.kind, Adjust::Truthy))
-        })
+        self.truthy_conditions.contains(&expr)
     }
 
     /// Whether the `match` at `expr` was proved exhaustive: absence from
@@ -765,10 +720,9 @@ impl<'db, T> InferenceResult<'db, T> {
         !self.non_exhaustive_matches.contains(&expr)
     }
 
-    /// Every type this result records, with where it sits: table by table
-    /// in a fixed order, each table in id order. The one enumeration of
-    /// the recorded types - writeback's backstop asks it which types still
-    /// carry an open class, and nothing reads a recorded type it misses.
+    /// The types this result records, with where each sits: table by table in
+    /// a fixed order, each table in id order. `type_mismatches` and
+    /// `present_types` are not among them.
     pub fn recorded_types(&self) -> Vec<(RecordedSite, &T)> {
         fn sorted<K: Ord + Copy, V>(table: &FxHashMap<K, V>) -> Vec<(K, &V)> {
             let mut entries: Vec<(K, &V)> =
@@ -807,13 +761,6 @@ impl<'db, T> InferenceResult<'db, T> {
                 recorded.extend([(site, ty), (site, emission_ty)]);
             }
         }
-        for (expr, adjustments) in sorted(&self.expr_adjustments) {
-            recorded.extend(
-                adjustments
-                    .iter()
-                    .map(|adjustment| (RecordedSite::Adjustment(expr), &adjustment.target)),
-            );
-        }
         recorded.push((RecordedSite::Throws, &self.throws));
         recorded
     }
@@ -848,8 +795,6 @@ pub enum RecordedSite {
     /// The instantiation of the call at the expression: its type arguments
     /// and written slots.
     CallPlan(ExprId),
-    /// A coercion step's target at the expression.
-    Adjustment(ExprId),
     /// The owner's thrown type.
     Throws,
 }
@@ -863,8 +808,7 @@ impl RecordedSite {
             Self::Expr(expr)
             | Self::MemberResolution(expr)
             | Self::PathSegment(expr)
-            | Self::CallPlan(expr)
-            | Self::Adjustment(expr) => Some(DiagnosticLocation::Expr(expr)),
+            | Self::CallPlan(expr) => Some(DiagnosticLocation::Expr(expr)),
             Self::Pat(pat) => Some(DiagnosticLocation::Pat(pat)),
             Self::Throws => None,
         }

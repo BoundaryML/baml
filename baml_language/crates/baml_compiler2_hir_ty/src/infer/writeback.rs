@@ -120,12 +120,8 @@ impl<'db> InferenceContext<'db> {
         expr: ExprId,
         make_container: impl FnOnce(Ty) -> Ty,
     ) -> Ty {
-        let slot = self.table.new_var_ty_of(unify::VarPolicy::ContainerSlot);
-        let InferTy::InferVar { var, .. } = slot.kind() else {
-            unreachable!("a fresh establishment variable must be an inference type");
-        };
-        let var = *var;
-        let containing_type = make_container(slot);
+        let var = self.table.new_var_of(unify::VarPolicy::ContainerSlot);
+        let containing_type = make_container(Ty::infer_var(var));
         self.journals.infer_var_origins.insert(
             var,
             InferVarOrigin::TypeMustBeKnown {
@@ -142,11 +138,7 @@ impl<'db> InferenceContext<'db> {
         parameter_index: usize,
         name: baml_type::Name,
     ) -> Ty {
-        let ty = self.table.new_var_ty_of(unify::VarPolicy::LambdaParam);
-        let InferTy::InferVar { var, .. } = ty.kind() else {
-            unreachable!("a fresh lambda parameter variable must be an inference type");
-        };
-        let var = *var;
+        let var = self.table.new_var_of(unify::VarPolicy::LambdaParam);
         self.journals.infer_var_origins.insert(
             var,
             InferVarOrigin::LambdaParameter {
@@ -155,7 +147,7 @@ impl<'db> InferenceContext<'db> {
                 name,
             },
         );
-        ty
+        Ty::infer_var(var)
     }
 
     /// Reports every registered variable still unsolved at finalize, once
@@ -250,28 +242,33 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// Every type mismatch that will report owns the open classes of its two
-    /// sides: a slot whose only evidence was the failed relation is that
+    /// Finalizes the mismatches and judges the provisional checks, whose
+    /// expectations have solved: a definite failure is a mismatch, unless
+    /// its expression has one already (a direct mismatch is the better
+    /// message). Each mismatch that will report owns the open classes of its
+    /// two sides: a slot whose only evidence was the failed relation is that
     /// report's cascade, not a "cannot infer" of its own (`unbox(1)` for
-    /// `unbox<T>(b: Box<T>)` is one mismatch). Judged on the same predicate
-    /// the finalize filter applies - solving is complete here, so the
-    /// finalized types are the ones the filter will see - and a mismatch the
-    /// filter drops owns nothing.
-    fn taint_classes_owned_by_mismatches(&mut self) {
+    /// `unbox<T>(b: Box<T>)` is one mismatch).
+    fn settle_mismatches(&mut self) {
         let mut owners: Vec<(Ty, Ty)> = Vec::new();
-        let direct: Vec<(Ty, Ty)> = self.result.type_mismatches.values().cloned().collect();
-        for (expected, actual) in direct {
-            let finalized_expected = self.finalize_ty(&expected).into_ty();
-            let finalized_actual = self.finalize_ty(&actual).into_ty();
-            if self.direct_mismatch_holds(&finalized_expected, &finalized_actual) {
-                owners.push((expected, actual));
+        let mut mismatches = std::mem::take(&mut self.result.type_mismatches);
+        for sides in mismatches.values_mut() {
+            let finalized = (
+                self.finalize_ty(&sides.0).into_ty(),
+                self.finalize_ty(&sides.1).into_ty(),
+            );
+            let open = std::mem::replace(sides, finalized);
+            if self.direct_mismatch_holds(&sides.0, &sides.1) {
+                owners.push(open);
             }
         }
-        for (_, expected, actual) in self.journals.provisional_checks.clone() {
-            if self.failed_provisional_check(&expected, &actual).is_some() {
+        for (expr, expected, actual) in std::mem::take(&mut self.journals.provisional_checks) {
+            if let Some(failed) = self.failed_provisional_check(&expected, &actual) {
                 owners.push((expected, actual));
+                mismatches.entry(expr).or_insert(failed);
             }
         }
+        self.result.type_mismatches = mismatches;
         for (expected, actual) in owners {
             self.table.taint_vars_in(&expected);
             self.table.taint_vars_in(&actual);
@@ -331,31 +328,24 @@ impl<'db> InferenceContext<'db> {
     /// only at quiescence, so it decides nothing inference could still
     /// decide; the loop then re-runs every goal against the decision (an
     /// operator on the class, a bound on it), which is what checks it.
-    /// Returns whether any class was decided. In variable order: the order
-    /// classes are decided in must not depend on the bound ledger's hash
-    /// order.
+    /// Returns whether any class was decided.
     fn solve_conflicting_classes_from_their_demand(&mut self) -> bool {
-        let mut classes = self.table.unsolved_bounded_vars();
-        classes.sort_by_key(|(var, _)| var.index());
         let mut progressed = false;
-        for (var, bounds) in classes {
-            if self.solve_conflicting_class_from_its_demand(var, &bounds) {
-                progressed = true;
-            }
+        for (var, bounds) in self.table.unsolved_bounded_vars() {
+            progressed |= self.solve_conflicting_class_from_its_demand(var, &bounds);
         }
         progressed
     }
 
-    /// The open classes the effect default must leave open: those holding
+    /// Variables whose classes the effect default must leave open: those holding
     /// a slot the program must determine (a value-position type parameter,
     /// `InferVarOrigin::TypeParameter` with `effect: false`). Invariance can
     /// tie such a slot to an effect class (`takebox(mkbox(), null)` unifies
     /// `mkbox`'s `E` with `takebox`'s `V` through `Box<() -> int throws _>`),
     /// and the class then takes the effect policy; it is still the value
     /// slot's class, and with no evidence it reports rather than defaults.
-    fn effect_default_keep_open(&mut self) -> Vec<baml_type::interned::InferVar> {
-        let value_slots: Vec<baml_type::interned::InferVar> = self
-            .journals
+    fn effect_default_keep_open(&self) -> Vec<baml_type::interned::InferVar> {
+        self.journals
             .infer_var_origins
             .iter()
             .filter_map(|(var, origin)| match origin {
@@ -364,16 +354,7 @@ impl<'db> InferenceContext<'db> {
                 | InferVarOrigin::TypeMustBeKnown { .. }
                 | InferVarOrigin::LambdaParameter { .. } => None,
             })
-            .collect();
-        let mut roots = Vec::new();
-        for var in value_slots {
-            if let Some(root) = self.table.unsolved_root_var(var)
-                && !roots.contains(&root)
-            {
-                roots.push(root);
-            }
-        }
-        roots
+            .collect()
     }
 
     /// One class of [`Self::solve_conflicting_classes_from_their_demand`];
@@ -383,9 +364,7 @@ impl<'db> InferenceContext<'db> {
         var: baml_type::interned::InferVar,
         bounds: &unify::VarBounds,
     ) -> bool {
-        if self.table.is_solved(var)
-            || self.table.unsolved_policy(var) != Some(unify::VarPolicy::Value)
-        {
+        if self.table.unsolved_policy(var) != Some(unify::VarPolicy::Value) {
             return false;
         }
         let ground = |this: &mut Self, bounds: &[unify::Bound]| -> Option<Vec<Ty>> {
@@ -576,7 +555,7 @@ impl<'db> InferenceContext<'db> {
             "every refused escape is reported: at its block's tail when the \
              binding closes, and at the body root for one refused after that"
         );
-        self.taint_classes_owned_by_mismatches();
+        self.settle_mismatches();
         self.taint_classes_owned_by_value_reports();
         let mut diags = Vec::new();
         self.report_unsolved_holes(&mut diags);
@@ -600,19 +579,6 @@ impl<'db> InferenceContext<'db> {
         // decides here, on its FINAL type, so `if (identity(0))` records
         // the same coercion `if (0)` does.
         self.decide_deferred_conditions(&mut result);
-        // Provisional checks re-judge now that their expectations solved
-        // (first writer per expr wins - a direct mismatch is the better
-        // message).
-        for (expr, expected, actual) in std::mem::take(&mut self.journals.provisional_checks) {
-            if let Some(failed) = self.failed_provisional_check(&expected, &actual) {
-                result.type_mismatches.entry(expr).or_insert(failed);
-            }
-        }
-        for (expected, actual) in result.type_mismatches.values_mut() {
-            self.finalize_in_place(expected);
-            self.finalize_in_place(actual);
-        }
-
         self.mismatch_diagnostics(&result, &mut diags);
         // One implicit unit can fail both its join and its expectation; it
         // reports once.
@@ -670,9 +636,6 @@ impl<'db> InferenceContext<'db> {
                 self.finalize_in_place(ty);
                 *emission_ty = self.finalize_emission_ty(emission_ty).into_ty();
             }
-        }
-        for adjustment in result.expr_adjustments.values_mut().flatten() {
-            self.finalize_in_place(&mut adjustment.target);
         }
         self.materialize_result(result)
     }
@@ -1551,7 +1514,6 @@ impl<'db> InferenceContext<'db> {
             return Some(TirTypeError::CallbackThrowsContractViolation {
                 callback_name,
                 declared: declared.to_plain(),
-                concrete_throws: None,
             });
         }
         let extra = throws_clause_union(crate::throw_facts::flatten_declared_ty_to_facts(

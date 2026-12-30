@@ -544,12 +544,8 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
             let type_ref_spans = baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
             for diagnostic in &result.diagnostics {
-                let rendered = diagnostic.render_with_body_type_refs(
-                    db,
-                    file,
-                    source_map.as_ref(),
-                    type_ref_spans.as_ref(),
-                );
+                let rendered =
+                    diagnostic.render(db, file, source_map.as_ref(), type_ref_spans.as_ref());
                 // Inside a parse-tainted scope's span, inference findings
                 // are cascades of the syntax error and stay suppressed -
                 // but an UNRESOLVED TYPE still surfaces (a broken lambda's
@@ -611,7 +607,7 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(
                     db,
                     file,
-                    diagnostic.render(db, file, None),
+                    diagnostic.render(db, file, None, None),
                 ));
             }
         }
@@ -1864,26 +1860,6 @@ fn new_tir_diagnostic(
             .with_primary(span, label)
             .with_phase(DiagnosticPhase::Type);
     }
-    if let TirTypeError::ComputedGenericArgumentRequiresLetType { name } = error {
-        return runtime_type::computed_generic_argument_requires_let_type(name.as_str())
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::BoundedLetTypeRequiresElse { name } = error {
-        return runtime_type::bounded_let_type_requires_else(name.as_str())
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::LetTypePendingOperand = error {
-        return runtime_type::let_type_pending_operand()
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::CannotConstructReflectionKind { class_name } = error {
-        return runtime_type::cannot_construct_reflection_kind(&vp.path(class_name))
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
     if let TirTypeError::ScopedTypeEscapesBlock { name, value, kind } = error {
         let value = value.render_with(vp);
         let label = match kind {
@@ -1908,20 +1884,6 @@ fn new_tir_diagnostic(
         return runtime_type::scoped_type_escapes_block(name.as_str())
             .with_primary(span, label)
             .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::CannotConstructBuiltinCompanion {
-        class_name,
-        companion,
-    } = error
-    {
-        return runtime_type::cannot_construct_builtin_companion(
-            &vp.path(class_name),
-            companion.builtin,
-            companion.origin,
-            companion.carries_methods,
-        )
-        .with_primary_span(span)
-        .with_phase(DiagnosticPhase::Type);
     }
     if matches!(
         error,
@@ -2056,66 +2018,6 @@ fn source_aware_tir_type_error_message(
 ) -> String {
     let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
     match error {
-        TirTypeError::TypeMismatch { expected, got } => {
-            format!("type mismatch: expected {}, got {}", ty(expected), ty(got))
-        }
-        TirTypeError::UnresolvedMember {
-            base_type: Ty::Unknown,
-            member,
-        } => {
-            format!("cannot access field `{member}` on `unknown`")
-        }
-        TirTypeError::UnresolvedMember { base_type, member } => {
-            format!("type `{}` has no member `{member}`", ty(base_type))
-        }
-        TirTypeError::NotCallable { ty: callee_ty } => {
-            format!(
-                "`{}` is not a function — it cannot be called",
-                ty(callee_ty)
-            )
-        }
-        TirTypeError::NotIterable { ty: iter_ty } => {
-            format!("cannot iterate over type `{}`", ty(iter_ty))
-        }
-        TirTypeError::NotIndexable { ty: index_ty } => {
-            format!("type `{}` is not indexable", ty(index_ty))
-        }
-        TirTypeError::InvalidBinaryOp { op, lhs, rhs } => {
-            format!(
-                "operator `{op}` cannot be applied to `{}` and `{}`",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
-        TirTypeError::InvalidUnaryOp { op, operand } => {
-            format!("operator `{op}` cannot be applied to `{}`", ty(operand))
-        }
-        TirTypeError::OrderingDifferentTypes { op, lhs, rhs } => {
-            format!(
-                "cannot order `{}` and `{}` with `{op}`: ordering requires both operands \
-                 to have the same type",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
-        TirTypeError::OrderingRequiresCompare { op, ty: operand_ty } => {
-            format!(
-                "`{}` does not implement `Compare`, so it cannot be ordered with `{op}`",
-                ty(operand_ty)
-            )
-        }
-        TirTypeError::ComparisonAlwaysDisjoint { op, lhs, rhs } => {
-            let always = if matches!(op, baml_compiler2_ast::BinaryOp::Ne) {
-                "true"
-            } else {
-                "false"
-            };
-            format!(
-                "`{}` and `{}` share no value, so this comparison is always {always}",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
         TirTypeError::NonExhaustiveMatch {
             scrutinee_type,
             missing_cases,
@@ -2155,40 +2057,6 @@ fn source_aware_tir_type_error_message(
                 ty(first_type),
                 ty(other_type)
             )
-        }
-        TirTypeError::ThrowsContractViolation {
-            declared,
-            extra,
-            unknown_help,
-        } => {
-            let help = unknown_help.as_ref().map_or_else(String::new, |help| {
-                baml_compiler2_hir_ty::diagnostics::unknown_throws_violation_help(
-                    declared, help, &ty,
-                )
-            });
-            format!(
-                "declared throws is `{}`, but this function may also throw `{}`{help}",
-                ty(declared),
-                ty(extra)
-            )
-        }
-        TirTypeError::CallbackThrowsContractViolation {
-            callback_name,
-            declared,
-            concrete_throws,
-        } => {
-            if let Some(concrete_throws) = concrete_throws {
-                format!(
-                    "this body may throw through callback `{callback_name}`, but declared throws is `{}`. Add `throws {}` to the callback, catch the call, or make the callback non-throwing.",
-                    ty(declared),
-                    ty(concrete_throws)
-                )
-            } else {
-                format!(
-                    "this body may throw through callback `{callback_name}`, but declared throws is `{}`. The callback type does not say what it can throw. If `{callback_name}` is an infallible host callback, annotate it with `throws never`; otherwise catch the call or let the enclosing function declare/propagate the callback's throws.",
-                    ty(declared)
-                )
-            }
         }
         // Both spellings that write an interface qualifier report here:
         // `x.upcast<T>()` and `(Base as T).item`.
