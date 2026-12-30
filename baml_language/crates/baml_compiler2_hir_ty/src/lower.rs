@@ -3227,26 +3227,18 @@ pub fn interface_lowering_diagnostics<'db>(
     // one declaration-site lowering, method-own generics in scope) - a
     // re-lowering here would miss the method's own frame and false-fire
     // E0002 on its type parameters.
-    {
-        let resolved = crate::interfaces::resolve_interface_required_methods(db, interface);
-        let scope_env = interface_scope_bounds(db, interface);
-        for (index, method) in resolved.iter().enumerate() {
-            let mut env = scope_env.clone();
-            for (param, bounds) in &method.generic_params {
-                env.insert(param.clone(), bounds.clone());
-            }
-            let span = source_map
-                .required_method_spans
-                .get(index)
-                .map(|sig_map| sig_map.name_span)
-                .unwrap_or(source_map.name_span);
-            for error in crate::interfaces::type_generic_bound_errors(
-                db,
-                &env,
-                method.function_ty.as_lowering_ty(),
-            ) {
-                out.push((span, error));
-            }
+    for &method in &data.methods {
+        if !baml_compiler2_hir::item_data::is_required_interface_method(db, method) {
+            continue;
+        }
+        let span = baml_compiler2_hir::item_data::function_source_map(db, method).name_span;
+        for error in crate::interfaces::type_generic_bound_errors(
+            db,
+            &function_generic_bounds(db, method),
+            crate::callable::callable_ty(db, baml_compiler2_hir::loc::DeclRef::Source(method))
+                .as_lowering_ty(),
+        ) {
+            out.push((span, error));
         }
     }
     // The interface's own generic parameters carry the same bound rules a

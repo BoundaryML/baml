@@ -376,17 +376,13 @@ pub fn impl_facts<'db>(
         let Some(declaration) = crate::layout::interface_ref_of(db, &interface.name) else {
             return ImplHeaderResolution::Unresolved;
         };
-        let package = baml_compiler2_hir::file_package::file_package(db, file);
         crate::interfaces::lower_impl_associated_bindings(
             db,
-            declaration,
+            block,
+            &crate::layout::interface_assoc_decls(db, declaration),
             &interface.name,
             &interface.to_plain().generics,
             &for_ty_pattern.to_plain(),
-            data,
-            baml_compiler2_hir::package::package_items(db, package.root),
-            &package.namespace_path,
-            &params,
             &bounds_map,
             // `impl_data` lowers the same bindings to report them.
             &mut Vec::new(),
@@ -424,7 +420,6 @@ pub fn impl_facts<'db>(
     }
 }
 
-/// An interface-existential lowering read back as a target reference.
 /// Every impl block a package declares, in source order (coherence
 /// guarantees at most one match; stable order keeps a coherence-violating
 /// program from resolving arbitrarily).

@@ -1524,8 +1524,7 @@ impl<'db> ModuleInterner<'db> {
 
         let declared_params =
             baml_compiler2_hir_ty::lower::interface_declared_params(db, iface_loc);
-        let param_bounds =
-            baml_compiler2_hir_ty::interfaces::interface_declared_param_bounds(db, iface_loc);
+        let param_bounds = baml_compiler2_hir_ty::lower::interface_scope_bounds(db, iface_loc);
         let args_decl: Vec<(Name, Vec<baml_type::RuntimeInterface<DeclName>>)> = interface
             .generic_params
             .iter()
@@ -1577,7 +1576,6 @@ impl<'db> ModuleInterner<'db> {
 
         let fields_decl: Vec<(Name, baml_type::RuntimeTy<DeclName>, Option<String>)> =
             baml_compiler2_hir_ty::interfaces::resolve_interface_fields(db, iface_loc)
-                .fields
                 .iter()
                 .zip(&interface.fields)
                 .map(|((name, ty), declared)| {

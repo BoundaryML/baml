@@ -872,8 +872,10 @@ function wrong_type_argument() -> Left<int> {
 /// layer reads.
 #[test]
 fn interface_declaration_surface_resolves_symbolically() {
-    use baml_compiler2_hir_ty::interfaces::{
-        resolve_interface_fields, resolve_interface_required_methods,
+    use baml_compiler2_hir::loc::DeclRef;
+    use baml_compiler2_hir_ty::{
+        callable::{callable_display_name, callable_ty, callable_user_generic_params},
+        interfaces::resolve_interface_fields,
     };
 
     let mut db = make_db();
@@ -902,33 +904,28 @@ interface Encoder {
         .unwrap();
 
     let fields = resolve_interface_fields(&db, iface_loc);
-    assert!(fields.diagnostics.is_empty(), "{:?}", fields.diagnostics);
-    assert_eq!(fields.fields.len(), 1);
-    assert_eq!(fields.fields[0].0.as_str(), "limit");
-    assert_eq!(
-        fields.fields[0].1.render_with(&Viewpoint::canonical(&db)),
-        "int"
-    );
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].0.as_str(), "limit");
+    assert_eq!(fields[0].1.render_with(&Viewpoint::canonical(&db)), "int");
 
-    let methods = resolve_interface_required_methods(&db, iface_loc);
+    let methods = &baml_compiler2_hir::item_data::interface_data(&db, iface_loc).methods;
     assert_eq!(methods.len(), 2);
 
-    let encode = &methods[0];
-    assert_eq!(encode.name.as_str(), "encode");
-    assert!(encode.diagnostics.is_empty(), "{:?}", encode.diagnostics);
-    assert!(encode.generic_params.is_empty());
+    let encode = DeclRef::Source(methods[0]);
+    assert_eq!(callable_display_name(&db, encode).as_str(), "encode");
+    assert!(callable_user_generic_params(&db, encode).is_empty());
     // `Self` stays symbolic: the receiver is the rigid `Self` variable and the
     // declared throws is a projection through the interface bound.
     assert_eq!(
-        encode.function_ty.render_with(&Viewpoint::canonical(&db)),
+        callable_ty(&db, encode).render_with(&Viewpoint::canonical(&db)),
         "(self: Self, value: string) -> string throws (Self as user.Encoder).Error"
     );
 
-    let pick = &methods[1];
-    assert_eq!(pick.name.as_str(), "pick");
-    assert!(pick.diagnostics.is_empty(), "{:?}", pick.diagnostics);
-    assert_eq!(pick.generic_params.len(), 1);
-    let (param, bounds) = &pick.generic_params[0];
+    let pick = DeclRef::Source(methods[1]);
+    assert_eq!(callable_display_name(&db, pick).as_str(), "pick");
+    let generic_params = callable_user_generic_params(&db, pick);
+    assert_eq!(generic_params.len(), 1);
+    let (param, bounds) = &generic_params[0];
     assert_eq!(param.name().as_str(), "T");
     assert_eq!(bounds.len(), 1);
     let viewer = baml_compiler2_hir::file_package::file_package(&db, file).root;

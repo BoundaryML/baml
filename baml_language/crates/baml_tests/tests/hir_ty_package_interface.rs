@@ -1135,7 +1135,11 @@ fn error_messages(source: &str) -> Vec<String> {
     db.mount("app", library_blob());
     db.file("app/local.baml", "class Type<T> { value: T }");
     db.file("main.baml", source);
-    collect_diagnostics(&db)
+    rendered_errors(&db)
+}
+
+fn rendered_errors(db: &ProjectDatabase) -> Vec<String> {
+    collect_diagnostics(db)
         .iter()
         .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
         .map(|diagnostic| {
@@ -1385,6 +1389,91 @@ function selected() -> int? throws never {
     mounted.mount("app", blob);
     mounted.file("main.baml", consumer);
     assert_no_diagnostic_errors(&mounted);
+}
+
+/// An `implements` block is held to the same rules whether its interface comes
+/// from a mounted package or from a source one.
+#[test]
+fn an_impl_of_a_mounted_interface_is_checked_like_one_of_a_source_interface() {
+    let library = r#"
+interface Base { function base(self) -> int throws never }
+interface Shape requires Base {
+    type Unit
+    type Label extends Base
+    name: string
+    function area(self) -> Self.Unit throws never
+    function scale(self, by: int) -> int throws never
+    function each(self, visit: (int) -> void) -> void throws never { }
+}
+interface Marker { function mark(self) -> int throws never }
+"#;
+    let consumer = r#"
+class Good {
+    name: string
+    implements app.Base { function base(self) -> int throws never { 1 } }
+    implements app.Shape {
+        type Unit = int
+        type Label = Good
+        function area(self) -> int throws never { 1 }
+        function scale(self, by: int) -> int throws never { by }
+        function each(self, visit: (int) -> void) -> void { }
+    }
+}
+class Incomplete {
+    implements app.Shape { }
+}
+class Wrong {
+    name: int
+    implements app.Shape {
+        type Unit = int
+        type Unit = string
+        type Other = int
+        type Label = int
+        function area(self) -> string throws never { "" }
+        function area(self) -> int throws never { 1 }
+        function scale<T>(self, by: int) -> int throws never { by }
+        function unknown(self) -> int { 1 }
+    }
+}
+class Linked {
+    title: string
+    implements app.Shape {
+        type Unit = int
+        type Label = Good
+        name as missing
+        name as title
+        extra as title
+        function area(self) -> int throws never { 1 }
+        function scale(self, by: int) -> int throws never { by }
+    }
+}
+implement app.Marker for int { function mark(self) -> int throws never { 1 } }
+default implements<T> app.Marker for T { function mark(self) -> int throws never { 1 } }
+"#;
+    let mut source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    source.file("main.baml", consumer);
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-impl-rules"));
+    mounted.mount("app", blob);
+    mounted.file("main.baml", consumer);
+
+    let expected = rendered_errors(&source);
+    for code in [
+        "E0113", "E0115", "E0116", "E0120", "E0124", "E0125", "E0128", "E0129", "E0130", "E0139",
+    ] {
+        assert!(
+            expected
+                .iter()
+                .any(|error| error.starts_with(&format!("[{code}]"))),
+            "{code} is not covered: {expected:#?}"
+        );
+    }
+    assert_eq!(rendered_errors(&mounted), expected);
 }
 
 #[test]

@@ -1693,7 +1693,6 @@ fn lower_interface_export<'db>(
         .collect();
 
     let fields = crate::interfaces::resolve_interface_fields(db, interface_loc)
-        .fields
         .iter()
         .zip(&data.fields)
         .map(|((field, ty), field_data)| {

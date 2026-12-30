@@ -128,9 +128,10 @@ pub fn resolved_aliases_for_package(
     db: &dyn crate::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> PackageAliases {
+    let env = baml_compiler2_hir_ty::interfaces::package_resolved_aliases(db, pkg_id).clone();
     PackageAliases(ResolvedAliases::from_aliases_with_generics(
-        baml_compiler2_hir_ty::interfaces::package_resolved_aliases(db, pkg_id).clone(),
-        baml_compiler2_hir_ty::interfaces::package_resolved_generic_aliases(db, pkg_id).clone(),
+        env.aliases,
+        env.generic_aliases,
     ))
 }
 

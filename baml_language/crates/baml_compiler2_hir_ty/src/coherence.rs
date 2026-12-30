@@ -236,7 +236,7 @@ fn impls_conflict(
     db: &dyn baml_compiler2_hir::Db,
     a: &ImplHeader,
     b: &ImplHeader,
-    aliases: &crate::interfaces::NormalizedAliasMap,
+    aliases: &crate::interfaces::AliasEnv,
 ) -> Overlap {
     let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     impls_overlap(

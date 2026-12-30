@@ -2032,15 +2032,9 @@ fn interface_declares_member(
     target: &InferInterface,
     name: &Name,
 ) -> Option<bool> {
-    use crate::interfaces::{InterfaceMemberKind, MemberNamespace, ValueMemberKind};
-    match crate::interfaces::interface_declared_kind(
-        db,
-        &target.name,
-        name,
-        MemberNamespace::Value,
-    )? {
-        InterfaceMemberKind::Value(ValueMemberKind::Field) => Some(true),
-        InterfaceMemberKind::Value(ValueMemberKind::Method) => Some(false),
-        InterfaceMemberKind::AssociatedType => None,
-    }
+    let interface = crate::layout::interface_ref_of(db, &target.name)?;
+    Some(matches!(
+        crate::layout::interface_member(db, interface, name)?,
+        crate::layout::InterfaceMember::Field { .. }
+    ))
 }

@@ -53,7 +53,7 @@ use baml_compiler2_ast::ast::FunctionOrigin;
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data,
-    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc},
+    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc},
     namespace::NamespaceId,
 };
 use baml_type::{
@@ -339,9 +339,9 @@ impl SymbolId {
     /// `(int as baml.ops.Add<bigint>)`. The one renderer, shared with the
     /// block ids, so the two can never disagree about what identifies an impl.
     fn impl_owner(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<Owner> {
-        let data = impl_facts(db, imp)?;
+        let (data, implemented) = impl_facts(db, imp)?;
         let vp = baml_compiler2_hir_ty::render::Viewpoint::user_facing(db, viewer);
-        let mut interface = vp.labelled_path(&interface_qtn(db, data.interface));
+        let mut interface = vp.labelled_path(&interface_qtn(db, implemented));
         if !data.interface_args.is_empty() {
             let args: Vec<String> = data
                 .interface_args
@@ -696,16 +696,24 @@ pub struct PackageExport {
 
 // ── Fact accessors ───────────────────────────────────────────────────────────
 
-/// Resolved impl header and members. `None` when the block is malformed
-/// (unresolvable interface target, cyclic header) — broken impls carry
-/// diagnostics through the check paths and are omitted from surface listings.
+/// Resolved impl header, with the interface it implements. `None` when the
+/// block is malformed (unresolvable interface target, cyclic header) — broken
+/// impls carry diagnostics through the check paths and are omitted from surface
+/// listings — or implements an interface served without source.
 fn impl_facts<'db>(
     db: &'db Db,
     imp: ImplLoc<'db>,
-) -> Option<&'db baml_compiler2_hir_ty::interfaces::ImplData<'db>> {
-    baml_compiler2_hir_ty::interfaces::impl_data(db, imp)
+) -> Option<(
+    &'db baml_compiler2_hir_ty::interfaces::ImplData<'db>,
+    InterfaceLoc<'db>,
+)> {
+    let data = baml_compiler2_hir_ty::interfaces::impl_data(db, imp)
         .as_ref()
-        .ok()
+        .ok()?;
+    match data.interface {
+        DeclRef::Source(interface) => Some((data, interface)),
+        DeclRef::External(_) => None,
+    }
 }
 
 fn function_name(db: &Db, func: FunctionLoc<'_>) -> Name {
@@ -828,7 +836,7 @@ fn class_generics(db: &Db, class: ClassLoc<'_>) -> Vec<(ParamTy, Vec<InterfaceBo
 /// The parameters the interface *declares* — not the in-scope view, which
 /// would lead with the implicit `Self`.
 fn interface_generics(db: &Db, iface: InterfaceLoc<'_>) -> Vec<(ParamTy, Vec<InterfaceBound>)> {
-    let bounds = baml_compiler2_hir_ty::interfaces::interface_declared_param_bounds(db, iface);
+    let bounds = baml_compiler2_hir_ty::lower::interface_scope_bounds(db, iface);
     baml_compiler2_hir_ty::lower::interface_declared_params(db, iface)
         .into_iter()
         .map(|param| {
@@ -948,7 +956,7 @@ impl<'db> ImplIndex<'db> {
             .iter()
             .filter(|(imp, _)| {
                 impl_facts(db, *imp)
-                    .and_then(|data| ty_head(db, viewer, &data.for_ty_pattern))
+                    .and_then(|(data, _)| ty_head(db, viewer, &data.for_ty_pattern))
                     .is_some_and(|impl_head| impl_attaches(&impl_head, head))
             })
             .map(|(_, export)| export.id.clone())
@@ -961,7 +969,9 @@ impl<'db> ImplIndex<'db> {
         let mut ids: Vec<String> = self
             .exports
             .iter()
-            .filter(|(imp, _)| impl_facts(db, *imp).is_some_and(|data| data.interface == iface))
+            .filter(|(imp, _)| {
+                impl_facts(db, *imp).is_some_and(|(_, implemented)| implemented == iface)
+            })
             .map(|(_, export)| export.id.clone())
             .collect();
         ids.sort();
@@ -1002,7 +1012,6 @@ fn function_export(
     from_default: bool,
     via: Option<ImplLoc<'_>>,
 ) -> FunctionExport {
-    let sig = baml_compiler2_hir_ty::callable::function_signature_ty(db, function);
     let data = item_data::function_data(db, function);
     let name = data.name.clone();
     let declared = SymbolId::of_definition(db, viewer, Definition::Function(function))
@@ -1038,31 +1047,36 @@ fn function_export(
         docstring: data.docstring.clone(),
         synthetic: is_synthetic_origin(data.metadata.origin),
         from_default,
-        signature: SignatureExport {
-            generics: function_generics(db, function)
-                .iter()
-                .map(|(param, bounds)| generic_export(db, viewer, param, bounds))
-                .collect(),
-            params: sig
-                .params
-                .iter()
-                .map(|p| ParamExport {
-                    name: p
-                        .name
-                        .as_ref()
-                        .map_or_else(|| "_".to_string(), ToString::to_string),
-                    ty: TyRef::of(db, viewer, &p.ty),
-                    optional: matches!(p.mode, baml_type::FunctionParamMode::Optional),
-                })
-                .collect(),
-            returns: TyRef::of(db, viewer, &sig.return_type),
-            throws: TyRef::of(
-                db,
-                viewer,
-                &baml_compiler2_hir_ty::callable::callable_throws(db, function).0,
-            ),
-        },
+        signature: signature_export(db, viewer, function),
         source: source_export(db, function.file(db), source_map.span),
+    }
+}
+
+fn signature_export(db: &Db, viewer: SourceRoot, function: FunctionLoc<'_>) -> SignatureExport {
+    let sig = baml_compiler2_hir_ty::callable::function_signature_ty(db, function);
+    SignatureExport {
+        generics: function_generics(db, function)
+            .iter()
+            .map(|(param, bounds)| generic_export(db, viewer, param, bounds))
+            .collect(),
+        params: sig
+            .params
+            .iter()
+            .map(|p| ParamExport {
+                name: p
+                    .name
+                    .as_ref()
+                    .map_or_else(|| "_".to_string(), ToString::to_string),
+                ty: TyRef::of(db, viewer, &p.ty),
+                optional: matches!(p.mode, baml_type::FunctionParamMode::Optional),
+            })
+            .collect(),
+        returns: TyRef::of(db, viewer, &sig.return_type),
+        throws: TyRef::of(
+            db,
+            viewer,
+            &baml_compiler2_hir_ty::callable::callable_throws(db, function).0,
+        ),
     }
 }
 
@@ -1117,7 +1131,7 @@ fn interface_field_export(
         ty: TyRef::of(
             db,
             viewer,
-            &baml_compiler2_hir_ty::interfaces::resolve_interface_fields(db, iface).fields[index].1,
+            &baml_compiler2_hir_ty::interfaces::resolve_interface_fields(db, iface)[index].1,
         ),
     }
 }
@@ -1126,61 +1140,28 @@ fn required_method_export(
     db: &Db,
     viewer: SourceRoot,
     iface: InterfaceLoc<'_>,
-    index: usize,
+    method: FunctionLoc<'_>,
 ) -> RequiredMethodExport {
-    let data = item_data::interface_data(db, iface);
-    let declared = &data.required_methods[index];
-    let resolved =
-        &baml_compiler2_hir_ty::interfaces::resolve_interface_required_methods(db, iface)[index];
-    // Required methods have no body: the declared clause IS the contract.
-    let (params, returns, throws) = match &resolved.function_ty {
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => (&**params, ret.as_ref(), throws.as_ref()),
-        // A malformed required signature still exports, as unresolved.
-        other => (&[][..], other, other),
-    };
+    let data = item_data::function_data(db, method);
     RequiredMethodExport {
         id: SymbolId::member_id(
             db,
             viewer,
             iface.file(db),
-            &data.name,
+            &item_data::interface_data(db, iface).name,
             IdKind::Method,
-            &declared.name,
+            &data.name,
         )
         .to_string(),
-        name: declared.name.to_string(),
-        docstring: declared.docstring.clone(),
-        signature: SignatureExport {
-            generics: resolved
-                .generic_params
-                .iter()
-                .map(|(param, bounds)| generic_export(db, viewer, param, bounds))
-                .collect(),
-            params: params
-                .iter()
-                .map(|p| ParamExport {
-                    name: p
-                        .name
-                        .as_ref()
-                        .map_or_else(|| "_".to_string(), ToString::to_string),
-                    ty: TyRef::of(db, viewer, &p.ty),
-                    optional: matches!(p.mode, baml_type::FunctionParamMode::Optional),
-                })
-                .collect(),
-            returns: TyRef::of(db, viewer, returns),
-            throws: TyRef::of(db, viewer, throws),
-        },
+        name: data.name.to_string(),
+        docstring: data.docstring.clone(),
+        signature: signature_export(db, viewer, method),
     }
 }
 
 fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExport> {
-    let data = impl_facts(db, imp)?;
-    let iface_qtn = interface_qtn(db, data.interface);
+    let (data, implemented) = impl_facts(db, imp)?;
+    let iface_qtn = interface_qtn(db, implemented);
     let pkg = crate::render::package_label(
         db,
         viewer,
@@ -1202,26 +1183,26 @@ fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExpo
 
     // Every method the impl supplies, rustdoc-style: the block's own
     // overrides plus the interface's default methods it did not override.
-    let mut methods: Vec<FunctionExport> = data
+    let block_data = item_data::impl_block_data(db, imp);
+    let mut methods: Vec<FunctionExport> = block_data
         .methods
         .iter()
         .map(|&loc| function_export(db, viewer, loc, false, Some(imp)))
         .collect();
     let overridden: Vec<String> = methods.iter().map(|m| m.name.clone()).collect();
-    for &default_loc in &item_data::interface_data(db, data.interface).default_methods {
+    for &default_loc in &item_data::interface_data(db, implemented).default_methods {
         if !overridden.contains(&function_name(db, default_loc).to_string()) {
             methods.push(function_export(db, viewer, default_loc, true, Some(imp)));
         }
     }
     methods.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let block_data = item_data::impl_block_data(db, imp);
     Some(ImplExport {
         id,
         docstring: block_data.docstring.clone(),
         interface: baml_compiler2_hir_ty::render::Viewpoint::user_facing(db, viewer)
             .labelled_path(&iface_qtn),
-        interface_id: SymbolId::of_definition(db, viewer, Definition::Interface(data.interface))
+        interface_id: SymbolId::of_definition(db, viewer, Definition::Interface(implemented))
             .map(|id| id.to_string())
             .unwrap_or_default(),
         interface_args: data
@@ -1362,8 +1343,11 @@ fn export_item<'db>(
                             .map(|(ty, _diags)| TyRef::of(db, viewer, &ty)),
                     })
                     .collect(),
-                required_methods: (0..data.required_methods.len())
-                    .map(|index| required_method_export(db, viewer, iface, index))
+                required_methods: data
+                    .methods
+                    .iter()
+                    .filter(|&&method| item_data::is_required_interface_method(db, method))
+                    .map(|&method| required_method_export(db, viewer, iface, method))
                     .collect(),
                 default_methods: defaults,
                 implementors: impl_index.ids_for_interface(db, iface),

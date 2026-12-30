@@ -387,8 +387,7 @@ mod tests {
                         == Name::new(iface_name)
                 })
                 .expect("interface in item tree");
-            let qtn = baml_compiler2_hir_ty::interfaces::interface_loc_qtn(&db, loc)
-                .expect("interface loc resolves to a qtn");
+            let qtn = baml_compiler2_hir_ty::lower::interface_qualified_name(&db, loc);
             baml_type::Interface {
                 name: qtn,
                 generics: Box::new([]),

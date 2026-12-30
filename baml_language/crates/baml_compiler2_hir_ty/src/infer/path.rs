@@ -447,9 +447,7 @@ impl<'db> InferenceContext<'db> {
                     baml_compiler2_hir::item_data::interface_data(self.db, interface)
                         .generic_params
                         .len(),
-                    crate::interfaces::interface_loc_qtn(self.db, interface).unwrap_or_else(|| {
-                        unreachable!("a resolved interface item has a source QTN")
-                    }),
+                    crate::lower::interface_qualified_name(self.db, interface),
                 )
             }
             DeclRef::External(interface) => {
