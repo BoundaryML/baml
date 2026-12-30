@@ -132,7 +132,13 @@ pub fn optimize_with_active(
     devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 
     let o2 = (opt >= OptLevel::Two).then(|| {
-        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap, active_funcs);
+        let types = scalar_replace::LinkedTypeEnv {
+            type_defs,
+            globals,
+            impl_index: &impl_index,
+            well_known,
+        };
+        let inlined = inline::inline_funcs(packages, &types, funcs, hotswap, active_funcs);
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
@@ -147,12 +153,7 @@ pub fn optimize_with_active(
             !hotswap || matches!(packages[pkg.as_usize()].kind, PackageKind::Language(_))
         });
         O2Env {
-            types: scalar_replace::LinkedTypeEnv {
-                type_defs,
-                globals,
-                impl_index: &impl_index,
-                well_known,
-            },
+            types,
             escape,
             type_defs,
         }

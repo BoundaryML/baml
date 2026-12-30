@@ -6,6 +6,7 @@
 //! [`MirFunction::lambdas`]. Native backends compile the child of a function
 //! that is used as a value.
 
+use baml_base::Name;
 use baml_bcu::{
     FuncId,
     mir::{
@@ -14,6 +15,7 @@ use baml_bcu::{
         TyTemplate,
     },
 };
+use baml_type::ParamTy;
 
 use crate::LinkedMirProgram;
 
@@ -27,13 +29,26 @@ pub(crate) fn add_rust_values(program: &mut LinkedMirProgram) {
     }
 }
 
-/// `(a, b) -> { function<T>(a, b) }`. A Rust function has no default arguments,
-/// so every argument is there.
+/// `(a, b) -> { function<T>(a, b) }`, with the types of `function`'s
+/// signature. A Rust function has no default arguments, so every argument is
+/// there.
 fn caller_of(id: FuncId, function: &MirFunction) -> MirFunction {
-    let type_arity = function
+    let signature = function
         .signature
         .as_ref()
-        .map_or(0, |signature| signature.type_param_names.len());
+        .expect("a declared function has its signature");
+    let type_arity = signature.type_param_names.len();
+    let frame: Vec<RuntimeTy> = (0..)
+        .zip(&signature.type_param_names)
+        .map(|(slot, name)| RuntimeTy::TypeVar(ParamTy::new(slot, Name::new(name))))
+        .collect();
+    let return_type = signature.return_type.substitute_symbolic(&frame);
+    // Nothing comes after a call that cannot return.
+    let after = if matches!(return_type, RuntimeTy::Never) {
+        Terminator::Unreachable
+    } else {
+        Terminator::Return
+    };
     let result = Local(0);
     let first_type = 1 + function.arity;
     let copy = |index| Operand::Copy(Place::local(Local(index)));
@@ -71,20 +86,34 @@ fn caller_of(id: FuncId, function: &MirFunction) -> MirFunction {
         landing: None,
         shielded: false,
     };
-    let local = LocalDecl {
-        name: None,
-        ty: RuntimeTy::Unknown,
+    let local = |name: Option<&str>, ty| LocalDecl {
+        name: name.map(Name::new),
+        ty,
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
     };
+    let params = signature
+        .param_names
+        .iter()
+        .zip(&signature.param_types)
+        .map(|(name, ty)| local(Some(name), ty.substitute_symbolic(&frame)));
+    let locals: Vec<LocalDecl> = std::iter::once(local(Some("_0"), return_type))
+        .chain(params)
+        .chain((0..type_arity).map(|_| local(None, RuntimeTy::Type)))
+        .collect();
+    assert_eq!(
+        locals.len(),
+        first_type + type_arity,
+        "a signature has a type for each parameter"
+    );
     let body = MirFunctionBody {
         blocks: vec![
             block(0, load_types.collect(), call),
-            block(1, Vec::new(), Terminator::Return),
+            block(1, Vec::new(), after),
         ],
         entry: BlockId(0),
-        locals: vec![local; first_type + type_arity],
+        locals,
         captures: Vec::new(),
     };
     MirFunction {
