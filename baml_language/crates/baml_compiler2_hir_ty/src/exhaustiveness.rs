@@ -854,6 +854,11 @@ fn write_member_ty_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::
 /// implements this. Keeping the algorithm trait-bound lets it stay in this
 /// module without depending on builder internals.
 pub trait PatCtx {
+    /// `ty` with an alias at its head expanded.
+    fn unfold(&self, ty: &Ty) -> Ty {
+        ty.clone()
+    }
+
     /// Enumerate the ctors that inhabit `ty`. This is the merge point with
     /// "literals are types": for finite-alphabet types we list every singleton
     /// (`Type(EnumVariant)` per variant, `Type(Bool(true))` and
@@ -1315,7 +1320,8 @@ fn compute_exhaustiveness(
         return;
     }
 
-    let col_ty = matrix.first_col_ty().clone();
+    // A recursive alias stays folded in a field type; its shape decides here.
+    let col_ty = cx.unfold(matrix.first_col_ty());
     let CtorSplit {
         split,
         missing: missing_in_matrix,

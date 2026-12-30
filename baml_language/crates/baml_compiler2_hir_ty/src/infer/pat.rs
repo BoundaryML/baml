@@ -1002,7 +1002,7 @@ impl<'db> InferenceContext<'db> {
         // sub-patterns decompose, so refutable field arms COMPOSE to
         // coverage (`{ active: true }` + `{ active: false }`).
         let dpat = claim_union_member(
-            scrut,
+            &self.expand_alias_ty(scrut),
             DPat::interface(dpat_ty(&head), fields, dpat_ty(scrut)),
             |member| matches!(member.kind(), InferTy::Interface(member_qtn, _, _) if *member_qtn == qtn),
         );
@@ -1223,7 +1223,7 @@ impl<'db> InferenceContext<'db> {
                     _ => DPat::or(claims, scrut_plain),
                 }
             }
-            _ => self.dpat_for_type(pat_ty, scrut),
+            _ => self.dpat_for_type(pat_ty, &column),
         };
         PatternOutcome {
             dpat,
@@ -1467,20 +1467,24 @@ impl<'db> InferenceContext<'db> {
             fields,
             dpat_ty(&head),
         );
-        let dpat = claim_union_member(scrut, class_dpat, |member| match member.kind() {
-            InferTy::Class(member_qtn, member_args) => {
-                *member_qtn == qtn
-                    && (args.is_empty()
-                        || (member_args.len() == args.len()
-                            && member_args
-                                .iter()
-                                .zip(args.iter())
-                                .all(|(member_arg, arg)| {
-                                    crate::impls::eq_admitted(member_arg, arg, &self.facts)
-                                })))
-            }
-            _ => false,
-        });
+        let dpat =
+            claim_union_member(
+                &self.expand_alias_ty(scrut),
+                class_dpat,
+                |member| match member.kind() {
+                    InferTy::Class(member_qtn, member_args) => {
+                        *member_qtn == qtn
+                            && (args.is_empty()
+                                || (member_args.len() == args.len()
+                                    && member_args.iter().zip(args.iter()).all(
+                                        |(member_arg, arg)| {
+                                            crate::impls::eq_admitted(member_arg, arg, &self.facts)
+                                        },
+                                    )))
+                    }
+                    _ => false,
+                },
+            );
         PatternOutcome {
             dpat,
             matched_ty: self.narrow_meet(scrut, &head),
@@ -2255,6 +2259,10 @@ struct HirPatCtx<'a, 'db> {
 }
 
 impl PatCtx for HirPatCtx<'_, '_> {
+    fn unfold(&self, ty: &baml_type::Ty) -> baml_type::Ty {
+        self.infer.facts.unfold_alias(ty.clone(), 8)
+    }
+
     fn interface_field_projection_for_class(
         &self,
         iface_ty: &baml_type::Ty,
