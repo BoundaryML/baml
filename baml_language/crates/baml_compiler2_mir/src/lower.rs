@@ -5,7 +5,7 @@ use baml_compiler2_hir::loc::DeclRef;
 use baml_compiler2_hir_ty::{
     callable::{
         SelfDispatch, callable_display_name, callable_generic_frame, callable_owner_type,
-        callable_self_dispatch, callable_takes_self, lang_class_method, lang_function,
+        callable_self_dispatch, lang_class_method, lang_function,
     },
     extern_loc::{
         ClassRef, EnumRef, ExternFunctionLoc, FunctionRef, InterfaceRef, extern_function_row,
@@ -148,126 +148,6 @@ impl std::ops::Deref for PackageAliases {
 }
 
 // ─── RuntimeTy → TyTemplate conversion for already-resolved RuntimeTy values ──────────────
-
-/// Lower a type expression, treating the `bindings` map's keys as the in-scope type variables,
-/// then substitute those bindings. Threads the in-scope typevar `bounds` so a `T.member`
-/// projection resolves through `T`'s bound rather than erasing to `unknown`. Replaces the
-/// removed `lower_type_expr_with_generics` (a bare lower-then-substitute that dropped bounds);
-/// `bounds` is required, so bound-erasure is unrepresentable at the call sites.
-fn lower_ty_with_bindings<'db>(
-    db: &'db dyn crate::Db,
-    expr: &baml_compiler2_ast::TypeExpr,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    bindings: &FxHashMap<ParamTy, Tir2Ty>,
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-) -> Tir2Ty {
-    // The AST node lowers through hir's firewall into a scratch store,
-    // then through hir_ty's ONE type-lowering road (S16: MIR's
-    // declaration-site lowering re-pointed off TIR). Errors are the
-    // sentinel in the lowered type, not a diag side-channel (S17's).
-    let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
-    let id = builder.lower(expr);
-    let (store, _spans) = builder.finish();
-    lower_ref_with_bindings(db, &store, id, pkg_items, namespace_path, bindings, bounds)
-}
-
-/// The `TypeRef`-arena twin of [`lower_ty_with_bindings`], for callers holding
-/// firewall data (`*_data(…).type_refs` + a `TypeRefId`) rather than an AST node.
-/// Identical behavior — lowers through `lower_type_ref` instead of `lower_type_expr`.
-fn lower_ref_with_bindings<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    id: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    bindings: &FxHashMap<ParamTy, Tir2Ty>,
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-) -> Tir2Ty {
-    let generic_params: Vec<ParamTy> = bindings.keys().cloned().collect();
-    let ctx =
-        baml_compiler2_hir_ty::lower::lower_ctx_for_package(db, pkg_items, namespace_path.to_vec())
-            .with_frame(generic_params)
-            .with_bounds(bounds.clone());
-    let lowered = baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref(store, id));
-    baml_type_runtime::substitute_ty(&lowered, bindings)
-}
-
-/// The IN-SCOPE twins of the binding wrappers above: explicit frame, no
-/// substitution - the same `hir_ty` road for sites that keep their type
-/// variables rigid (turbofish args, annotations, dispatch targets).
-#[allow(clippy::too_many_arguments)]
-fn lower_ref_in_scope<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    id: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    self_ty: Option<Tir2Ty>,
-) -> Tir2Ty {
-    lower_ref_in_scope_at(
-        db,
-        store,
-        id,
-        pkg_items,
-        namespace_path,
-        generic_params,
-        bounds,
-        self_ty,
-        baml_compiler2_hir_ty::lower::TypePosition::Existential,
-    )
-}
-
-/// [`lower_ref_in_scope`] at an explicit position - for `implements` /
-/// dispatch targets, which are constraint heads (written pins only, no
-/// existential completeness demands).
-#[allow(clippy::too_many_arguments)]
-fn lower_ref_in_scope_at<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    id: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    self_ty: Option<Tir2Ty>,
-    position: baml_compiler2_hir_ty::lower::TypePosition,
-) -> Tir2Ty {
-    let ctx =
-        baml_compiler2_hir_ty::lower::lower_ctx_for_package(db, pkg_items, namespace_path.to_vec())
-            .with_frame(generic_params.to_vec())
-            .with_bounds(bounds.clone())
-            .with_self_ty(self_ty);
-    baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref_at(store, id, position))
-}
-
-/// The AST twin of [`lower_ref_in_scope`] (scratch firewall store).
-#[allow(clippy::too_many_arguments)]
-fn lower_expr_in_scope<'db>(
-    db: &'db dyn crate::Db,
-    expr: &baml_compiler2_ast::TypeExpr,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    self_ty: Option<Tir2Ty>,
-) -> Tir2Ty {
-    let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
-    let id = builder.lower(expr);
-    let (store, _spans) = builder.finish();
-    lower_ref_in_scope(
-        db,
-        &store,
-        id,
-        pkg_items,
-        namespace_path,
-        generic_params,
-        bounds,
-        self_ty,
-    )
-}
 
 /// Literals widened to their bases REGARDLESS of freshness - impl
 /// dispatch is by base type (`hir_ty`'s operand-dispatch discipline; a
@@ -462,36 +342,6 @@ fn primitive_rendering(ty: &Tir2Ty) -> Option<PrimitiveRendering> {
                 .all(|member| primitive_rendering(member) == Some(rendering))
                 .then_some(rendering)
         }
-        _ => None,
-    }
-}
-
-/// Resolve a written interface reference to its declaration: the `hir_ty`
-/// lowering road (written pins only) plus the facts definition lookup.
-fn resolve_ref_to_interface_loc<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-) -> Option<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-    let lowered = lower_ref_in_scope_at(
-        db,
-        store,
-        target,
-        pkg_items,
-        namespace_path,
-        &[],
-        &FxHashMap::default(),
-        None,
-        baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-    );
-    let Tir2Ty::Interface(qtn, ..) = lowered else {
-        return None;
-    };
-    match baml_compiler2_hir_ty::facts::Facts::judging(db, FxHashMap::default()).definition_of(&qtn)
-    {
-        Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => Some(loc),
         _ => None,
     }
 }
@@ -1448,7 +1298,7 @@ use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, LetBody, let_body},
     file_semantic_index,
     loc::{FunctionLoc, LetLoc},
-    package::{is_precompiled_stdlib, lang_roots, package_items},
+    package::{is_precompiled_stdlib, lang_roots},
     resolve::{ResolvedName, resolve_name_at_in_scope},
     scope::{FileScopeId, ScopeKind},
     semantic_index::{
@@ -1471,9 +1321,7 @@ type InterfaceTypeView = (DeclName, Box<[Tir2Ty]>, Box<[(Name, Tir2Ty)]>);
 /// This is the whole state space, so the three cases a road must distinguish
 /// cannot drift apart into separate probes that disagree:
 ///
-/// - [`Self::Method`] — dispatchable. The virtual call keys on `declaring`,
-///   which may be a `requires` ancestor rather than the receiver's own
-///   interface (the impl registry has no entry under the child).
+/// - [`Self::Method`] — dispatchable, not readable as a field.
 /// - [`Self::Field`] — NOT dispatchable, whatever the field's type. A
 ///   function-typed field is READ through the virtual-field view and the
 ///   value called indirectly; keying dispatch on a field name yields a
@@ -1485,9 +1333,7 @@ type InterfaceTypeView = (DeclName, Box<[Tir2Ty]>, Box<[(Name, Tir2Ty)]>);
 ///   "unknown" and keep their permissive behavior rather than declining.
 #[derive(Clone, Debug)]
 enum InterfaceMember {
-    Method {
-        declaring: InterfaceTypeView,
-    },
+    Method,
     Field {
         declaring: InterfaceTypeView,
         index: u32,
@@ -1498,10 +1344,6 @@ enum InterfaceMember {
 /// How an interface method's frame divides — see
 /// [`MirLower::interface_method_shape`].
 struct InterfaceMethodShape {
-    /// Whether the method's first parameter is the `self` receiver — the
-    /// SUGAR question (may `a.m(..)` stand for `I.m(a, ..)`; may a value
-    /// reference bind a receiver), never the dispatch one.
-    takes_self: bool,
     /// The declared index of the method's one required `Self`-typed
     /// parameter ([`SelfDispatch::OnParam`]), the `self` receiver being one
     /// such parameter at `0` — the value argument the VM derives `Self`
@@ -1550,40 +1392,8 @@ struct FieldSlot {
     generic: bool,
 }
 
-/// Lower the generic arguments of an interface target held as a `TypeRefId` in
-/// `store` (e.g. the `<int>` in `implements Slot<int>`). Non-`Path` targets
-/// contribute no arguments.
-fn lower_ref_interface_target_args<'db>(
-    db: &'db dyn crate::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'db>,
-    namespace_path: &[Name],
-    generic_params: &[ParamTy],
-    bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-) -> Vec<Tir2Ty> {
-    match &store[target].kind {
-        baml_compiler2_hir::type_ref::TypeRefKind::Path { generic_args, .. } => generic_args
-            .iter()
-            .map(|&arg| {
-                lower_ref_in_scope(
-                    db,
-                    store,
-                    arg,
-                    pkg_items,
-                    namespace_path,
-                    generic_params,
-                    bounds,
-                    None,
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// All package-invariant data needed to construct a [`LoweringContext`]: the
-/// resolved type-alias environment and the interface-method pre-filter.
+/// resolved type-alias environment.
 ///
 /// `LoweringContext::new` runs once per function, but every function in a
 /// package sees the *same* environment; computing it once in the
@@ -1594,45 +1404,14 @@ fn lower_ref_interface_target_args<'db>(
 #[derive(Clone, PartialEq, Eq, Default)]
 struct PackageLoweringData {
     resolved_aliases: ResolvedAliases,
-    /// Every method name any in-scope interface (own package + dependency
-    /// closure) declares, required or default. Fast pre-filter for
-    /// [`LoweringContext::dispatch_target_for_concrete`]: a member name absent
-    /// here can never dispatch through an interface impl, so the (hot) impl
-    /// enumeration is skipped for the overwhelmingly common plain-method /
-    /// field-access case.
-    interface_method_names: FxHashSet<Name>,
 }
 
 /// Build the package-invariant [`PackageLoweringData`] once per package,
 /// memoized by Salsa and shared across every function's `LoweringContext`.
 #[salsa::tracked(returns(ref))]
 fn package_lowering_data(db: &dyn crate::Db, pkg_id: baml_base::SourceRoot) -> PackageLoweringData {
-    use baml_compiler2_hir::package::package_dependency_closure;
-
-    let resolved_aliases = resolved_aliases_for_package(db, pkg_id).0.clone();
-
-    // Collect every interface-declared method name in scope (own package +
-    // dependency closure). `dispatch_target_for_concrete` previously enumerated
-    // every impl block in the closure (via `l1_impl_views_for_recv`, which probes
-    // each impl's pattern against the receiver — running alias normalization /
-    // subtype checks per probe) for EVERY method call and field access, just to
-    // conclude "no impl provides this member" for the overwhelmingly common
-    // non-interface member. This set answers that in one hash lookup. Names are
-    // collected package-wide (not per receiver type), so the filter stays a
-    // pure fast path: any name declared by ANY reachable interface still falls
-    // through to the full impl enumeration + `mir_interface_declares_method`.
-    let mut interface_method_names = FxHashSet::default();
-    let mut all_pkgs = vec![pkg_id];
-    all_pkgs.extend(package_dependency_closure(db, pkg_id).iter().copied());
-    for pkg in all_pkgs {
-        for interface in layout::package_interfaces(db, pkg) {
-            interface_method_names.extend(layout::interface_method_names(db, interface));
-        }
-    }
-
     PackageLoweringData {
-        resolved_aliases,
-        interface_method_names,
+        resolved_aliases: resolved_aliases_for_package(db, pkg_id).0.clone(),
     }
 }
 
@@ -1679,6 +1458,9 @@ struct BodyState {
     /// are its own.
     catch_rethrow_locals: Vec<(Local, Local)>,
     exit_block: BlockId,
+    /// Package-shared memo for interface-dispatch candidate resolution. Shared
+    /// across every function the emit driver lowers in one package (fresh and
+    /// private when constructed via the uncached entry points).
     /// The value the enclosing `match` is scrutinizing, set for the duration of
     /// its arm lowering (save/restored across nested matches). A container
     /// arm's runtime type test consults this — guarded on the tested local
@@ -1866,18 +1648,6 @@ struct LoweringContext<'a, 'db> {
     // conjunct, so dispatch searches them in declaration order.
     facts: BodyFacts<'db>,
 
-    // Package-shared memo for interface-dispatch candidate resolution. Shared
-    // across every function the emit driver lowers in one package (fresh and
-    // private when constructed via the uncached entry points).
-
-    // TIR types of the in-scope lambda parameters, by name. TIR does not record
-    // `path_segment_types` for a lambda-parameter receiver (`(a: T) -> a.m()`),
-    // so interface dispatch on such a receiver falls back to this map to learn
-    // its static type — e.g. a bounded type variable whose `extends` bound
-    // names the dispatching interface (`a.cmp(b)` where `T extends
-    // baml.ops.Compare`). Saved/restored across nested lambdas.
-    lambda_param_tir_types: FxHashMap<Name, Tir2Ty>,
-
     // The inference result of the arena `body` holds: it types the expressions being
     // lowered, lambdas within it included.
     inference: &'db crate::inference_provider::InferenceResult<'db>,
@@ -1888,7 +1658,6 @@ struct LoweringContext<'a, 'db> {
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
-    source_param_scope: Option<FileScopeId>,
     /// Raw function name from the item tree (e.g. `"Foo.to_json"`).
     /// Used to disambiguate function scopes that cover the same offset.
     scope_func_name: Option<Name>,
@@ -1910,11 +1679,6 @@ struct LoweringContext<'a, 'db> {
     // Borrowed from `package_lowering_data` (shared across every function in
     // the package) rather than cloned per context.
     resolved_aliases: &'db ResolvedAliases,
-
-    /// All method names declared by in-scope interfaces — see
-    /// [`PackageLoweringData::interface_method_names`]. Fast pre-filter in
-    /// `dispatch_target_for_concrete`.
-    interface_method_names: &'db FxHashSet<Name>,
 
     /// Ordinals of the synthetic functions lowered so far under the
     /// top-level body — see [`SyntheticOrdinals`].
@@ -2259,211 +2023,49 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         ty.map_heads(&mut |decl| runtime.wire(decl))
     }
 
-    fn associated_binding_ty(bindings: &[(Name, Tir2Ty)], name: &str) -> Option<Tir2Ty> {
-        bindings
-            .iter()
-            .find(|(binding_name, _)| binding_name.as_str() == name)
-            .map(|(_, ty)| ty.clone())
-    }
-
-    fn substitute_class_params_in_interface_view(
-        view: InterfaceTypeView,
-        class_params: &[ParamTy],
-        class_args: &[Tir2Ty],
-    ) -> InterfaceTypeView {
-        if class_params.is_empty() {
-            return view;
-        }
-        let mut bindings = FxHashMap::default();
-        for (param, arg) in class_params.iter().zip(class_args.iter()) {
-            bindings.insert(param.clone(), arg.clone());
-        }
-        for param in class_params {
-            bindings
-                .entry(param.clone())
-                .or_insert_with(|| Tir2Ty::TypeVar(param.clone()));
-        }
-
-        let (tn, args, assoc) = view;
-        let args = args
-            .into_iter()
-            .map(|ty| baml_type_runtime::substitute_ty(&ty, &bindings))
-            .collect();
-        let assoc = assoc
-            .into_iter()
-            .map(|(name, ty)| (name, baml_type_runtime::substitute_ty(&ty, &bindings)))
-            .collect();
-        (tn, args, assoc)
-    }
-
-    fn interface_view_for_class_tir_ty(
-        &self,
-        class_qtn: &DeclName,
-        class_args: &[Tir2Ty],
-        target_tn: &DeclName,
-    ) -> Option<InterfaceTypeView> {
-        // In-body `implements` blocks are SOURCE data; a served class's
-        // witnesses are impl rows, read through the impl registry instead.
-        let DeclRef::Source(class_loc) = layout::class_ref_of(self.db, class_qtn)? else {
-            return None;
-        };
-        let class_params = baml_compiler2_hir_ty::lower::class_generic_frame(self.db, class_loc);
-
-        for &impl_loc in baml_compiler2_hir::item_data::class_impls(self.db, class_loc) {
-            let impl_block = baml_compiler2_hir::item_data::impl_block_data(self.db, impl_loc);
-            let view = self.resolve_implements_target_view(
-                &impl_block.type_refs,
-                impl_block.interface_target,
-                &impl_block.associated_type_bindings,
-                class_loc,
-            )?;
-            let views = self.interface_closure_type_name_views(&view.0, &view.1, &view.2)?;
-            for candidate in views {
-                if candidate.0 == *target_tn {
-                    return Some(Self::substitute_class_params_in_interface_view(
-                        candidate,
-                        &class_params,
-                        class_args,
-                    ));
-                }
-            }
-        }
-        None
-    }
-
-    /// The realized view of the `target_tn` interface a receiver of type `actual_ty`
-    /// provides — through its own `requires` closure for an interface-existential
-    /// receiver, or through one of its impls (own or `requires`-elaborated views) for
-    /// a concrete-headed receiver, enumerated via the canonical L1 substrate.
-    fn realized_interface_view_for(
-        &self,
-        actual_ty: &Tir2Ty,
-        target_tn: &DeclName,
-    ) -> Option<InterfaceTypeView> {
-        // An existential receiver carries its own view; `target_tn` may be the
-        // interface itself or a `requires` parent (e.g. an `Iterator` value's
-        // `Iterable` view).
-        if let Tir2Ty::Interface(qtn, args, assoc) = actual_ty {
-            return self
-                .interface_closure_type_name_views(&qtn.clone(), args, assoc)?
-                .into_iter()
-                .find(|(tn, _, _)| tn == target_tn);
-        }
-        for (name, generics, associated) in self.l1_impl_views_for_recv(actual_ty, target_tn) {
-            let Some(views) = self.interface_closure_type_name_views(&name, &generics, &associated)
-            else {
-                continue;
-            };
-            if let Some(view) = views.into_iter().find(|(tn, _, _)| tn == target_tn) {
-                return Some(view);
-            }
-        }
-        None
-    }
-
-    fn interface_view_for_tir_ty(
-        &self,
-        ty: &Tir2Ty,
-        target_tn: &DeclName,
-    ) -> Option<InterfaceTypeView> {
-        match ty {
-            Tir2Ty::Interface(qtn, args, assoc) => {
-                let iface_tn = qtn.clone();
-                self.interface_closure_type_name_views(&iface_tn, args, assoc)?
-                    .into_iter()
-                    .find(|(tn, _, _)| tn == target_tn)
-            }
-            Tir2Ty::Class(qtn, args) => self
-                .interface_view_for_class_tir_ty(qtn, args, target_tn)
-                .or_else(|| self.realized_interface_view_for(ty, target_tn)),
-            Tir2Ty::TypeAlias(qtn) if !self.resolved_aliases.recursive.contains(qtn) => self
-                .resolved_aliases
-                .aliases
-                .get(qtn)
-                .and_then(|target| self.interface_view_for_tir_ty(target, target_tn))
-                .or_else(|| self.realized_interface_view_for(ty, target_tn)),
-            Tir2Ty::TypeVar(name) => self
-                .facts
-                .bounds()
-                .get(name)
-                .into_iter()
-                .flatten()
-                .find_map(|bound| self.interface_view_for_tir_ty(&bound.to_ty(), target_tn)),
-            Tir2Ty::AssociatedTypeProjection { .. } => {
-                let resolved = self.resolve_ty_projections(ty);
-                if &resolved != ty {
-                    return self.interface_view_for_tir_ty(&resolved, target_tn);
-                }
-                self.resolve_projection_bounds(ty)
-                    .iter()
-                    .find_map(|bound| self.interface_view_for_tir_ty(bound, target_tn))
-            }
-            _ => self.realized_interface_view_for(ty, target_tn),
-        }
-    }
-
-    fn iterable_view_for_tir_ty(&self, ty: &Tir2Ty) -> Option<InterfaceTypeView> {
-        self.interface_view_for_tir_ty(ty, &self.baml_decl("iter", "Iterable"))
-    }
-
+    /// Lower a loop through `(collection as baml.iter.Iterable)`: the checker
+    /// typed the element as that projection's `Item` and proved the collection
+    /// iterable, so the projections are all lowering needs to know of it.
     fn lower_iterable_for_loop(
         &mut self,
         stmt_id: AstStmtId,
         binding: AstPatId,
         collection: AstExprId,
         body: AstExprId,
-        iterable_view: InterfaceTypeView,
     ) -> Lowered<()> {
         let coll_ty = self.expr_ty(collection)?;
         let coll_local = self.checked_temp(coll_ty);
         self.lower_expr(collection, Place::local(coll_local))?;
 
-        let (iterable_tn, iterable_args, iterable_assoc) = iterable_view;
-        // A bare `Iterable` view pins nothing — iterating a `T extends Iterable`
-        // or an unpinned existential reaches here with an empty binding list.
-        // The element is then the projection `(collection as Iterable).Item`,
-        // which the runtime resolves from the receiver.
-        let item_tir_ty = match Self::associated_binding_ty(&iterable_assoc, "Item") {
-            Some(item) => item,
-            None => Tir2Ty::AssociatedTypeProjection {
-                base: Box::new(self.tir_expr_type(collection)?.clone()),
+        // Dispatch is by base type: a literal's element is its base's.
+        let base = widen_literal_bases(self.tir_expr_type(collection)?);
+        let iterable_tn = self.baml_decl("iter", "Iterable");
+        let iterator_tn = self.baml_decl("iter", "Iterator");
+        // A projection no evidence reduces (`T extends Iterable`, a union of
+        // collections) stays the element's type, which the runtime resolves
+        // from the receiver; the views dispatched through pin only the others.
+        let [(error, error_pin), (item, item_pin)] = ["Error", "Item"].map(|member| {
+            let projection = Tir2Ty::AssociatedTypeProjection {
+                base: Box::new(base.clone()),
                 interface: Box::new(baml_type::Interface::new(
                     iterable_tn.clone(),
-                    iterable_args.clone(),
-                    iterable_assoc.clone(),
+                    Box::default(),
+                    Box::default(),
                 )),
-                member: Name::new("Item"),
-            },
-        };
-        let elem_ty = self.convert_tir_ty_for_runtime(&item_tir_ty);
-
-        let iterator_tn = self.baml_decl("iter", "Iterator");
+                member: Name::new(member),
+            };
+            let reduced = self.resolve_ty_projections(&projection);
+            let pin = (reduced != projection).then(|| (Name::new(member), reduced.clone()));
+            ((Name::new(member), reduced), pin)
+        });
+        let pins: Box<[(Name, Tir2Ty)]> = error_pin.into_iter().chain(item_pin).collect();
+        let elem_ty = self.convert_tir_ty_for_runtime(&item.1);
         let iter_method = Name::new("iter");
-        // The iterator `iter()` returns: `Iterator<Item = .., Error = ..>`
-        // with the bindings the view pins, and the collection's own
-        // projections for those it does not.
-        let iterator_assoc: Vec<(Name, Tir2Ty)> = ["Error", "Item"]
-            .into_iter()
-            .map(|member| {
-                let ty = match Self::associated_binding_ty(&iterable_assoc, member) {
-                    Some(ty) => ty,
-                    None => Tir2Ty::AssociatedTypeProjection {
-                        base: Box::new(self.tir_expr_type(collection)?.clone()),
-                        interface: Box::new(baml_type::Interface::new(
-                            iterable_tn.clone(),
-                            iterable_args.clone(),
-                            iterable_assoc.clone(),
-                        )),
-                        member: Name::new(member),
-                    },
-                };
-                Ok((Name::new(member), ty))
-            })
-            .collect::<Lowered<_>>()?;
+        // The iterator `iter()` returns: `Iterator<Item = .., Error = ..>`.
         let iter_ty = self.convert_tir_ty_for_runtime(&Tir2Ty::Interface(
             iterator_tn.clone(),
-            Box::new([]),
-            iterator_assoc.into_boxed_slice(),
+            Box::default(),
+            Box::new([error, item]),
         ));
         let iter_local = self.temp(iter_ty);
         let for_keep_alive_depth = self.state.keep_alive_stack.len();
@@ -2473,9 +2075,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // type is exact.
         self.emit_virtual_call(
             coll_local,
-            &iterable_tn,
-            &iterable_args,
-            &iterable_assoc,
+            &(iterable_tn, Box::default(), pins.clone()),
             &iter_method,
             body,
             &[],
@@ -2511,9 +2111,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // its own `Iterator` impl at runtime.
         self.emit_virtual_call(
             iter_local,
-            &iterator_tn,
-            &[],
-            &iterable_assoc,
+            &(iterator_tn, Box::default(), pins),
             &next_method,
             body,
             &[],
@@ -2743,18 +2341,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 ),
                 expr_tys: std::cell::RefCell::default(),
             },
-            lambda_param_tir_types: FxHashMap::default(),
             inference,
             body: with_bare_value_bases(Cow::Borrowed(body), inference),
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
             func_loc,
             let_loc,
-            source_param_scope: func_loc.map(|_| scope),
             scope_func_name: Some(name.clone()),
             is_inline_lowering,
             resolved_aliases: &pkg_data.resolved_aliases,
-            interface_method_names: &pkg_data.interface_method_names,
             synthetic_ordinals: SyntheticOrdinals::default(),
             scoped_type_binding_params: Vec::new(),
             tagged_body_param_bindings: HashMap::new(),
@@ -3467,47 +3062,21 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Some(((tn.clone(), args.clone(), assoc.clone()), *field_index))
     }
 
-    /// The interface view a recorded member resolution dispatches a method
-    /// through, when it is a virtual slot bound to its receiver; every other
-    /// resolution kind is `None`. The method twin of
-    /// [`Self::virtual_field_view_of`]: the view the type checker resolved
-    /// the access through, read rather than derived again from the
-    /// receiver's type.
-    fn virtual_method_view_of(
-        resolution: &crate::inference_provider::MemberResolution<'_>,
-    ) -> Option<InterfaceTypeView> {
-        use crate::inference_provider::MemberResolution;
-        let MemberResolution::Method {
-            callee: MethodCallee::Virtual { view, .. },
-            receiver: Receiver::Bound,
-        } = resolution
-        else {
+    /// The interface method `callee` names, with the view of the interface that
+    /// declares it, when it is a virtual slot. The method twin of
+    /// [`Self::virtual_field_view_of`].
+    fn virtual_slot(callee: &MethodCallee<'_>) -> Option<(InterfaceTypeView, Name)> {
+        let MethodCallee::Virtual { view, method, .. } = callee else {
             return None;
         };
         let Tir2Ty::Interface(tn, args, assoc) = view.as_ty() else {
             return None;
         };
-        Some((tn.clone(), args.clone(), assoc.clone()))
+        Some(((tn.clone(), args.clone(), assoc.clone()), method.clone()))
     }
 
     fn tir_virtual_field_view(&self, expr: AstExprId) -> Option<(InterfaceTypeView, u32)> {
         Self::virtual_field_view_of(self.tir_resolution(expr)?)
-    }
-
-    /// The recorded virtual-field view of member segment `seg_idx` of a path
-    /// ladder (1-based within the path: segment 0 names the base, its
-    /// qualifiers dropped by `with_bare_value_bases`). The checker
-    /// records one resolution per member segment and the writeback finalizes
-    /// each, so a ladder's interface field reads resolve exactly like an
-    /// expression's — through the interface the access was CHECKED against,
-    /// never re-derived from the segment's type.
-    fn tir_path_segment_virtual_field_view(
-        &self,
-        expr: AstExprId,
-        seg_idx: usize,
-    ) -> Option<(InterfaceTypeView, u32)> {
-        let member_index = seg_idx.checked_sub(1)?;
-        Self::virtual_field_view_of(self.tir_path_member_resolution(expr, member_index)?)
     }
 
     fn tir_is_exhaustive_match(&self, expr: AstExprId) -> bool {
@@ -3554,15 +3123,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         member_index: usize,
     ) -> Option<&'db crate::inference_provider::MemberResolution<'db>> {
         self.tir_path(expr)?.member_resolution(member_index)
-    }
-
-    /// The final segment's resolution of a fully resolved ladder — what a
-    /// value-rooted path names.
-    fn tir_path_final_resolution(
-        &self,
-        expr: AstExprId,
-    ) -> Option<&'db crate::inference_provider::MemberResolution<'db>> {
-        self.tir_path(expr)?.final_member_resolution()
     }
 
     fn tir_call_plan(&self, expr: AstExprId) -> Option<&'db crate::inference_provider::CallPlan> {
@@ -3620,8 +3180,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// The interface *view* a receiver of this static type dispatches through, for
     /// the `member` being accessed — its own for an existential, its bound's for a
     /// type variable, its resolved bound's for a projection. `None` for concrete
-    /// receivers: their providing interface is resolved by
-    /// [`Self::dispatch_target_for_concrete`].
+    /// receivers.
     ///
     /// `member` is not optional: a dispatch view exists only to key a member access,
     /// and which view is correct depends on the member. A bound list is a
@@ -3655,7 +3214,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let (determination, _) = determine_member_interface(
             self.db,
             baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            &self.enclosing_generic_param_bounds(),
+            self.facts.bounds(),
             ty,
             None,
             member,
@@ -3666,175 +3225,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 Some((view.name, view.generics, view.associated_types))
             }
             _ => None,
-        }
-    }
-
-    /// The interface view an *expression* receiver dispatches through for `member`
-    /// — see [`Self::interface_dispatch_target_for_member`].
-    fn interface_dispatch_target_for_expr_member(
-        &self,
-        expr_id: AstExprId,
-        member: &Name,
-    ) -> Lowered<Option<InterfaceTypeView>> {
-        let ty = self.tir_expr_type(expr_id)?;
-        Ok(self
-            .source_param_interface_view_for_expr(expr_id, member)
-            .or_else(|| self.interface_dispatch_target_for_member(ty, member))
-            .or_else(|| {
-                self.self_typevar_for_expr(expr_id)
-                    .and_then(|ty| self.interface_dispatch_target_for_member(&ty, member))
-            })
-            .or_else(|| self.written_qualifier_interface_view(expr_id, member)))
-    }
-
-    /// Member lookup has already chosen fields, inherent methods and the
-    /// method a statically matched impl provides; each of those is called
-    /// directly. Only virtual interface slots (or accesses without a
-    /// resolution record) may use the type-based interface dispatch fallback.
-    fn allows_interface_method_dispatch(&self, access: AstExprId) -> bool {
-        use crate::inference_provider::MemberResolution;
-
-        let concrete = |resolution: Option<&MemberResolution<'db>>| {
-            matches!(
-                resolution,
-                Some(MemberResolution::Method {
-                    callee: MethodCallee::Concrete { .. },
-                    ..
-                })
-            )
-        };
-        !concrete(self.tir_path_final_resolution(access))
-            && matches!(
-                self.tir_resolution(access),
-                None | Some(MemberResolution::Method {
-                    callee: MethodCallee::Virtual { .. },
-                    ..
-                })
-            )
-    }
-
-    /// The interface view used to lower a member-access expression. Optional
-    /// member access has already guarded the null branch before the member is
-    /// evaluated, so dispatch must use the non-null receiver type.
-    fn dispatch_target_for_member_access(
-        &self,
-        access: AstExprId,
-        base: AstExprId,
-        member: &Name,
-    ) -> Lowered<Option<InterfaceTypeView>> {
-        if !self.allows_interface_method_dispatch(access) {
-            return Ok(None);
-        }
-        if let Some(view) = self
-            .tir_resolution(access)
-            .and_then(Self::virtual_method_view_of)
-        {
-            return Ok(Some(view));
-        }
-        let base_ty = self.tir_expr_type(base)?;
-        let narrowed = matches!(
-            &self.body.exprs[access],
-            AstExpr::OptionalMemberAccess { .. }
-        )
-        .then(|| base_ty.strip_null());
-
-        let view = narrowed.as_ref().and_then(|ty| {
-            self.interface_dispatch_target_for_member(ty, member)
-                .or_else(|| self.dispatch_target_for_concrete(ty, member))
-        });
-        Ok(match view {
-            Some(view) => Some(view),
-            None => self
-                .interface_dispatch_target_for_expr_member(base, member)?
-                .or_else(|| self.dispatch_target_for_concrete(base_ty, member)),
-        })
-    }
-
-    fn source_param_interface_view_for_expr(
-        &self,
-        expr_id: AstExprId,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        let AstExpr::Path(segments) = &self.body.exprs[expr_id] else {
-            return None;
-        };
-        if segments.len() != 1 {
-            return None;
-        }
-        self.source_param_interface_view_for_name_at(expr_id, &segments[0], member)
-    }
-
-    fn source_param_interface_view_for_name_at(
-        &self,
-        expr_id: AstExprId,
-        name: &Name,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        let binding_id = self.binding_id_for_path(expr_id, name)?;
-        self.source_param_interface_view_for_binding(name, binding_id, member)
-    }
-
-    fn source_param_interface_view_for_binding(
-        &self,
-        name: &Name,
-        binding_id: BindingId,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        let ty = self.source_param_tir_ty_for_binding(name, binding_id)?;
-        self.interface_dispatch_target_for_member(&ty, member)
-    }
-
-    fn source_param_tir_ty_for_binding(
-        &self,
-        name: &Name,
-        binding_id: BindingId,
-    ) -> Option<Tir2Ty> {
-        let func_loc = self.func_loc?;
-        let param_scope = self.source_param_scope?;
-        let sig = baml_compiler2_hir::signature::function_signature(self.db, func_loc);
-        let (param_idx, param) = sig
-            .params
-            .iter()
-            .enumerate()
-            .find(|(_, param)| param.name == *name)?;
-        if binding_id != BindingId::parameter(param_scope, param_idx) {
-            return None;
-        }
-
-        let pkg_info = file_package(self.db, self.file);
-        let pkg_id = pkg_info.root;
-        let pkg_items = package_items(self.db, pkg_id);
-        let generic_params = self.enclosing_generic_params();
-        let bindings: FxHashMap<ParamTy, Tir2Ty> = generic_params
-            .iter()
-            .map(|param| (param.clone(), Tir2Ty::TypeVar(param.clone())))
-            .collect();
-        let bounds = self.enclosing_generic_param_bounds();
-        Some(lower_ty_with_bindings(
-            self.db,
-            &param.ty,
-            pkg_items,
-            &pkg_info.namespace_path,
-            &bindings,
-            &bounds,
-        ))
-    }
-
-    fn self_typevar_for_expr(&self, expr_id: AstExprId) -> Option<Tir2Ty> {
-        let AstExpr::Path(segments) = &self.body.exprs[expr_id] else {
-            return None;
-        };
-        if segments.len() == 1
-            && segments[0].as_str() == "self"
-            && let Some(self_param) = self
-                .enclosing_generic_params()
-                .into_iter()
-                .find(|param| param.as_str() == "Self")
-            && self.facts.bounds().contains_key(&self_param)
-        {
-            Some(Tir2Ty::TypeVar(self_param))
-        } else {
-            None
         }
     }
 
@@ -3926,7 +3316,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     }
                     let iface_args = plain_tys(&plan.type_args[1..=shape.interface_generics]);
                     let iface_tn = self.interface_type_name(interface);
-                    return self.emit_item_call_dispatched(
+                    self.emit_item_call_dispatched(
                         expr_id,
                         args,
                         dest,
@@ -3934,7 +3324,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         &iface_args,
                         &method,
                         self_arg,
-                    );
+                    )?;
+                    return Ok(true);
                 }
                 let Some(rvalue) = self.virtual_function_rvalue(expr_id, interface, &method) else {
                     return Err(self.internal_error(
@@ -3982,7 +3373,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         iface_args: &[Tir2Ty],
         method: &Name,
         self_arg: usize,
-    ) -> Lowered<bool> {
+    ) -> Lowered<()> {
         let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
         if self_arg >= arg_operands.len() {
             // Every other bail-out on this road returns before any lowering;
@@ -4124,68 +3515,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// head names no interface.
     fn interface_ref_of_type_name(&self, name: &DeclName) -> Option<InterfaceRef<'db>> {
         layout::interface_ref_of(self.db, name)
-    }
-
-    /// Whether a method callee takes a `self` receiver, wherever it is
-    /// declared.
-    fn callee_takes_self(&self, callee: &MethodCallee<'db>) -> Lowered<bool> {
-        match callee {
-            MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => {
-                Ok(callable_takes_self(self.db, *func))
-            }
-            MethodCallee::Virtual {
-                interface, method, ..
-            } => self
-                .virtual_slot_takes_self(*interface, method)
-                .ok_or_else(|| {
-                    self.internal_error_here(&format!(
-                        "a call resolved to the virtual slot `{method}`, which its interface \
-                         does not declare"
-                    ))
-                }),
-        }
-    }
-
-    /// Whether a resolution names a METHOD for the call roads' receiver
-    /// handling. A source method counts by its mode; a served package's
-    /// callee by whether its row takes `self` (its statics take the
-    /// interface-item road before this predicate is asked).
-    fn resolution_is_method_call(
-        &self,
-        resolution: &crate::inference_provider::MemberResolution<'db>,
-    ) -> bool {
-        use crate::inference_provider::MemberResolution;
-        match resolution {
-            MemberResolution::Method { callee, .. } => match callee {
-                MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => match func {
-                    DeclRef::Source(_) => true,
-                    DeclRef::External(function) => {
-                        callable_takes_self(self.db, DeclRef::External(*function))
-                    }
-                },
-                MethodCallee::Virtual {
-                    interface, method, ..
-                } => match interface {
-                    DeclRef::Source(_) => true,
-                    DeclRef::External(interface) => {
-                        self.virtual_slot_takes_self(DeclRef::External(*interface), method)
-                            == Some(true)
-                    }
-                },
-            },
-            MemberResolution::Free { .. }
-            | MemberResolution::Field { .. }
-            | MemberResolution::Variant { .. }
-            | MemberResolution::InterfaceVirtualField { .. } => false,
-        }
-    }
-
-    /// Whether the method a virtual slot names takes a `self` receiver,
-    /// wherever the interface is declared. `None` when the slot cannot be
-    /// read at all.
-    fn virtual_slot_takes_self(&self, interface: InterfaceRef<'db>, method: &Name) -> Option<bool> {
-        self.interface_method_shape(interface, method)
-            .map(|shape| shape.takes_self)
     }
 
     /// The recorded instantiation frame of an interface-item reference,
@@ -4365,38 +3694,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The interface view a WRITTEN qualifier names, for either spelling that
-    /// carries one: `expr.upcast<I>()` and `(Base as I).item`. Both pin which
-    /// interface the member dispatches through; only where the receiver comes
-    /// from differs, and that is the caller's concern.
-    fn written_qualifier_interface_view(
-        &self,
-        expr_id: AstExprId,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        let (AstExpr::Upcast { target, .. }
-        | AstExpr::QualifiedPath {
-            interface: target, ..
-        }) = &self.body.exprs[expr_id]
-        else {
-            return None;
-        };
-        let pkg_info = baml_compiler2_hir::file_package::file_package(self.db, self.file);
-        let pkg_items = baml_compiler2_hir::package::package_items(self.db, pkg_info.root);
-        let generic_params = self.enclosing_generic_params();
-        let generic_param_bounds = self.enclosing_generic_param_bounds();
-        let target_ty = lower_expr_in_scope(
-            self.db,
-            target,
-            pkg_items,
-            &pkg_info.namespace_path,
-            &generic_params,
-            &generic_param_bounds,
-            None,
-        );
-        self.interface_dispatch_target_for_member(&target_ty, member)
-    }
-
     fn class_dispatch_target_for_tir_ty(&self, ty: &Tir2Ty) -> Option<(DeclName, Vec<RuntimeTy>)> {
         match ty {
             Tir2Ty::Class(qtn, type_args) => Some((
@@ -4424,139 +3721,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// BEP-044 wf3 #G7: for a *concrete* receiver whose
-    /// method is provided by a blanket / out-of-body `implements … for …` rule
-    /// (not an in-body block), find the single interface that provides `method`
-    /// so a direct `recv.method()` dispatches through the normal interface
-    /// switch. Returns the interface view. TIR has already rejected the
-    /// ambiguous (>1 interface) case with E0121, so the first declaring match
-    /// is unambiguous for a compiling program.
-    /// Every impl block applying to `recv` — a concrete-headed receiver, possibly
-    /// carrying the enclosing function's rigid type variables — enumerated through
-    /// the canonical L1 substrate, with each impl's generic bounds discharged by
-    /// the canonical algebra against this scope's bounds. Structural roots
-    /// are kept only when their `requires` closure reaches `target_tn`.
-    fn l1_impl_views_for_recv(
-        &self,
-        recv: &Tir2Ty,
-        target_tn: &DeclName,
-    ) -> Vec<InterfaceTypeView> {
-        // hir_ty's substrate: alias transparency and impl-bound discharge
-        // are internal to it (its own facts). Dispatch is by BASE type
-        // (hir_ty's operand-dispatch discipline) - a literal-typed
-        // receiver probes as its base primitive; realized view members
-        // reduce through the oracle before becoming dispatch types (the
-        // requires-closure rule).
-        let recv = widen_literal_bases(recv);
-        baml_compiler2_hir_ty::impls::impl_views_for_type(
-            self.db,
-            baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
-            &recv,
-            // Structural roots are bare names; keep those whose closure
-            // reaches the target.
-            |name| {
-                self.interface_closure_type_name_views(name, &[], &[])
-                    .is_some_and(|views| views.iter().any(|(tn, _, _)| tn == target_tn))
-            },
-        )
-        .into_iter()
-        .map(|view| {
-            (
-                view.name.clone(),
-                view.generics
-                    .iter()
-                    .map(|ty| self.resolve_ty_projections(ty))
-                    .collect(),
-                view.associated_types
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), self.resolve_ty_projections(ty)))
-                    .collect(),
-            )
-        })
-        .collect()
-    }
-
-    /// The interface a *concrete* receiver provides `method` through — the realized
-    /// view of the impl whose interface (or its `requires` closure) declares it.
-    /// `None` for non-concrete receivers (interfaces/type-vars take their view from
-    /// the type itself) and for methods no impl provides.
-    fn dispatch_target_for_concrete(
-        &self,
-        recv_ty: &Tir2Ty,
-        method: &Name,
-    ) -> Option<InterfaceTypeView> {
-        // A literal-typed receiver is concrete and dispatches as its base
-        // primitive — the same widening `l1_impl_views_for_recv` applies below,
-        // hoisted so the kind test admits `(3.0).cmp(x)` rather than dropping it
-        // to the direct-call path, which would name an interface-keyed global
-        // that a required method has no body for.
-        let recv_ty = &widen_literal_bases(recv_ty);
-        if let Tir2Ty::Tuple(_) = recv_ty {
-            let compare = self.baml_decl("ops", "Compare");
-            return self
-                .interface_ref_of_type_name(&compare)
-                .and_then(|interface| self.interface_method_shape(interface, method))
-                .map(|_| (compare, Box::default(), Box::default()));
-        }
-        // Only concrete receivers — interfaces/type-vars dispatch via the
-        // arms above. Containers are concrete too (`implements<T> I for T[]`),
-        // and so is a reflected type value (`reflect.Type` is its canonical
-        // class: `implement baml.ToString for reflect.Type` provides its
-        // `to_string`, and a runtime compile — with no stdlib source to
-        // devirtualize against — can reach that body only by dispatching).
-        if !matches!(
-            recv_ty,
-            Tir2Ty::Class(..)
-                | Tir2Ty::Enum(..)
-                | Tir2Ty::EnumVariant(..)
-                | Tir2Ty::TypeAlias(..)
-                | Tir2Ty::Unknown
-                | Tir2Ty::Function { .. }
-                | Tir2Ty::Int
-                | Tir2Ty::Bigint
-                | Tir2Ty::Float
-                | Tir2Ty::String
-                | Tir2Ty::Bool
-                | Tir2Ty::Null
-                | Tir2Ty::Uint8Array
-                | Tir2Ty::Type
-                | Tir2Ty::List(..)
-                | Tir2Ty::Map { .. }
-                | Tir2Ty::Future(..)
-                | Tir2Ty::Resource
-                | Tir2Ty::PromptAst
-        ) {
-            return None;
-        }
-        // Fast pre-filter: a member name no in-scope interface declares can
-        // never dispatch through an impl, so skip the per-call impl enumeration
-        // entirely. `l1_impl_views_for_recv` probes every impl block's pattern
-        // against the receiver (each probe running alias normalization / subtype
-        // checks via the canonical algebra), so this hash lookup collapses the
-        // dominant "plain method / field access" case — where the accessed
-        // member is not an interface method — to O(1). Correctness: the set is
-        // the union of every method declared by any reachable interface, so any
-        // name that COULD dispatch is still present and falls through to the
-        // full enumeration + `mir_interface_declares_method` check below.
-        if !self.interface_method_names.contains(method) {
-            return None;
-        }
-        self.canonical_dispatch_view(recv_ty, method)
-    }
-
-    /// Whether `iface_qtn` or any interface in its `requires` closure declares a
-    /// method named `method`. Mirrors the TIR-side check; used by
-    /// `dispatch_target_for_concrete`.
-    fn mir_interface_declares_method(&self, iface_qtn: &DeclName, method: &Name) -> bool {
-        let Some(root) = layout::interface_ref_of(self.db, iface_qtn) else {
-            return false;
-        };
-        layout::interface_requires_closure(self.db, root)
-            .into_iter()
-            .any(|interface| {
-                layout::interface_member(self.db, interface, method) == Some(DeclaredMember::Method)
-            })
-    }
-
     /// Whether `tn` names an interface declaration, wherever it is declared.
     ///
     /// A direct question about the name, not a lookup in a set of known
@@ -4603,7 +3767,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// DECLARING view rather than the one asked about.
     fn resolve_interface_member(&self, view: &InterfaceTypeView, member: &Name) -> InterfaceMember {
         let found = |declaring: InterfaceTypeView, declared| match declared {
-            DeclaredMember::Method => InterfaceMember::Method { declaring },
+            DeclaredMember::Method => InterfaceMember::Method,
             DeclaredMember::Field { index } => InterfaceMember::Field { declaring, index },
         };
         if let Some(declared) = self.interface_declares(&view.0, member) {
@@ -4620,48 +3784,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 })
             })
             .unwrap_or(InterfaceMember::Undeclared)
-    }
-
-    /// The interface view an interface-mediated CALL of `member` keys on, or
-    /// `None` when the call must not dispatch at all.
-    ///
-    /// The call-road reading of [`Self::resolve_interface_member`], stated
-    /// once for every road that lowers a call: a METHOD dispatches on its
-    /// declaring interface (a `requires` ancestor's impl is where the method
-    /// lives, so keying on the receiver's own interface would miss it); a
-    /// FIELD is not dispatchable, whatever its type, and the caller must fall
-    /// through to the value road (read through the virtual-field view, then
-    /// call the value indirectly); an UNDECLARED name declines too. Every
-    /// interface's declaration is readable by identity, on either lane, so
-    /// "undeclared" is a fact about the closure, not a gap in what this
-    /// compilation can see. Dispatching an undeclared method on the view as
-    /// given would emit a `VirtualCall` the VM refuses at run time
-    /// ("interface `I` declares no method `m`").
-    fn dispatch_view_for_call(
-        &self,
-        view: &InterfaceTypeView,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        match self.resolve_interface_member(view, member) {
-            InterfaceMember::Method { declaring } => Some(declaring),
-            InterfaceMember::Field { .. } | InterfaceMember::Undeclared => None,
-        }
-    }
-
-    fn interface_view_declaring_method(
-        &self,
-        view: &InterfaceTypeView,
-        method: &Name,
-    ) -> InterfaceTypeView {
-        match self.resolve_interface_member(view, method) {
-            InterfaceMember::Method { declaring } => declaring,
-            // A FIELD is not dispatchable and an UNDECLARED member has no
-            // declaring interface on either lane; the call roads decline both
-            // before reaching here (`dispatch_view_for_call`). Neither can
-            // name a better view than the one asked about, so dispatch stays
-            // keyed on it — never a silent re-targeting.
-            InterfaceMember::Field { .. } | InterfaceMember::Undeclared => view.clone(),
-        }
     }
 
     /// [`Self::tir_expr_type`] as a runtime type.
@@ -5460,9 +4582,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.set_span(bcu_span);
         }
 
-        // Keep the checked parameter types for interface dispatch inside the
-        // lambda, including inferred parameters and enclosing generic bounds.
-        let saved_lambda_param_tir_types = self.lambda_param_tir_types.clone();
         // BEP-062: the runtime signature (`reflect.signature`,
         // `reflect.call_any`) is templated over the *enclosing* frame's slots:
         // `MakeClosure` captures that frame's type args onto the closure, and
@@ -5515,8 +4634,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let mut takes_never = false;
         for (param_idx, param) in func_def.params.iter().enumerate() {
             let tir_ty = &param_types[param_idx].ty;
-            self.lambda_param_tir_types
-                .insert(param.name.clone(), tir_ty.clone());
             let param_ty = self.convert_tir_ty_for_runtime(tir_ty);
             sig_param_types.push(sig_template(self, tir_ty));
             sig_display_param_types.push(tir_ty.render_with(&self.display_viewpoint()));
@@ -5558,7 +4675,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 throws_type,
             });
         });
-        self.lambda_param_tir_types = saved_lambda_param_tir_types;
         self.builder.assign(dest, closure?);
         Ok(())
     }
@@ -5736,12 +4852,8 @@ impl<'db> LoweringContext<'_, 'db> {
     fn external_callee(&self, callee: AstExprId) -> Option<ExternFunctionLoc<'db>> {
         match &self.body.exprs[callee] {
             AstExpr::Path(segments) if segments.len() >= 2 => self
-                .tir_path_final_resolution(callee)
-                .and_then(|res| resolution_external_function(self.db, res))
-                .or_else(|| {
-                    self.tir_resolution(callee)
-                        .and_then(|res| resolution_external_function(self.db, res))
-                }),
+                .tir_resolution(callee)
+                .and_then(|res| resolution_external_function(self.db, res)),
             AstExpr::MemberAccess { .. } => self
                 .tir_resolution(callee)
                 .and_then(|res| resolution_external_function(self.db, res)),
@@ -6895,113 +6007,24 @@ impl LoweringContext<'_, '_> {
 // ─── Literal helper ───────────────────────────────────────────────────────────
 
 impl<'db> LoweringContext<'_, 'db> {
-    /// The delegation target of `default.<member>` at `expr_id` inside an
-    /// `implements I { .. }` block: `I`'s default body named `member`, with
-    /// the frame it runs in - `[Self ++ interface generics]`, exactly as the
-    /// runtime seeds an adopted default (the frame law on `MethodImpl` in
-    /// `bex_vm_types`; also `enclosing_generic_params`), expressed over the
-    /// enclosing impl's generic params. `Self` is the enclosing
-    /// implements-block's subject, statically known here. Associated types
-    /// are not frame slots: the default body's `Self.X` projection templates
-    /// reduce through the impl's rule bindings at realization, so a short or
-    /// shifted frame would only misresolve `Self` and the interface params.
-    ///
-    /// `None` when `member` names no DEFAULT-BODIED method of a source
-    /// interface target, mirroring TIR's `default_member`: a declared FIELD
-    /// (possibly function-typed) and a bodyless required method have no
-    /// default body to reference, so the caller falls through to the view
-    /// road, which reads `default.<member>` as `self` viewed at the declaring
-    /// interface, instead of dropping the expression with its destination
-    /// unassigned.
-    fn default_delegation(
-        &mut self,
-        expr_id: AstExprId,
-        member: &Name,
-    ) -> Lowered<Option<(FunctionLoc<'db>, Vec<Tir2Ty>)>> {
-        let Some(target) = self.implements_block_iface_target() else {
-            return Ok(None);
-        };
-        if !matches!(
-            target.type_refs[target.target].kind,
-            baml_compiler2_hir::type_ref::TypeRefKind::Path { .. }
-        ) {
-            return Ok(None);
-        }
-        let current_pkg = baml_compiler2_hir::file_package::file_package(self.db, self.file);
-        let pkg_items = package_items(self.db, current_pkg.root);
-        let Some(iface_loc) = resolve_ref_to_interface_loc(
-            self.db,
-            &target.type_refs,
-            target.target,
-            pkg_items,
-            &current_pkg.namespace_path,
-        ) else {
-            return Ok(None);
-        };
-        let Some(default_loc) = baml_compiler2_hir::item_data::interface_data(self.db, iface_loc)
-            .methods
-            .iter()
-            .copied()
-            .find(|&loc| {
-                baml_compiler2_hir::item_data::function_data(self.db, loc).name == *member
-                    && baml_compiler2_hir::item_data::function_has_body(self.db, loc)
-            })
-        else {
-            return Ok(None);
-        };
-        let generic_params = self.enclosing_generic_params();
-        let generic_param_bounds = self.enclosing_generic_param_bounds();
-        // `implements_block_iface_target` gated entry, and a recorded target
-        // pairs with a Class / Impl owner by construction (both are written
-        // by the same HIR builder call).
-        let self_subject = self.implements_subject_tir_ty().ok_or_else(|| {
-            self.internal_error(
-                "`default.<member>` outside an implements-block method",
-                expr_id,
-            )
-        })?;
-        // The target lowered whole (as the constraint head it is - written
-        // pins only): its generic args.
-        let iface_args = match lower_ref_in_scope_at(
-            self.db,
-            &target.type_refs,
-            target.target,
-            pkg_items,
-            &current_pkg.namespace_path,
-            &generic_params,
-            &generic_param_bounds,
-            None,
-            baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-        ) {
-            Tir2Ty::Interface(_, args, _) => args.into_vec(),
-            // A target that names no interface is refused by the check, so a
-            // checked world never lowers one.
-            _ => {
-                return Err(self.internal_error(
-                    "an implements block's target lowered to no interface",
-                    expr_id,
-                ));
-            }
-        };
-        let mut frame = Vec::with_capacity(1 + iface_args.len());
-        frame.push(self_subject);
-        frame.extend(iface_args);
-        Ok(Some((default_loc, frame)))
-    }
-
-    /// Whether `segments` is rooted at the BEP-044 `default` receiver keyword:
-    /// the first segment spells it, no local of that name shadows it, and the
-    /// checker did not resolve the path to a declared value. The last matters
-    /// because lowering reads a qualified path by its bare name
+    /// The value a path rooted at the BEP-044 `default` receiver keyword reads
+    /// its member off: the enclosing method's `self`. `None` for any other
+    /// root: one that does not spell the keyword, that a local of that name
+    /// shadows, or that the checker resolved to a declared value. The last
+    /// matters because lowering reads a qualified path by its bare name
     /// (`with_bare_value_bases`), so `root.default.m()` and `E.default.m()`
     /// arrive here spelled `default.m()`. See
     /// [`baml_compiler2_ast::DEFAULT_RECEIVER_KEYWORD`].
-    fn is_default_receiver_root(&self, expr_id: AstExprId, segments: &[Name]) -> bool {
-        segments
-            .first()
-            .is_some_and(|s| s.as_str() == baml_compiler2_ast::DEFAULT_RECEIVER_KEYWORD)
-            && self.tir_declared_base(expr_id).is_none()
-            && self.binding_id_for_path(expr_id, &segments[0]).is_none()
+    fn default_receiver(&self, expr_id: AstExprId, root: &Name) -> Lowered<Option<Local>> {
+        if root.as_str() != baml_compiler2_ast::DEFAULT_RECEIVER_KEYWORD
+            || self.tir_declared_base(expr_id).is_some()
+            || self.binding_id_for_path(expr_id, root).is_some()
+        {
+            return Ok(None);
+        }
+        self.self_local().map(Some).ok_or_else(|| {
+            self.internal_error("`default.<member>` outside a method with `self`", expr_id)
+        })
     }
 }
 
@@ -7014,64 +6037,26 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// to the roads after it. The final member's resolution decides the
     /// shape: a method or free item makes the path a callee reference, a
     /// field a pure field chain (for `user.profile.items.slice` the ladder is
-    /// `[Field{profile}, Field{items}, Method{slice}]`). A resolution from
-    /// the value-rooted `ladder` also refuses a `self`-less method reached
-    /// through a value, which TIR rejects.
+    /// `[Field{profile}, Field{items}, Method{slice}]`).
     fn lower_resolved_path_value(
         &mut self,
         expr_id: AstExprId,
         segments: &[Name],
         resolution: &crate::inference_provider::MemberResolution<'db>,
-        ladder: bool,
         dest: &Place,
     ) -> Lowered<bool> {
         use crate::inference_provider::MemberResolution;
         match resolution {
+            // Bound method reference: lower the receiver and bind the method
+            // to it.
             MemberResolution::Method {
-                callee: callee @ (MethodCallee::Inherent(_) | MethodCallee::Concrete { .. }),
+                callee,
                 receiver: Receiver::Bound,
             } => {
-                // A `self`-less method referenced through a receiver
-                // (`let m = f.make`) has nothing to bind — currying the
-                // receiver would smuggle it into the first REAL parameter —
-                // and a bare function constant would run a generic class's
-                // method with an EMPTY frame.
-                let takes_self = ladder.then(|| self.callee_takes_self(callee)).transpose()?;
-                if resolution.callable(self.db).is_none() {
-                    return Ok(false);
-                }
-                if takes_self == Some(false) {
-                    return Err(self.internal_error(
-                        "static method reached through a value receiver",
-                        expr_id,
-                    ));
-                }
-                // Bound method reference: lower the receiver and emit
-                // MakeBoundMethod.
                 let receiver_op =
                     self.path_receiver_operand(expr_id, &segments[..segments.len() - 1])?;
                 self.assign_bound_method_value(expr_id, dest.clone(), callee, receiver_op)?;
                 Ok(true)
-            }
-            // A *value-rooted* interface-method reference (`let f = x.eq`)
-            // captures the receiver and binds its impl at runtime — the
-            // virtual-bound road after this, keyed on the RECORDED receiver
-            // (a local, a capture, or a top-level `let` root alike); a bare
-            // function constant would name an interface-keyed global that
-            // (for a required method) does not exist. A `self`-LESS member
-            // has no receiver to bind: it resolves type-keyed on the
-            // receiver's static type instead.
-            MemberResolution::Method {
-                callee: callee @ MethodCallee::Virtual { .. },
-                receiver: Receiver::Bound,
-            } => {
-                if ladder && !self.callee_takes_self(callee)? {
-                    return Err(self.internal_error(
-                        "static method reached through a value receiver",
-                        expr_id,
-                    ));
-                }
-                Ok(false)
             }
             // A TYPE-rooted interface-item reference (`let f = Widget.make`,
             // `sort_by(Comparable.compare)`, a served package's
@@ -7107,9 +6092,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.lower_multi_segment_path_as_field_chain(expr_id, segments, dest.clone())?;
                 Ok(true)
             }
-            // Read by the roads after this (a virtual field read on an
-            // existential falls through to the general member-access
-            // lowering).
+            // Read by the roads after this.
             MemberResolution::Variant { .. } | MemberResolution::InterfaceVirtualField { .. } => {
                 Ok(false)
             }
@@ -7124,116 +6107,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> Lowered<()> {
         // Multi-segment paths (e.g. baml.http.fetch, self.field, obj.method) — check TIR resolution first
         if segments.len() > 1 {
-            // A value-rooted ladder takes priority over the flat resolution
-            // map: the checker records a local-rooted path's members in the
-            // ladder and only package-rooted paths in the flat map (set by
-            // `infer_multi_segment_path` for paths like `baml.fs.open`).
-            if let Some(resolution) = self.tir_path_final_resolution(expr_id).cloned()
-                && self.lower_resolved_path_value(expr_id, segments, &resolution, true, &dest)?
-            {
-                return Ok(());
-            }
             if let Some(resolution) = self.tir_resolution(expr_id).cloned()
-                && self.lower_resolved_path_value(expr_id, segments, &resolution, false, &dest)?
+                && self.lower_resolved_path_value(expr_id, segments, &resolution, &dest)?
             {
                 return Ok(());
             }
-            // An interface method referenced as a *value* on a generic- or
-            // interface-typed receiver (`let f = x.eq`): no single concrete method
-            // exists statically, so bind the receiver's impl method by its runtime
-            // type at bind time — the value analogue of `lower_call`'s virtual
-            // dispatch. The declaring interface is resolved *before* lowering the
-            // receiver so a field access (no such method) falls through without
-            // lowering the prefix twice.
-            //
-            // Unlike the direct-call path this does not strip a trailing
-            // type-qualifier segment (`x.Iface.method`): a qualified method
-            // *reference* resolves through TIR's `member_resolutions` / flat
-            // `resolutions` above and returns before reaching here, so the
-            // receiver is always `segments[..len-1]`.
-            if segments.len() >= 2
-                && self.allows_interface_method_dispatch(expr_id)
-                && let Some(recv_root) = self.path_receiver_root(expr_id, &segments[0])?
-            {
-                let method_name = segments.last().unwrap().clone();
-                let recv_seg_idx = if segments.len() == 2 {
-                    0
-                } else {
-                    segments.len() - 2
-                };
-                let recv_tir_ty = self.tir_path_segment_type(expr_id, recv_seg_idx).cloned();
-                if let Some(view) = self
-                    .tir_path_final_resolution(expr_id)
-                    .and_then(Self::virtual_method_view_of)
-                    .or_else(|| {
-                        recv_tir_ty.as_ref().and_then(|ty| {
-                            self.interface_dispatch_target_for_member(ty, &method_name)
-                        })
-                    })
-                    .or_else(|| {
-                        recv_tir_ty
-                            .as_ref()
-                            .and_then(|ty| self.dispatch_target_for_concrete(ty, &method_name))
-                    })
-                    && self.mir_interface_declares_method(&view.0, &method_name)
-                {
-                    let receiver_segments = &segments[..segments.len() - 1];
-                    let recv_local =
-                        self.lower_path_receiver_to_local(expr_id, receiver_segments, recv_root)?;
-                    self.emit_virtual_bound_method(expr_id, recv_local, &view, &method_name, dest)?;
-                    return Ok(());
-                }
-            }
-            // BEP-044: `default.<method>` as a value - the interface's default
-            // body bound to `self`, over the frame an adopted default runs in
-            // (what `default.<method>(..)` calls with), never the override.
-            if segments.len() == 2
-                && self.is_default_receiver_root(expr_id, segments)
-                && let Some((default_loc, frame_tys)) =
-                    self.default_delegation(expr_id, &segments[1])?
-            {
-                let Some(self_local) = self.self_local() else {
-                    return Err(self.internal_error(
-                        "`default.<method>` as a value outside a method with `self`",
-                        expr_id,
-                    ));
-                };
-                let generic_params = self.enclosing_generic_params();
-                let mut type_arg_templates: Vec<TyTemplate> = frame_tys
-                    .iter()
-                    .map(|ty| self.ty_to_template(ty, &generic_params))
-                    .collect();
-                // A generic default method's own arguments follow the frame,
-                // as a bound inherent method's follow the receiver's.
-                type_arg_templates.extend(
-                    self.inferred_value_type_arg_templates(expr_id, DeclRef::Source(default_loc))?
-                        .unwrap_or_default(),
-                );
-                let bcu_templates = type_arg_templates
-                    .iter()
-                    .map(|t| self.intern_template(t))
-                    .collect();
-                let default_func_id = self.interner.intern_func(DeclRef::Source(default_loc));
-                self.builder.assign(
-                    dest,
-                    Rvalue::MakeBoundMethod {
-                        func: default_func_id,
-                        receiver: Operand::Copy(self.value_place(self_local)),
-                        frame: crate::BoundFrame::Explicit(bcu_templates),
-                    },
-                );
-                return Ok(());
-            }
-            if self
-                .binding_id_for_path(expr_id, &segments[0])
-                .is_some()
-                // BEP-044 wf3 #4: `default.<field>` as a value — the field-chain
-                // lowerer maps the `default` root to `self`-viewed-as-interface.
-                // (The `default.method(...)` call form is intercepted earlier in
-                // `lower_call`, and the method VALUE form just above, so this
-                // only catches the field form.)
-                || self.is_default_receiver_root(expr_id, segments)
-            {
+            // Members read off a value.
+            if self.tir_path(expr_id).is_some() {
                 self.lower_multi_segment_path_as_field_chain(expr_id, segments, dest)?;
                 return Ok(());
             }
@@ -7344,15 +6224,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             // every reader sees.
             let ty = self.local_decl_ty(root_local);
             Ok(Some((Place::Local(root_local), ty)))
-        } else if self.is_default_receiver_root(expr_id, segments)
-            && let Some(self_local) = self.self_local()
-        {
-            // BEP-044 wf3 #4: `default.<field>` denotes the enclosing `self`
-            // viewed at the declaring interface. TIR typed the root as
-            // `RuntimeTy::Interface`, so reuse that and let the
-            // interface-prefix routing resolve the field view (same path as
-            // `self.upcast<I>().field`). Without this the `default` root is
-            // not a local -> null -> `string + null` VM crash.
+        } else if let Some(self_local) = self.default_receiver(expr_id, &segments[0])? {
             let place = self.value_place(self_local);
             let ty = self
                 .path_base_ty(expr_id)
@@ -7365,9 +6237,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// Lower a multi-segment `Path` expression (`a.b.c`) as chained field projections.
     ///
-    /// The first segment is resolved as a local variable; subsequent segments are
-    /// projected as class slots (the declaration's layout, by identity) or map
-    /// keys (fallback).
+    /// The first segment is resolved as a value; each one after it is read off the
+    /// one before by [`Self::read_path_member`].
     fn lower_multi_segment_path_as_field_chain(
         &mut self,
         expr_id: AstExprId,
@@ -7381,121 +6252,138 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(());
         };
 
-        let mut skip_next_segment = false;
-        for (offset, seg) in segments[1..].iter().enumerate() {
-            if skip_next_segment {
-                skip_next_segment = false;
-                continue;
-            }
-            let seg_idx = offset + 1;
-            let is_last = seg_idx + 1 == segments.len();
-            let interface_prefix =
-                self.interface_receiver_for_path_prefix(expr_id, seg_idx - 1, seg);
-            if let Some((tn, class_type_args)) =
-                self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
-            {
-                let class = self.class_ref_of(&tn)?;
-                // The slot carries the receiver's class type-args substituted
-                // into the declared field type, so chained access through
-                // generic positions (`b.value.name` where `b: Box<User>`)
-                // produces `RuntimeTy::Class(User, ...)` rather than the erased
-                // runtime metadata. Without this, the next iteration falls
-                // through to the dynamic map-key path below and the VM hits
-                // `expected Map, got Instance`.
-                if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
-                    if is_last {
-                        current_place = Place::Field {
-                            base: Box::new(current_place),
-                            field: slot.index,
-                        };
-                        current_ty = slot.ty;
-                    } else {
-                        let read_ty = self.path_segment_ty(expr_id, seg_idx);
-                        (current_place, current_ty) =
-                            self.project_field_slot(current_place, &slot, read_ty);
-                    }
-                    continue;
-                }
-                if !is_last {
-                    let qualified = Name::new(format!("{}.{}", seg, segments[seg_idx + 1]));
-                    if let Some(slot) = self.class_field_slot(class, &qualified, &class_type_args) {
-                        current_place = Place::Field {
-                            base: Box::new(current_place),
-                            field: slot.index,
-                        };
-                        current_ty = slot.ty;
-                        skip_next_segment = true;
-                        continue;
-                    }
-                }
-            }
-
-            let target_ty = self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
-                self.internal_error("the checker recorded no type for a path segment", expr_id)
-            })?;
-            let target_place = if is_last {
-                dest.clone()
-            } else {
-                Place::local(self.checked_temp(target_ty.clone()))
-            };
-            let base_local =
-                self.operand_to_local(Operand::Copy(current_place.clone()), current_ty.clone());
-            if let Some((iface_tn, iface_type_args, iface_assoc)) = interface_prefix
-                && self.try_lower_interface_field_access(
-                    base_local,
-                    &iface_tn,
-                    &iface_type_args,
-                    &iface_assoc,
-                    seg,
-                    &target_place,
-                )
-            {
-                if is_last {
-                    return Ok(());
-                }
-                current_place = target_place;
-                current_ty = target_ty;
-                continue;
-            }
-            if let RuntimeTy::Interface(tn, _, _) = &current_ty {
-                // An interface-typed prefix with no recorded or derived view:
-                // an access TIR rejected. Loud, like the expression road.
-                return Err(self.internal_error(
-                    &format!(
-                        "MIR failed to resolve field access \
-                         .{seg} against interface '{}': TIR recorded no virtual-field \
-                         view for it",
-                        tn.name(),
-                    ),
-                    expr_id,
-                ));
-            }
-            // Dynamic map key fallback
-            let key_local = self.temp(RuntimeTy::String);
-            self.assign_constant(Place::local(key_local), Constant::String(seg.to_string()));
-            self.emit_map_call(
-                Operand::Copy(current_place),
-                Operand::Copy(Place::local(key_local)),
-                IndexAccess::Read(target_place.clone()),
+        let last = segments.len() - 1;
+        for seg_idx in 1..last {
+            (current_place, current_ty) = self.read_path_member(
+                expr_id,
+                seg_idx,
+                &segments[seg_idx],
+                (current_place, current_ty),
+                None,
             )?;
-            if is_last {
-                return Ok(());
+        }
+        self.read_path_member(
+            expr_id,
+            last,
+            &segments[last],
+            (current_place, current_ty),
+            Some(dest),
+        )?;
+        Ok(())
+    }
+
+    /// Read member `seg` of `base`, segment `seg_idx` of the path `expr_id`:
+    /// into `dest`, or, for a member the path goes on past, to a place the next
+    /// one is read from, returned with its type.
+    ///
+    /// What the checker resolved the segment to decides the read: a slot of a
+    /// class, a field read through an interface, a method bound to `base`. A
+    /// segment it resolved to nothing is a map key.
+    fn read_path_member(
+        &mut self,
+        expr_id: AstExprId,
+        seg_idx: usize,
+        seg: &Name,
+        (base, base_ty): (Place, RuntimeTy),
+        dest: Option<Place>,
+    ) -> Lowered<(Place, RuntimeTy)> {
+        use crate::inference_provider::MemberResolution;
+        let resolution = self.tir_path_member_resolution(expr_id, seg_idx - 1);
+        // An interface's field may share its name with another one of the class
+        // it is read off (`default.f`), so the class is asked only for its own.
+        if !matches!(
+            resolution,
+            Some(MemberResolution::InterfaceVirtualField { .. })
+        ) && let Some(slot) = self.path_class_slot(expr_id, seg_idx, seg, &base_ty)?
+        {
+            let read_ty = self.path_segment_ty(expr_id, seg_idx);
+            let Some(dest) = dest else {
+                return Ok(self.project_field_slot(base, &slot, read_ty));
+            };
+            let place = Place::Field {
+                base: Box::new(base),
+                field: slot.index,
+            };
+            match read_ty {
+                Some(read_ty) => self.read_at(place, &read_ty, dest.clone()),
+                None => self.assign_operand(dest.clone(), Operand::Copy(place)),
             }
-            current_place = target_place;
-            current_ty = target_ty;
+            return Ok((dest, slot.ty));
         }
 
-        // The chain's last segment read at the checker's type for it (the
-        // segments may be a method call's receiver, a prefix of the path).
-        let read_ty = match segments.len() {
-            1 => self.path_base_ty(expr_id),
-            len => self.path_segment_ty(expr_id, len - 1),
+        let ty = self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
+            self.internal_error("the checker recorded no type for a path segment", expr_id)
+        })?;
+        let dest = match dest {
+            Some(dest) => dest,
+            None => Place::local(self.checked_temp(ty.clone())),
         };
-        match read_ty {
-            Some(read_ty) => self.read_at(current_place, &read_ty, dest),
-            None => self.assign_operand(dest, Operand::Copy(current_place)),
+        if let Some(MemberResolution::Method { callee, .. }) = resolution {
+            // A method read as a value on the way (`d.speak.to_string()`).
+            self.assign_bound_method_value(expr_id, dest.clone(), callee, Operand::Copy(base))?;
+            return Ok((dest, ty));
         }
-        Ok(())
+        if let Some(((iface_tn, iface_type_args, iface_assoc), _)) =
+            resolution.and_then(Self::virtual_field_view_of)
+        {
+            let base_local = self.operand_to_local(Operand::Copy(base), base_ty);
+            if self.try_lower_interface_field_access(
+                base_local,
+                &iface_tn,
+                &iface_type_args,
+                &iface_assoc,
+                seg,
+                &dest,
+            ) {
+                return Ok((dest, ty));
+            }
+            return Err(self.internal_error(
+                &format!("the interface a field `{seg}` was resolved through declares none"),
+                expr_id,
+            ));
+        }
+        if let RuntimeTy::Interface(tn, _, _) = &base_ty {
+            // An access TIR rejected. Loud, like the expression road.
+            return Err(self.internal_error(
+                &format!(
+                    "MIR failed to resolve field access .{seg} against interface '{}': TIR \
+                     recorded no virtual-field view for it",
+                    tn.name(),
+                ),
+                expr_id,
+            ));
+        }
+        // Dynamic map key fallback
+        let key_local = self.temp(RuntimeTy::String);
+        self.assign_constant(Place::local(key_local), Constant::String(seg.to_string()));
+        self.emit_map_call(
+            Operand::Copy(base),
+            Operand::Copy(Place::local(key_local)),
+            IndexAccess::Read(dest.clone()),
+        )?;
+        Ok((dest, ty))
+    }
+
+    /// The slot of the class the path `expr_id` holds before segment `seg_idx`
+    /// that `seg` names; `None` when it holds no class, or one without such a
+    /// field. The slot's type carries the receiver's class arguments
+    /// substituted into the declared field type, so access chained through a
+    /// generic position (`b.value.name` where `b: Box<User>`) goes on from
+    /// `User` rather than from erased runtime metadata.
+    fn path_class_slot(
+        &self,
+        expr_id: AstExprId,
+        seg_idx: usize,
+        seg: &Name,
+        base_ty: &RuntimeTy,
+    ) -> Lowered<Option<FieldSlot>> {
+        let Some((tn, class_type_args)) =
+            self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, base_ty)
+        else {
+            return Ok(None);
+        };
+        let class = self.class_ref_of(&tn)?;
+        Ok(self.class_field_slot(class, seg, &class_type_args))
     }
 
     /// The enum variant value TIR typed `expr_id` as, if it typed it as one.
@@ -9051,19 +7939,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(LoweredCallee::Value(self.lower_to_operand(callee)?))
     }
 
-    /// The callee a call names: `resolution`'s callable as a function
-    /// constant, else what `operand` lowers.
-    fn callable_or(
-        &mut self,
-        resolution: Option<&crate::inference_provider::MemberResolution<'db>>,
-        operand: impl FnOnce(&mut Self) -> Lowered<LoweredCallee<'db>>,
-    ) -> Lowered<LoweredCallee<'db>> {
-        match resolution.and_then(|r| r.callable(self.db)) {
-            Some(item) => Ok(LoweredCallee::Direct(item)),
-            None => operand(self),
-        }
-    }
-
     fn lower_call_with_callee(
         &mut self,
         expr_id: AstExprId,
@@ -9079,210 +7954,9 @@ impl<'db> LoweringContext<'_, 'db> {
         if self.try_lower_interface_item_call(expr_id, callee, args, &dest)? {
             return Ok(());
         }
-        if let AstExpr::MemberAccess { base, member } = callee_expr
-            && self.allows_interface_method_dispatch(callee)
-        {
-            let member_name = member.clone();
-            let base_id = *base;
-            // BEP-044: interface-typed receiver — dispatch by type tag over
-            // the registered implementor set. Each arm emits a static call
-            // to that implementor's method.
-            if self.try_lower_interface_dispatch(
-                expr_id,
-                callee,
-                base_id,
-                &member_name,
-                args,
-                &dest,
-            )? {
-                return Ok(());
-            }
-        }
-        // BEP-044: `default.<method>(...)` inside an `implements I { ... }`
-        // block emits a static call to `I`'s default function, with the
-        // class's `self` forwarded as the receiver. No type-tag switch —
-        // the override is being deliberately bypassed.
-        if let AstExpr::Path(segments) = callee_expr
-            && segments.len() == 2
-            && self.is_default_receiver_root(callee, segments)
-            && let Some((default_loc, frame_tys)) =
-                self.default_delegation(expr_id, &segments[1])?
-        {
-            let default_id = self.interner.intern_func(DeclRef::Source(default_loc));
-            let callee_op = Operand::Constant(Constant::Function(default_id));
-            let Some(self_local) = self.self_local() else {
-                return Err(self.internal_error(
-                    "`default.<method>(..)` outside a method with `self`",
-                    expr_id,
-                ));
-            };
-            // The frame is the adopted default's `[Self ++ interface args]`
-            // followed by a generic default method's own arguments, written
-            // or inferred, as at any call.
-            let mut all_args = self.emit_frame_type_arg_ops(&frame_tys);
-            all_args.extend(self.lower_call_type_args(expr_id, None));
-            let ntypeargs = all_args.len();
-            all_args.push(Operand::Copy(self.value_place(self_local)));
-            all_args.extend(self.lower_call_arg_operands(expr_id, args)?);
-            let argument_layout = self.call_argument_layout(expr_id, all_args.len() - ntypeargs)?;
-            let target = self.builder.create_block();
-            self.emit_call(
-                callee_op,
-                all_args,
-                ntypeargs,
-                argument_layout,
-                self.call_trace_arg(expr_id).is_some(),
-                dest,
-                target,
-            )?;
-            self.builder.set_current_block(target);
+        if self.try_lower_interface_dispatch(expr_id, callee, callee_expr, args, &dest)? {
             return Ok(());
         }
-        // BEP-044: intercept Path forms whose final segment is a method
-        // call on an interface-typed receiver.
-        //
-        //   `<value>.<method>()` (2 segments) - receiver inferred interface
-        //   `<value>.<field>.<method>()` (3+ segments) - field chain whose
-        //   prefix is interface-typed
-        if let AstExpr::Path(segments) = callee_expr {
-            // Any path of length ≥ 2 may end in a method call whose
-            // receiver is interface-typed. The receiver type is recorded
-            // by TIR at the segment just before the method name (or, for
-            // a 2-segment path, is the root binding's declared type).
-            //
-            // The segment just before the method name may be a real field
-            // access (`r.a.b.c.d.e.speak()`) whose static type is an interface.
-            // A top-level `let` is a global, so it has no local of its own;
-            // load it into one. Container and interface dispatch both start
-            // here, which is why `v.length()` on such a binding never reached
-            // a receiver at all while `v[0]` and `v.field` did.
-            //
-            // When this block declines the call, the load it emitted is a dead
-            // store and the road below loads the global again. Both reads are
-            // pure and cheap (a constant global fetch into a temp), so this is
-            // left alone rather than memoized: caching the local per
-            // (expr, name) would have to prove the first load dominates the
-            // second use, and these can land in different blocks.
-            if segments.len() >= 2
-                && self.allows_interface_method_dispatch(callee)
-                && let Some(recv_root) = self.path_receiver_root(callee, &segments[0])?
-            {
-                let method_name = segments.last().unwrap().clone();
-                let prefix_idx = segments.len() - 2;
-                let recv_seg_idx = if segments.len() == 2 { 0 } else { prefix_idx };
-                let recv_tir_ty = self
-                    .tir_path_segment_type(callee, recv_seg_idx)
-                    .cloned()
-                    .or_else(|| {
-                        if segments.len() == 2
-                            && segments[0].as_str() == "self"
-                            && let Some(self_param) = self
-                                .enclosing_generic_params()
-                                .into_iter()
-                                .find(|param| param.as_str() == "Self")
-                            && self.facts.bounds().contains_key(&self_param)
-                        {
-                            Some(Tir2Ty::TypeVar(self_param))
-                        } else {
-                            None
-                        }
-                    })
-                    // A lambda-parameter receiver (`(a: T) -> a.compare(b)`) has
-                    // no `path_segment_types` entry; recover its declared type so
-                    // a method on its (bounded) type variable dispatches.
-                    .or_else(|| {
-                        if segments.len() == 2 {
-                            self.lambda_param_tir_types.get(&segments[0]).cloned()
-                        } else {
-                            None
-                        }
-                    })
-                    // A bounded-type-var function parameter receiver (`a.lt(b)`
-                    // with `a: T extends Compare`) likewise has no recorded
-                    // segment type; its declared type keeps `T` as a `TypeVar`,
-                    // so the dispatch below routes it to a virtual call.
-                    .or_else(|| {
-                        if segments.len() == 2 {
-                            self.binding_id_for_path(callee, &segments[0])
-                                .and_then(|bid| {
-                                    self.source_param_tir_ty_for_binding(&segments[0], bid)
-                                })
-                        } else {
-                            None
-                        }
-                    });
-                let iface_dispatch_opt: Option<InterfaceTypeView> = if let Some(view) = self
-                    .tir_path_final_resolution(callee)
-                    .and_then(Self::virtual_method_view_of)
-                {
-                    Some(view)
-                } else if segments.len() == 2 {
-                    self.source_param_interface_view_for_name_at(callee, &segments[0], &method_name)
-                        .or_else(|| {
-                            recv_tir_ty.as_ref().and_then(|ty| {
-                                self.interface_dispatch_target_for_member(ty, &method_name)
-                            })
-                        })
-                } else {
-                    recv_tir_ty
-                        .as_ref()
-                        .and_then(|ty| self.interface_dispatch_target_for_member(ty, &method_name))
-                }
-                // Concrete receiver whose method comes from an impl (blanket,
-                // out-of-body, or in-body) — the providing interface, resolved
-                // through the canonical L1 substrate.
-                .or_else(|| {
-                    recv_tir_ty
-                        .as_ref()
-                        .and_then(|ty| self.dispatch_target_for_concrete(ty, &method_name))
-                });
-                if let Some(view) = iface_dispatch_opt
-                    // A `self`-less method has no receiver to dispatch on —
-                    // fall through to the static roads.
-                    && self
-                        .interface_ref_of_type_name(&view.0)
-                        .and_then(|interface| self.interface_method_shape(interface, &method_name))
-                        .is_none_or(|shape| shape.takes_self)
-                    // The interface to key on, or a decline — a declared FIELD
-                    // is not dispatchable, and `self.<field>(..)` inside a
-                    // default body spells a PATH, so it lands here rather than
-                    // on the member-access road.
-                    && let Some((decl_tn, decl_args, decl_assoc)) =
-                        self.dispatch_view_for_call(&view, &method_name)
-                {
-                    // Decide how many leading segments form the receiver
-                    // value (the rest are type qualifiers).
-                    let prefix_is_qualifier = segments.len() >= 3
-                        && segments[prefix_idx].as_str() == view.0.name().as_str();
-                    let receiver_segments_end = if prefix_is_qualifier {
-                        prefix_idx
-                    } else {
-                        segments.len() - 1
-                    };
-                    let receiver_segments = &segments[..receiver_segments_end];
-                    let recv_local =
-                        self.lower_path_receiver_to_local(callee, receiver_segments, recv_root)?;
-                    // Every interface-mediated call dispatches open-world via a
-                    // virtual call — same routing as the member-access dispatch
-                    // site (`try_lower_interface_dispatch`); the VM resolves the
-                    // impl from the receiver's runtime concrete type (containers
-                    // included). The declaring view came from the gate above.
-                    if self.emit_virtual_call(
-                        recv_local,
-                        &decl_tn,
-                        &decl_args,
-                        &decl_assoc,
-                        &method_name,
-                        expr_id,
-                        args,
-                        &dest,
-                    )? {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-
         // Call-site-lowered concurrency primitive (`baml.spawn.__spawn`)
         // must be intercepted before lowering/interning `callee`.
         if self.check_spawn(callee) {
@@ -9300,113 +7974,43 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        // Check if callee is a method call (MemberAccess or multi-segment Path with a
-        // MemberResolution::Method/Free). Field and Variant resolutions are not callable.
-        // If the base is a real value (not a package namespace), prepend it as self.
-        let (callee_val, receiver_op): (LoweredCallee<'db>, Option<Operand>) =
-            if let AstExpr::MemberAccess { base, .. } = callee_expr {
-                let normalized = |this: &mut Self| {
-                    this.lower_normalized_callee_operand(expr_id, callee, callee_expr)
-                };
-                // Whether the base is a value the call passes as `self`, or the
-                // name of a type or package (`Label<int>.method`), which has no
-                // run-time value. `None` when the callee is no function.
-                let base_is_receiver = match self.tir_resolution(callee) {
-                    Some(MemberResolution::Method { receiver, .. }) => Some(match receiver {
-                        Receiver::Bound => true,
-                        Receiver::Unbound => false,
-                    }),
-                    Some(MemberResolution::Free { .. }) => Some(false),
-                    Some(
-                        MemberResolution::Field { .. }
-                        | MemberResolution::Variant { .. }
-                        | MemberResolution::InterfaceVirtualField { .. },
-                    )
-                    | None => None,
-                };
-                if let Some(base_is_receiver) = base_is_receiver {
-                    // Check if the resolved method expects a `self` receiver.
-                    // Static methods (e.g. _ParseCache._new) have no `self` param
-                    // and must not get the class reference prepended as an argument.
-                    let method_takes_self = self
-                        .tir_resolution(callee)
-                        .is_some_and(|r| self.resolution_takes_self(r, true));
-                    // Instance method call: arr.length() — prepend receiver as self.
-                    // For immediate calls, emit the callee as a plain function constant
-                    // (not MakeBoundMethod) since the receiver is passed explicitly as self.
-                    //
-                    // Otherwise a non-self method or package function reference:
-                    // e.g. Factory<int>.create(42), baml.Array.length(array),
-                    // resolved as a plain function constant using
-                    // `MemberResolution::callable` to avoid lower_member_access_with_base emitting
-                    // MakeBoundMethod (which would try to load the base type as a
-                    // runtime value). A CLASS-road `self`-less method through a
-                    // VALUE receiver (`b.build(9)` on `Box<int>`): the receiver
-                    // expression is skipped; the call plan still carries the
-                    // class arguments its static type pins, and the shared
-                    // prepend below emits them.
-                    let receiver_op = if base_is_receiver && method_takes_self {
-                        let receiver_op = self.lower_to_operand(*base)?;
-                        Some(self.null_free_receiver(callee, *base, receiver_op)?)
-                    } else {
-                        None
-                    };
-                    let resolution = self.tir_resolution(callee).cloned();
-                    (
-                        self.callable_or(resolution.as_ref(), normalized)?,
-                        receiver_op,
-                    )
-                } else {
-                    // A callable field arrives here with its `Field` resolution and
-                    // is called as the value it holds. With NO resolution, TIR
-                    // never decided what `.member` is, and calling whatever a
-                    // fallback read produces drops the receiver (B-1788).
-                    if self.tir_resolution(callee).is_none() {
-                        return Err(self.internal_error(
-                            "MIR found a method call TIR recorded no member resolution for",
-                            callee,
-                        ));
-                    }
-                    (normalized(self)?, None)
-                }
-            } else if let AstExpr::Path(segments) = callee_expr
-                && segments.len() >= 2
-                && let Some((resolution, ladder)) = self
-                    .tir_path_final_resolution(callee)
-                    .filter(|r| self.resolution_is_method_call(r))
-                    .map(|r| (r.clone(), true))
-                    .or_else(|| {
-                        self.tir_resolution(callee)
-                            .filter(|r| self.resolution_is_method_call(r))
-                            .map(|r| (r.clone(), false))
-                    })
-            {
-                // A method call spelled as a path: the value-rooted ladder
-                // first (local-rooted paths like `self.method()` or
-                // `obj.field.method()`; for `user.profile.items.slice` the
-                // ladder is [Field{profile}, Field{items}, Method{slice}]),
-                // then the flat resolutions (package-path method calls). The
-                // callee is a plain function constant (not MakeBoundMethod)
-                // since the receiver is passed explicitly as self.
-                let callee_op = self.callable_or(Some(&resolution), |this| {
-                    this.lower_callee_operand(expr_id, callee)
-                })?;
-                let receiver_op = if !ladder {
-                    self.path_receiver_root(callee, &segments[0])?
-                        .map(Operand::Copy)
-                } else if self.resolution_takes_self(&resolution, false) {
-                    // The last segment is the method; segments[0..n-1] form
-                    // the receiver.
-                    Some(self.path_receiver_operand(callee, &segments[..segments.len() - 1])?)
-                } else {
-                    // Same class-frame rule as the MemberAccess spelling: the
-                    // call plan carries the receiver's class arguments.
-                    None
-                };
-                (callee_op, receiver_op)
-            } else {
-                (self.lower_callee_operand(expr_id, callee)?, None)
-            };
+        // A method called on a value is a plain function call that passes the
+        // value as `self`: the last segment of a path, or the member of an
+        // access, is the method, and what precedes it is the receiver. Any other
+        // callee takes only the written arguments, `self` among them when it is
+        // a method reached through its type (`Array.length(xs)`).
+        let method = match self.tir_resolution(callee) {
+            Some(MemberResolution::Method {
+                callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
+                receiver: Receiver::Bound,
+            }) => Some(*func),
+            _ => None,
+        };
+        let (callee_val, receiver_op) = match (method, callee_expr) {
+            (Some(func), AstExpr::MemberAccess { base, .. }) => {
+                let receiver_op = self.lower_to_operand(*base)?;
+                let receiver_op = self.null_free_receiver(callee, *base, receiver_op)?;
+                (LoweredCallee::Direct(func), Some(receiver_op))
+            }
+            (Some(func), AstExpr::Path(segments)) => {
+                let receiver_op =
+                    self.path_receiver_operand(callee, &segments[..segments.len() - 1])?;
+                (LoweredCallee::Direct(func), Some(receiver_op))
+            }
+            // With NO resolution, TIR never decided what `.member` is, and
+            // calling whatever a fallback read produces drops the receiver
+            // (B-1788).
+            (None, AstExpr::MemberAccess { .. }) if self.tir_resolution(callee).is_none() => {
+                return Err(self.internal_error(
+                    "MIR found a method call TIR recorded no member resolution for",
+                    callee,
+                ));
+            }
+            _ => (
+                self.lower_normalized_callee_operand(expr_id, callee, callee_expr)?,
+                None,
+            ),
+        };
         let mut arg_operands: Vec<Operand> = receiver_op.into_iter().collect();
         arg_operands.extend(self.lower_call_arg_operands(expr_id, args)?);
 
@@ -9566,9 +8170,7 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     /// The source function a path callee names: a one-segment name as it
-    /// resolves in scope; a longer path by the value-rooted ladder's final
-    /// resolution (local-rooted paths like `file.read_string`), else by the
-    /// flat resolution (package paths).
+    /// resolves in scope; a longer path by what the checker resolved it to.
     fn path_callee_func_loc(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
         let AstExpr::Path(segments) = &self.body.exprs[callee] else {
             return None;
@@ -9592,12 +8194,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 _ => None,
             }
         } else {
-            self.tir_path_final_resolution(callee)
-                .and_then(|res| resolution_func_loc(res))
-                .or_else(|| {
-                    self.tir_resolution(callee)
-                        .and_then(|res| resolution_func_loc(res))
-                })
+            self.member_callee_func_loc(callee)
         }
     }
 
@@ -9796,30 +8393,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .slots()
             .map(TyTemplate::TypeArgRef)
             .collect()
-    }
-
-    /// The interface bounds of the type variables in scope for this function body, keyed by
-    /// name — the bounds analog of [`Self::enclosing_generic_params`]. Combines the function's
-    /// own + enclosing class/interface bounds (`function_in_scope_generic_param_bounds`) with
-    /// the enclosing out-of-body impl's generics' bounds (which that query does not cover), so a
-    /// `T.member` projection in a method body resolves through `T`'s declared bound instead of
-    /// erasing to `unknown`.
-    fn enclosing_generic_param_bounds(&self) -> FxHashMap<ParamTy, Vec<baml_type::Interface>> {
-        let Some(fl) = self.func_loc else {
-            return FxHashMap::default();
-        };
-        // hir_ty's one declaration-bounds road: class prefix, interface
-        // Self env, free-impl generics, own params; plus the bounds of the
-        // `let type` bindings lowered so far.
-        let mut bounds = baml_compiler2_hir_ty::lower::function_generic_bounds(self.db, fl);
-        bounds.extend(
-            self.facts
-                .bounds()
-                .iter()
-                .filter(|(param, _)| param.is_scoped())
-                .map(|(param, conjunction)| (param.clone(), conjunction.clone())),
-        );
-        bounds
     }
 
     /// Emit `LoadType` temps for a list of type args seeding a callee frame,
@@ -10380,13 +8953,13 @@ impl<'db> LoweringContext<'_, 'db> {
         }))
     }
 
-    /// `dest = receiver.m` as a bound method value, for a class-inherent
-    /// method or the method a statically matched impl runs. An inherent
-    /// method's owner frame is the receiver's class arguments, which it
-    /// supplies at bind time; a matched impl's is the frame the checker
-    /// carried, which a receiver's class arguments do not express, so it is
-    /// written out. The reference's inferred own type arguments, when it has
-    /// any, follow the owner frame.
+    /// `dest = receiver.m` as a bound method value. An inherent method's owner
+    /// frame is the receiver's class arguments, which it supplies at bind time;
+    /// a matched impl's is the frame the checker carried, which a receiver's
+    /// class arguments do not express, so it is written out; a virtual slot's
+    /// is that of the impl its receiver's run-time type selects at bind time.
+    /// The reference's inferred own type arguments, when it has any, follow the
+    /// owner frame.
     fn assign_bound_method_value(
         &mut self,
         expr_id: AstExprId,
@@ -10415,10 +8988,9 @@ impl<'db> LoweringContext<'_, 'db> {
                 &plain_tys(frame_type_args),
                 receiver,
             ),
-            MethodCallee::Virtual { .. } => Err(self.internal_error(
-                "a virtual interface slot bound as a resolved method",
-                expr_id,
-            )),
+            MethodCallee::Virtual { .. } => {
+                self.assign_virtual_bound_method(expr_id, dest, callee, receiver)
+            }
         }
     }
 
@@ -10541,10 +9113,7 @@ impl<'db> LoweringContext<'_, 'db> {
     /// interface is declared.
     fn unbound_interface_item_callee(&self, base: AstExprId) -> Option<MethodCallee<'db>> {
         use crate::inference_provider::MemberResolution;
-        let resolution = self
-            .tir_path_final_resolution(base)
-            .or_else(|| self.tir_resolution(base))?;
-        match resolution {
+        match self.tir_resolution(base)? {
             MemberResolution::Method {
                 callee: callee @ (MethodCallee::Virtual { .. } | MethodCallee::Concrete { .. }),
                 receiver: Receiver::Unbound,
@@ -10573,15 +9142,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     }
             )
         };
-        // Multi-segment paths: static methods, qualified free fns (e.g. baml.json.decode).
-        if let Some(item) = self
-            .tir_path_final_resolution(base)
-            .filter(|r| is_fn(r))
-            .and_then(|r| r.callable(self.db))
-        {
-            return Some(item);
-        }
-        // Flat / package resolutions.
         if let Some(item) = self
             .tir_resolution(base)
             .filter(|r| is_fn(r))
@@ -11037,31 +9597,22 @@ impl<'db> LoweringContext<'_, 'db> {
                         return Ok(());
                     }
                 }
-                MemberResolution::Method { callee, receiver } => {
-                    // A member-access base is a *value*: a `self`-less method
-                    // has no receiver to bind, which TIR rejects, so this is
-                    // unreachable in a compiling program.
-                    if !self.callee_takes_self(callee)? {
-                        return Err(self.internal_error(
-                            "static method reached through a value receiver",
-                            expr_id,
-                        ));
-                    }
-                    // Bound method reference: lower receiver and emit
-                    // MakeBoundMethod. An interface method captures the
-                    // receiver and binds its impl at runtime (the
-                    // virtual-bound path below).
-                    if matches!(receiver, Receiver::Bound)
-                        && matches!(
-                            callee,
-                            MethodCallee::Inherent(_) | MethodCallee::Concrete { .. }
-                        )
-                        && resolution.callable(self.db).is_some()
-                    {
-                        let receiver_op = self.cached_or_lowered(base, cached_base)?;
-                        self.assign_bound_method_value(expr_id, dest, callee, receiver_op)?;
-                        return Ok(());
-                    }
+                // An interface item named through its type: the callable the
+                // `(Self, interface, item)` triple resolves to, `self`, if it
+                // takes one, staying an ordinary first parameter.
+                MemberResolution::Method {
+                    callee: callee @ (MethodCallee::Virtual { .. } | MethodCallee::Concrete { .. }),
+                    receiver: Receiver::Unbound,
+                } => {
+                    return self.lower_type_keyed_item_reference(expr_id, callee, dest);
+                }
+                // A method of a value, bound to it now.
+                MemberResolution::Method {
+                    callee,
+                    receiver: Receiver::Bound,
+                } => {
+                    let receiver_op = self.cached_or_lowered(base, cached_base)?;
+                    return self.assign_bound_method_value(expr_id, dest, callee, receiver_op);
                 }
                 MemberResolution::Field { .. }
                 | MemberResolution::Variant { .. }
@@ -11070,23 +9621,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     // virtual-field lowering below (a virtual field read on an existential).
                 }
             }
-        }
-
-        // An interface method referenced as a *value* on a generic- or
-        // interface-typed receiver (`let f = x.eq`): there is no single concrete
-        // method to bind statically, so bind the receiver's impl method by its
-        // runtime type at bind time — the value analogue of the virtual call. The
-        // declaring interface is resolved *before* lowering the receiver so a
-        // field access (no such method) falls through to the field path below
-        // without evaluating the receiver expression twice.
-        if let Some(view) = self.dispatch_target_for_member_access(expr_id, base, field)?
-            && self.mir_interface_declares_method(&view.0, field)
-        {
-            let recv_op = self.cached_or_lowered(base, cached_base)?;
-            let recv_local = self.checked_temp(self.receiver_ty(expr_id, base)?);
-            self.assign_operand(Place::local(recv_local), recv_op);
-            self.emit_virtual_bound_method(expr_id, recv_local, &view, field, dest)?;
-            return Ok(());
         }
 
         // Check if TIR resolved this to an enum variant (e.g. baml.HttpMethod.Get via package path)
@@ -11124,28 +9658,13 @@ impl<'db> LoweringContext<'_, 'db> {
                 }),
             );
         } else {
-            // TIR's own resolution first — it names the interface the access was
-            // *checked* through, including the shared interface of a union receiver,
-            // which no inspection of the receiver's type can recover.
-            let handled_interface_field = if let Some(((tn, args, assoc), _index)) =
-                self.tir_virtual_field_view(expr_id)
-            {
-                self.try_lower_interface_field_access(base_local, &tn, &args, &assoc, field, &dest)
-            } else {
-                // Fallback for receivers TIR recorded no virtual-field resolution
-                // for. `field` selects among a bounded type variable's bound
-                // conjunction, where the field may come from any conjunct.
-                self.interface_receiver_for_field_access(base, field)?
-                    .is_some_and(|(iface_tn, iface_type_args, iface_assoc)| {
-                        self.try_lower_interface_field_access(
-                            base_local,
-                            &iface_tn,
-                            &iface_type_args,
-                            &iface_assoc,
-                            field,
-                            &dest,
-                        )
-                    })
+            // The recorded view names the interface the access was *checked*
+            // through, including the shared interface of a union receiver, which
+            // no inspection of the receiver's type can recover.
+            let handled_interface_field = match self.tir_virtual_field_view(expr_id) {
+                Some(((tn, args, assoc), _index)) => self
+                    .try_lower_interface_field_access(base_local, &tn, &args, &assoc, field, &dest),
+                None => false,
             };
             if handled_interface_field {
                 return Ok(());
@@ -11188,53 +9707,6 @@ impl<'db> LoweringContext<'_, 'db> {
             ));
         }
         Ok(())
-    }
-
-    /// The interface view a field access on `base` dispatches through when
-    /// TIR recorded no virtual-field resolution for the access itself:
-    /// the receiver-typed derivation (`interface_dispatch_target_for_expr_member`
-    /// — a written qualifier, a `Self`/bound-conjunction receiver, a
-    /// `default.<field>` root). There is no third rung: guessing a view from
-    /// the receiver's ERASED runtime type was never faithful (it dropped the
-    /// arguments the type carries) and, for a generic interface, fabricated
-    /// the arity-0 reference `interface_instantiation` rejects. A receiver
-    /// with no view here is an access TIR rejected; the caller fails loud.
-    fn interface_receiver_for_field_access(
-        &self,
-        base: AstExprId,
-        field: &Name,
-    ) -> Lowered<Option<InterfaceTypeView>> {
-        self.interface_dispatch_target_for_expr_member(base, field)
-    }
-
-    /// The interface view the ladder segment after `prefix_idx` reads
-    /// `member` through. TIR's RECORDED resolution for that segment comes
-    /// first — it names the interface the access was checked against,
-    /// including a union prefix's shared interface, which no derivation from
-    /// the prefix's type can recover — then the receiver-typed derivation
-    /// off the prefix segment's (or root's) type. No erased-`RuntimeTy`
-    /// guess: see [`Self::interface_receiver_for_field_access`].
-    fn interface_receiver_for_path_prefix(
-        &self,
-        expr_id: AstExprId,
-        prefix_idx: usize,
-        member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        if let Some((view, _)) = self.tir_path_segment_virtual_field_view(expr_id, prefix_idx + 1) {
-            return Some(view);
-        }
-        if let Some(target) = self
-            .tir_path_segment_type(expr_id, prefix_idx)
-            .and_then(|ty| self.interface_dispatch_target_for_member(ty, member))
-        {
-            return Some(target);
-        }
-        if prefix_idx == 0 {
-            return self
-                .tir_path_base_type(expr_id)
-                .and_then(|ty| self.interface_dispatch_target_for_member(ty, member));
-        }
-        None
     }
 
     /// The class the path prefix ending at `prefix_idx` denotes, with its
@@ -11979,63 +10451,48 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// BEP-044: emit a type-tag switch over the implementor set when calling
-    /// a method on an interface-typed receiver. Each arm invokes the
-    /// concrete implementor's `<class>.<method>` as a static call.
-    ///
-    /// Returns `true` when dispatch was emitted. Returns `false` (without
-    /// touching the builder) when the receiver isn't interface-typed or no
-    /// implementors are registered — the regular call lowering then runs.
+    /// Lower the call of an interface method on a value whose type names no
+    /// single implementation as a virtual call through the interface the
+    /// checker resolved the method on; `false`, with nothing emitted, for any
+    /// other callee. `callee_expr` is `callee` with its `?.` already tested.
     fn try_lower_interface_dispatch(
         &mut self,
         expr_id: AstExprId,
         callee: AstExprId,
-        base: AstExprId,
-        method: &Name,
+        callee_expr: &AstExpr,
         args: &[AstExprId],
         dest: &Place,
     ) -> Lowered<bool> {
-        // Same view the field form uses, so `x?.m()` dispatches on the non-null
-        // receiver instead of declining on the `T | null` union and falling
-        // through to a bound-method value.
-        let Some(view) = self.dispatch_target_for_member_access(callee, base, method)? else {
-            return Ok(false);
-        };
-        // A `self`-less interface method cannot dispatch on a receiver — the
-        // callee has no slot for it. An in-body impl's static resolves through
-        // the class road instead (receiver evaluated and discarded, matching
-        // inherent statics); TIR rejects the shapes with no static road. Asked
-        // of the RECEIVER's interface, before the closure walk below narrows to
-        // the declaring one.
-        if self
-            .interface_ref_of_type_name(&view.0)
-            .and_then(|interface| self.interface_method_shape(interface, method))
-            .is_some_and(|shape| !shape.takes_self)
-        {
-            return Ok(false);
-        }
-        // The shared call funnel devirtualizes a closed structural witness.
-        // Otherwise the VM resolves the impl from the runtime concrete type.
-        // `dispatch_view_for_call` supplies the declaring interface, or
-        // declines this road for a field.
-        let Some((decl_tn, decl_args, decl_assoc)) = self.dispatch_view_for_call(&view, method)
+        use crate::inference_provider::MemberResolution;
+        let Some(MemberResolution::Method {
+            callee: method,
+            receiver: Receiver::Bound,
+        }) = self.tir_resolution(callee)
         else {
             return Ok(false);
         };
-        let receiver_op = self.lower_to_operand(base)?;
-        let receiver_op = self.null_free_receiver(callee, base, receiver_op)?;
-        let receiver_ty = self.expr_ty(base)?;
-        let recv_local = self.operand_to_local(receiver_op, receiver_ty);
-        self.emit_virtual_call(
-            recv_local,
-            &decl_tn,
-            &decl_args,
-            &decl_assoc,
-            method,
-            expr_id,
-            args,
-            dest,
-        )
+        let Some((view, method)) = Self::virtual_slot(method) else {
+            return Ok(false);
+        };
+        let recv_local = match callee_expr {
+            AstExpr::MemberAccess { base, .. } => {
+                let receiver_op = self.lower_to_operand(*base)?;
+                let receiver_op = self.null_free_receiver(callee, *base, receiver_op)?;
+                let receiver_ty = self.expr_ty(*base)?;
+                self.operand_to_local(receiver_op, receiver_ty)
+            }
+            AstExpr::Path(segments) => {
+                self.lower_path_receiver_to_local(callee, &segments[..segments.len() - 1])?
+            }
+            _ => {
+                return Err(self.internal_error(
+                    "a virtual method call through an expression that names no member",
+                    callee,
+                ));
+            }
+        };
+        self.emit_virtual_call(recv_local, &view, &method, expr_id, args, dest)?;
+        Ok(true)
     }
 
     /// `dest = func(args)`, a direct call with `ntypeargs` leading type
@@ -12162,21 +10619,16 @@ impl<'db> LoweringContext<'_, 'db> {
 
     /// Emit an interface call through [`Terminator::VirtualCall`]; the dispatch
     /// rewrite (`crate::dispatch`) names the function wherever the receiver's
-    /// type decides it. The receiver is the first value argument. Always
-    /// returns `true`: the type checker has proved the receiver implements the
-    /// interface.
-    #[expect(clippy::too_many_arguments)]
+    /// type decides it. The receiver is the first value argument.
     fn emit_virtual_call(
         &mut self,
         recv_local: Local,
-        iface_tn: &DeclName,
-        iface_type_args: &[Tir2Ty],
-        iface_assoc: &[(Name, Tir2Ty)],
+        (iface_tn, iface_type_args, iface_assoc): &InterfaceTypeView,
         method: &Name,
         expr_id: AstExprId,
         args: &[AstExprId],
         dest: &Place,
-    ) -> Lowered<bool> {
+    ) -> Lowered<()> {
         let mut value_ops = vec![Operand::Copy(Place::Local(recv_local))];
         value_ops.extend(self.lower_call_arg_operands(expr_id, args)?);
         self.emit_virtual_call_with_value_operands(
@@ -12207,7 +10659,7 @@ impl<'db> LoweringContext<'_, 'db> {
         method: &Name,
         expr_id: AstExprId,
         dest: &Place,
-    ) -> Lowered<bool> {
+    ) -> Lowered<()> {
         // `x.to_string()` on a primitive, like `string.from(x)` (see
         // `PrimitiveRendering`): no package can override how a primitive
         // renders (E0139), so there is nothing to dispatch on. A string is
@@ -12235,31 +10687,16 @@ impl<'db> LoweringContext<'_, 'db> {
                     self.call_primitive_formatter(value_ops, dest.clone(), target);
                 }
             }
-            return Ok(true);
+            return Ok(());
         }
-        // The method's OWN generic count, read off the interface that DECLARES
-        // it: the view may be a sub-interface whose `requires` ancestor
-        // declares the method (that is what `dispatch_target_for_concrete`
-        // returns), so the closure is walked. A view that declares the method
-        // nowhere is an internal inconsistency — the dispatch was resolved
-        // through this very interface.
-        let interface = self.interface_ref_of_type_name(iface_tn).ok_or_else(|| {
-            self.internal_error(
-                &format!(
-                    "virtual call through `{}`, which names no interface",
-                    iface_tn.name()
-                ),
-                expr_id,
-            )
-        })?;
-        let shape = layout::interface_requires_closure(self.db, interface)
-            .into_iter()
-            .find_map(|declaring| self.interface_method_shape(declaring, method))
+        // The method's OWN generic count, read off its interface.
+        let shape = self
+            .interface_ref_of_type_name(iface_tn)
+            .and_then(|interface| self.interface_method_shape(interface, method))
             .ok_or_else(|| {
                 self.internal_error(
                     &format!(
-                        "virtual call of `{method}` through `{}`, whose declaration and \
-                         `requires` closure declare no such method",
+                        "virtual call of `{method}` through `{}`, which declares no such method",
                         iface_tn.name()
                     ),
                     expr_id,
@@ -12304,8 +10741,7 @@ impl<'db> LoweringContext<'_, 'db> {
             self.call_trace_arg(expr_id).is_some(),
             result_ty,
             dest.clone(),
-        )?;
-        Ok(true)
+        )
     }
 
     /// `dest = iface.method(args)` for an operator or conversion: a virtual
@@ -12406,70 +10842,64 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Emit an [`Rvalue::MakeVirtualBoundMethod`] binding `method` of the interface
-    /// `view` on `recv_local` — the value analogue of [`Self::emit_virtual_call`].
-    /// The declaring-interface narrowing and the runtime-converted interface
-    /// template mirror the call form; the VM resolves the receiver's impl at bind
-    /// time and produces a `BoundMethod` carrying the impl's realized frame.
+    /// `dest = receiver.m` for the interface method `callee` names, as an
+    /// [`Rvalue::MakeVirtualBoundMethod`] — the value analogue of
+    /// [`Self::emit_virtual_call`]. The runtime-converted interface template
+    /// mirrors the call form; the VM resolves the receiver's impl at bind time and
+    /// produces a `BoundMethod` carrying the impl's realized frame.
     ///
     /// The method's own generics the reference infers (`let f: (int) -> int
     /// = x.pick`) append to that frame exactly as the written `x.pick<int>`
     /// does.
-    fn emit_virtual_bound_method(
+    fn assign_virtual_bound_method(
         &mut self,
         expr_id: AstExprId,
-        recv_local: Local,
-        view: &InterfaceTypeView,
-        method: &Name,
         dest: Place,
+        callee: &MethodCallee<'db>,
+        receiver: Operand,
     ) -> Lowered<()> {
-        let (decl_tn, decl_args, decl_assoc) = self.interface_view_declaring_method(view, method);
+        // The callable the reference names only sizes the own generics it
+        // carries; the impl is resolved from the receiver at bind time.
+        let (Some(((iface_tn, iface_args, iface_assoc), method)), Some(func)) =
+            (Self::virtual_slot(callee), callee.callable(self.db))
+        else {
+            return Err(self.internal_error(
+                "a virtual interface slot that names no interface method",
+                expr_id,
+            ));
+        };
         // Route through `tir2_to_template` like the call form: an interface arg
         // that is an enclosing generic lowers to its `TypeArgRef` frame slot and
         // arrives at the bind-time resolver realized.
         let generic_params = self.enclosing_generic_params();
         let iface_template = tir2_interface_to_template(
-            &decl_tn,
-            &decl_args,
-            &decl_assoc,
+            &iface_tn,
+            &iface_args,
+            &iface_assoc,
             &self.runtime(),
             &generic_params,
         );
-        let bcu_iface = self.intern_iface_template(&iface_template);
         let bound = Rvalue::MakeVirtualBoundMethod {
-            iface: bcu_iface,
+            iface: self.intern_iface_template(&iface_template),
             method: method.to_string(),
-            receiver: Operand::Copy(Place::Local(recv_local)),
+            receiver,
             // A written specialization (`x.map<int>`) reaches MIR as a
             // generic-apply over the produced value, and an inferred one is
             // appended below the same way, so the bind itself carries none.
             type_args: Vec::new(),
         };
-        // The callable the reference names only sizes the own generics it
-        // carries; the impl is resolved from the receiver at bind time.
-        let callee = self
-            .tir_path_final_resolution(expr_id)
-            .or_else(|| self.tir_resolution(expr_id))
-            .and_then(|resolution| resolution.callable(self.db));
-        match callee {
-            Some(callee) => self.assign_specialized_bound_value(expr_id, dest, callee, bound),
-            None => {
-                if self.tir_call_plan(expr_id).is_some() {
-                    return Err(self.internal_error(
-                        "an inferred interface-method value names no callable",
-                        expr_id,
-                    ));
-                }
-                self.builder.assign(dest, bound);
-                Ok(())
-            }
-        }
+        self.assign_specialized_bound_value(expr_id, dest, func, bound)
     }
 
     fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Lowered<Option<Place>> {
         Ok(match self.place_for_path(expr_id, name) {
             Some(place) => Some(self.root_at_read_type(expr_id, place)),
-            None => self.load_value_base(expr_id)?.map(Place::local),
+            None => match self.load_value_base(expr_id)? {
+                Some(value) => Some(Place::local(value)),
+                None => self
+                    .default_receiver(expr_id, name)?
+                    .map(|self_local| self.value_place(self_local)),
+            },
         })
     }
 
@@ -12496,50 +10926,12 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(Operand::copy_local(recv_local))
     }
 
-    /// Whether the callable `resolution` names takes a `self` receiver; a
-    /// free function counts only when `free_by_callable` asks for its own
-    /// answer. A virtual call on a source interface is always on a
-    /// receiver, so it takes `self`; a served interface's row says.
-    fn resolution_takes_self(
-        &self,
-        resolution: &crate::inference_provider::MemberResolution<'db>,
-        free_by_callable: bool,
-    ) -> bool {
-        use crate::inference_provider::MemberResolution;
-        match resolution {
-            MemberResolution::Free { func } => {
-                free_by_callable && callable_takes_self(self.db, *func)
-            }
-            MemberResolution::Method {
-                callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
-                ..
-            } => callable_takes_self(self.db, *func),
-            MemberResolution::Method {
-                callee:
-                    MethodCallee::Virtual {
-                        interface, method, ..
-                    },
-                ..
-            } => match interface {
-                DeclRef::Source(_) => true,
-                DeclRef::External(interface) => {
-                    self.virtual_slot_takes_self(DeclRef::External(*interface), method)
-                        == Some(true)
-                }
-            },
-            MemberResolution::Field { .. }
-            | MemberResolution::Variant { .. }
-            | MemberResolution::InterfaceVirtualField { .. } => false,
-        }
-    }
-
     /// Lower a receiver path, excluding its method or field, to a local.
     /// Locals are reused; captures and field chains are materialized into temps.
     fn lower_path_receiver_to_local(
         &mut self,
         callee: AstExprId,
         receiver_segments: &[Name],
-        recv_root: Place,
     ) -> Lowered<Local> {
         let recv_ty_idx = receiver_segments.len() - 1;
         let recv_ty = self
@@ -12549,8 +10941,11 @@ impl<'db> LoweringContext<'_, 'db> {
             .ok_or_else(|| {
                 self.internal_error("the checker recorded no type for a method receiver", callee)
             })?;
-        if receiver_segments.len() == 1 {
-            return Ok(self.operand_to_local(Operand::Copy(recv_root), recv_ty));
+        if let [root] = receiver_segments {
+            let root = self.path_receiver_root(callee, root)?.ok_or_else(|| {
+                self.internal_error("the receiver of an interface method has no value", callee)
+            })?;
+            return Ok(self.operand_to_local(Operand::Copy(root), recv_ty));
         }
         let local = self.checked_temp(recv_ty);
         self.lower_multi_segment_path_as_field_chain(
@@ -12580,7 +10975,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     .iter()
                     .copied()
                     .find(|&fn_loc| function_data(self.db, fn_loc).name == *method)?;
-                let signature = baml_compiler2_hir::signature::function_signature(self.db, fn_loc);
                 // The frame is `[Self] ++ interface generics ++ own generics`;
                 // only the last group is the function's own declaration, the
                 // rest is the interface's shape. Associated types are not
@@ -12591,10 +10985,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 let own_start = 1 + interface_generics;
                 let frame_len = own_start + function_data(self.db, fn_loc).generic_params.len();
                 Some(InterfaceMethodShape {
-                    takes_self: signature
-                        .params
-                        .first()
-                        .is_some_and(|param| param.name.as_str() == "self"),
                     dispatch_param: match callable_self_dispatch(self.db, DeclRef::Source(fn_loc)) {
                         SelfDispatch::OnParam(index) => Some(index),
                         SelfDispatch::NoSelfParam | SelfDispatch::Breaks(_) => None,
@@ -12615,7 +11005,6 @@ impl<'db> LoweringContext<'_, 'db> {
                         .generic_params
                         .len();
                 Some(InterfaceMethodShape {
-                    takes_self: callable_takes_self(self.db, DeclRef::External(method)),
                     dispatch_param: match callable_self_dispatch(self.db, DeclRef::External(method))
                     {
                         SelfDispatch::OnParam(index) => Some(index),
@@ -12708,27 +11097,6 @@ impl<'db> LoweringContext<'_, 'db> {
         );
     }
 
-    /// The interface view an assignment *target* `recv.field` resolves through, when
-    /// the field is served by an interface rather than a slot on the receiver's own
-    /// class.
-    ///
-    /// TIR records a resolution for field *reads*; an assignment target does not go
-    /// through that path, so this falls back to deriving the view from the
-    /// receiver's type — the same derivation the read path uses when TIR has nothing
-    /// recorded. `None` means the target is an ordinary place and the caller should
-    /// lower it as one.
-    fn virtual_field_assign_view(
-        &mut self,
-        target: AstExprId,
-        base: AstExprId,
-        field: &Name,
-    ) -> Lowered<Option<InterfaceTypeView>> {
-        if let Some((view, _index)) = self.tir_virtual_field_view(target) {
-            return Ok(Some(view));
-        }
-        self.interface_receiver_for_field_access(base, field)
-    }
-
     /// The [`VirtualFieldTarget`] an assignment target denotes when it is an
     /// interface-field access, for any spelling: `a.b` reaches MIR as a
     /// multi-segment `Path` when its root is a local, and as a `MemberAccess` when the
@@ -12749,7 +11117,7 @@ impl<'db> LoweringContext<'_, 'db> {
             | AstExpr::OptionalMemberAccess { base, member }) => {
                 let optional = matches!(expr, AstExpr::OptionalMemberAccess { .. });
                 let (base, field) = (*base, member.clone());
-                let Some(view) = self.virtual_field_assign_view(target, base, &field)? else {
+                let Some((view, _index)) = self.tir_virtual_field_view(target) else {
                     return Ok(None);
                 };
                 let Some((iface, field_index)) = self.virtual_field_wire_target(&view, &field)
@@ -12774,24 +11142,15 @@ impl<'db> LoweringContext<'_, 'db> {
             AstExpr::Path(segments) if segments.len() >= 2 => {
                 let segments = segments.clone();
                 let field = segments.last().expect("checked non-empty").clone();
-                let prefix_idx = segments.len() - 2;
-                let Some(view) =
-                    self.interface_receiver_for_path_prefix(target, prefix_idx, &field)
-                else {
+                let Some((view, _index)) = self.tir_virtual_field_view(target) else {
                     return Ok(None);
                 };
                 let Some((iface, field_index)) = self.virtual_field_wire_target(&view, &field)
                 else {
                     return Ok(None);
                 };
-                let Some(root) = self.path_receiver_root(target, &segments[0])? else {
-                    return Ok(None);
-                };
-                let receiver = self.lower_path_receiver_to_local(
-                    target,
-                    &segments[..segments.len() - 1],
-                    root,
-                )?;
+                let receiver =
+                    self.lower_path_receiver_to_local(target, &segments[..segments.len() - 1])?;
                 let ty = self.local_decl_ty(receiver);
                 let receiver = self.copied_out(Place::local(receiver), ty);
                 Ok(Some(VirtualFieldTarget {
@@ -12890,28 +11249,6 @@ impl<'db> LoweringContext<'_, 'db> {
         &self.facts
     }
 
-    /// The declared bounds of an *unreduced* (symbolic-base) projection
-    /// `(base as I).member` — interface `I`'s `type member extends J & K`, realized.
-    ///
-    /// A conjunction, like a generic parameter's: empty for a non-projection, an
-    /// unqualified projection, or an unbounded associated type.
-    fn resolve_projection_bounds(&self, ty: &Tir2Ty) -> Vec<Tir2Ty> {
-        use baml_type::normalize::TypeContext;
-        let Tir2Ty::AssociatedTypeProjection {
-            interface: iface,
-            member,
-            ..
-        } = ty
-        else {
-            return Vec::new();
-        };
-        self.hir_facts()
-            .associated_type_bound(iface, member.clone())
-            .iter()
-            .map(baml_type::Interface::to_ty)
-            .collect()
-    }
-
     fn interface_closure_type_name_views(
         &self,
         iface_tn: &DeclName,
@@ -12964,125 +11301,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }),
         );
         Some(views)
-    }
-
-    fn resolve_implements_target_view(
-        &self,
-        target_store: &baml_compiler2_hir::type_ref::TypeRefStore,
-        target: baml_compiler2_hir::type_ref::TypeRefId,
-        associated_type_bindings: &[baml_compiler2_hir::item_data::AssociatedTypeBindingData],
-        class_loc: baml_compiler2_hir::loc::ClassLoc<'db>,
-    ) -> Option<InterfaceTypeView> {
-        let class_file = class_loc.file(self.db);
-        let class_pkg = baml_compiler2_hir::file_package::file_package(self.db, class_file);
-        let class_pkg_items = package_items(self.db, class_pkg.root);
-        // `target` and the block's `associated_type_bindings` index the impl
-        // block's own arena (`target_store`); the interface's associated-type
-        // defaults index the interface's.
-        let target_loc = resolve_ref_to_interface_loc(
-            self.db,
-            target_store,
-            target,
-            class_pkg_items,
-            &class_pkg.namespace_path,
-        )?;
-        let target_data = baml_compiler2_hir::item_data::interface_data(self.db, target_loc);
-        let class_generic_params =
-            baml_compiler2_hir_ty::lower::class_generic_frame(self.db, class_loc);
-        let target_generic_params =
-            baml_compiler2_hir_ty::lower::interface_declared_params(self.db, target_loc);
-        let target_qtn = qualify_def(
-            self.db,
-            Definition::Interface(target_loc),
-            &target_data.name,
-        );
-        let target_args = lower_ref_interface_target_args(
-            self.db,
-            target_store,
-            target,
-            class_pkg_items,
-            &class_pkg.namespace_path,
-            &class_generic_params,
-            &baml_compiler2_hir_ty::lower::class_generic_bounds(self.db, class_loc),
-        );
-        let target_iface_pkg =
-            baml_compiler2_hir::file_package::file_package(self.db, target_loc.file(self.db));
-        let mut bindings = baml_type_runtime::bind_type_vars(&target_generic_params, &target_args);
-        for param in &class_generic_params {
-            bindings
-                .entry(param.clone())
-                .or_insert_with(|| Tir2Ty::TypeVar(param.clone()));
-        }
-        let associated_bindings = target_data
-            .associated_types
-            .iter()
-            .filter_map(|assoc| {
-                if let Some(binding) = associated_type_bindings
-                    .iter()
-                    .find(|binding| binding.name == assoc.name)
-                    && let Some(type_ref) = binding.type_ref
-                {
-                    // Associated types are not frame params: a sibling
-                    // reference in a binding value or default is a `Self.X`
-                    // projection, left symbolic here and reduced through the
-                    // impl's rule bindings at realization.
-                    let ty = lower_ref_with_bindings(
-                        self.db,
-                        target_store,
-                        type_ref,
-                        class_pkg_items,
-                        &class_pkg.namespace_path,
-                        &bindings,
-                        &baml_compiler2_hir_ty::lower::class_generic_bounds(self.db, class_loc),
-                    );
-                    return Some((assoc.name.clone(), ty));
-                }
-                assoc.default.map(|default| {
-                    let ty = lower_ref_with_bindings(
-                        self.db,
-                        &target_data.type_refs,
-                        default,
-                        class_pkg_items,
-                        &target_iface_pkg.namespace_path,
-                        &bindings,
-                        &baml_compiler2_hir_ty::lower::class_generic_bounds(self.db, class_loc),
-                    );
-                    (assoc.name.clone(), ty)
-                })
-            })
-            .collect();
-        Some((target_qtn, target_args.into(), associated_bindings))
-    }
-
-    /// BEP-044: when the enclosing function is the override declared
-    /// inside an `implements I { ... }` block, return `I`'s target type
-    /// expression. `None` for free functions, top-level class methods,
-    /// and interface default-method bodies.
-    fn implements_block_iface_target(
-        &self,
-    ) -> Option<&'db baml_compiler2_hir::item_data::MethodInterfaceTarget> {
-        let func_loc = self.func_loc?;
-        baml_compiler2_hir::item_data::method_interface_target(self.db, func_loc).as_ref()
-    }
-
-    /// The enclosing implements-block's subject type — what `Self` denotes in
-    /// this impl method's body, off the uniform
-    /// [`impl_self_ty`](baml_compiler2_hir_ty::lower::impl_self_ty) surface
-    /// (the in-body-vs-free distinction is HIR's business, not MIR's).
-    /// `None` when the enclosing function is not an impl method.
-    fn implements_subject_tir_ty(&self) -> Option<Tir2Ty> {
-        use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
-        let fl = self.func_loc?;
-        match method_owner(self.db, fl)? {
-            MethodOwner::Impl(impl_loc) => Some(baml_compiler2_hir_ty::lower::impl_self_ty(
-                self.db, impl_loc,
-            )),
-            // A class-owned method has no enclosing implements block —
-            // impl-block methods are Impl-owned — and interface default
-            // methods have no implements-block target either
-            // (`method_interface_target` is `None` for them).
-            MethodOwner::Class(_) | MethodOwner::Interface(_) => None,
-        }
     }
 }
 
@@ -13416,21 +11634,7 @@ impl LoweringContext<'_, '_> {
                 if matches!(coll_tir_ty, Tir2Ty::Never) {
                     return self.lower_dead_for_loop(stmt_id, binding, collection, body);
                 }
-                let iterable_view = self.iterable_view_for_tir_ty(coll_tir_ty);
-
-                if let Some(iterable_view) = iterable_view {
-                    self.lower_iterable_for_loop(
-                        stmt_id,
-                        binding,
-                        collection,
-                        body,
-                        iterable_view,
-                    )?;
-                } else {
-                    return Err(
-                        self.internal_error("for loop collection is not iterable", collection)
-                    );
-                }
+                self.lower_iterable_for_loop(stmt_id, binding, collection, body)?;
             }
 
             AstStmt::Return(expr) => {
@@ -13629,83 +11833,35 @@ impl LoweringContext<'_, '_> {
                     ));
                 };
 
-                for (offset, seg) in segments[1..].iter().enumerate() {
-                    let seg_idx = offset + 1;
-                    let is_last = seg_idx + 1 == segments.len();
-                    if let Some((tn, class_type_args)) =
-                        self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
-                    {
-                        let class = self.class_ref_of(&tn)?;
-                        if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
-                            if is_last {
-                                let receiver = self.copied_out(current_place, current_ty);
-                                current_place = Place::Field {
-                                    base: Box::new(Place::local(receiver)),
-                                    field: slot.index,
-                                };
-                                current_ty = slot.ty;
-                            } else {
-                                // A prefix of the target is read, not written.
-                                let read_ty = self.path_segment_ty(expr_id, seg_idx);
-                                (current_place, current_ty) =
-                                    self.project_field_slot(current_place, &slot, read_ty);
-                            }
-                            continue;
-                        }
-                        return Err(self.internal_error(
-                            &format!(
-                                "MIR failed to resolve assignment target .{seg} against class \
-                                 definition '{}': the class declares no such field",
-                                tn.name()
-                            ),
-                            expr_id,
-                        ));
-                    }
-                    // A non-final prefix segment of an assignment target is read, not
-                    // written (e.g. `self.output.x = 5` inside an interface default
-                    // method where `self` is `TypeVar(Self)` bounded by an interface
-                    // declaring field `output`). Project through virtual field access
-                    // into a temporary local, matching `lower_multi_segment_path_as_field_chain`.
-                    if !is_last
-                        && let Some((iface_tn, iface_type_args, iface_assoc)) =
-                            self.interface_receiver_for_path_prefix(expr_id, seg_idx - 1, seg)
-                    {
-                        let target_ty =
-                            self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
-                                self.internal_error(
-                                    "the checker recorded no type for a path segment",
-                                    expr_id,
-                                )
-                            })?;
-                        let target_place = Place::local(self.checked_temp(target_ty.clone()));
-                        let base_local = self.operand_to_local(
-                            Operand::Copy(current_place.clone()),
-                            current_ty.clone(),
-                        );
-                        if self.try_lower_interface_field_access(
-                            base_local,
-                            &iface_tn,
-                            &iface_type_args,
-                            &iface_assoc,
-                            seg,
-                            &target_place,
-                        ) {
-                            current_place = target_place;
-                            current_ty = target_ty;
-                            continue;
-                        }
-                    }
-                    // TIR rejects `.seg` assignment on every non-class base;
+                // The prefix of the target is read; only its last member is
+                // written, in the object the prefix holds now.
+                let last = segments.len() - 1;
+                for seg_idx in 1..last {
+                    (current_place, current_ty) = self.read_path_member(
+                        expr_id,
+                        seg_idx,
+                        &segments[seg_idx],
+                        (current_place, current_ty),
+                        None,
+                    )?;
+                }
+                let field = &segments[last];
+                let Some(slot) = self.path_class_slot(expr_id, last, field, &current_ty)? else {
+                    // TIR rejects `.field` assignment on every non-class base;
                     // see `lower_member_access_with_base`.
                     return Err(self.internal_error(
                         &format!(
-                            "MIR failed to resolve assignment target .{seg} on \
+                            "MIR failed to resolve assignment target .{field} on \
                              `{current_ty:?}`: TIR recorded no resolution for it"
                         ),
                         expr_id,
                     ));
-                }
-                Ok(current_place)
+                };
+                let receiver = self.copied_out(current_place, current_ty);
+                Ok(Place::Field {
+                    base: Box::new(Place::local(receiver)),
+                    field: slot.index,
+                })
             }
             AstExpr::MemberAccess { base, member } => {
                 let base_id = *base;
@@ -16858,7 +15014,7 @@ pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'
 }
 
 /// Lower one declared function directly into `interner`, producing a
-/// lifetime-free [`MirFunction`] for [`crate::lower_package_local`].
+/// lifetime-free [`MirFunction`] for [`crate::lower_package`].
 pub(crate) fn lower_function_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,

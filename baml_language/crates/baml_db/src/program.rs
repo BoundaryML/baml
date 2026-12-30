@@ -398,6 +398,26 @@ fn compile_program_linked_mir(
     )
 }
 
+/// The packages of `root`'s world that a program of it holds, in program order.
+pub(crate) fn program_roots(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+) -> Result<Vec<SourceRoot>, CompileProgramError> {
+    let mut roots = Vec::new();
+    for &package in world_roots(db, root) {
+        if package != root && package.files(db).is_empty() {
+            if package.interface(db).is_some() {
+                return Err(CompileProgramError::ServedWithoutOutput {
+                    package: Viewpoint::user_facing(db, root).display_label(package),
+                });
+            }
+            continue;
+        }
+        roots.push(package);
+    }
+    Ok(baml_compiler2_hir::package::program_order(db, root, &roots))
+}
+
 /// `root`'s world in program order, `artifacts` turning each package's root,
 /// interface (`.bmeta` shape) and O0 module (`.bcu` shape) into its
 /// artifacts.
@@ -410,17 +430,9 @@ fn program_packages<'db, A>(
         &'db BcuModule,
     ) -> Result<A, CompileProgramError>,
 ) -> Result<ProgramPackages<A>, CompileProgramError> {
-    let roots = program_roots(db, root);
-    if let Some(&package) = roots
-        .iter()
-        .find(|&&package| package != root && package.files(db).is_empty())
-    {
-        return Err(CompileProgramError::ServedWithoutOutput {
-            package: Viewpoint::user_facing(db, root).display_label(package),
-        });
-    }
+    let roots = program_roots(db, root)?;
     packages_in_order(db, root, &roots, |package, meta| {
-        let module = baml_compiler2_mir::lower_package_local(db, package, OptLevel::Zero)
+        let module = baml_compiler2_mir::lower_package(db, package, OptLevel::Zero)
             .as_deref()
             .map_err(|err| CompileProgramError::Emit(package_lowering_error(db, package, err)))?;
         artifacts(package, meta, module)
@@ -432,7 +444,7 @@ fn program_packages<'db, A>(
 /// directly. No package is lowered to a `.bcu`; only one that exports `inline`
 /// functions is lowered at all, because its interface carries their code.
 pub fn program_meta_packages(db: &ProjectDatabase, root: SourceRoot) -> ProgramPackages<&BcuMeta> {
-    let packages = packages_in_order(db, root, &program_roots(db, root), |_, meta| {
+    let packages = packages_in_order(db, root, &described_roots(db, root), |_, meta| {
         Ok::<_, Infallible>(meta)
     });
     match packages {
@@ -440,9 +452,9 @@ pub fn program_meta_packages(db: &ProjectDatabase, root: SourceRoot) -> ProgramP
     }
 }
 
-/// The packages of `root`'s world that a program has: `root`, and each other
+/// The packages of `root`'s world that have a `.bmeta`: `root`, and each other
 /// one with files or an interface.
-fn program_roots(db: &ProjectDatabase, root: SourceRoot) -> Vec<SourceRoot> {
+fn described_roots(db: &ProjectDatabase, root: SourceRoot) -> Vec<SourceRoot> {
     world_roots(db, root)
         .iter()
         .copied()

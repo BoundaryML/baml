@@ -2,7 +2,7 @@
 //! `InlineMirSection` export.
 //!
 //! Runs at **all** optimization levels (`-O0`, `-O1`, `-O2`) strictly BEFORE
-//! heuristic `optimize/inline.rs` and `baml_mir_linker`:
+//! the heuristic inliner in `baml_mir_linker`:
 //!
 //! - Pre-flattens `inline -> inline` chains in callee-before-caller topological
 //!   order while keeping `Rvalue::Site(_)` deferred.
@@ -159,7 +159,7 @@ pub fn export_inline_mir_for_bmeta(
 }
 
 /// Mandatory Step-1 expansion over a package's lowered `LocalFunc`s (runs at
-/// O0, O1, and O2 inside `build_package_local_inner`), followed by per-function
+/// every level inside `build_package_local_inner`), followed by per-function
 /// optimization at `opt` and compacting out call-site-sensitive `inline`
 /// functions (`uses_call_site == true`).
 #[expect(clippy::too_many_arguments)]
@@ -281,7 +281,7 @@ pub(super) fn expand_package_inline_calls<'db>(
     // 2b. Run per-function optimization at `opt` AFTER Step-1 expansion (and
     //     BEFORE compacting slotless functions while `interner` tables are still
     //     1-to-1 with `local_funcs`) so expanded `inline` bodies and folded
-    //     `IsOmitted` default-param branches are fully optimized at O1/O2 (and
+    //     `IsOmitted` default-param branches are fully optimized at O1 (and
     //     cleaned up / verified at O0 if expanded).
     for (idx, lf) in local_funcs.iter_mut().enumerate() {
         let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
