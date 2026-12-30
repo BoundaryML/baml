@@ -22,7 +22,7 @@ fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
             InferTy::Function {
                 params: b_params, ..
             },
-        ) => a_params.len() == b_params.len(),
+        ) => function_param_pairs(a_params, b_params).is_some(),
         _ => unify::invariant_child_pairs(source, target).is_some(),
     }
 }
@@ -290,9 +290,10 @@ impl<'db> InferenceContext<'db> {
     /// admits drop; then:
     /// - exactly ONE naked variable in the target takes the whole remaining
     ///   source as a lower bound (the ordinary var arm);
-    /// - no naked variable, a single-member remainder, and a UNIQUE
-    ///   structurally-matching target constituent recurse
-    ///   (`int[] <: ?R[] | null` solves through the list pair);
+    /// - no naked variable, and a structurally-matching target constituent
+    ///   for each remaining member that is the only one and no other
+    ///   member's: each relates to its own (`int[] <: ?R[] | null` solves
+    ///   through the list pair);
     /// - anything else - several naked variables, no unique home - defers.
     ///   Forced answers only; TS likewise refuses to partition a source
     ///   across several naked variables.
@@ -328,16 +329,29 @@ impl<'db> InferenceContext<'db> {
                         )
                 })
                 .collect();
-            match remainder.as_slice() {
-                [] => return true,
-                [source] => {
+            // Each remaining member has one place to go, and no other member
+            // goes there. Members that share a home wait: only one of them
+            // may decide its variables, and nothing says which.
+            let homes: Option<Vec<(Ty, Ty)>> = remainder
+                .into_iter()
+                .map(|source| {
                     let source = self.expand_alias_ty(source);
                     let targets = open.iter().map(|target| self.expand_alias_ty(target));
-                    if let Some(home) = unique_home(&source, targets) {
-                        return self.sub(&source, &home);
-                    }
+                    let home = unique_home(&source, targets)?;
+                    Some((source, home))
+                })
+                .collect();
+            if let Some(homes) = homes
+                && homes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (_, home))| homes[..i].iter().all(|(_, taken)| taken != home))
+            {
+                let mut ok = true;
+                for (source, home) in &homes {
+                    ok &= self.sub(source, home);
                 }
-                _ => {}
+                return ok;
             }
         } else {
             // The variable would swallow a constituent the target only
