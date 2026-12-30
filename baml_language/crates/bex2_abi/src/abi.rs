@@ -318,6 +318,34 @@ pub const PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET: usize = offset_of!(PreparedCallAr
 pub const PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET: usize =
     offset_of!(PreparedCallArgs, type_arg_count);
 
+/// What `baml_rt_virtual_resolve` says about the leading (`frame`) type arguments of the
+/// method it found.
+#[repr(C)]
+pub struct VirtualFrameArgs {
+    /// How many there are.
+    pub count: u64,
+    /// Set by the caller when `count` can exceed the capacity it passes: how many type
+    /// arguments of its own it appends after them.
+    pub appended: u64,
+    /// Written only when `count` exceeds the caller's capacity: where the type arguments
+    /// are instead, with room for `appended` more. Points into
+    /// [`crate::WorkerRuntimeHeader::call_args`], so it lasts until the worker prepares
+    /// another indirect call or collects.
+    pub spilled: AbiPtr<Value>,
+}
+
+const _: () = {
+    assert!(size_of::<VirtualFrameArgs>() == 24);
+    assert!(offset_of!(VirtualFrameArgs, count) == 0);
+    assert!(offset_of!(VirtualFrameArgs, appended) == 8);
+    assert!(offset_of!(VirtualFrameArgs, spilled) == 16);
+};
+
+pub const VIRTUAL_FRAME_ARGS_SIZE: usize = size_of::<VirtualFrameArgs>();
+pub const VIRTUAL_FRAME_ARGS_COUNT_OFFSET: usize = offset_of!(VirtualFrameArgs, count);
+pub const VIRTUAL_FRAME_ARGS_APPENDED_OFFSET: usize = offset_of!(VirtualFrameArgs, appended);
+pub const VIRTUAL_FRAME_ARGS_SPILLED_OFFSET: usize = offset_of!(VirtualFrameArgs, spilled);
+
 /// Reserved method names in [`ClassObject::methods`] for compiled C-ABI hook adapters.
 ///
 /// All non-cleanup hooks share the uniform [`TrampolineFn`] calling convention.
