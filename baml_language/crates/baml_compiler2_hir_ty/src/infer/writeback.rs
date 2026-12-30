@@ -1339,21 +1339,11 @@ impl<'db> InferenceContext<'db> {
                     rhs: self.plain_finalized(&rhs),
                 },
             ),
-            PendingDiag::OrderingDifferentTypes { at, op, lhs, rhs } => TirDiagnostic::error(
-                at,
-                TirTypeError::OrderingDifferentTypes {
-                    op,
-                    lhs: self.plain_finalized(&lhs),
-                    rhs: self.plain_finalized(&rhs),
-                },
-            ),
-            PendingDiag::OrderingRequiresCompare { at, op, ty } => TirDiagnostic::error(
-                at,
-                TirTypeError::OrderingRequiresCompare {
-                    op,
-                    ty: self.plain_finalized(&ty),
-                },
-            ),
+            PendingDiag::Ordering { at, op, lhs, rhs } => {
+                let lhs = self.finalize_ty(&lhs);
+                let rhs = self.finalize_ty(&rhs);
+                TirDiagnostic::error(at, self.ordering_error(op, &lhs, &rhs)?)
+            }
             PendingDiag::ThrowsViolation {
                 at,
                 declared,

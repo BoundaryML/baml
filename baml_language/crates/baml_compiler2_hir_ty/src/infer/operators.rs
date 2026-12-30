@@ -46,8 +46,14 @@ impl InferenceContext<'_> {
         match op {
             BinaryOp::Eq | BinaryOp::Ne => self.equality_ty(expr, op, (lhs, lhs_ty), (rhs, rhs_ty)),
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                self.check_ordering(expr, op, &lhs_ty, &rhs_ty);
-                const_fold_binary(op, &lhs_ty, &rhs_ty).unwrap_or_else(Ty::bool)
+                let folded = const_fold_binary(op, &lhs_ty, &rhs_ty);
+                self.report(PendingDiag::Ordering {
+                    at: expr,
+                    op,
+                    lhs: lhs_ty,
+                    rhs: rhs_ty,
+                });
+                folded.unwrap_or_else(Ty::bool)
             }
             _ => {
                 if let Some(folded) = const_fold_binary(op, &lhs_ty, &rhs_ty) {
@@ -116,23 +122,26 @@ impl InferenceContext<'_> {
 
     /// Ordering is exact: both operands widen (literal to base, variant to
     /// enum) and must be the SAME type - subtyping is not enough - and that
-    /// type must implement `baml.ops.Compare`. An open or erroneous operand
-    /// is a cascade and skips. The `unknown` top type does not: the reader
-    /// wrote it, and it orders against nothing.
-    fn check_ordering(&mut self, expr: ExprId, op: BinaryOp, lhs: &Ty, rhs: &Ty) {
-        if [lhs, rhs].iter().any(|ty| ty.has_infer() || ty.has_error()) {
-            return;
+    /// type must implement `baml.ops.Compare`. An erroneous operand is a
+    /// cascade and skips. The `unknown` top type does not: the reader wrote
+    /// it, and it orders against nothing.
+    pub(super) fn ordering_error(
+        &mut self,
+        op: BinaryOp,
+        lhs: &ClosedTy,
+        rhs: &ClosedTy,
+    ) -> Option<TirTypeError> {
+        if lhs.has_error() || rhs.has_error() {
+            return None;
         }
         let lhs_base = self.expand_alias_ty(lhs).widen_literal();
         let rhs_base = self.expand_alias_ty(rhs).widen_literal();
         if !self.cached_equivalent(&lhs_base, &rhs_base) {
-            self.report(PendingDiag::OrderingDifferentTypes {
-                at: expr,
+            return Some(TirTypeError::OrderingDifferentTypes {
                 op,
-                lhs: lhs.clone(),
-                rhs: rhs.clone(),
+                lhs: lhs.to_plain(),
+                rhs: rhs.to_plain(),
             });
-            return;
         }
         // Ordering needs a SINGLE concrete type, or a bounded parameter that
         // stands for one: two values of a union or an existential need not be
@@ -144,13 +153,10 @@ impl InferenceContext<'_> {
                     let compare = InferInterface::new(compare, Box::new([]), Box::new([]));
                     self.cached_subtype(&lhs_base, &compare.existential())
                 });
-        if !comparable {
-            self.report(PendingDiag::OrderingRequiresCompare {
-                at: expr,
-                op,
-                ty: lhs_base,
-            });
-        }
+        (!comparable).then(|| TirTypeError::OrderingRequiresCompare {
+            op,
+            ty: self.plain_finalized(&lhs_base),
+        })
     }
 
     /// `a ?? b`. The fallback flows to the same place as the whole expression,
