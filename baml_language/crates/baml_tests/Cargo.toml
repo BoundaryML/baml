@@ -61,8 +61,8 @@ rayon = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 syn = { workspace = true }
 tempfile = { workspace = true }
-tungstenite = { workspace = true }
 tokio = { workspace = true, features = [ "rt-multi-thread", "macros", "net", "sync" ] }
+tungstenite = { workspace = true }
 walkdir = { workspace = true }
 wiremock = { workspace = true }
 
