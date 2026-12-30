@@ -9,12 +9,12 @@ use std::{
 use tungstenite::{Message, handshake::server};
 
 /// Serves until the test process ends.
-pub struct NetPeer {
-    pub addr: SocketAddr,
+pub(crate) struct NetPeer {
+    pub(crate) addr: SocketAddr,
 }
 
 impl NetPeer {
-    pub fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the peer");
         let addr = listener.local_addr().expect("the peer's address");
         std::thread::spawn(move || {
