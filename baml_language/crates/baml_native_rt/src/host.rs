@@ -690,8 +690,17 @@ mod imp {
     ) -> std::io::Result<Option<Vec<u8>>> {
         let mut buf: Vec<u8> = vec![0; 256];
         for _ in 0..ENV_GET_ATTEMPTS {
-            let Ok(len) = usize::try_from(call(&mut buf)) else {
-                return Ok(None);
+            let len = match call(&mut buf) {
+                -1 => return Ok(None),
+                // `-2 - len`: the lookup failed, and `buf` holds the reason.
+                failed if failed < 0 => {
+                    buf.truncate(usize::try_from(-2 - failed).unwrap_or(0));
+                    return Err(std::io::Error::other(format!(
+                        "the host could not look up environment variable '{key}': {}",
+                        String::from_utf8_lossy(&buf)
+                    )));
+                }
+                len => usize::try_from(len).unwrap_or(usize::MAX),
             };
             if len <= buf.len() {
                 buf.truncate(len);

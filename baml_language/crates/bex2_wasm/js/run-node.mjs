@@ -103,13 +103,10 @@ export function createNodeStdin(stream) {
 
   function serve() {
     while (waiters.length > 0) {
-      if (failure !== null) {
-        waiters.shift().reject(failure);
-        continue;
-      }
       const line = takeLine();
-      if (line === null) break;
-      waiters.shift().resolve(line);
+      if (line !== null) waiters.shift().resolve(line);
+      else if (failure !== null) waiters.shift().reject(failure);
+      else break;
     }
     // An open pipe or terminal must not keep the process alive once nothing reads
     // it. Files have no `ref`, and no need for it.

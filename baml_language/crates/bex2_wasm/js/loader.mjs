@@ -1033,20 +1033,35 @@ export class BamlRuntime {
     return new Error(`the wasm runtime trapped: ${reason}`, { cause: err });
   }
 
-  /** Copies a string or bytes to `ptr` and returns its full length, or -1 if there is none. */
-  #putValue(value, ptr, cap) {
+  /**
+   * Copies the string or bytes that `read` returns to `ptr` and returns their
+   * full length, or -1 if there are none. If `read` fails, copies the reason and
+   * returns `-2 - length` of the copy.
+   */
+  #putValue(read, ptr, cap) {
+    let value;
+    let failed = false;
+    try {
+      value = read();
+      if (value === undefined || value === null) return -1;
+      if (typeof value !== "string" && !(value instanceof Uint8Array)) {
+        throw new TypeError(`expected a string or Uint8Array, got ${typeof value}`);
+      }
+    } catch (e) {
+      failed = true;
+      value = String(e?.message ?? e);
+    }
     let bytes;
     if (value instanceof Uint8Array) {
       bytes = value;
-    } else if (typeof value === "string") {
+    } else {
       // `TextEncoder` would replace a lone surrogate, so pass an invalid byte
       // that the runtime reports instead.
       bytes = value.isWellFormed?.() === false ? new Uint8Array([0xff]) : encoder.encode(value);
-    } else {
-      return -1;
     }
-    this.#u8().set(bytes.subarray(0, Math.min(bytes.length, cap)), ptr);
-    return bytes.length;
+    const copied = bytes.subarray(0, cap);
+    this.#u8().set(copied, ptr);
+    return failed ? -2 - copied.length : bytes.length;
   }
 
   #hostFact(fact) {
@@ -1104,11 +1119,11 @@ export class BamlRuntime {
         const op = optr >>> 0;
         const oc = ocap >>> 0;
         const key = decoder.decode(self.#u8().subarray(kp, kp + kl));
-        return self.#putValue(self.#env(key), op, oc);
+        return self.#putValue(() => self.#env(key), op, oc);
       },
       host_fact(fact, optr, ocap) {
         self.stats.host_fact++;
-        return self.#putValue(self.#hostFact(fact), optr >>> 0, ocap >>> 0);
+        return self.#putValue(() => self.#hostFact(fact), optr >>> 0, ocap >>> 0);
       },
       stdin_read_line(op) {
         self.stats.stdin_read_line++;

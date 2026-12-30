@@ -130,7 +130,7 @@ async fn absolute_path(path: PathBuf) -> std::io::Result<PathBuf> {
     let path = if is_absolute(&path) {
         path
     } else {
-        Path::new(&baml_native_rt::host::current_dir().await?).join(path)
+        on_working_dir(&baml_native_rt::host::current_dir().await?, &path)?
     };
     let text = path.to_string_lossy();
     let mut out = String::with_capacity(text.len());
@@ -153,6 +153,26 @@ async fn absolute_path(path: PathBuf) -> std::io::Result<PathBuf> {
         out.push('/');
     }
     Ok(out.into())
+}
+
+/// A wasm program on a Windows host has a working directory like `C:\dir`. The
+/// Unix rules can append a relative path to it, but would take `D:\x` for a
+/// relative path, so that is an error.
+#[cfg(not(windows))]
+fn on_working_dir(cwd: &str, path: &Path) -> std::io::Result<PathBuf> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let windows_root = bytes.starts_with(b"\\")
+        || matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic());
+    if windows_root && !cwd.starts_with('/') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "a WebAssembly program cannot resolve the Windows path {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(Path::new(cwd).join(path))
 }
 
 /// Replaces a leading `~` component with the home directory, if there is one.
@@ -1002,6 +1022,15 @@ mod tests {
                     .map_err(|e| e.to_string());
                 assert_eq!(absolute(path, base), expected, "{path:?} on {base:?}");
             }
+        }
+        let on_working_dir = |cwd, path| {
+            let joined = crate::on_working_dir(cwd, Path::new(path));
+            joined.ok().map(|p| p.to_str().unwrap().to_owned())
+        };
+        assert_eq!(on_working_dir("/w", r"C:\x").as_deref(), Some(r"/w/C:\x"));
+        assert_eq!(on_working_dir(r"C:\w", "x").as_deref(), Some(r"C:\w/x"));
+        for path in [r"C:\x", r"C:\Users\me/x", r"\x", r"\\host\x"] {
+            assert_eq!(on_working_dir(r"C:\w", path), None, "{path}");
         }
         if let Some(home) = std::env::var_os("HOME") {
             let home = home.to_str().unwrap().trim_end_matches('/').to_owned();

@@ -106,9 +106,21 @@ fn parse_zoned_datetime_parts(full: &str) -> Result<(i128, Option<i64>, Option<S
     Ok((datetime.unix_timestamp_nanos(), offset_opt, iana_opt))
 }
 
+/// Follows links from an absolute path that does not itself name a zone, such as
+/// `/etc/localtime`. The wasm target cannot, so there such a path is an error.
+fn linked_zone_path(setting: &str) -> Option<String> {
+    if cfg!(target_family = "wasm") || !setting.starts_with('/') || setting.contains("zoneinfo/") {
+        return None;
+    }
+    let target = std::fs::canonicalize(setting).ok()?;
+    target.into_os_string().into_string().ok()
+}
+
 /// Resolves a timezone setting to its IANA name, or `None` if it does not name a
 /// known zone. A setting is a name or a path containing `zoneinfo/<name>`.
 fn zone_name(setting: &str) -> Option<String> {
+    let link = linked_zone_path(setting);
+    let setting = link.as_deref().unwrap_or(setting);
     let name = setting
         .rfind("zoneinfo/")
         .map_or(setting, |at| &setting[at + "zoneinfo/".len()..]);
@@ -343,6 +355,16 @@ mod tests {
             b"\xff",
         ] {
             assert_eq!(zone(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("baml-tz-{}", std::process::id()));
+            let link = dir.join("link");
+            std::fs::create_dir_all(dir.join("zoneinfo/Asia/Tokyo")).unwrap();
+            std::os::unix::fs::symlink(dir.join("zoneinfo/Asia/Tokyo"), &link).unwrap();
+            let found = zone(link.to_str().unwrap().as_bytes());
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(found.as_deref(), Some("Asia/Tokyo"));
         }
     }
 }

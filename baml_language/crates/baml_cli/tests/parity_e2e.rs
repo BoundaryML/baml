@@ -69,11 +69,12 @@ use std::{
 use native::{baml_cli_cmd, ensure_native_built};
 
 macro_rules! programs {
-    ($($name:ident),* $(,)?) => {
+    ($($(#[$attr:meta])* $name:ident),* $(,)?) => {
         mod parity {
-            $(pub(crate) mod $name;)*
+            $($(#[$attr])* pub(crate) mod $name;)*
         }
         $(
+            $(#[$attr])*
             #[test]
             fn $name() {
                 check(stringify!($name), &parity::$name::PROGRAM);
@@ -90,6 +91,10 @@ programs!(
     json_results,
     process_io,
     type_equality,
+    // A wasm program follows the Unix path rules on every host.
+    #[cfg(unix)]
+    unix_paths,
+    zones_and_clocks,
 );
 
 // ============================================================================
@@ -99,7 +104,8 @@ programs!(
 /// One BAML program and the calls to make on every build of it.
 pub(crate) struct Program {
     pub(crate) source: &'static str,
-    /// The source has custom JSON hooks, so wasm always links the full codec
+    /// The source, or a standard class it uses (`Url`, `Instant`), has custom
+    /// JSON hooks, so wasm always links the full codec
     /// and there is no `WasmSmall` build.
     pub(crate) own_hooks: bool,
     pub(crate) rows: &'static [Row],
