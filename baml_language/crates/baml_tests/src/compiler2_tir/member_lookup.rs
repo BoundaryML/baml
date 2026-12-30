@@ -122,3 +122,17 @@ function f(a: Box) -> int throws never { a.x() }
         ],
     );
 }
+
+/// `2.bump()` is `3`, which is not a `1 | 2`.
+#[test]
+fn self_of_a_literal_union_is_its_base_type() {
+    assert_rejected(
+        r#"
+interface Bump { function bump(self) -> Self throws never }
+implement Bump for int { function bump(self) -> int throws never { self + 1 } }
+function f(x: 1 | 2) -> int throws never { x.bump() }
+function g(x: 1 | 2) -> 1 | 2 throws never { x.bump() }
+"#,
+        &["E0001 mismatched types: expected `1 | 2`, found `int`"],
+    );
+}

@@ -979,7 +979,8 @@ pub(crate) fn interface_instantiation(
 /// A union has the members of the interfaces EVERY arm provides, and nothing
 /// of any arm's own class. The access dispatches through the shared interface
 /// with `Self` bound to the union, so a `Self`-returning method yields the
-/// union and not the erased interface.
+/// union and not the erased interface. A literal arm stands for its base type,
+/// which is what implements the interface: `bump` on `1 | 2` returns an `int`.
 fn lookup_union_member<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -988,6 +989,13 @@ fn lookup_union_member<'db>(
     arms: &[Ty],
     name: &Name,
 ) -> MemberLookup<'db> {
+    let widened: Vec<Ty> = arms.iter().map(Ty::widen_literal).collect();
+    let (union_ty, arms) = if widened == arms {
+        (union_ty.clone(), arms)
+    } else {
+        (crate::infer::union_of_tys(facts, &widened), &widened[..])
+    };
+    let union_ty = &union_ty;
     let declarers_of = |arm: &Ty| declarers(db, viewer, facts, arm, name, Declaring::Every);
     let mut arms_left = arms.iter();
     let mut shared = arms_left.next().map_or_else(Vec::new, declarers_of);
