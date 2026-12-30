@@ -63,9 +63,10 @@ pub(crate) fn settle_throws(
 ) -> baml_type::Ty {
     /// Short of the 200 iterations salsa allows a fixpoint.
     const MAX_ITERATIONS: u32 = 150;
+    const MAX_NODES: u64 = 1 << 14;
     if matches!(last, baml_type::Ty::Unknown)
         || cycle.iteration() >= MAX_ITERATIONS
-        || crate::facts::node_count(&throws) > crate::facts::MAX_PLAIN_TY_NODES
+        || crate::alias::node_count(throws.as_lowering_ty()) > MAX_NODES
     {
         return baml_type::Ty::Unknown;
     }

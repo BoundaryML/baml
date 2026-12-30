@@ -272,7 +272,7 @@ implement Has for int { type Out = (Self as Conv<Self.Out>).R }
     for messages in [own_default, own_binding] {
         assert_eq!(messages.len(), 1, "{messages:#?}");
         assert!(
-            messages[0].contains("`Self` does not implement interface `Conv<(Self as Has).Out>`"),
+            messages[0].starts_with("E0205 associated type `Out` refers back to itself"),
             "{messages:#?}"
         );
     }
@@ -346,11 +346,15 @@ implement Has for int {{ {bindings} }}
         )
     };
     let rejected = messages(&source(""));
-    assert_eq!(rejected.len(), 1, "{rejected:#?}");
-    assert!(
-        rejected[0].contains("type `int` does not implement interface"),
-        "{rejected:#?}"
-    );
+    assert_eq!(rejected.len(), 2, "{rejected:#?}");
+    for (message, name) in rejected.iter().zip(["A", "B"]) {
+        assert!(
+            message.starts_with(&format!(
+                "E0205 associated type `{name}` refers back to itself"
+            )),
+            "{rejected:#?}"
+        );
+    }
     assert_eq!(messages(&source("type B = int")), [] as [String; 0]);
 }
 

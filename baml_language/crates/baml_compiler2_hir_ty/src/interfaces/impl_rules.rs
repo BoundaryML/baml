@@ -8,7 +8,7 @@ use baml_type::{
     unify::{TypeBindings, substitute_ty},
 };
 
-use super::{lower_impl_associated_bindings, lower_reporting, normalized_arg_implements_bound};
+use super::{lower_reporting, normalized_arg_implements_bound};
 use crate::{
     callable::{callable_ty, callable_user_generic_params},
     diagnostics::TirTypeError,
@@ -172,7 +172,7 @@ pub fn impl_data<'db>(
         generic_params.push((param.clone(), interfaces));
     }
     let bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let ctx = ctx.with_bounds(bounds.clone());
+    let ctx = ctx.with_bounds(bounds);
 
     // Both spellings arrive in one shape: an in-body block carries its class's
     // generics and the class as its for-target.
@@ -219,23 +219,13 @@ pub fn impl_data<'db>(
     };
 
     let decls = layout::interface_assoc_decls(db, interface);
-    let mut assoc_diags = Vec::new();
-    let associated_types = lower_impl_associated_bindings(
-        db,
-        impl_loc,
-        &decls,
-        &interface_name,
-        &interface_args,
-        &for_ty_pattern,
-        &bounds,
-        &mut assoc_diags,
-    );
+    let associated_types = crate::impl_bindings::impl_associated_types(db, impl_loc);
 
     let diagnostics = tagged(
         interface_target_diags,
         ImplDiagnosticLocation::InterfaceTarget,
     )
-    .chain(tagged(assoc_diags, ImplDiagnosticLocation::InterfaceTarget))
+    .chain(associated_types.diagnostics.iter().cloned())
     .chain(membership_diagnostics(
         db,
         impl_loc,
@@ -253,7 +243,11 @@ pub fn impl_data<'db>(
         for_ty_pattern,
         generic_params,
         diagnostics,
-        associated_types,
+        associated_types: associated_types
+            .types
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.to_plain()))
+            .collect(),
     })
 }
 
@@ -740,9 +734,9 @@ pub fn validate_impl_signatures<'db>(
             let args: Vec<Ty> = data
                 .interface_args
                 .iter()
-                .map(|arg| ctx.unfold_alias(arg.clone(), 64))
+                .map(|arg| ctx.unfold_alias(arg.clone()))
                 .collect();
-            let subject = ctx.unfold_alias(for_ty.clone(), 64);
+            let subject = ctx.unfold_alias(for_ty.clone());
             diags.extend(
                 orphan_violation(current_package, &interface, &args, &subject)
                     .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
@@ -1103,7 +1097,7 @@ implement Marker for Box<int> {}
     }
 
     #[test]
-    fn coherence_detects_overlap_through_65_nested_wrap_aliases_and_lookup_reports_exhausted() {
+    fn coherence_detects_overlap_through_65_nested_alias_uses() {
         let mut wrap65_t = String::from("T");
         let mut int_lists65 = String::from("int");
         for _ in 0..65 {

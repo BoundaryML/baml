@@ -2631,12 +2631,17 @@ fn generic_functions_that_wait_throw_and_call_back() {
     // self-describing.
     let (tt, _) = h.instantiate("throw_t", &format!("[{STRING}]"));
     let r = h.sync_id(tt, &W::new().arg().str("oops").bytes());
-    assert_eq!(
-        r,
-        (THREW, W::new().u8(4).str("oops").bytes()),
-        "{}",
-        text(&r)
-    );
+    assert_eq!(r.0, THREW, "{}", text(&r));
+    let want = W::new().u8(4).str("oops").bytes();
+    assert!(r.1.starts_with(&want), "{}", text(&r));
+    let mut tr = Rd(&r.1[want.len()..]);
+    let frames = tr.u32();
+    assert!(frames >= 1, "expected stack trace frames, got {frames}");
+    for _ in 0..frames {
+        let len = tr.u32() as usize;
+        tr.0 = &tr.0[len..];
+    }
+    assert!(tr.0.is_empty(), "unexpected trailing bytes");
     // apply_t<int, string>(f: (int) -> string, x: int): the host function's
     // argument is an int, its answer a string.
     let (ap, entry) = h.instantiate("apply_t", &format!("[{INT}, {STRING}]"));

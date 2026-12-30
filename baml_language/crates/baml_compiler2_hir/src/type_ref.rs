@@ -123,6 +123,28 @@ impl TypeRefStore {
         &self.types[id]
     }
 
+    /// This store with the error type in place of each associated type that the
+    /// path `id` binds under a name `rejected` accepts.
+    pub fn with_binding_errors(
+        &self,
+        id: TypeRefId,
+        rejected: impl Fn(&Name) -> bool,
+    ) -> std::borrow::Cow<'_, TypeRefStore> {
+        let mut store = std::borrow::Cow::Borrowed(self);
+        if let TypeRefKind::Path {
+            associated_type_bindings,
+            ..
+        } = &self[id].kind
+        {
+            for binding in associated_type_bindings {
+                if rejected(&binding.name) {
+                    store.to_mut().types[binding.ty].kind = TypeRefKind::Error;
+                }
+            }
+        }
+        store
+    }
+
     /// A [`Display`](std::fmt::Display) view of `id`, rendering BAML source-like
     /// text, byte-identical to `ast::TypeExpr`'s `Display`: the mangled
     /// `Interface$for$Target` / `Target.method` names built from it are a

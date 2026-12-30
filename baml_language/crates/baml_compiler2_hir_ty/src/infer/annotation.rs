@@ -3,7 +3,7 @@
 use super::*;
 
 impl InferenceContext<'_> {
-    fn scoped_type_params(&self) -> Vec<baml_type::ParamTy> {
+    pub(super) fn scoped_type_params(&self) -> Vec<baml_type::ParamTy> {
         self.scoped_type_bindings
             .iter()
             .map(|binding| binding.parameter.clone())
@@ -34,6 +34,32 @@ impl InferenceContext<'_> {
             .rev()
             .find(|binding| &binding.name == name)
             .map(|binding| &binding.parameter)
+    }
+
+    /// Queues what lowering the type written at `type_ref` reported, and then
+    /// its bound errors.
+    pub(super) fn queue_judged_body_type(
+        &mut self,
+        type_ref: BodyTypeRefId,
+        lowered: &baml_type::LoweringTy,
+        diagnostics: Vec<crate::lower::LoweringDiag>,
+    ) {
+        let errors = self.body_bound_errors(lowered, &diagnostics);
+        self.queue_body_lowering_diagnostics(diagnostics);
+        for error in errors {
+            self.report_error(type_ref, error);
+        }
+    }
+
+    /// The bound errors of a type written in this body that lowering it did
+    /// not already report.
+    pub(super) fn body_bound_errors(
+        &self,
+        lowered: &baml_type::LoweringTy,
+        reported: &[crate::lower::LoweringDiag],
+    ) -> Vec<TirTypeError> {
+        let env = self.wf_env(self.active_scoped_bounds());
+        crate::lower::unreported_bound_errors(self.db, &env, lowered, reported)
     }
 
     pub(super) fn queue_body_lowering_diagnostics(
@@ -97,29 +123,26 @@ impl InferenceContext<'_> {
             self.type_refs.raw_id(type_ref),
             &self.scoped_type_params(),
         );
-        self.queue_body_lowering_diagnostics(diagnostics);
-        let mut instantiated = self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref));
         // Written-type well-formedness (rustc's wfcheck at body
         // annotations): generic arguments must satisfy their heads'
         // declared bounds. Hole-carrying annotations defer to `finish`
-        // so their holes solve first and then every head (generic aliases,
-        // classes, interfaces) has its declared bounds checked.
-        if lowered.contains_hole() {
-            let mut extra_alias_checks = Vec::new();
-            instantiated = self.complete_preserved_hole_interface_aliases(
-                &instantiated,
-                type_ref,
-                &mut extra_alias_checks,
-            );
+        // so their holes solve first and then every head (classes,
+        // interfaces) has its declared bounds checked.
+        let instantiated = if lowered.contains_hole() {
+            self.queue_body_lowering_diagnostics(diagnostics.clone());
+            let instantiated = self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref));
+            let completed = self.complete_interface_existentials(&instantiated, type_ref);
             self.deferred_annotation_wf.push(DeferredAnnotationWf {
                 type_ref,
-                ty: instantiated.clone(),
-                extra_alias_checks,
+                ty: completed.clone(),
                 scoped_bounds: self.active_scoped_bounds(),
+                reported: diagnostics,
             });
+            completed
         } else {
-            self.check_body_type_ref_wf(type_ref, &lowered);
-        }
+            self.queue_judged_body_type(type_ref, &lowered, diagnostics);
+            self.instantiate_holes(&lowered, IngestHoles::Anchored(type_ref))
+        };
         let cached = CachedAnnotation {
             ty: instantiated.clone(),
             diags: if self.silent_probe_depth > 0 {
@@ -130,17 +153,6 @@ impl InferenceContext<'_> {
         };
         self.annotation_cache.insert(type_ref, cached);
         instantiated
-    }
-
-    pub(super) fn check_body_type_ref_wf(
-        &mut self,
-        type_ref: BodyTypeRefId,
-        lowered: &baml_type::LoweringTy,
-    ) {
-        let env = self.wf_env(self.active_scoped_bounds());
-        for error in crate::interfaces::type_generic_bound_errors(self.db, &env, lowered) {
-            self.report_error(type_ref, error);
-        }
     }
 
     /// The declared bounds of every bounded `let type` binding in scope here.
@@ -175,108 +187,21 @@ impl InferenceContext<'_> {
         std::borrow::Cow::Owned(env)
     }
 
-    /// Existential completion for bounded generic interface aliases preserved
-    /// through lowering because they carried `_` holes — both unpinned
-    /// (`let x: A<_> = v`) and pinned (`let x: A<_, Item = string> = v`) where
-    /// `type A<T extends Marker> = I<T>`. Every unfolded alias application is
-    /// recorded in `extra_alias_checks` (sharing the exact same `InferVar`s) so
-    /// `deferred_annotation_wf` enforces `A`'s declared bounds once holes
-    /// solve, while the binding receives the completed existential interface
-    /// (written pins validated, defaulted pins filled, missing required pins
-    /// reported).
-    ///
-    /// Children complete before their head, so checks and reports come out
-    /// arguments first, then pins, then the head itself.
-    fn complete_preserved_hole_interface_aliases(
-        &mut self,
-        ty: &Ty,
-        type_ref: BodyTypeRefId,
-        extra_alias_checks: &mut Vec<Ty>,
-    ) -> Ty {
-        let ty = ty.map_children(|child| {
-            self.complete_preserved_hole_interface_aliases(child, type_ref, extra_alias_checks)
-        });
-        let (alias, written_pins) = match ty.kind() {
-            InferTy::GenericTypeAlias(..) => (ty.clone(), None),
-            // Lowering keeps an alias written with pins as an interface
-            // headed by the alias's own name.
-            InferTy::Interface(name, args, pins)
-                if crate::lower::is_type_alias_qtn(self.db, name) =>
-            {
-                let alias = Ty::intern(InferTy::GenericTypeAlias(name.clone(), args.clone()));
-                extra_alias_checks.push(alias.clone());
-                (alias, Some(pins.clone()))
-            }
-            InferTy::Interface(..) => {
-                return self
-                    .complete_interface_existential_pins(&ty, None, type_ref)
-                    .unwrap_or(ty);
-            }
-            _ => return ty,
-        };
-        let mut expanded = self.expand_alias_ty(&alias);
-        if matches!(expanded.kind(), InferTy::Interface(..)) {
-            expanded = expanded.map_children(|child| {
-                self.complete_preserved_hole_interface_aliases(child, type_ref, extra_alias_checks)
-            });
-        }
-        let completed =
-            self.complete_interface_existential_pins(&expanded, written_pins.as_deref(), type_ref);
-        if written_pins.is_some() {
-            return completed.unwrap_or(expanded);
-        }
-        match completed {
-            Some(completed) => {
-                extra_alias_checks.push(alias);
-                completed
-            }
-            None => alias,
-        }
-    }
-
-    /// `ty` with its defaulted associated types filled in and its missing
-    /// required ones reported, or `None` when there is nothing to complete: it
-    /// is not an interface, or it declares no associated types.
-    ///
-    /// `written_pins` are pins written on an alias of `ty` that lowering could
-    /// not check against the interface behind the alias; they are validated
-    /// here, together with the ones the alias body wrote.
-    fn complete_interface_existential_pins(
-        &mut self,
-        ty: &Ty,
-        written_pins: Option<&[(Name, Ty)]>,
-        type_ref: BodyTypeRefId,
-    ) -> Option<Ty> {
+    /// `ty`, an annotation written with a `_` in it, with the defaulted
+    /// associated types of every interface existential in it filled in and the
+    /// missing required ones reported, innermost first. Lowering leaves these
+    /// out, because a default may mention an argument that is still a hole;
+    /// here each hole is a variable.
+    fn complete_interface_existentials(&mut self, ty: &Ty, type_ref: BodyTypeRefId) -> Ty {
+        let ty = ty.map_children(|child| self.complete_interface_existentials(child, type_ref));
         let InferTy::Interface(name, args, pins) = ty.kind() else {
-            return None;
+            return ty;
         };
-        let meta = crate::lower::interface_assoc_meta(self.db, name)?;
-        if written_pins.is_none() && meta.members.is_empty() {
-            return None;
-        }
+        let Some(meta) = crate::lower::interface_assoc_meta(self.db, name) else {
+            return ty;
+        };
         let mut errors = Vec::new();
         let mut pins = pins.to_vec();
-        if let Some(written_pins) = written_pins {
-            pins.extend_from_slice(written_pins);
-            let declared: Vec<Name> = meta.members.iter().map(|(name, _)| name.clone()).collect();
-            pins = crate::lower::validate_interface_pins(name, &declared, pins, &mut errors);
-            // Only a pin without an open hole can be judged against its bound.
-            let closed_args = args
-                .iter()
-                .map(|arg| ClosedTy::try_from(arg).map_or(baml_type::Ty::Error, |c| c.to_plain()))
-                .collect();
-            let closed_pins = pins
-                .iter()
-                .filter_map(|(name, ty)| {
-                    let closed = ClosedTy::try_from(ty).ok()?;
-                    Some((name.clone(), closed.to_plain()))
-                })
-                .collect();
-            errors.extend(crate::lower::bound_binding_violations(
-                self.db,
-                &baml_type::Ty::Interface(name.clone(), closed_args, closed_pins),
-            ));
-        }
         crate::lower::complete_existential_pins(
             name,
             &meta.members,
@@ -302,11 +227,7 @@ impl InferenceContext<'_> {
         for error in errors {
             self.report_error(type_ref, error);
         }
-        Some(Ty::intern(InferTy::Interface(
-            name.clone(),
-            args.clone(),
-            pins.into(),
-        )))
+        Ty::intern(InferTy::Interface(name.clone(), args.clone(), pins.into()))
     }
 
     /// Re-checks generic-argument bounds for hole-carrying body annotations
@@ -315,26 +236,14 @@ impl InferenceContext<'_> {
         for DeferredAnnotationWf {
             type_ref,
             ty,
-            extra_alias_checks,
             scoped_bounds,
+            reported,
         } in std::mem::take(&mut self.deferred_annotation_wf)
         {
             let written = unsolved_as_holes(&self.table.resolve_completely(&ty));
-            let aliases: Vec<_> = extra_alias_checks
-                .iter()
-                .map(|alias| unsolved_as_holes(&self.table.resolve_completely(alias)))
-                .collect();
             let env = self.wf_env(scoped_bounds);
-            let mut errors = crate::interfaces::type_generic_bound_errors(self.db, &env, &written);
-            // An alias and the interface it completed to can break the same
-            // bound: that is one report.
-            for alias in &aliases {
-                for error in crate::interfaces::type_generic_bound_errors(self.db, &env, alias) {
-                    if !errors.contains(&error) {
-                        errors.push(error);
-                    }
-                }
-            }
+            let errors =
+                crate::lower::unreported_bound_errors(self.db, &env, &written, &reported);
             for error in errors {
                 self.report_error(type_ref, error);
             }

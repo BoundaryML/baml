@@ -653,6 +653,9 @@ pub enum TirTypeError {
     /// (`(Box<_> as I).Item`): the subject decides which interface declares
     /// the member, so it cannot be left for inference.
     WildcardInProjectionSubject,
+    /// A `_` in an argument of a generic type alias (`Pair<_>`): the alias is
+    /// replaced by its body before inference runs.
+    WildcardInAliasArgument,
     /// An ordinary inference variable remained unresolved at writeback.
     TypeMustBeKnown {
         full_type: Ty,
@@ -869,6 +872,12 @@ pub enum TirTypeError {
     UnusedTypeAliasGenericParam {
         alias: Name,
         param: Name,
+    },
+    /// A use of a type alias whose replacement by the alias's body would
+    /// build a type of more than `limit` nodes.
+    TypeAliasUseTooLarge {
+        alias: Name,
+        limit: u64,
     },
     /// Wrong number of type arguments for a generic class or interface.
     WrongNumberOfTypeArgs {
@@ -1262,6 +1271,17 @@ pub enum TirTypeError {
     /// [`Self::MissingAssociatedTypeBindings`], which is the existential *value*-position rule.)
     MissingImplAssociatedTypeBinding {
         interface: DeclName,
+        name: Name,
+    },
+    /// An associated type is bound to a type that leads back to it
+    /// (`type A = Self.A[]`), whether directly, through other bindings, or at
+    /// ever larger arguments.
+    CyclicAssociatedTypeBinding {
+        name: Name,
+    },
+    /// Following the projections in an associated type's binding takes too
+    /// many steps, with no binding read twice.
+    AssociatedTypeBindingTooLarge {
         name: Name,
     },
     /// Associated type bindings were written on an `implements` *target* (`implements
@@ -1689,6 +1709,11 @@ impl TirTypeError {
                  the subject decides which interface declares the member, so write it out"
                     .to_string()
             }
+            Self::WildcardInAliasArgument => {
+                "`_` is not allowed in an argument of a generic type alias; write the type \
+                 explicitly"
+                    .to_string()
+            }
             Self::CannotInferType => "type inference failed; write the type explicitly".to_string(),
             Self::ReceiverTypeMustBeKnown { member } => format!(
                 "type annotations needed: the type of this value must be known \
@@ -2017,6 +2042,17 @@ impl TirTypeError {
             Self::UnusedTypeAliasGenericParam { alias, param } => {
                 format!("unused generic type parameter `{param}` on type alias `{alias}`")
             }
+            Self::TypeAliasUseTooLarge { alias, limit } => format!(
+                "this use of type alias `{alias}` expands to a type of more than {limit} nodes"
+            ),
+            Self::CyclicAssociatedTypeBinding { name } => format!(
+                "associated type `{name}` refers back to itself; for a recursive type, declare a \
+                 type alias or a class and bind `{name}` to that"
+            ),
+            Self::AssociatedTypeBindingTooLarge { name } => format!(
+                "associated type `{name}` is too complex to resolve; simplify the type it is \
+                 bound to"
+            ),
             Self::CannotInferLambdaParamType { param_name } => format!(
                 "cannot infer type of lambda parameter `{param_name}` — add a type annotation or \
                  provide context"

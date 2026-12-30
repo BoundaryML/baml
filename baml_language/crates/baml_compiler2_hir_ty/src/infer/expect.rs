@@ -1,5 +1,7 @@
 //! What an expectation says about containers, spreads and constructors.
 
+use baml_type::DeclName;
+
 use super::{
     Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, PendingDiag, SpreadContainer,
     Ty, substitute_params,
@@ -50,7 +52,7 @@ impl InferenceContext<'_> {
                 InferTy::Union(members) => members
                     .iter()
                     .all(|member| collect(this, member, callback, fuel - 1)),
-                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => false,
+                InferTy::TypeAlias(..) => false,
                 _ => true,
             }
         }
@@ -278,39 +280,32 @@ impl InferenceContext<'_> {
     /// leave the recursive JSON alias hiding its list and map arms. Two
     /// distinct accepted arms are ambiguous and give no context.
     ///
-    /// Each instantiated alias application expands at most once per recursion
-    /// path (with a finite depth backstop for non-regular cycles like
-    /// `Bad<T> = Bad<T[]>`), so both sibling union arms and nested applications
-    /// of the same generic alias with different arguments (e.g.
-    /// `Opt<Opt<string[]>>`) are visited while cycles terminate cleanly.
+    /// Each alias expands at most once per search, so recursive aliases
+    /// terminate without a depth limit; a depth limit would make the answer
+    /// depend on how many aliases spell the same type.
     pub(super) fn unique_expected_arm<T>(
         &self,
         ty: &Ty,
         pick: impl Fn(&Ty) -> Option<T>,
         same: impl Fn(&T, &T) -> bool,
     ) -> Option<T> {
-        const MAX_ALIAS_EXPAND_DEPTH: usize = 64;
-
         fn search<T>(
             this: &InferenceContext<'_>,
             ty: &Ty,
             pick: &impl Fn(&Ty) -> Option<T>,
             same: &impl Fn(&T, &T) -> bool,
-            expanded: &mut Vec<Ty>,
+            expanded: &mut Vec<DeclName>,
             found: &mut Option<T>,
         ) -> bool {
             match ty.kind() {
-                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => {
-                    if expanded.len() >= MAX_ALIAS_EXPAND_DEPTH || expanded.contains(ty) {
+                InferTy::TypeAlias(name) => {
+                    if expanded.contains(name) {
                         return true;
                     }
-                    expanded.push(ty.clone());
+                    expanded.push(name.clone());
                     // A head that denotes no type (a cycle, an unknown alias)
-                    // comes back an alias, and stops at the check above.
-                    let target = this.expand_alias_ty(ty);
-                    let ok = search(this, &target, pick, same, expanded, found);
-                    expanded.pop();
-                    ok
+                    // comes back an alias.
+                    search(this, &this.expand_alias_ty(ty), pick, same, expanded, found)
                 }
                 InferTy::Union(members) => members
                     .iter()

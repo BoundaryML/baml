@@ -1369,8 +1369,7 @@ fn collect_interface_impls(
                     block,
                     ClaimedMention::InterfaceHead,
                 )),
-                associated_types: facts
-                    .associated_types
+                associated_types: baml_compiler2_hir_ty::impls::associated_types(db, baml_compiler2_hir::loc::DeclRef::Source(block))
                     .iter()
                     .map(|(name, ty)| {
                         (

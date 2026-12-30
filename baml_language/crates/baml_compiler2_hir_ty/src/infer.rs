@@ -138,8 +138,10 @@ impl OwnArgs {
 struct DeferredAnnotationWf {
     type_ref: BodyTypeRefId,
     ty: Ty,
-    extra_alias_checks: Vec<Ty>,
     scoped_bounds: Vec<(baml_type::ParamTy, Vec<baml_type::Interface>)>,
+    /// What lowering the annotation reported, so the deferred check does not
+    /// report it again (`crate::lower::unreported_bound_errors`).
+    reported: Vec<crate::lower::LoweringDiag>,
 }
 
 /// Cached body-annotation lowering plus any intrinsic annotation diagnostics
@@ -395,6 +397,8 @@ struct ThrowsChannel {
 #[derive(Debug, Clone)]
 struct ThrowsContract {
     declared: Ty,
+    /// The members of the clause written as uses of an alias with parameters.
+    aliases: crate::lower::ThrowsAliases,
     contributions: Vec<(ExprId, Ty)>,
     at: ExprId,
 }
@@ -738,7 +742,7 @@ fn checked_function_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(db, infer_function_body(db, function))
+    checked_body_impl(infer_function_body(db, function))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -746,7 +750,7 @@ fn checked_let_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(db, infer_let_body(db, let_binding))
+    checked_body_impl(infer_let_body(db, let_binding))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -754,7 +758,7 @@ fn checked_parameter_defaults<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(db, infer_parameter_defaults(db, function))
+    checked_body_impl(infer_parameter_defaults(db, function))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -762,7 +766,7 @@ fn checked_class_tags_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: baml_compiler2_hir::loc::ClassLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(db, infer_class_tags(db, class))
+    checked_body_impl(infer_class_tags(db, class))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -770,7 +774,7 @@ fn checked_enum_tags_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     enm: baml_compiler2_hir::loc::EnumLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(db, infer_enum_tags(db, enm))
+    checked_body_impl(infer_enum_tags(db, enm))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -778,11 +782,10 @@ fn checked_function_tags_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(db, infer_function_tags(db, function))
+    checked_body_impl(infer_function_tags(db, function))
 }
 
 fn checked_body_impl<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
     result: &InferenceResult<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     if result
@@ -802,10 +805,7 @@ fn checked_body_impl<'db>(
     }
     Ok(result
         .clone()
-        .try_map_types(|ty| {
-            let expanded = crate::facts::expand_generic_aliases(db, &ty);
-            baml_type::RuntimeTy::try_from(expanded)
-        })
+        .try_map_types(baml_type::RuntimeTy::try_from)
         .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
 }
 
@@ -2127,56 +2127,13 @@ function caller() -> int { f([\"x\"], 1) }
     }
 
     #[test]
-    fn pinned_hole_generic_alias_retains_alias_bounds() {
-        let preamble = "\
-interface Marker {}
-interface I<T> { type Item }
-type A<T extends Marker> = I<T>
-";
-        let has_marker_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
-            errors.iter().any(|e| {
-                matches!(
-                    e,
-                    crate::diagnostics::TirTypeError::TypeMismatch {
-                        expected: baml_type::Ty::Interface(iface, ..),
-                        got: baml_type::Ty::Int,
-                    } if iface.name().as_str() == "Marker"
-                )
-            })
-        };
-
-        let top_bad = format!(
-            "{preamble}function check_fn(v: I<int, Item = string>) -> int {{ let x: A<_, Item = string> = v\n 1 }}"
-        );
-        let errors = infer_function_errors(&top_bad, "check_fn");
-        assert!(has_marker_mismatch(&errors), "top-level: got {errors:?}");
-
-        let nested_bad = format!(
-            "{preamble}class Box<T> {{ value: T }}\nfunction check_fn(v: Box<I<int, Item = string>>) -> int {{ let x: Box<A<_, Item = string>> = v\n 1 }}"
-        );
-        let nested_errors = infer_function_errors(&nested_bad, "check_fn");
-        assert!(
-            has_marker_mismatch(&nested_errors),
-            "nested: got {nested_errors:?}"
-        );
-
-        let ok = format!(
-            "{preamble}class Good {{}}\nimplement Marker for Good {{}}\nfunction check_fn(v: I<Good, Item = string>) -> int {{ let x: A<_, Item = string> = v\n 1 }}"
-        );
-        let ok_errors = infer_function_errors(&ok, "check_fn");
-        assert!(ok_errors.is_empty(), "valid case: got {ok_errors:?}");
-    }
-
-    #[test]
-    fn catch_arm_hole_alias_keeps_missing_associated_type_binding_diagnostic() {
+    fn catch_arm_hole_interface_keeps_missing_associated_type_binding_diagnostic() {
         let source = "\
-interface Marker {}
 interface I<T> { type Item }
-type A<T extends Marker> = I<T>
 function fail() -> int throws string { throw \"boom\" }
 function check_fn() -> int {
     fail() catch (e) {
-        _: A<_> => 1
+        _: I<_> => 1
         _ => 2
     }
 }
@@ -2189,32 +2146,6 @@ function check_fn() -> int {
             )),
             "expected `MissingAssociatedTypeBindings` on catch arm `_: A<_>`, got {errors:?}"
         );
-    }
-
-    #[test]
-    fn nested_identity_generic_alias_admits_implicit_unit_hole() {
-        let source = "\
-type Id<T> = T
-function check_fn() -> int {
-    let x: Id<Id<_>> = { let y = 1; };
-    1
-}
-";
-        let (db, root) = crate::test_heads::make_test_db(source);
-        let func = crate::lower::test_find_function(&db, root, "check_fn");
-        let inferred = infer_body(&db, BodyOwnerId::Function(func));
-        let errors: Vec<_> = inferred
-            .diagnostics
-            .iter()
-            .map(|d| d.error.clone())
-            .collect();
-        assert!(errors.is_empty(), "expected no errors, got {errors:?}");
-        for ty in inferred.type_of_pat.values() {
-            assert!(
-                !baml_type::contains_error(ty),
-                "expected no error in pat type, got {ty:?}"
-            );
-        }
     }
 
     #[test]
@@ -2363,15 +2294,13 @@ function ok_free() -> int { take_type<ComparableList<Good>>() }
     }
 
     #[test]
-    fn hole_carrying_interface_and_alias_preserve_default_associated_type_holes() {
+    fn hole_carrying_interface_preserves_default_associated_type_holes() {
         let preamble = "\
 interface I<T> { type Item = T }
-type A<T> = I<T>
 ";
         let ok_src = format!(
             "{preamble}\
 function ok_fn(v: I<int, Item = int>) -> int {{
-    let x: A<_> = v
     let y: I<_> = v
     1
 }}
@@ -2391,22 +2320,6 @@ function ok_fn(v: I<int, Item = int>) -> int {{
                 "ok_fn: binding type should not contain Error: {ty:?}"
             );
         }
-
-        let bad_alias = format!(
-            "{preamble}\
-function check_fn(v: I<int, Item = string>) -> int {{
-    let x: A<_> = v
-    1
-}}
-"
-        );
-        let alias_errors = infer_function_errors(&bad_alias, "check_fn");
-        assert!(
-            alias_errors
-                .iter()
-                .any(|e| matches!(e, crate::diagnostics::TirTypeError::TypeMismatch { .. })),
-            "bad_alias: expected TypeMismatch when Item disagrees with T, got {alias_errors:?}"
-        );
 
         let bad_direct = format!(
             "{preamble}\

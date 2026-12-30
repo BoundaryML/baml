@@ -140,7 +140,6 @@ fn is_abstract_head(head: &InferTy) -> bool {
             // is asked, and an error was reported already.
             | InferTy::InferVar { .. }
             | InferTy::TypeAlias(..)
-            | InferTy::GenericTypeAlias(..)
             | InferTy::Error
     );
     !head.is_concrete() && !decided_elsewhere
@@ -593,14 +592,12 @@ impl<'db> InferenceContext<'db> {
         } else {
             // A (closed) union finds none: no impl subject is a union.
             let head = crate::impls::ImplForHead::of(goal);
-            let candidates: Vec<_> =
-                crate::impls::impl_candidates(self.db, goal, &interface.name, head.as_ref())
-                    .into_iter()
-                    .collect();
-            self.confirm_unique(&candidates, |this, facts| {
-                this.confirm_impl(goal, interface, facts)
+            let candidates =
+                crate::impls::impl_candidates(self.db, goal, &interface.name, head.as_ref());
+            self.confirm_unique(&candidates, |this, &(block, facts)| {
+                this.confirm_impl(goal, interface, block, facts)
             })
-            .map(|(facts, instantiation)| Some((*facts, instantiation)))
+            .map(|((_, facts), instantiation)| Some((*facts, instantiation)))
         };
         if !matches!(selected, Err(Unselected::NoCandidate)) {
             return selected;
@@ -887,6 +884,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         goal: &Ty,
         interface: &InferInterface,
+        block: crate::extern_loc::ImplRef<'db>,
         facts: &crate::impls::ImplHeader,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if facts.interface.generics.len() != interface.generics.len() {
@@ -906,11 +904,8 @@ impl<'db> InferenceContext<'db> {
             self.table.unify(&requested, &pattern).ok()?;
         }
         for (name, requested) in &interface.associated_types {
-            let supplied = facts
-                .associated_types
-                .iter()
-                .find(|(declared, _)| declared == name)
-                .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
+            let supplied = crate::impls::associated_type(self.db, block, name)
+                .map(|ty| ty.as_ty().substitute_bindings(&instantiation))
                 .or_else(|| {
                     let implemented = facts
                         .interface
@@ -977,22 +972,22 @@ impl<'db> InferenceContext<'db> {
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
         let head = crate::impls::ImplForHead::of(receiver);
-        let mut candidates: Vec<&'db crate::impls::ImplHeader> =
+        let mut candidates: Vec<_> =
             crate::impls::visible_impls(self.db, self.viewer(), head.as_ref())
-                .filter(|facts| {
+                .filter(|(_, facts)| {
                     crate::impls::provides_concrete_members(lang, &facts.interface.name)
                         && !crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
                 })
                 .collect();
-        candidates.retain(|facts| {
+        candidates.retain(|&(block, facts)| {
             let probe = self.probe();
-            let applies = self.probe_candidate(receiver, name, facts).is_some();
+            let applies = self.probe_candidate(receiver, name, block, facts).is_some();
             self.rollback_probe(probe);
             applies
         });
         // An interface shadows the members of those it requires.
         let shadowed = |interface: &InferInterface| {
-            candidates.iter().any(|facts| {
+            candidates.iter().any(|(_, facts)| {
                 facts.interface.name != interface.name
                     && crate::impls::interface_requires(
                         self.db,
@@ -1004,13 +999,13 @@ impl<'db> InferenceContext<'db> {
         };
         let visible: Vec<_> = candidates
             .iter()
-            .filter(|facts| !shadowed(facts.interface.as_reference()))
+            .filter(|(_, facts)| !shadowed(facts.interface.as_reference()))
             .copied()
             .collect();
         // A default colliding with the confirmed impl undoes it.
         let probe = self.probe();
-        let explicit = self.confirm_unique(&visible, |this, facts| {
-            this.probe_candidate(receiver, name, facts)
+        let explicit = self.confirm_unique(&visible, |this, &(block, facts)| {
+            this.probe_candidate(receiver, name, block, facts)
         });
         // Check directly visible `default implements` interfaces alongside
         // explicit impls so cross-interface collisions (e.g. explicit
@@ -1025,7 +1020,7 @@ impl<'db> InferenceContext<'db> {
                         || !crate::impls::is_compare_interface(self.db, &interface.name)
                 })
                 .filter(|interface| {
-                    !explicit.as_ref().is_ok_and(|(facts, _)| {
+                    !explicit.as_ref().is_ok_and(|((_, facts), _)| {
                         facts.interface.name == interface.name
                             || crate::impls::interface_requires(
                                 self.db,
@@ -1047,7 +1042,7 @@ impl<'db> InferenceContext<'db> {
                 })
                 .collect();
         let member = match (explicit, defaults.pop()) {
-            (Ok((facts, (member, instantiation))), None) => {
+            (Ok(((_, facts), (member, instantiation))), None) => {
                 let required_for = [RequiredFor {
                     subject: receiver.clone(),
                     interface: facts
@@ -1091,6 +1086,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         receiver: &Ty,
         name: &baml_type::Name,
+        block: crate::extern_loc::ImplRef<'db>,
         facts: &crate::impls::ImplHeader,
     ) -> Option<(
         crate::method_resolution::InterfaceMember<'db>,
@@ -1107,7 +1103,11 @@ impl<'db> InferenceContext<'db> {
             .associated_types
             .iter()
             .map(|(pin, ty)| (pin, ty))
-            .chain(facts.associated_types.iter().map(|(pin, ty)| (pin, &**ty)))
+            .chain(
+                crate::impls::associated_types(self.db, block)
+                    .iter()
+                    .map(|(pin, ty)| (pin, &**ty)),
+            )
             .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
             .collect();
         pins.dedup_by(|(a, _), (b, _)| a == b);

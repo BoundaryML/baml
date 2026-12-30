@@ -583,8 +583,7 @@ impl InferenceContext<'_> {
             crate::lower::TypePosition::Existential,
             crate::lower::HolePolicy::Allowed,
         );
-        self.queue_body_lowering_diagnostics(diagnostics);
-        self.check_body_type_ref_wf(target_ref, &lowered);
+        self.queue_judged_body_type(target_ref, &lowered, diagnostics);
         let target = self.reject_expr_position_holes(&lowered, expr);
         // An alias naming an interface answers as the interface.
         let target = self.expand_alias_ty(&target);
@@ -880,7 +879,7 @@ impl InferenceContext<'_> {
         let head = self.table.shallow_resolve(ty);
         match head.kind() {
             InferTy::Never => return true,
-            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => {}
+            InferTy::TypeAlias(_) => {}
             _ => return false,
         }
         let resolved = self.table.resolve_completely(&head);

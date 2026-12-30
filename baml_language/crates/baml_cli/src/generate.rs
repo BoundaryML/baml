@@ -130,15 +130,6 @@ pub struct BridgeBuildArgs {
     #[arg(long, value_name = "IMPORT_PATH", help_heading = "Bridge options")]
     pub sdk_import_path: Option<String>,
 
-    /// Runtime backend for an ad-hoc `--language` bridge (`native`).
-    #[arg(
-        long,
-        value_name = "BACKEND",
-        requires = "language",
-        help_heading = "Bridge options"
-    )]
-    pub backend: Option<baml_sdkgen_types::Backend>,
-
     /// Calling mode for an ad-hoc `--language` bridge (`async` or `sync`).
     #[arg(
         long,
@@ -147,7 +138,6 @@ pub struct BridgeBuildArgs {
         help_heading = "Bridge options"
     )]
     pub client_mode: Option<ClientMode>,
-
     /// Generate SDK source files only without compiling the native shared library.
     #[arg(long, help_heading = "Bridge options")]
     pub sdk_only: bool,
@@ -208,7 +198,6 @@ struct LanguageBridgeDef {
     /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
-    backend: baml_sdkgen_types::Backend,
 }
 
 struct LanguageBridgeBuild<'a> {
@@ -601,7 +590,6 @@ impl BridgeBuildArgs {
             None => project_root.to_path_buf(),
         };
         let output_dir = output_root.join(package_name::relative_directory(output_type, None));
-        let backend = self.backend.unwrap_or(baml_sdkgen_types::Backend::Native);
         Ok(LanguageBridgeDef {
             name: output_type.to_string(),
             output_type,
@@ -616,7 +604,6 @@ impl BridgeBuildArgs {
             } else {
                 sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
             },
-            backend,
         })
     }
 
@@ -771,7 +758,7 @@ impl BridgeBuildArgs {
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
-                        generator.backend,
+                        baml_sdkgen_types::Backend::Native,
                     );
                     report_skipped(reporter, "Rust", &generated.warnings, self.show_all_skips);
                     rust_renames = generated.renames;
@@ -871,9 +858,6 @@ impl BridgeBuildArgs {
             let target_triple = crate::native_link::host_target_triple();
             let mut native_lib_targets: Vec<PathBuf> = Vec::new();
             for (generator, output_dir) in generators.iter().zip(&destinations) {
-                if generator.backend != baml_sdkgen_types::Backend::Native {
-                    continue;
-                }
                 if let Some(filename) = native_shared_lib_filename(
                     generator.output_type,
                     pkg_name,
@@ -1353,32 +1337,6 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             continue;
         }
 
-        let backend = match entry.backend.as_ref() {
-            None => baml_sdkgen_types::Backend::Native,
-            Some(value) => match value.get_ref().parse::<baml_sdkgen_types::Backend>() {
-                Ok(backend) => backend,
-                Err(_) => {
-                    diags.push(
-                        Diagnostic::error(
-                            DiagnosticId::InvalidGeneratorPropertyValue,
-                            format!(
-                                "bridge `{name}` has an invalid `backend`; expected \"native\""
-                            ),
-                        )
-                        .with_primary(
-                            Span {
-                                file_id: manifest_file_id(),
-                                range: to_text_range(value.span()),
-                            },
-                            "expected \"native\"",
-                        )
-                        .with_phase(DiagnosticPhase::Validation),
-                    );
-                    continue;
-                }
-            },
-        };
-
         let max_typed_union_arity =
             explicit_max_typed_union_arity.unwrap_or(if matches!(output_type, OutputType::Go) {
                 sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
@@ -1395,7 +1353,6 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             client_mode,
             sdk_import_path,
             max_typed_union_arity,
-            backend,
         });
     }
 
@@ -1650,26 +1607,27 @@ mod tests {
     }
 
     #[test]
-    fn bridge_backend_manifest_validation() {
+    fn bridge_manifest_rejects_removed_backend_key_as_unrecognized() {
         let (bridges, diags) = discover_with_manifest(
             "[package]\nname = \"test\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
-             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
-             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n\n\
-             [bridge.py_default]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/app/baml_sdk\"\n\n\
+             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\n",
         );
         assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
-        assert_eq!(bridges.len(), 5);
-        assert_eq!(bridges[0].backend, baml_sdkgen_types::Backend::Native);
-        assert_eq!(bridges[4].backend, baml_sdkgen_types::Backend::Native);
+        assert_eq!(bridges.len(), 4);
 
-        let (bridges, diags) = discover_with_manifest(
+        let manifest = baml_db::manifest::parse(
             "[package]\nname = \"test\"\n\n\
-             [bridge.bad_backend]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"bogus\"\n",
+             [bridge.legacy]\nlanguage = \"python\"\nnaming_convention = \"language\"\nclient_mode = \"async\"\nbackend = \"native\"\n",
+        )
+        .unwrap();
+        let warnings = baml_db::manifest::unknown_field_warnings(&manifest);
+        assert_eq!(
+            warnings,
+            vec!["ignoring unrecognized key `backend` in [bridge.legacy]"]
         );
-        assert!(bridges.is_empty());
-        assert_eq!(diags.len(), 1, "expected 1 diagnostic: {diags:?}");
     }
 
     #[test]

@@ -23,8 +23,17 @@ use baml_type::{
 
 use crate::layout;
 
-type GenericAliasTemplateCache =
-    std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<(Vec<ParamTy>, Ty)>>>;
+/// The `implements` block that `Self` stands for in one of its own bindings,
+/// where the block's target is one of its parameters
+/// (`implement<T> I for T`). No search among the blocks finds such a block by
+/// its target, so what it binds is asked of it directly.
+#[derive(Clone)]
+pub(crate) struct SelfBlock<'db> {
+    pub(crate) self_param: ParamTy,
+    /// What the block implements, with no associated types written on it.
+    pub(crate) interface: Interface,
+    pub(crate) block: baml_compiler2_hir::loc::ImplLoc<'db>,
+}
 
 pub struct Facts<'db> {
     pub(crate) db: &'db dyn baml_compiler2_hir::Db,
@@ -35,10 +44,11 @@ pub struct Facts<'db> {
     /// The current scope's param env: each rigid variable's declared
     /// bound conjunction, as plain constraints (the trait's vocabulary).
     bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
+    self_block: Option<SelfBlock<'db>>,
     /// Canonicalization asks for the same recursive alias and enum facts many
     /// times inside one body. Cache the owned plain rows at the oracle boundary
     /// instead of repeatedly materializing them from interned compiler data.
-    generic_alias_templates: GenericAliasTemplateCache,
+    alias_defs: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Ty>>>,
     enum_variants: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Vec<Name>>>>,
 }
 
@@ -74,34 +84,23 @@ impl<'db> Facts<'db> {
             db,
             written: None,
             bounds,
-            generic_alias_templates: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
+            self_block: None,
+            alias_defs: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             enum_variants: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
         }
     }
 
-    /// `ty` with a top-level alias chain followed to its target, at most
-    /// `fuel` steps (a cyclic, unknown, or size-budget-exceeding alias stays as
-    /// written).
-    pub(crate) fn unfold_alias(&self, mut ty: Ty, fuel: usize) -> Ty {
-        for _ in 0..fuel {
-            match &ty {
-                Ty::TypeAlias(name) => match self.alias_def(name) {
-                    Some(target) => ty = target,
-                    None => break,
-                },
-                Ty::GenericTypeAlias(name, args) => match self.generic_alias_template(name) {
-                    Some((params, body)) => {
-                        match bounded_substitute_ty(&params, &body, args, MAX_PLAIN_TY_NODES) {
-                            Some(target) => ty = target,
-                            None => break,
-                        }
-                    }
-                    None => break,
-                },
-                _ => break,
-            }
-        }
-        ty
+    /// See [`SelfBlock`].
+    #[must_use]
+    pub(crate) fn with_self_block(mut self, self_block: Option<SelfBlock<'db>>) -> Facts<'db> {
+        self.self_block = self_block;
+        self
+    }
+
+    /// `ty` with a top-level alias chain followed to its target
+    /// ([`unfold_alias_with`]).
+    pub(crate) fn unfold_alias(&self, ty: Ty) -> Ty {
+        unfold_alias_with(ty, |name| self.alias_def(name))
     }
 
     /// Bound one more rigid parameter: a body's `let type T extends I = …`
@@ -128,6 +127,21 @@ impl<'db> Facts<'db> {
     }
 }
 
+/// `ty` with a top-level alias chain followed to its target. A chain that
+/// returns to an alias it has read names no type (E0068 at the declaration),
+/// and stops there; an unknown alias stays as written.
+pub(crate) fn unfold_alias_with(mut ty: Ty, alias_def: impl Fn(&DeclName) -> Option<Ty>) -> Ty {
+    let mut seen: Vec<DeclName> = Vec::new();
+    while let Ty::TypeAlias(name) = &ty
+        && !seen.contains(name)
+        && let Some(target) = alias_def(name)
+    {
+        seen.push(name.clone());
+        ty = target;
+    }
+    ty
+}
+
 /// The source definition a qualified type name points at, if its package is
 /// served from source and declares the item.
 ///
@@ -146,136 +160,11 @@ pub fn definition_of<'db>(
         .lookup_type(name.namespace(), name.name())
 }
 
-/// Resolves a generic type alias's `(generic_params, body)` without caching.
-pub(crate) fn uncached_generic_alias_template(
-    db: &dyn baml_compiler2_hir::Db,
-    name: &DeclName,
-) -> Option<(Vec<ParamTy>, Ty)> {
-    let alias = layout::alias_ref_of(db, name)?;
-    Some((
-        layout::alias_generic_params(db, alias),
-        layout::alias_value(db, alias),
-    ))
-}
-
-/// The template that unfolding the alias `name` instantiates. A generic alias
-/// on a cycle has none: it is an error at its declaration (E0068), and
-/// unfolding one instantiation of it only reaches the next.
-pub(crate) fn unfoldable_alias_template(
-    db: &dyn baml_compiler2_hir::Db,
-    name: &DeclName,
-) -> Option<(Vec<ParamTy>, Ty)> {
-    let template = uncached_generic_alias_template(db, name)?;
-    let on_cycle = !template.0.is_empty()
-        && crate::lower::package_alias_cycles(db, name.root())
-            .binary_search(name)
-            .is_ok();
-    (!on_cycle).then_some(template)
-}
-
-/// Hard node-count ceiling when materializing a plain [`Ty`] through generic
-/// alias substitution. Guards against exponential doubling chains like
-/// `Ai<T> = A(i-1)<(T, T)>` exhausting memory in the compiler.
-pub(crate) const MAX_PLAIN_TY_NODES: usize = 16_384;
-
-/// Substitutes `params -> args` into `body`, taking the size of the result from
-/// `remaining`; `None` as soon as that runs out.
-fn bounded_substitute_into(
-    params: &[ParamTy],
-    body: &Ty,
-    args: &[Ty],
-    remaining: &mut usize,
-) -> Option<Ty> {
-    let mut left = Some(*remaining);
-    let substituted = baml_type::unify::rewrite_ty(body, &mut |node| {
-        let arg = match node {
-            Ty::TypeVar(var) => params
-                .iter()
-                .position(|param| param == var)
-                .and_then(|index| args.get(index)),
-            _ => None,
-        };
-        left = left.and_then(|left| left.checked_sub(arg.map_or(1, node_count)));
-        // Out of budget: stop descending, the result is dropped.
-        if left.is_none() {
-            return Some(Ty::Never);
-        }
-        arg.cloned()
-    });
-    *remaining = left?;
-    Some(substituted)
-}
-
-pub(crate) fn node_count(ty: &Ty) -> usize {
-    let mut count = 1;
-    ty.visit_children(&mut |child| count += node_count(child));
-    count
-}
-
-/// Substitute `params -> args` into `body`, returning `None` if the resulting
-/// plain [`Ty`] tree would exceed `max_nodes` nodes.
-pub(crate) fn bounded_substitute_ty(
-    params: &[ParamTy],
-    body: &Ty,
-    args: &[Ty],
-    max_nodes: usize,
-) -> Option<Ty> {
-    let mut remaining = max_nodes;
-    bounded_substitute_into(params, body, args, &mut remaining)
-}
-
-/// Resolves a generic type alias application `name<args..>` by substituting
-/// `params -> args` into its body, without caching. Returns `None` if the
-/// alias is unknown or the substituted type would exceed `MAX_PLAIN_TY_NODES`.
-pub fn uncached_generic_alias_def(
-    db: &dyn baml_compiler2_hir::Db,
-    name: &DeclName,
-    args: &[Ty],
-) -> Option<Ty> {
-    let (params, body) = unfoldable_alias_template(db, name)?;
-    bounded_substitute_ty(&params, &body, args, MAX_PLAIN_TY_NODES)
-}
-
-/// Recursively expands every `Ty::GenericTypeAlias` application in `ty`
-/// (cycle-guarded along the active expansion path and bounded by
-/// `MAX_PLAIN_TY_NODES`) so the result can be narrowed into
-/// [`baml_type::RuntimeTy`].
-pub fn expand_generic_aliases(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    fn go(
-        db: &dyn baml_compiler2_hir::Db,
-        ty: &Ty,
-        active: &mut Vec<DeclName>,
-        remaining_budget: &mut usize,
-    ) -> Ty {
-        baml_type::unify::rewrite_ty(ty, &mut |node| {
-            if let Ty::GenericTypeAlias(name, args) = node {
-                if active.contains(name) || *remaining_budget == 0 {
-                    return None;
-                }
-                // Expand arguments before pushing `name` so nested applications
-                // like `Id<Id<int>>` expand all layers without tripping the
-                // cycle guard on `name`.
-                let expanded_args: Vec<Ty> = args
-                    .iter()
-                    .map(|a| go(db, a, active, remaining_budget))
-                    .collect();
-                let (params, body) = unfoldable_alias_template(db, name)?;
-                let Some(expanded) =
-                    bounded_substitute_into(&params, &body, &expanded_args, remaining_budget)
-                else {
-                    *remaining_budget = 0;
-                    return None;
-                };
-                active.push(name.clone());
-                let result = go(db, &expanded, active, remaining_budget);
-                active.pop();
-                return Some(result);
-            }
-            None
-        })
-    }
-    let mut remaining_budget = MAX_PLAIN_TY_NODES;
-    go(db, ty, &mut Vec::new(), &mut remaining_budget)
+/// The type a reference to the alias `name` stands for, resolved without
+/// retaining the result in a memo. One-shot fact-poor contexts use this
+/// directly; repeated scans use a cached context.
+pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
+    Some(layout::alias_value(db, layout::alias_ref_of(db, name)?))
 }
 
 /// Resolves enum variants without retaining the result in a memo. One-shot
@@ -299,18 +188,11 @@ impl TypeContext for Facts<'_> {
     }
 
     fn alias_def(&self, name: &DeclName) -> Option<Ty> {
-        Some(layout::alias_value(
-            self.db,
-            layout::alias_ref_of(self.db, name)?,
-        ))
-    }
-
-    fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, Ty)> {
-        if let Some(cached) = self.generic_alias_templates.borrow().get(name) {
+        if let Some(cached) = self.alias_defs.borrow().get(name) {
             return cached.clone();
         }
-        let resolved = unfoldable_alias_template(self.db, name);
-        self.generic_alias_templates
+        let resolved = uncached_alias_def(self.db, name);
+        self.alias_defs
             .borrow_mut()
             .insert(name.clone(), resolved.clone());
         resolved
@@ -416,12 +298,29 @@ impl TypeContext for Facts<'_> {
         let target = InferInterface::from_constraint(interface);
         let eq = crate::impls::AliasOnlyFacts::new(self.db);
         let unfolded_base;
-        let base = if matches!(base, Ty::TypeAlias(_) | Ty::GenericTypeAlias(..)) {
-            unfolded_base = self.unfold_alias(base.clone(), 64);
+        let base = if matches!(base, Ty::TypeAlias(_)) {
+            unfolded_base = self.unfold_alias(base.clone());
             &unfolded_base
         } else {
             base
         };
+        if let Ty::TypeVar(param) = base
+            && let Some(own) = &self.self_block
+            && own.self_param == *param
+            && own.interface.name == interface.name
+            && own.interface.generics == interface.generics
+        {
+            return match &crate::impl_bindings::impl_associated_type(
+                self.db,
+                own.block,
+                member.clone(),
+            )
+            .ty
+            {
+                Some(ty) => ProjectionStep::Reduced(ty.to_plain()),
+                None => ProjectionStep::Opaque,
+            };
+        }
         let base_interned = crate::impls::interned_ty(base);
         // An open answer cannot reduce: fail closed.
         let step = |value: Option<baml_type::interned::Ty>| match value
@@ -478,49 +377,10 @@ impl TypeContext for Facts<'_> {
                     }),
             );
         }
-        match impl_pin(self.db, base.clone(), interface.clone(), member.clone()) {
-            Some(value) => ProjectionStep::Reduced(value),
-            None => ProjectionStep::Opaque,
-        }
+        step(
+            crate::impls::resolve_impl(self.db, &base_interned, &target).and_then(|resolved| {
+                crate::impls::resolved_pin(self.db, &resolved, &base_interned, member)
+            }),
+        )
     }
-}
-
-/// What the implementation of `interface` for `base` gives for `member`.
-///
-/// A member can be defined by itself: selecting the implementation of
-/// `Conv<Self.Out>` in `type Out = (Self as Conv<Self.Out>).R` takes `Out`. Such
-/// a member has no value. Reaching the same question again is a cycle of this
-/// query; a definition that asks a larger one each time stops at
-/// [`MAX_PROJECTION_NESTING`].
-#[allow(clippy::needless_pass_by_value)]
-#[salsa::tracked(
-    returns(clone),
-    cycle_initial = |_db, _id, _base, _interface, _member| None,
-    cycle_fn = |_db, _cycle, _last, _value, _base, _interface, _member| None,
-)]
-fn impl_pin(
-    db: &dyn baml_compiler2_hir::Db,
-    base: Ty,
-    interface: Interface,
-    member: Name,
-) -> Option<Ty> {
-    let nesting = interface.generics.iter().map(projection_nesting).max();
-    if nesting.unwrap_or(0).max(projection_nesting(&base)) > MAX_PROJECTION_NESTING {
-        return None;
-    }
-    let base = crate::impls::interned_ty(&base);
-    let target = InferInterface::from_constraint(&interface);
-    let resolved = crate::impls::resolve_impl(db, &base, &target)?;
-    let value = crate::impls::resolved_pin(db, resolved.facts, &resolved.bindings, &base, &member)?;
-    let value = baml_type::interned::ClosedTy::try_from(&value).ok()?;
-    Some(value.to_plain())
-}
-
-const MAX_PROJECTION_NESTING: usize = 8;
-
-/// How many projections contain one another in `ty`.
-fn projection_nesting(ty: &Ty) -> usize {
-    let mut deepest = 0;
-    ty.visit_children(&mut |child| deepest = deepest.max(projection_nesting(child)));
-    deepest + usize::from(matches!(ty, Ty::AssociatedTypeProjection { .. }))
 }

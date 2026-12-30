@@ -106,9 +106,8 @@ pub(crate) fn tagged_fields<'db>(
         if args.is_empty() {
             return Cow::Borrowed(ty);
         }
-        let limit = crate::facts::MAX_PLAIN_TY_NODES;
-        crate::facts::bounded_substitute_ty(&params, ty, args, limit)
-            .map_or(Cow::Borrowed(ty), Cow::Owned)
+        let bindings = baml_type::unify::bind_type_vars(&params, args);
+        Cow::Owned(baml_type::unify::substitute_ty(ty, &bindings))
     };
     crate::lower::resolve_class_fields(db, class)
         .iter()
@@ -222,46 +221,19 @@ pub fn class_errors<'db>(
     errors
 }
 
-/// The alias `ty` applies and what it stands for, with `on_arg` applied to its
-/// arguments. `None` when `ty` is no alias, or stays one: `json`, an alias
-/// already in `unfolding`, or one with no definition.
-///
-/// The arguments are read before the caller enters the alias, so nested
-/// applications like `Id<Id<"TAG">>` unwrap both layers without tripping the
-/// cycle guard.
-fn unfold<'a>(
-    db: &dyn baml_compiler2_hir::Db,
-    ty: &'a Ty,
-    unfolding: &mut Vec<DeclName>,
-    on_arg: impl Fn(&Ty, &mut Vec<DeclName>) -> Ty,
-) -> Option<(&'a DeclName, Ty)> {
-    match ty {
-        Ty::TypeAlias(head) if !is_json(db, ty) && !unfolding.contains(head) => {
-            let alias = crate::layout::alias_ref_of(db, head)?;
-            Some((head, crate::layout::alias_value(db, alias)))
-        }
-        Ty::GenericTypeAlias(head, args) if !unfolding.contains(head) => {
-            let args: Vec<Ty> = args.iter().map(|arg| on_arg(arg, unfolding)).collect();
-            let value = crate::facts::uncached_generic_alias_def(db, head, &args)?;
-            Some((head, value))
-        }
-        _ => None,
-    }
-}
-
 /// `ty`, or the type an alias of it resolves to.
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, unfolding: &mut Vec<DeclName>) -> Ty {
-        let Some((head, value)) = unfold(db, ty, unfolding, |arg, active| go(db, arg, active))
-        else {
-            return ty.clone();
-        };
-        unfolding.push(head.clone());
-        let result = go(db, &value, unfolding);
-        unfolding.pop();
-        result
+    let mut seen = Vec::new();
+    let mut current = ty.clone();
+    while let Ty::TypeAlias(head) = &current
+        && !is_json(db, &current)
+        && !seen.contains(head)
+        && let Some(value) = crate::facts::uncached_alias_def(db, head)
+    {
+        seen.push(head.clone());
+        current = value;
     }
-    go(db, ty, &mut Vec::new())
+    current
 }
 
 /// Whether `ty` is `map<string, json>`, through any aliases.
@@ -290,15 +262,7 @@ fn literal_of(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<Literal> {
 /// member, through any aliases. `json` holds `null` as a value.
 pub fn is_optional(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     let resolved = resolved(db, ty);
-    let mut members = Vec::new();
-    members_of(
-        db,
-        &resolved,
-        &mut Vec::new(),
-        &mut FxHashSet::default(),
-        &mut members,
-    );
-    matches!(resolved, Ty::Union(_)) && members.contains(&Ty::Null)
+    matches!(resolved, Ty::Union(_)) && flat_members(db, &resolved).contains(&Ty::Null)
 }
 
 /// The first union in `ty` that can't pick a member by tag: it has a
@@ -317,60 +281,33 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
 /// The non-alias members of `ty`, unions flattened. `json` stays one member.
 pub fn flat_members(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Vec<Ty> {
     let mut flat = Vec::new();
-    members_of(
-        db,
-        ty,
-        &mut Vec::new(),
-        &mut FxHashSet::default(),
-        &mut flat,
-    );
+    members_of(db, ty, &mut FxHashSet::default(), &mut flat);
     flat
 }
 
-/// [`flat_members`], without the aliases in `unfolding`.
-///
-/// `done` holds the plain aliases whose members `out` has, or will once the
-/// ones being read are finished: aliases that share others would otherwise be
-/// read once for each path to them. It serves one list of applied generic
-/// aliases, since those decide what `unfold` leaves out.
+/// Adds the members of `ty` to `out`. `read` holds the aliases whose members
+/// are in `out`, or will be: each is read once, however many paths lead to it.
 fn members_of(
     db: &dyn baml_compiler2_hir::Db,
     ty: &Ty,
-    unfolding: &mut Vec<DeclName>,
-    done: &mut FxHashSet<DeclName>,
+    read: &mut FxHashSet<DeclName>,
     out: &mut Vec<Ty>,
 ) {
-    // An argument is flattened too, since `Id<Id<Fallback> | Other>` would
-    // otherwise reach the inner `Id` inside the outer one.
-    let flat_arg = |arg: &Ty, unfolding: &mut Vec<DeclName>| {
-        let mut flat = Vec::new();
-        members_of(db, arg, unfolding, &mut FxHashSet::default(), &mut flat);
-        match flat.len() {
-            0 => arg.clone(),
-            1 => flat.remove(0),
-            _ => Ty::Union(flat.into_boxed_slice()),
+    match ty {
+        Ty::Union(members) => {
+            for member in members {
+                members_of(db, member, read, out);
+            }
         }
-    };
-    if let Ty::TypeAlias(head) = ty
-        && !done.insert(head.clone())
-    {
-        return;
-    }
-    if let Ty::Union(members) = ty {
-        for member in members {
-            members_of(db, member, unfolding, done, out);
+        Ty::TypeAlias(head) if !is_json(db, ty) => {
+            if read.insert(head.clone())
+                && let Some(value) = crate::facts::uncached_alias_def(db, head)
+            {
+                members_of(db, &value, read, out);
+            }
         }
-    } else if let Some((head, value)) = unfold(db, ty, unfolding, flat_arg) {
-        unfolding.push(head.clone());
-        match ty {
-            Ty::TypeAlias(_) => members_of(db, &value, unfolding, done, out),
-            _ => members_of(db, &value, unfolding, &mut FxHashSet::default(), out),
-        }
-        unfolding.pop();
-    } else if (!matches!(ty, Ty::TypeAlias(_) | Ty::GenericTypeAlias(..)) || is_json(db, ty))
-        && !out.contains(ty)
-    {
-        out.push(ty.clone());
+        _ if out.contains(ty) => {}
+        _ => out.push(ty.clone()),
     }
 }
 

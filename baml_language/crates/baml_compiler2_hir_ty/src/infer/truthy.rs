@@ -55,7 +55,6 @@ pub(super) fn member_truthiness(ty: &Ty) -> Option<bool> {
         | InferTy::TypeVar(..)
         | InferTy::AssociatedTypeProjection { .. }
         | InferTy::TypeAlias(..)
-        | InferTy::GenericTypeAlias(..)
         | InferTy::Union(..)
         | InferTy::Never
         | InferTy::Error

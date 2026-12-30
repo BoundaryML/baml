@@ -464,7 +464,7 @@ impl InferenceContext<'_> {
         // use this spelling. Open/error types stay on the structural path.
         if matches!(
             resolved.kind(),
-            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) | InferTy::Union(..)
+            InferTy::TypeAlias(..) | InferTy::Union(..)
         ) {
             if !resolved.has_error()
                 && let Ok(closed) = ClosedTy::try_from(&resolved)

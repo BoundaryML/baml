@@ -15,7 +15,7 @@ use baml_compiler2_hir_ty::{
         extern_function_named, extern_function_row, extern_impl_block, extern_impl_method,
         extern_interface_method, extern_signature_ty, impl_identity,
     },
-    impls::{impl_facts, package_impl_locs},
+    impls::{associated_types, impl_facts, package_impl_locs},
     lower::{lower_ctx_for_file, reject_holes},
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
@@ -1041,13 +1041,14 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
     )]
     .into_iter()
     .collect();
+    let viewer = db.workspace_root().expect("workspace root");
     let projection = baml_compiler2_hir_ty::interfaces::lower_projection(
-        &db,
-        db.workspace_root().expect("workspace root"),
-        &bounds,
+        viewer,
+        &baml_compiler2_hir_ty::facts::Facts::with_bounds(&db, viewer, bounds),
         baml_type::Ty::TypeVar(param),
         None,
         Name::new("Root"),
+        baml_compiler2_hir_ty::lower::ConcreteProjections::Resolve,
     );
     assert!(
         projection.diagnostics.is_empty(),
@@ -1119,18 +1120,17 @@ class ConcreteBatch {
         "the bare foreign blanket is deliberately rejected by the orphan rule"
     );
     let impl_locs = baml_compiler2_hir::item_data::file_impls(&db, file);
-    let blanket =
-        baml_compiler2_hir_ty::impls::impl_facts(&db, *impl_locs.first().expect("blanket impl"))
-            .resolved()
-            .expect("blanket mounted impl facts resolve");
-    let item = blanket
-        .associated_types
+    let blanket = *impl_locs.first().expect("blanket impl");
+    assert!(
+        impl_facts(&db, blanket).resolved().is_some(),
+        "blanket mounted impl facts resolve"
+    );
+    let item = associated_types(&db, DeclRef::Source(blanket))
         .iter()
         .find(|(name, _)| name.as_str() == "Item")
         .map(|(_, ty)| ty.to_plain())
         .expect("Item witness");
-    let items = blanket
-        .associated_types
+    let items = associated_types(&db, DeclRef::Source(blanket))
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -1143,14 +1143,12 @@ class ConcreteBatch {
         "a blanket receiver must keep Self's progressively pinned witness: {items:#?}"
     );
 
-    let qualified = baml_compiler2_hir_ty::impls::impl_facts(
-        &db,
-        *impl_locs.get(1).expect("qualified concrete impl"),
-    )
-    .resolved()
-    .expect("qualified mounted impl facts resolve without a query cycle");
-    let qualified_items = qualified
-        .associated_types
+    let qualified = *impl_locs.get(1).expect("qualified concrete impl");
+    assert!(
+        impl_facts(&db, qualified).resolved().is_some(),
+        "qualified mounted impl facts resolve without a query cycle"
+    );
+    let qualified_items = associated_types(&db, DeclRef::Source(qualified))
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -2155,7 +2153,15 @@ class Deck {
         .iter()
         .map(|(name, ty)| (name.as_str(), ty.render_with(&viewpoint)))
         .collect();
-    assert_eq!(bindings, [("Item", "app.Sticker".to_owned())]);
+    // `Items` is not written in the block. The row is all a mounting package
+    // reads of the block, so the default is there as if it were written.
+    assert_eq!(
+        bindings,
+        [
+            ("Item", "app.Sticker".to_owned()),
+            ("Items", "app.Sticker[]".to_owned()),
+        ]
+    );
 }
 
 /// A namespace holding nothing but an interface is still listed, so a

@@ -3,6 +3,12 @@ nextest-version = "0.9.98"
 experimental = ["setup-scripts"]
 
 [test-groups]
+# The rust sdk-test fixture tests each spawn a `cargo` subprocess into one
+# shared CARGO_TARGET_DIR, whose build lock serializes them anyway. Cap the
+# package at 2 in-flight tests (rustfmt is lock-free, so one fmt check can
+# overlap one cargo build); the setup-script pre-warm absorbs the cold build
+# before tests fan out.
+rust-sdk-fixture = { max-threads = 2 }
 # Cap concurrent native pack / link tests to avoid excessive memory pressure
 # on CI runners when many tests compile and link Cranelift binaries at once.
 baml-pack = { max-threads = 6 }
@@ -47,3 +53,78 @@ setup = 'bex2_runtime_lib_unix'
 filter = '(package(=baml_cli) & not kind(lib)) | binary(=cranelift_e2e)'
 platform = { host = 'cfg(windows)' }
 setup = 'bex2_runtime_lib_win'
+
+[[profile.default.overrides]]
+filter = 'package(=sdk_test_rust)'
+test-group = 'rust-sdk-fixture'
+
+# Unified cross-language native SDK tests: each setup script compiles any
+# stale fixture shared libraries, runs `sdk_test_codegen <generator>`, and
+# installs/pre-warms the target toolchain before nextest fans out cases.
+[scripts.setup.python_pydantic2_uv_unix]
+command = './sdk_tests/crates/python_pydantic2/setup.sh'
+
+[scripts.setup.python_pydantic2_uv_win]
+command = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './sdk_tests/crates/python_pydantic2/setup.ps1']
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_python_pydantic2)'
+platform = { host = 'cfg(unix)' }
+setup = 'python_pydantic2_uv_unix'
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_python_pydantic2)'
+platform = { host = 'cfg(windows)' }
+setup = 'python_pydantic2_uv_win'
+
+[scripts.setup.typescript_pnpm_unix]
+command = './sdk_tests/crates/typescript/setup.sh'
+capture-stdout = true
+capture-stderr = true
+
+[scripts.setup.typescript_pnpm_win]
+command = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './sdk_tests/crates/typescript/setup.ps1']
+capture-stdout = true
+capture-stderr = true
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_typescript)'
+platform = { host = 'cfg(unix)' }
+setup = 'typescript_pnpm_unix'
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_typescript)'
+platform = { host = 'cfg(windows)' }
+setup = 'typescript_pnpm_win'
+
+[scripts.setup.go_bridge_unix]
+command = './sdk_tests/crates/go/setup.sh'
+
+[scripts.setup.go_bridge_win]
+command = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './sdk_tests/crates/go/setup.ps1']
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_go)'
+platform = { host = 'cfg(unix)' }
+setup = 'go_bridge_unix'
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_go)'
+platform = { host = 'cfg(windows)' }
+setup = 'go_bridge_win'
+
+[scripts.setup.rust_sdk_unix]
+command = './sdk_tests/crates/rust/setup.sh'
+
+[scripts.setup.rust_sdk_win]
+command = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './sdk_tests/crates/rust/setup.ps1']
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_rust)'
+platform = { host = 'cfg(unix)' }
+setup = 'rust_sdk_unix'
+
+[[profile.default.scripts]]
+filter = 'package(=sdk_test_rust)'
+platform = { host = 'cfg(windows)' }
+setup = 'rust_sdk_win'

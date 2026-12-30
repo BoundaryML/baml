@@ -2152,9 +2152,7 @@ pub(crate) fn type_impls<'db>(
                 &resolved.facts.for_ty_pattern,
             );
             let label = type_impl_label(reader, &self_ty, &resolved);
-            let associated_types = resolved
-                .facts
-                .associated_types
+            let associated_types = baml_compiler2_hir_ty::impls::associated_types(db, resolved.block)
                 .iter()
                 .map(|(name, ty)| {
                     (

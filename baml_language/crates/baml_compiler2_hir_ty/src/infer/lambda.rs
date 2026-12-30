@@ -157,8 +157,19 @@ impl InferenceContext<'_> {
                     self.check_throws_contribution(*at, contribution, &declared);
                 }
                 if throws_is_written && !declared.has_infer() {
+                    let aliases = signature.as_ref().and_then(|sig| sig.throws).map_or_else(
+                        Default::default,
+                        |type_ref| {
+                            self.lower.throws_aliases(
+                                &self.type_refs.store,
+                                self.type_refs.raw_id(type_ref),
+                                &self.scoped_type_params(),
+                            )
+                        },
+                    );
                     self.throws_contracts.push(ThrowsContract {
                         declared: declared.clone(),
+                        aliases,
                         contributions: channel,
                         at: def.body.unwrap_or(expr),
                     });

@@ -233,7 +233,7 @@ impl InferenceContext<'_> {
             // (`let f: StringCallback = identity`), and in a pair with
             // variables to infer. A bare variable opposite keeps the alias
             // name as its bound, and a ground pair keeps it for diagnostics.
-            (InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..), against)
+            (InferTy::TypeAlias(..), against)
                 if matches!(against, InferTy::Function { .. })
                     || !is_infer_var(other) && (ty.has_infer() || other.has_infer()) =>
             {

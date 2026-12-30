@@ -107,6 +107,8 @@ pub enum NTy {
 pub struct NFn {
     /// `(name the program gave it, if any, shape)`, in order.
     pub params: Vec<(Option<String>, NTy)>,
+    /// Parallel to `params`: true when the corresponding parameter is optional (`?`).
+    pub optional: Vec<bool>,
     pub ret: NTy,
     pub throws: NThrows,
 }
@@ -689,6 +691,7 @@ impl NTy {
                     .iter()
                     .map(|(n, t)| (n.clone(), t.substitute(env)))
                     .collect(),
+                optional: f.optional.clone(),
                 ret: f.ret.substitute(env),
                 throws: match &f.throws {
                     NThrows::Undeclared => NThrows::Undeclared,
@@ -960,12 +963,9 @@ impl Builder<'_> {
             )
         };
         let mut ps = Vec::new();
+        let mut optional = Vec::new();
         for p in params {
-            if p.mode == crate::CodegenFunctionParamMode::Optional {
-                return Err(
-                    "a function type with optional parameters does not compile natively yet".into(),
-                );
-            }
+            optional.push(p.mode == crate::CodegenFunctionParamMode::Optional);
             ps.push((
                 p.name.as_ref().map(ToString::to_string),
                 self.lower(&p.ty).map_err(why)?,
@@ -991,6 +991,7 @@ impl Builder<'_> {
         }
         Ok(NTy::Function(Box::new(NFn {
             params: ps,
+            optional,
             ret,
             throws,
         })))
@@ -1139,7 +1140,27 @@ impl Builder<'_> {
             // literal form for it); the host checks the value.
             Ty::Literal(Literal::Bigint(n), _) => NTy::BigintLit(vec![n.to_string()]),
             Ty::Literal(lit, _) => NTy::Literal(lit.clone()),
-            Ty::Media(_) => return Err("media values do not cross the native library yet".into()),
+            Ty::Media(kind) => match kind.concrete() {
+                Some(concrete) => {
+                    let class_name = match concrete {
+                        baml_base::ConcreteMediaKind::Image => "Image",
+                        baml_base::ConcreteMediaKind::Audio => "Audio",
+                        baml_base::ConcreteMediaKind::Video => "Video",
+                        baml_base::ConcreteMediaKind::Pdf => "Pdf",
+                    };
+                    let name = Name::new(
+                        baml_base::Name::new("baml"),
+                        vec![baml_base::Name::new("media")],
+                        baml_base::Name::new(class_name),
+                    );
+                    if self.pool.get(&name).is_some() {
+                        self.class(&name, &[])?
+                    } else {
+                        self.media_class(&name)
+                    }
+                }
+                None => NTy::Any,
+            },
             Ty::Class(name, args) => self.class(name, args)?,
             Ty::Enum(name) => self.enum_(name)?,
             // One variant as a type: the library carries the enum; the host
@@ -1262,6 +1283,29 @@ impl Builder<'_> {
             }
             Ty::Never => return Err("`never` cannot be passed".into()),
         })
+    }
+
+    /// Synthetic 5-field `baml.media.<Kind>` class for minimal pools that do
+    /// not include stdlib `baml.media` class declarations.
+    fn media_class(&mut self, name: &Name) -> NTy {
+        let key = (name.clone(), Vec::new());
+        if self.class_state.contains_key(&key) {
+            return NTy::Class(name.clone(), Vec::new());
+        }
+        self.class_state.insert(key, Ok(State::Done));
+        self.plan.classes.push(NClass {
+            name: name.clone(),
+            args: Vec::new(),
+            params: Vec::new(),
+            fields: vec![
+                ("_url".into(), NTy::Optional(Box::new(NTy::String))),
+                ("_bytes".into(), NTy::Optional(Box::new(NTy::Bytes))),
+                ("_base64".into(), NTy::Optional(Box::new(NTy::String))),
+                ("_mime_type".into(), NTy::Optional(Box::new(NTy::String))),
+                ("_name".into(), NTy::Optional(Box::new(NTy::String))),
+            ],
+        });
+        NTy::Class(name.clone(), Vec::new())
     }
 
     fn handle(&mut self, name: &Name) -> NTy {
@@ -1411,10 +1455,7 @@ impl Builder<'_> {
         // fields, underscore fields included.
         match c.crossing {
             ClassCrossing::HostValue if host_values => return Ok(NTy::HostValue),
-            ClassCrossing::Fields => {}
-            ClassCrossing::Media(_) => {
-                return refuse("is media, which does not cross natively yet");
-            }
+            ClassCrossing::Fields | ClassCrossing::Media(_) => {}
             ClassCrossing::Opaque if handles && c.generic_params.is_empty() => {
                 return Ok(self.handle(name));
             }

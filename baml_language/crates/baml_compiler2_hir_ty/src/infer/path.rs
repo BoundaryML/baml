@@ -323,8 +323,7 @@ impl<'db> InferenceContext<'db> {
         (lowered, diagnostics): (baml_type::LoweringTy, Vec<crate::lower::LoweringDiag>),
         anchor: ExprId,
     ) -> Ty {
-        self.queue_body_lowering_diagnostics(diagnostics);
-        self.check_body_type_ref_wf(type_ref, &lowered);
+        self.queue_judged_body_type(type_ref, &lowered, diagnostics);
         self.reject_expr_position_holes(&lowered, anchor)
     }
 

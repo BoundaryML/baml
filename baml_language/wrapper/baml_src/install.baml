@@ -42,16 +42,7 @@ class Artifact {
             "tar.gz"
         };
         let entries = baml.archive.entries(data, format);
-        for (
-            let required in [
-                `bin/${cli_name()}`,
-                `bin/baml-pack-host${if (windows()) { ".exe" } else { "" }}`,
-                "assets/baml-vscode.vsix",
-                "assets/playground/index.html",
-                "assets/playground/assets/index.js",
-                "assets/playground/assets/index.css",
-            ]
-        ) {
+        for (let required in [`bin/${cli_name()}`, "assets/baml-vscode.vsix"]) {
             ensure(
                 entries.includes(required),
                 `archive missing expected binary or asset ${required}`,

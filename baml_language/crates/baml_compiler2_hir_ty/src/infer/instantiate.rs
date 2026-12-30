@@ -229,9 +229,8 @@ impl<'db> InferenceContext<'db> {
                 TirTypeError::ComputedGenericArgumentRequiresLetType { name },
             );
         } else {
-            self.queue_body_lowering_diagnostics(diagnostics);
+            self.queue_judged_body_type(type_ref, &lowered, diagnostics);
         }
-        self.check_body_type_ref_wf(type_ref, &lowered);
         self.reject_expr_position_holes(&lowered, site)
     }
 

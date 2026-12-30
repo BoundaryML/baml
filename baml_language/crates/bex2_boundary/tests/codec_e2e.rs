@@ -1092,16 +1092,34 @@ fn runtime_panics_are_classes() {
 }
 
 /// A thrown value is self-describing, in the member form under a throws
-/// type with two or more flat members.
+/// type with two or more flat members, followed by the BAML stack trace.
 #[test]
 fn thrown_values_in_the_member_form() {
     let (_g, h) = host();
+    let assert_member_with_trace = |bytes: &[u8], expected: Vec<u8>, fn_name: &str| {
+        assert!(
+            bytes.starts_with(&expected),
+            "prefix mismatch:\n  got:  {bytes:?}\n  want: {expected:?}"
+        );
+        let mut r = Rd::new(&bytes[expected.len()..]);
+        let frames = r.u32();
+        assert!(frames >= 1, "expected stack trace frames, got {frames}");
+        let mut trace = Vec::new();
+        for _ in 0..frames {
+            trace.push(r.str());
+        }
+        assert!(
+            trace.iter().any(|f| f.contains(fn_name)),
+            "expected stack trace to mention `{fn_name}`, got {trace:?}"
+        );
+        assert!(r.done(), "unexpected trailing bytes: {:?}", &r.b[r.p..]);
+    };
     // `optional(union[int, string, bool])`: bool 0, int 1, string 2.
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(2).i64(7).bytes());
     assert_eq!(r.0, THREW, "{}", text(&r));
-    assert_eq!(r.1, member(1, W::new().i64(7)));
+    assert_member_with_trace(&r.1, member(1, W::new().i64(7)), "throw_ou");
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(1).u8(1).bytes());
-    assert_eq!(r.1, member(0, W::new().u8(1)));
+    assert_member_with_trace(&r.1, member(0, W::new().u8(1)), "throw_ou");
     // The members of `string[] | int[]`: a list keeps its element type.
     let throws = &h.func("throw_lists")["throws"]["members"];
     let index_of = |of: &str| {
@@ -1114,9 +1132,17 @@ fn thrown_values_in_the_member_form() {
     };
     let r = h.sync("throw_lists", &W::new().arg().u8(1).bytes());
     assert_eq!(r.0, THREW, "{}", text(&r));
-    assert_eq!(r.1, member(index_of("int"), W::new().u32(0)));
+    assert_member_with_trace(
+        &r.1,
+        member(index_of("int"), W::new().u32(0)),
+        "throw_lists",
+    );
     let r = h.sync("throw_lists", &W::new().arg().u8(0).bytes());
-    assert_eq!(r.1, member(index_of("string"), W::new().u32(1).str("a")));
+    assert_member_with_trace(
+        &r.1,
+        member(index_of("string"), W::new().u32(1).str("a")),
+        "throw_lists",
+    );
 }
 
 // ============================================================================

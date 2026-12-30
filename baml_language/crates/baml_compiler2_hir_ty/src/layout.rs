@@ -495,211 +495,74 @@ pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName)
 
 // ── Panic types in a `throws` clause ─────────────────────────────────────────
 
-/// Maximum distinct concrete panic types retained per alias.
-/// Any single panic type in a `throws` clause already triggers E0097, so
-/// capping per-alias panic instantiations keeps the fixed point
-/// strictly polynomial even for cyclic or exponential generic-panic aliases
-/// (`type A_i<T> = A_{i-1}<L<T>> | A_{i-1}<R<T>>` with `A_0<T> = Panic<T>`).
+/// How many panic types [`collect_panic_members`] reports from inside aliases.
+/// What the clause itself lists is reported in full.
 const MAX_ALIAS_PANICS: usize = 32;
 
-/// Result of [`collect_panic_members`]: the leaf panic types discovered in a
-/// `throws` type, plus whether some alias has more than `MAX_ALIAS_PANICS`
-/// (or one too large to instantiate), so that panic types may be missing.
+/// The largest panic type, in nodes, that [`collect_panic_members`] reports by
+/// name.
+const MAX_PANIC_WITNESS_NODES: u64 = 64;
+
+/// Result of [`collect_panic_members`]: the panic types discovered in a
+/// `throws` type, plus whether any was left out, past `MAX_ALIAS_PANICS` or
+/// larger than `MAX_PANIC_WITNESS_NODES`.
 pub struct PanicMembers {
     pub members: Vec<Ty>,
     pub truncated: bool,
 }
 
-/// What a type is a union of, as far as panics are concerned.
-#[derive(Clone, Default, PartialEq)]
-struct PanicLeaves {
-    /// Panic classes and interfaces, in the order they are met.
-    panics: indexmap::IndexSet<Ty, FxBuildHasher>,
-    /// Type variables: a panic where they are instantiated or bounded by one.
-    params: FxHashSet<ParamTy>,
-    /// Whether `panics` lacks some.
-    truncated: bool,
-}
-
-/// An alias reachable from a `throws` type, and the leaves of its body over
-/// its own parameters.
-struct ReachableAlias {
-    params: Vec<ParamTy>,
-    body: Ty,
-    leaves: PanicLeaves,
-}
-
-type ReachableAliases = indexmap::IndexMap<DeclName, ReachableAlias, FxBuildHasher>;
-
-/// Collect the leaf panic types appearing in `ty` (expanding type aliases and
-/// descending into unions). Used to diagnose panic types declared in bodyless
-/// `throws` clauses.
-///
-/// Each reachable alias DECLARATION is summarized once, by a fixed point, and
-/// its uses instantiate the summary. Expanding uses instead is exponential
-/// for `type A_i<T> = A_{i-1}<L<T>> | A_{i-1}<R<T>>`, and endless for an
-/// alias that recurses through a growing argument.
+/// Collect the panic types appearing in `ty`, reading through type aliases
+/// and unions. Used to diagnose panic types declared in bodyless `throws`
+/// clauses.
 pub fn collect_panic_members(
     db: &dyn baml_compiler2_hir::Db,
     bounds: &FxHashMap<ParamTy, Vec<Interface>>,
     ty: &Ty,
 ) -> PanicMembers {
-    let mut aliases = reachable_aliases(db, ty);
-    // The leaves of an alias only grow, up to the cap, so this ends.
-    // Dependencies come first, so without recursion the first pass is final.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for index in 0..aliases.len() {
-            let alias = &aliases[index];
-            let mut leaves = alias.leaves.clone();
-            add_panic_leaves(db, &aliases, MAX_ALIAS_PANICS, &alias.body, &mut leaves);
-            if leaves != alias.leaves {
-                aliases[index].leaves = leaves;
-                changed = true;
-            }
-        }
-    }
-
-    // What the clause itself lists is reported in full, however long.
-    let mut leaves = PanicLeaves::default();
-    add_panic_leaves(db, &aliases, usize::MAX, ty, &mut leaves);
-    let bounded_by_panic = |param: &ParamTy| {
-        bounds.get(param).is_some_and(|bounds| {
-            bounds
-                .iter()
-                .any(|bound| interface_head_is_panic(db, &bound.name))
-        })
-    };
-    let params = leaves.params.into_iter().filter(bounded_by_panic);
-    PanicMembers {
-        members: leaves
-            .panics
-            .into_iter()
-            .chain(params.map(Ty::TypeVar))
-            .collect(),
-        truncated: leaves.truncated,
-    }
-}
-
-/// The alias `ty` applies, with its arguments.
-fn applied_alias(ty: &Ty) -> Option<(&DeclName, &[Ty])> {
-    match ty {
-        Ty::TypeAlias(name) => Some((name, &[])),
-        Ty::GenericTypeAlias(name, args) => Some((name, args)),
-        _ => None,
-    }
-}
-
-/// Every alias reachable from `ty` through unions, alias bodies and alias
-/// arguments, each after the aliases its body uses (except where they
-/// recurse).
-fn reachable_aliases(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> ReachableAliases {
-    enum Step {
-        Visit(Ty),
-        Finish(DeclName, Vec<ParamTy>, Ty),
-    }
-
-    let mut aliases = ReachableAliases::default();
-    let mut seen: FxHashSet<DeclName> = FxHashSet::default();
+    let mut panics: indexmap::IndexSet<Ty, FxBuildHasher> = indexmap::IndexSet::default();
+    let mut from_aliases = 0;
+    let mut truncated = false;
+    let mut read_aliases: FxHashSet<DeclName> = FxHashSet::default();
     // An explicit stack: alias chains can be deeper than the Rust call stack.
-    let mut stack = vec![Step::Visit(ty.clone())];
-    while let Some(step) = stack.pop() {
-        let ty = match step {
-            Step::Visit(ty) => ty,
-            Step::Finish(name, params, body) => {
-                let leaves = PanicLeaves::default();
-                aliases.insert(
-                    name,
-                    ReachableAlias {
-                        params,
-                        body,
-                        leaves,
-                    },
-                );
-                continue;
+    let mut stack = vec![(ty.clone(), false)];
+    while let Some((ty, in_alias)) = stack.pop() {
+        let is_panic = match &ty {
+            Ty::Class(head, _) => class_head_is_panic(db, head),
+            Ty::Interface(head, ..) => interface_head_is_panic(db, head),
+            Ty::TypeVar(param) => bounds.get(param).is_some_and(|bounds| {
+                bounds
+                    .iter()
+                    .any(|bound| interface_head_is_panic(db, &bound.name))
+            }),
+            Ty::Union(members) => {
+                stack.extend(members.iter().rev().map(|member| (member.clone(), in_alias)));
+                false
             }
+            Ty::TypeAlias(name) => {
+                if read_aliases.insert(name.clone())
+                    && let Some(value) = crate::facts::uncached_alias_def(db, name)
+                {
+                    stack.push((value, true));
+                }
+                false
+            }
+            _ => false,
         };
-        let parts = if let Some((name, args)) = applied_alias(&ty) {
-            if seen.insert(name.clone())
-                && let Some((params, body)) =
-                    crate::facts::uncached_generic_alias_template(db, name)
-            {
-                stack.push(Step::Finish(name.clone(), params, body.clone()));
-                stack.push(Step::Visit(body));
-            }
-            args
-        } else if let Ty::Union(members) = &ty {
-            &members[..]
-        } else {
+        if !is_panic || panics.contains(&ty) {
             continue;
-        };
-        stack.extend(parts.iter().rev().cloned().map(Step::Visit));
+        }
+        if (in_alias && from_aliases == MAX_ALIAS_PANICS)
+            || crate::alias::node_count(ty.as_lowering_ty()) > MAX_PANIC_WITNESS_NODES
+        {
+            truncated = true;
+            continue;
+        }
+        from_aliases += usize::from(in_alias);
+        panics.insert(ty);
     }
-    aliases
-}
-
-/// Add the leaves of `ty` to `out`, which keeps at most `cap` panics, reading
-/// each alias's from `aliases`.
-fn add_panic_leaves(
-    db: &dyn baml_compiler2_hir::Db,
-    aliases: &ReachableAliases,
-    cap: usize,
-    ty: &Ty,
-    out: &mut PanicLeaves,
-) {
-    fn add_panic(out: &mut PanicLeaves, cap: usize, panic: Ty) {
-        if out.panics.len() < cap {
-            out.panics.insert(panic);
-        } else if !out.panics.contains(&panic) {
-            out.truncated = true;
-        }
-    }
-
-    match ty {
-        Ty::Class(head, _) if class_head_is_panic(db, head) => add_panic(out, cap, ty.clone()),
-        Ty::Interface(head, ..) if interface_head_is_panic(db, head) => {
-            add_panic(out, cap, ty.clone());
-        }
-        Ty::TypeVar(param) => {
-            out.params.insert(param.clone());
-        }
-        Ty::Union(members) => {
-            for member in members {
-                add_panic_leaves(db, aliases, cap, member, out);
-            }
-        }
-        _ => {
-            let Some((name, args)) = applied_alias(ty) else {
-                return;
-            };
-            let Some(alias) = aliases.get(name) else {
-                return;
-            };
-            out.truncated |= alias.leaves.truncated;
-            for panic in &alias.leaves.panics {
-                if out.truncated && out.panics.len() >= cap {
-                    break;
-                }
-                match crate::facts::bounded_substitute_ty(
-                    &alias.params,
-                    panic,
-                    args,
-                    crate::facts::MAX_PLAIN_TY_NODES,
-                ) {
-                    Some(panic) => add_panic(out, cap, panic),
-                    // Never the uninstantiated panic: it is written over the
-                    // alias's parameters. `truncated` alone still rejects the
-                    // clause.
-                    None => out.truncated = true,
-                }
-            }
-            for (param, arg) in alias.params.iter().zip(args) {
-                if alias.leaves.params.contains(param) {
-                    add_panic_leaves(db, aliases, cap, arg, out);
-                }
-            }
-        }
+    PanicMembers {
+        members: panics.into_iter().collect(),
+        truncated,
     }
 }
 
@@ -1002,8 +865,13 @@ fn source_required<'db>(
 ) -> Option<Interface> {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
     let ctx = crate::lower::interface_lower_ctx(db, interface);
+    // A binding that leads back to itself is the error type.
+    let cyclic = &crate::interfaces::cyclic_self_references(db, interface).requires;
+    let type_refs = data.type_refs.with_binding_errors(data.requires[position], |name| {
+        cyclic.contains(&(position, name.clone()))
+    });
     crate::lower::reject_holes(&ctx.lower_type_ref_at(
-        &data.type_refs,
+        &type_refs,
         data.requires[position],
         crate::lower::TypePosition::ConstraintHead,
     ))
@@ -1186,13 +1054,15 @@ pub fn interface_assoc_decls<'db>(
 
 // ── Alias value ──────────────────────────────────────────────────────────────
 
-/// The type `alias` stands for, resolved one level (an alias body may name
-/// other aliases; the alias ENVIRONMENT — `interfaces::package_resolved_aliases`
+/// The type a reference to `alias` by name stands for, resolved one level (an
+/// alias body may name other aliases; the alias ENVIRONMENT — `interfaces::package_resolved_aliases`
 /// — closes over them).
 pub fn alias_value<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db>) -> Ty {
     match alias {
         DeclRef::Source(alias) => crate::lower::type_alias_value(db, alias),
-        DeclRef::External(alias) => extern_alias_row(db, alias).1.clone(),
+        DeclRef::External(alias) => {
+            crate::interfaces::alias_body_as_type(db, extern_alias_row(db, alias).1)
+        }
     }
 }
 

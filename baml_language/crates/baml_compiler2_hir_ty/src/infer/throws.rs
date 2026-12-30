@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use baml_type::{DeclName, normalize::TypeContext as _};
+
 use super::{
     BindingKind, DeclRef, Diverges, Expectation, Expr, ExprBody, ExprId, FxHashSet, InferTy,
     InferenceContext, Name, PatId, PathResolution, PendingDiag, ROLE_MARKER_FUEL,
@@ -620,17 +622,19 @@ impl InferenceContext<'_> {
     /// The widened throw facts `ty` stands for once its type aliases are
     /// expanded, through unions and nested aliases. A leaf that is not an
     /// alias is its own fact. An alias that does not resolve, or that
-    /// recurs through itself, contributes nothing past the first visit.
+    /// recurs through itself, contributes nothing.
     fn alias_member_facts(&self, ty: &baml_type::Ty) -> BTreeSet<baml_type::Ty> {
         let mut facts = BTreeSet::new();
-        let mut unfolded = FxHashSet::default();
+        let mut unfolded: FxHashSet<DeclName> = FxHashSet::default();
         let mut pending = vec![ty.clone()];
         while let Some(ty) = pending.pop() {
             for leaf in flatten_declared_ty_to_facts(&ty) {
-                if !is_alias(&leaf) {
+                let baml_type::Ty::TypeAlias(name) = &leaf else {
                     facts.insert(leaf);
-                } else if unfolded.insert(leaf.clone()) {
-                    pending.push(self.facts.unfold_alias(leaf, 1));
+                    continue;
+                };
+                if unfolded.insert(name.clone()) {
+                    pending.extend(self.facts.alias_def(name));
                 }
             }
         }
@@ -642,6 +646,7 @@ impl InferenceContext<'_> {
     pub(super) fn judge_throws_contract_coverage(&mut self, contract: ThrowsContract) {
         let ThrowsContract {
             declared,
+            aliases,
             contributions,
             at: root,
         } = contract;
@@ -670,14 +675,38 @@ impl InferenceContext<'_> {
         // nested in a container is normalized too), so the aliases come
         // from the written surface and every fact equivalent to a member
         // they stand for leaves the per-fact judgment below.
+        // An alias that the body of a used alias names (`Base` in
+        // `type Errors<T> = Base | T`) is part of that use, unless the
+        // clause also writes it.
+        let named_by_a_use: Vec<baml_type::Ty> = aliases
+            .uses
+            .iter()
+            .flat_map(|alias_use| {
+                crate::package_interface::flatten_ty_to_facts(&alias_use.replaced)
+            })
+            .collect();
         let written_aliases: Vec<baml_type::Ty> =
             crate::package_interface::flatten_ty_to_facts(&rendered_plain(&declared))
                 .into_iter()
-                .filter(is_alias)
+                .filter(|fact| {
+                    is_alias(fact)
+                        && (aliases.named.contains(fact) || !named_by_a_use.contains(fact))
+                })
                 .collect();
+        // A use of an alias with parameters was replaced by its body when
+        // the clause was lowered, so what it stands for comes with it.
+        let alias_uses: Vec<(String, BTreeSet<baml_type::Ty>)> = aliases
+            .uses
+            .into_iter()
+            .map(|alias_use| {
+                let members = self.alias_member_facts(&alias_use.replaced);
+                (alias_use.written, members)
+            })
+            .collect();
         let alias_members: BTreeSet<baml_type::Ty> = written_aliases
             .iter()
             .flat_map(|alias| self.alias_member_facts(alias))
+            .chain(alias_uses.iter().flat_map(|(_, members)| members.clone()))
             .collect();
         // Exact membership misses an alias nested in a container
         // (`Element[]` for a thrown `int[]`), so equivalent facts match too.
@@ -777,6 +806,12 @@ impl InferenceContext<'_> {
             })
             .map(|ty| ty.spell(&self.viewpoint()))
             .collect();
+        extra_types.extend(
+            alias_uses
+                .iter()
+                .filter(|(_, members)| !members.iter().any(&leaf_covered))
+                .map(|(written, _)| written.clone()),
+        );
         extra_types.sort();
         if !extra_types.is_empty() {
             self.report(PendingDiag::Final(TirDiagnostic::warning(
@@ -983,8 +1018,5 @@ fn includes_null(ty: &Ty) -> bool {
 }
 
 fn is_alias(ty: &baml_type::Ty) -> bool {
-    matches!(
-        ty,
-        baml_type::Ty::TypeAlias(..) | baml_type::Ty::GenericTypeAlias(..)
-    )
+    matches!(ty, baml_type::Ty::TypeAlias(..))
 }

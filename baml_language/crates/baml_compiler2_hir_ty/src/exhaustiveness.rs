@@ -144,7 +144,6 @@ impl Witness {
                 | InferTy::TypeVar(_)
                 | InferTy::AssociatedTypeProjection { .. }
                 | InferTy::TypeAlias(_)
-                | InferTy::GenericTypeAlias(..)
                 | InferTy::Unknown
                 | InferTy::Type => "_".to_string(),
                 _ => spell(member, vp),
@@ -248,7 +247,7 @@ impl Inhabited<'_> {
                 inhabited
             }
             InferTy::Tuple(elements) => self.check_all(ty, elements.iter()),
-            InferTy::Union(_) | InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => {
+            InferTy::Union(_) | InferTy::TypeAlias(_) => {
                 let members = self.cx.members(ty);
                 // An alias that does not unfold is its own member.
                 members

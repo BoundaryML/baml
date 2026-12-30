@@ -778,6 +778,9 @@ impl<'db> InferenceContext<'db> {
         {
             self.throws_contracts.push(ThrowsContract {
                 declared,
+                aliases: self.owner_function().map_or_else(Default::default, |function| {
+                    crate::lower::declared_throws_aliases(self.db, function).clone()
+                }),
                 contributions: std::mem::take(&mut self.throws_channels[0].contributions),
                 at: root,
             });

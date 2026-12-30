@@ -10,7 +10,7 @@ use baml_compiler2_ast::{ExprBody, ExprId, FieldPat, MatchArmId, PatId, Pattern}
 use baml_compiler2_hir::{contributions::Definition, loc::DeclRef, semantic_index::BindingId};
 use baml_type::{
     DeclName, Name,
-    interned::{ClosedTy, InferInterface, InferTy, OpenTy, Ty},
+    interned::{ClosedTy, InferInterface, InferTy, OpenTy, Ty, TyVocabulary as _},
     normalize::TypeContext as _,
 };
 
@@ -927,8 +927,8 @@ impl<'db> InferenceContext<'db> {
     /// The type that an alias at the head of a class pattern stands for.
     fn aliased_head(&mut self, pat: PatId, alias: AliasRef<'db>, name: &DeclName) -> Option<Ty> {
         let args = self.written_pattern_args(pat);
-        let generic = !layout::alias_generic_params(self.db, alias).is_empty();
-        if generic && args.is_empty() {
+        let params = layout::alias_generic_params(self.db, alias);
+        if !params.is_empty() && args.is_empty() {
             self.report_error(
                 pat,
                 TirTypeError::GenericClassDestructureRequiresTypeArgs {
@@ -937,12 +937,9 @@ impl<'db> InferenceContext<'db> {
             );
             return None;
         }
-        let written = if generic {
-            InferTy::GenericTypeAlias(name.clone(), args.into())
-        } else {
-            InferTy::TypeAlias(name.clone())
-        };
-        Some(self.expand_alias_ty(&Ty::intern(written)))
+        let bindings: rustc_hash::FxHashMap<_, _> = params.into_iter().zip(args).collect();
+        let value = Ty::from_plain(&layout::alias_value(self.db, alias));
+        Some(self.expand_alias_ty(&value.substitute_bindings(&bindings)))
     }
 
     /// The one member of `scrut` that is an instance of `class`.
@@ -1561,7 +1558,6 @@ fn holds_any_shape(ty: &Ty) -> bool {
             | InferTy::InferVar { .. }
             | InferTy::Error
             | InferTy::TypeAlias(_)
-            | InferTy::GenericTypeAlias(..)
             | InferTy::Union(_)
     )
 }
