@@ -1,32 +1,23 @@
 //! On-demand name resolution.
 //!
-//! `resolve_name_at_in_scope` walks the scope chain upward from a given
-//! offset, checking `ScopeBindings` at each level, then reads `package_items`
-//! for top-level names in the file's OWN namespace. Anything else is written
-//! qualified and resolves through `resolve_path_at`.
+//! A bare name is a local in scope at the offset, else a top-level name of the
+//! file's OWN namespace. Everything else, in this package or another, is
+//! written qualified and resolves through [`resolve_path_at`]: there is no
+//! outward walk to a parent namespace and no fall through into a dependency.
 //!
 //! No pre-built resolution map: each call re-derives the answer from the
-//! scope tree (Salsa-cached via `file_semantic_index`) - the resolver
-//! lives with the scopes it walks, rust-analyzer's `Resolver` discipline.
+//! scope tree (Salsa-cached via `file_semantic_index`).
 
 use baml_base::{Name, SourceFile, SourceRoot};
+use rustc_hash::FxHashSet;
 use text_size::TextSize;
 
 use crate::{
-    contributions::Definition, package::PackageItems, scope::ScopeKind,
+    contributions::Definition, namespace::NamespaceItems, package::PackageItems,
     semantic_index::DefinitionSite,
 };
 
 /// What a name resolves to - produced on demand, NOT stored in a map.
-///
-/// Resolution order (innermost scope first):
-/// 1. Let-bindings in the current scope (`ScopeBindings::bindings`)
-/// 2. Parameters of the enclosing Function/Lambda scope (`ScopeBindings::params`)
-/// 3. Walk ancestor scopes repeating 1-2
-/// 4. Package-level names in the file's own namespace via `package_items`
-///
-/// There is no step 5: a name outside the file's own namespace is written
-/// qualified ([`resolve_path_at`]), in any package including this one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedName<'db> {
     /// Local variable (let binding or parameter).
@@ -40,6 +31,38 @@ pub enum ResolvedName<'db> {
     Builtin(Definition<'db>),
     /// Could not resolve.
     Unknown,
+}
+
+impl<'db> ResolvedName<'db> {
+    fn definition(self) -> Option<Definition<'db>> {
+        match self {
+            Self::Item(def) | Self::Builtin(def) => Some(def),
+            Self::Local { .. } | Self::Unknown => None,
+        }
+    }
+}
+
+/// What the file's own namespace declares.
+fn own_namespace(db: &dyn crate::Db, file: SourceFile) -> Option<&NamespaceItems<'_>> {
+    let own = crate::file_package::file_package(db, file);
+    let items = crate::package::package_items(db, own.root);
+    items.namespaces.get(&own.namespace_path)
+}
+
+/// The item `name` is in `namespace`, a value before a type.
+fn declared<'db>(namespace: &NamespaceItems<'db>, name: &Name) -> Option<Definition<'db>> {
+    let value = namespace.values.get(name);
+    value.or_else(|| namespace.types.get(name)).copied()
+}
+
+/// The first entry of each name: an inner spelling hides the outer ones.
+fn unshadowed<'a, K>(
+    names: impl Iterator<Item = (&'a Name, K)>,
+) -> impl Iterator<Item = (Name, K)> {
+    let mut seen = FxHashSet::default();
+    names
+        .filter(move |(name, _)| seen.insert(*name))
+        .map(|(name, kind)| (name.clone(), kind))
 }
 
 /// Resolve a bare `name` at `at_offset` in `file`, honoring local
@@ -65,63 +88,15 @@ pub fn resolve_name_at_in_scope<'db>(
     let index = crate::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(at_offset, scope_name);
 
-    // Walk ancestor scopes from innermost to outermost.
-    for ancestor_id in index.ancestor_scopes(scope_id) {
-        let scope = &index.scopes[ancestor_id.index() as usize];
-
-        // Skip class scopes when we're in a nested scope - class body names
-        // are not visible to methods/lambdas via bare name lookup.
-        // (Field access goes through member resolution, not name resolution.)
-        if matches!(scope.kind, ScopeKind::Class) && ancestor_id != scope_id {
-            continue;
-        }
-
-        let bindings = &index.scope_bindings[ancestor_id.index() as usize];
-
-        // Let-bindings in this scope (reverse order for shadowing).
-        for binding in bindings.bindings.iter().rev() {
-            if &binding.name == name && index.binding_visible_at(binding, at_offset) {
-                return ResolvedName::Local {
-                    name: name.clone(),
-                    definition_site: Some(binding.site),
-                };
-            }
-        }
-
-        // Parameters (for Function/Lambda scopes).
-        for (param_name, param_idx) in &bindings.params {
-            if param_name == name {
-                return ResolvedName::Local {
-                    name: name.clone(),
-                    definition_site: Some(DefinitionSite::Parameter(*param_idx)),
-                };
-            }
-        }
-
-        // At File/Package scope, resolve through the package items — the
-        // file's OWN namespace only.
-        //
-        // A bare name reaches what the file's namespace declares, and
-        // nothing else: everything outside it is written qualified. That is
-        // the language's rule, and the one the type resolver applies
-        // (`lower::resolve_type`).
-        // There is no outward walk to a parent namespace and no fall
-        // through into a dependency; `resolve_path_at` is where a qualified
-        // name is resolved.
-        if matches!(scope.kind, ScopeKind::File | ScopeKind::Package) {
-            let pkg_info = crate::file_package::file_package(db, file);
-            let own_items: &PackageItems<'db> = crate::package::package_items(db, pkg_info.root);
-
-            if let Some(def) = own_items.lookup_value(&pkg_info.namespace_path, name) {
-                return ResolvedName::Item(def);
-            }
-            if let Some(def) = own_items.lookup_type(&pkg_info.namespace_path, name) {
-                return ResolvedName::Item(def);
-            }
-        }
+    if let Some(binding) = index.visible_binding_at(scope_id, at_offset, name) {
+        return ResolvedName::Local {
+            name: name.clone(),
+            definition_site: index.definition_site(binding),
+        };
     }
-
-    ResolvedName::Unknown
+    own_namespace(db, file)
+        .and_then(|namespace| declared(namespace, name))
+        .map_or(ResolvedName::Unknown, ResolvedName::Item)
 }
 
 /// One name that resolves at a position, with what it resolves to.
@@ -147,75 +122,32 @@ pub enum ScopeNameKind<'db> {
 
 /// Every bare name that resolves at `at_offset`, innermost first.
 ///
-/// The enumeration counterpart of [`resolve_name_at`], walking the scope
-/// chain in the same order with the same rules — local shadowing, the
-/// class-scope skip, `visible_from`, then package items — so a name that
-/// appears here resolves, and to the kind reported here. The first spelling
-/// of a name wins, which is what shadowing means: an inner `let x` hides the
-/// parameter `x`, and only one `x` is offered.
-pub fn names_in_scope_at<'db>(
-    db: &'db dyn crate::Db,
+/// The enumeration counterpart of [`resolve_name_at`]: a local or item that
+/// appears here resolves, and to the kind reported here. A dependency
+/// contributes its edge NAME and nothing else: its items are written
+/// qualified.
+pub fn names_in_scope_at(
+    db: &dyn crate::Db,
     file: SourceFile,
     at_offset: TextSize,
-) -> Vec<ScopeName<'db>> {
+) -> Vec<ScopeName<'_>> {
     let index = crate::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(at_offset, None);
-    let mut out: Vec<ScopeName<'db>> = Vec::new();
-    let push = |name: Name, kind: ScopeNameKind<'db>, out: &mut Vec<ScopeName<'db>>| {
-        if out.iter().any(|entry| entry.name == name) {
-            return;
-        }
-        out.push(ScopeName { name, kind });
-    };
-
-    for ancestor_id in index.ancestor_scopes(scope_id) {
-        let scope = &index.scopes[ancestor_id.index() as usize];
-        if matches!(scope.kind, ScopeKind::Class) && ancestor_id != scope_id {
-            continue;
-        }
-        let bindings = &index.scope_bindings[ancestor_id.index() as usize];
-
-        for binding in bindings.bindings.iter().rev() {
-            if index.binding_visible_at(binding, at_offset) {
-                push(
-                    binding.name.clone(),
-                    ScopeNameKind::Local {
-                        definition_site: Some(binding.site),
-                    },
-                    &mut out,
-                );
-            }
-        }
-        for (param_name, param_idx) in &bindings.params {
-            push(
-                param_name.clone(),
-                ScopeNameKind::Local {
-                    definition_site: Some(DefinitionSite::Parameter(*param_idx)),
-                },
-                &mut out,
-            );
-        }
-
-        if matches!(scope.kind, ScopeKind::File | ScopeKind::Package) {
-            let pkg_info = crate::file_package::file_package(db, file);
-            let own_items: &PackageItems<'db> = crate::package::package_items(db, pkg_info.root);
-            if let Some(namespace) = own_items.namespaces.get(&pkg_info.namespace_path) {
-                for (name, def) in &namespace.values {
-                    push(name.clone(), ScopeNameKind::Item(*def), &mut out);
-                }
-                for (name, def) in &namespace.types {
-                    push(name.clone(), ScopeNameKind::Item(*def), &mut out);
-                }
-            }
-            // A dependency contributes its edge NAME and nothing else: its
-            // items are written qualified, so `baml` is what a bare position
-            // can offer and `baml.…` is where the rest lives.
-            for dependency in pkg_info.root.dependencies(db) {
-                push(dependency.name.clone(), ScopeNameKind::Package, &mut out);
-            }
-        }
-    }
-    out
+    let locals = index
+        .visible_bindings(scope_id, at_offset)
+        .map(|(name, binding)| {
+            let definition_site = index.definition_site(binding);
+            (name, ScopeNameKind::Local { definition_site })
+        });
+    let items = own_namespace(db, file)
+        .into_iter()
+        .flat_map(|namespace| namespace.values.iter().chain(&namespace.types))
+        .map(|(name, def)| (name, ScopeNameKind::Item(*def)));
+    let dependencies = file.source_root(db).dependencies(db).iter();
+    let packages = dependencies.map(|dependency| (&dependency.name, ScopeNameKind::Package));
+    unshadowed(locals.chain(items).chain(packages))
+        .map(|(name, kind)| ScopeName { name, kind })
+        .collect()
 }
 
 /// One TYPE name that resolves at a position.
@@ -242,11 +174,11 @@ pub enum TypeScopeNameKind<'db> {
 /// types, and dependency package names. Builtin aliases (`int`, `string`,
 /// `json`) are the language's own table, not database state, so the
 /// completion layer enumerates them from `baml_type` directly.
-pub fn type_names_in_scope_at<'db>(
-    db: &'db dyn crate::Db,
+pub fn type_names_in_scope_at(
+    db: &dyn crate::Db,
     file: SourceFile,
     at_offset: TextSize,
-) -> Vec<TypeScopeName<'db>> {
+) -> Vec<TypeScopeName<'_>> {
     use crate::item_data::{
         ScopeOwner, class_data, function_data, impl_block_data, impl_enclosing_class,
         interface_data, scope_owner, type_alias_data,
@@ -254,75 +186,56 @@ pub fn type_names_in_scope_at<'db>(
 
     let index = crate::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(at_offset, None);
-    let mut out: Vec<TypeScopeName<'db>> = Vec::new();
-    let push = |name: Name, kind: TypeScopeNameKind<'db>, out: &mut Vec<TypeScopeName<'db>>| {
-        if out.iter().any(|entry| entry.name == name) {
-            return;
-        }
-        out.push(TypeScopeName { name, kind });
-    };
-
-    for ancestor_id in index.ancestor_scopes(scope_id) {
-        let scope = &index.scopes[ancestor_id.index() as usize];
-        // Generic parameters come from the DECLARING items, exactly the
-        // frames the resolver's lexical overlay reads.
-        let owner = scope_owner(db, index.scope_ids[ancestor_id.index() as usize]);
-        let own = match owner {
-            Some(ScopeOwner::Function(function)) => &function_data(db, function).generic_params[..],
-            Some(ScopeOwner::Interface(interface)) => &interface_data(db, interface).generic_params,
-            Some(ScopeOwner::TypeAlias(alias)) => &type_alias_data(db, alias).generic_params,
-            Some(ScopeOwner::Impl(block)) => &impl_block_data(db, block).generics,
-            _ => &[],
-        };
-        // A block in a class body also sees the class's.
-        let class = match owner {
-            Some(ScopeOwner::Class(class)) => Some(class),
-            Some(ScopeOwner::Impl(block)) => impl_enclosing_class(db, block),
-            _ => None,
-        };
-        let class = class.map_or(&[][..], |class| &class_data(db, class).generic_params);
-        for param in own.iter().chain(class) {
-            push(
-                param.name.clone(),
-                TypeScopeNameKind::GenericParam,
-                &mut out,
-            );
-        }
-        if matches!(scope.kind, ScopeKind::File | ScopeKind::Package) {
-            let pkg_info = crate::file_package::file_package(db, file);
-            let own_items: &PackageItems<'db> = crate::package::package_items(db, pkg_info.root);
-            if let Some(namespace) = own_items.namespaces.get(&pkg_info.namespace_path) {
-                for (name, def) in &namespace.types {
-                    push(name.clone(), TypeScopeNameKind::Item(*def), &mut out);
-                }
-            }
-            for dependency in pkg_info.root.dependencies(db) {
-                push(
-                    dependency.name.clone(),
-                    TypeScopeNameKind::Package,
-                    &mut out,
-                );
-            }
-        }
-    }
-    out
+    // Generic parameters come from the DECLARING items, exactly the frames
+    // the resolver's lexical overlay reads.
+    let generics = index
+        .ancestor_scopes(scope_id)
+        .into_iter()
+        .filter_map(|scope| scope_owner(db, index.scope_ids[scope.index() as usize]))
+        .flat_map(|owner| {
+            let own = match owner {
+                ScopeOwner::Function(function) => &function_data(db, function).generic_params[..],
+                ScopeOwner::Interface(interface) => &interface_data(db, interface).generic_params,
+                ScopeOwner::TypeAlias(alias) => &type_alias_data(db, alias).generic_params,
+                ScopeOwner::Impl(block) => &impl_block_data(db, block).generics,
+                _ => &[],
+            };
+            // A block in a class body also sees the class's.
+            let class = match owner {
+                ScopeOwner::Class(class) => Some(class),
+                ScopeOwner::Impl(block) => impl_enclosing_class(db, block),
+                _ => None,
+            };
+            let class = class.map_or(&[][..], |class| &class_data(db, class).generic_params);
+            own.iter().chain(class)
+        })
+        .map(|param| (&param.name, TypeScopeNameKind::GenericParam));
+    let items = own_namespace(db, file)
+        .into_iter()
+        .flat_map(|namespace| &namespace.types)
+        .map(|(name, def)| (name, TypeScopeNameKind::Item(*def)));
+    let dependencies = file.source_root(db).dependencies(db).iter();
+    let packages = dependencies.map(|dependency| (&dependency.name, TypeScopeNameKind::Package));
+    unshadowed(generics.chain(items).chain(packages))
+        .map(|(name, kind)| TypeScopeName { name, kind })
+        .collect()
 }
 
-/// The package a QUALIFIER names, with its items and the index of the
-/// first namespace segment. `segments` is what stands before a `.` — a
-/// whole path's prefix, or the `baml` of a `baml.` the cursor sits after —
-/// so its first segment is read as a package head however many segments
-/// follow here: the dot is the follower. The reading is the checker's
+/// The package a QUALIFIER names, with its items and the segments after the
+/// package. `segments` is what stands before a `.` — a whole path's prefix,
+/// or the `baml` of a `baml.` the cursor sits after — so its first segment is
+/// read as a package head however many segments follow here: the dot is the
+/// follower. The reading is the checker's
 /// ([`path_head`](crate::package::path_head)): an item of the file's own
 /// namespace spelled like a package claims the head, `root` is this package,
 /// anything else is an edge of it. `None` when no package is named.
-fn accessible_path_package<'db>(
+fn accessible_path_package<'db, 'a>(
     db: &'db dyn crate::Db,
     file: SourceFile,
-    segments: &[Name],
-) -> Option<(SourceRoot, &'db PackageItems<'db>, usize)> {
+    segments: &'a [Name],
+) -> Option<(SourceRoot, &'db PackageItems<'db>, &'a [Name])> {
     let own = file.source_root(db);
-    let first = segments.first()?;
+    let (first, rest) = segments.split_first()?;
     if first.as_str() != crate::package::ROOT_SEGMENT {
         let namespace = crate::file_package::file_package(db, file).namespace_path;
         if crate::namespace::namespace_declares(db, own, &namespace, first) {
@@ -330,7 +243,7 @@ fn accessible_path_package<'db>(
         }
     }
     let package = crate::package::path_package(db, own, first)?;
-    Some((package, crate::package::package_items(db, package), 1))
+    Some((package, crate::package::package_items(db, package), rest))
 }
 
 /// Resolve a path expression at a given position.
@@ -346,28 +259,15 @@ pub fn resolve_path_at<'db>(
     segments: &[Name],
     scope_name: Option<&Name>,
 ) -> ResolvedName<'db> {
-    if segments.is_empty() {
-        return ResolvedName::Unknown;
+    if let [name] = segments {
+        return resolve_name_at_in_scope(db, file, at_offset, name, scope_name);
     }
-    if segments.len() == 1 {
-        return resolve_name_at_in_scope(db, file, at_offset, &segments[0], scope_name);
-    }
-    let Some((_package, pkg_items, namespace_start)) = accessible_path_package(db, file, segments)
-    else {
-        return ResolvedName::Unknown;
+    let qualified = || {
+        let (_, items, rest) = accessible_path_package(db, file, segments)?;
+        let (item, namespace) = rest.split_last()?;
+        declared(items.namespaces.get(namespace)?, item)
     };
-    let after_pkg = &segments[namespace_start..];
-    let item = after_pkg
-        .last()
-        .expect("multi-segment path has elements after pkg prefix");
-    let ns = &after_pkg[..after_pkg.len() - 1];
-    if let Some(def) = pkg_items.lookup_value(ns, item) {
-        return ResolvedName::Builtin(def);
-    }
-    if let Some(def) = pkg_items.lookup_type(ns, item) {
-        return ResolvedName::Builtin(def);
-    }
-    ResolvedName::Unknown
+    qualified().map_or(ResolvedName::Unknown, ResolvedName::Builtin)
 }
 
 /// Resolve a path *prefix* that names a namespace - a package (`baml`,
@@ -380,18 +280,10 @@ pub fn resolve_namespace_prefix(
     file: SourceFile,
     segments: &[Name],
 ) -> Option<bool> {
-    let own = crate::file_package::file_package(db, file).root;
-    let (package, pkg_items, namespace_start) = accessible_path_package(db, file, segments)?;
-    let ns_prefix = &segments[namespace_start..];
-    let is_namespace = ns_prefix.is_empty()
-        || pkg_items
-            .namespaces
-            .keys()
-            .any(|k| k.starts_with(ns_prefix));
-    if !is_namespace {
-        return None;
-    }
-    Some(package != own)
+    let (package, items, prefix) = accessible_path_package(db, file, segments)?;
+    let is_namespace =
+        prefix.is_empty() || items.namespaces.keys().any(|path| path.starts_with(prefix));
+    is_namespace.then(|| package != file.source_root(db))
 }
 
 /// The type a qualified path names: `baml.iter.Range`, `root.Point`.
@@ -404,17 +296,12 @@ pub fn qualified_type_at<'db>(
     file: SourceFile,
     segments: &[Name],
 ) -> Option<Definition<'db>> {
-    let (item, prefix) = segments.split_last()?;
-    if prefix.is_empty() {
-        // A bare name: the file's own namespace, the same rule
-        // `resolve_name_at` applies.
-        let pkg_info = crate::file_package::file_package(db, file);
-        return crate::package::package_items(db, pkg_info.root)
-            .lookup_type(&pkg_info.namespace_path, item);
+    if let [name] = segments {
+        return own_namespace(db, file)?.types.get(name).copied();
     }
-    let (_, pkg_items, namespace_start) = accessible_path_package(db, file, segments)?;
-    let namespace = &prefix[namespace_start.min(prefix.len())..];
-    pkg_items.lookup_type(namespace, item)
+    let (_, items, rest) = accessible_path_package(db, file, segments)?;
+    let (item, namespace) = rest.split_last()?;
+    items.lookup_type(namespace, item)
 }
 
 /// One thing that can follow a package/namespace qualifier.
@@ -447,25 +334,25 @@ pub fn namespace_members_at<'db>(
     file: SourceFile,
     segments: &[Name],
 ) -> Option<Vec<NamespaceMember<'db>>> {
-    let (_, pkg_items, namespace_start) = accessible_path_package(db, file, segments)?;
-    let prefix = &segments[namespace_start..];
+    let (_, items, prefix) = accessible_path_package(db, file, segments)?;
     let mut out: Vec<NamespaceMember<'db>> = Vec::new();
 
-    // Items declared in exactly this namespace.
-    if let Some(namespace) = pkg_items.namespaces.get(prefix) {
-        for (name, def) in namespace.values.iter().chain(namespace.types.iter()) {
-            out.push(NamespaceMember {
-                name: name.clone(),
-                kind: NamespaceMemberKind::Item(*def),
-            });
-        }
+    if let Some(namespace) = items.namespaces.get(prefix) {
+        out.extend(
+            namespace
+                .values
+                .iter()
+                .chain(&namespace.types)
+                .map(|(name, def)| NamespaceMember {
+                    name: name.clone(),
+                    kind: NamespaceMemberKind::Item(*def),
+                }),
+        );
     }
 
     // The next segment of every namespace that extends this prefix.
-    for path in pkg_items.namespaces.keys() {
-        if path.len() > prefix.len()
-            && path.starts_with(prefix)
-            && let Some(child) = path.get(prefix.len())
+    for path in items.namespaces.keys() {
+        if let Some([child, ..]) = path.strip_prefix(prefix)
             && !out.iter().any(|member| member.name == *child)
         {
             out.push(NamespaceMember {
@@ -489,15 +376,8 @@ pub fn resolve_enum_variant(
     let Some((variant, prefix)) = segments.split_last() else {
         return false;
     };
-    if prefix.is_empty() {
-        return false;
-    }
-    let (ResolvedName::Item(def) | ResolvedName::Builtin(def)) =
-        resolve_path_at(db, file, at_offset, prefix, None)
-    else {
-        return false;
-    };
-    let Definition::Enum(enum_loc) = def else {
+    let def = resolve_path_at(db, file, at_offset, prefix, None).definition();
+    let Some(Definition::Enum(enum_loc)) = def else {
         return false;
     };
     crate::item_data::enum_data(db, enum_loc)
@@ -515,20 +395,12 @@ pub fn resolve_field(
     type_segments: &[Name],
     field: &Name,
 ) -> bool {
-    if type_segments.is_empty() {
-        return false;
-    }
-    let (ResolvedName::Item(def) | ResolvedName::Builtin(def)) =
-        resolve_path_at(db, file, at_offset, type_segments, None)
-    else {
-        return false;
-    };
-    match def {
-        Definition::Class(loc) => crate::item_data::class_data(db, loc)
+    match resolve_path_at(db, file, at_offset, type_segments, None).definition() {
+        Some(Definition::Class(loc)) => crate::item_data::class_data(db, loc)
             .fields
             .iter()
             .any(|f| f.name == *field),
-        Definition::Interface(loc) => crate::item_data::interface_data(db, loc)
+        Some(Definition::Interface(loc)) => crate::item_data::interface_data(db, loc)
             .fields
             .iter()
             .any(|f| f.name == *field),

@@ -29,21 +29,8 @@ use crate::{
     semantic_index::{
         BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
         LocalBinding, PathResolution, ScopeBindings, SemanticIndexExtra,
-        visible_binding_at_in_scopes,
     },
 };
-
-#[derive(Debug, Clone)]
-struct PathRootReference {
-    name: Name,
-    use_scope: FileScopeId,
-    use_offset: TextSize,
-    owner_lambda: Option<FileScopeId>,
-}
-
-/// Per introduced name: its source range and the `Pattern::Bind` node that
-/// introduces it.
-type PatternNames = FxHashMap<Name, (TextRange, ast::PatId)>;
 
 pub struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
@@ -67,13 +54,6 @@ pub struct SemanticIndexBuilder<'db> {
 
     /// Path root resolutions, sorted by arena-safe expression key at the end.
     path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
-    /// Arena namespace active while walking an expression body or defaults.
-    expr_metadata_scope_stack: Vec<ExprMetadataScope>,
-    /// Path-root references collected while walking source order. Unlike
-    /// `expr_scopes`, this carries the scope and innermost lambda context at
-    /// collection time so capture analysis does not rely on arena-local `ExprId`s.
-    path_root_references: Vec<PathRootReference>,
-    lambda_stack: Vec<FileScopeId>,
 
     item_tree: ItemTree<'db>,
     type_contributions: Vec<(Name, Contribution<'db>)>,
@@ -95,9 +75,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             expr_scopes: Vec::new(),
             lambda_scopes: Vec::new(),
             path_resolutions: Vec::new(),
-            expr_metadata_scope_stack: Vec::new(),
-            path_root_references: Vec::new(),
-            lambda_stack: Vec::new(),
             item_tree: ItemTree::default(),
             type_contributions: Vec::new(),
             value_contributions: Vec::new(),
@@ -205,7 +182,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             descendants: id.next()..id.next(), // empty initially; filled on pop
             is_template_body: false,
         });
-        self.scope_bindings.push(ScopeBindings::new());
+        self.scope_bindings.push(ScopeBindings::default());
         self.scope_stack.push(id);
     }
 
@@ -233,22 +210,6 @@ impl<'db> SemanticIndexBuilder<'db> {
 
     fn current_scope_id(&self) -> FileScopeId {
         *self.scope_stack.last().expect("no current scope")
-    }
-
-    // ── Expression recording ─────────────────────────────────────────────────
-
-    /// Record that an expression belongs to the current scope.
-    fn current_expr_metadata_key(&self, expr_id: ast::ExprId) -> ExprMetadataKey {
-        let scope = *self
-            .expr_metadata_scope_stack
-            .last()
-            .expect("expression walked without an arena namespace");
-        ExprMetadataKey::new(scope, expr_id)
-    }
-
-    fn record_expr_scope(&mut self, expr_id: ast::ExprId) {
-        let key = self.current_expr_metadata_key(expr_id);
-        self.expr_scopes.push((key, self.current_scope_id()));
     }
 
     /// Build a dotted scope path from the current scope stack, e.g. `Foo.Bar`.

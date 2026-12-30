@@ -4,11 +4,19 @@
 //! with `no_eq` (always re-runs on file change). Projection queries extract
 //! individual fields with `Arc` equality for Salsa early-cutoff.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use baml_base::Name;
 use baml_compiler2_ast::{ExprId, LoweringDiagnostic, PatId, StmtId};
 use text_size::{TextRange, TextSize};
+
+use crate::{
+    contributions::FileSymbolContributions,
+    diagnostic::Hir2Diagnostic,
+    item_tree::ItemTree,
+    package::PathHead,
+    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
+};
 
 // Expression identity and path resolution
 
@@ -53,14 +61,6 @@ pub enum PathResolution {
     /// Not a binding: an item path starting at `head`.
     Item(PathHead),
 }
-
-use crate::{
-    contributions::FileSymbolContributions,
-    diagnostic::Hir2Diagnostic,
-    item_tree::ItemTree,
-    package::PathHead,
-    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
-};
 
 // ── DefinitionSite ───────────────────────────────────────────────────────────
 
@@ -111,13 +111,6 @@ impl BindingId {
             kind: BindingKind::Parameter(param_idx),
         }
     }
-
-    pub fn local_index(self) -> Option<usize> {
-        match self.kind {
-            BindingKind::Local(idx) => Some(idx as usize),
-            BindingKind::Parameter(_) => None,
-        }
-    }
 }
 
 // ── ScopeBindings ────────────────────────────────────────────────────────────
@@ -144,7 +137,7 @@ pub struct LocalBinding {
 /// Lightweight version of Ty's `PlaceTable` + `UseDefMap`. BAML's simpler
 /// scoping (no reassignment, no conditional definitions) means a flat list
 /// suffices — no flow-sensitive bitsets needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeBindings {
     /// Let-bindings in this scope, in source order.
     pub bindings: Vec<LocalBinding>,
@@ -153,64 +146,46 @@ pub struct ScopeBindings {
     /// Variables captured from ancestor scopes (for Lambda scopes only).
     /// Each entry is `(name, definition_site)` to uniquely identify the
     /// captured declaration, even in the presence of shadowing.
-    /// Populated by capture analysis in `SemanticIndexBuilder::walk_expr_body`.
+    /// In order of first reference.
     pub captures: Vec<(Name, BindingId)>,
     /// Bindings in this scope that are captured by a descendant lambda.
     /// Used by MIR lowering to decide which locals need cell wrapping.
     pub captured_bindings: HashSet<BindingId>,
 }
 
-impl ScopeBindings {
-    pub fn new() -> Self {
-        Self {
-            bindings: Vec::new(),
-            params: Vec::new(),
-            captures: Vec::new(),
-            captured_bindings: HashSet::new(),
-        }
-    }
+fn ancestors(scopes: &[Scope], scope: FileScopeId) -> impl Iterator<Item = FileScopeId> {
+    std::iter::successors(Some(scope), |id| scopes[id.index() as usize].parent)
 }
 
-impl Default for ScopeBindings {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Shared local-binding lookup used while building and after indexing.
+/// Every local name in scope at `at_offset`, innermost first: the first entry
+/// spelled `x` is what `x` means there.
 ///
-/// Keep this as the single source for parent-scope visibility semantics:
-/// skip ancestor class scopes, scan local bindings in reverse source order,
-/// check `visible_from`, then fall back to parameters.
-pub(crate) fn visible_binding_at_in_scopes(
-    scopes: &[Scope<'_>],
-    scope_bindings: &[ScopeBindings],
+/// The single source for lexical visibility, used while building and after.
+/// A class scope's own names are visible only from directly inside it, not
+/// from its methods, and a parameter is hidden by a local of the same scope.
+pub(crate) fn visible_bindings<'a>(
+    scopes: &'a [Scope],
+    scope_bindings: &'a [ScopeBindings],
     scope_id: FileScopeId,
     at_offset: TextSize,
-    name: &Name,
-) -> Option<BindingId> {
-    let mut current = Some(scope_id);
-    while let Some(ancestor_id) = current {
-        let scope = &scopes[ancestor_id.index() as usize];
-        if matches!(scope.kind, ScopeKind::Class) && ancestor_id != scope_id {
-            current = scope.parent;
-            continue;
-        }
+) -> impl Iterator<Item = (&'a Name, BindingId)> {
+    ancestors(scopes, scope_id)
+        .filter(move |&id| id == scope_id || scopes[id.index() as usize].kind != ScopeKind::Class)
+        .flat_map(move |id| {
+            let scope = &scope_bindings[id.index() as usize];
+            let locals = scope.bindings.iter().enumerate().rev();
+            let locals = locals
+                .filter(move |(_, binding)| binding.visible_from <= at_offset)
+                .map(move |(idx, binding)| (&binding.name, BindingId::local(id, idx)));
+            let params = scope.params.iter();
+            locals.chain(params.map(move |(name, idx)| (name, BindingId::parameter(id, *idx))))
+        })
+}
 
-        let bindings = &scope_bindings[ancestor_id.index() as usize];
-        for (binding_idx, binding) in bindings.bindings.iter().enumerate().rev() {
-            if &binding.name == name && binding.visible_from <= at_offset {
-                return Some(BindingId::local(ancestor_id, binding_idx));
-            }
-        }
-        for (param_name, param_idx) in &bindings.params {
-            if param_name == name {
-                return Some(BindingId::parameter(ancestor_id, *param_idx));
-            }
-        }
-        current = scope.parent;
-    }
-    None
+/// The value recorded for `key` in a table sorted by key.
+fn lookup<T: Copy>(table: &[(ExprMetadataKey, T)], key: ExprMetadataKey) -> Option<T> {
+    let at = table.binary_search_by_key(&key, |(candidate, _)| *candidate);
+    at.ok().map(|at| table[at].1)
 }
 
 // ── SemanticIndexExtra ───────────────────────────────────────────────────────
@@ -282,133 +257,76 @@ unsafe impl salsa::SalsaValue for FileSemanticIndex<'_> {}
 
 impl FileSemanticIndex<'_> {
     /// Find the `Lambda` scope whose range exactly matches `span`.
-    ///
-    /// Linear walk over the scope list (which is small in practice —
-    /// bounded by the number of lambda nestings in a file).
-    pub fn lambda_scope_for(&self, span: text_size::TextRange) -> Option<FileScopeId> {
-        self.scopes
-            .iter()
-            .enumerate()
-            .find(|(_, scope)| matches!(scope.kind, ScopeKind::Lambda) && scope.range == span)
-            .map(|(i, _)| {
-                #[allow(clippy::cast_possible_truncation)]
-                FileScopeId::new(i as u32)
-            })
+    pub fn lambda_scope_for(&self, span: TextRange) -> Option<FileScopeId> {
+        self.lambda_scope_for_within(FileScopeId::ROOT, span)
     }
 
-    /// Find a `Lambda` scope with `span` inside `owner_scope`.
-    ///
-    /// The search is restricted to the owner's DFS subtree.
+    /// Find a `Lambda` scope with `span` among the descendants of `owner_scope`.
     pub fn lambda_scope_for_within(
         &self,
         owner_scope: FileScopeId,
-        span: text_size::TextRange,
+        span: TextRange,
     ) -> Option<FileScopeId> {
-        let descendants = self
-            .scopes
-            .get(owner_scope.index() as usize)?
-            .descendants
-            .clone();
-        let start = descendants.start.index() as usize;
-        let end = descendants.end.index() as usize;
-        self.scopes[start..end]
-            .iter()
-            .enumerate()
-            .find(|(_, scope)| matches!(scope.kind, ScopeKind::Lambda) && scope.range == span)
-            .map(|(offset, _)| {
-                #[allow(clippy::cast_possible_truncation)]
-                FileScopeId::new((start + offset) as u32)
+        let descendants = &self.scopes.get(owner_scope.index() as usize)?.descendants;
+        (descendants.start.index()..descendants.end.index())
+            .map(FileScopeId::new)
+            .find(|id| {
+                let scope = &self.scopes[id.index() as usize];
+                scope.kind == ScopeKind::Lambda && scope.range == span
             })
     }
 
-    /// Find the innermost scope containing `offset`.
+    /// Find the innermost scope containing `offset`, its end included.
     ///
-    /// Scopes are in DFS pre-order. We walk in reverse (deepest first)
-    /// to find the innermost match, preferring deeper (later) scopes.
-    ///
-    /// When `name` is `Some`, find the named scope first, then return
-    /// the deepest **descendant** of that scope at the offset. This
-    /// disambiguates functions that both cover the offset while still resolving bindings in inner scopes
-    /// (match arms, blocks, catch clauses, etc.).
+    /// When `name` is `Some` and a scope of that name contains `offset`, only
+    /// that scope and its descendants are considered. This disambiguates
+    /// functions that both cover the offset.
     pub fn scope_at_offset(&self, offset: TextSize, name: Option<&Name>) -> FileScopeId {
-        if let Some(n) = name {
-            // Find the named scope that contains the offset.
-            let named_idx = self.scopes.iter().enumerate().rev().find_map(|(i, scope)| {
-                if (scope.range.contains(offset) || scope.range.end() == offset)
-                    && scope.name.as_ref() == Some(n)
-                {
-                    Some(i)
-                } else {
-                    None
-                }
-            });
-
-            if let Some(idx) = named_idx {
-                let named = &self.scopes[idx];
-                let desc_start = named.descendants.start.index() as usize;
-                let desc_end = named.descendants.end.index() as usize;
-
-                // Search descendants in reverse (deepest first) for one containing offset.
-                for i in (desc_start..desc_end).rev() {
-                    let scope = &self.scopes[i];
-                    if scope.range.contains(offset) || scope.range.end() == offset {
-                        #[allow(clippy::cast_possible_truncation)]
-                        return FileScopeId::new(i as u32);
-                    }
-                }
-
-                // No descendant matched — return the named scope itself.
-                #[allow(clippy::cast_possible_truncation)]
-                return FileScopeId::new(idx as u32);
+        // Scopes are in DFS pre-order, so the innermost match is the last one.
+        let innermost = |ids: Range<u32>, name: Option<&Name>| {
+            ids.rev().map(FileScopeId::new).find(|id| {
+                let scope = &self.scopes[id.index() as usize];
+                scope.range.contains_inclusive(offset)
+                    && (name.is_none() || scope.name.as_ref() == name)
+            })
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let all = 0..self.scopes.len() as u32;
+        let within = match name.and_then(|name| innermost(all.clone(), Some(name))) {
+            Some(named) => {
+                named.index()..self.scopes[named.index() as usize].descendants.end.index()
             }
-        }
-
-        // No name filter — original behavior: find deepest scope at offset.
-        for (i, scope) in self.scopes.iter().enumerate().rev() {
-            if scope.range.contains(offset) || scope.range.end() == offset {
-                #[allow(clippy::cast_possible_truncation)]
-                return FileScopeId::new(i as u32);
-            }
-        }
-        FileScopeId::ROOT
+            None => all,
+        };
+        innermost(within, None).unwrap_or(FileScopeId::ROOT)
     }
 
     /// Look up which lexical scope owns an expression.
     pub fn expression_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
-        self.expr_scopes
-            .binary_search_by_key(&key, |(candidate, _)| *candidate)
-            .ok()
-            .map(|idx| self.expr_scopes[idx].1)
+        lookup(&self.expr_scopes, key)
     }
 
     /// The `Lambda` scope a lambda expression opened (span-free).
     pub fn lambda_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
-        self.lambda_scopes
-            .binary_search_by_key(&key, |(candidate, _)| *candidate)
-            .ok()
-            .map(|idx| self.lambda_scopes[idx].1)
+        lookup(&self.lambda_scopes, key)
     }
 
     pub fn path_resolution(&self, key: ExprMetadataKey) -> Option<PathResolution> {
-        self.path_resolutions
-            .binary_search_by_key(&key, |(candidate, _)| *candidate)
-            .ok()
-            .map(|idx| self.path_resolutions[idx].1)
+        lookup(&self.path_resolutions, key)
     }
 
-    /// Walk ancestor scopes from `scope_id` upward to the root.
+    /// `scope_id` and its ancestors, up to the root.
     pub fn ancestor_scopes(&self, scope_id: FileScopeId) -> Vec<FileScopeId> {
-        let mut ancestors = vec![scope_id];
-        let mut current = scope_id;
-        while let Some(parent) = self.scopes[current.index() as usize].parent {
-            ancestors.push(parent);
-            current = parent;
-        }
-        ancestors
+        ancestors(&self.scopes, scope_id).collect()
     }
 
-    pub fn binding_visible_at(&self, binding: &LocalBinding, at_offset: TextSize) -> bool {
-        binding.visible_from <= at_offset
+    /// Every local name in scope at `at_offset`, innermost first.
+    pub(crate) fn visible_bindings(
+        &self,
+        scope_id: FileScopeId,
+        at_offset: TextSize,
+    ) -> impl Iterator<Item = (&Name, BindingId)> {
+        visible_bindings(&self.scopes, &self.scope_bindings, scope_id, at_offset)
     }
 
     pub fn visible_binding_at(
@@ -417,27 +335,27 @@ impl FileSemanticIndex<'_> {
         at_offset: TextSize,
         name: &Name,
     ) -> Option<BindingId> {
-        visible_binding_at_in_scopes(
-            &self.scopes,
-            &self.scope_bindings,
-            scope_id,
-            at_offset,
-            name,
-        )
+        self.visible_bindings(scope_id, at_offset)
+            .find_map(|(visible, binding)| (visible == name).then_some(binding))
     }
 
     pub fn local_binding(&self, binding_id: BindingId) -> Option<&LocalBinding> {
-        let idx = binding_id.local_index()?;
-        self.scope_bindings
-            .get(binding_id.scope.index() as usize)?
-            .bindings
-            .get(idx)
+        let BindingKind::Local(idx) = binding_id.kind else {
+            return None;
+        };
+        let scope = self.scope_bindings.get(binding_id.scope.index() as usize)?;
+        scope.bindings.get(idx as usize)
+    }
+
+    /// Where `binding_id` was defined.
+    pub(crate) fn definition_site(&self, binding_id: BindingId) -> Option<DefinitionSite> {
+        match binding_id.kind {
+            BindingKind::Local(_) => self.local_binding(binding_id).map(|local| local.site),
+            BindingKind::Parameter(idx) => Some(DefinitionSite::Parameter(idx)),
+        }
     }
 
     pub fn diagnostics(&self) -> &[Hir2Diagnostic] {
-        self.extra
-            .as_ref()
-            .map(|e| e.diagnostics.as_slice())
-            .unwrap_or(&[])
+        self.extra.as_ref().map_or(&[], |extra| &extra.diagnostics)
     }
 }
