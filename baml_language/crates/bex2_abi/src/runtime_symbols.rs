@@ -166,6 +166,7 @@ impl RuntimeAbi {
                     Availability::Always => 0,
                     Availability::NativeAsync => 1,
                     Availability::PackMain => 2,
+                    Availability::Stackless => 3,
                 })
                 .byte(
                     (if function.effects.may_collect() { 1 } else { 0 })

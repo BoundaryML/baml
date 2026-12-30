@@ -45,9 +45,10 @@ use bex2_heap::{
 };
 use bex2_heap_types::{CalleeLayout, EntryPoint, Value};
 use bex2_scheduler::{
-    DriverStatus, RootTaskId, RootTaskOutcome, Scheduler, StacklessConfig, baml_rt_await_slow,
-    baml_rt_future_cancel, baml_rt_shield_enter, baml_rt_shield_exit, baml_rt_sleep,
-    baml_rt_spawn_closure_typed, baml_rt_yield,
+    DEFAULT_TASK_STACK_USABLE, DriverStatus, MAIN_STACK_USABLE, RootTaskId, RootTaskOutcome,
+    Scheduler, StacklessConfig, baml_rt_await_slow, baml_rt_future_cancel, baml_rt_shield_enter,
+    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed, baml_rt_stack_suspend,
+    baml_rt_yield,
     stackless::{active_worker, safepoint_or_overflow, safepoint_poll, set_resume_dispatch},
 };
 
@@ -62,9 +63,14 @@ struct CountingAlloc;
 static STACK_PROBE_SIZE: AtomicUsize = AtomicUsize::new(usize::MAX);
 static LIVE_STACKS: AtomicUsize = AtomicUsize::new(0);
 static PEAK_STACKS: AtomicUsize = AtomicUsize::new(0);
+/// Allocations of this many bytes fail.
+static REFUSED_STACK_SIZE: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() == REFUSED_STACK_SIZE.load(Ordering::Relaxed) && layout.align() == 16 {
+            return ptr::null_mut();
+        }
         if layout.size() == STACK_PROBE_SIZE.load(Ordering::Relaxed) && layout.align() == 16 {
             let live = LIVE_STACKS.fetch_add(1, Ordering::Relaxed) + 1;
             PEAK_STACKS.fetch_max(live, Ordering::Relaxed);
@@ -306,6 +312,9 @@ unsafe fn at_site(my: usize) {
     w().set_top_fp(my);
 }
 
+/// Program counter of a frame suspended by its stack check.
+const PC_ENTRY: i64 = -1;
+
 static FRAMES_ENTERED: AtomicU64 = AtomicU64::new(0);
 
 /// Runs (or, with the low bit of `fp` set, resumes) a script frame. Returns
@@ -318,20 +327,25 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
         my = fp;
         // Landing: deliver the result of the operation in progress.
         let script = unsafe { *slot_i64(my, SCRIPT) } as usize;
-        let pc = unsafe { *slot_i64(my, PC) } as usize;
-        match op_at(script, pc) {
-            Op::Call(_) | Op::AwaitAux | Op::AwaitAuxShielded | Op::Recurse(_) => {
-                unsafe { *slot_val(my, ACC) = w().resume_value() };
-            }
-            Op::Yield | Op::Sleep(_) | Op::Poll | Op::CallKeep(_) => {}
-            other => panic!("resumed at a non-suspending op {other:?}"),
+        let pc = unsafe { *slot_i64(my, PC) };
+        // At `PC_ENTRY` the frame ran out of stack before its first operation.
+        let landed_on = (pc != PC_ENTRY).then(|| op_at(script, pc as usize));
+        match landed_on {
+            None => {}
+            Some(op) => match op {
+                Op::Call(_) | Op::AwaitAux | Op::AwaitAuxShielded | Op::Recurse(_) => {
+                    unsafe { *slot_val(my, ACC) = w().resume_value() };
+                }
+                Op::Yield | Op::Sleep(_) | Op::Poll | Op::CallKeep(_) => {}
+                other => panic!("resumed at a non-suspending op {other:?}"),
+            },
         }
-        unsafe { *slot_i64(my, PC) = pc as i64 + 1 };
+        unsafe { *slot_i64(my, PC) = pc + 1 };
     } else {
         let Some(new) = fp.checked_sub(FRAME as usize) else {
             return Value::NULL;
         };
-        if new < w().saved_stack_limit() as usize {
+        if new < *w().ext.stack_floor {
             safepoint_or_overflow(w());
             return Value::NULL;
         }
@@ -339,6 +353,17 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
         unsafe { ptr::write_bytes(my as *mut u8, 0, FRAME as usize) };
         unsafe { *slot_i64(my, SCRIPT) = script as i64 };
         FRAMES_ENTERED.fetch_add(1, Ordering::Relaxed);
+        if new < w().saved_stack_limit() as usize {
+            unsafe {
+                *slot_i64(my, PC) = PC_ENTRY;
+                at_site(my);
+                baml_rt_stack_suspend();
+            }
+            if suspending() || w().has_exception() {
+                return Value::NULL;
+            }
+            unsafe { *slot_i64(my, PC) = 0 };
+        }
     }
     let script = unsafe { *slot_i64(my, SCRIPT) } as usize;
     loop {
@@ -1109,7 +1134,7 @@ fn stack_exhaustion_exactly_at_the_limit() {
     // With a 16 KiB stack and 64-byte frames, 256 frames fit exactly; the
     // 257th overflows.
     StacklessConfig {
-        task_stack_size: 16 * 1024,
+        task_stack_size: Some(16 * 1024),
         ..StacklessConfig::default()
     }
     .apply();
@@ -1128,11 +1153,68 @@ fn stack_exhaustion_exactly_at_the_limit() {
     assert!(e.threw(over), "257 frames should overflow");
 }
 
+/// Runs `[recurse to depth 0, +1]` as the root task, or as a child it awaits,
+/// and returns how many frames it made, or `None` if it overflowed.
+fn recurse(depth: u64, in_child: bool) -> Option<i64> {
+    set_scripts(vec![
+        vec![SetInt(i64::MIN), Recurse(0), AddInt(1), Ret],
+        vec![Spawn(0), AwaitAux, Ret],
+    ]);
+    let mut e = env();
+    RECURSE_DEPTH.store(depth, Ordering::Relaxed);
+    let id = e.root(usize::from(in_child));
+    e.run();
+    (!e.threw(id)).then(|| e.returned_int(id))
+}
+
+#[test]
+fn stacks_grow_to_the_same_sizes_as_native_ones() {
+    let _guard = test_guard();
+    const ROOT_FRAMES: u64 = MAIN_STACK_USABLE as u64 / FRAME as u64;
+    const CHILD_FRAMES: u64 = DEFAULT_TASK_STACK_USABLE as u64 / FRAME as u64;
+    assert_eq!(recurse(ROOT_FRAMES - 1, false), Some(ROOT_FRAMES as i64));
+    assert_eq!(recurse(ROOT_FRAMES, false), None);
+    assert_eq!(recurse(CHILD_FRAMES - 1, true), Some(CHILD_FRAMES as i64));
+    assert_eq!(recurse(CHILD_FRAMES, true), None);
+}
+
+#[test]
+fn values_in_a_moved_stack_survive_collections() {
+    let _guard = test_guard();
+    // 6,000 frames of 64 bytes need more than the initial 256 KiB. Every frame
+    // collects on its way back, while its callers are on the grown stack.
+    set_scripts(vec![
+        vec![
+            AllocStr("outer"),
+            CallKeep(1),
+            CheckStr("outer"),
+            SetInt(1),
+            Ret,
+        ],
+        vec![SetInt(i64::MIN), Recurse(1), Minor, Ret],
+    ]);
+    let mut e = env();
+    RECURSE_DEPTH.store(6_000, Ordering::Relaxed);
+    let id = e.root(0);
+    e.run();
+    assert_eq!(e.returned_int(id), 1);
+}
+
+#[test]
+fn no_memory_for_a_larger_stack_is_a_stack_overflow() {
+    let _guard = test_guard();
+    REFUSED_STACK_SIZE.store(512 * 1024, Ordering::SeqCst);
+    let refused = recurse(6_000, false);
+    REFUSED_STACK_SIZE.store(usize::MAX, Ordering::SeqCst);
+    assert_eq!(refused, None);
+    assert_eq!(recurse(6_000, false), Some(6_001));
+}
+
 #[test]
 fn stack_reused_after_overflow_and_cancellation_is_not_rescanned() {
     let _guard = test_guard();
     StacklessConfig {
-        task_stack_size: 16 * 1024,
+        task_stack_size: Some(16 * 1024),
         ..StacklessConfig::default()
     }
     .apply();
@@ -1167,7 +1249,7 @@ fn stack_reused_after_overflow_and_cancellation_is_not_rescanned() {
 fn stack_size_change_between_tasks() {
     let _guard = test_guard();
     StacklessConfig {
-        task_stack_size: 16 * 1024,
+        task_stack_size: Some(16 * 1024),
         ..StacklessConfig::default()
     }
     .apply();
@@ -1178,7 +1260,7 @@ fn stack_size_change_between_tasks() {
     e.run();
     assert_eq!(e.returned_int(a), 101);
     StacklessConfig {
-        task_stack_size: 64 * 1024,
+        task_stack_size: Some(64 * 1024),
         ..StacklessConfig::default()
     }
     .apply();
@@ -1193,11 +1275,12 @@ fn root_tasks_do_not_hold_a_stack_before_they_run() {
     // WASM_BACKEND.md: task stacks are allocated on first use and pooled. An
     // embedder that starts many calls before running the driver must not
     // need a stack per call up front.
-    const SIZE: usize = 1024 * 1024;
+    // Smaller than the size every task would start with otherwise.
+    const SIZE: usize = 128 * 1024;
     let _guard = test_guard();
     STACK_PROBE_SIZE.store(SIZE, Ordering::SeqCst);
     StacklessConfig {
-        task_stack_size: SIZE,
+        task_stack_size: Some(SIZE),
         ..StacklessConfig::default()
     }
     .apply();

@@ -9,7 +9,7 @@
 //!   ([`RtRet`]),
 //! - its [`Effects`] (collects, throws, suspends, calls BAML) and calling route
 //!   ([`RtKind`]),
-//! - its [`Availability`] (`Always`, `NativeAsync`, or `PackMain`).
+//! - its [`Availability`] (`Always`, `NativeAsync`, `PackMain`, or `Stackless`).
 
 /// Backend-neutral parameter and return types for `baml_rt_*` C-ABI helpers.
 ///
@@ -113,6 +113,8 @@ pub enum Availability {
     NativeAsync,
     /// Native packed-executable `main` driver (`baml_rt_main`); native only.
     PackMain,
+    /// Entry point of the stackless execution model; wasm only.
+    Stackless,
 }
 
 /// Complete descriptor for one `baml_rt_*` runtime helper.
@@ -166,6 +168,7 @@ macro_rules! with_runtime_imports {
         $mac! {
             // Scheduler suspension stubs (naked on native, stackless park on wasm).
             YieldTask / yield_task : Naked "baml_rt_yield" () -> () [Void], SUSPEND, Always;
+            StackSuspend / stack_suspend : Naked "baml_rt_stack_suspend" () -> () [Void], SUSPEND_THROW, Stackless;
             AwaitSlow / await_slow : Naked "baml_rt_await_slow" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             AwaitAny / await_any : Naked "baml_rt_await_any" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             Sleep / sleep : Naked "baml_rt_sleep" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;

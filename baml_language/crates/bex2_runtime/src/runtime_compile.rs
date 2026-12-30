@@ -1037,7 +1037,7 @@ fn ask_compiler(
 ) -> ScionCompileResponse {
     // Compilation touches no GC heap values; enter `IN_NATIVE` so peer workers
     // can run STW GC freely, and switch onto the worker's 8 MiB thread/scheduler
-    // stack so deep compiler recursion cannot overflow the 256 KiB task stack.
+    // stack so deep compiler recursion cannot overflow the smaller task stack.
     let worker_ptr: *mut OSWorker = ptr::from_mut(w);
     let mut call = CompileCall {
         compile: hooks.compile,

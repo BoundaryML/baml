@@ -408,10 +408,10 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
         if let Some(bytes) = cfg.max_heap_bytes {
             bex2_heap::set_max_heap_bytes(bytes);
         }
-        let mut stackless = StacklessConfig::default();
-        if let Some(n) = cfg.task_stack_size {
-            stackless.task_stack_size = n;
-        }
+        let mut stackless = StacklessConfig {
+            task_stack_size: cfg.task_stack_size,
+            ..StacklessConfig::default()
+        };
         if let Some(n) = cfg.time_slice_ns {
             stackless.time_slice_ns = n;
         }

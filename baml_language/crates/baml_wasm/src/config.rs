@@ -57,6 +57,7 @@ pub enum WorkerAddr {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkerLayout {
     pub stack_limit: u32,
+    pub stack_floor: u32,
     pub top_fp: u32,
     pub status: u32,
     pub resume_value: u32,
