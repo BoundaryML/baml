@@ -362,10 +362,6 @@ impl Painter {
         self.apply(crate::reporter::secondary_style(), text)
     }
 
-    pub fn bold(&self, text: impl std::fmt::Display) -> String {
-        self.apply(Style::new().bold(), text)
-    }
-
     /// A state that is on or healthy.
     pub fn good(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().green().bold(), text)

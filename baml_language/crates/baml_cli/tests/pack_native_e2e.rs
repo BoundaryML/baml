@@ -435,14 +435,7 @@ function main() -> int throws never {
         .expect("run nm on packed binary");
     assert!(nm_out.status.success(), "nm failed");
     let symbols = String::from_utf8_lossy(&nm_out.stdout);
-    for forbidden in [
-        "tokio",
-        "reqwest",
-        "rustls",
-        "hyper",
-        "bex2_io",
-        "bex2_io_core",
-    ] {
+    for forbidden in ["tokio", "reqwest", "rustls", "hyper", "bex2_io"] {
         let matches: Vec<&str> = symbols
             .lines()
             .filter(|line| line.to_ascii_lowercase().contains(forbidden))
@@ -791,10 +784,10 @@ function main(path: string) -> bool throws baml.errors.Io {
     let symbols = String::from_utf8_lossy(&nm_out.stdout);
     let symbols_lower = symbols.to_ascii_lowercase();
 
-    // `std_fs` + `bex2_io_core` must be linked.
+    // `std_fs` must be linked.
     assert!(
-        symbols_lower.contains("std_fs") || symbols_lower.contains("bex2_io_core"),
-        "expected `std_fs` or `bex2_io_core` symbols in fs-only binary"
+        symbols_lower.contains("std_fs"),
+        "expected `std_fs` symbols in fs-only binary"
     );
 
     // HTTP / TLS / WebSocket crates must NOT be linked into a `baml.fs`-only binary.

@@ -533,18 +533,6 @@ impl BexScheduler {
     #[inline]
     pub fn ensure_workers_started(&self) {}
 
-    /// Asks the running task to yield at its next fuel poll.
-    pub fn force_preempt_slot(&self, slot: usize) {
-        if let Some(ws) = self.workers.get(slot) {
-            ws.preempt_requested.store(true, Ordering::Release);
-        }
-    }
-
-    /// Marks the scheduler as shutting down. There are no threads to join.
-    pub fn shutdown_background_workers(&self, _worker: &mut OSWorker) {
-        self.shutdown.store(true, Ordering::SeqCst);
-    }
-
     /// Returns `true` if the task running on `slot` should let other work run:
     /// its turn has lasted a time slice, its fuel-poll cap ran out (protecting
     /// hosts with frozen clocks like Cloudflare Workers), or a yield was requested.
@@ -1380,10 +1368,5 @@ impl BexScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: the table owns these values.
         unsafe { table.visit(visitor) };
-    }
-
-    /// Raises a panic on `worker` explaining that `op` cannot run here.
-    pub fn stackless_unsupported(worker: &mut OSWorker, op: &'static str) {
-        worker.throw_panic(RtPanic::UserPanic(op));
     }
 }

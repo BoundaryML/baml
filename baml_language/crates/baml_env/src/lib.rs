@@ -13,7 +13,7 @@
 use std::{
     env,
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         LazyLock,
         atomic::{AtomicBool, Ordering},
@@ -271,11 +271,6 @@ pub fn raw_var(name: &str) -> Option<String> {
     env::var(name).ok()
 }
 
-/// Whether the variable is set at all, even to an empty value.
-pub fn has_var(name: &str) -> bool {
-    env::var_os(name).is_some()
-}
-
 /// Trimmed string value; `None` when unset or empty.
 pub fn string_var(name: &str) -> Result<Option<String>, EnvError> {
     string_from(name, env::var_os(name))
@@ -284,16 +279,6 @@ pub fn string_var(name: &str) -> Result<Option<String>, EnvError> {
 /// Boolean variable; `None` when unset or empty.
 pub fn bool_var(name: &str) -> Result<Option<bool>, EnvError> {
     bool_from(name, env::var_os(name))
-}
-
-/// Enum variable matched case-insensitively against `choices`.
-pub fn choice_var<T: Copy>(name: &str, choices: &[(&str, T)]) -> Result<Option<T>, EnvError> {
-    choice_from(name, env::var_os(name), choices)
-}
-
-/// Absolute-path variable; `None` when unset or empty.
-pub fn path_var(name: &str) -> Result<Option<PathBuf>, EnvError> {
-    path_from(name, env::var_os(name))
 }
 
 /// Like the `*_var` accessor, over an already-read value (for callers with an
@@ -317,42 +302,6 @@ pub fn bool_from(name: &str, raw: Option<OsString>) -> Result<Option<bool>, EnvE
             name: name.to_string(),
             value,
         }),
-    }
-}
-
-fn choice_from<T: Copy>(
-    name: &str,
-    raw: Option<OsString>,
-    choices: &[(&str, T)],
-) -> Result<Option<T>, EnvError> {
-    let Some(value) = string_from(name, raw)? else {
-        return Ok(None);
-    };
-    match parse_choice(&value, choices) {
-        Some(parsed) => Ok(Some(parsed)),
-        None => Err(EnvError::InvalidChoice {
-            name: name.to_string(),
-            expected: choices
-                .iter()
-                .map(|(choice, _)| *choice)
-                .collect::<Vec<_>>()
-                .join(", "),
-            value,
-        }),
-    }
-}
-
-pub fn path_from(name: &str, raw: Option<OsString>) -> Result<Option<PathBuf>, EnvError> {
-    let Some(value) = string_from(name, raw)? else {
-        return Ok(None);
-    };
-    if Path::new(&value).is_absolute() {
-        Ok(Some(PathBuf::from(value)))
-    } else {
-        Err(EnvError::NotAbsolute {
-            name: name.to_string(),
-            value,
-        })
     }
 }
 
@@ -414,37 +363,10 @@ mod tests {
     }
 
     #[test]
-    fn choices_match_case_insensitively_and_reject_unknowns() {
-        let choices = [("low", 1), ("high", 2)];
-        assert_eq!(choice_from("X", os("HIGH"), &choices), Ok(Some(2)));
-        assert_eq!(choice_from("X", None, &choices), Ok(None));
-        assert!(matches!(
-            choice_from("X", os("medium"), &choices),
-            Err(EnvError::InvalidChoice { .. })
-        ));
-    }
-
-    #[test]
-    fn paths_must_be_absolute() {
-        #[cfg(unix)]
-        assert_eq!(
-            path_from("X", os("/tmp/x")),
-            Ok(Some(PathBuf::from("/tmp/x")))
-        );
-        assert!(matches!(
-            path_from("X", os("relative/dir")),
-            Err(EnvError::NotAbsolute { .. })
-        ));
-        assert_eq!(path_from("X", os("")), Ok(None));
-    }
-
-    #[test]
     fn raw_accessors_report_set_and_unset() {
         // Cargo sets this for every test process.
-        assert!(has_var("CARGO_MANIFEST_DIR"));
         assert!(os_var("CARGO_MANIFEST_DIR").is_some());
         assert!(raw_var("CARGO_MANIFEST_DIR").is_some());
-        assert!(!has_var("BAML_ENV_TEST_NEVER_SET"));
         assert_eq!(raw_var("BAML_ENV_TEST_NEVER_SET"), None);
     }
 }

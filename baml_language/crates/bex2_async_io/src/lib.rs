@@ -2,13 +2,12 @@
 //! [`bex2_blocking`], and `bex2_scheduler`.
 //!
 //! Exports:
-//! - Full-duplex [`AsyncTcpStream`], [`AsyncTcpReadHalf`], [`AsyncTcpWriteHalf`],
-//!   [`AsyncTcpListener`], and [`AsyncUdpSocket`] (zero `Mutex`; implements
+//! - Full-duplex [`AsyncTcpStream`], [`AsyncTcpListener`], and [`AsyncUdpSocket`] (zero `Mutex`; implements
 //!   `hyper::rt::Read` + `hyper::rt::Write` when the `hyper` feature is enabled).
 //! - Optional sans-IO `rustls` [`TlsStream<S>`] (`tls` feature; zero `tokio-rustls`,
 //!   heap-boxed connection state, implementing `hyper::rt::Read` + `hyper::rt::Write`).
 //! - Optional [`BexHyperExecutor`] and [`BexHyperTimer`] (`hyper` feature).
-//! - [`BexSleep`], [`sleep`], [`sleep_until`], [`timeout`], and [`spawn_native`] backed
+//! - [`BexSleep`], [`sleep`], [`timeout`], and [`spawn_native`] backed
 //!   by `bex2_scheduler` (`baml_rt_arm_native_timer` + `NativeFutureTask`, zero Tokio).
 
 #![allow(
@@ -34,12 +33,8 @@ pub use bex2_netpoll::PollMode;
 #[cfg(feature = "hyper")]
 pub use hyper_rt::{BexHyperExecutor, BexHyperTimer};
 pub use hyper_rt::{
-    BexSleep, ConnectDeadline, Elapsed, NativeTaskHandle, Timeout, sleep, sleep_until,
-    spawn_native, timeout,
+    BexSleep, ConnectDeadline, Elapsed, NativeTaskHandle, Timeout, sleep, spawn_native, timeout,
 };
-pub use net::{
-    AsyncTcpListener, AsyncTcpReadHalf, AsyncTcpStream, AsyncTcpWriteHalf, AsyncUdpSocket,
-    resolve_socket_addrs,
-};
+pub use net::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, resolve_socket_addrs};
 #[cfg(feature = "tls")]
 pub use tls::{MaybeTlsStream, TlsStream, server_name_from_host};

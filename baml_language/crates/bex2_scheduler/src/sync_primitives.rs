@@ -133,15 +133,6 @@ impl Drop for SpinLockGuard<'_> {
     }
 }
 
-#[inline]
-#[allow(dead_code)]
-pub(crate) fn spin_hint() {
-    #[cfg(not(baml_loom))]
-    core::hint::spin_loop();
-    #[cfg(baml_loom)]
-    loom::thread::yield_now();
-}
-
 /// Adaptive TTAS spin-mutex layered directly on [`SpinLock`] (reusing its
 /// `cfg(baml_loom)` backend) for short critical sections never held across GC
 /// allocations, safepoints, or blocking syscalls.

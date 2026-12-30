@@ -423,10 +423,6 @@ impl NativePlan {
             .position(|c| &c.name == name && c.args == args)
     }
 
-    pub fn enum_(&self, name: &Name) -> Option<&NEnum> {
-        self.enums.iter().find(|e| &e.name == name)
-    }
-
     /// The reasons functions were left out, for skip warnings: `(fqn,
     /// reason)`.
     pub fn unsupported(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -2084,13 +2080,8 @@ mod tests {
         let plan = NativePlan::default();
         let tp = NTy::TypeParam("T".to_string());
         let list_t = NTy::List(Box::new(tp));
-        assert!(list_t.has_type_param());
         assert_eq!(list_t.key(&plan), "list(tp:T)");
-        let mut env = HashMap::new();
-        env.insert("T".to_string(), NTy::Int);
-        let inst = list_t.substitute(&env);
-        assert!(!inst.has_type_param());
-        assert_eq!(inst, NTy::List(Box::new(NTy::Int)));
+        let inst = NTy::List(Box::new(NTy::Int));
         assert_eq!(inst.key(&plan), "list(int)");
         assert_eq!(NTy::TypeVal.key(&plan), "type");
         assert_eq!(

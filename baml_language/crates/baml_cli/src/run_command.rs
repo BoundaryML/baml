@@ -991,30 +991,6 @@ impl RunArgs {
             .collect()
     }
 
-    /// Find the 1-based line number of a `[scripts]` key in `baml.toml`.
-    fn find_script_line(content: &str, key: &str) -> Option<usize> {
-        for (i, line) in content.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with(key) && trimmed[key.len()..].trim_start().starts_with('=') {
-                return Some(i + 1);
-            }
-            if trimmed.starts_with(&format!("\"{key}\""))
-                && trimmed[key.len() + 2..].trim_start().starts_with('=')
-            {
-                return Some(i + 1);
-            }
-        }
-        None
-    }
-
-    /// Format a script error with file:line reference when available.
-    fn script_error(toml_path: &Path, content: &str, name: &str, msg: &str) -> String {
-        match Self::find_script_line(content, name) {
-            Some(line) => format!("{}:{line}: [scripts] `{name}`: {msg}", toml_path.display()),
-            None => format!("{}: [scripts] `{name}`: {msg}", toml_path.display()),
-        }
-    }
-
     /// The project root: the directory the package's root was added at.
     fn project_root(db: &ProjectDatabase, package: SourceRoot) -> PathBuf {
         db.root_directory(package).to_path_buf()
@@ -1252,13 +1228,6 @@ pub(crate) fn source_needs_format_hint(source: &str) -> bool {
     }
 }
 
-/// BEP-027 Appendix A: names that cannot be used as `[scripts]` keys.
-const RESERVED_VERBS: &[&str] = &[
-    "run", "pack", "test", "repl", "init", "help", "version", "fmt", "lint", "check", "build",
-    "generate", "dev", "start", "serve", "add", "remove", "install", "update", "publish",
-    "upgrade", "deps", "clean", "config", "info", "search", "new", "doc", "docs",
-];
-
 /// Extract the set of namespace prefixes from the engine's function list.
 ///
 /// A function named `foo.Bar` contributes namespace `foo`; `main` (no dot)
@@ -1279,47 +1248,12 @@ fn collect_namespaces(functions: &[ListedFunction]) -> HashSet<String> {
 // the rest of the auto-CLI / JSON coercion logic moved into `baml_exec`).
 // ============================================================================
 
-/// Extract flag names (`--key value` or `--key=value`) from a token list,
-/// skipping bare (non-flag) tokens. Used by `validate_scripts` to check
-/// that script-body flag keys reference real parameter names.
-fn extract_flag_keys(tokens: &[String]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let token = &tokens[i];
-        if let Some(raw) = token.strip_prefix("--") {
-            let key = raw.split('=').next().unwrap_or(raw);
-            if !key.is_empty() {
-                keys.push(key.to_string());
-            }
-            if !raw.contains('=') {
-                i += 1; // skip the value token
-            }
-        }
-        i += 1;
-    }
-    keys
-}
-
 /// Heuristic: does the positional `<TARGET>` look like a filesystem
 /// path rather than a function name? See pack_command's twin helper —
 /// kept duplicated rather than hoisted so each command owns its own
 /// "redirect to --file" hint message.
 fn looks_like_path(target: &str) -> bool {
     target.contains('/') || target.contains('\\') || target.ends_with(".baml")
-}
-
-/// Render a clap error and return the matching CLI exit code.
-/// Help / version requests render to stdout and exit success; all other
-/// kinds go to stderr with a non-zero exit.
-fn surface_clap_error(err: clap::Error) -> Result<crate::ExitCode> {
-    use clap::error::ErrorKind;
-    let kind = err.kind();
-    let _ = err.print();
-    Ok(match kind {
-        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => crate::ExitCode::Success,
-        _ => crate::ExitCode::Usage,
-    })
 }
 
 /// Load one standalone source into a fresh workspace database.
@@ -1830,13 +1764,6 @@ mod tests {
     }
 
     // ── Regression tests for recently-fixed BEP-027 behaviors ──────────
-
-    /// BEP-027 Appendix A lists `pack` as a reserved verb. A script
-    /// trying to use that name should be rejected at load time.
-    #[test]
-    fn test_reserved_verbs_includes_pack() {
-        assert!(RESERVED_VERBS.contains(&"pack"));
-    }
 
     #[test]
     fn test_run_help_presents_public_baml_command() {

@@ -21,7 +21,7 @@ use crate::{Head, HeadDisplay, RuntimeTy};
 /// Which names a class's fields and an enum's variants go by in JSON: the
 /// runtime form of `baml.json.Naming`. The JSON Schema `baml.json.schema`
 /// writes, and the JSON the other `baml.json` conversions read and write, all
-/// follow it, through [`Self::key`] and [`Self::shows`].
+/// follow it, through [`Self::shows`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JsonNaming {
     /// Declared names. `@alias` and `@skip` have no effect: the interchange
@@ -39,22 +39,6 @@ impl JsonNaming {
             JsonNaming::Aliased
         } else {
             JsonNaming::Declared
-        }
-    }
-
-    /// The JSON key of a field, or the JSON string of a variant, declared as
-    /// `name` with `alias` and `rename`. `@json.rename` holds under every
-    /// naming; `@alias` is only the name a model is shown.
-    pub fn key<'a>(
-        self,
-        name: &'a str,
-        alias: Option<&'a str>,
-        rename: Option<&'a str>,
-    ) -> &'a str {
-        match (rename, self) {
-            (Some(rename), _) => rename,
-            (None, JsonNaming::Declared) => name,
-            (None, JsonNaming::Aliased) => alias.unwrap_or(name),
         }
     }
 
