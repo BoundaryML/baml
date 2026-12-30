@@ -209,6 +209,10 @@ pub(crate) fn validate_ws_headers(
     })
 }
 
+/// The largest message `WebSocket.next` accepts, however the peer split it into
+/// frames. A longer one ends the connection with an `Io` error.
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Close codes an endpoint may send (RFC 6455 §7.4).
 pub(crate) fn sendable_close_code(code: i64) -> Option<u16> {
     let code = u16::try_from(code).ok()?;

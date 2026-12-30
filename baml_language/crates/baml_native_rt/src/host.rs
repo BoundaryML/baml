@@ -373,6 +373,18 @@ impl Future for Sleep {
     }
 }
 
+/// Whether the program's heap can hold a string or byte string of `len` more
+/// bytes. Call it from a native async future before returning data a peer
+/// chose the size of: on wasm, whose heap is capped, allocating more than fits
+/// ends the program, where this lets the function raise an error instead.
+pub fn payload_fits(len: usize) -> bool {
+    unsafe extern "C" {
+        fn baml_rt_payload_fits(len: usize) -> bool;
+    }
+    // SAFETY: defined by `bex2_runtime`, which every program links.
+    unsafe { baml_rt_payload_fits(len) }
+}
+
 // ── Public host functions ────────────────────────────────────────────────────
 
 /// Monotonic clock in nanoseconds. Only differences are meaningful.

@@ -104,6 +104,18 @@ pub(crate) fn collect_response_headers<'a>(
     grouped
 }
 
+/// A body, or a batch of events, about to be returned to the program: an error
+/// if the heap cannot hold it (see [`baml_native_rt::host::payload_fits`]).
+pub(crate) fn check_fits(len: usize) -> Result<(), String> {
+    if baml_native_rt::host::payload_fits(len) {
+        return Ok(());
+    }
+    Err(format!(
+        "Failed to read HTTP response body: its {len} bytes do not fit in the heap; raise the \
+         `maxHeapBytes` option"
+    ))
+}
+
 /// Errors and limits the native and host-fetch backends share, so both raise
 /// the same message for the same mistake.
 pub(crate) mod messages {

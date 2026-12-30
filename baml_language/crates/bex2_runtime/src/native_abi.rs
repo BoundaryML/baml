@@ -1712,6 +1712,15 @@ pub unsafe extern "C" fn baml_native_rt_get_poll_ctx() -> *mut c_void {
     NATIVE_RT_POLL_CTX.with(Cell::get)
 }
 
+/// Whether the heap can hold a string or byte string of `len` more bytes,
+/// asked from inside a native async future (see `baml_native_rt::host::payload_fits`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_payload_fits(len: usize) -> bool {
+    let worker = NATIVE_RT_POLL_CTX.with(Cell::get).cast::<OSWorker>();
+    // SAFETY: a non-null poll context is the worker polling the current future.
+    worker.is_null() || unsafe { &mut *worker }.external_bytes_fit(len)
+}
+
 /// Returns the active `bex2_abi::SysopPolicy` discriminant for `kind`
 /// (`0 = Native`, `1 = HostDelegated`, `2 = Denied`).
 #[unsafe(no_mangle)]

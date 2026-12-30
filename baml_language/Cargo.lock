@@ -910,6 +910,7 @@ dependencies = [
  "tempfile",
  "text-size",
  "tokio",
+ "tungstenite",
  "walkdir",
  "wiremock",
 ]

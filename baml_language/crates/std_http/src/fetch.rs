@@ -762,6 +762,8 @@ pub(crate) async fn consume_response_bytes(
                 if let Some(err) = body_message_error(&msg, total_timeout) {
                     return Err(err);
                 }
+                // Checked as it grows, so an endless body is not read to its end.
+                crate::check_fits(body.len() + msg.data.len()).map_err(HttpRequestError::Io)?;
                 body.extend_from_slice(&msg.data);
                 if msg.status == Status::End {
                     break;
@@ -974,8 +976,12 @@ pub(crate) async fn next_sse_batch(
                 return Poll::Ready(Ok(None));
             }
             if !state.pending.is_empty() {
-                let batch = std::mem::take(&mut state.pending);
-                return Poll::Ready(Ok(Some(encode_sse_batch(&batch))));
+                let batch = encode_sse_batch(&std::mem::take(&mut state.pending));
+                return Poll::Ready(
+                    crate::check_fits(batch.len())
+                        .map_err(HttpRequestError::Io)
+                        .map(|()| Some(batch)),
+                );
             }
             if matches!(
                 state.phase,
@@ -1382,8 +1388,12 @@ mod gc_glue {
                     })
                 })
             } else {
-                Ok(String::from_utf8(bytes)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+                let text = String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                // Each invalid byte became three.
+                crate::check_fits(text.len())
+                    .map_err(|message| TextError::Io(Io::Owned { message }))?;
+                Ok(text)
             }
         }
 

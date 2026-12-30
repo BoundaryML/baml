@@ -14,6 +14,7 @@ use std::{
 
 use baml_native_rt::host::{self, HostOp, Message, Status, WsSocket};
 
+use crate::MAX_MESSAGE_BYTES;
 #[cfg(test)]
 pub(crate) use crate::{base64_encode as base64, percent_decode, sendable_close_code};
 pub(crate) use crate::{check_close_args, validate_ws_headers, validate_ws_url};
@@ -35,6 +36,9 @@ pub(crate) const EVENT_BINARY: u8 = 2;
 /// First byte of a `ws_recv` completion payload: the connection closed. Then
 /// the code (`u16` LE), `was_clean` (one byte, 0 or 1), and the reason.
 pub(crate) const EVENT_CLOSE: u8 = 3;
+/// First byte of a `ws_recv` completion payload: the host dropped a message
+/// over `max_message_bytes` and closed the connection. Then its size (`u32` LE).
+pub(crate) const EVENT_TOO_LONG: u8 = 4;
 
 const SEND_CLOSED: &str = "WebSocket send failed: the connection is closed";
 const RESET_WITHOUT_CLOSE: &str = "WebSocket receive failed: WebSocket protocol error: Connection reset without closing handshake";
@@ -58,7 +62,8 @@ fn duration_ms(d: Duration) -> u64 {
 }
 
 /// Validates the URL and headers using the shared helpers and encodes the
-/// `ws_open` request: `{"url", "headers": [[name, value], ...], "timeout_ms"}`.
+/// `ws_open` request: `{"url", "headers": [[name, value], ...], "timeout_ms",
+/// "max_message_bytes"}`.
 #[cfg(test)]
 pub(crate) fn encode_open_request(
     url_str: &str,
@@ -105,6 +110,7 @@ fn encode_open_request_with_clean_url(
         "url": clean_url,
         "headers": header_pairs,
         "timeout_ms": timeout.map(duration_ms),
+        "max_message_bytes": MAX_MESSAGE_BYTES,
     });
     Ok((serde_json::to_vec(&request).unwrap_or_default(), clean_url))
 }
@@ -195,10 +201,19 @@ pub(crate) enum HostEvent {
         reason: String,
         was_clean: bool,
     },
+    TooLong(usize),
 }
 
 pub(crate) fn decode_event(mut data: Vec<u8>) -> Result<HostEvent, String> {
     match data.first().copied() {
+        Some(EVENT_TEXT | EVENT_BINARY) if data.len() - 1 > MAX_MESSAGE_BYTES => {
+            Ok(HostEvent::TooLong(data.len() - 1))
+        }
+        Some(EVENT_TOO_LONG) if data.len() == 5 => {
+            Ok(HostEvent::TooLong(
+                u32::from_le_bytes([data[1], data[2], data[3], data[4]]) as usize,
+            ))
+        }
         Some(EVENT_TEXT) => {
             data.remove(0);
             Ok(HostEvent::Text(match String::from_utf8(data) {
@@ -218,6 +233,14 @@ pub(crate) fn decode_event(mut data: Vec<u8>) -> Result<HostEvent, String> {
         Some(kind) => Err(format!("the host sent an invalid event (kind {kind})")),
         None => Err("the host sent an empty event".to_string()),
     }
+}
+
+/// The error the native client raises for a message over the limit.
+fn message_too_long(size: usize) -> String {
+    format!(
+        "WebSocket receive failed: Space limit exceeded: Message too long: \
+         {size} > {MAX_MESSAGE_BYTES}"
+    )
 }
 
 struct SocketState {
@@ -317,26 +340,42 @@ impl Socket {
             Some(Message {
                 status: Status::End,
                 data,
-            }) => match decode_event(data) {
-                Ok(HostEvent::Text(text)) => Ok(WsEvent::Text(text)),
-                Ok(HostEvent::Binary(bytes)) => Ok(WsEvent::Binary(bytes)),
-                Ok(HostEvent::Close {
-                    code,
-                    reason,
-                    was_clean,
-                }) => {
-                    state.end(code, reason.clone());
-                    if !was_clean && code == 1006 {
-                        Err(RESET_WITHOUT_CLOSE.to_string())
-                    } else {
-                        Ok(WsEvent::Close { code, reason })
+            }) => {
+                match decode_event(data) {
+                    Ok(HostEvent::Text(text)) if host::payload_fits(text.len()) => {
+                        Ok(WsEvent::Text(text))
+                    }
+                    Ok(HostEvent::Binary(bytes)) if host::payload_fits(bytes.len()) => {
+                        Ok(WsEvent::Binary(bytes))
+                    }
+                    Ok(HostEvent::Text(_) | HostEvent::Binary(_)) => {
+                        state.end(1006, String::new());
+                        Err("WebSocket receive failed: the message does not fit in the heap; raise \
+                         the `maxHeapBytes` option"
+                        .to_string())
+                    }
+                    Ok(HostEvent::TooLong(size)) => {
+                        state.end(1006, String::new());
+                        Err(message_too_long(size))
+                    }
+                    Ok(HostEvent::Close {
+                        code,
+                        reason,
+                        was_clean,
+                    }) => {
+                        state.end(code, reason.clone());
+                        if !was_clean && code == 1006 {
+                            Err(RESET_WITHOUT_CLOSE.to_string())
+                        } else {
+                            Ok(WsEvent::Close { code, reason })
+                        }
+                    }
+                    Err(e) => {
+                        state.end(1006, String::new());
+                        Err(format!("WebSocket receive failed: {e}"))
                     }
                 }
-                Err(e) => {
-                    state.end(1006, String::new());
-                    Err(format!("WebSocket receive failed: {e}"))
-                }
-            },
+            }
             Some(
                 msg @ Message {
                     status: Status::Error | Status::Timeout,

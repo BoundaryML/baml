@@ -27,10 +27,11 @@ use rustls::{ClientConfig, RootCertStore};
 use tungstenite::{
     Error as WsError, HandshakeError, Message as WsMessage, WebSocket as TungsteniteWs,
     client::IntoClientRequest as _,
-    protocol::{CloseFrame, Role, frame::coding::CloseCode},
+    protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
 };
 
 use crate::{
+    MAX_MESSAGE_BYTES,
     bindings::{
         AsyncGcThrow, AsyncPanic, OwnedThrow,
         errors::{InvalidArgument, Io, Timeout},
@@ -686,7 +687,7 @@ async fn perform_client_handshake(
     poll_fn(|cx| {
         let res = if let Some((req, mut io)) = pending_start.take() {
             io.set_cx(cx);
-            tungstenite::client(req, io)
+            tungstenite::client::client_with_config(req, io, Some(ws_config()))
         } else if let Some(mut mid) = mid_opt.take() {
             mid.get_mut().get_mut().set_cx(cx);
             mid.handshake()
@@ -708,6 +709,14 @@ async fn perform_client_handshake(
         }
     })
     .await
+}
+
+/// One limit however the message is framed, since a host's `WebSocket` does not
+/// show the frames.
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
 }
 
 struct WsTransportOptions {
@@ -978,7 +987,7 @@ impl crate::bindings::ws::Rust for Natives {
         let ws = TungsteniteWs::from_raw_socket(
             AsyncIoBridge::new(Box::new(io) as WsTransport),
             Role::Server,
-            None,
+            Some(ws_config()),
         );
         let socket = crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws));
         Ok(cx.with_gc(|gc| {

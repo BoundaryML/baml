@@ -1865,7 +1865,15 @@ export class BamlRuntime {
       queueMicrotask(() => finish(Status.Error, e?.message ?? String(e)));
       return;
     }
-    const sock = { ws, queue: new WsQueue(), recvQueue: [], ended: false, released: false, tail: null };
+    const sock = {
+      ws,
+      queue: new WsQueue(),
+      recvQueue: [],
+      ended: false,
+      released: false,
+      tail: null,
+      maxMessageBytes: spec.max_message_bytes,
+    };
     const abandon = () => {
       sock.released = true;
       for (const cancel of entry.timers) cancel();
@@ -1938,6 +1946,13 @@ export class BamlRuntime {
     };
     const enqueue = (item) => {
       if (sock.released) return;
+      if (item[0] !== 3 && item.length - 1 > sock.maxMessageBytes) {
+        // Report the size alone: copying the message into linear memory is
+        // what the limit prevents.
+        sock.ended = true;
+        item = tagged(4, fsCodec.encodeU32(item.length - 1));
+        sock.ws.close();
+      }
       sock.queue.push(item);
       this.#wsDeliver(sock);
     };
@@ -1949,7 +1964,7 @@ export class BamlRuntime {
     const p = (sock.tail ?? Promise.resolve())
       .then(async () => enqueue(encode(isBlob ? await data.arrayBuffer() : data)))
       .catch(() => {
-        if (sock.ended && sock.queue.peekLast()?.[0] === 3) return;
+        if (sock.ended && sock.queue.peekLast()?.[0] >= 3) return;
         sock.ended = true;
         enqueue(tagged(3, [0xee, 0x03, 0]));
       });
@@ -1961,11 +1976,11 @@ export class BamlRuntime {
     while (sock.recvQueue.length > 0 && sock.queue.length > 0) {
       const op = sock.recvQueue.shift();
       this.#ops.delete(op);
-      // Keep the close event (tag 3) at the head so every subsequent recv sees it.
-      // Checking `head[0] === 3` (not `sock.ended && length === 1`) guarantees a
+      // Keep what ended the connection (tag 3 or 4) at the head so every
+      // subsequent recv sees it. Checking the tag (not `sock.ended && length === 1`) guarantees a
       // Blob message decoded ahead of close is NEVER mistakenly treated as close.
       const head = sock.queue.peek();
-      const item = head[0] === 3 ? head : sock.queue.shift();
+      const item = head[0] >= 3 ? head : sock.queue.shift();
       this.complete(op, Status.End, item);
     }
   }

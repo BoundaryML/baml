@@ -194,6 +194,7 @@ fn open_request_encoding() {
             "url": "wss://example.test:9443/chat?q=1",
             "headers": [["x-key", "b"], ["x-other", "c"], ["authorization", "Basic dXNlcjpwQHNz"]],
             "timeout_ms": 1501,
+            "max_message_bytes": MAX_MESSAGE_BYTES,
         })
     );
 
@@ -211,6 +212,7 @@ fn open_request_encoding() {
             "url": "wss://example.test/",
             "headers": [["authorization", "Bearer t"]],
             "timeout_ms": null,
+            "max_message_bytes": MAX_MESSAGE_BYTES,
         })
     );
 
@@ -594,6 +596,30 @@ fn large_binary_messages() {
     assert!(poll_once(next.as_mut()).is_pending());
     deliver(fake.last_recv(), Status::End, &binary_event(&big));
     assert_eq!(ready(next), Ok(WsEvent::Binary(big)));
+}
+
+/// Whether the host reports the message as too long or hands it over.
+#[test]
+fn a_message_over_the_limit_ends_the_connection_with_an_error() {
+    let fake = install();
+    let size = MAX_MESSAGE_BYTES + 1;
+    let mut dropped = vec![EVENT_TOO_LONG];
+    dropped.extend_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
+    for event in [dropped, binary_event(&vec![0; size])] {
+        let ws = open(&fake, 2);
+        let mut next = Box::pin(ws.inner.next());
+        assert!(poll_once(next.as_mut()).is_pending());
+        deliver(fake.last_recv(), Status::End, &event);
+        assert_eq!(
+            ready(next),
+            Err(format!(
+                "WebSocket receive failed: Space limit exceeded: Message too long: {size} > \
+                 {MAX_MESSAGE_BYTES}"
+            ))
+        );
+        assert_eq!(ready(ws.inner.next()), Ok(close_ev(1006, "")));
+        assert!(ws.inner.send(false, b"x").is_err());
+    }
 }
 
 #[test]
