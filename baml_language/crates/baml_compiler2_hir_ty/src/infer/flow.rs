@@ -284,7 +284,7 @@ impl InferenceContext<'_> {
         let Some((binding, scrut)) = self.narrowable_value(body, expr) else {
             return CondFacts::default();
         };
-        if scrut.has_error() || scrut.has_infer() {
+        if scrut.has_error() {
             return CondFacts::default();
         }
         let mut keep = |polarity: Truthiness| {
