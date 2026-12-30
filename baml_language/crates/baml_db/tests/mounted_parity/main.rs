@@ -10,6 +10,9 @@
 
 mod impls;
 mod interfaces;
+mod methods;
+mod patterns;
+mod tags;
 
 use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
@@ -26,9 +29,6 @@ use baml_db::{
     dynamic::{DynamicCompileRequest, MountedPackageNode, compile_dynamic_package, language_nodes},
     testing::TestDbExt,
 };
-
-mod methods;
-mod tags;
 
 static STDLIB: LazyLock<BTreeMap<String, Vec<u8>>> = LazyLock::new(|| {
     let mut db = ProjectDatabase::new();
@@ -231,7 +231,7 @@ function first<T, S extends Source<T>>(source: S) -> T throws never { source.nex
 /// `PARITY_DIR=dir cargo test -p baml_db --test mounted_parity -- --ignored --nocapture probe`.
 #[test]
 #[ignore = "a tool: it reads its case from $PARITY_DIR"]
-#[allow(clippy::print_stdout)]
+#[expect(clippy::print_stdout)]
 fn probe() {
     let dir = std::env::var_os("PARITY_DIR").expect("PARITY_DIR names a directory");
     let read = |name: &str| {

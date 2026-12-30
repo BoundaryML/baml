@@ -1664,26 +1664,26 @@ impl<'db> LowerCtx<'db> {
         None
     }
 
-    /// Type-namespace resolution, exposed for constructor and member typing.
+    /// The declaration `segments` names in the type namespace, wherever it
+    /// is declared. A served package's row is identified by its defining
+    /// head, so a re-export names the declaration it re-exports.
     pub fn resolve_type_definition(
         &self,
         head: PathHead,
         segments: &[Name],
-    ) -> Option<Definition<'db>> {
-        match self.resolve_type(head, segments) {
-            Some(ResolvedTypeDefinition::Source(def)) => Some(def),
-            _ => None,
-        }
-    }
-
-    pub fn resolve_exported_type_definition(
-        &self,
-        head: PathHead,
-        segments: &[Name],
-    ) -> Option<Box<crate::package_interface::ExportedType>> {
-        match self.resolve_type(head, segments) {
-            Some(ResolvedTypeDefinition::Exported(exported)) => Some(exported),
-            _ => None,
+    ) -> Option<crate::extern_loc::DefinitionRef<'db>> {
+        use crate::package_interface::ExportedType;
+        match self.resolve_type(head, segments)? {
+            ResolvedTypeDefinition::Source(def) => {
+                Some(baml_compiler2_hir::loc::DeclRef::Source(def))
+            }
+            ResolvedTypeDefinition::Exported(row) => {
+                let (ExportedType::Class { qtn, .. }
+                | ExportedType::Enum { qtn, .. }
+                | ExportedType::Interface { qtn, .. }
+                | ExportedType::TypeAlias { qtn, .. }) = row.as_ref();
+                crate::layout::type_definition_of(self.db, qtn)
+            }
         }
     }
 
@@ -1699,11 +1699,6 @@ impl<'db> LowerCtx<'db> {
             Vec::new(),
             InnerPosition::Existential,
         )
-    }
-
-    /// `LowerCtx::qualify`, exposed for constructor typing.
-    pub fn qualify_definition(&self, def: Definition<'db>, short: &Name) -> DeclName {
-        self.qualify(def, short)
     }
 
     /// TIR's `qualify_def`: the qualified name comes from the DEFINITION's
@@ -1908,16 +1903,7 @@ pub fn class_self_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> baml_type::Ty {
-    let args: Vec<LoweringTy> = class_generic_frame(db, class)
-        .into_iter()
-        .map(LoweringTy::TypeVar)
-        .collect();
-    // Hole-free by construction, so the reject fold is a pure narrowing.
-    reject_holes(&class_lowering_ty(
-        baml_compiler2_hir::package::lang_roots(db),
-        class_qualified_name(db, class),
-        args,
-    ))
+    crate::layout::class_self_ty(db, baml_compiler2_hir::loc::DeclRef::Source(class))
 }
 
 /// The type an enum declaration denotes: its nominal type (enums take no

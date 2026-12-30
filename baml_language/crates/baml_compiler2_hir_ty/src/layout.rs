@@ -23,10 +23,11 @@ use baml_compiler2_hir::{
 use baml_type::{DeclName, Interface, ParamTy, Ty};
 
 use crate::extern_loc::{
-    AliasRef, ClassRef, ClassRowBody, EnumRef, FunctionRef, ImplRef, InterfaceRef,
-    extern_alias_loc, extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row,
-    extern_impl_row, extern_interface_loc, extern_interface_method, extern_interface_row,
-    mounted_alias_loc, mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
+    AliasRef, ClassRef, ClassRowBody, DefinitionRef, EnumRef, ExternDefinition, FunctionRef,
+    ImplRef, InterfaceRef, extern_alias_loc, extern_alias_row, extern_class_loc, extern_class_row,
+    extern_enum_row, extern_impl_row, extern_interface_loc, extern_interface_method,
+    extern_interface_row, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
+    mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -104,6 +105,22 @@ pub fn alias_ref_of<'db>(
         Some(_) => None,
         None => mounted_alias_loc(db, head).map(DeclRef::External),
     }
+}
+
+/// The type declaration `head` names, of any kind, wherever it is declared.
+pub fn type_definition_of<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    head: &DeclName,
+) -> Option<DefinitionRef<'db>> {
+    if let Some(definition) = source_definition(db, head) {
+        return Some(DeclRef::Source(definition));
+    }
+    mounted_class_loc(db, head)
+        .map(ExternDefinition::Class)
+        .or_else(|| mounted_enum_loc(db, head).map(ExternDefinition::Enum))
+        .or_else(|| mounted_interface_loc(db, head).map(ExternDefinition::Interface))
+        .or_else(|| mounted_alias_loc(db, head).map(ExternDefinition::TypeAlias))
+        .map(DeclRef::External)
 }
 
 // ── Ref → head ───────────────────────────────────────────────────────────────
@@ -293,6 +310,21 @@ pub fn class_fields<'db>(
     }
 }
 
+/// The kind of Rust-owned state a `rust class` holds in place of fields;
+/// `None` for a class of fields.
+pub fn class_rust_type<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+) -> Option<baml_base::RustPayloadKind> {
+    match class {
+        DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(db, class).rust_type,
+        DeclRef::External(class) => match extern_class_row(db, class).body {
+            ClassRowBody::RustType(kind) => Some(kind),
+            ClassRowBody::Fields(_) => None,
+        },
+    }
+}
+
 /// How an instance of `class` crosses the host boundary: decided here once
 /// for the engine, the code generators and the host-side walker. A
 /// `rust class` keeps its state in Rust, where no host can read or
@@ -306,14 +338,7 @@ pub fn class_crossing<'db>(
         baml_compiler2_hir::package::lang_roots(db),
         &class_head(db, class),
     );
-    let rust_type = match class {
-        DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(db, class).rust_type,
-        DeclRef::External(class) => match extern_class_row(db, class).body {
-            ClassRowBody::RustType(kind) => Some(kind),
-            ClassRowBody::Fields(_) => None,
-        },
-    };
-    match rust_type {
+    match class_rust_type(db, class) {
         Some(kind) => {
             debug_assert_eq!(
                 declared,
@@ -980,6 +1005,39 @@ pub fn class_generic_params<'db>(
     }
 }
 
+/// The declared bounds of [`class_generic_params`], keyed by the parameter.
+pub fn class_generic_bounds<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+) -> rustc_hash::FxHashMap<ParamTy, Vec<Interface>> {
+    match class {
+        DeclRef::Source(class) => crate::lower::class_generic_bounds(db, class),
+        DeclRef::External(class) => {
+            let row = extern_class_row(db, class);
+            row.generic_params
+                .iter()
+                .cloned()
+                .zip(row.generic_param_bounds.iter().cloned())
+                .collect()
+        }
+    }
+}
+
+/// The type of `self` inside `class`: the class applied to its own generic
+/// parameters, a builtin's carrier class spelled as the builtin.
+pub fn class_self_ty<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> Ty {
+    let args = class_generic_params(db, class)
+        .into_iter()
+        .map(baml_type::LoweringTy::TypeVar)
+        .collect();
+    // Hole-free by construction, so the reject fold is a pure narrowing.
+    crate::lower::reject_holes(&crate::lower::class_lowering_ty(
+        baml_compiler2_hir::package::lang_roots(db),
+        class_head(db, class),
+        args,
+    ))
+}
+
 // ── Enum layout ──────────────────────────────────────────────────────────────
 
 /// The enum's variants in declaration (= discriminant) order.
@@ -1247,6 +1305,37 @@ pub fn interface_field_names<'db>(
             .map(|(name, ..)| name.clone())
             .collect(),
     }
+}
+
+/// The class field that backs each field of `interface` in `block`, an
+/// implementation of it: `(interface field, class field)` in
+/// [`interface_field_names`] order. A field the block writes no
+/// `field as class_field` link for is backed by the class field of its own
+/// name.
+pub fn impl_field_links<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ImplRef<'db>,
+    interface: InterfaceRef<'db>,
+) -> Vec<(Name, Name)> {
+    let backing = |field: &Name| match block {
+        DeclRef::Source(block) => baml_compiler2_hir::item_data::impl_block_data(db, block)
+            .field_links
+            .iter()
+            .find(|link| link.interface_field == *field)
+            .map(|link| link.class_field.clone()),
+        DeclRef::External(block) => extern_impl_row(db, block)
+            .field_links
+            .iter()
+            .find(|(interface_field, _)| interface_field == field)
+            .map(|(_, class_field)| class_field.clone()),
+    };
+    interface_field_names(db, interface)
+        .into_iter()
+        .map(|field| {
+            let class_field = backing(&field).unwrap_or_else(|| field.clone());
+            (field, class_field)
+        })
+        .collect()
 }
 
 /// The declared type of the interface's field `index` (in

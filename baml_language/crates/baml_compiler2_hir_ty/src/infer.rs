@@ -1621,6 +1621,14 @@ enum PendingDiag<'db> {
         pat: PatId,
         class_name: baml_type::Name,
     },
+    /// An interface destructure writes the wrong number of type arguments
+    /// (`Src<int, int> { value }`).
+    WrongPatternTypeArgCount {
+        pat: PatId,
+        name: baml_type::Name,
+        expected: usize,
+        got: usize,
+    },
     RestNotBinding {
         pat: PatId,
     },
@@ -8077,11 +8085,7 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let resolved = crate::method_resolution::member_on_interface(
-            self.db,
-            &target,
-            &self_ty,
-            member,
-            false,
+            self.db, &target, &self_ty, member, false,
         )?;
         let has_receiver = self
             .owner_function()
@@ -8580,10 +8584,6 @@ impl<'db> InferenceContext<'db> {
             let failed = (1..segments.len()).rev().find_map(|cut| {
                 let prefix = &segments[..cut];
                 (self.lower.resolve_type_definition(head, prefix).is_some()
-                    || self
-                        .lower
-                        .resolve_exported_type_definition(head, prefix)
-                        .is_some()
                     || self.lower.resolve_value(head, prefix).is_some())
                 .then(|| segments[cut].clone())
             });
@@ -10119,13 +10119,8 @@ impl<'db> InferenceContext<'db> {
     /// frame (`class Holder<T extends Named & Sized>` registers BOTH
     /// conjuncts for `Holder<X> { .. }`) - rustc's ADT well-formedness
     /// obligations at the constructor site.
-    fn register_class_bounds(
-        &mut self,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
-        instantiation: &[Ty],
-        at: ExprId,
-    ) {
-        let bounds = crate::lower::class_generic_bounds(self.db, class);
+    fn register_class_bounds(&mut self, class: ClassRef<'db>, instantiation: &[Ty], at: ExprId) {
+        let bounds = crate::layout::class_generic_bounds(self.db, class);
         self.register_param_bounds(&bounds, instantiation, at);
     }
 
@@ -10481,14 +10476,7 @@ impl<'db> InferenceContext<'db> {
                 return Ty::error();
             }
         };
-        match class {
-            DeclRef::Source(class) => self.infer_source_object(
-                body, object, expected, type_name, class, pinned, fields, spreads,
-            ),
-            DeclRef::External(class) => {
-                self.infer_exported_object(body, object, expected, class, pinned, fields, spreads)
-            }
-        }
+        self.infer_class_object(body, object, expected, class, pinned, fields, spreads)
     }
 
     /// The class a written constructor head denotes, wherever it is
@@ -10601,23 +10589,22 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// A source class under construction: at `pinned` arguments when the
-    /// head was an alias (the object is then the class the alias denotes),
-    /// else at the object's own written or inferred ones.
+    /// A class under construction, wherever it is declared: at `pinned`
+    /// arguments when the head was an alias (the object is then the class
+    /// the alias denotes), else at the object's own written or inferred ones.
     #[expect(clippy::too_many_arguments)]
-    fn infer_source_object(
+    fn infer_class_object(
         &mut self,
         body: &ExprBody,
         object: ExprId,
         expected: &Expectation,
-        type_name: &baml_base::Path,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
+        class: ClassRef<'db>,
         pinned: Option<Vec<Ty>>,
         fields: &[ObjectExprField],
         spreads: &[baml_compiler2_ast::SpreadField],
     ) -> Ty {
         let db = self.db;
-        let class_name = crate::lower::class_qualified_name(db, class);
+        let class_name = crate::layout::class_head(db, class);
         if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
             for field in fields {
                 self.infer_expr(body, field.value, &Expectation::None);
@@ -10647,35 +10634,21 @@ impl<'db> InferenceContext<'db> {
             });
             return Ty::error();
         }
-        let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-        if class_data.rust_type.is_some() {
+        if crate::layout::class_rust_type(db, class).is_some() {
             return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
         }
-        let field_types = crate::lower::class_field_types(db, class);
-        let generic_count = class_data.generic_params.len();
-        let generic_names: Vec<baml_type::ParamTy> = crate::lower::class_generic_frame(db, class);
-        let through_alias = pinned.is_some();
+        let field_types = crate::layout::class_fields(db, class);
+        let generic_params = crate::layout::class_generic_params(db, class);
         let mut instantiation = match pinned {
             Some(pinned) => pinned,
-            None => self.instantiation_args(object, &generic_names, None),
+            None => self.instantiation_args(object, &generic_params, None),
         };
-        instantiation.truncate(generic_count);
-        while instantiation.len() < generic_count {
+        instantiation.truncate(generic_params.len());
+        while instantiation.len() < generic_params.len() {
             instantiation.push(self.table.new_var_ty());
         }
         self.register_class_bounds(class, &instantiation, object);
-        // The object's head: the written spelling, or through an alias the class
-        // the alias denotes.
-        let object_head = if through_alias {
-            class_name.clone()
-        } else {
-            let short = type_name.leaf();
-            self.lower.qualify_definition(
-                baml_compiler2_hir::contributions::Definition::Class(class),
-                short,
-            )
-        };
-        let hints = self.constructor_arg_hints(expected, &object_head, &instantiation);
+        let hints = self.constructor_arg_hints(expected, &class_name, &instantiation);
         for field in fields {
             let name = &field.name;
             let value = field.value;
@@ -10722,15 +10695,10 @@ impl<'db> InferenceContext<'db> {
                     }
                     self.infer_expr(body, value, &Expectation::None);
                     let shorthand = field.syntax == PropertySyntax::Shorthand;
-                    let class_name = crate::lower::qualify_def(
-                        db,
-                        baml_compiler2_hir::contributions::Definition::Class(class),
-                        &baml_compiler2_hir::item_data::class_data(db, class).name,
-                    );
                     self.report(PendingDiag::UnknownObjectField {
                         object,
                         value,
-                        class_name,
+                        class_name: class_name.clone(),
                         declared: field_types.iter().map(|(field, _)| field.clone()).collect(),
                         name: name.clone(),
                         shorthand,
@@ -10746,7 +10714,7 @@ impl<'db> InferenceContext<'db> {
             fields,
             !spreads.is_empty(),
         );
-        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation);
+        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
         // A spread source must BE the constructed class at the same
         // arguments (fields are invariant slots): checking against the
         // object's own type both enforces that and lets `Left {
@@ -10779,138 +10747,6 @@ impl<'db> InferenceContext<'db> {
             class_name,
         });
         Ty::error()
-    }
-
-    /// A served class under construction: at `pinned` arguments when the
-    /// head was an alias, else at the object's own written or inferred
-    /// ones.
-    #[expect(clippy::too_many_arguments)]
-    fn infer_exported_object(
-        &mut self,
-        body: &ExprBody,
-        object: ExprId,
-        expected: &Expectation,
-        class: crate::extern_loc::ExternClassLoc<'db>,
-        pinned: Option<Vec<Ty>>,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
-    ) -> Ty {
-        let db = self.db;
-        let row = crate::extern_loc::extern_class_row(db, class);
-        let class_name = class.head(db).clone();
-        let generic_params = row.generic_params;
-        let generic_param_bounds = row.generic_param_bounds;
-        if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
-            self.report(PendingDiag::CannotConstructReflectionKind {
-                expr: object,
-                class_name,
-            });
-            return Ty::error();
-        }
-        if let Some(companion) =
-            baml_type::type_kind::builtin_companion_of_decl(self.lang(), &class_name)
-        {
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
-            }
-            self.report(PendingDiag::CannotConstructBuiltinCompanion {
-                expr: object,
-                class_name,
-                companion,
-            });
-            return Ty::error();
-        }
-        let exported_fields = match row.body {
-            crate::extern_loc::ClassRowBody::RustType(_) => {
-                return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
-            }
-            crate::extern_loc::ClassRowBody::Fields(fields) => fields,
-        };
-        let mut instantiation = match pinned {
-            Some(pinned) => pinned,
-            None => self.instantiation_args(object, generic_params, None),
-        };
-        instantiation.truncate(generic_params.len());
-        while instantiation.len() < generic_params.len() {
-            instantiation.push(self.table.new_var_ty());
-        }
-        for (index, param) in generic_params.iter().enumerate() {
-            let Some(arg) = instantiation.get(param.index() as usize) else {
-                continue;
-            };
-            for bound in generic_param_bounds.get(index).into_iter().flatten() {
-                let bound = InferInterface::from_constraint(bound);
-                let interface = InferInterface::new(
-                    bound.name.clone(),
-                    bound
-                        .generics
-                        .iter()
-                        .map(|ty| substitute_params(ty, &instantiation))
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                    bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), substitute_params(ty, &instantiation)))
-                        .collect(),
-                );
-                self.register_obligation(obligations::Obligation::implements(
-                    arg.clone(),
-                    interface,
-                    object,
-                    obligations::GoalPurpose::Bound,
-                ));
-            }
-        }
-        let field_types: Vec<(baml_type::Name, Ty)> = exported_fields
-            .iter()
-            .map(|(name, ty, _)| (name.clone(), Ty::from_plain(ty)))
-            .collect();
-        let hints = self.constructor_arg_hints(expected, &class_name, &instantiation);
-        for field in fields {
-            let name = &field.name;
-            let value = field.value;
-            if let Some((_, field_ty)) = field_types.iter().find(|(field, _)| field == name) {
-                self.check_object_field(body, value, field_ty, &instantiation, hints.as_deref());
-            } else {
-                self.infer_expr(body, value, &Expectation::None);
-                let shorthand = field.syntax == PropertySyntax::Shorthand;
-                self.report(PendingDiag::UnknownObjectField {
-                    object,
-                    value,
-                    class_name: class_name.clone(),
-                    declared: field_types.iter().map(|(field, _)| field.clone()).collect(),
-                    name: name.clone(),
-                    shorthand,
-                });
-            }
-        }
-        let plain_field_types: Vec<(baml_type::Name, baml_type::Ty)> = exported_fields
-            .iter()
-            .map(|(name, ty, _)| (name.clone(), ty.clone()))
-            .collect();
-        self.report_missing_required_object_fields(
-            object,
-            &class_name,
-            &plain_field_types,
-            &instantiation,
-            fields,
-            !spreads.is_empty(),
-        );
-        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
-        for spread in spreads {
-            self.check_expr(body, spread.expr, &object_ty);
-        }
-        object_ty
     }
 
     /// Member access in value position. Inspection site: the receiver must
@@ -11345,52 +11181,33 @@ impl<'db> InferenceContext<'db> {
     /// If `name` is a FIELD declared by an interface this class
     /// implements, the class field backing it (`field as class_field`
     /// link, else the same name). `None` when no implemented interface
-    /// declares it. The class's impls are enumerated like every other
-    /// receiver's, through the impl registry.
+    /// declares it. Several implementations may declare it (two interfaces,
+    /// or one at two instantiations); the backing field the class declares
+    /// first answers, because the registry's order differs between a source
+    /// package and a mounted one.
     fn constructor_interface_field_link(
         &self,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
+        class: ClassRef<'db>,
         name: &baml_type::Name,
     ) -> Option<baml_type::Name> {
         let db = self.db;
-        let pkg = baml_compiler2_hir::file_package::file_package(db, class.file(db));
-        let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
-        let self_ty = crate::lower::class_self_ty(db, class);
-        for resolved in crate::impls::impls_for_type(db, pkg.root, &self_ty) {
-            // Field links are source data (an interface with fields is
-            // implemented in-body, so the block is in this compilation).
-            let crate::impls::ResolvedImplFacts::Source {
-                block: impl_loc, ..
-            } = resolved.facts
-            else {
-                continue;
-            };
-            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            let Some(interface) = crate::interfaces::resolve_ref_to_interface(
-                db,
-                &block.type_refs,
-                block.interface_target,
-                pkg_items,
-                &pkg.namespace_path,
-            ) else {
-                continue;
-            };
-            let declares = baml_compiler2_hir::item_data::interface_data(db, interface)
-                .fields
-                .iter()
-                .any(|field| field.name == *name);
-            if !declares {
-                continue;
-            }
-            let link = block
-                .field_links
-                .iter()
-                .find(|link| link.interface_field == *name)
-                .map(|link| link.class_field.clone())
-                .unwrap_or_else(|| name.clone());
-            return Some(link);
-        }
-        None
+        let viewer = crate::layout::class_head(db, class).root();
+        let self_ty = crate::layout::class_self_ty(db, class);
+        crate::impls::impls_for_type(db, viewer, &self_ty)
+            .into_iter()
+            .filter_map(|resolved| {
+                let interface =
+                    crate::layout::interface_ref_of(db, &resolved.facts.header().interface.name)?;
+                crate::layout::impl_field_links(db, resolved.facts.block(), interface)
+                    .into_iter()
+                    .find(|(interface_field, _)| interface_field == name)
+                    .map(|(_, class_field)| class_field)
+            })
+            // A link to a field the class does not declare sorts last.
+            .min_by_key(|class_field| {
+                let index = crate::layout::class_field_index(db, class, class_field);
+                (index.is_none(), index, class_field.clone())
+            })
     }
 
     /// A realized interface rendered for a diagnostic's `upcast<I>()` hint: a
@@ -15979,6 +15796,24 @@ impl<'db> InferenceContext<'db> {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::GenericClassDestructureRequiresTypeArgs {
                                 class_name,
+                            },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Pat(pat),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
+                    PendingDiag::WrongPatternTypeArgCount {
+                        pat,
+                        name,
+                        expected,
+                        got,
+                    } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::WrongNumberOfTypeArgs {
+                                type_name: name,
+                                expected,
+                                got,
                             },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
