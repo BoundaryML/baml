@@ -881,12 +881,12 @@ impl Lowering<'_, '_> {
                 crate::interfaces::MemberNamespace::Type,
             )
         };
-        // The pins stay behind: they are facts about the base, not part of
-        // which member this is.
-        let unpinned = |target: &baml_type::Interface| {
+        // The pins of a bound or an impl target stay behind: they are facts
+        // about the base, not part of which member this is.
+        let at_arguments = |interface: &baml_type::Interface| {
             LoweringInterface::new(
-                target.name.clone(),
-                target.generics.iter().map(Into::into).collect(),
+                interface.name.clone(),
+                interface.generics.iter().map(Into::into).collect(),
                 Box::new([]),
             )
         };
@@ -899,7 +899,7 @@ impl Lowering<'_, '_> {
                     .iter()
                     .filter(|bound| declares(&bound.name));
                 let only = declaring.next()?;
-                declaring.next().is_none().then(|| unpinned(only))
+                declaring.next().is_none().then(|| at_arguments(only))
             }
             LoweringTy::Interface(name, args, pins) => declares(name)
                 .then(|| LoweringInterface::new(name.clone(), args.clone(), pins.clone())),
@@ -917,14 +917,14 @@ impl Lowering<'_, '_> {
                 crate::impls::realized_assoc_bound_plain(db, &interface, &base, previous)?
                     .as_interface()
                     .filter(|bound| declares(&bound.name))
-                    .map(|bound| unpinned(&bound))
+                    .map(|bound| at_arguments(&bound))
             }
             _ if Some(base) == self.env.self_ty.as_ref() => self
                 .env
                 .self_impl_target
                 .as_ref()
                 .filter(|target| declares(&target.name))
-                .map(unpinned),
+                .map(at_arguments),
             _ => None,
         }
     }
@@ -2839,15 +2839,15 @@ fn check_associated_default<'db>(
         return;
     };
     let default = reject_holes(&check.annotation(default_ref));
-    let mut own = Vec::new();
-    let default = crate::interfaces::reject_defined_by_itself(
+    let mut own_errors = Vec::new();
+    crate::interfaces::reject_defined_by_itself(
         &default,
         &baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
         &interface_qualified_name(db, interface),
         &assoc.name,
-        &mut own,
+        &mut own_errors,
     );
-    for error in own {
+    for error in own_errors {
         check.report(default_ref, error);
     }
     if assoc.bound.is_none() {

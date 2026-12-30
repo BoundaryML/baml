@@ -26,9 +26,8 @@ pub(crate) fn lower_reporting(
     position: TypePosition,
     diags: &mut Vec<TirTypeError>,
 ) -> Ty {
-    let (lowered, lowering_diagnostics) =
-        ctx.lower_type_ref_at_with_diagnostics(store, id, position);
-    diags.extend(lowering_diagnostics.into_iter().map(|diag| diag.error));
+    let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(store, id, position);
+    diags.extend(diagnostics.into_iter().map(|diag| diag.error));
     crate::lower::reject_holes(&lowered)
 }
 
@@ -399,37 +398,28 @@ fn realized_requires_closure(
 /// referencing site realizes the default by substituting its own `Self` and the interface's
 /// actual generic arguments into the returned type (see [`realize_associated_default`]).
 ///
-/// The lowering diagnostics travel with the type so the interface-declaration checker
-/// surfaces them exactly once; every referencing site reuses the type and drops the
-/// diagnostics. `None` when the associated type has no default.
+/// The interface-declaration checker reports what is wrong with it. `None` when the
+/// associated type has no default.
 #[allow(clippy::needless_pass_by_value)]
 #[salsa::tracked(returns(clone))]
 pub fn interface_associated_type_default<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
     name: Name,
-) -> Option<(Ty, Vec<TirTypeError>)> {
+) -> Option<Ty> {
     let iface = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
     let assoc = iface.associated_types.iter().find(|a| a.name == name)?;
     let default = assoc.default?;
 
-    let mut diagnostics = Vec::new();
-    let lowered = lower_reporting(
-        &crate::lower::interface_lower_ctx(db, iface_loc),
-        &iface.type_refs,
-        default,
-        TypePosition::Existential,
-        &mut diagnostics,
-    );
-    let interface = crate::lower::interface_qualified_name(db, iface_loc);
-    let lowered = reject_defined_by_itself(
-        &lowered,
+    let lowered =
+        crate::lower::interface_lower_ctx(db, iface_loc).lower_type_ref(&iface.type_refs, default);
+    Some(reject_defined_by_itself(
+        &crate::lower::reject_holes(&lowered),
         &Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
-        &interface,
+        &crate::lower::interface_qualified_name(db, iface_loc),
         &name,
-        &mut diagnostics,
-    );
-    Some((lowered, diagnostics))
+        &mut Vec::new(),
+    ))
 }
 
 /// `ty`, given for the associated type `member` of `interface` as `self_ty`
@@ -1127,16 +1117,16 @@ pub fn lower_projection(
     ProjectionLowering { ty, diagnostics }
 }
 
-fn determine_interface<'db>(
+fn determine_interface(
     viewer: baml_base::SourceRoot,
-    facts: &crate::facts::Facts<'db>,
+    facts: &crate::facts::Facts<'_>,
     base: &Ty,
     explicit: Option<baml_type::Interface>,
     member: &Name,
     ns: MemberNamespace,
 ) -> Determination {
-    let db = facts.db;
     use crate::diagnostics::AssocContainer;
+    let db = facts.db;
     // An explicit qualifier must declare `member` DIRECTLY: `requires` is a
     // bound, not inheritance.
     if let Some(qualifier) = &explicit
@@ -1244,8 +1234,8 @@ fn append_default_roots(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_via_roots<'db>(
-    facts: &crate::facts::Facts<'db>,
+fn resolve_via_roots(
+    facts: &crate::facts::Facts<'_>,
     roots: Vec<baml_type::Interface>,
     explicit: Option<baml_type::Interface>,
     member: &Name,
@@ -1388,8 +1378,8 @@ fn determine_concrete(
     member: &Name,
     ns: MemberNamespace,
 ) -> Determination {
-    let db = facts.db;
     use crate::diagnostics::AssocContainer;
+    let db = facts.db;
     if crate::impls::try_interned_ty(base).is_none() {
         return Determination::Poisoned;
     }

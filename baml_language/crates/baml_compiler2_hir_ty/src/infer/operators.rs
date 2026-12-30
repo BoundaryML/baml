@@ -517,10 +517,7 @@ impl InferenceContext<'_> {
         symbolic.then(|| {
             Ty::intern(InferTy::AssociatedTypeProjection {
                 base: lhs.clone(),
-                interface: InferInterface {
-                    associated_types: Box::new([]),
-                    ..head
-                },
+                interface: InferInterface::new(head.name, head.generics, Box::new([])),
                 member: Name::new("Output"),
             })
         })

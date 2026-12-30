@@ -806,23 +806,6 @@ fn declared_field_names<'db>(
     }
 }
 
-/// What `interface`'s own declaration (not its `requires` closure) says
-/// `member` is; `None` when it declares no such member.
-pub fn interface_member<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceRef<'db>,
-    member: &Name,
-) -> Option<InterfaceMember> {
-    if declared_method_names(db, interface).any(|name| name == member) {
-        return Some(InterfaceMember::Method);
-    }
-    declared_field_names(db, interface)
-        .position(|name| name == member)
-        .map(|position| InterfaceMember::Field {
-            index: slot(position),
-        })
-}
-
 /// Whether `interface`'s own declaration has an associated type `member`.
 pub fn interface_has_assoc<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -870,7 +853,6 @@ pub(crate) fn interface_assoc_default<'db>(
     match interface {
         DeclRef::Source(interface) => {
             crate::interfaces::interface_associated_type_default(db, interface, member.clone())
-                .map(|(ty, _declaration_site_diagnostics)| ty)
         }
         DeclRef::External(interface) => extern_interface_row(db, interface)
             .associated_types
@@ -940,6 +922,23 @@ pub fn interface_in_class_only<'db>(
         }
         DeclRef::External(interface) => extern_interface_row(db, interface).in_class_only,
     }
+}
+
+/// What `interface`'s own declaration (not its `requires` closure) says
+/// `member` is; `None` when it declares no such member.
+pub fn interface_member<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    member: &Name,
+) -> Option<InterfaceMember> {
+    if declared_method_names(db, interface).any(|name| name == member) {
+        return Some(InterfaceMember::Method);
+    }
+    declared_field_names(db, interface)
+        .position(|name| name == member)
+        .map(|position| InterfaceMember::Field {
+            index: slot(position),
+        })
 }
 
 /// Every method name `interface`'s own declaration carries, required and

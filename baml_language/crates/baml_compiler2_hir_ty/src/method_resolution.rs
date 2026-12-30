@@ -36,7 +36,7 @@ use crate::{
     },
     facts::Facts,
     impls::{
-        ResolvedImpl, applicable_default_interface_roots, default_root_applies,
+        AliasOnlyFacts, ResolvedImpl, applicable_default_interface_roots, default_root_applies,
         direct_requires_closure, eq_admitted, expand_alias_head, has_unconditional_default,
         head_matches, impl_bounds_hold, impls_for_type, interface_requires, interned_ty,
         is_concrete_type_member, realized_assoc_bound, reduce_closed_projections,
@@ -1028,7 +1028,9 @@ fn shared_view(
     a: &InferInterface,
     b: &InferInterface,
 ) -> Option<InferInterface> {
-    if !head_matches(a, b, facts) {
+    // Selection does not see through a projection an impl header applies its
+    // interface to, so a view found through one would have no impl to run.
+    if !head_matches(a, b, &AliasOnlyFacts::new(facts.db)) {
         return None;
     }
     let mut pins = Vec::new();

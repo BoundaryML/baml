@@ -1341,7 +1341,7 @@ fn export_item<'db>(
                                 iface,
                                 assoc.name.clone(),
                             )
-                            .map(|(ty, _diags)| TyRef::of(db, viewer, &ty)),
+                            .map(|ty| TyRef::of(db, viewer, &ty)),
                     })
                     .collect(),
                 required_methods: data

@@ -1624,14 +1624,13 @@ fn lower_interface_export<'db>(
 
     let self_ty = Ty::TypeVar(self_param.clone());
     let mut requires: Vec<Interface> = Vec::new();
-    let written = crate::layout::interface_required(
+    for direct in crate::layout::interface_required(
         db,
         baml_compiler2_hir::loc::DeclRef::Source(interface_loc),
         &|_| true,
-    );
-    for direct in written.into_iter().cloned() {
-        let inherited = crate::impls::direct_requires_closure_plain(db, &direct, &self_ty);
-        for required in std::iter::once(direct).chain(inherited) {
+    ) {
+        let inherited = crate::impls::direct_requires_closure_plain(db, direct, &self_ty);
+        for required in std::iter::once(direct.clone()).chain(inherited) {
             if !requires.contains(&required) {
                 requires.push(required);
             }
@@ -1648,8 +1647,7 @@ fn lower_interface_export<'db>(
                 db,
                 interface_loc,
                 assoc.name.clone(),
-            )
-            .map(|(ty, _)| ty),
+            ),
         })
         .collect();
 
