@@ -45,8 +45,7 @@ pub mod trace;
 pub use bex2_abi::{OSWorker, Runtime};
 pub use bex2_heap::{
     EXTERNAL_BYTES_GC_THRESHOLD, GcStats, Heap, INITIAL_SPACE_SIZE, OWNED_GC_THRESHOLD,
-    OnGcCompleteHook, SPACE_PER_LIVE, SafepointCoordinator, StackMaps, read_string_bytes,
-    read_string_str,
+    OnGcCompleteHook, SafepointCoordinator, StackMaps, read_string_bytes, read_string_str,
 };
 pub use bex2_scheduler::{
     BexScheduler, BexStackArenaPool, BexTask, BexTaskHandle, BexTaskStack, CancelNode,

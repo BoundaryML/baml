@@ -26,13 +26,13 @@ pub mod space;
 pub mod stack_maps;
 pub mod va_arena;
 
-pub use addr::{AddrRange, HeapAddr, HeapRegion};
+pub use addr::{AddrRange, HeapAddr};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use clock::{MonotonicClockFn, monotonic_ns, reset_monotonic_clock, set_monotonic_clock};
 pub use collector::{
     CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
-    PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world,
-    collect_stop_the_world_with_mode, object_byte_size, walk_compiled_segment,
+    PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world_with_mode,
+    object_byte_size, walk_compiled_segment,
 };
 pub use frames::{
     FRAME_ALIGN, FRAME_SITE_OFFSET, FrameSlot, INVALID_SITE_ID, MAX_FRAME_SIZE, RunningStack,
@@ -46,8 +46,8 @@ pub use frames::{
 pub use heap::{
     DEFAULT_TLAB_SIZE, EXTERNAL_BYTES_GC_THRESHOLD, FinalizerQueue, Heap, INITIAL_SPACE_SIZE,
     MAX_TLAB_SIZE, MIN_TLAB_SIZE, NURSERY_PROMOTION_MINOR_CYCLES, NURSERY_SLOT_COUNT,
-    OVERSIZED_ALLOC_THRESHOLD, OWNED_GC_THRESHOLD, PendingFinalizer, RegisteredArena,
-    SPACE_PER_LIVE, compute_tlab_size, is_droppable_layout, is_noscan_layout,
+    OWNED_GC_THRESHOLD, PendingFinalizer, RegisteredArena, compute_tlab_size, is_droppable_layout,
+    is_noscan_layout,
 };
 pub use immix::{
     BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SHIFT, IMMIX_BLOCK_SIZE,

@@ -352,7 +352,7 @@ impl PendingEntombs {
     }
 }
 
-/// Result of [`collect_stop_the_world`], consumed **after** resuming mutators.
+/// Result of [`collect_stop_the_world_with_mode`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
     pub pending_entombs: Vec<PendingEntombs>,
     pub revived_cleanup_count: usize,
@@ -426,17 +426,6 @@ unsafe fn resolve_class_ptr(
         return unsafe { fwd.cast::<ClassObject>() };
     }
     class
-}
-
-/// Runs a Stop-The-World full collection (`GcMode::Major`) across all mutators,
-/// registered `PackageArena`s, and extra root visitors.
-pub unsafe fn collect_stop_the_world(
-    heap: &Heap,
-    roots: &StopTheWorldRoots<'_>,
-    needed: usize,
-) -> CollectOutcome {
-    let mut stw = unsafe { StwGuard::new() };
-    collect_stop_the_world_with_mode(heap, &mut stw, roots, needed, GcMode::Major)
 }
 
 /// Runs a Stop-The-World `GenImmix` collection (`GcMode::Minor` or `GcMode::Major`)

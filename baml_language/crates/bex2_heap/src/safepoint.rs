@@ -232,15 +232,6 @@ impl SafepointCoordinator {
         self.stw_requested.load(Ordering::Acquire)
     }
 
-    /// Replaces the GC [`StackMaps`] table (waiting if an STW cycle is active).
-    pub fn set_stack_maps(&self, stack_maps: StackMaps) {
-        let mut guard = self.state_lock.lock().unwrap();
-        while guard.active {
-            guard = self.stw_done_cv.wait(guard).unwrap();
-        }
-        guard.stack_maps = stack_maps;
-    }
-
     /// Merges additional GC [`StackMaps`] entries (e.g. from a dynamically
     /// grafted native scion) into the active table.
     ///
@@ -319,30 +310,11 @@ impl SafepointCoordinator {
         }
     }
 
-    /// Replaces all extra root visitors with an optional single visitor.
-    ///
-    /// # Safety
-    /// `context` must remain valid for as long as the visitor stays registered.
-    pub unsafe fn set_extra_root_visitor(
-        &self,
-        visitor: Option<(ExtraRootVisitorFn, *const c_void)>,
-    ) {
-        let mut guard = self.state_lock.lock().unwrap();
-        while guard.active {
-            guard = self.stw_done_cv.wait(guard).unwrap();
-        }
-        guard.extra_visitors.clear();
-        if let Some((f, ctx)) = visitor {
-            guard.extra_visitors.push((f, ctx as usize));
-        }
-    }
-
     /// Appends an extra root visitor invoked during every Stop-The-World GC
     /// (e.g., suspended scheduler tasks or runtime globals).
     ///
     /// # Safety
-    /// `context` must remain valid until unregistered via [`Self::remove_extra_root_visitor`]
-    /// or [`Self::clear_extra_root_visitors`].
+    /// `context` must remain valid until unregistered via [`Self::remove_extra_root_visitor`].
     pub unsafe fn add_extra_root_visitor(
         &self,
         visitor: ExtraRootVisitorFn,
@@ -373,7 +345,7 @@ impl SafepointCoordinator {
     ///
     /// # Safety
     /// `context` must remain valid until unregistered via
-    /// [`Self::remove_extra_stack_map_root_visitor`] or [`Self::clear_extra_root_visitors`].
+    /// [`Self::remove_extra_stack_map_root_visitor`].
     pub unsafe fn add_extra_stack_map_root_visitor(
         &self,
         visitor: ExtraStackMapRootVisitorFn,
@@ -402,16 +374,6 @@ impl SafepointCoordinator {
         guard
             .extra_stack_map_visitors
             .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
-    }
-
-    /// Removes all registered extra root visitors.
-    pub fn clear_extra_root_visitors(&self) {
-        let mut guard = self.state_lock.lock().unwrap();
-        while guard.active {
-            guard = self.stw_done_cv.wait(guard).unwrap();
-        }
-        guard.extra_visitors.clear();
-        guard.extra_stack_map_visitors.clear();
     }
 
     /// Refreshes every registered mutator's cached `card_table_bias` after a
@@ -2153,18 +2115,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         obj
     }
 
-    /// Allocates a [`StringSliceObject`] owning a fresh [`SharedStr`] copy of `s`
-    /// and registers it in `droppable_objects`.
-    pub fn alloc_string_slice(&mut self, s: &str) -> ThinPtr<StringSliceObject> {
-        let _ = self.check_external_bytes_cap(s.len(), "string", None);
-        let shared = SharedStr::from(s);
-        let byte_len = u32::try_from(shared.byte_len()).expect("StringSlice byte_len > u32");
-        let char_len = u32::try_from(shared.char_len()).expect("StringSlice char_len > u32");
-        let obj = self.alloc_string_slice_parts(shared, 0, byte_len, char_len);
-        self.heap.record_external_bytes(byte_len as usize);
-        obj
-    }
-
     /// Allocates a [`StringSliceObject`] referencing `[offset .. offset + byte_len]`
     /// inside an existing [`SharedStr`], registered in `droppable_objects`.
     pub fn alloc_string_slice_parts(
@@ -2339,29 +2289,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
     }
 
-    /// Allocates a [`ClosureObject`] using `function`'s `layout` and `entry`,
-    /// packing `type_args` followed by `cells` into Kai's 8-byte `[ClosureCapture]` tail.
+    /// Allocates a [`ClosureObject`] over `function` with explicit `layout` and `entry` stub.
     ///
     /// # Panics
     /// Panics if `type_args.len() != function.type_args.len()` or
     /// `cells.len() != function.capture_count`.
-    ///
-    /// # Safety
-    /// `function` must point to a valid, initialized, arena-resident [`RawFunctionObject`].
-    pub unsafe fn alloc_closure(
-        &mut self,
-        function: ThinPtr<RawFunctionObject>,
-        type_args: &[ThinPtr<TypeObject>],
-        cells: &[ThinPtr<CellObject>],
-    ) -> ThinPtr<ClosureObject> {
-        let (layout, entry) = unsafe {
-            let f = function.as_ref();
-            (f.layout, f.entry)
-        };
-        unsafe { self.alloc_closure_with_entry(layout, entry, function, type_args, cells) }
-    }
-
-    /// Like [`Self::alloc_closure`] with explicit `layout` and `entry` stub.
     ///
     /// # Safety
     /// `function` must point to a valid, initialized, arena-resident [`RawFunctionObject`].
@@ -2439,25 +2371,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         clo
     }
 
-    /// Allocates a [`BoundMethodObject`] binding `receiver` and `type_args`
-    /// using `function`'s `layout` and `entry`.
-    ///
-    /// # Safety
-    /// `function` must point to a valid, initialized, arena-resident [`RawFunctionObject`].
-    pub unsafe fn alloc_bound_method(
-        &mut self,
-        function: ThinPtr<RawFunctionObject>,
-        receiver: Value,
-        type_args: &[ThinPtr<TypeObject>],
-    ) -> ThinPtr<BoundMethodObject> {
-        let (layout, entry) = unsafe {
-            let f = function.as_ref();
-            (f.layout, f.entry)
-        };
-        unsafe { self.alloc_bound_method_with_entry(layout, entry, function, receiver, type_args) }
-    }
-
-    /// Like [`Self::alloc_bound_method`] with explicit `layout` and `entry` stub.
+    /// Allocates a [`BoundMethodObject`] binding `receiver` and `type_args` to
+    /// `function` with explicit `layout` and `entry` stub.
     ///
     /// # Safety
     /// `function` must point to a valid, initialized, arena-resident [`RawFunctionObject`].
@@ -2517,23 +2432,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         bm
     }
 
-    /// Allocates a [`RealizedFunctionObject`] applying `type_args` to `function`.
-    ///
-    /// # Safety
-    /// `function` must point to a valid, initialized, arena-resident [`RawFunctionObject`].
-    pub unsafe fn alloc_realized_function(
-        &mut self,
-        function: ThinPtr<RawFunctionObject>,
-        type_args: &[ThinPtr<TypeObject>],
-    ) -> ThinPtr<RealizedFunctionObject> {
-        let (layout, entry) = unsafe {
-            let f = function.as_ref();
-            (f.layout, f.entry)
-        };
-        unsafe { self.alloc_realized_function_with_entry(layout, entry, function, type_args) }
-    }
-
-    /// Like [`Self::alloc_realized_function`] with explicit `layout` and `entry` stub.
+    /// Allocates a [`RealizedFunctionObject`] applying `type_args` to `function`
+    /// with explicit `layout` and `entry` stub.
     ///
     /// # Safety
     /// `function` must point to a valid, initialized, arena-resident [`RawFunctionObject`].
@@ -2585,11 +2485,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
         rf
-    }
-
-    /// Allocates a 64-byte [`FutureObject`] associated with `task`.
-    pub fn alloc_future(&mut self, task: u64) -> ThinPtr<FutureObject> {
-        self.alloc_future_typed(task, None)
     }
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task` and realized
