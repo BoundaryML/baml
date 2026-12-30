@@ -298,6 +298,7 @@ mod tests {
                 has_trace_hook: false,
                 inline_scopes: Vec::new(),
             },
+            tags: Vec::new(),
         }
     }
 
@@ -308,6 +309,7 @@ mod tests {
             dependencies: Dependencies::default(),
             rows: PackageInterface::default(),
             inline_mir: baml_bcu::InlineMirSection::default(),
+            quote_files: Vec::new(),
         }
     }
 

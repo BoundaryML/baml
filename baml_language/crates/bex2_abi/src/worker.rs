@@ -453,8 +453,10 @@ impl Runtime {
             type_args,
             ArenaList::empty(),
             None,
+            ArenaList::empty(),
             capture_count,
             0,
+            false,
         ));
         let arena = builder.finish();
         unsafe { self.heap.register_owned_arena(arena, None) };

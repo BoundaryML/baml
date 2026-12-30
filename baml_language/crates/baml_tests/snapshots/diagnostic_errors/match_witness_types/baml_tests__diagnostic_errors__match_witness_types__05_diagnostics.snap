@@ -1,0 +1,16 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0062
+
+  × non-exhaustive match on type Entry; missing: Entry { value: int, done: false }, Entry { value: map<string, int>, done: false }, Entry { value: string[], done: false }, Entry { value: _, done:
+  │ false }
+    ╭─[main.baml:8:5]
+  8 │ ╭─▶     match (e) {
+  9 │ │           Entry { value: let i: int, done: true } => 1,
+ 10 │ │           Entry { value: let m: map<string, int>, done: true } => 2,
+ 11 │ │           Entry { value: let l: string[], done: true } => 3,
+ 12 │ │           Entry { value: _, done: true } => 4,
+ 13 │ ╰─▶     }
+    ╰────

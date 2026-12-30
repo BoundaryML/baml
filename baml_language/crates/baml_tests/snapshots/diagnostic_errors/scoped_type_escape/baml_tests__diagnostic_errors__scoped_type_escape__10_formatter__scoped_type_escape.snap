@@ -269,3 +269,14 @@ function lambda_partial_clause_too_narrow(t: reflect.Type) -> int throws unknown
     };
     f()
 }
+
+// A `return` whose value is still open there, and solves to the binding only
+// when the block closes, is judged with the other values of the lambda.
+function lambda_return_solved_late(t: reflect.Type) -> unknown {
+    let f = () -> {
+        let type T = t;
+        let xs: T[] = [];
+        return ident(xs);
+    };
+    f()
+}

@@ -275,9 +275,13 @@ pub enum FuncKey {
         member: Option<u32>,
         index: u32,
     },
+    /// Zero-arg pure thunk synthesizing a fresh typed tag instance attached to
+    /// the local function `function`, by tag index in declaration order.
+    FunctionTagThunk { function: Box<FuncKey>, index: u32 },
 }
 
-/// One typed tag attached to a class, class field, enum, or enum variant.
+/// One typed tag attached to a class, class field, enum, enum variant, or
+/// function.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LocalTagEntry {
     /// Concrete tag class (`ClassObject` head).
@@ -492,6 +496,8 @@ pub struct LocalFunc {
     /// without a source file).
     pub file: Option<BcuFileId>,
     pub body: MirFunction,
+    /// Typed `@` tags attached to this function, in declaration order.
+    pub tags: Vec<LocalTagEntry>,
 }
 
 artifact_methods!(BcuModule, BcuModule, ".bcu");
@@ -584,6 +590,7 @@ impl BcuModule {
             let mut stripped = f.body.clone();
             StripSpans.visit_function(&mut stripped);
             hash_borsh(&mut writer, &stripped);
+            hash_borsh(&mut writer, &f.tags);
         }
         hash_borsh(&mut writer, self.funcs.imports());
 

@@ -12,8 +12,8 @@ use baml_compiler2_hir::{
     file_package::{artifact_source_path, file_package},
     item_data::{
         MethodOwner, class_data, enum_data, file_classes, file_enums, file_interfaces, file_lets,
-        file_type_aliases, function_data, interface_data, is_required_interface_method, let_data,
-        method_owner, type_alias_data,
+        file_tagged_functions, file_type_aliases, function_data, interface_data,
+        is_required_interface_method, let_data, method_owner, type_alias_data,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     package::{DependencyTable, owns_no_slot, package_functions, visible_packages},
@@ -64,6 +64,10 @@ pub(super) enum LocalFuncSpec<'db> {
         owner: TypeDefId,
         owner_decl: TagOwnerDecl<'db>,
         member: Option<u32>,
+        index: u32,
+    },
+    FunctionTagThunk {
+        function: FunctionLoc<'db>,
         index: u32,
     },
 }
@@ -244,6 +248,7 @@ pub struct ModuleInterner<'db> {
     pub(super) global_init_order: Vec<(FuncId, GlobalId)>,
     pub(super) init_func: Option<FuncId>,
     local_tag_thunk_ids: FxHashMap<(TypeDefId, Option<u32>, u32), FuncId>,
+    local_function_tag_thunk_ids: FxHashMap<(FunctionLoc<'db>, u32), FuncId>,
     func_import_by_ref: FxHashMap<FunctionRef<'db>, FuncId>,
     func_import_by_key: FxHashMap<FuncKey, FuncId>,
     pub(super) func_imports: Vec<FuncKey>,
@@ -278,7 +283,7 @@ impl<'db> ModuleInterner<'db> {
             let bcu_id = BcuFileId::new(u32::try_from(files.len()).expect("files fit u32"));
             let rel_path = artifact_source_path(db, file);
             files.push(rel_path.clone());
-            file_line_starts.push(build_line_starts(file.text(db)));
+            file_line_starts.push(build_line_starts(file.written_text(db)));
             file_sources.push(Some(file));
             file_by_id.insert(file.file_id(db), bcu_id);
             file_by_root_path.insert((file.source_root(db), rel_path), bcu_id);
@@ -517,6 +522,34 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
+        // 4c. The same for every tag on a local function. A function with no
+        //     slot is never a value, so nothing could read its tags.
+        let mut local_function_tag_thunk_ids = FxHashMap::default();
+        for &file in root.files(db) {
+            for &function in file_tagged_functions(db, file) {
+                if !local_func_by_loc.contains_key(&function)
+                    || baml_compiler2_hir_ty::inline_analysis::function_uses_call_site(
+                        db,
+                        DeclRef::Source(function),
+                    )
+                {
+                    continue;
+                }
+                let checked = baml_compiler2_hir_ty::tags::checked_function_tags(db, function);
+                for tag_idx in 0..checked.tags.len() {
+                    let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                    let id =
+                        FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
+                    local_function_tag_thunk_ids.insert((function, index), id);
+                    func_targets.push(ResolvedFunc::FunctionTagThunk {
+                        function: DeclRef::Source(function),
+                        index,
+                    });
+                    local_func_specs.push(LocalFuncSpec::FunctionTagThunk { function, index });
+                }
+            }
+        }
+
         Self {
             db,
             root,
@@ -547,6 +580,7 @@ impl<'db> ModuleInterner<'db> {
             global_init_order,
             init_func,
             local_tag_thunk_ids,
+            local_function_tag_thunk_ids,
             func_import_by_ref: FxHashMap::default(),
             func_import_by_key: FxHashMap::default(),
             func_imports: Vec::new(),
@@ -935,7 +969,7 @@ impl<'db> ModuleInterner<'db> {
         let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
         self.files.push(rel_path.clone());
         self.file_line_starts
-            .push(build_line_starts(file.text(self.db)));
+            .push(build_line_starts(file.written_text(self.db)));
         if file_root != self.root {
             let dep = self.deps.slot(self.db, file_root);
             self.foreign_file_owners.push((id, dep));
@@ -967,10 +1001,13 @@ impl<'db> ModuleInterner<'db> {
                 .find(|&f| f.file_id(self.db) == span.file_id)?;
             self.intern_file(found)
         };
+        // Artifacts have the places of the file on disk.
+        let range = self.file_sources[file.as_usize()]
+            .map_or(span.range, |file| file.written_range(self.db, span.range));
         Some(BcuSpan::new(
             file,
-            u32::from(span.range.start()),
-            u32::from(span.range.end()),
+            u32::from(range.start()),
+            u32::from(range.end()),
         ))
     }
 
@@ -1124,7 +1161,9 @@ impl<'db> ModuleInterner<'db> {
                     baml_compiler2_hir::package::package_label(self.db, root)
                 )
             }
-            ResolvedFunc::TagThunk { .. } | ResolvedFunc::OpaqueImport => {
+            ResolvedFunc::TagThunk { .. }
+            | ResolvedFunc::FunctionTagThunk { .. }
+            | ResolvedFunc::OpaqueImport => {
                 unreachable!("tag thunks and opaque imports are referenced by FuncId directly")
             }
         }
@@ -1312,6 +1351,30 @@ impl<'db> ModuleInterner<'db> {
 
     // ── Local declaration builders ──────────────────────────────────────────
 
+    /// The typed tags of the local function `function`, each with the thunk
+    /// registered for it.
+    pub(super) fn build_function_tags(&mut self, function: FunctionLoc<'db>) -> Vec<LocalTagEntry> {
+        if baml_compiler2_hir::item_data::function_tags(self.db, function)
+            .tags
+            .is_empty()
+        {
+            return Vec::new();
+        }
+        baml_compiler2_hir_ty::tags::checked_function_tags(self.db, function)
+            .tags
+            .iter()
+            .enumerate()
+            .filter_map(|(tag_idx, resolved)| {
+                let index = u32::try_from(tag_idx).expect("tag idx fits u32");
+                let thunk = *self.local_function_tag_thunk_ids.get(&(function, index))?;
+                Some(LocalTagEntry {
+                    tag_class: self.intern_type_def(&resolved.tag_class),
+                    thunk,
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn build_local_class_decl(
         &mut self,
         owner: TypeDefId,
@@ -1321,7 +1384,7 @@ impl<'db> ModuleInterner<'db> {
         let db = self.db;
         let class = class_data(db, class_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
-        let class_st = baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
+        let class_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, &checked_tags.class_tags);
         let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
         let fields_data = runtime_fields(class);
         let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
@@ -1339,7 +1402,7 @@ impl<'db> ModuleInterner<'db> {
                     .get(index)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let field_st = baml_compiler2_hir_ty::tags::stdlib_field_tags(db, raw_field_tags);
+                let field_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, raw_field_tags);
                 let tags = raw_field_tags
                     .iter()
                     .enumerate()
@@ -1433,8 +1496,7 @@ impl<'db> ModuleInterner<'db> {
     ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
-        let enum_st =
-            baml_compiler2_hir_ty::tags::stdlib_enum_tags(self.db, &checked_tags.enum_tags);
+        let enum_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, &checked_tags.enum_tags);
         let variants = enm
             .variants
             .iter()
@@ -1446,8 +1508,7 @@ impl<'db> ModuleInterner<'db> {
                     .get(index)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let var_st =
-                    baml_compiler2_hir_ty::tags::stdlib_variant_tags(self.db, raw_var_tags);
+                let var_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, raw_var_tags);
                 let tags = raw_var_tags
                     .iter()
                     .enumerate()
@@ -1566,7 +1627,6 @@ impl<'db> ModuleInterner<'db> {
                     iface_loc,
                     at.name.clone(),
                 )
-                .0
                 .as_ref()
                 .and_then(baml_type::Ty::as_interface)
                 .map(|bound| to_runtime_interface(&bound));

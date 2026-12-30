@@ -138,6 +138,7 @@ pub fn file_annotations(
         match func_data.metadata.origin {
             FunctionOrigin::UserDefined
             | FunctionOrigin::Internal
+            | FunctionOrigin::Macro
             | FunctionOrigin::TestInitializer => {}
             FunctionOrigin::AutoDerive => continue,
         }
@@ -164,7 +165,7 @@ pub fn file_annotations(
             index,
             owner_scope,
             expr_body,
-            &source_map,
+            source_map,
             &mut out,
         );
     }
@@ -212,7 +213,7 @@ pub fn file_annotations(
             index,
             owner_scope,
             expr_body,
-            &source_map,
+            source_map,
             &mut out,
         );
     }
@@ -603,7 +604,7 @@ fn parameter_definition(
         .params
         .iter()
         .position(|param| param.name.as_str() == parameter)?;
-    let span = baml_compiler2_hir::signature::function_signature_source_map(db, function)
+    let span = baml_compiler2_hir::item_data::function_source_map(db, function)
         .param_name_spans
         .get(index)
         .copied()?;

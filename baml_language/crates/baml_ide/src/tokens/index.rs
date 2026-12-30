@@ -112,7 +112,7 @@ pub(super) fn scope_resolution_index(
             scope_id.file(db),
             body.root,
             &body.expr_body,
-            &body.source_map,
+            body.source_map,
             inference,
             &mut index,
         );

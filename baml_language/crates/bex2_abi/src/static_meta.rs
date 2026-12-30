@@ -48,7 +48,7 @@ macro_rules! static_lang_package {
 
 static_lang_package!(
     Baml, Reflect, Ai, Log, Trace, Testing, Assert, Openai, Anthropic, Typesafeai, Google, Aws,
-    Vercel, ClaudeCode, Codex, Sap,
+    Vercel, ClaudeCode, Codex, Sap, Ast,
 );
 
 impl From<PackageKind> for StaticPackageKind {
@@ -480,14 +480,18 @@ pub struct StaticFuncDesc {
     /// Minimum number of bound type arguments required by the compiled body
     /// (`RawFunctionObject::body_required_type_args`).
     pub body_required_type_args: u16,
-    /// `true` iff this is a user-visible top-level free function exported by its
-    /// owning package (inserted into `PackageObject::free_functions`).
+    /// `true` iff this is a top-level free function exported by its owning
+    /// package (inserted into `PackageObject::free_functions`).
     pub is_free_export: bool,
+    /// `true` iff this is a `macro function` (`RawFunctionObject::is_macro`).
+    pub is_macro: bool,
     /// Value parameters (`RawFunctionObject::value_args`).
     pub params: Vec<StaticParamDesc>,
     /// Optional return & throws type indices (materialized as `FunctionSignatureMeta` when both `Some`).
     pub ret_ty_idx: Option<u32>,
     pub throws_ty_idx: Option<u32>,
+    /// Typed `@` tags attached to the declaration, in declaration order.
+    pub tags: Vec<StaticTagDesc>,
 }
 
 /// Relocates a `*const TypeObject` field inside a writable [`crate::ExportTable`]

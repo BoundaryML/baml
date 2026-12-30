@@ -1,10 +1,10 @@
-//! Operator dispatch through interfaces (README decision 4): `a + b` IS
+//! Operator dispatch through interfaces: `a + b` IS
 //! `Implements(lhs, baml.ops.Add<rhs>)` with the impl's `Output` as the
-//! result. Since I1 this is a thin facade over the real impl registry
-//! (`crate::impls`) - blanket impls, in-class implements blocks, and
-//! user-defined operator impls all resolve through the same path as
-//! every other interface fact. Rewriting primitive cases to single
-//! instructions is MIR's job at lowering, invisible to inference.
+//! result. This is a thin facade over the impl registry (`crate::impls`) -
+//! blanket impls, in-class implements blocks, and user-defined operator
+//! impls all resolve through the same path as every other interface fact.
+//! Rewriting primitive cases to single instructions is MIR's job at
+//! lowering, invisible to inference.
 
 use baml_type::{
     DeclName, Name,
@@ -135,18 +135,27 @@ pub(crate) fn has_own_equality(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool
 /// The impl goal an operator application poses: `baml.ops.<interface>` with
 /// the rhs operand filling the single generic slot when present. `None`
 /// when the `baml` package is not installed, so no operator interface exists.
-fn operator_goal(
+pub(crate) fn operator_goal(
     db: &dyn baml_compiler2_hir::Db,
     interface: &str,
     rhs: Option<&Ty>,
 ) -> Option<InferInterface> {
+    lang_interface_goal(db, &["ops"], interface, rhs)
+}
+
+/// The goal `baml.<namespace>.<interface>`, with `argument` for its generic
+/// parameter when it has one.
+pub(crate) fn lang_interface_goal(
+    db: &dyn baml_compiler2_hir::Db,
+    namespace: &[&str],
+    interface: &str,
+    argument: Option<&Ty>,
+) -> Option<InferInterface> {
     let baml = baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Baml)?;
+    let namespace = namespace.iter().copied().map(Name::new).collect();
     Some(InferInterface::new(
-        DeclName::in_root(baml, vec![Name::new("ops")], Name::new(interface)),
-        rhs.cloned()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
+        DeclName::in_root(baml, namespace, Name::new(interface)),
+        argument.cloned().into_iter().collect(),
         Box::new([]),
     ))
 }
@@ -168,8 +177,8 @@ pub fn operator_method<'db>(
     let rhs = rhs.map(Ty::widen_literal);
     let method_name = Name::new(dispatch.method);
 
-    if let Some(goal) = operator_goal(db, dispatch.interface, rhs.as_ref())
-        && let Some(resolved) = resolve_impl(db, &lhs, &goal)
+    let goal = operator_goal(db, dispatch.interface, rhs.as_ref())?;
+    if let Some(resolved) = resolve_impl(db, &lhs, &goal)
         && let Some(baml_compiler2_hir::loc::DeclRef::Source(func)) =
             resolved.provided_method(db, &method_name)
     {
@@ -178,10 +187,8 @@ pub fn operator_method<'db>(
 
     // The interface's own declaration: default body or required signature —
     // both are real function items on the interface.
-    let package = baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Baml)?;
     let Some(baml_compiler2_hir::contributions::Definition::Interface(iface)) =
-        baml_compiler2_hir::package::package_items(db, package)
-            .lookup_type(&[Name::new("ops")], &Name::new(dispatch.interface))
+        crate::facts::definition_of(db, &goal.name)
     else {
         return None;
     };

@@ -56,6 +56,7 @@
   "extends"
   "requires"
   "function"
+  "macro"
   "test"
   "testset"
   "type"
@@ -81,6 +82,7 @@
   "catch"
   "catch_all"
   "spawn"
+  "quote"
   "await"
   "defer"
 ] @keyword.control
@@ -244,6 +246,11 @@
 ; ---------------------------------------------------------------------------
 ; Attributes: @description(...), @stream.done, @dynamic
 ; ---------------------------------------------------------------------------
+
+(macro_attribute
+  "#[" @attribute
+  name: (attribute_name) @attribute
+  "]" @attribute)
 
 (attribute
   "@" @attribute

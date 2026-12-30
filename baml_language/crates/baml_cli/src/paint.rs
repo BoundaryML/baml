@@ -22,8 +22,8 @@ use baml_db::{
     },
 };
 use baml_ide::{
-    DefinitionKind, ModifierSet, SemanticToken, SemanticTokenType, semantic_highlight_style,
-    semantic_tokens,
+    DefinitionKind, ModifierSet, SemanticToken, SemanticTokenType, metrics::written_declaration,
+    semantic_highlight_style, semantic_tokens,
 };
 use console::Style;
 use text_size::{TextRange, TextSize};
@@ -485,14 +485,48 @@ impl<'db> Highlighter<'db> {
         rc
     }
 
+    /// The styles of [`SourceFile::written_text`].
     pub fn spans(&self, file: SourceFile) -> Vec<HighlightSpan> {
-        self.tokens(file)
+        self.written_tokens(file)
             .iter()
             .map(|token| HighlightSpan {
                 range: token.range,
                 style: semantic_highlight_style(token.token_type, token.modifiers),
             })
             .collect()
+    }
+
+    /// The tokens of [`SourceFile::written_text`].
+    fn written_tokens(&self, file: SourceFile) -> Rc<[SemanticToken]> {
+        let tokens = self.tokens(file);
+        let Some(expansion) = file.expansion(self.db) else {
+            return tokens;
+        };
+        let mut tokens: Vec<SemanticToken> = tokens
+            .iter()
+            .filter(|token| !expansion.is_made(token.range.start()))
+            .map(|token| SemanticToken {
+                range: expansion.written_range(token.range),
+                ..token.clone()
+            })
+            .collect();
+        // A macro can move code, and use it twice.
+        tokens.sort_by_key(|token| token.range.start());
+        tokens.dedup_by(|next, previous| next.range.start() < previous.range.end());
+        tokens.into()
+    }
+
+    /// [`Self::range`] for a declaration. If a macro changed it, this is what the
+    /// user wrote.
+    pub fn declaration(&self, file: SourceFile, range: TextRange) -> String {
+        match written_declaration(self.db, file, range) {
+            Some(written) => styled_from_tokens(
+                &file.written_text(self.db)[written.source],
+                written.source.start().into(),
+                &self.written_tokens(file),
+            ),
+            None => self.range(file, range),
+        }
     }
 
     /// Highlight the verbatim source slice `file.text()[range]`.

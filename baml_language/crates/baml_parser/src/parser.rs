@@ -21,6 +21,8 @@ use text_size::TextRange;
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
+    items::at_macro_attribute,
+    lookahead::at_implements_head,
     sink::Sink,
 };
 
@@ -35,6 +37,9 @@ pub(crate) struct Parser<'t, 'a> {
     /// How many expressions, types, patterns and blocks are open: the
     /// grammar recurses once per level, and [`MAX_NESTING`] bounds it.
     pub depth: u32,
+    /// Whether this is the inside of a `quote { … }`, where a name that starts
+    /// with `$` is a splice.
+    pub in_quote: bool,
 }
 
 /// The deepest nesting of expressions (a prefix operator's or an `await`'s
@@ -61,7 +66,12 @@ where
 
 impl<'t, 'a> Parser<'t, 'a> {
     pub(crate) fn new(cur: Cursor<'t>, out: Sink<'a>) -> Self {
-        Self { cur, out, depth: 0 }
+        Self {
+            cur,
+            out,
+            depth: 0,
+            in_quote: false,
+        }
     }
 
     /// Allocate `node` spanning `mark` to the last consumed token.
@@ -95,7 +105,7 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// to the compiler.
     pub(crate) fn name(&mut self, token: Token![NameToken]) -> Id<Name> {
         let text = self.cur.text_of(token.idx);
-        if text.contains('$') {
+        if text.contains('$') && !self.is_splice(text) {
             let range = self.cur.token_range(token.idx);
             self.error(
                 format!("`{text}` is not a valid name: a name cannot contain `$`"),
@@ -103,6 +113,11 @@ impl<'t, 'a> Parser<'t, 'a> {
             );
         }
         self.name_node(token)
+    }
+
+    /// Whether `text` is the `$name` of a value that a quote gets.
+    fn is_splice(&self, text: &str) -> bool {
+        self.in_quote && text.starts_with('$')
     }
 
     /// The `$` name at the cursor, in a position that gives it a meaning.
@@ -297,9 +312,15 @@ impl<'t, 'a> Parser<'t, 'a> {
     ) -> Result<T, E> {
         let cur = self.cur;
         let depth = self.depth;
+        let in_quote = self.in_quote;
         let (cur, result) = self.out.speculate(
             |out| {
-                let mut child = Parser { cur, out, depth };
+                let mut child = Parser {
+                    cur,
+                    out,
+                    depth,
+                    in_quote,
+                };
                 let result = f(&mut child);
                 (child.cur, result)
             },
@@ -326,8 +347,14 @@ impl<'t, 'a> Parser<'t, 'a> {
     pub(crate) fn probe<R>(&mut self, f: impl FnOnce(&mut Parser<'t, '_>) -> R) -> R {
         let cur = self.cur;
         let depth = self.depth;
+        let in_quote = self.in_quote;
         let (cur, result) = self.out.probe(|out| {
-            let mut child = Parser { cur, out, depth };
+            let mut child = Parser {
+                cur,
+                out,
+                depth,
+                in_quote,
+            };
             let result = f(&mut child);
             (child.cur, result)
         });
@@ -416,7 +443,8 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// follows; after the report one token is skipped unless a member can
     /// begin at it (`resume`). A member that cannot start (`None`, after its
     /// own diagnostic) skips one token the same way. A token in `boundary`
-    /// (a statement keyword) ends the body early: its closer was forgotten.
+    /// (a statement keyword) or the `#[` of a macro ends the body early: its
+    /// closer was forgotten.
     pub(crate) fn members<T>(
         &mut self,
         close: TokenKind,
@@ -424,8 +452,11 @@ impl<'t, 'a> Parser<'t, 'a> {
         resume: KindSet,
         mut member: impl FnMut(&mut Self) -> Option<(T, Option<&'static str>)>,
     ) -> Vec<T> {
+        let at_boundary = |cur: Cursor<'_>| {
+            cur.at_set(boundary) || at_implements_head(cur) || at_macro_attribute(cur)
+        };
         let mut items = Vec::new();
-        while !self.cur.at(close) && !self.cur.at_end() && !self.cur.at_set(boundary) {
+        while !self.cur.at(close) && !self.cur.at_end() && !at_boundary(self.cur) {
             let before = self.cur.pos();
             match member(self) {
                 Some((item, None)) => {
@@ -434,13 +465,13 @@ impl<'t, 'a> Parser<'t, 'a> {
                 }
                 Some((item, Some(missing_sep))) => {
                     items.push(item);
-                    if self.cur.at(close) || self.cur.at_end() || self.cur.at_set(boundary) {
+                    if self.cur.at(close) || self.cur.at_end() || at_boundary(self.cur) {
                         break;
                     }
                     self.unexpected(missing_sep);
                 }
                 None => {
-                    if self.cur.at(close) || self.cur.at_end() || self.cur.at_set(boundary) {
+                    if self.cur.at(close) || self.cur.at_end() || at_boundary(self.cur) {
                         break;
                     }
                 }
@@ -478,6 +509,7 @@ pub(crate) fn found_name(kind: TokenKind) -> String {
         K::BacktickStart | K::BacktickEnd => "'`'",
         K::DollarLBrace => "'$'",
         K::Error => "error",
+        K::Throws | K::Implements => kind.describe(),
         kind if kind.is_contextual_keyword() => "identifier",
         kind if kind.is_punct() => return format!("'{}'", kind.describe()),
         kind => kind.describe(),

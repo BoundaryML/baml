@@ -236,10 +236,10 @@ fn project() -> &'static Project {
         fs::write(
             dir.join("baml.toml"),
             "[package]\nname = \"native_sdk\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\nbackend = \"native\"\n\n\
-             [bridge.py_twin]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py\"\npackage_name = \"twin_sdk\"\nbackend = \"native\"\n\n\
-             [bridge.ts_twin]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\npackage_name = \"twin_sdk\"\nbackend = \"native\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n\n\
+             [bridge.py_twin]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\npackage_name = \"twin_sdk\"\nbackend = \"native\"\n\n\
+             [bridge.ts_twin]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\npackage_name = \"twin_sdk\"\nbackend = \"native\"\n",
         )
         .unwrap();
         let d = dir.to_str().unwrap();
@@ -567,9 +567,9 @@ fn stress() -> &'static Stress {
         fs::write(
             dir.join("baml.toml"),
             "[package]\nname = \"native_sdk_stress\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\nbackend = \"native\"\n\n\
-             [bridge.py_bridge]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py_bridge\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n\n\
+             [bridge.py_bridge]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py_bridge\"\n",
         )
         .unwrap();
         let out = cli(&[
@@ -791,8 +791,8 @@ fn file_name_program(kind: &str, dir: &Path) {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"names\"\n\n\
-         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\nbackend = \"native\"\n",
+         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
+         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n",
     )
     .unwrap();
 }
@@ -800,41 +800,45 @@ fn file_name_program(kind: &str, dir: &Path) {
 /// Finds every function by the value it returns, under whatever name the
 /// generator gave it (a reserved name gets `_` appended).
 const FILE_NAMES_PY: &str = r#"
-import sys
+import asyncio, sys
 import baml_sdk as pkg
 from baml_sdk._baml_native import init as rt_init
 
-kind, names = sys.argv[1], sys.argv[2:]
-cands = lambda n: [n + "_" * k for k in range(4)]
-assert pkg.ok_sync(5) == 5
-assert callable(pkg.init_native) and pkg.init_native is rt_init
-seen = set()
-for i, n in enumerate(names):
-    if kind == "function":
-        for c in cands(n):
-            f = getattr(pkg, c + "_sync", None)
-            if f is not None:
-                seen.add(f(0))
-    elif kind == "namespace":
-        if n.startswith("_"):
-            seen.add(i)
-            continue
-        for c in cands(n):
-            ns = getattr(pkg, c, None)
-            if ns is not None and hasattr(ns, f"g{i}_sync"):
-                seen.add(getattr(ns, f"g{i}_sync")(0))
-                break
-    else:
-        f = getattr(pkg, f"f{i}_sync")
-        if kind == "class":
-            assert f({"a": i}).a == i
-        elif kind == "enum":
-            assert f("B") == "B"
+async def main():
+    kind, names = sys.argv[1], sys.argv[2:]
+    cands = lambda n: [n + "_" * k for k in range(4)]
+    assert await pkg.ok(5) == 5
+    assert not hasattr(pkg, "ok_sync")
+    assert callable(pkg.init_native) and pkg.init_native is rt_init
+    seen = set()
+    for i, n in enumerate(names):
+        if kind == "function":
+            for c in cands(n):
+                f = getattr(pkg, c, None)
+                if f is not None and f is not rt_init and asyncio.iscoroutinefunction(f):
+                    seen.add(await f(0))
+        elif kind == "namespace":
+            if n.startswith("_"):
+                seen.add(i)
+                continue
+            for c in cands(n):
+                ns = getattr(pkg, c, None)
+                if ns is not None and hasattr(ns, f"g{i}"):
+                    seen.add(await getattr(ns, f"g{i}")(0))
+                    break
         else:
-            assert f(i) == i
-        seen.add(i)
-assert seen >= set(range(len(names))), (kind, sorted(seen))
-print("ok")
+            f = getattr(pkg, f"f{i}")
+            if kind == "class":
+                assert (await f({"a": i})).a == i
+            elif kind == "enum":
+                assert await f("B") == "B"
+            else:
+                assert await f(i) == i
+            seen.add(i)
+    assert seen >= set(range(len(names))), (kind, sorted(seen))
+    print("ok")
+
+asyncio.run(main())
 "#;
 
 const FILE_NAMES_TS: &str = r#"
@@ -842,35 +846,39 @@ import { expect, it } from "vitest";
 import * as pkg from "./baml_sdk/index.js";
 import { initNative as rtInitNative } from "./baml_sdk/_baml_native.js";
 
-it("every function is reachable", () => {
+it("every function is reachable", async () => {
   const p: any = pkg;
   const [kind, ...names] = JSON.parse(process.env.NAMES_ARGS!);
   const cands = (n: string) => [0, 1, 2, 3].map((k) => n + "_".repeat(k));
-  expect(p.ok_sync(5)).toBe(5);
+  expect(await p.ok(5)).toBe(5);
+  expect(p.ok_sync).toBeUndefined();
   expect(Object.keys(p).some((k) => k.startsWith("initNative") && p[k] === rtInitNative)).toBe(true);
   const seen = new Set<number>();
-  names.forEach((n: string, i: number) => {
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i];
     if (kind === "function") {
-      for (const c of cands(n)) if (typeof p[`${c}_sync`] === "function") seen.add(p[`${c}_sync`](0));
+      for (const c of cands(n)) {
+        if (typeof p[c] === "function" && p[c] !== rtInitNative) seen.add(await p[c](0));
+      }
     } else if (kind === "namespace") {
       if (n.startsWith("_")) {
         seen.add(i);
-        return;
+        continue;
       }
       for (const c of cands(n)) {
-        if (p[c] && typeof p[c][`g${i}_sync`] === "function") {
-          seen.add(p[c][`g${i}_sync`](0));
+        if (p[c] && typeof p[c][`g${i}`] === "function") {
+          seen.add(await p[c][`g${i}`](0));
           break;
         }
       }
     } else {
-      const f = p[`f${i}_sync`];
-      if (kind === "class") expect(f({ a: i }).a).toBe(i);
-      else if (kind === "enum") expect(f("B")).toBe("B");
-      else expect(f(i)).toBe(i);
+      const f = p[`f${i}`];
+      if (kind === "class") expect((await f({ a: i })).a).toBe(i);
+      else if (kind === "enum") expect(await f("B")).toBe("B");
+      else expect(await f(i)).toBe(i);
       seen.add(i);
     }
-  });
+  }
   for (let i = 0; i < names.length; i++) expect(seen.has(i)).toBe(true);
 });
 "#;
@@ -964,8 +972,8 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"one_cmd\"\n\n\
-         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\nbackend = \"native\"\n",
+         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
+         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n",
     )
     .unwrap();
     fs::write(
@@ -975,9 +983,9 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     .unwrap();
 
     let lib_name = if cfg!(target_os = "macos") {
-        "baml_program.dylib"
+        "baml_one_cmd.dylib"
     } else {
-        "baml_program.so"
+        "baml_one_cmd.so"
     };
     let py_lib = dir.join("py/baml_sdk").join(lib_name);
     let ts_lib = dir.join("ts/baml_sdk").join(lib_name);
@@ -1041,7 +1049,7 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
             Command::new(&python)
                 .args([
                     "-c",
-                    "import baml_sdk; assert baml_sdk.add_sync(20, 22) == 42",
+                    "import asyncio, baml_sdk; assert not hasattr(baml_sdk, 'add_sync'); assert asyncio.run(baml_sdk.add(20, 22)) == 42",
                 ])
                 .current_dir(dir.join("py"))
                 .env_remove("BAML_NATIVE_LIBRARY"),
@@ -1060,8 +1068,8 @@ fn native_sysop_overrides_python_and_typescript() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"sysop_test\"\n\n\
-         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\ndestination = \"ts\"\nbackend = \"native\"\n",
+         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
+         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n",
     )
     .unwrap();
     fs::write(
@@ -1116,7 +1124,7 @@ fn native_sysop_overrides_python_and_typescript() {
             "skipping python sysop overrides: `{python}` missing or lacks pydantic (set BAML_NATIVE_E2E_PYTHON)"
         );
     } else {
-        // 1. Static env dict + custom HTTP handler + denied fs (sync AND async).
+        // 1. Static env dict + custom HTTP handler + denied fs.
         run(
             Command::new(&python)
                 .args([
@@ -1132,17 +1140,16 @@ baml_sdk.init_native(sysops={
     },
     "fs": "denied",
 })
-assert baml_sdk.read_env_sync("MY_SECRET") == "from-py-map"
-assert baml_sdk.read_env_sync("PATH") is None
-assert baml_sdk.fetch_text_sync("https://example.invalid/sync") == "py:GET:https://example.invalid/sync"
 async def main():
+    assert await baml_sdk.read_env("MY_SECRET") == "from-py-map"
+    assert await baml_sdk.read_env("PATH") is None
     assert await baml_sdk.fetch_text("https://example.invalid/async") == "py:GET:https://example.invalid/async"
+    try:
+        await baml_sdk.check_file("/tmp")
+        raise AssertionError("expected fs denied error")
+    except Exception as e:
+        assert "disabled by host policy" in str(e), f"unexpected error: {e}"
 asyncio.run(main())
-try:
-    baml_sdk.check_file_sync("/tmp")
-    raise AssertionError("expected fs denied error")
-except Exception as e:
-    assert "disabled by host policy" in str(e), f"unexpected error: {e}"
 "#,
                 ])
                 .current_dir(dir.join("py"))
@@ -1156,12 +1163,14 @@ except Exception as e:
                 .args([
                     "-c",
                     r#"
-import baml_sdk
+import asyncio, baml_sdk
 baml_sdk.init_native(sysops={
     "env": lambda k: f"dyn:{k}" if k == "DYN_KEY" else None,
 })
-assert baml_sdk.read_env_sync("DYN_KEY") == "dyn:DYN_KEY"
-assert baml_sdk.read_env_sync("OTHER_KEY") is None
+async def main():
+    assert await baml_sdk.read_env("DYN_KEY") == "dyn:DYN_KEY"
+    assert await baml_sdk.read_env("OTHER_KEY") is None
+asyncio.run(main())
 "#,
                 ])
                 .current_dir(dir.join("py"))
@@ -1213,6 +1222,193 @@ describe("native sysop overrides", () => {
                 .current_dir(&ts)
                 .env_remove("BAML_NATIVE_LIBRARY"),
             "vitest native sysop overrides",
+        );
+    }
+}
+
+#[test]
+fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
+    let libs = ensure_libs();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("native_sdk_two_sdks")
+        .join(std::process::id().to_string());
+    let _ = fs::remove_dir_all(&dir);
+
+    let alpha_dir = dir.join("proj_alpha");
+    fs::create_dir_all(alpha_dir.join("baml_src")).unwrap();
+    fs::write(
+        alpha_dir.join("baml.toml"),
+        format!(
+            "[package]\nname = \"alpha\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\nbackend = \"native\"\n",
+            dir.join("py").display(),
+            dir.join("ts").display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        alpha_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             label: string\n\
+             count: int\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `alpha:${t.label}:${t.count}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 100\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let beta_dir = dir.join("proj_beta");
+    fs::create_dir_all(beta_dir.join("baml_src")).unwrap();
+    fs::write(
+        beta_dir.join("baml.toml"),
+        format!(
+            "[package]\nname = \"beta\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\nbackend = \"native\"\n",
+            dir.join("py").display(),
+            dir.join("ts").display(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        beta_dir.join("baml_src/main.baml"),
+        "class Tag {\n\
+             code: int\n\
+             active: bool\n\
+         }\n\
+         function describe(t: Tag) -> string {\n\
+             `beta:${t.code}:${t.active}`\n\
+         }\n\
+         function apply(x: int, cb: (int) -> int) -> int {\n\
+             cb(x) + 200\n\
+         }\n\
+         function read_env(key: string) -> string? {\n\
+             baml.env.get(key)\n\
+         }\n",
+    )
+    .unwrap();
+
+    for (name, proj) in [("alpha", &alpha_dir), ("beta", &beta_dir)] {
+        let out = Command::new(common::baml_cli())
+            .args(["bridge", "build", "--project-dir", proj.to_str().unwrap()])
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("CI", "true")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .env("BAML_BOUNDARY_LIB", &libs.boundary)
+            .env("BAML_NATIVE_STD_LIB_DIR", &libs.std_dir)
+            .output()
+            .expect("run baml bridge build for multi-sdk");
+        assert!(
+            out.status.success(),
+            "bridge build ({name}) failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    if let Some(py) = std::env::var_os("BAML_NATIVE_E2E_PYTHON") {
+        run(
+            Command::new(&py)
+                .args([
+                    "-c",
+                    r#"
+import asyncio
+import sdk_alpha
+import sdk_beta
+
+sdk_alpha.init_native(sysops={"env": {"SDK_TAG": "from-alpha"}})
+sdk_beta.init_native(sysops={"env": {"SDK_TAG": "from-beta"}})
+
+async def check_one(i: int):
+    d_a, d_b, app_a, app_b, env_a, env_b = await asyncio.gather(
+        sdk_alpha.describe(sdk_alpha.Tag(label="hi", count=i)),
+        sdk_beta.describe(sdk_beta.Tag(code=i, active=True)),
+        sdk_alpha.apply(i, lambda x: x * 2),
+        sdk_beta.apply(i, lambda x: x * 3),
+        sdk_alpha.read_env("SDK_TAG"),
+        sdk_beta.read_env("SDK_TAG"),
+    )
+    assert d_a == f"alpha:hi:{i}", d_a
+    assert d_b == f"beta:{i}:true", d_b
+    assert app_a == i * 2 + 100, app_a
+    assert app_b == i * 3 + 200, app_b
+    assert env_a == "from-alpha", env_a
+    assert env_b == "from-beta", env_b
+
+async def main():
+    await asyncio.gather(*(check_one(i) for i in range(4)))
+    print("py multi-sdk ok")
+
+asyncio.run(main())
+"#,
+                ])
+                .current_dir(dir.join("py"))
+                .env_remove("BAML_NATIVE_LIBRARY"),
+            "python two-sdk isolation",
+        );
+    }
+
+    if let Some(modules) = std::env::var_os("BAML_NATIVE_E2E_NODE_MODULES") {
+        let ts = dir.join("ts");
+        std::os::unix::fs::symlink(&modules, ts.join("node_modules")).unwrap();
+        fs::write(
+            ts.join("package.json"),
+            "{\"type\":\"module\",\"private\":true}",
+        )
+        .unwrap();
+        fs::write(
+            ts.join("multi.test.ts"),
+            r#"
+import { describe, it, expect } from "vitest";
+import * as sdkAlpha from "./sdk_alpha/index.js";
+import * as sdkBeta from "./sdk_beta/index.js";
+
+describe("two different generated TypeScript SDKs", () => {
+  it("run concurrently with isolated runtimes, types, callbacks, and env overrides", async () => {
+    sdkAlpha.initNative({ sysops: { env: { SDK_TAG: "from-alpha" } } });
+    sdkBeta.initNative({ sysops: { env: { SDK_TAG: "from-beta" } } });
+
+    await Promise.all(
+      [0, 1, 2, 3].map(async (i) => {
+        const [dA, dB, appA, appB, envA, envB] = await Promise.all([
+          sdkAlpha.describe(new sdkAlpha.Tag({ label: "hi", count: i })),
+          sdkBeta.describe(new sdkBeta.Tag({ code: i, active: true })),
+          sdkAlpha.apply(i, (x) => x * 2),
+          sdkBeta.apply(i, (x) => x * 3),
+          sdkAlpha.read_env("SDK_TAG"),
+          sdkBeta.read_env("SDK_TAG"),
+        ]);
+        expect(dA).toBe(`alpha:hi:${i}`);
+        expect(dB).toBe(`beta:${i}:true`);
+        expect(appA).toBe(i * 2 + 100);
+        expect(appB).toBe(i * 3 + 200);
+        expect(envA).toBe("from-alpha");
+        expect(envB).toBe("from-beta");
+      }),
+    );
+  });
+});
+"#,
+        )
+        .unwrap();
+        write_vitest_config(&ts);
+        run(
+            Command::new("node")
+                .args(["node_modules/vitest/vitest.mjs", "run"])
+                .current_dir(&ts)
+                .env_remove("BAML_NATIVE_LIBRARY"),
+            "vitest two-sdk isolation",
         );
     }
 }

@@ -17,10 +17,10 @@ use crate::render::Viewpoint;
 /// root table and nothing else (no stdlib installed, no seeds). Cloning
 /// yields another handle on the same storage.
 #[salsa::db]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct TestDb {
     storage: salsa::Storage<Self>,
-    roots: Option<SourceRootTable>,
+    pub(crate) roots: Option<SourceRootTable>,
 }
 
 #[salsa::db]
@@ -50,6 +50,7 @@ const PACKAGES: [&str; 24] = [
     "app",
     "argpkg",
     "assert",
+    "ast",
     "aws",
     "baml",
     "claude_code",
@@ -60,7 +61,6 @@ const PACKAGES: [&str; 24] = [
     "log",
     "me",
     "openai",
-    "other",
     "pinpkg",
     "reflect",
     "sap",
@@ -72,10 +72,7 @@ const PACKAGES: [&str; 24] = [
 ];
 
 static WORLD: LazyLock<World> = LazyLock::new(|| {
-    let mut db = TestDb {
-        storage: salsa::Storage::default(),
-        roots: None,
-    };
+    let mut db = TestDb::default();
     let mut roots = HashMap::new();
     let mut table = Vec::new();
     // Created in the list's alphabetical order, so root ids — and the canonical
@@ -163,10 +160,7 @@ pub(crate) fn viewpoint() -> Viewpoint<'static> {
 pub(crate) fn make_test_db(source: &str) -> (TestDb, SourceRoot) {
     use salsa::Setter as _;
 
-    let mut db = TestDb {
-        storage: salsa::Storage::default(),
-        roots: None,
-    };
+    let mut db = TestDb::default();
     let root = SourceRoot::new(
         &db,
         SourceRootKind::Workspace,

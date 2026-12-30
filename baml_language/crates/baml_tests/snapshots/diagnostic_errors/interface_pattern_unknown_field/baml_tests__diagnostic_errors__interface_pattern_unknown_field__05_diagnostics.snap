@@ -1,0 +1,11 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0007
+
+  × class `Named` has no field `nofield`
+   ╭─[main.baml:7:10]
+ 7 │     x is Named { nofield: 1 }
+   ·          ────────────────────
+   ╰────

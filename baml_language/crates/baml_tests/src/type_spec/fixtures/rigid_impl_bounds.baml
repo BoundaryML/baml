@@ -66,6 +66,7 @@ function nested<T>(b: Box<Box<T>>) -> string throws never {
 function operand<T>(a: Box<T>, b: Box<T>) -> string throws never {
     a + b
 //  ^^^^^ !error
+//  ^^^^^ operator: `+` on user.Box<T> and user.Box<T>
 }
 
 function pinned<S extends Source>(r: Reader<S>) -> Sums throws never {

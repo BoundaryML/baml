@@ -733,7 +733,7 @@ impl Scope<'_, '_, '_> {
                 let current_index = row_index;
                 row_index += 1;
                 if row.is_language_internal
-                    || row.origin == FunctionOrigin::Internal
+                    || matches!(row.origin, FunctionOrigin::Internal | FunctionOrigin::Macro)
                     || self.hidden(namespace)
                     || row
                         .builtin_kind

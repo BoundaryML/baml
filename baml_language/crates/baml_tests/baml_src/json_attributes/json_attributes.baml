@@ -176,6 +176,16 @@ function kind(text: string) -> string {
     }
 }
 
+type MaybeInt = int | null
+type Nothing = null
+
+@baml.json.OmitNulls
+class NullsInAliases {
+    aliased: MaybeInt | string,
+    named: int | Nothing,
+    value: json | string,
+}
+
 function out(value: unknown) -> string throws baml.json.SerializationError {
     baml.json.stringify(value)
 }
@@ -261,6 +271,9 @@ testset "json attributes" {
     }
     test "a flatten key beside an omitted field is written" {
         assert.equal(out(FlatOmit { note: null, extra: {"note": "x", "b": 1} }), `{"note":"x","b":1}`);
+    }
+    test "a null that an alias in the union allows is omitted" {
+        assert.equal(out(NullsInAliases { aliased: null, named: null, value: null }), `{"value":null}`);
     }
     test "null in a json field is a value" {
         assert.equal(out(Binding { region: null, bucket: null }), `{"region":null}`);

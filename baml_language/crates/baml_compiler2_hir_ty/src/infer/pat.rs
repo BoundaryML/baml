@@ -1,68 +1,97 @@
-//! Pattern typing and match exhaustiveness - the rust-analyzer
-//! `infer/pat.rs` analog (S10a), with the per-shape lowering rules
-//! transcribed from TIR's pattern machinery (the designated reference
-//! implementation) and two fixes applied at the rewrite:
+//! Pattern typing and match exhaustiveness.
 //!
-//! - B-919: class patterns ADOPT generic args from the scrutinee when none
-//!   are written (porting the adoption TIR only implemented for interface
-//!   heads).
-//! - B-633: claiming a union member requires PROVABLE overlap - a rigid
-//!   `T` pattern no longer claims a `null` member outright (TIR's
-//!   `atoms_overlap` blanket-true for type variables), so
-//!   `match (xs.pop()) { let x: T => x }` is correctly non-exhaustive.
-//!
-//! The matrix side is the lifted rustc `rustc_pattern_analysis` port in
-//! `crate::exhaustiveness`, running over plain `baml_type::Ty` (ground
-//! resolved types; interned converts at the boundary). A non-exhaustive
-//! match types as the Error sentinel - the E0062-class diagnostic lands
-//! with S17.
-//!
-//! `PatternOutcome::covers_type` records whether the pattern matches by
-//! type alone (no literal, field, or length constraints) - the gate the
-//! S10b else-branch subtraction needs (B-1069).
+//! [`InferenceContext::lower_pattern`] types one pattern against a scrutinee:
+//! it records what each binding holds, reports a pattern that can never match,
+//! and returns a [`PatternOutcome`] - the type the match proves, and the
+//! pattern as `crate::exhaustiveness` reads it, which judges the arms of a
+//! `match` together.
 
-use baml_compiler2_ast::{ExprBody, ExprId, MatchArmId, PatId, Pattern};
+use baml_compiler2_ast::{ExprBody, ExprId, FieldPat, MatchArmId, PatId, Pattern};
+use baml_compiler2_hir::{contributions::Definition, loc::DeclRef, semantic_index::BindingId};
 use baml_type::{
-    Freshness,
-    interned::{InferInterface, InferTy, Ty},
-    normalize::{TypeContext as _, normalize_interned},
+    DeclName, Name,
+    interned::{ClosedTy, InferInterface, InferTy, OpenTy, Ty},
+    normalize::TypeContext as _,
 };
 
 use super::{
-    Expectation, InferenceContext, Suppress,
+    Expectation, InferenceContext, PendingDiag, Suppress,
     flow::{CondFacts, TestPosition},
+    obligations::InterfaceInstantiation,
 };
-use crate::exhaustiveness::{Ctor, DPat, PatCtx, compute_match_usefulness};
+use crate::{
+    diagnostics::{TirDiagnostic, TirTypeError},
+    exhaustiveness::{Ctor, DPat, PatCtx, SliceShape, check_match},
+    extern_loc::{
+        AliasRef, ClassRef, EnumRef, InterfaceRef, mounted_alias_loc, mounted_class_loc,
+        mounted_enum_loc, mounted_interface_loc,
+    },
+    layout,
+    lower::ResolvedTypeDefinition,
+    package_interface::ExportedType,
+};
 
-/// One lowered pattern: the matrix row piece, the refined scrutinee type
-/// the arm body sees, and two type-only verdicts:
-///
-/// - `covers_type`: the pattern matches EVERY scrutinee value
-///   (irrefutability - the S17 refutable-let check).
-/// - `consumes_matched`: the pattern matches every value of its OWN
-///   `matched_ty` (refutable by type alone - no literal, field, or length
-///   constraint). The gate for else-side subtraction and match residual
-///   accumulation (B-1069): a `Foo { x: 1 }` failing says nothing
-///   type-shaped about the scrutinee.
+/// The type a destructure's path names, declared in source or by a package
+/// served from its interface.
+enum PatternHead<'db> {
+    Class(ClassRef<'db>),
+    Interface(InterfaceRef<'db>),
+    Alias(AliasRef<'db>),
+    Enum(EnumRef<'db>),
+}
+
+/// What lowering one pattern against a scrutinee found.
 pub(super) struct PatternOutcome {
+    /// The pattern as the usefulness analysis reads it.
     pub dpat: DPat,
+    /// What a scrutinee that matches is known to be.
     pub matched_ty: Ty,
-    /// The WRITTEN form to record when it differs from `matched_ty` -
-    /// ruling 3 (bindings record what the user wrote; rustc's
-    /// `user_provided_types` discipline): a type ascription's recorded
-    /// type is the declared spelling, while `matched_ty` stays the
-    /// refined working form that drives narrowing and destructuring.
+    /// The type to record for the pattern where it is not `matched_ty`: a
+    /// binding records the type that was written, while `matched_ty` stays
+    /// the refined one that narrows the scrutinee.
     pub recorded_ty: Option<Ty>,
+    /// The pattern matches every scrutinee value: it is irrefutable.
     pub covers_type: bool,
+    /// The pattern matches every value of its own `matched_ty`: it is
+    /// refutable by type alone. Only then does a failed match rule the type
+    /// out - a `Foo { x: 1 }` failing says nothing about `Foo`.
     pub consumes_matched: bool,
 }
 
+impl PatternOutcome {
+    /// A pattern that writes no type: it takes everything `reaching` it.
+    fn catch_all(reaching: &Ty) -> Self {
+        PatternOutcome {
+            dpat: DPat::Wildcard,
+            matched_ty: reaching.clone(),
+            recorded_ty: None,
+            covers_type: true,
+            consumes_matched: true,
+        }
+    }
+
+    /// A pattern an error is reported in. Its row matches anything, so the
+    /// match does not report missing cases on top.
+    fn error(matched_ty: Ty) -> Self {
+        PatternOutcome {
+            dpat: DPat::Wildcard,
+            matched_ty,
+            recorded_ty: None,
+            covers_type: false,
+            consumes_matched: false,
+        }
+    }
+
+    fn recorded(&self) -> &Ty {
+        self.recorded_ty.as_ref().unwrap_or(&self.matched_ty)
+    }
+}
+
 impl<'db> InferenceContext<'db> {
-    /// Match typing: lower every arm's pattern against the scrutinee,
-    /// narrow the scrutinee binding per arm, type the bodies against the
-    /// branch expectation, then run the usefulness matrix over the
-    /// unguarded arms (guarded arms contribute nothing to exhaustiveness -
-    /// `TYPE_SYSTEM.md`'s guard rule). Non-exhaustive -> Error sentinel.
+    /// Types a `match`: each arm's pattern against the scrutinee, its body
+    /// with the scrutinee narrowed, then the unguarded arms together (a guard
+    /// may fail, so a guarded arm covers nothing). A match that does not
+    /// cover its scrutinee is an error.
     pub(super) fn infer_match(
         &mut self,
         body: &ExprBody,
@@ -77,55 +106,23 @@ impl<'db> InferenceContext<'db> {
             .get(&match_expr)
             .copied();
         let scrut_ty = match written_scrutinee {
+            // The arms are judged against the annotation, even where the
+            // scrutinee's current value is narrower.
             Some(type_ref) => {
                 let annotation = self.lower_body_annotation(type_ref);
                 self.check_expr(body, scrutinee, &annotation);
-                // A match annotation declares the matrix's full input type.
-                // Keep it instead of narrowing back to the scrutinee's current
-                // concrete value so later arms remain reachable.
                 annotation
             }
             None => self.infer_expr(body, scrutinee, &Expectation::None),
         };
-        let scrut_resolved = self.scrutinee_demand(&scrut_ty);
-        // An arm that writes a type or a shape is typed against the
-        // scrutinee's structure here - a typed arm narrows, a structural one
-        // destructures, and each catch-all after them is the scrutinee minus
-        // what they took - and judged for usefulness, so the type must be
-        // known at that point: a structural demand, like a member access,
-        // refused here whatever a variable later solves to (rustc resolves
-        // the scrutinee's structure where a pattern asks for it). Arms that
-        // only bind (`_`, `let rest`, a chain of them) ask for nothing: they
-        // take the scrutinee as it is, open or not, and cover it. The report
-        // owns the open classes (no "cannot infer" of their own, nor an arm
-        // pattern's), and a class an earlier error already owns is that
-        // error's cascade.
-        let needs_structure = arms
-            .iter()
-            .any(|&arm| !binds_without_a_type(body, body.match_arms[arm].pattern));
-        let refused_open = needs_structure
-            && !scrut_resolved.has_error()
-            && baml_type::interned::ClosedTy::try_from(&scrut_resolved).is_err();
-        if refused_open {
-            let roots = self.table.open_roots_in(&scrut_resolved);
-            let owed = roots.iter().any(|&root| !self.table.is_tainted(root));
-            for root in roots {
-                self.table.taint_root(root);
-            }
-            if owed {
-                let full_type = self.plain_finalized(&scrut_resolved);
-                self.report(super::PendingDiag::ScrutineeTypeMustBeKnown {
-                    expr: scrutinee,
-                    full_type,
-                });
-            }
-        }
+        let scrut = self.scrutinee_demand(&scrut_ty);
+        let refused_open = self.refuse_open_scrutinee(body, scrutinee, arms, &scrut);
         // The scrutinee's local, with what of it reaches the next arm. This is
-        // `residual` below, but for literals that are still fresh: the
-        // matrix form drops that, and a `let` in an arm widens by it.
+        // `residual` below, but for literals that are still fresh: `scrut`
+        // drops that, and a `let` in an arm widens by it.
         let mut scrut_local = self.narrowable_binding(body, scrutinee).map(|binding| {
             let held = match written_scrutinee {
-                Some(_) => scrut_resolved.clone(),
+                Some(_) => scrut.clone(),
                 None => self.held_ty(binding),
             };
             (binding, held)
@@ -135,27 +132,19 @@ impl<'db> InferenceContext<'db> {
         let entry_diverges = self.diverges();
         let mut entry_flow = self.flow.clone();
         let mut arm_flows = Vec::new();
-        let mut arm_tys = Vec::new();
-        let mut matrix_arms: Vec<DPat> = Vec::new();
-        let mut matrix_arm_bodies: Vec<ExprId> = Vec::new();
+        let mut arm_values = Vec::new();
+        let mut unguarded: Vec<DPat> = Vec::new();
+        let mut unguarded_bodies: Vec<ExprId> = Vec::new();
         let mut any_pattern_error = false;
         let mut all_diverge = super::Diverges::Always;
-        // The residual accumulator (B-774): each unguarded arm that is
-        // refutable by type alone subtracts what it matched, so a later
-        // catch-all arm sees the complement - the catch-residual
-        // mechanism generalized to match.
-        let mut residual = scrut_resolved.clone();
+        // The scrutinee minus what earlier unguarded arms took by type: what
+        // a later catch-all arm binds.
+        let mut residual = scrut.clone();
         let pending_before = self.journals.pending_diags.len();
         for &arm_id in arms {
             let arm = &body.match_arms[arm_id];
-            // The arm's own catch-all bindings read the same way as the
-            // scrutinee does in the arm: `null => .., let rest => ..` binds
-            // `rest` to the non-null remainder. The matrix row stays a
-            // wildcard over the whole column.
-            let outcome =
-                self.lower_pattern_reaching(body, arm.pattern, &scrut_resolved, &residual);
+            let outcome = self.lower_pattern_reaching(body, arm.pattern, &scrut, &residual);
             any_pattern_error |= outcome.matched_ty.has_error();
-            // Only what no earlier arm took reaches this one.
             if let Some((binding, held)) = &scrut_local {
                 let narrowed = self.narrow_meet(held, &outcome.matched_ty);
                 self.flow.insert(*binding, narrowed);
@@ -167,7 +156,7 @@ impl<'db> InferenceContext<'db> {
             }
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_diverge = all_diverge.and(self.diverges());
-            arm_tys.push(arm_ty);
+            arm_values.push((arm.body, arm_ty));
             // A later arm runs after this guard, whether or not it passed:
             // the facts about what it writes do not reach that arm. Where it
             // writes the scrutinee, what an arm matches is no longer what
@@ -188,28 +177,25 @@ impl<'db> InferenceContext<'db> {
                         *held = self.narrow_minus(held, &outcome.matched_ty);
                     }
                 }
-                matrix_arms.push(outcome.dpat);
-                matrix_arm_bodies.push(arm.body);
+                unguarded.push(outcome.dpat);
+                unguarded_bodies.push(arm.body);
             }
         }
         self.set_diverges(entry_diverges.or(all_diverge));
+        let report = (!refused_open && !scrut.has_error()).then(|| {
+            // The arms of an open scrutinee only bind, which any column
+            // judges alike.
+            let column = if scrut.is_closed() {
+                scrut.clone()
+            } else {
+                Ty::intern(InferTy::Unknown)
+            };
+            check_match(self, &unguarded, &column)
+        });
         // Like an `if`, the code after the match has the facts every arm
         // that completes agrees on - and, where a value may reach no arm,
-        // those of the fall-through. The matrix decides that, since arms can
-        // cover by shape what none of them takes by type; a scrutinee it
-        // cannot judge falls back to the types.
-        let usefulness = match baml_type::interned::ClosedTy::try_from(&scrut_resolved) {
-            Ok(scrut_closed) if !scrut_resolved.has_error() => {
-                let ctx = HirPatCtx { infer: self };
-                Some(compute_match_usefulness(
-                    &ctx,
-                    &matrix_arms,
-                    scrut_closed.to_plain(),
-                ))
-            }
-            _ => None,
-        };
-        let falls_through = match &usefulness {
+        // those of the fall-through.
+        let falls_through = match &report {
             Some(report) => !report.missing.is_empty(),
             None => !matches!(residual.kind(), InferTy::Never),
         };
@@ -223,94 +209,85 @@ impl<'db> InferenceContext<'db> {
         if let Some(flow) = self.merge_reaching(arm_flows) {
             self.flow = flow;
         }
-        let parts = arms
-            .iter()
-            .zip(&arm_tys)
-            .map(|(&arm, ty)| (ty.clone(), self.take_units(body.match_arms[arm].body)))
-            .collect();
-        let units = self.join_units(parts, expected);
-        // An unknown-FIELD in some arm's class pattern makes that arm's
-        // matrix row a lie (the bad field dropped out), so usefulness
-        // verdicts are noise - same suppression as an errored pattern.
+        let (joined, units) = self.join_values(&arm_values, expected);
+
+        let Some(report) = report else {
+            return Ty::error();
+        };
+        // An arm whose pattern has an error matches something other than what
+        // was meant, so which arms it leaves unreachable says nothing.
         any_pattern_error |= self.journals.pending_diags[pending_before..]
             .iter()
-            .any(|pending| matches!(pending, super::PendingDiag::UnknownPatternField { .. }));
-
-        if scrut_resolved.has_error() {
-            return Ty::error();
-        }
-        let Some(report) = usefulness else {
-            if refused_open {
-                return Ty::error();
-            }
-            debug_assert!(
-                !needs_structure,
-                "an open scrutinee an arm needs the structure of was refused before its arms"
-            );
-            // Catch-all arms over a scrutinee still being inferred: the
-            // first unguarded one takes every value, so the match is
-            // exhaustive and every unguarded arm after it is unreachable.
-            // With every arm guarded, a value whose guards all fail reaches
-            // no arm, and nothing names a narrower witness than `_`.
-            let Some((_, later)) = matrix_arm_bodies.split_first() else {
-                self.report(super::PendingDiag::NonExhaustiveMatch {
-                    expr: match_expr,
-                    scrutinee: scrut_resolved.clone(),
-                    missing: vec!["_".to_string()],
-                });
-                self.result.non_exhaustive_matches.insert(match_expr);
-                return Ty::error();
-            };
-            for &arm_body in later {
-                self.report(super::PendingDiag::UnreachableArm {
-                    expr: arm_body,
-                    warning: false,
-                });
-            }
-            if !units.is_empty() {
-                self.unjudged_units.insert(match_expr, units);
-            }
-            return self.join(&arm_tys);
-        };
-        // An errored arm pattern makes the reachability verdicts noise
-        // (TIR's pattern_had_error suppression).
-        for arm in &report.unreachable_arms {
-            if any_pattern_error {
-                break;
-            }
-            if let Some(&arm_body) = matrix_arm_bodies.get(arm.0) {
-                self.report(super::PendingDiag::UnreachableArm {
-                    expr: arm_body,
-                    warning: false,
-                });
+            .any(|pending| {
+                matches!(
+                    pending,
+                    PendingDiag::Final(TirDiagnostic {
+                        error: TirTypeError::UnknownClassPatternField { .. },
+                        ..
+                    })
+                )
+            });
+        if !any_pattern_error {
+            for &arm in &report.unreachable {
+                self.report_error(unguarded_bodies[arm], TirTypeError::UnreachableArm);
             }
         }
         if !report.missing.is_empty() {
-            // Non-exhaustive: the match can fall through, which the type
-            // system rejects; E0062 carries the witnesses.
-            let missing: Vec<String> = report
+            let viewpoint = self.viewpoint();
+            let missing = report
                 .missing
                 .iter()
-                .map(|w| crate::exhaustiveness::render_witness_pat(self.db, &self.viewpoint(), w))
+                .map(|witness| witness.render(self, &viewpoint))
                 .collect();
-            self.report(super::PendingDiag::NonExhaustiveMatch {
+            self.report(PendingDiag::NonExhaustiveMatch {
                 expr: match_expr,
-                scrutinee: scrut_resolved.clone(),
+                scrutinee: scrut,
                 missing,
             });
             self.result.non_exhaustive_matches.insert(match_expr);
             return Ty::error();
         }
-        if !units.is_empty() {
-            self.unjudged_units.insert(match_expr, units);
-        }
-        self.join(&arm_tys)
+        self.carry_units(match_expr, units);
+        joined
     }
 
-    /// The scrutinee demand every pattern site shares (the
-    /// `infer_match` rule applied uniformly): resolve, force occurring
-    /// vars - exhaustiveness and narrowing cannot defer, so the
-    /// one-pass walk commits here - then matrix-normalize.
+    /// Whether the scrutinee of a `match` is still being inferred where an
+    /// arm needs its structure. An arm that writes a type or a shape is typed
+    /// against that structure here, so the type must be known, like the base
+    /// of a member access, whatever a variable later solves to. Arms that
+    /// only bind take the scrutinee as it is.
+    ///
+    /// The report owns the open classes: they get no "cannot infer" of their
+    /// own, and a class an earlier error owns is that error's cascade.
+    fn refuse_open_scrutinee(
+        &mut self,
+        body: &ExprBody,
+        scrutinee: ExprId,
+        arms: &[MatchArmId],
+        scrut: &Ty,
+    ) -> bool {
+        let refused = !scrut.has_error()
+            && !scrut.is_closed()
+            && arms
+                .iter()
+                .any(|&arm| !binds_without_a_type(body, body.match_arms[arm].pattern));
+        if refused {
+            let roots = self.table.open_roots_in(scrut);
+            let owed = roots.iter().any(|&root| !self.table.is_tainted(root));
+            for root in roots {
+                self.table.taint_root(root);
+            }
+            if owed {
+                let full_type = self.plain_finalized(scrut);
+                self.report_error(scrutinee, TirTypeError::TypeMustBeKnown { full_type });
+            }
+        }
+        refused
+    }
+
+    /// The type every pattern site lowers against: resolved, with variables
+    /// solved from the evidence so far, since neither exhaustiveness nor
+    /// narrowing can wait.
     pub(super) fn scrutinee_demand(&mut self, ty: &Ty) -> Ty {
         let resolved = self.table.resolve_completely(ty);
         let resolved = if resolved.has_infer() {
@@ -323,13 +300,10 @@ impl<'db> InferenceContext<'db> {
 
     /// What a pattern test of a scrutinee proves about it, when it is a
     /// narrowable `binding`: the test splits what the binding holds, not the
-    /// widened or normalized form the pattern lowers against. Its failure rules out the matched
-    /// type only for a pattern refutable by type alone (B-1069): a field- or
-    /// length-constrained pattern failing says nothing type-shaped about the
-    /// scrutinee.
+    /// widened or normalized form the pattern lowers against.
     pub(super) fn pattern_facts(
         &mut self,
-        binding: Option<baml_compiler2_hir::semantic_index::BindingId>,
+        binding: Option<BindingId>,
         outcome: &PatternOutcome,
     ) -> CondFacts {
         let Some(binding) = binding else {
@@ -372,11 +346,9 @@ impl<'db> InferenceContext<'db> {
         self.pattern_facts(binding, &outcome)
     }
 
-    /// `expr is pattern`: the pattern lowers against the operand (no
-    /// subtype gate - a never-matching test is legal and just false); the
-    /// result is always bool. A narrowable operand also yields the facts
-    /// of the test: the matched type when it holds and, for a pattern that
-    /// is refutable by type alone, the rest when it does not.
+    /// `expr is pattern`, a `bool`. Asking whether a value has a type it
+    /// never has is legal and answers `false`, except as the condition of a
+    /// branch on a narrowable local: there the branch is dead code.
     pub(super) fn infer_is(
         &mut self,
         body: &ExprBody,
@@ -384,20 +356,15 @@ impl<'db> InferenceContext<'db> {
         pattern: PatId,
         position: TestPosition,
     ) -> (Ty, CondFacts) {
-        // `is` is a runtime TYPE TEST: a pattern provably disjoint from
-        // the scrutinee is a legal test that answers `false` (the corpus
-        // pins `42 is string`). A branch condition on a narrowable local
-        // is the exception: there the test is dead code, and it reports.
         let silent =
             position == TestPosition::Value || self.narrowable_binding(body, scrutinee).is_none();
         let facts = self.infer_pattern_test(body, scrutinee, pattern, silent);
         (Ty::bool(), facts)
     }
 
-    /// Destructuring `let`: the initializer synthesizes (widened at the
-    /// binding site), then the pattern lowers against it. Refutability
-    /// enforcement (a refutable pattern in `let` is an error) is S17's
-    /// diagnostic; the types are recorded either way.
+    /// Destructuring `let`: the pattern lowers against the initializer's
+    /// type, widened as at any binding. Without an `else`, the pattern must
+    /// be irrefutable.
     pub(super) fn infer_let_destructure(
         &mut self,
         body: &ExprBody,
@@ -407,11 +374,8 @@ impl<'db> InferenceContext<'db> {
     ) -> PatternOutcome {
         let init_ty = match initializer {
             Some(init) => {
-                // The pattern's informative type INFORMS the initializer
-                // (TIR's `pattern_expected_ty`): a class destructure over a
-                // generic call solves the callee's return var from the
-                // pattern's class. Inform-only - the pattern walk below is
-                // the check.
+                // A class destructure tells a generic call what to return.
+                // It only informs: the pattern walk below is the check.
                 let informed = self.pattern_informative_ty(body, pattern);
                 let expectation = match informed.clone() {
                     Some(informed) => Expectation::has_type(informed),
@@ -425,9 +389,6 @@ impl<'db> InferenceContext<'db> {
                 if let Some(informed) = informed
                     && ty.has_infer()
                 {
-                    // Deposit the demand as a bound so a generic callee's
-                    // return var solves from the pattern; inform-only (a
-                    // failure is the pattern walk's to report).
                     let _ = self.sub(&ty, &informed);
                 }
                 self.widen_fresh(&ty)
@@ -436,76 +397,47 @@ impl<'db> InferenceContext<'db> {
         };
         let resolved = self.scrutinee_demand(&init_ty);
         let outcome = self.lower_pattern(body, pattern, &resolved);
-        // A refutable pattern in an irrefutable position has nowhere to
-        // go when it fails (E0111) - unless the `else` branch IS that
-        // somewhere (`let Ok(v) = f() else { return }` is the refutable
-        // let's legal form). Error-typed scrutinees are cascades.
         if !has_else
             && !outcome.covers_type
             && !outcome.matched_ty.has_error()
             && !resolved.has_error()
             && !resolved.has_infer()
         {
-            self.report(super::PendingDiag::RefutableLet {
-                pat: pattern,
-                context: crate::diagnostics::IrrefutableContextKind::Let,
-            });
+            self.report_error(
+                pattern,
+                TirTypeError::RefutablePatternInLet {
+                    context: crate::diagnostics::IrrefutableContextKind::Let,
+                },
+            );
         }
         outcome
     }
 
-    /// The informative type a pattern DEMANDS of its scrutinee, when one
-    /// exists (TIR's `pattern_expected_ty`, minimally): a class pattern's
-    /// head (written args honored, unwritten as fresh vars), through
-    /// binds; an Or-pattern's UNIQUE informative branch.
+    /// The type a pattern asks of its initializer, if it names one class: a
+    /// class pattern's head, with variables for unwritten arguments.
     fn pattern_informative_ty(&mut self, body: &ExprBody, pat: PatId) -> Option<Ty> {
         match &body.patterns[pat] {
-            Pattern::Bind {
-                subpat: Some(sub), ..
-            } => {
-                let sub = *sub;
-                self.pattern_informative_ty(body, sub)
-            }
-            Pattern::Class { class, .. } => {
-                let class = class.clone();
-                let segments: Vec<baml_type::Name> = class
-                    .iter()
-                    .map(|s| baml_type::Name::new(s.as_str()))
-                    .collect();
-                let head = self.lower.path_head(&segments);
-                if self.scoped_type_param_heads(head, &segments) {
-                    return None;
-                }
-                let def = self.lower.resolve_type_definition(head, &segments)?;
-                let baml_compiler2_hir::contributions::Definition::Class(class_loc) = def else {
+            Pattern::Bind { subpat, .. } => self.pattern_informative_ty(body, (*subpat)?),
+            Pattern::Class { class: path, .. } => {
+                let Some(PatternHead::Class(class)) = self.pattern_head(path) else {
                     return None;
                 };
-                let short = segments.last()?;
-                let qtn = self.lower.qualify_definition(def, short);
-                let generic_count = baml_compiler2_hir::item_data::class_data(self.db, class_loc)
-                    .generic_params
-                    .len();
-                let written = self.type_refs.pattern_class_args.get(&pat).cloned();
-                let args: Vec<Ty> = match written {
-                    Some(written) => written
-                        .iter()
-                        .map(|&type_ref| self.lower_body_annotation(type_ref))
-                        .collect(),
-                    None => (0..generic_count)
-                        .map(|_| self.table.new_var_ty())
-                        .collect(),
+                let args = if self.type_refs.pattern_class_args.contains_key(&pat) {
+                    self.written_pattern_args(pat)
+                } else {
+                    let generics = layout::class_generic_params(self.db, class);
+                    generics.iter().map(|_| self.table.new_var_ty()).collect()
                 };
-                Some(crate::lower::class_ty(self.lang(), qtn, args))
+                let name = layout::class_head(self.db, class);
+                Some(crate::lower::class_ty(self.lang(), name, args))
             }
-            Pattern::Or(alts) => {
-                let alts = alts.clone();
+            Pattern::Or(alternatives) => {
                 let mut informative = None;
-                for alt in alts {
-                    if let Some(ty) = self.pattern_informative_ty(body, alt) {
-                        if informative.is_some() {
-                            return None;
-                        }
-                        informative = Some(ty);
+                for &alternative in alternatives {
+                    if let Some(ty) = self.pattern_informative_ty(body, alternative)
+                        && informative.replace(ty).is_some()
+                    {
+                        return None;
                     }
                 }
                 informative
@@ -514,52 +446,38 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The canonical scrutinee for pattern analysis (TIR's
-    /// `matrix_normalize_scrut`): aliases expanded, unions canonical - so
-    /// a `Role = "user" | "assistant"` alias scrutinee projects onto its
-    /// members. Var/error scrutinees pass through (the oracle requires
-    /// var-free input; those matches sentinel out anyway).
+    /// The canonical form of a scrutinee: aliases expanded and unions
+    /// flattened, so its members can be read off it. The normalizer takes
+    /// neither an open type nor an error.
     pub(super) fn matrix_scrut(&self, ty: &Ty) -> Ty {
-        if ty.has_error() {
-            return ty.clone();
-        }
-        match baml_type::interned::ClosedTy::try_from(ty) {
-            Ok(closed) => normalize_interned(&closed, &self.facts).into_ty(),
-            // Open scrutinees pass through (the oracle takes closed input;
-            // those matches sentinel out anyway).
-            Err(baml_type::interned::OpenTy) => ty.clone(),
+        match ClosedTy::try_from(ty) {
+            Ok(closed) if !ty.has_error() => self
+                .canonical_cache
+                .normalize(&closed, &self.facts)
+                .into_ty(),
+            Ok(_) | Err(OpenTy) => ty.clone(),
         }
     }
 
-    /// The scrutinee's binding, when it is a bare local - the only
-    /// narrowable reference shape in S10a (member chains are a documented
-    /// later extension).
-    pub(super) fn narrowable_binding(
-        &self,
-        body: &ExprBody,
-        expr: ExprId,
-    ) -> Option<baml_compiler2_hir::semantic_index::BindingId> {
+    /// The binding `expr` reads, when it is a bare local that narrowing may
+    /// refine.
+    pub(super) fn narrowable_binding(&self, body: &ExprBody, expr: ExprId) -> Option<BindingId> {
+        use baml_compiler2_hir::semantic_index::PathResolution;
         let baml_compiler2_ast::Expr::Path(segments) = &body.exprs[expr] else {
             return None;
         };
         if segments.len() != 1 {
             return None;
         }
-        let key = self.metadata_key(expr)?;
-        match self.index.path_resolution(key) {
-            Some(baml_compiler2_hir::semantic_index::PathResolution::Local(binding)) => {
-                self.narrowable(binding)
-            }
+        match self.index.path_resolution(self.metadata_key(expr)?) {
+            Some(PathResolution::Local(binding)) => self.narrowable(binding),
             _ => None,
         }
     }
 
     /// `binding`, unless a lambda captures it: a captured binding is never
     /// narrowed, since the lambda could write it.
-    pub(super) fn narrowable(
-        &self,
-        binding: baml_compiler2_hir::semantic_index::BindingId,
-    ) -> Option<baml_compiler2_hir::semantic_index::BindingId> {
+    pub(super) fn narrowable(&self, binding: BindingId) -> Option<BindingId> {
         let captured = self
             .index
             .scope_bindings
@@ -568,10 +486,10 @@ impl<'db> InferenceContext<'db> {
         (!captured).then_some(binding)
     }
 
-    // -- The per-shape lowering walk ------------------------------------------
+    // -- Lowering, by kind of pattern -----------------------------------------
 
-    /// Lowers one pattern against a resolved scrutinee type, recording
-    /// binding types along the way. The TIR per-shape table, transcribed.
+    /// Lowers one pattern against a resolved scrutinee type, recording the
+    /// type of every pattern node in it.
     pub(super) fn lower_pattern(
         &mut self,
         body: &ExprBody,
@@ -587,476 +505,152 @@ impl<'db> InferenceContext<'db> {
     /// a bare `let name`, a chain of bare bindings) takes whatever reaches
     /// it, so `reaching` is its type. Every other pattern is typed by what
     /// it writes, against `scrut`.
-    pub(super) fn lower_pattern_reaching(
+    fn lower_pattern_reaching(
         &mut self,
         body: &ExprBody,
         pat: PatId,
         scrut: &Ty,
         reaching: &Ty,
     ) -> PatternOutcome {
-        let outcome = self.lower_pattern_inner(body, pat, scrut, reaching);
-        // Every pattern node records its type (TIR's pattern_types
-        // single-write-point discipline); ascriptions record the WRITTEN
-        // form (ruling 3) while narrowing keeps the refined one.
-        let recorded = outcome
-            .recorded_ty
-            .clone()
-            .unwrap_or_else(|| outcome.matched_ty.clone());
-        self.result.type_of_pat.insert(pat, recorded);
-        outcome
-    }
-
-    fn lower_pattern_inner(
-        &mut self,
-        body: &ExprBody,
-        pat: PatId,
-        scrut: &Ty,
-        reaching: &Ty,
-    ) -> PatternOutcome {
-        let mut written_refs = Vec::new();
-        written_refs.extend(self.type_refs.pattern_types.get(&pat).copied());
-        written_refs.extend(self.type_refs.array_ascriptions.get(&pat).copied());
-        written_refs.extend(
-            self.type_refs
-                .pattern_class_args
-                .get(&pat)
-                .into_iter()
-                .flatten()
-                .copied(),
-        );
-        written_refs.extend(
-            self.type_refs
-                .pattern_assoc_bindings
-                .get(&pat)
-                .into_iter()
-                .flatten()
-                .map(|(_, type_ref)| *type_ref),
-        );
-        match &body.patterns[pat] {
-            // A pattern that writes no type matches what reaches it. Its
-            // matrix row is still a wildcard over the whole column.
-            Pattern::Wildcard => PatternOutcome {
-                dpat: DPat::wildcard(dpat_ty(scrut)),
-                matched_ty: reaching.clone(),
-                recorded_ty: None,
-                covers_type: true,
-                consumes_matched: true,
-            },
-            Pattern::Bind { subpat, .. } => {
-                let inner = match subpat {
-                    Some(sub) => self.lower_pattern_reaching(body, *sub, scrut, reaching),
-                    None => PatternOutcome {
-                        dpat: DPat::wildcard(dpat_ty(scrut)),
-                        matched_ty: reaching.clone(),
-                        recorded_ty: None,
-                        covers_type: true,
-                        consumes_matched: true,
-                    },
-                };
-                // Chain semantics: every bind in a chain takes the
-                // rightmost type - the WRITTEN form when an ascription
-                // supplied one (ruling 3), else the refined one.
-                let recorded = inner
-                    .recorded_ty
-                    .clone()
-                    .unwrap_or_else(|| inner.matched_ty.clone());
-                self.result.type_of_pat.insert(pat, recorded);
-                inner
+        let outcome = match &body.patterns[pat] {
+            Pattern::Wildcard | Pattern::Bind { subpat: None, .. } => {
+                PatternOutcome::catch_all(reaching)
             }
+            // Every binding in a chain takes the type of its last link.
+            Pattern::Bind {
+                subpat: Some(sub), ..
+            } => self.lower_pattern_reaching(body, *sub, scrut, reaching),
             Pattern::Type(_) => {
-                let pat_ty = self
-                    .type_refs
-                    .pattern_types
-                    .get(&pat)
-                    .copied()
-                    .map(|type_ref| self.lower_body_annotation(type_ref))
-                    .unwrap_or_else(Ty::error);
-                self.type_pattern_outcome(pat, scrut, &pat_ty)
+                let tested = match self.type_refs.pattern_types.get(&pat).copied() {
+                    Some(type_ref) => self.lower_body_annotation(type_ref),
+                    None => Ty::error(),
+                };
+                self.lower_type_pattern(pat, scrut, &tested)
             }
             Pattern::Class { class, fields, .. } => {
-                let class = class.clone();
-                let fields: Vec<(baml_type::Name, PatId)> = fields
-                    .iter()
-                    .map(|field| (field.field.clone(), field.pat))
-                    .collect();
-                self.lower_class_pattern(body, pat, &class, &fields, scrut)
+                self.lower_class_pattern(body, pat, class, fields, scrut)
             }
             Pattern::Array {
                 prefix,
                 rest,
                 suffix,
                 ..
-            } => {
-                let prefix = prefix.clone();
-                let rest = rest.clone();
-                let suffix = suffix.clone();
-                self.lower_array_pattern(body, pat, &prefix, rest.as_ref(), &suffix, scrut)
-            }
-            Pattern::Tuple(elements) => {
-                let elements = elements.clone();
-                self.lower_tuple_pattern(body, pat, &elements, scrut)
-            }
-            Pattern::Or(alts) => {
-                let alts = alts.clone();
-                let outcomes: Vec<PatternOutcome> =
-                    self.with_suppressed(Suppress::OrPattern, |this| {
-                        alts.iter()
-                            // Every alternative is tried on the value that
-                            // reached the whole pattern.
-                            .map(|&alt| this.lower_pattern_reaching(body, alt, scrut, reaching))
-                            .collect()
-                    });
-                // The dead-pattern rule at the CHAIN level: one alt that
-                // can't match is just never taken, but a chain where no
-                // alternative overlaps the scrutinee is dead outright.
-                let whole: Vec<Ty> = outcomes
-                    .iter()
-                    .map(|outcome| {
-                        outcome
-                            .recorded_ty
-                            .clone()
-                            .unwrap_or_else(|| outcome.matched_ty.clone())
-                    })
-                    .collect();
-                let whole = self.union_of(&whole);
-                self.check_pattern_type_overlap(pat, scrut, &whole);
-                // Alternatives bind the SAME names (HIR enforces); their
-                // NARROW types must agree - a name bound `int` in one alt
-                // and `string` in another has no one type at the join.
-                {
-                    let mut first: rustc_hash::FxHashMap<baml_type::Name, Ty> =
-                        rustc_hash::FxHashMap::default();
-                    for &alt in &alts {
-                        let mut binds = Vec::new();
-                        collect_bind_types(self, body, alt, &mut binds);
-                        for (name, ty) in binds {
-                            if ty.has_error() || ty.has_infer() {
-                                continue;
-                            }
-                            match first.get(&name) {
-                                None => {
-                                    first.insert(name, ty);
-                                }
-                                Some(existing) if *existing == ty => {}
-                                Some(existing) => {
-                                    self.report(super::PendingDiag::OrBindingConflict {
-                                        pat,
-                                        name: name.clone(),
-                                        first: existing.clone(),
-                                        other: ty,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-                let matched = self.join(
-                    &outcomes
-                        .iter()
-                        .map(|outcome| outcome.matched_ty.clone())
-                        .collect::<Vec<_>>(),
-                );
-                PatternOutcome {
-                    covers_type: outcomes.iter().any(|outcome| outcome.covers_type),
-                    consumes_matched: outcomes.iter().all(|outcome| outcome.consumes_matched),
-                    dpat: DPat::or(
-                        outcomes.into_iter().map(|outcome| outcome.dpat).collect(),
-                        dpat_ty(scrut),
-                    ),
-                    matched_ty: matched,
-                    recorded_ty: None,
-                }
-            }
-        }
-    }
-
-    /// A destructure pattern spelled with an INTERFACE name
-    /// (`MdidAnimal { name }` over an existential scrutinee): the
-    /// interface's declared FIELDS destructure like a class's, each
-    /// typed through the same member instantiation field access uses
-    /// (`member_on_interface`), the head being the existential view at
-    /// the written args - else the args a same-interface scrutinee
-    /// member carries.
-    fn lower_interface_pattern(
-        &mut self,
-        body: &ExprBody,
-        pat: PatId,
-        interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
-        path: &[baml_type::Name],
-        field_pats: &[(baml_type::Name, PatId)],
-        scrut: &Ty,
-    ) -> PatternOutcome {
-        let data = baml_compiler2_hir::item_data::interface_data(self.db, interface);
-        let short = path.last().expect("type paths are never empty");
-        let qtn = self.lower.qualify_definition(
-            baml_compiler2_hir::contributions::Definition::Interface(interface),
-            short,
-        );
-
-        let written_args: Vec<Ty> = self
-            .type_refs
-            .pattern_class_args
-            .get(&pat)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect();
-        let written_pins: Vec<(baml_type::Name, Ty)> = self
-            .type_refs
-            .pattern_assoc_bindings
-            .get(&pat)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|(name, type_ref)| (name.clone(), self.lower_body_annotation(*type_ref)))
-            .collect();
-        // Written positions win; anything unwritten ADOPTS from an
-        // arg-compatible same-interface scrutinee member (the class road's
-        // adoption rule) - so `Source { value }` destructures whichever
-        // realization the scrutinee carries, while a written pin
-        // (`Source<Item = string> { value }`) constrains the head and
-        // types its fields.
-        let existential = scrut_members(scrut)
-            .into_iter()
-            .find_map(|member| match member.kind() {
-                InferTy::Interface(member_qtn, args, pins)
-                    if *member_qtn == qtn
-                        && (written_args.is_empty()
-                            || (written_args.len() == args.len()
-                                // The fail-closed pair: a written arg still
-                                // carrying a variable (an annotation hole)
-                                // adopts nothing rather than materializing
-                                // mid-inference.
-                                && written_args
-                                    .iter()
-                                    .zip(args.iter())
-                                    .all(|(a, b)| self.cached_equivalent(a, b)))) =>
-                {
-                    Some(super::obligations::InterfaceInstantiation {
-                        args: args.to_vec(),
-                        pins: pins.to_vec(),
-                    })
-                }
-                _ => None,
-            });
-        // Else the instantiation the scrutinee's implementors provide: the
-        // one at which every member that implements the interface does so (a
-        // class's impl, a type parameter's bound, another interface that
-        // requires it). Members that implement it at different arguments
-        // leave them undetermined.
-        let adopted = existential.or_else(|| {
-            if !written_args.is_empty() || scrut.has_error() {
-                return None;
-            }
-            let associated: Vec<baml_type::Name> = data
-                .associated_types
-                .iter()
-                .map(|assoc| assoc.name.clone())
-                .collect();
-            let mut provided: Option<super::obligations::InterfaceInstantiation> = None;
-            for member in scrut_members(scrut) {
-                let Some(instantiation) = self.implemented_instantiation(
-                    member,
-                    &qtn,
-                    data.generic_params.len(),
-                    &associated,
-                ) else {
-                    continue;
-                };
-                match &provided {
-                    Some(seen) if *seen != instantiation => return None,
-                    Some(_) => {}
-                    None => provided = Some(instantiation),
-                }
-            }
-            provided
-        });
-        let super::obligations::InterfaceInstantiation { args, pins } = {
-            // Nothing written and nothing to adopt: the interface's generics
-            // are undetermined, and the pattern says so (E0002 at the
-            // pattern) unless the scrutinee's own report already covers it:
-            // its error, or the open classes a `match` refused.
-            if adopted.is_none()
-                && written_args.is_empty()
-                && !scrut.has_error()
-                && !self.open_classes_owned(scrut)
-            {
-                for param in &data.generic_params {
-                    self.report(super::PendingDiag::UninferredPatternTypeParam {
-                        pat,
-                        name: param.name.clone(),
-                    });
-                }
-            }
-            let adopted = adopted.unwrap_or_else(|| super::obligations::InterfaceInstantiation {
-                args: (0..data.generic_params.len())
-                    .map(|_| Ty::error())
-                    .collect(),
-                pins: Vec::new(),
-            });
-            super::obligations::InterfaceInstantiation {
-                args: if written_args.is_empty() {
-                    adopted.args
-                } else {
-                    written_args
-                },
-                pins: if written_pins.is_empty() {
-                    adopted.pins
-                } else {
-                    written_pins
-                },
+            } => self.lower_array_pattern(body, pat, prefix, rest.as_ref(), suffix, scrut),
+            Pattern::Tuple(elements) => self.lower_tuple_pattern(body, pat, elements, scrut),
+            Pattern::Or(alternatives) => {
+                self.lower_or_pattern(body, pat, alternatives, scrut, reaching)
             }
         };
-        // The fields are read through this head, so every declared
-        // associated type is pinned on it: one the written or adopted
-        // instantiation leaves out is undetermined - reported, unless the
-        // scrutinee's own report covers it - and takes the sentinel, so a
-        // field typed by it (`value: Self.Item`) is the sentinel rather than
-        // a projection nothing can reduce.
-        let mut pins = pins;
-        for assoc in &data.associated_types {
-            if pins.iter().any(|(name, _)| *name == assoc.name) {
-                continue;
-            }
-            if !scrut.has_error() && !self.open_classes_owned(scrut) {
-                self.report(super::PendingDiag::UninferredPatternAssociatedType {
-                    pat,
-                    name: assoc.name.clone(),
-                });
-            }
-            pins.push((assoc.name.clone(), Ty::error()));
-        }
-        let head = Ty::intern(InferTy::Interface(
-            qtn.clone(),
-            args.clone().into_boxed_slice(),
-            pins.clone().into_boxed_slice(),
-        ));
-        let target = InferInterface::new(
-            qtn.clone(),
-            args.into_boxed_slice(),
-            pins.into_boxed_slice(),
-        );
-
-        let declared: Vec<baml_type::Name> =
-            data.fields.iter().map(|field| field.name.clone()).collect();
-        let mut field_covers = true;
-        let mut sub_dpats: Vec<Option<DPat>> = vec![None; declared.len()];
-        for (name, field_pat) in field_pats {
-            let field_ty = crate::method_resolution::member_on_interface(
-                self.db,
-                &self.facts,
-                &target,
-                &head,
-                name,
-                true,
-            )
-            .filter(|member| !member.is_method)
-            .map(|member| self.reduced_for_pattern(&member.ty));
-            match field_ty {
-                Some(field_ty) => {
-                    let index = declared.iter().position(|field| field == name);
-                    let outcome = self.lower_pattern(body, *field_pat, &field_ty);
-                    field_covers &= outcome.covers_type;
-                    if let Some(index) = index {
-                        sub_dpats[index] = Some(outcome.dpat);
-                    }
-                }
-                None => {
-                    // Unknown field: S17's diagnostic; sub-bindings still
-                    // record (as Error).
-                    self.lower_pattern(body, *field_pat, &Ty::error());
-                    field_covers = false;
-                }
-            }
-        }
-        let fields: Vec<DPat> = declared
-            .iter()
-            .zip(sub_dpats)
-            .map(|(name, sub)| {
-                sub.unwrap_or_else(|| {
-                    let field_ty = crate::method_resolution::member_on_interface(
-                        self.db,
-                        &self.facts,
-                        &target,
-                        &head,
-                        name,
-                        true,
-                    )
-                    .map(|member| self.reduced_for_pattern(&member.ty))
-                    .unwrap_or_else(Ty::error);
-                    DPat::wildcard(dpat_ty(&field_ty))
-                })
-            })
-            .collect();
-        let head_covers = self.provable_subtype(scrut, &head);
-
-        // The matrix's single-ctor STRUCT VIEW of an existential
-        // (`Ctor::Interface`, rustc's non-enum struct treatment): field
-        // sub-patterns decompose, so refutable field arms COMPOSE to
-        // coverage (`{ active: true }` + `{ active: false }`).
-        let dpat = claim_union_member(
-            scrut,
-            DPat::interface(dpat_ty(&head), fields, dpat_ty(scrut)),
-            |member| matches!(member.kind(), InferTy::Interface(member_qtn, _, _) if *member_qtn == qtn),
-        );
-        PatternOutcome {
-            dpat,
-            // The pattern still records the interface it names, which its
-            // test and field views dispatch through whatever the scrutinee is
-            // (a class whose field links rename, a type parameter).
-            matched_ty: self.narrow_meet(scrut, &head),
-            recorded_ty: Some(head),
-            covers_type: head_covers && field_covers,
-            consumes_matched: field_covers,
-        }
-    }
-
-    /// A type pattern (`let x: T`, literals, enum variants, `null`)
-    /// against the scrutinee. Union scrutinees project onto claimed
-    /// members; claiming requires PROVABLE overlap in either direction
-    /// (the B-633 rule - undecidable rigid-vs-concrete pairs stay
-    /// unclaimed and therefore uncovered).
-    fn type_pattern_outcome(&mut self, pat: PatId, scrut: &Ty, pat_ty: &Ty) -> PatternOutcome {
-        let mut outcome = self.type_pattern_outcome_inner(scrut, pat_ty);
-        // The recorded form is the WRITTEN annotation whenever it is not
-        // error-carrying (error ascriptions already record the written
-        // shape through matched_ty).
-        if !pat_ty.has_error() {
-            outcome.recorded_ty = Some(pat_ty.clone());
-        }
-        if !outcome.covers_type {
-            if self.tuple_type_test_never_matches(scrut, pat_ty) {
-                // Quiet inside an or-pattern alternative (the chain judges
-                // itself; under a silent test the chain is quiet too) and a
-                // rejected rest, reported for a plain test, silent or not.
-                if !self.suppressed(Suppress::OrPattern) && !self.suppressed(Suppress::RestReject) {
-                    self.report(super::PendingDiag::TupleTypeTestNeverMatches {
-                        pat,
-                        scrutinee: scrut.clone(),
-                        tested: pat_ty.clone(),
-                    });
-                }
-            } else {
-                self.check_pattern_type_overlap(pat, scrut, pat_ty);
-            }
-        }
+        self.result
+            .type_of_pat
+            .insert(pat, outcome.recorded().clone());
         outcome
     }
 
-    fn tuple_type_test_never_matches(&mut self, scrut: &Ty, pat_ty: &Ty) -> bool {
-        if !matches!(self.expand_alias_ty(pat_ty).kind(), InferTy::Tuple(_)) {
-            return false;
+    /// Every alternative is tried on the value that reached the whole
+    /// pattern. One that cannot match is just never taken; the pattern is
+    /// dead when none can.
+    fn lower_or_pattern(
+        &mut self,
+        body: &ExprBody,
+        pat: PatId,
+        alternatives: &[PatId],
+        scrut: &Ty,
+        reaching: &Ty,
+    ) -> PatternOutcome {
+        let outcomes: Vec<PatternOutcome> = self.with_suppressed(Suppress::OrPattern, |this| {
+            alternatives
+                .iter()
+                .map(|&alternative| this.lower_pattern_reaching(body, alternative, scrut, reaching))
+                .collect()
+        });
+        let recorded: Vec<Ty> = outcomes.iter().map(|o| o.recorded().clone()).collect();
+        let recorded = self.union_of(&recorded);
+        self.check_pattern_type_overlap(pat, scrut, &recorded);
+
+        // Alternatives bind the same names, which the arm reads as one: their
+        // types must agree.
+        let mut first: rustc_hash::FxHashMap<Name, Ty> = rustc_hash::FxHashMap::default();
+        for &alternative in alternatives {
+            let mut binds = Vec::new();
+            collect_bind_types(self, body, alternative, &mut binds);
+            for (name, ty) in binds {
+                if ty.has_error() || ty.has_infer() {
+                    continue;
+                }
+                let existing = first.entry(name.clone()).or_insert_with(|| ty.clone());
+                if *existing != ty {
+                    let first = existing.clone();
+                    self.report(PendingDiag::OrBindingConflict {
+                        pat,
+                        name,
+                        first,
+                        other: ty,
+                    });
+                }
+            }
         }
-        let expanded = self.expand_alias_ty(scrut);
-        let members = match expanded.kind() {
-            InferTy::Union(members) => members.to_vec(),
-            _ => vec![expanded.clone()],
-        };
-        members
-            .iter()
-            .any(|member| matches!(self.expand_alias_ty(member).kind(), InferTy::Tuple(_)))
-            && self.provably_disjoint(scrut, pat_ty)
+        let matched: Vec<Ty> = outcomes.iter().map(|o| o.matched_ty.clone()).collect();
+        PatternOutcome {
+            matched_ty: self.join(&matched),
+            recorded_ty: None,
+            covers_type: outcomes.iter().any(|outcome| outcome.covers_type),
+            consumes_matched: outcomes.iter().all(|outcome| outcome.consumes_matched),
+            dpat: DPat::Or(outcomes.into_iter().map(|outcome| outcome.dpat).collect()),
+        }
+    }
+
+    /// A pattern that tests for a type: `let x: T`, a literal, an enum
+    /// variant, `null`.
+    fn lower_type_pattern(&mut self, pat: PatId, scrut: &Ty, tested: &Ty) -> PatternOutcome {
+        if tested.has_error() {
+            return PatternOutcome::error(tested.clone());
+        }
+        let covers = self.provable_subtype(scrut, tested);
+        if !covers {
+            if self.tuple_type_test_never_matches(scrut, tested) {
+                // Unlike other dead tests this one is reported in an `is`
+                // that is only a value.
+                if !self.suppressed(Suppress::OrPattern) && !self.suppressed(Suppress::RestReject) {
+                    self.report(PendingDiag::TupleTypeTestNeverMatches {
+                        pat,
+                        scrutinee: scrut.clone(),
+                        tested: tested.clone(),
+                    });
+                }
+            } else {
+                self.check_pattern_type_overlap(pat, scrut, tested);
+            }
+        }
+        PatternOutcome {
+            dpat: if covers {
+                DPat::Wildcard
+            } else {
+                self.type_test_dpat(tested)
+            },
+            matched_ty: self.narrow_meet(scrut, tested),
+            recorded_ty: Some(tested.clone()),
+            covers_type: covers,
+            consumes_matched: true,
+        }
+    }
+
+    /// A test for `ty`: one alternative for each of its members, since
+    /// earlier arms may have covered them one at a time.
+    fn type_test_dpat(&self, ty: &Ty) -> DPat {
+        let tests = self
+            .union_members(ty)
+            .into_iter()
+            .map(|member| DPat::ctor(Ctor::Type(member)))
+            .collect();
+        DPat::Or(tests)
+    }
+
+    fn tuple_type_test_never_matches(&self, scrut: &Ty, tested: &Ty) -> bool {
+        let is_tuple = |ty: &Ty| matches!(ty.kind(), InferTy::Tuple(_));
+        is_tuple(&self.expand_alias_ty(tested))
+            && self.union_members(scrut).iter().any(is_tuple)
+            && self.provably_disjoint(scrut, tested)
     }
 
     /// Whether the dead-pattern rule is quiet here: inside an or-pattern
@@ -1068,450 +662,443 @@ impl<'db> InferenceContext<'db> {
             || self.suppressed(Suppress::RestReject)
     }
 
-    /// The dead-pattern rule: a pattern TYPE provably sharing no value
-    /// with its scrutinee reports like any concrete mismatch. Ground
-    /// pairs the oracle decides by unification; rigid/projection pairs
-    /// ask the reachability oracle, whose `No` is trusted only when it
-    /// can see every variable (the `all_typevars_within` obligation).
-    fn check_pattern_type_overlap(&mut self, pat: PatId, scrut: &Ty, pat_ty: &Ty) {
-        if self.dead_pattern_is_quiet() {
-            return;
-        }
-        if self.provably_disjoint(scrut, pat_ty) {
-            self.report(super::PendingDiag::PatternScrutMismatch {
+    /// Reports a pattern whose type shares no value with the scrutinee.
+    fn check_pattern_type_overlap(&mut self, pat: PatId, scrut: &Ty, tested: &Ty) {
+        if !self.dead_pattern_is_quiet() && self.provably_disjoint(scrut, tested) {
+            self.report(PendingDiag::PatternScrutMismatch {
                 pat,
                 expected: scrut.clone(),
-                found: pat_ty.clone(),
+                found: tested.clone(),
             });
         }
     }
 
-    /// Whether a pattern of type `pat_ty` provably shares no value with a
-    /// scrutinee of type `scrut`: the one judgement the dead-arm report and
-    /// a union claim's candidate test read. An erroneous or still-open pair
-    /// is undecidable here, so never provably disjoint.
-    pub(super) fn provably_disjoint(&self, scrut: &Ty, pat_ty: &Ty) -> bool {
-        if pat_ty.has_error() || scrut.has_error() {
+    /// Whether `a` and `b` provably share no value. Nothing is known of a
+    /// type that has an error or is still open.
+    pub(super) fn provably_disjoint(&self, a: &Ty, b: &Ty) -> bool {
+        if a.has_error() || b.has_error() {
             return false;
         }
-        let (Ok(pat_closed), Ok(scrut_closed)) = (
-            baml_type::interned::ClosedTy::try_from(pat_ty),
-            baml_type::interned::ClosedTy::try_from(scrut),
-        ) else {
+        let (Ok(a_closed), Ok(b_closed)) = (ClosedTy::try_from(a), ClosedTy::try_from(b)) else {
             return false;
         };
-        let pat_plain = pat_closed.to_plain();
-        let scrut_plain = scrut_closed.to_plain();
-        // The overlap oracle's `No` rejects on every shape (invariant
-        // container elements, disjoint concretes), trusted only when it
+        let (a_plain, b_plain) = (a_closed.to_plain(), b_closed.to_plain());
+        // The oracle decides by unification, so its `No` counts only when it
         // can see every variable.
         let vars = self.lower.generic_params();
-        let oracle_no = baml_type::unify::all_typevars_within(&pat_plain, vars)
-            && baml_type::unify::all_typevars_within(&scrut_plain, vars)
-            && self.pattern_overlap_verdict(&pat_plain, &scrut_plain)
-                == baml_type::unify::Overlap::No;
-        // Ground pairs ADDITIONALLY take TIR's bidirectional-subtyping
-        // strictness, against the whole scrutinee or any union member:
-        // the oracle alone answers Yes for any existential pair, but two
-        // same-interface existentials with differing pins share no value
-        // (pins are invariant).
-        let ground = !pat_ty.has_typevar()
-            && !scrut.has_typevar()
-            && !pat_ty.has_projection()
-            && !scrut.has_projection();
-        oracle_no
-            || (ground
-                && !self.pattern_matchable(&pat_plain, &scrut_plain)
-                && !self.pattern_overlaps_scrut_member(&pat_plain, &scrut_plain))
+        let oracle_no = baml_type::unify::all_typevars_within(&b_plain, vars)
+            && baml_type::unify::all_typevars_within(&a_plain, vars)
+            && self.pattern_overlap_verdict(&b_plain, &a_plain) == baml_type::unify::Overlap::No;
+        // A ground pair has one more check, since the oracle answers Yes for
+        // any two interface types: two instantiations of one interface that
+        // differ only in an associated type share no value.
+        let ground = |ty: &Ty| !ty.has_typevar() && !ty.has_projection();
+        oracle_no || (ground(a) && ground(b) && !self.may_overlap(b, a, 8))
     }
 
-    /// Whether an arm with natural type `pat` is *plausible* against a
-    /// scrutinee of type `scrut` - TIR's arm-validity over-approximation.
-    /// Container element positions recurse laxly (a structural pattern's
-    /// element type embeds its sub-patterns); a bare interface head places
-    /// no pin constraint (it destructures any realization); non-container
-    /// pairs use bidirectional subtyping (either direction is a possible
-    /// match - `Dog` matches an `Animal` scrutinee, and vice-versa).
-    fn pattern_matchable(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
-        use baml_type::Ty as P;
-        let pat = self.facts.unfold_alias(pat.clone(), 64);
-        let scrut = self.facts.unfold_alias(scrut.clone(), 64);
-        match (&pat, &scrut) {
-            (P::Never, _) => true,
-            (P::List(a), P::List(b)) => self.pattern_matchable(a, b),
-            (P::Tuple(_), P::Tuple(_)) => {
-                baml_type::normalize::equivalent(&pat, &scrut, &self.facts)
-            }
+    /// Whether a value of `a` may also be a value of `b`: some member of one
+    /// may share a value with some member of the other. `fuel` ends the walk
+    /// through a recursive alias, where nothing is ruled out.
+    fn may_overlap(&self, a: &Ty, b: &Ty, fuel: u8) -> bool {
+        if fuel == 0 || a == b {
+            return true;
+        }
+        let b_members = self.union_members(b);
+        self.union_members(a).iter().any(|a| {
+            b_members
+                .iter()
+                .any(|b| self.members_may_overlap(a, b, fuel - 1))
+        })
+    }
+
+    /// [`Self::may_overlap`] for two types that are not unions.
+    fn members_may_overlap(&self, a: &Ty, b: &Ty, fuel: u8) -> bool {
+        match (a.kind(), b.kind()) {
+            (InferTy::Never, _) => true,
+            (InferTy::List(a), InferTy::List(b)) => self.may_overlap(a, b, fuel),
             (
-                P::Map {
-                    key: ka, value: va, ..
+                InferTy::Map {
+                    key: a_key,
+                    value: a_value,
                 },
-                P::Map {
-                    key: kb, value: vb, ..
+                InferTy::Map {
+                    key: b_key,
+                    value: b_value,
                 },
-            ) => self.pattern_matchable(ka, kb) && self.pattern_matchable(va, vb),
-            (
-                P::Interface(pat_qtn, pat_args, pat_assoc),
-                P::Interface(scrut_qtn, scrut_args, _),
-            ) if pat_qtn == scrut_qtn
-                && pat_assoc.is_empty()
-                && (pat_args.is_empty()
-                    || (pat_args.len() == scrut_args.len()
-                        && pat_args.iter().zip(scrut_args.iter()).all(|(a, b)| {
-                            baml_type::normalize::equivalent(a, b, &self.facts)
-                        }))) =>
+            ) => self.may_overlap(a_key, b_key, fuel) && self.may_overlap(a_value, b_value, fuel),
+            (InferTy::Tuple(_), InferTy::Tuple(_)) => self.cached_equivalent(a, b),
+            // A function that accepts more, or returns less, has both types.
+            (InferTy::Function { .. }, InferTy::Function { .. }) => true,
+            // One type may implement two interfaces, and one interface at
+            // two argument lists. At one argument list its associated types
+            // are fixed; a pattern that writes none takes them all.
+            (InferTy::Interface(a_name, a_args, a_pins), InferTy::Interface(b_name, b_args, _))
+                if a_name != b_name
+                    || a_pins.is_empty()
+                    || a_args.len() != b_args.len()
+                    || !a_args
+                        .iter()
+                        .zip(b_args)
+                        .all(|(a, b)| self.cached_equivalent(a, b)) =>
             {
                 true
             }
-            // Two interfaces: one class may implement both, so a value of
-            // one may be a value of the other.
-            (P::Interface(pat_qtn, ..), P::Interface(scrut_qtn, ..)) if pat_qtn != scrut_qtn => {
-                true
-            }
-            _ => {
-                baml_type::normalize::is_subtype(&pat, &scrut, &self.facts)
-                    || baml_type::normalize::is_subtype(&scrut, &pat, &self.facts)
-            }
+            _ => self.provable_subtype(a, b) || self.provable_subtype(b, a),
         }
     }
 
-    /// A match arm is valid if its pattern overlaps ANY member of a
-    /// union/optional scrutinee - the arm matches that member's values
-    /// even when other members don't.
-    fn pattern_overlaps_scrut_member(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
-        let members = self.flatten_union_members(scrut);
-        members.len() > 1
-            && members
-                .iter()
-                .any(|member| self.pattern_matchable(pat, member))
-    }
-
-    fn flatten_union_members(&self, ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        match self.facts.unfold_alias(ty.clone(), 64) {
-            baml_type::Ty::Union(members) => members
-                .iter()
-                .flat_map(|member| self.flatten_union_members(member))
-                .collect(),
-            other => vec![other],
+    /// What a destructure's path names. A type parameter or scoped `type`
+    /// binding at its head shadows every item, so it names none.
+    fn pattern_head(&self, path: &[Name]) -> Option<PatternHead<'db>> {
+        let head = self.lower.path_head(path);
+        if self.scoped_type_param_heads(head, path) {
+            return None;
         }
-    }
-
-    fn type_pattern_outcome_inner(&mut self, scrut: &Ty, pat_ty: &Ty) -> PatternOutcome {
-        if pat_ty.has_error() {
-            // Fail-safe for coverage, but the error stays LOCAL: the
-            // written type is the matched type (`map<!error, int>`
-            // keeps its shape - the replace-with-error discipline,
-            // never poison-to-top).
-            return PatternOutcome {
-                dpat: DPat::wildcard(dpat_ty(scrut)),
-                matched_ty: pat_ty.clone(),
-                recorded_ty: None,
-                covers_type: false,
-                consumes_matched: false,
-            };
-        }
-        let covers = self.provable_subtype(scrut, pat_ty);
-        let dpat = match scrut.kind() {
-            // A union column: the pattern claims the members it provably
-            // overlaps, each as its own branch.
-            InferTy::Union(members) if !covers => {
-                let scrut_plain = dpat_ty(scrut);
-                let mut claims: Vec<DPat> = members
-                    .iter()
-                    .filter_map(|member| {
-                        let inner = if self.provable_subtype(member, pat_ty) {
-                            DPat::wildcard(dpat_ty(member))
-                        } else if self.provable_subtype(pat_ty, member) {
-                            self.dpat_for_type(pat_ty, member)
-                        } else {
-                            return None;
-                        };
-                        Some(DPat::union_member(
-                            dpat_ty(member),
-                            inner,
-                            scrut_plain.clone(),
-                        ))
-                    })
-                    .collect();
-                match claims.len() {
-                    // Nothing provably claimed: possible-but-not-covering.
-                    0 => DPat::type_test(dpat_ty(pat_ty), scrut_plain),
-                    1 => claims.remove(0),
-                    _ => DPat::or(claims, scrut_plain),
+        Some(match self.lower.resolve_type(head, path)? {
+            ResolvedTypeDefinition::Source(definition) => match definition {
+                Definition::Class(class) => PatternHead::Class(DeclRef::Source(class)),
+                Definition::Interface(interface) => {
+                    PatternHead::Interface(DeclRef::Source(interface))
                 }
-            }
-            _ => self.dpat_for_type(pat_ty, scrut),
-        };
-        PatternOutcome {
-            dpat,
-            matched_ty: self.narrow_meet(scrut, pat_ty),
-            recorded_ty: None,
-            covers_type: covers,
-            consumes_matched: true,
-        }
+                Definition::TypeAlias(alias) => PatternHead::Alias(DeclRef::Source(alias)),
+                Definition::Enum(enm) => PatternHead::Enum(DeclRef::Source(enm)),
+                Definition::Function(_) | Definition::Let(_) => {
+                    unreachable!("a type path names a type")
+                }
+            },
+            ResolvedTypeDefinition::Exported(exported) => match exported {
+                ExportedType::Class { qtn, .. } => {
+                    PatternHead::Class(DeclRef::External(mounted_class_loc(self.db, qtn)?))
+                }
+                ExportedType::Interface { qtn, .. } => {
+                    PatternHead::Interface(DeclRef::External(mounted_interface_loc(self.db, qtn)?))
+                }
+                ExportedType::TypeAlias { qtn, .. } => {
+                    PatternHead::Alias(DeclRef::External(mounted_alias_loc(self.db, qtn)?))
+                }
+                ExportedType::Enum { qtn, .. } => {
+                    PatternHead::Enum(DeclRef::External(mounted_enum_loc(self.db, qtn)?))
+                }
+            },
+        })
     }
 
-    /// The coverage-side lowering of a type pattern (TIR's `dpat_for_type`
-    /// five regimes): singletons, finite alphabets, classes, rigid vars,
-    /// and the subtype fallback. Deliberately stricter than arm validity.
-    fn dpat_for_type(&self, pat_ty: &Ty, col: &Ty) -> DPat {
-        let col_plain = dpat_ty(col);
-        let pat_plain = dpat_ty(pat_ty);
-        // The universal coverage rule first: a pattern the whole column
-        // provably fits is a wildcard at this column, whatever its shape
-        // (a same-union pattern must not decompose into per-member
-        // singles that no longer align with UnionMember ctors).
-        if self.provable_subtype(col, pat_ty) {
-            return DPat::wildcard(col_plain);
-        }
-        match pat_ty.kind() {
-            InferTy::Bool => DPat::or(
-                [true, false]
-                    .into_iter()
-                    .map(|value| {
-                        DPat::type_test(
-                            baml_type::Ty::Literal(
-                                baml_base::Literal::Bool(value),
-                                Freshness::Regular,
-                            ),
-                            col_plain.clone(),
-                        )
-                    })
-                    .collect(),
-                col_plain,
-            ),
-            InferTy::Enum(qtn) => {
-                let variants = self.facts.enum_variants(qtn).unwrap_or_default();
-                DPat::or(
-                    variants
-                        .into_iter()
-                        .map(|variant| {
-                            DPat::type_test(
-                                baml_type::Ty::EnumVariant(qtn.clone(), variant),
-                                col_plain.clone(),
-                            )
-                        })
-                        .collect(),
-                    col_plain,
-                )
-            }
-            InferTy::Union(members) => DPat::or(
-                members
-                    .iter()
-                    .map(|member| self.dpat_for_type(member, col))
-                    .collect(),
-                col_plain,
-            ),
-            InferTy::Class(qtn, args) => {
-                let fields = self.class_pattern_field_types(qtn, args);
-                DPat::class_inst(
-                    qtn.clone(),
-                    args.iter().map(dpat_ty).collect(),
-                    fields
-                        .iter()
-                        .map(|field_ty| DPat::wildcard(dpat_ty(field_ty)))
-                        .collect(),
-                    pat_plain,
-                )
-            }
-            // Everything else the column does not provably fit is
-            // possible-but-not-covering. A rigid variable covers only a
-            // column of the SAME variable, which the rule above already
-            // took (never a blanket claim - the B-633 rule).
-            _ => DPat::type_test(pat_plain, col_plain),
-        }
-    }
-
-    /// Class destructure. Generic args: written turbofish wins; otherwise
-    /// ADOPTED from the scrutinee when exactly one same-class member
-    /// determines them (B-919 - the adoption TIR implemented only for
-    /// interface heads); a generic class with neither is Error (S17's
-    /// must-specify diagnostic).
-    fn lower_class_pattern(
-        &mut self,
-        body: &ExprBody,
-        pat: PatId,
-        class_path: &[baml_type::Name],
-        field_pats: &[(baml_type::Name, PatId)],
-        scrut: &Ty,
-    ) -> PatternOutcome {
-        // Under an ERRORED scrutinee the whole destructure is tainted:
-        // fields lower against the sentinel (their bindings type error,
-        // so uses do not cascade) and nothing reports.
-        if scrut.has_error() {
-            for &(_, field_pat) in field_pats {
-                self.lower_pattern(body, field_pat, &Ty::error());
-            }
-            return PatternOutcome {
-                dpat: DPat::wildcard(dpat_ty(scrut)),
-                matched_ty: Ty::error(),
-                recorded_ty: None,
-                covers_type: false,
-                consumes_matched: false,
-            };
-        }
-        // A type parameter or scoped `type` binding at the head shadows
-        // every item (as for a type pattern): no class is named.
-        let head = self.lower.path_head(class_path);
-        let definition = (!self.scoped_type_param_heads(head, class_path))
-            .then(|| self.lower.resolve_type_definition(head, class_path))
-            .flatten();
-        // Destructure spelled with an INTERFACE name: the existential's
-        // declared FIELDS destructure like a class's.
-        if let Some(baml_compiler2_hir::contributions::Definition::Interface(interface)) =
-            definition
-        {
-            return self
-                .lower_interface_pattern(body, pat, interface, class_path, field_pats, scrut);
-        }
-        let Some(baml_compiler2_hir::contributions::Definition::Class(class)) = definition else {
-            // The destructured name resolves nowhere (or to a non-class):
-            // E0002 at the pattern, as for a type pattern; fields lower
-            // against the sentinel.
-            if definition.is_none() {
-                self.report(super::PendingDiag::UnresolvedPatternName {
-                    pat,
-                    name: baml_type::Name::new(
-                        class_path
-                            .iter()
-                            .map(baml_type::Name::as_str)
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    ),
-                    suggestions: self.lower.type_suggestions(class_path),
-                });
-            }
-            for &(_, field_pat) in field_pats {
-                self.lower_pattern(body, field_pat, &Ty::error());
-            }
-            return PatternOutcome {
-                dpat: DPat::wildcard(dpat_ty(scrut)),
-                matched_ty: Ty::error(),
-                recorded_ty: None,
-                covers_type: false,
-                consumes_matched: false,
-            };
-        };
-        let qtn = crate::lower::class_qualified_name(self.db, class);
-        let generic_count = crate::lower::class_generic_frame(self.db, class).len();
-        // A generic class destructure must WRITE its type arguments (the
-        // ratified rule; inference from the scrutinee is not offered).
-        if generic_count > 0 && !self.type_refs.pattern_class_args.contains_key(&pat) {
-            self.report(super::PendingDiag::GenericDestructureNoArgs {
-                pat,
-                class_name: qtn.name().clone(),
-            });
-        }
-
-        let written: Vec<Ty> = self
+    /// The type arguments written on a destructure; empty when there are
+    /// none.
+    fn written_pattern_args(&mut self, pat: PatId) -> Vec<Ty> {
+        let written = self
             .type_refs
             .pattern_class_args
             .get(&pat)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        written
             .iter()
             .map(|&type_ref| self.lower_body_annotation(type_ref))
-            .collect();
-        let args: Vec<Ty> = if !written.is_empty() || generic_count == 0 {
-            written
+            .collect()
+    }
+
+    /// `Head { field: pattern, .. }` for a class or an interface.
+    fn lower_class_pattern(
+        &mut self,
+        body: &ExprBody,
+        pat: PatId,
+        path: &[Name],
+        field_pats: &[FieldPat],
+        scrut: &Ty,
+    ) -> PatternOutcome {
+        let head = if scrut.has_error() {
+            None
         } else {
-            // Adoption: same-class scrutinee members that pin the args.
-            let candidates: Vec<&Ty> = scrut_members(scrut)
-                .into_iter()
-                .filter(|member| {
-                    matches!(member.kind(), InferTy::Class(member_qtn, _) if *member_qtn == qtn)
-                })
-                .collect();
-            match candidates.as_slice() {
-                [only] => match only.kind() {
-                    InferTy::Class(_, args) => args.to_vec(),
-                    _ => Vec::new(),
-                },
-                // None or ambiguous: Error args (S17's diagnostic).
-                _ => (0..generic_count).map(|_| Ty::error()).collect(),
+            self.class_pattern_head(pat, path, scrut)
+        };
+        let Some((name, head)) = head else {
+            for field in field_pats {
+                self.lower_pattern(body, field.pat, &Ty::error());
             }
+            return PatternOutcome::error(Ty::error());
         };
 
-        let head = crate::lower::class_ty(self.lang(), qtn.clone(), args.clone());
-        let declared = crate::lower::class_field_types(self.db, class);
-        let mut field_covers = true;
-        let mut sub_dpats: Vec<Option<DPat>> = vec![None; declared.len()];
-        for (name, field_pat) in field_pats {
-            let index = declared.iter().position(|(field, _)| field == name);
-            match index {
-                Some(index) => {
-                    let field_ty = self
-                        .pattern_field_ty(&crate::impls::interned_ty(&declared[index].1), &args);
-                    let outcome = self.lower_pattern(body, *field_pat, &field_ty);
-                    field_covers &= outcome.covers_type;
-                    sub_dpats[index] = Some(outcome.dpat);
-                }
-                None => {
-                    // Unknown field (E0007); sub-bindings still record
-                    // (as Error).
-                    self.report(super::PendingDiag::UnknownPatternField {
-                        pat,
-                        class_name: qtn.clone(),
-                        field_name: name.clone(),
-                        declared: declared.iter().map(|(field, _)| field.clone()).collect(),
-                    });
-                    self.lower_pattern(body, *field_pat, &Ty::error());
-                }
+        let declared = self.fields(&head);
+        let mut fields = vec![DPat::Wildcard; declared.len()];
+        let mut fields_cover = true;
+        for FieldPat {
+            field: field_name,
+            pat: field_pat,
+            ..
+        } in field_pats
+        {
+            if let Some(index) = declared.iter().position(|(field, _)| field == field_name) {
+                let outcome = self.lower_pattern(body, *field_pat, &declared[index].1);
+                fields_cover &= outcome.covers_type;
+                fields[index] = outcome.dpat;
+            } else {
+                self.report_error(
+                    pat,
+                    TirTypeError::UnknownClassPatternField {
+                        class_name: name.clone(),
+                        field_name: field_name.clone(),
+                        suggestions: crate::diagnostics::similar_name_suggestions(
+                            field_name,
+                            declared.iter().map(|(field, _)| field),
+                        ),
+                    },
+                );
+                self.lower_pattern(body, *field_pat, &Ty::error());
             }
         }
-        let fields: Vec<DPat> = declared
-            .iter()
-            .zip(sub_dpats)
-            .map(|((_, field_ty), sub)| {
-                sub.unwrap_or_else(|| {
-                    DPat::wildcard(dpat_ty(
-                        &self.pattern_field_ty(&crate::impls::interned_ty(field_ty), &args),
-                    ))
-                })
-            })
-            .collect();
         let head_covers = self.provable_subtype(scrut, &head);
-
-        // Same class AND agreeing instantiation: against `Box<int> |
-        // Box<string>`, `Box<int> { .. }` claims exactly the `Box<int>`
-        // member, so per-instantiation arms compose to full coverage - the
-        // member attribution bare type patterns already get. Without written
-        // or adopted args the name alone decides (a multi-instantiation
-        // scrutinee then stays unclaimed).
-        let class_dpat = DPat::class_inst(
-            qtn.clone(),
-            args.iter().map(dpat_ty).collect(),
-            fields,
-            dpat_ty(&head),
-        );
-        let dpat = claim_union_member(scrut, class_dpat, |member| match member.kind() {
-            InferTy::Class(member_qtn, member_args) => {
-                *member_qtn == qtn
-                    && (args.is_empty()
-                        || (member_args.len() == args.len()
-                            && member_args
-                                .iter()
-                                .zip(args.iter())
-                                .all(|(member_arg, arg)| {
-                                    crate::impls::eq_admitted(member_arg, arg, &self.facts)
-                                })))
+        if !head_covers {
+            self.check_pattern_type_overlap(pat, scrut, &head);
+        }
+        let covers_type = head_covers && fields_cover;
+        let (ctor, recorded_ty) = match head.kind() {
+            // The pattern records the interface it names, which its test and
+            // field reads dispatch through whatever the scrutinee is (a class
+            // whose field links rename, a type parameter).
+            InferTy::Interface(..) => (Ctor::Interface(head.clone()), Some(head.clone())),
+            // Arguments that are errors have their own report. The match is
+            // judged as if they were right, where there is one way to be.
+            InferTy::Class(class, _) => {
+                let sole = head
+                    .has_error()
+                    .then(|| self.sole_member_of_class(scrut, class));
+                let class = sole.flatten().unwrap_or_else(|| head.clone());
+                (Ctor::Class(class), None)
             }
-            _ => false,
-        });
+            // A builtin class that is another type's name (`Array<T>`).
+            _ => (Ctor::Type(head.clone()), None),
+        };
         PatternOutcome {
-            dpat,
+            dpat: DPat::Ctor(ctor, fields),
             matched_ty: self.narrow_meet(scrut, &head),
-            recorded_ty: None,
-            covers_type: head_covers && field_covers,
-            // The head is fully consumed only when every field sub-pattern
-            // is irrefutable for its field type.
-            consumes_matched: field_covers,
+            recorded_ty,
+            covers_type,
+            consumes_matched: fields_cover,
         }
     }
 
-    /// Tuple destructuring tests shape and slot values, preserving every
-    /// possible carried instantiation. Open holders may contain tuples of
-    /// any slot types; their bindings start at `unknown`.
+    /// The type at the head of a class pattern, with the name it goes by. A
+    /// head that names none has been reported.
+    fn class_pattern_head(
+        &mut self,
+        pat: PatId,
+        path: &[Name],
+        scrut: &Ty,
+    ) -> Option<(DeclName, Ty)> {
+        let Some(definition) = self.pattern_head(path) else {
+            let segments: Vec<&str> = path.iter().map(Name::as_str).collect();
+            self.report_error(
+                pat,
+                TirTypeError::UnresolvedType {
+                    name: Name::new(segments.join(".")),
+                    suggestions: self.lower.type_suggestions(path),
+                },
+            );
+            return None;
+        };
+        Some(match definition {
+            PatternHead::Class(class) => {
+                let name = layout::class_head(self.db, class);
+                let args = self.class_pattern_args(pat, class, &name, scrut);
+                let head = crate::lower::class_ty(self.lang(), name.clone(), args);
+                (name, head)
+            }
+            PatternHead::Interface(interface) => {
+                let name = layout::interface_head(self.db, interface);
+                let head = self.interface_pattern_head(pat, interface, &name, scrut);
+                (name, head)
+            }
+            PatternHead::Alias(alias) => {
+                let name = layout::alias_head(self.db, alias);
+                let head = self.aliased_head(pat, alias, &name)?;
+                (name, head)
+            }
+            PatternHead::Enum(enm) => {
+                let name = layout::enum_head(self.db, enm);
+                (name.clone(), Ty::intern(InferTy::Enum(name)))
+            }
+        })
+    }
+
+    /// The type that an alias at the head of a class pattern stands for.
+    fn aliased_head(&mut self, pat: PatId, alias: AliasRef<'db>, name: &DeclName) -> Option<Ty> {
+        let args = self.written_pattern_args(pat);
+        let generic = !layout::alias_generic_params(self.db, alias).is_empty();
+        if generic && args.is_empty() {
+            self.report_error(
+                pat,
+                TirTypeError::GenericClassDestructureRequiresTypeArgs {
+                    class_name: name.name().clone(),
+                },
+            );
+            return None;
+        }
+        let written = if generic {
+            InferTy::GenericTypeAlias(name.clone(), args.into())
+        } else {
+            InferTy::TypeAlias(name.clone())
+        };
+        Some(self.expand_alias_ty(&Ty::intern(written)))
+    }
+
+    /// The one member of `scrut` that is an instance of `class`.
+    fn sole_member_of_class(&self, scrut: &Ty, class: &DeclName) -> Option<Ty> {
+        let mut held = self.union_members(scrut);
+        held.retain(|member| matches!(member.kind(), InferTy::Class(name, _) if name == class));
+        held.pop().filter(|_| held.is_empty())
+    }
+
+    /// A class destructure's type arguments. A generic class must write them;
+    /// after that report, the scrutinee's own stand in where one member of it
+    /// is the class.
+    fn class_pattern_args(
+        &mut self,
+        pat: PatId,
+        class: ClassRef<'db>,
+        name: &DeclName,
+        scrut: &Ty,
+    ) -> Vec<Ty> {
+        let generic_count = layout::class_generic_params(self.db, class).len();
+        if generic_count > 0 && !self.type_refs.pattern_class_args.contains_key(&pat) {
+            self.report_error(
+                pat,
+                TirTypeError::GenericClassDestructureRequiresTypeArgs {
+                    class_name: name.name().clone(),
+                },
+            );
+        }
+        let written = self.written_pattern_args(pat);
+        if !written.is_empty() || generic_count == 0 {
+            return written;
+        }
+        match self
+            .sole_member_of_class(scrut, name)
+            .as_ref()
+            .map(Ty::kind)
+        {
+            Some(InferTy::Class(_, args)) => args.to_vec(),
+            _ => vec![Ty::error(); generic_count],
+        }
+    }
+
+    /// The interface type an interface destructure tests for: what it writes,
+    /// and for what it leaves out, what the scrutinee determines. Every
+    /// associated type is pinned, so that a field typed by one
+    /// (`value: Self.Item`) has a type; one that nothing determines is
+    /// reported and becomes an error.
+    fn interface_pattern_head(
+        &mut self,
+        pat: PatId,
+        interface: InterfaceRef<'db>,
+        name: &DeclName,
+        scrut: &Ty,
+    ) -> Ty {
+        let declared = layout::interface_assoc_decls(self.db, interface);
+        let written_args = self.written_pattern_args(pat);
+        let written_pins = self
+            .type_refs
+            .pattern_assoc_bindings
+            .get(&pat)
+            .cloned()
+            .unwrap_or_default();
+        let written_pins: Vec<(Name, Ty)> = written_pins
+            .iter()
+            .map(|(name, type_ref)| (name.clone(), self.lower_body_annotation(*type_ref)))
+            .collect();
+
+        // A member of the scrutinee that is the interface itself, at the
+        // written arguments if there are any.
+        let members = self.union_members(scrut);
+        let existential = members.iter().find_map(|member| match member.kind() {
+            InferTy::Interface(member_name, args, pins)
+                if member_name == name
+                    && (written_args.is_empty()
+                        || (written_args.len() == args.len()
+                            && written_args
+                                .iter()
+                                .zip(args)
+                                .all(|(a, b)| self.cached_equivalent(a, b)))) =>
+            {
+                Some(InterfaceInstantiation {
+                    args: args.to_vec(),
+                    pins: pins.to_vec(),
+                })
+            }
+            _ => None,
+        });
+        // Else the one instantiation at which every member that implements
+        // the interface does so.
+        let determined = existential.or_else(|| {
+            if !written_args.is_empty() {
+                return None;
+            }
+            let associated: Vec<Name> = declared
+                .members
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
+            let mut provided = None;
+            for member in &members {
+                let Some(instantiation) = self.implemented_instantiation(
+                    member,
+                    name,
+                    declared.params.len(),
+                    &associated,
+                ) else {
+                    continue;
+                };
+                if *provided.get_or_insert_with(|| instantiation.clone()) != instantiation {
+                    return None;
+                }
+            }
+            provided
+        });
+
+        // The scrutinee's own report covers what an open class of it leaves
+        // undetermined.
+        let quiet = self.open_classes_owned(scrut);
+        let (mut args, mut pins) = match determined {
+            Some(determined) => (determined.args, determined.pins),
+            None => {
+                if written_args.is_empty() && !quiet {
+                    for param in &declared.params {
+                        self.report_error(
+                            pat,
+                            TirTypeError::CannotInferTypeParameter {
+                                name: param.name().clone(),
+                            },
+                        );
+                    }
+                }
+                (vec![Ty::error(); declared.params.len()], Vec::new())
+            }
+        };
+        if !written_args.is_empty() {
+            args = written_args;
+        }
+        if !written_pins.is_empty() {
+            pins = written_pins;
+        }
+        for (assoc, _) in &declared.members {
+            if pins.iter().any(|(name, _)| name == assoc) {
+                continue;
+            }
+            if !quiet {
+                self.report_error(
+                    pat,
+                    TirTypeError::CannotInferAssociatedType {
+                        name: assoc.clone(),
+                    },
+                );
+            }
+            pins.push((assoc.clone(), Ty::error()));
+        }
+        Ty::intern(InferTy::Interface(name.clone(), args.into(), pins.into()))
+    }
+
+    /// `(a, b)`: tests the arity and each slot, whatever tuple type the value
+    /// has. In a type that may hold any tuple, the slots are `unknown`.
     fn lower_tuple_pattern(
         &mut self,
         body: &ExprBody,
@@ -1521,129 +1108,99 @@ impl<'db> InferenceContext<'db> {
     ) -> PatternOutcome {
         let arity = elements.len();
         let structure = self.structurally_resolve(scrut);
-        let tuple_slots = |ty: &Ty| match ty.kind() {
-            InferTy::Tuple(slots) if slots.len() == arity => Some(slots.to_vec()),
-            // The bottom type is every tuple: the pattern covers it and
-            // binds nothing that exists.
-            InferTy::Never => Some(vec![Ty::never(); arity]),
-            _ if tuple_pattern_is_open(ty) => Some(vec![Ty::intern(InferTy::Unknown); arity]),
-            _ => None,
-        };
-        if let Some(slots) = tuple_slots(&structure) {
-            let mut outcome = self.lower_tuple_elements(body, elements, &slots, &structure);
-            if tuple_pattern_is_open(&structure) {
-                // Even irrefutable slot patterns do not consume an open
-                // holder: it can also contain non-tuples or other arities.
-                outcome.covers_type = false;
-                outcome.consumes_matched = false;
-            }
-            return outcome;
-        }
-        if let InferTy::Union(members) = structure.kind() {
-            let members: Vec<Ty> = members
-                .iter()
-                .map(|member| self.structurally_resolve(member))
-                .collect();
-            let mut claimed: Vec<(Ty, Vec<Ty>)> = Vec::new();
-            for member in &members {
-                if let Some(slots) = tuple_slots(member)
-                    && self.pattern_fits(body, pat, member)
-                {
-                    claimed.push((member.clone(), slots));
+        let of_union = matches!(structure.kind(), InferTy::Union(_));
+        // The members that may hold such a tuple, with the types of its slots.
+        let mut claimed: Vec<(Ty, Vec<Ty>)> = Vec::new();
+        for member in self.union_members(&structure) {
+            let slots = match member.kind() {
+                InferTy::Tuple(slots) if slots.len() == arity => slots.to_vec(),
+                InferTy::Never => vec![Ty::never(); arity],
+                _ if holds_any_shape(&member) => {
+                    vec![Ty::intern(InferTy::Unknown); arity]
                 }
-            }
-            if !claimed.is_empty() {
-                let scrut_plain = dpat_ty(scrut);
-                let mut alts = Vec::new();
-                let mut matched = Vec::new();
-                let mut consumes = true;
-                let single = claimed.len() == 1;
-                for (member, slots) in &claimed {
-                    let outcome = if single {
-                        self.lower_tuple_elements(body, elements, slots, member)
-                    } else {
-                        self.with_suppressed(Suppress::OrPattern, |this| {
-                            this.lower_tuple_elements(body, elements, slots, member)
-                        })
-                    };
-                    consumes &= outcome.consumes_matched && !tuple_pattern_is_open(member);
-                    matched.push(outcome.matched_ty);
-                    alts.push(DPat::union_member(
-                        dpat_ty(member),
-                        outcome.dpat,
-                        scrut_plain.clone(),
-                    ));
-                }
-                if !single {
-                    let joined: Vec<Ty> = (0..arity)
-                        .map(|i| {
-                            let at_i: Vec<Ty> =
-                                claimed.iter().map(|(_, slots)| slots[i].clone()).collect();
-                            self.union_of(&at_i)
-                        })
-                        .collect();
-                    let joined_ty = Ty::tuple(joined.clone());
-                    self.lower_tuple_elements(body, elements, &joined, &joined_ty);
-                }
-                let dpat = if single {
-                    alts.pop().expect("one claim")
-                } else {
-                    DPat::or(alts, scrut_plain)
-                };
-                return PatternOutcome {
-                    dpat,
-                    matched_ty: self.union_of(&matched),
-                    recorded_ty: None,
-                    covers_type: false,
-                    consumes_matched: consumes,
-                };
+                _ => continue,
+            };
+            if !of_union || self.pattern_fits(body, pat, &member) {
+                claimed.push((member, slots));
             }
         }
-        let error_slots = vec![Ty::error(); arity];
-        self.with_suppressed(Suppress::OrPattern, |this| {
-            this.lower_tuple_elements(body, elements, &error_slots, &Ty::error());
-        });
-        if !self.dead_pattern_is_quiet() && !structure.has_error() && !structure.has_infer() {
-            self.report(super::PendingDiag::PatternScrutMismatch {
-                pat,
-                expected: scrut.clone(),
-                found: Ty::tuple(vec![Ty::intern(InferTy::Unknown); arity]),
+        if claimed.is_empty() {
+            self.with_suppressed(Suppress::OrPattern, |this| {
+                this.lower_tuple_elements(body, elements, &vec![Ty::error(); arity]);
             });
+            if !self.dead_pattern_is_quiet() && !structure.has_error() && !structure.has_infer() {
+                self.report(PendingDiag::PatternScrutMismatch {
+                    pat,
+                    expected: scrut.clone(),
+                    found: Ty::tuple(vec![Ty::intern(InferTy::Unknown); arity]),
+                });
+            }
+            return PatternOutcome::error(Ty::error());
+        }
+
+        let single = claimed.len() == 1;
+        let mut dpats = Vec::new();
+        let mut consumes = true;
+        for (member, slots) in &claimed {
+            let (fields, covers) = if single {
+                self.lower_tuple_elements(body, elements, slots)
+            } else {
+                self.with_suppressed(Suppress::OrPattern, |this| {
+                    this.lower_tuple_elements(body, elements, slots)
+                })
+            };
+            // An open member also holds what is no such tuple.
+            consumes &= covers && !holds_any_shape(member);
+            let tuple = DPat::Ctor(Ctor::Tuple(arity), fields);
+            dpats.push(DPat::Ctor(Ctor::Member(member.clone()), vec![tuple]));
+        }
+        if !single {
+            // The bindings hold what they do in any of the members.
+            let slots: Vec<Ty> = (0..arity)
+                .map(|slot| {
+                    let types: Vec<Ty> = claimed.iter().map(|(_, s)| s[slot].clone()).collect();
+                    self.union_of(&types)
+                })
+                .collect();
+            self.lower_tuple_elements(body, elements, &slots);
         }
         PatternOutcome {
-            dpat: DPat::wildcard(dpat_ty(scrut)),
-            matched_ty: Ty::error(),
+            dpat: DPat::Or(dpats),
+            matched_ty: if of_union {
+                let members: Vec<Ty> = claimed.into_iter().map(|(member, _)| member).collect();
+                self.union_of(&members)
+            } else {
+                structure
+            },
             recorded_ty: None,
-            covers_type: false,
-            consumes_matched: false,
+            covers_type: consumes && !of_union,
+            consumes_matched: consumes,
         }
     }
 
+    /// Lowers a tuple pattern's elements against `slots`; also whether every
+    /// one of them is irrefutable there.
     fn lower_tuple_elements(
         &mut self,
         body: &ExprBody,
         elements: &[PatId],
         slots: &[Ty],
-        tuple_ty: &Ty,
-    ) -> PatternOutcome {
-        let outcomes: Vec<PatternOutcome> = elements
+    ) -> (Vec<DPat>, bool) {
+        let mut covers = true;
+        let fields = elements
             .iter()
             .zip(slots)
-            .map(|(&sub, slot)| self.lower_pattern(body, sub, slot))
+            .map(|(&element, slot)| {
+                let outcome = self.lower_pattern(body, element, slot);
+                covers &= outcome.covers_type;
+                outcome.dpat
+            })
             .collect();
-        let covers = outcomes.iter().all(|outcome| outcome.covers_type);
-        PatternOutcome {
-            dpat: DPat::tuple(
-                outcomes.into_iter().map(|outcome| outcome.dpat).collect(),
-                dpat_ty(tuple_ty),
-            ),
-            matched_ty: tuple_ty.clone(),
-            recorded_ty: None,
-            covers_type: covers,
-            consumes_matched: covers,
-        }
+        (fields, covers)
     }
 
+    /// `[a, ..rest, z]`: tests the length and each element, whatever list
+    /// type the value has.
     fn lower_array_pattern(
         &mut self,
         body: &ExprBody,
@@ -1661,70 +1218,49 @@ impl<'db> InferenceContext<'db> {
             .map(|type_ref| self.lower_body_annotation(type_ref));
         let effective = match &ascribed {
             Some(ascribed) if !ascribed.has_error() => {
-                // A written ascription that provably shares no value with
-                // the scrutinee (a non-list, or a disjoint list) is the
-                // same dead-pattern mismatch a type pattern gets.
                 self.check_pattern_type_overlap(pat, scrut, ascribed);
                 self.narrow_meet(scrut, ascribed)
             }
             _ => scrut.clone(),
         };
-        // The element extraction below is a STRUCTURE demand - r-a's
-        // `infer_slice_pat` structurally resolves the expected type
-        // before the Array/Slice match, so an ascription naming a weak
-        // alias (or a reducible projection, or a bounded var) answers
-        // as its structure.
         let effective = self.structurally_resolve(&effective);
-        // The lists the pattern can match are the list-holding members of
-        // the scrutinee: a list type holds lists of its own element, and a
-        // member whose values may be lists of ANY element (`unknown`, an
-        // interface existential, a type parameter) holds lists no one list
-        // type describes - generics are invariant, so an `int[]` is never an
-        // `unknown[]`. Among several holders the pattern claims the ones its
-        // own demands (ascriptions, nested structural shapes) fit, B-633's
-        // provable-overlap conservatism: "cannot tell" keeps the member. A
-        // pattern no holder fits is dead, and its sub-patterns report that
-        // against every holder's elements.
-        let scrut_structure = self.structurally_resolve(scrut);
         let erroneous = effective.has_error();
-        let mut holders: Vec<(Ty, ListHolding)> = Vec::new();
-        let mut scrutinee_is_lists = !erroneous;
-        for member in scrut_members(&effective) {
-            scrutinee_is_lists &= self.collect_list_holders(member, &mut Vec::new(), &mut holders);
-        }
-        let holder_count = holders.len();
-        let claimed: Vec<(Ty, ListHolding)> = if holders.len() > 1 {
-            let mut fitting = Vec::new();
-            for (member, holding) in &holders {
-                let fits = match holding {
-                    ListHolding::Elements(_) => self.pattern_fits(body, pat, member),
-                    ListHolding::AnyElements => true,
-                };
-                if fits {
-                    fitting.push((member.clone(), holding.clone()));
-                }
+        // The members of the scrutinee whose values may be lists. Generics
+        // are invariant, so an `int[]` is never an `unknown[]`, and no one
+        // list type describes the lists that `unknown`, an interface or a
+        // type parameter may hold.
+        let mut only_lists = !erroneous;
+        let mut holders: Vec<(Ty, Ty)> = Vec::new();
+        for member in self.union_members(&effective) {
+            only_lists &= matches!(member.kind(), InferTy::List(_));
+            if let Some(element) = list_element(&member) {
+                holders.push((member, element));
             }
-            if fitting.is_empty() { holders } else { fitting }
-        } else {
-            holders
-        };
+        }
+        // Among several, the pattern claims those its ascriptions and nested
+        // shapes may fit. One that fits none is dead, and its sub-patterns
+        // report that against the elements of them all.
+        let holder_count = holders.len();
+        let mut claimed = holders.clone();
+        if holder_count > 1 {
+            claimed.retain(|(member, _)| self.pattern_fits(body, pat, member));
+            if claimed.is_empty() {
+                claimed = holders;
+            }
+        }
         let element = if erroneous {
             // The scrutinee's own error was reported; its elements are
             // that error too, never a type of their own.
             Ty::error()
         } else if claimed.is_empty() {
-            // A scrutinee that holds no list: the pattern is dead. It is
-            // reported where a type pattern's dead arm is - not from a
-            // silent probe (`is` written as a value, an or-alternative, a
-            // rejected rest), and not against `never`, which no arm matches
-            // - and a written ascription made the report above. Reported,
-            // the elements are the sentinel; unreported, they are what a
-            // dead binding holds, nothing.
+            // No value of the scrutinee is a list: the pattern is dead. A
+            // written ascription made the report above, and no arm matches a
+            // `never`. Unreported, a binding holds what nothing gives it.
             let reported = ascribed.is_none()
                 && !self.dead_pattern_is_quiet()
                 && !matches!(effective.kind(), InferTy::Never);
             if reported {
-                self.report(super::PendingDiag::ListPatternNeverMatches {
+                self.report(PendingDiag::ListPatternNeverMatches {
                     pat,
                     scrutinee: scrut.clone(),
                 });
@@ -1732,35 +1268,16 @@ impl<'db> InferenceContext<'db> {
             } else {
                 Ty::never()
             }
-        } else if claimed
-            .iter()
-            .any(|(_, holding)| matches!(holding, ListHolding::AnyElements))
-        {
-            Ty::intern(InferTy::Unknown)
         } else {
-            let elements: Vec<Ty> = claimed
-                .iter()
-                .filter_map(|(_, holding)| match holding {
-                    ListHolding::Elements(element) => Some(element.clone()),
-                    ListHolding::AnyElements => None,
-                })
-                .collect();
+            let elements: Vec<Ty> = claimed.iter().map(|(_, e)| e.clone()).collect();
             self.union_of(&elements)
         };
-        // What the pattern matches - the claimed holders - is what its test
-        // decides at run time: membership in that union where every claimed
-        // holder is a list type, the list head alone where one holds lists of
-        // any element.
         let matched_ty = if claimed.is_empty() {
-            effective.clone()
+            effective
         } else {
             let members: Vec<Ty> = claimed.iter().map(|(member, _)| member.clone()).collect();
             self.union_of(&members)
         };
-        let claims_only_lists = !claimed.is_empty()
-            && claimed
-                .iter()
-                .all(|(_, holding)| matches!(holding, ListHolding::Elements(_)));
         let mut sub_dpats = Vec::new();
         for &sub in prefix {
             sub_dpats.push(self.lower_pattern(body, sub, &element).dpat);
@@ -1768,19 +1285,13 @@ impl<'db> InferenceContext<'db> {
         if let Some(rest) = rest
             && let Some(rest_pat) = rest.pat
         {
-            // The rest slot carries a BINDING (`..let name`, optionally
-            // ascribed: the chain may END in a type ascription) or the
-            // wildcard (`.._` ignores the middle). Structural sub-patterns
-            // have no sliced-middle semantics (E0001's rest-sub-pattern
-            // rule) - including a bind CHAIN whose tail is structural.
+            // The rest binds the sliced middle, a list of the element, so it
+            // must be a binding. A rejected one still lowers, to record its
+            // bindings, without further reports.
             let shape_ok = rest_pattern_shape_ok(body, rest_pat);
             if !shape_ok && !self.suppressed(Suppress::RestReject) {
-                self.report(super::PendingDiag::RestNotBinding { pat: rest_pat });
+                self.report_error(rest_pat, TirTypeError::RestSubPatternNotBinding);
             }
-            // The rest binds the sliced middle: a list of the element.
-            // A rejected subtree still lowers so its bindings record
-            // (no unresolved-name cascades), but reports inside it are
-            // suppressed - one rejection at the outermost link.
             let rest_ty = Ty::list(element.clone());
             if shape_ok {
                 let outcome = self.lower_pattern(body, rest_pat, &rest_ty);
@@ -1792,7 +1303,7 @@ impl<'db> InferenceContext<'db> {
                     && !rest_ty.has_error()
                     && !self.provably_disjoint(&rest_ty, &found)
                 {
-                    self.report(super::PendingDiag::PatternScrutMismatch {
+                    self.report(PendingDiag::PatternScrutMismatch {
                         pat: rest_pat,
                         expected: rest_ty,
                         found,
@@ -1808,319 +1319,177 @@ impl<'db> InferenceContext<'db> {
             sub_dpats.push(self.lower_pattern(body, sub, &element).dpat);
         }
         let shape = match rest {
-            Some(_) => crate::exhaustiveness::SliceShape::Variable {
+            Some(_) => SliceShape::Variable {
                 prefix: prefix.len(),
                 suffix: suffix.len(),
             },
-            None => crate::exhaustiveness::SliceShape::Fixed(prefix.len() + suffix.len()),
+            None => SliceShape::Fixed(sub_dpats.len()),
         };
-        let covers = matches!(
-            shape,
-            crate::exhaustiveness::SliceShape::Variable {
-                prefix: 0,
-                suffix: 0
-            }
-        );
-        // A union column takes the claimed members as its branches, one
-        // `UnionMember` each; any other column (or a claim that is not made of
-        // the column's own members, after an ascription narrowed it) takes
-        // the slice directly.
-        let slice_dpat = |ty: &Ty| DPat::slice(shape.clone(), sub_dpats.clone(), dpat_ty(ty));
-        let dpat = match scrut_structure.kind() {
-            InferTy::Union(members)
-                if !claimed.is_empty()
-                    && claimed.iter().all(|(member, _)| members.contains(member)) =>
-            {
-                let mut branches: Vec<DPat> = claimed
-                    .iter()
-                    .map(|(member, _)| {
-                        DPat::union_member(dpat_ty(member), slice_dpat(member), dpat_ty(scrut))
-                    })
-                    .collect();
-                if branches.len() == 1 {
-                    branches.remove(0)
-                } else {
-                    DPat::or(branches, dpat_ty(scrut))
-                }
-            }
-            _ => slice_dpat(&matched_ty),
+        // `[..]` is every list.
+        let any_length = rest.is_some() && sub_dpats.is_empty();
+        let slice = DPat::Ctor(Ctor::Slice(shape), sub_dpats);
+        // Each claimed list type is a test of its own: the ascription may tell
+        // apart lists of one shape.
+        let dpat = if claimed.is_empty() {
+            slice
+        } else {
+            let claim = |(member, _): &(Ty, _)| {
+                DPat::Ctor(Ctor::Member(member.clone()), vec![slice.clone()])
+            };
+            DPat::Or(claimed.iter().map(claim).collect())
         };
         PatternOutcome {
             dpat,
             matched_ty,
             recorded_ty: None,
-            // `[..]` accepts every value of a type made of lists only, and
-            // every value of the claimed list types; a member that may hold
-            // something other than a list (`unknown`, a type parameter) is
-            // never wholly accepted.
-            covers_type: covers
+            covers_type: any_length
                 && ascribed.is_none()
-                && scrutinee_is_lists
+                && only_lists
                 && claimed.len() == holder_count,
-            consumes_matched: covers && claims_only_lists,
+            consumes_matched: any_length
+                && !claimed.is_empty()
+                && !claimed.iter().any(|(member, _)| holds_any_shape(member)),
         }
     }
 
-    /// Appends the list-holding members `ty` unfolds to, through unions and
-    /// recursive aliases; returns whether every member is a list type. An
-    /// alias met again on its own unfolding is an unguarded recursive member,
-    /// which contributes nothing to its type (`TYPE_SYSTEM.md`, Productivity).
-    fn collect_list_holders(
-        &self,
-        ty: &Ty,
-        unfolding: &mut Vec<Ty>,
-        holders: &mut Vec<(Ty, ListHolding)>,
-    ) -> bool {
+    /// Whether `pat` may match a value of `ty`: false only for a provable
+    /// misfit, an ascription that shares no value with `ty` or a shape no
+    /// value of it has. It picks the members of a union that a tuple or list
+    /// pattern is typed against, before the pattern is lowered.
+    fn pattern_fits(&mut self, body: &ExprBody, pat: PatId, ty: &Ty) -> bool {
+        self.union_members(ty)
+            .iter()
+            .any(|member| self.pattern_fits_member(body, pat, member))
+    }
+
+    fn pattern_fits_member(&mut self, body: &ExprBody, pat: PatId, ty: &Ty) -> bool {
         if matches!(
             ty.kind(),
-            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
-        ) {
-            if unfolding.contains(ty) {
-                return true;
-            }
-            let expanded = self.expand_alias_ty(ty);
-            if expanded != *ty {
-                unfolding.push(ty.clone());
-                let only_lists = self.collect_list_holders(&expanded, unfolding, holders);
-                unfolding.pop();
-                return only_lists;
-            }
-        }
-        if let InferTy::Union(members) = ty.kind() {
-            // Every member is visited: a non-list member must not hide the
-            // lists after it.
-            let mut only_lists = true;
-            for member in members {
-                only_lists &= self.collect_list_holders(member, unfolding, holders);
-            }
-            return only_lists;
-        }
-        match list_holding(ty) {
-            Some(holding) => {
-                let is_list = matches!(holding, ListHolding::Elements(_));
-                if !holders.iter().any(|(member, _)| member == ty) {
-                    holders.push((ty.clone(), holding));
-                }
-                is_list
-            }
-            None => false,
-        }
-    }
-
-    /// Whether `pat` can fit a value of `ty`: false only on a PROVABLE
-    /// misfit (an ascription with no overlap either way, a structural
-    /// demand the type's kind cannot meet). The candidate-matching half
-    /// of the union claim - `match_pattern`'s boolean-matcher shape,
-    /// separate from the committing lowering - conservative in B-633's
-    /// direction: "cannot tell" answers true, and the caller claims
-    /// only on a unique fit.
-    fn pattern_fits(&mut self, body: &ExprBody, pat: PatId, ty: &Ty) -> bool {
-        let expanded = self.expand_alias_ty(ty);
-        // A type whose values may be of any shape - or of any of several -
-        // is never a provable misfit as a whole.
-        match expanded.kind() {
             InferTy::Unknown
-            | InferTy::TypeVar(_)
-            | InferTy::AssociatedTypeProjection { .. }
-            | InferTy::InferVar { .. }
-            | InferTy::Error => return true,
-            InferTy::Union(members) => {
-                let members = members.to_vec();
-                return members
-                    .iter()
-                    .any(|member| self.pattern_fits(body, pat, member));
-            }
-            _ => {}
+                | InferTy::TypeVar(_)
+                | InferTy::AssociatedTypeProjection { .. }
+                | InferTy::InferVar { .. }
+                | InferTy::Error
+        ) {
+            return true;
         }
         match &body.patterns[pat] {
-            Pattern::Wildcard => true,
-            Pattern::Bind { subpat, .. } => {
-                let Some(sub) = *subpat else {
-                    return true;
-                };
-                if let Some(ascribed) = self.pattern_ascription_ty(body, sub) {
-                    return !self.provably_disjoint(&expanded, &ascribed);
-                }
-                self.pattern_fits(body, sub, &expanded)
-            }
+            Pattern::Wildcard | Pattern::Bind { subpat: None, .. } => true,
+            Pattern::Bind {
+                subpat: Some(sub), ..
+            } => match self.pattern_ascription_ty(body, *sub) {
+                Some(ascribed) => !self.provably_disjoint(ty, &ascribed),
+                None => self.pattern_fits_member(body, *sub, ty),
+            },
             Pattern::Array {
                 prefix,
                 rest,
                 suffix,
                 ..
             } => {
-                let element = match list_holding(&expanded) {
-                    Some(ListHolding::Elements(element)) => element,
-                    // Lists of any element may be among its values: cannot
-                    // tell.
-                    Some(ListHolding::AnyElements) => return true,
-                    None => return false,
+                if holds_any_shape(ty) {
+                    return true;
+                }
+                let Some(element) = list_element(ty) else {
+                    return false;
                 };
                 if let Some(type_ref) = self.type_refs.array_ascriptions.get(&pat).copied() {
                     let ascribed = self.lower_body_annotation(type_ref);
-                    if self.provably_disjoint(&expanded, &ascribed) {
+                    if self.provably_disjoint(ty, &ascribed) {
                         return false;
                     }
                 }
-                let subs: Vec<PatId> = prefix.iter().chain(suffix.iter()).copied().collect();
-                let rest_pat = rest.as_ref().and_then(|rest| rest.pat);
-                subs.into_iter()
-                    .all(|sub| self.pattern_fits(body, sub, &element))
-                    && rest_pat.is_none_or(|rest| {
-                        self.pattern_fits(body, rest, &Ty::list(element.clone()))
-                    })
-            }
-            Pattern::Class { class, .. } => {
-                let class = class.clone();
-                self.class_head_fits(&class, &expanded)
-            }
-            Pattern::Tuple(elements) => match expanded.kind() {
-                InferTy::Tuple(element_tys) if element_tys.len() == elements.len() => {
-                    let pairs: Vec<(PatId, Ty)> = elements
-                        .iter()
-                        .copied()
-                        .zip(element_tys.iter().cloned())
-                        .collect();
-                    pairs
-                        .into_iter()
-                        .all(|(sub, element_ty)| self.tuple_element_fits(body, sub, &element_ty))
-                }
-                InferTy::Unknown | InferTy::TypeVar(..) => true,
-                _ => false,
-            },
-            // Type patterns carry their own runtime test; the lowering
-            // settles their claim - no discrimination here.
-            Pattern::Type(_) => true,
-            Pattern::Or(alternatives) => {
-                let alternatives = alternatives.clone();
-                alternatives
-                    .into_iter()
-                    .any(|alternative| self.pattern_fits(body, alternative, &expanded))
-            }
-        }
-    }
-
-    fn tuple_element_fits(&mut self, body: &ExprBody, sub: PatId, slot: &Ty) -> bool {
-        match &body.patterns[sub] {
-            Pattern::Type(_) => match self.pattern_ascription_ty(body, sub) {
-                Some(tested) => !self.provably_disjoint(slot, &tested),
-                None => true,
-            },
-            Pattern::Or(alternatives) => {
-                let alternatives = alternatives.clone();
-                alternatives
-                    .into_iter()
-                    .any(|alternative| self.tuple_element_fits(body, alternative, slot))
-            }
-            _ => self.pattern_fits(body, sub, slot),
-        }
-    }
-
-    /// Whether a destructure spelled with `class_path` can fit a value of
-    /// `ty` (neither a union nor a type that may hold any shape): a class
-    /// head demands that class by identity; an interface head demands an
-    /// implementor, which an existential may be and any other type is
-    /// unless no implementation of the interface is visible from it. A
-    /// head that resolves to nothing fits - the lowering reports it.
-    fn class_head_fits(&mut self, class_path: &[baml_type::Name], ty: &Ty) -> bool {
-        use baml_compiler2_hir::contributions::Definition;
-        let head = self.lower.path_head(class_path);
-        let definition = (!self.scoped_type_param_heads(head, class_path))
-            .then(|| self.lower.resolve_type_definition(head, class_path))
-            .flatten();
-        match definition {
-            Some(Definition::Class(class)) => match ty.kind() {
-                InferTy::Class(qtn, ..) => {
-                    *qtn == crate::lower::class_qualified_name(self.db, class)
-                }
-                _ => false,
-            },
-            Some(Definition::Interface(interface)) => {
-                if matches!(ty.kind(), InferTy::Interface(..)) {
-                    return true;
-                }
-                let short = class_path.last().expect("type paths are never empty");
-                let qtn = self
-                    .lower
-                    .qualify_definition(Definition::Interface(interface), short);
-                crate::impls::interface_default_impl(self.db, &qtn).is_some()
-                    || crate::impls::is_compare_interface(self.db, &qtn)
-                    || !crate::impls::impl_candidates(self.db, ty, &qtn, None).is_empty()
-            }
-            Some(_) | None => true,
-        }
-    }
-
-    fn class_pattern_field_types(&self, qtn: &baml_type::DeclName, args: &[Ty]) -> Vec<Ty> {
-        if let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
-            self.facts.definition_of(qtn)
-        {
-            return crate::lower::class_field_types(self.db, class)
-                .iter()
-                .map(|(_, field_ty)| {
-                    self.pattern_field_ty(&crate::impls::interned_ty(field_ty), args)
-                })
-                .collect();
-        }
-        // A served package's class: its row's fields, in declaration order.
-        crate::extern_loc::mounted_class_loc(self.db, qtn)
-            .map(|class| {
-                crate::extern_loc::extern_class_row(self.db, class)
-                    .body
-                    .fields()
+                prefix
                     .iter()
-                    .map(|(_, field_ty, _)| self.pattern_field_ty(&Ty::from_plain(field_ty), args))
-                    .collect()
-            })
-            .unwrap_or_default()
+                    .chain(suffix)
+                    .all(|&sub| self.pattern_fits(body, sub, &element))
+                    && rest
+                        .as_ref()
+                        .and_then(|rest| rest.pat)
+                        .is_none_or(|rest| self.pattern_fits(body, rest, &Ty::list(element)))
+            }
+            Pattern::Class { class, .. } => self.class_head_fits(class, ty),
+            Pattern::Tuple(elements) => match ty.kind() {
+                InferTy::Tuple(slots) => {
+                    slots.len() == elements.len()
+                        && elements
+                            .iter()
+                            .zip(slots)
+                            .all(|(&element, slot)| self.tuple_element_fits(body, element, slot))
+                }
+                _ => false,
+            },
+            // A type pattern is its own run-time test.
+            Pattern::Type(_) => true,
+            Pattern::Or(alternatives) => alternatives
+                .iter()
+                .any(|&alternative| self.pattern_fits_member(body, alternative, ty)),
+        }
     }
 
-    /// A declared field's type at a pattern's class arguments, as the
-    /// sub-pattern judges it: overlap and coverage need the type the field
-    /// holds, so a projection the arguments make ground is reduced
-    /// (`T.Out` at `T = IntOut` IS `int`).
-    fn pattern_field_ty(&self, declared: &Ty, args: &[Ty]) -> Ty {
-        self.reduced_for_pattern(&crate::lower::substitute_params(declared, args))
+    /// [`Self::pattern_fits`] for the slot of a tuple, where a type pattern
+    /// tells the tuple types apart.
+    fn tuple_element_fits(&mut self, body: &ExprBody, element: PatId, slot: &Ty) -> bool {
+        match &body.patterns[element] {
+            Pattern::Type(_) => self
+                .pattern_ascription_ty(body, element)
+                .is_none_or(|tested| !self.provably_disjoint(slot, &tested)),
+            Pattern::Or(alternatives) => alternatives
+                .iter()
+                .any(|&alternative| self.tuple_element_fits(body, alternative, slot)),
+            _ => self.pattern_fits(body, element, slot),
+        }
     }
 
-    /// `ty` with its ground projections reduced; one still waiting on an
-    /// inference variable stays, as it does in every relation.
+    /// Whether a destructure of `path` may match a value of `ty`, which is
+    /// neither a union nor a type that may hold any shape. An interface may
+    /// match another interface, and any type that has a visible
+    /// implementation of it. A path that names nothing is reported by the
+    /// lowering.
+    fn class_head_fits(&self, path: &[Name], ty: &Ty) -> bool {
+        let tested = match self.pattern_head(path) {
+            Some(PatternHead::Class(class)) => {
+                let name = layout::class_head(self.db, class);
+                let params = layout::class_generic_params(self.db, class);
+                crate::lower::class_ty(self.lang(), name, vec![Ty::error(); params.len()])
+            }
+            Some(PatternHead::Alias(alias)) => {
+                let value = layout::alias_value(self.db, alias);
+                self.expand_alias_ty(&Ty::from_plain(&value))
+            }
+            Some(PatternHead::Interface(interface)) => {
+                let name = layout::interface_head(self.db, interface);
+                return matches!(ty.kind(), InferTy::Interface(..))
+                    || crate::impls::interface_default_impl(self.db, &name).is_some()
+                    || crate::impls::is_compare_interface(self.db, &name)
+                    || !crate::impls::impl_candidates(self.db, ty, &name, None).is_empty();
+            }
+            Some(PatternHead::Enum(_)) | None => return true,
+        };
+        match (tested.kind(), ty.kind()) {
+            (InferTy::Class(tested, _), InferTy::Class(name, _)) => tested == name,
+            // An implementor of it, whatever else the interface holds.
+            (InferTy::Class(..), InferTy::Interface(..)) => !self.provably_disjoint(ty, &tested),
+            (InferTy::Class(..), _) => false,
+            _ => true,
+        }
+    }
+
+    /// `ty` with its ground projections reduced (`T.Out` at `T = IntOut` is
+    /// `int`): overlap and coverage need the type a field holds.
     fn reduced_for_pattern(&self, ty: &Ty) -> Ty {
-        match baml_type::interned::ClosedTy::try_from(ty) {
+        match ClosedTy::try_from(ty) {
             Ok(closed) if closed.has_projection() => self
                 .reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
                 .into_ty(),
-            Ok(_) | Err(baml_type::interned::OpenTy) => ty.clone(),
+            Ok(_) | Err(OpenTy) => ty.clone(),
         }
     }
-}
 
-/// The legal shapes of a rest sub-pattern: the wildcard, a bare
-/// binding, or a bind chain whose tail is at most a type ascription
-/// (`..let name: T[]`). A chain ending in a STRUCTURAL link (array,
-/// class, or-pattern) has no sliced-middle semantics.
-/// Materialize a (possibly in-flight) type as a `DPat` column type.
-///
-/// Pattern lowering runs mid-inference, so a scrutinee (or a field/member
-/// instantiated at its arguments) can still carry unsolved variables or
-/// holes — which the finalized plain `Ty` cannot represent. An open column
-/// poisons as `Ty::Error`, the same suppression `check_match` applies before
-/// usefulness (`has_infer()` gate) and the vocabulary the exhaustiveness
-/// machinery already keys on (`contains_error`): verdicts over an
-/// open column are noise. Coarser than the retired lossy materialization
-/// (which kept the closed spine around per-node holes), in the conservative
-/// direction — fewer verdicts, never wrong ones. Recorded pattern FACTS are
-/// unaffected: `type_of_pat` stores the interned type, resolved at finalize.
-fn dpat_ty(ty: &Ty) -> baml_type::Ty {
-    match baml_type::interned::ClosedTy::try_from(ty) {
-        Ok(closed) => closed.to_plain(),
-        // SUPPRESSION disposition: an open column takes the Error sentinel
-        // because exhaustiveness exclusively WITHHOLDS verdicts on Error —
-        // it never derives from it — so this is conservative, not laundered
-        // compatibility. (An explicit unjudgeable `DPat` ctor could replace
-        // the sentinel reuse; today recovery-Error and open-Error want the
-        // same suppression.)
-        Err(baml_type::interned::OpenTy) => baml_type::Ty::Error,
+    fn interface_field_names(&self, name: &DeclName) -> Vec<Name> {
+        layout::interface_ref_of(self.db, name).map_or_else(Vec::new, |interface| {
+            layout::interface_field_names(self.db, interface)
+        })
     }
 }
 
@@ -2129,7 +1498,7 @@ fn dpat_ty(ty: &Ty) -> baml_type::Ty {
 /// pattern asks nothing of its scrutinee's structure and takes every value
 /// that reaches it (`TYPE_SYSTEM.md`, Pattern Matching: "a pattern that
 /// writes no type of its own").
-pub(super) fn binds_without_a_type(body: &ExprBody, pat: PatId) -> bool {
+fn binds_without_a_type(body: &ExprBody, pat: PatId) -> bool {
     catches_all(body, pat, true)
 }
 
@@ -2162,6 +1531,8 @@ fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
     }
 }
 
+/// Whether `pat` may bind the middle of a list: `_`, or a binding that is at
+/// most ascribed a type (`..let name: T[]`).
 fn rest_pattern_shape_ok(body: &ExprBody, pat: PatId) -> bool {
     match &body.patterns[pat] {
         Pattern::Wildcard => true,
@@ -2173,32 +1544,11 @@ fn rest_pattern_shape_ok(body: &ExprBody, pat: PatId) -> bool {
     }
 }
 
-/// `dpat` as the branch of the one member of a union `scrut` that `claims`
-/// picks; with no such member, or several, `dpat` over the whole column.
-fn claim_union_member(scrut: &Ty, dpat: DPat, claims: impl Fn(&Ty) -> bool) -> DPat {
-    if let InferTy::Union(members) = scrut.kind()
-        && let [member] = members
-            .iter()
-            .filter(|member| claims(member))
-            .collect::<Vec<_>>()[..]
-    {
-        return DPat::union_member(dpat_ty(member), dpat, dpat_ty(scrut));
-    }
-    dpat
-}
-
-/// A scrutinee's members: union members, or the type itself.
-fn scrut_members(scrut: &Ty) -> Vec<&Ty> {
-    match scrut.kind() {
-        InferTy::Union(members) => members.iter().collect(),
-        _ => vec![scrut],
-    }
-}
-
-/// These types may hold tuples of any carried instantiation, as well as
-/// non-tuples. A shape test cannot give their slots concrete types or
-/// consume the entire holder during negative narrowing.
-fn tuple_pattern_is_open(ty: &Ty) -> bool {
+/// Whether values of `ty`, a member of a union, may be tuples or lists of any
+/// types, and may be neither: any value at all, an implementor of an
+/// interface, whatever a type parameter or projection is instantiated with, a
+/// type that is still being inferred, or one that did not unfold.
+fn holds_any_shape(ty: &Ty) -> bool {
     matches!(
         ty.kind(),
         InferTy::Unknown
@@ -2206,283 +1556,114 @@ fn tuple_pattern_is_open(ty: &Ty) -> bool {
             | InferTy::TypeVar(_)
             | InferTy::AssociatedTypeProjection { .. }
             | InferTy::InferVar { .. }
+            | InferTy::Error
             | InferTy::TypeAlias(_)
             | InferTy::GenericTypeAlias(..)
-            | InferTy::Error
+            | InferTy::Union(_)
     )
 }
 
-/// The lists a list pattern can match among one type's values.
-#[derive(Clone)]
-enum ListHolding {
-    /// Lists of exactly this element type.
-    Elements(Ty),
-    /// Lists of any element type, among other values: no one list type
-    /// describes them, and their elements are only known to be `unknown`.
-    AnyElements,
-}
-
-/// What a list pattern can match among the values of `ty`, a type that is
-/// neither a union nor an alias; `None` when no value of it is a list.
-fn list_holding(ty: &Ty) -> Option<ListHolding> {
+/// The element type of the lists among the values of `ty`, a member of a
+/// union; `None` when none of them is a list.
+fn list_element(ty: &Ty) -> Option<Ty> {
     match ty.kind() {
-        InferTy::List(element) => Some(ListHolding::Elements(element.clone())),
-        // Any value at all, an implementor of an interface, whatever a type
-        // parameter or projection is instantiated with, or a type that is
-        // still being inferred: each may be a list of any element.
-        InferTy::Unknown
-        | InferTy::Interface(..)
-        | InferTy::TypeVar(_)
-        | InferTy::AssociatedTypeProjection { .. }
-        | InferTy::InferVar { .. }
-        | InferTy::Error => Some(ListHolding::AnyElements),
-        // An alias that did not unfold: its shape is not known here.
-        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => Some(ListHolding::AnyElements),
-        // A union an alias unfolded to: a caller that needs its members
-        // unfolds it first; one that does not cannot tell.
-        InferTy::Union(_) => Some(ListHolding::AnyElements),
-        InferTy::Int
-        | InferTy::Bigint
-        | InferTy::Float
-        | InferTy::String
-        | InferTy::Bool
-        | InferTy::Null
-        | InferTy::Uint8Array
-        | InferTy::Literal(..)
-        | InferTy::Class(..)
-        | InferTy::Enum(_)
-        | InferTy::EnumVariant(..)
-        | InferTy::FreshEnumVariant(..)
-        | InferTy::Tuple(..)
-        | InferTy::Map { .. }
-        | InferTy::Function { .. }
-        | InferTy::Future(..)
-        | InferTy::Type
-        | InferTy::Resource
-        | InferTy::PromptAst
-        | InferTy::Never => None,
+        InferTy::List(element) => Some(element.clone()),
+        _ if holds_any_shape(ty) => Some(Ty::intern(InferTy::Unknown)),
+        _ => None,
     }
 }
 
-/// The `PatCtx` impl backing the usefulness matrix, over plain resolved
-/// types (TIR's impl transcribed; interface projections join with the I
-/// cluster).
-struct HirPatCtx<'a, 'db> {
-    infer: &'a InferenceContext<'db>,
-}
+impl PatCtx for InferenceContext<'_> {
+    fn members(&self, ty: &Ty) -> Vec<Ty> {
+        self.union_members(ty)
+    }
 
-impl PatCtx for HirPatCtx<'_, '_> {
-    fn interface_field_projection_for_class(
-        &self,
-        iface_ty: &baml_type::Ty,
-        class_qtn: &baml_type::DeclName,
-        class_type_args: &[baml_type::Ty],
-    ) -> Option<Vec<usize>> {
-        use baml_compiler2_hir::contributions::Definition;
-        let baml_type::Ty::Interface(iface_qtn, iface_args, iface_assoc) = iface_ty else {
-            return None;
-        };
-        let db = self.infer.db;
-        let facts = &self.infer.facts;
-        let Some(Definition::Class(class)) = facts.definition_of(class_qtn) else {
-            return None;
-        };
-        // The interface's declared field list, whichever lane declares it.
-        let iface_fields: Vec<baml_type::Name> = match facts.definition_of(iface_qtn) {
-            Some(Definition::Interface(iface_loc)) => {
-                baml_compiler2_hir::item_data::interface_data(db, iface_loc)
-                    .fields
-                    .iter()
-                    .map(|field| field.name.clone())
+    fn enum_variants(&self, name: &DeclName) -> Vec<Name> {
+        self.facts.enum_variants(name).unwrap_or_default()
+    }
+
+    fn fields(&self, ty: &Ty) -> Vec<(Name, Ty)> {
+        match ty.kind() {
+            InferTy::Class(name, args) => {
+                let Some(class) = layout::class_ref_of(self.db, name) else {
+                    return Vec::new();
+                };
+                layout::class_fields(self.db, class)
+                    .into_iter()
+                    .map(|(field, declared)| {
+                        let declared = Ty::from_plain(&declared);
+                        let ty = crate::lower::substitute_params(&declared, args);
+                        (field, self.reduced_for_pattern(&ty))
+                    })
                     .collect()
             }
-            _ => {
-                let interface = crate::extern_loc::mounted_interface_loc(db, iface_qtn)?;
-                crate::extern_loc::extern_interface_row(db, interface)
-                    .fields
-                    .iter()
-                    .map(|(name, ..)| name.clone())
+            InferTy::Interface(name, args, pins) => {
+                let target = InferInterface::new(name.clone(), args.clone(), pins.clone());
+                let field_ty = |field: &Name| {
+                    crate::method_resolution::member_on_interface(
+                        self.db,
+                        &self.facts,
+                        &target,
+                        ty,
+                        field,
+                    )
+                    .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
+                };
+                self.interface_field_names(name)
+                    .into_iter()
+                    .map(|field| {
+                        let ty = field_ty(&field);
+                        (field, ty)
+                    })
                     .collect()
             }
+            _ => Vec::new(),
+        }
+    }
+
+    fn implemented_fields(&self, interface: &Ty, class: &Ty) -> Option<Vec<usize>> {
+        let (InferTy::Interface(name, args, pins), InferTy::Class(class_name, _)) =
+            (interface.kind(), class.kind())
+        else {
+            return None;
         };
-        // The impl by which THIS realized class type implements THIS realized
-        // interface — selected like every other impl goal, so a class that
-        // implements one interface at several argument lists (`Foo<int>` and
-        // `Foo<string>`) gets the links of the matching block, not the first
-        // block of that name.
-        let concrete = crate::impls::try_interned_ty(&baml_type::Ty::Class(
-            class_qtn.clone(),
-            class_type_args.into(),
-        ))?;
-        let goal = baml_type::interned::InferInterface::from_constraint(
-            &baml_type::Interface::new(iface_qtn.clone(), iface_args.clone(), iface_assoc.clone()),
-        );
-        let resolved = crate::impls::resolve_impl(db, &concrete, &goal)?;
-        // Field links are source data (an interface with fields is implemented
-        // in-body, so the block is in this compilation).
+        if class.has_error() {
+            return None;
+        }
+        let Some(Definition::Class(class_loc)) = self.facts.definition_of(class_name) else {
+            return None;
+        };
+        // The block for these arguments: a class may implement one interface
+        // at several argument lists, each with field links of its own.
+        let goal = InferInterface::new(name.clone(), args.clone(), pins.clone());
+        let resolved = crate::impls::resolve_impl(self.db, class, &goal)?;
+        // An interface with fields is implemented in the class body, so in
+        // source.
         let baml_compiler2_hir::loc::DeclRef::Source(block) = resolved.block else {
             return None;
         };
-        let block = baml_compiler2_hir::item_data::impl_block_data(db, block);
-        let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-        iface_fields
+        let links = &baml_compiler2_hir::item_data::impl_block_data(self.db, block).field_links;
+        let class_fields = &baml_compiler2_hir::item_data::class_data(self.db, class_loc).fields;
+        self.interface_field_names(name)
             .iter()
             .map(|field| {
-                let class_field = block
-                    .field_links
+                let supplied_by = links
                     .iter()
                     .find(|link| link.interface_field == *field)
-                    .map(|link| link.class_field.clone())
-                    .unwrap_or_else(|| field.clone());
-                class_data
-                    .fields
+                    .map_or(field, |link| &link.class_field);
+                class_fields
                     .iter()
-                    .position(|candidate| candidate.name == class_field)
+                    .position(|candidate| candidate.name == *supplied_by)
             })
             .collect()
     }
 
-    fn enumerate_ctors(&self, ty: &baml_type::Ty) -> Vec<Ctor> {
-        use baml_type::Ty as P;
-        let ty = self.infer.facts.unfold_alias(ty.clone(), 8);
-        match &ty {
-            P::Bool => vec![
-                Ctor::Type(P::Literal(
-                    baml_base::Literal::Bool(true),
-                    Freshness::Regular,
-                )),
-                Ctor::Type(P::Literal(
-                    baml_base::Literal::Bool(false),
-                    Freshness::Regular,
-                )),
-            ],
-            P::Null | P::Literal(..) | P::EnumVariant(..) => vec![Ctor::Type(ty.clone())],
-            P::Never => vec![],
-            P::Union(members) => members
-                .iter()
-                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone(), 8)))
-                .collect(),
-            P::Enum(qtn) => self
-                .infer
-                .facts
-                .enum_variants(qtn)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|variant| Ctor::Type(P::EnumVariant(qtn.clone(), variant)))
-                .collect(),
-            P::Class(qtn, args) => vec![Ctor::Class(qtn.clone(), args.clone())],
-            // An existential column is a single-constructor STRUCT VIEW
-            // over its declared fields (rustc's non-enum struct shape).
-            P::Interface(..) => vec![Ctor::Interface(ty.clone())],
-            // Slice splitting owns list columns; empty defers to it.
-            P::List(..) => vec![],
-            P::Tuple(elements) => vec![Ctor::Tuple(elements.len())],
-            // Everything else is an infinite or open alphabet.
-            _ => vec![Ctor::NonExhaustive],
-        }
+    fn is_subtype(&self, sub: &Ty, sup: &Ty) -> bool {
+        self.provable_subtype(sub, sup)
     }
 
-    /// The struct-view field types of an existential column, in declared
-    /// order - the same member instantiation field access uses.
-    fn interface_field_types(&self, iface_ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        use baml_compiler2_hir::contributions::Definition;
-        let baml_type::Ty::Interface(qtn, args, pins) = iface_ty else {
-            return Vec::new();
-        };
-        // The interface's declared field list, whichever lane declares it;
-        // each field's type comes from the same member lookup either way.
-        let field_names: Vec<baml_type::Name> = match self.infer.facts.definition_of(qtn) {
-            Some(Definition::Interface(interface)) => {
-                baml_compiler2_hir::item_data::interface_data(self.infer.db, interface)
-                    .fields
-                    .iter()
-                    .map(|field| field.name.clone())
-                    .collect()
-            }
-            _ => match crate::extern_loc::mounted_interface_loc(self.infer.db, qtn) {
-                Some(interface) => {
-                    crate::extern_loc::extern_interface_row(self.infer.db, interface)
-                        .fields
-                        .iter()
-                        .map(|(name, ..)| name.clone())
-                        .collect()
-                }
-                None => return Vec::new(),
-            },
-        };
-        let head = Ty::from_plain(iface_ty);
-        let target = InferInterface::new(
-            qtn.clone(),
-            args.iter()
-                .map(Ty::from_plain)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            pins.iter()
-                .map(|(name, ty)| (name.clone(), Ty::from_plain(ty)))
-                .collect(),
-        );
-        field_names
-            .iter()
-            .map(|field| {
-                crate::method_resolution::member_on_interface(
-                    self.infer.db,
-                    &self.infer.facts,
-                    &target,
-                    &head,
-                    field,
-                    true,
-                )
-                // Instantiation of a closed scrutinee head is closed; an
-                // open escape poisons the column, the file's suppression
-                // discipline (`dpat_ty`).
-                .and_then(|member| {
-                    baml_type::interned::ClosedTy::try_from(&member.ty)
-                        .ok()
-                        .map(|closed| closed.to_plain())
-                })
-                .unwrap_or(baml_type::Ty::Error)
-            })
-            .collect()
-    }
-
-    fn class_field_types(
-        &self,
-        qtn: &baml_type::DeclName,
-        ty: &baml_type::Ty,
-    ) -> Vec<baml_type::Ty> {
-        let args: Vec<Ty> = match ty {
-            baml_type::Ty::Class(_, args) => args
-                .iter()
-                .map(baml_type::interned::Ty::from_plain)
-                .collect(),
-            _ => Vec::new(),
-        };
-        self.infer
-            .class_pattern_field_types(qtn, &args)
-            .iter()
-            // Substitution of closed args into declaration types is
-            // closed; an open escape poisons the column (`dpat_ty`).
-            .map(|ty| {
-                baml_type::interned::ClosedTy::try_from(ty)
-                    .map(|closed| closed.to_plain())
-                    .unwrap_or_else(|_| baml_type::Ty::Error)
-            })
-            .collect()
-    }
-
-    fn is_subtype(&self, sub: &baml_type::Ty, sup: &baml_type::Ty) -> bool {
-        // Error is compatible with everything in the subtype relation; here
-        // it must prove nothing (the `dpat_ty` suppression discipline).
-        !baml_type::contains_error(sub)
-            && !baml_type::contains_error(sup)
-            && baml_type::normalize::is_subtype(sub, sup, &self.infer.facts)
-    }
-
-    fn list_element_type(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        match self.infer.facts.unfold_alias(ty.clone(), 8) {
-            baml_type::Ty::List(element) => *element,
-            other => other,
-        }
+    fn is_disjoint(&self, a: &Ty, b: &Ty) -> bool {
+        self.provably_disjoint(a, b)
     }
 }
 

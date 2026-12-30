@@ -57,6 +57,18 @@ impl OutputType {
         }
     }
 
+    /// The client modes (`async` / `sync`) this generator implements.
+    pub const fn client_mode_support(self) -> ClientModeSupport {
+        match self {
+            Self::Go => ClientModeSupport::NotApplicable,
+            Self::Rust | Self::PythonPydantic | Self::PythonPydanticV1 | Self::TypescriptNode => {
+                ClientModeSupport::Either {
+                    default: ClientMode::Async,
+                }
+            }
+        }
+    }
+
     /// Whether this target supports `backend = "native"` (`baml build --shared`).
     pub const fn supports_native_backend(self) -> bool {
         let _ = self;
@@ -116,6 +128,45 @@ impl NamingSupport {
     }
 }
 
+/// Whether generated SDK functions and methods are asynchronous or synchronous.
+/// Surfaces as `client_mode = "async"` or `client_mode = "sync"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::EnumString, strum::Display)]
+#[strum(serialize_all = "kebab-case")]
+pub enum ClientMode {
+    /// Emit async functions and methods.
+    #[default]
+    Async,
+    /// Emit synchronous (blocking) functions and methods.
+    Sync,
+}
+
+/// Which [`ClientMode`]s a generator implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientModeSupport {
+    /// Target language has no async/sync function coloring (e.g. Go);
+    /// `client_mode` must not be set in the manifest.
+    NotApplicable,
+    /// Both modes; `baml bridge add` writes `default`.
+    Either { default: ClientMode },
+}
+
+impl ClientModeSupport {
+    /// The mode `baml bridge add` writes, or `None` when the target has no
+    /// async/sync distinction.
+    pub const fn default_mode(self) -> Option<ClientMode> {
+        match self {
+            Self::NotApplicable => None,
+            Self::Either { default: mode } => Some(mode),
+        }
+    }
+
+    /// Whether a manifest may name `mode`.
+    pub fn supports(self, mode: ClientMode) -> bool {
+        let _ = mode;
+        matches!(self, Self::Either { .. })
+    }
+}
+
 /// Manifest-ready generator settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Generator {
@@ -125,6 +176,9 @@ pub struct Generator {
     pub output_dir: Option<String>,
     /// Identifier-casing policy written as `naming_convention`.
     pub naming_convention: NamingConvention,
+    /// Async vs sync calling mode written as `client_mode`, when applicable to
+    /// the target language.
+    pub client_mode: Option<ClientMode>,
     /// Go module import path for the generated SDK.
     pub sdk_import_path: Option<String>,
     /// Maximum typed union arity for Go output.
@@ -137,6 +191,7 @@ impl From<OutputType> for Generator {
             output_type,
             output_dir: None,
             naming_convention: output_type.naming_support().default_convention(),
+            client_mode: output_type.client_mode_support().default_mode(),
             sdk_import_path: None,
             max_typed_union_arity: None,
         }
@@ -145,16 +200,23 @@ impl From<OutputType> for Generator {
 
 #[cfg(test)]
 mod tests {
-    use super::{Generator, NamingConvention, NamingSupport, OutputType};
+    use super::{
+        ClientMode, ClientModeSupport, Generator, NamingConvention, NamingSupport, OutputType,
+    };
 
     #[test]
     fn every_output_type_has_add_defaults() {
         for &output_type in OutputType::all() {
             let generator = Generator::from(output_type);
             let support = output_type.naming_support();
+            let mode_support = output_type.client_mode_support();
             assert_eq!(generator.output_type, output_type);
             assert_eq!(generator.naming_convention, support.default_convention());
             assert!(support.supports(generator.naming_convention));
+            assert_eq!(generator.client_mode, mode_support.default_mode());
+            if let Some(mode) = generator.client_mode {
+                assert!(mode_support.supports(mode));
+            }
             assert!(!output_type.add_name().is_empty());
         }
 
@@ -179,5 +241,27 @@ mod tests {
                 default: NamingConvention::Language
             }
         );
+        for output_type in [
+            OutputType::Rust,
+            OutputType::PythonPydantic,
+            OutputType::PythonPydanticV1,
+            OutputType::TypescriptNode,
+        ] {
+            assert_eq!(
+                output_type.client_mode_support(),
+                ClientModeSupport::Either {
+                    default: ClientMode::Async
+                }
+            );
+            assert_eq!(
+                Generator::from(output_type).client_mode,
+                Some(ClientMode::Async)
+            );
+        }
+        assert_eq!(
+            OutputType::Go.client_mode_support(),
+            ClientModeSupport::NotApplicable
+        );
+        assert_eq!(Generator::from(OutputType::Go).client_mode, None);
     }
 }

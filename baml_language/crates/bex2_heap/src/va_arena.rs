@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
-    addr::{AddrRange, HeapAddr, HeapRegion},
+    addr::{AddrRange, HeapAddr},
     space::os_page_size,
 };
 
@@ -631,11 +631,6 @@ mod platform {
         }
 
         #[inline]
-        pub(super) const fn heap_end(&self, _nursery: AddrRange) -> HeapAddr {
-            self.los.end
-        }
-
-        #[inline]
         pub(super) const fn total_len(&self, va: &VaReservation) -> usize {
             self.los.end.as_usize() - va.base
         }
@@ -729,11 +724,6 @@ mod platform {
         #[inline]
         pub const fn default_chunk_blocks(compact: bool) -> usize {
             if compact { 8 } else { 64 }
-        }
-
-        #[inline]
-        pub const fn contains(&self, addr: HeapAddr) -> bool {
-            self.range.contains(addr)
         }
 
         #[inline]
@@ -970,12 +960,6 @@ mod platform {
         }
 
         #[inline]
-        #[allow(clippy::unused_self)]
-        pub(super) const fn heap_end(&self, nursery: AddrRange) -> HeapAddr {
-            nursery.end
-        }
-
-        #[inline]
         pub(super) const fn total_len(&self, _va: &VaReservation) -> usize {
             self.max_bytes
         }
@@ -1128,15 +1112,11 @@ mod platform {
     /// Demand-grown wasm32 Old-Gen Immix backing: list of 1 MiB `memory.grow` chunks.
     pub struct OldGenBacking {
         chunks: Vec<(VaReservation, usize)>,
-        max_blocks: usize,
     }
 
     impl OldGenBacking {
-        pub fn new(va: &HeapVaLayout) -> Self {
-            Self {
-                chunks: Vec::new(),
-                max_blocks: va.backing.max_bytes >> IMMIX_BLOCK_SHIFT,
-            }
+        pub fn new(_va: &HeapVaLayout) -> Self {
+            Self { chunks: Vec::new() }
         }
 
         #[inline]
@@ -1144,18 +1124,8 @@ mod platform {
             if compact { 8 } else { 32 } // 1 MiB per demand-grown wasm chunk
         }
 
-        #[inline]
-        pub fn contains(&self, addr: HeapAddr) -> bool {
-            self.chunks.iter().any(|(r, _)| r.range().contains(addr))
-        }
-
         pub fn committed_ranges(&self, _committed_blocks: usize) -> Vec<AddrRange> {
             self.chunks.iter().map(|(r, _)| r.range()).collect()
-        }
-
-        #[inline]
-        pub const fn max_blocks(&self) -> usize {
-            self.max_blocks
         }
 
         #[inline]
@@ -1345,27 +1315,8 @@ impl HeapVaLayout {
     }
 
     #[inline]
-    pub fn heap_end(&self) -> usize {
-        self.backing.heap_end(self.nursery).as_usize()
-    }
-
-    #[inline]
     pub fn total_len(&self) -> usize {
         self.backing.total_len(&self.va)
-    }
-
-    /// Identifies which generational space owns `addr`, if any.
-    #[inline]
-    pub fn region_of(&self, addr: HeapAddr) -> Option<HeapRegion> {
-        if self.nursery.contains(addr) {
-            Some(HeapRegion::Nursery)
-        } else if self.backing.in_old(addr) {
-            Some(HeapRegion::OldGen)
-        } else if self.backing.in_large_object_space(addr) {
-            Some(HeapRegion::LargeObject)
-        } else {
-            None
-        }
     }
 
     #[inline]

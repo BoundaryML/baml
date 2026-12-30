@@ -807,7 +807,7 @@ fn plain_requires_closure(
 /// `self: RbeBox<T>` inside the impl's own body matches the impl with the
 /// placeholder as an opaque constant. Bounds the match places on rigid
 /// bindings are the CALLER's to discharge against its param env
-/// (`lookup_impl_member` does).
+/// (member lookup does).
 pub fn impls_for_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -1100,8 +1100,8 @@ fn index_source_impl<'db>(
         Some(ResolvedTypeDefinition::Source(Definition::Interface(loc))) => {
             Some(crate::lower::interface_qualified_name(db, loc))
         }
-        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
-            ExportedType::Interface { qtn, .. } => Some(qtn),
+        Some(ResolvedTypeDefinition::Exported(exported)) => match exported {
+            ExportedType::Interface { qtn, .. } => Some(qtn.clone()),
             _ => None,
         },
         _ => None,
@@ -1128,9 +1128,9 @@ fn index_source_impl<'db>(
                 let name = &baml_compiler2_hir::item_data::enum_data(db, loc).name;
                 Some(ImplForHead::Enum(crate::lower::qualify_def(db, def, name)))
             }
-            Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
-                ExportedType::Class { qtn, .. } => class_head(db, qtn),
-                ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn)),
+            Some(ResolvedTypeDefinition::Exported(exported)) => match exported {
+                ExportedType::Class { qtn, .. } => class_head(db, qtn.clone()),
+                ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn.clone())),
                 _ => None,
             },
             _ => None,
@@ -2692,7 +2692,7 @@ pub(crate) fn requires_heads(
 pub(crate) fn head_matches(
     have: &InferInterface,
     want: &InferInterface,
-    eq: &AliasOnlyFacts<'_>,
+    eq: &impl TypeContext,
 ) -> bool {
     have.name == want.name
         && have.generics.len() == want.generics.len()
@@ -2700,7 +2700,7 @@ pub(crate) fn head_matches(
             .generics
             .iter()
             .zip(&want.generics)
-            .all(|(a, b)| eq_admitted(a, b, eq))
+            .all(|(a, b)| a == b || eq_admitted(a, b, eq))
 }
 
 /// Whether `have` SATISFIES `want`: the shared head relation, plus the

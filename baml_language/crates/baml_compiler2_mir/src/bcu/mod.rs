@@ -60,6 +60,7 @@ pub(super) fn bcu_function_origin(
                 bcu_mir::FunctionOrigin::Internal
             }
             baml_compiler2_ast::FunctionOrigin::AutoDerive => bcu_mir::FunctionOrigin::AutoDerive,
+            baml_compiler2_ast::FunctionOrigin::Macro => bcu_mir::FunctionOrigin::Macro,
         }
     }
 }

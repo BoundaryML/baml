@@ -27,11 +27,7 @@ pub(crate) fn lower_reporting(
     diags: &mut Vec<TirTypeError>,
 ) -> Ty {
     let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(store, id, position);
-    diags.extend(
-        diagnostics
-            .into_iter()
-            .map(|diag| crate::lower::lowering_diag_error(&diag.kind)),
-    );
+    diags.extend(diagnostics.into_iter().map(|diag| diag.error));
     crate::lower::reject_holes(&lowered)
 }
 
@@ -407,44 +403,34 @@ fn realized_requires_closure(
 /// referencing site realizes the default by substituting its own `Self` and the interface's
 /// actual generic arguments into the returned type (see [`realize_associated_default`]).
 ///
-/// The lowering diagnostics travel with the type so the interface-declaration checker
-/// surfaces them exactly once; every referencing site reuses the type and drops the
-/// diagnostics. `None` when the associated type has no default.
+/// The interface-declaration checker reports what is wrong with it. `None` when the
+/// associated type has no default.
 #[allow(clippy::needless_pass_by_value)]
 #[salsa::tracked(returns(clone))]
 pub fn interface_associated_type_default<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
     name: Name,
-) -> Option<(Ty, Vec<TirTypeError>)> {
+) -> Option<Ty> {
     let iface = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
     let assoc = iface.associated_types.iter().find(|a| a.name == name)?;
     let default = assoc.default?;
 
-    let mut diagnostics = Vec::new();
-    let lowered = lower_reporting(
-        &interface_decl_ctx(db, iface_loc),
-        &iface.type_refs,
-        default,
-        TypePosition::Existential,
-        &mut diagnostics,
-    );
-    let interface = crate::lower::interface_qualified_name(db, iface_loc);
-    let lowered = reject_defined_by_itself(
-        &lowered,
+    let lowered = interface_decl_ctx(db, iface_loc).lower_type_ref(&iface.type_refs, default);
+    Some(reject_defined_by_itself(
+        &crate::lower::reject_holes(&lowered),
         &ParamTy::new(0, Name::new("Self")),
-        &interface,
+        &crate::lower::interface_qualified_name(db, iface_loc),
         &name,
-        &mut diagnostics,
-    );
-    Some((lowered, diagnostics))
+        &mut Vec::new(),
+    ))
 }
 
 /// `ty`, written for the associated type `member` of `interface`, unless it has
 /// to be known to say what it is: `type Out = (Self as Conv<Self.Out>).R` picks
 /// the implementation to read `R` from by `Out`. Nothing implements an interface
 /// at an argument without a value.
-fn reject_defined_by_itself(
+pub(crate) fn reject_defined_by_itself(
     ty: &Ty,
     self_param: &ParamTy,
     interface: &DeclName,
@@ -555,9 +541,9 @@ pub fn resolve_ref_to_interface_name(
             return Some(crate::lower::interface_qualified_name(db, interface));
         }
         ResolvedTypeDefinition::Source(Definition::TypeAlias(alias)) => DeclRef::Source(alias),
-        ResolvedTypeDefinition::Exported(exported) => match *exported {
-            ExportedType::Interface { qtn, .. } => return Some(qtn),
-            ExportedType::TypeAlias { qtn, .. } => crate::layout::alias_ref_of(db, &qtn)?,
+        ResolvedTypeDefinition::Exported(exported) => match exported {
+            ExportedType::Interface { qtn, .. } => return Some(qtn.clone()),
+            ExportedType::TypeAlias { qtn, .. } => crate::layout::alias_ref_of(db, qtn)?,
             _ => return None,
         },
         ResolvedTypeDefinition::Source(_) => return None,

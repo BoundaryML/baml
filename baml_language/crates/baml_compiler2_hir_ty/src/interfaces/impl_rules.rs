@@ -348,7 +348,7 @@ fn membership_diagnostics<'db>(
     }
     // E0115: an override matching no required or default method.
     for (method, _) in overrides {
-        if layout::interface_method(db, interface, method).is_none() {
+        if crate::method_resolution::interface_method(db, interface, method).is_none() {
             diags.push((
                 TirTypeError::UnknownInterfaceMember {
                     interface: name.clone(),
@@ -779,7 +779,8 @@ pub fn validate_impl_signatures<'db>(
     for &method in &block.methods {
         let name = &baml_compiler2_hir::item_data::function_data(db, method).name;
         // An unknown member is E0115 (impl_data).
-        if let Some(declared) = layout::interface_method(db, data.interface, name) {
+        if let Some(declared) = crate::method_resolution::interface_method(db, data.interface, name)
+        {
             diags.extend(
                 override_violations(
                     db,
@@ -1113,24 +1114,22 @@ implement Marker for Box<int> {}
             wrap65_t = format!("Wrap<{wrap65_t}>");
             int_lists65.push_str("[]");
         }
+        let boxes20 = format!("{}int{}", "Box<".repeat(20), ">".repeat(20));
         let source = format!(
             r#"
 type Wrap<T> = T[]
-type Loop<T> = Loop<T>[]
-type Bad<T> = Bad<T[]>
 class Box<T> {{ value: T }}
 interface Ready {{}}
 interface Marker {{}}
-interface CyclicIface {{}}
-interface BadIface {{}}
-interface CyclicMarker {{}}
+interface Deep {{}}
+interface DeepMarker {{}}
 implement<T> Ready for Box<{wrap65_t}> {{}}
 implement<T extends Ready> Marker for T {{}}
 implement Marker for Box<{int_lists65}> {{}}
-implement<T> CyclicIface for Loop<T> {{}}
-implement<T> BadIface for Box<Bad<T>> {{}}
-implement<T extends BadIface> CyclicMarker for T {{}}
-implement CyclicMarker for Box<int> {{}}
+implement Deep for int {{}}
+implement<T extends Deep> Deep for Box<T> {{}}
+implement<T extends Deep> DeepMarker for T {{}}
+implement DeepMarker for {boxes20} {{}}
 "#
         );
         let (db, root) = crate::test_heads::make_test_db(&source);
@@ -1138,17 +1137,18 @@ implement CyclicMarker for Box<int> {{}}
         assert_eq!(
             violations.len(),
             2,
-            "expected Wrap^65 definite overlap + Box<Bad<T>> exhausted-bound indeterminate overlap, got {violations:?}"
+            "expected Wrap^65 definite overlap + exhausted-bound indeterminate overlap, got {violations:?}"
         );
         assert!(!violations[0].indeterminate);
         assert!(violations[1].indeterminate);
 
-        let loop_int = crate::impls::interned_ty(&Ty::GenericTypeAlias(
-            DeclName::in_root(root, Vec::new(), Name::new("Loop")),
-            Box::new([Ty::Int]),
-        ));
-        let cyclic_iface = InferInterface::new(
-            DeclName::in_root(root, Vec::new(), Name::new("CyclicIface")),
+        let boxed = |ty| {
+            let name = DeclName::in_root(root, Vec::new(), Name::new("Box"));
+            Ty::Class(name, Box::new([ty]))
+        };
+        let boxes20 = crate::impls::interned_ty(&(0..20).fold(Ty::Int, |ty, _| boxed(ty)));
+        let deep = InferInterface::new(
+            DeclName::in_root(root, Vec::new(), Name::new("Deep")),
             Box::new([]),
             Box::new([]),
         );
@@ -1156,8 +1156,8 @@ implement CyclicMarker for Box<int> {{}}
             crate::impls::resolve_impl_checked(
                 &db,
                 crate::impls::RigidBounds::Assume,
-                &loop_int,
-                &cyclic_iface
+                &boxes20,
+                &deep
             ),
             crate::impls::ImplResolution::Exhausted
         ));

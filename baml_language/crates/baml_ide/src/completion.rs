@@ -1398,8 +1398,8 @@ function f() -> int throws <[CURSOR]
             labels_in("class C {\n    x: int\n    @sap.<[CURSOR]\n}\n"),
             field
         );
-        // At the top level that may be a class or an enum, so a tag for either
-        // is offered, once.
+        // At the top level that may be a class, an enum or a function, so a
+        // tag for any of them is offered, once.
         let tags = r#"
 class ForClass {
     implements reflect.Tag {}
@@ -1413,11 +1413,27 @@ class ForEnum {
         function build_tag() -> Self throws never { ForEnum {} }
     }
 }
+class ForFunction {
+    implements reflect.Tag {}
+    implements reflect.FunctionTag {
+        function build_tag() -> Self throws never { ForFunction {} }
+    }
+}
 "#;
         let mut either = labels_in(&format!("{tags}@<[CURSOR]\nclass C {{}}\n"));
         assert!(either.contains(&"ForClass".to_string()));
         either.extend(labels_in(&format!("{tags}@<[CURSOR]\nenum E {{ A }}\n")));
         assert!(either.contains(&"ForEnum".to_string()));
+        let function = labels_in(&format!("{tags}@<[CURSOR]\nfunction f() -> int {{ 1 }}\n"));
+        assert!(function.contains(&"ForFunction".to_string()));
+        assert!(!function.contains(&"ForClass".to_string()));
+        assert_eq!(
+            labels_in(&format!(
+                "{tags}class C {{\n    @<[CURSOR]\n    function m(self) -> int {{ 1 }}\n}}\n"
+            )),
+            function
+        );
+        either.extend(function);
         either.sort_unstable();
         either.dedup();
         assert_eq!(labels_in(&format!("{tags}@<[CURSOR]\n")), either);

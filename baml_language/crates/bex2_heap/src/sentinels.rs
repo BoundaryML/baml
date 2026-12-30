@@ -12,8 +12,8 @@
 
 use baml_type::RealizedTy;
 use bex2_heap_types::{
-    ArrayStorageObject, MapEntriesObject, ObjectLayout, PackageArena, SmallStringObject, ThinPtr,
-    TypeObject, write_header,
+    ArrayStorageObject, MapEntriesObject, ObjectLayout, PackageArena, ThinPtr, TypeObject,
+    write_header,
 };
 
 use crate::{
@@ -47,9 +47,6 @@ pub struct Sentinels {
     pub bigint_type: ThinPtr<TypeObject>,
     /// Valid [`TypeObject`] representing `type` (`RealizedTy::Type`).
     pub type_type: ThinPtr<TypeObject>,
-    /// Pre-allocated immortal `"panic: StackOverflow"` [`SmallStringObject`] so
-    /// throwing `StackOverflow` on an overflowed stack performs zero allocations.
-    pub stack_overflow_string: ThinPtr<SmallStringObject>,
 }
 
 // SAFETY: Every sentinel object is immutable for the lifetime of `Sentinels`
@@ -69,7 +66,6 @@ impl Sentinels {
         for _ in 0..9 {
             sizer.alloc_value::<TypeObject>();
         }
-        sizer.alloc_value::<SmallStringObject>();
 
         let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
@@ -101,10 +97,6 @@ impl Sentinels {
         let uint8array_type = builder.write_object(TypeObject::new(None, RealizedTy::Uint8Array));
         let bigint_type = builder.write_object(TypeObject::new(None, RealizedTy::Bigint));
         let type_type = builder.write_object(TypeObject::new(None, RealizedTy::Type));
-        let stack_overflow_string = builder.write_object(
-            SmallStringObject::new("panic: StackOverflow")
-                .expect("StackOverflow message fits in SmallStringObject"),
-        );
 
         let arena = builder.finish();
 
@@ -121,7 +113,6 @@ impl Sentinels {
             uint8array_type,
             bigint_type,
             type_type,
-            stack_overflow_string,
         }
     }
 

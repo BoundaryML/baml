@@ -113,9 +113,7 @@ impl<'db> Definition<'db> {
         let Definition::Function(loc) = self else {
             return false;
         };
-        crate::file_item_tree(db, loc.file(db))[loc.id(db)]
-            .metadata
-            .is_language_internal
+        loc.def(db).metadata.is_language_internal
     }
 }
 
@@ -130,25 +128,10 @@ pub struct Contribution<'db> {
 }
 
 /// Names contributed by a single file to its package namespace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileSymbolContributions<'db> {
-    /// Type-namespace names (classes, enums, type aliases).
+    /// Type-namespace names (classes, enums, interfaces, type aliases).
     pub types: Vec<(Name, Contribution<'db>)>,
-    /// Value-namespace names (functions, template strings, clients, etc.).
+    /// Value-namespace names (functions and top-level lets).
     pub values: Vec<(Name, Contribution<'db>)>,
-}
-
-impl FileSymbolContributions<'_> {
-    pub fn new() -> Self {
-        Self {
-            types: Vec::new(),
-            values: Vec::new(),
-        }
-    }
-}
-
-impl Default for FileSymbolContributions<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
 }

@@ -21,6 +21,11 @@ pub mod types;
 pub use body::lower_body;
 pub use items::{TestDecl, lower_file, lower_file_with_stdlib, test_decls};
 
+/// Whether the file has a `quote`.
+pub fn has_quotes(tree: &FileTree) -> bool {
+    tree.arenas().ids::<nodes::QuoteExpr>().next().is_some()
+}
+
 /// A read-only view of the tree being lowered: the lookups every lowering
 /// function needs, named for what they return.
 #[derive(Clone, Copy)]

@@ -104,11 +104,16 @@ impl<'db> Completions<'db> {
         let item = Completion {
             label: candidate.name.as_str().to_string(),
             source_range: self.source_range,
-            insert: insert_for_name(&candidate.name, candidate.is_method),
-            kind: match (candidate.is_method, &candidate.decl) {
-                (true, _) => CompletionKind::Method,
-                (false, MemberDecl::EnumVariant { .. }) => CompletionKind::EnumVariant,
-                (false, _) => CompletionKind::Field,
+            insert: insert_for_name(
+                &candidate.name,
+                matches!(candidate.decl, MemberDecl::Method(_)),
+            ),
+            kind: match candidate.decl {
+                MemberDecl::Method(_) => CompletionKind::Method,
+                MemberDecl::EnumVariant { .. } => CompletionKind::EnumVariant,
+                MemberDecl::ClassField { .. } | MemberDecl::InterfaceField { .. } => {
+                    CompletionKind::Field
+                }
             },
             detail,
             documentation,

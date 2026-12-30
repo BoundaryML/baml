@@ -992,6 +992,7 @@ fn is_synthetic_origin(origin: FunctionOrigin) -> bool {
     match origin {
         FunctionOrigin::AutoDerive => true,
         FunctionOrigin::UserDefined
+        | FunctionOrigin::Macro
         | FunctionOrigin::Internal
         | FunctionOrigin::TestInitializer => false,
     }
@@ -1340,7 +1341,7 @@ fn export_item<'db>(
                                 iface,
                                 assoc.name.clone(),
                             )
-                            .map(|(ty, _diags)| TyRef::of(db, viewer, &ty)),
+                            .map(|ty| TyRef::of(db, viewer, &ty)),
                     })
                     .collect(),
                 required_methods: data

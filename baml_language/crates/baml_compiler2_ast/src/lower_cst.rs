@@ -215,6 +215,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         rust_crate: None,
         rust_crate_span: None,
         trace_hook: None,
+        attributes: Vec::new(),
+        tag_exprs: crate::ast::TagExprs::empty(),
         span,
         name_span: span,
     }

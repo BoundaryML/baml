@@ -44,23 +44,23 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
     if package.kind(db) == SourceRootKind::Stdlib {
         return Vec::new();
     }
-    let mut files: Vec<_> = package
-        .files(db)
-        .iter()
-        .map(|file| (file.path(db).as_path(), *file))
-        .collect();
-    files.sort_by_key(|(path, _)| *path);
+    let mut files = package.files(db).clone();
+    files.sort_by_key(|file| file.path(db));
     // An editor can have files open that are next to `baml_src/`. They are not
     // the project's, so their folders don't matter.
-    if files.iter().any(|(path, _)| path.starts_with(BAML_SRC_DIR)) {
-        files.retain(|(path, _)| path.starts_with(BAML_SRC_DIR));
+    let in_source_folder = |file: &SourceFile| file.path(db).as_path().starts_with(BAML_SRC_DIR);
+    if files.iter().any(in_source_folder) {
+        files.retain(in_source_folder);
     }
 
     let mut folders: IndexMap<String, Option<MisnamedFolder>> = IndexMap::new();
-    for (relative, file) in files {
+    for file in files {
         let mut path = String::new();
         let mut directly_in_package = true;
-        for (depth, name) in folder_names(relative).into_iter().enumerate() {
+        for (depth, name) in folder_names(file.path(db).as_path())
+            .into_iter()
+            .enumerate()
+        {
             if depth == 0 && name == BAML_SRC_DIR {
                 path = name;
                 continue;
@@ -190,7 +190,7 @@ mod tests {
              written. Rename it to `tests/`, or call it `_test/` if it shouldn't be a \
              namespace"
         );
-        for name in ["testset", "requires", "throws"] {
+        for name in ["testset", "requires", "throw"] {
             assert!(message(name, name, false).is_some(), "{name}");
         }
         for name in [

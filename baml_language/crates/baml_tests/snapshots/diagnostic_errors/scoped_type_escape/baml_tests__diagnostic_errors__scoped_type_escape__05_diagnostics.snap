@@ -247,3 +247,12 @@ source: crates/baml_tests/src/generated_tests.rs
  258 │ ├─▶ }
      · ╰──── the type inferred here would be `T`; give the binding it flows into a type that does not mention `T`, such as `unknown`
      ╰────
+
+  [type] E0172
+
+  × scoped type `T` cannot leave the block that binds it
+     ╭─[scoped_type_escape.baml:266:16]
+ 266 │         return ident(xs)
+     ·                ────┬────
+     ·                    ╰── this has type `T[]`; a value leaves the block only through a type that does not mention `T`, such as `unknown`
+     ╰────
