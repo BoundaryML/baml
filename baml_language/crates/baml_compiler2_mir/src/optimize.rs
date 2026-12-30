@@ -217,6 +217,20 @@ MIR:
 /// invariant (rules 1 to 16) or [asserted](contract::Rule::is_asserted)
 /// contract rule.
 pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
+    verify_rules(lookup, subject, contract::Rule::is_asserted);
+}
+
+/// [`verify`] for a function of a linked program, of which fewer contract
+/// rules [hold](contract::Rule::is_asserted_when_linked).
+pub fn verify_linked<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
+    verify_rules(lookup, subject, contract::Rule::is_asserted_when_linked);
+}
+
+fn verify_rules<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    subject: contract::Subject<'_>,
+    is_asserted: fn(contract::Rule) -> bool,
+) {
     let db = lookup.db();
     let contract::Subject::Function {
         callee,
@@ -251,7 +265,7 @@ pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::S
             &display_name,
         );
     }
-    contract::assert_rules(lookup, subject);
+    contract::assert_rules(lookup, subject, is_asserted);
 }
 
 /// The declared function `callee` is, or the one it was lowered inside.

@@ -16,10 +16,7 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_bcu::{
-    FuncId, LocalFunc,
-    mir::{SyntheticKind, visit::MirVisitor},
-};
+use baml_bcu::{FuncId, LocalFunc, mir::visit::MirVisitor};
 use baml_db::{
     CheckedWorld, LinkedNames, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
     baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::world_roots},
@@ -28,7 +25,7 @@ use baml_db::{
         BcuLookup, BcuResolver, BinOp, CellId, Constant, FuncKey, InlineCallee, IntrinsicOp,
         MirFunction, MirFunctionBody, MirFunctionKind, Operand, OptLevel, Place, Rule, RuntimeTy,
         Rvalue, StatementKind, Subject, Terminator, Violation, count_violations,
-        definition_display_name, lower_package, pretty::display_function,
+        definition_display_name, lower_package, pretty::display_function, verify, verify_linked,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -197,7 +194,10 @@ impl MirArgs {
             text: String::new(),
             compiler_bugs: Vec::new(),
             stats: self.stats.then(Stats::default),
-            verification: self.verify.then(Verification::default),
+            verification: self.verify.then(|| Verification {
+                linked: OptLevel::from(self.opt) != OptLevel::Zero,
+                ..Verification::default()
+            }),
             matched: 0,
         };
         let program = match OptLevel::from(self.opt) {
@@ -538,6 +538,8 @@ const SITES_PER_RULE: usize = 20;
 /// those it cannot judge, and the bodies the structural verifier rejects.
 #[derive(Default)]
 struct Verification {
+    /// Whether the bodies are of the linked program.
+    linked: bool,
     bodies: usize,
     lowering_failures: usize,
     /// Bodies the structural verifier panicked on, not yet reported.
@@ -556,14 +558,7 @@ impl Verification {
     ) {
         self.check(lookup, Subject::Function { callee, function });
         for (index, lambda) in function.lambdas.iter().enumerate() {
-            // The linker adds one without an identity to each function
-            // written in Rust, for its use as a value. It is named by its
-            // position, as the MIR printer names it.
-            let (kind, ordinal) = lambda.synthetic.unwrap_or((
-                SyntheticKind::Lambda,
-                u32::try_from(index).expect("a lambda index fits"),
-            ));
-            let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
+            let lambda_callee = callee.child(index, lambda);
             self.function_tree(lookup, &lambda_callee, lambda);
         }
     }
@@ -579,7 +574,11 @@ impl Verification {
         // The structural rules assert; a failure is a compiler bug, reported
         // with the function's name once the body is done.
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            baml_db::baml_compiler2_mir::verify(lookup, subject);
+            if self.linked {
+                verify_linked(lookup, subject);
+            } else {
+                verify(lookup, subject);
+            }
         })) {
             let name = lookup.inline_callee_display_name(callee);
             self.structural.push((

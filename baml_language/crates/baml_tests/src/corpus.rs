@@ -37,7 +37,10 @@ use std::{
 
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
-use baml_compiler2_mir::{InlineCallee, OptLevel, pretty::display_function};
+use baml_compiler2_mir::{
+    BcuLookup, FuncId, InlineCallee, MirFunction, OptLevel, Subject, pretty::display_function,
+    verify_linked,
+};
 use baml_db::{LinkedNames, ProjectDatabase};
 use baml_mir_linker::LinkedMirProgram;
 
@@ -208,6 +211,42 @@ fn render_selected_mir<'db>(
             file.path(db)
         );
     }
+}
+
+/// What the MIR verifier says of each function of `program` it rejects. A
+/// package's functions are verified as they are lowered; this is the check of
+/// what the linker and its optimizer made of them.
+fn rejected_functions(program: &LinkedMirProgram, linked: &LinkedNames<'_, '_>) -> Vec<String> {
+    fn verify_tree<'db>(
+        lookup: &impl BcuLookup<'db>,
+        callee: &InlineCallee,
+        function: &MirFunction,
+        rejected: &mut Vec<String>,
+    ) {
+        let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_linked(lookup, Subject::Function { callee, function });
+        }));
+        if let Err(panic) = verified {
+            let broken = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("panicked");
+            rejected.push(broken.to_owned());
+        }
+        for (index, lambda) in function.lambdas.iter().enumerate() {
+            verify_tree(lookup, &callee.child(index, lambda), lambda, rejected);
+        }
+    }
+    let mut rejected = Vec::new();
+    for package in &program.packages {
+        let lookup = linked.in_package(package.idx);
+        for id in package.func_range.clone().map(FuncId::new) {
+            let function = &program.func(id).1.body;
+            verify_tree(&lookup, &InlineCallee::Func(id), function, &mut rejected);
+        }
+    }
+    rejected
 }
 
 #[test]
@@ -391,6 +430,13 @@ fn corpus_snapshots() {
         .compile_linked_mir(OptLevel::Two)
         .expect("MIR linking should succeed for an error-free corpus");
     let linked = LinkedNames::new(&db, package, &program).expect("the program's names bind");
+    let rejected = rejected_functions(&program, &linked);
+    assert!(
+        rejected.is_empty(),
+        "the verifier rejects {} functions of the optimized program:\n{}",
+        rejected.len(),
+        rejected.join("\n")
+    );
     for example in snapshot_policy::MIR {
         let mut out = String::from("=== MIR2 ===\n");
         render_selected_mir(

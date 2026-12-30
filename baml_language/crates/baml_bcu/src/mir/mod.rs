@@ -484,6 +484,7 @@ impl InlineCallee {
     /// [`lambdas`](MirFunction::lambdas). The linker adds one without an
     /// identity to each function written in Rust, for its use as a value: it
     /// is named by its position.
+    #[must_use]
     pub fn child(&self, index: usize, lambda: &MirFunction) -> Self {
         let (kind, ordinal) = lambda.synthetic.unwrap_or_else(|| {
             let ordinal = u32::try_from(index).expect("a lambda index fits");

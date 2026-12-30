@@ -28,7 +28,7 @@ pub use lower::{
 };
 pub use optimize::{
     contract::{Report, Rule, Site, Subject, Violation, count_violations, operand_kind},
-    resolve_dispatches, verify,
+    resolve_dispatches, verify, verify_linked,
 };
 pub use signature::function_layout;
 
