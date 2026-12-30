@@ -15,10 +15,10 @@ use baml_type::{DeclName, Ty};
 /// return declarations.
 pub(crate) fn errors(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    let Some(root) = lang_roots(db).get(LangPackage::Baml) else {
+    let Some(root) = lang_roots(db).get(LangPackage::Ast) else {
         return out;
     };
-    let item = DeclName::in_root(root, vec![Name::new("ast")], Name::new("Item"));
+    let item = DeclName::in_root(root, Vec::new(), Name::new("Item"));
     for &function in file_functions(db, file) {
         let data = function_data(db, function);
         if data.metadata.origin != FunctionOrigin::Macro {
@@ -42,14 +42,14 @@ pub(crate) fn errors(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                     error(
                         (written.type_ref).map_or(spans.name_span, |id| spans.type_refs.span(id)),
                         "the first parameter of a macro is the declaration that it is on, like \
-                         `baml.ast.Function`",
+                         `ast.Function`",
                     );
                 }
             }
             _ => error(
                 spans.name_span,
                 "a macro needs a parameter for the declaration that it is on, like \
-                 `f: baml.ast.Function`",
+                 `f: ast.Function`",
             ),
         }
 
@@ -63,7 +63,7 @@ pub(crate) fn errors(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
         {
             error(
                 (data.return_type).map_or(spans.name_span, |id| spans.type_refs.span(id)),
-                "a macro returns a list of declarations, like `baml.ast.Item[]`",
+                "a macro returns a list of declarations, like `ast.Item[]`",
             );
         }
     }

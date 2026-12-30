@@ -1246,7 +1246,7 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
             r#"class Pair {
     <[CURSOR]left: int
 }
-macro function a(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function a(f: ast.Function) -> ast.Item[] {
     [f.with_body(quote { Pair { left: 1 }.left })]
 }
 "#,

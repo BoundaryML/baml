@@ -1,13 +1,13 @@
 // Declarations changed by macros of this package and of `tools`.
 
 /// A class with every field optional.
-macro function patch(c: baml.ast.Class) -> baml.ast.Item[] {
-    let fields = c.fields.map((f) -> { f.with_type(baml.ast.optional(f.type)) });
-    [c, baml.ast.Class.new(`${c.name}Patch`, fields)]
+macro function patch(c: ast.Class) -> ast.Item[] {
+    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
+    [c, ast.Class.new(`${c.name}Patch`, fields)]
 }
 
 /// Declares variables with the names of what the functions below use.
-macro function busy(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function busy(f: ast.Function) -> ast.Item[] {
     let body = f.body;
     [
         f.with_body(quote {
@@ -32,36 +32,36 @@ function helper(n: int) -> int {
     n + 1000
 }
 
-macro function between(f: baml.ast.Function, before: string, after: string) -> baml.ast.Item[] {
+macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
     let body = f.body;
     [f.with_body(quote { $before + $body + $after })]
 }
 
 /// Works on any declaration.
-macro function described(item: baml.ast.Item, text: string) -> baml.ast.Item[] {
+macro function described(item: ast.Item, text: string) -> ast.Item[] {
     match (item) {
-        let f: baml.ast.Function => [f.with_docs(text)],
-        let c: baml.ast.Class => [c.with_docs(text)],
-        let e: baml.ast.Enum => [e.with_docs(text)],
-        let i: baml.ast.Interface => [i.with_docs(text)],
-        let i: baml.ast.Implements => [i.with_docs(text)],
-        let t: baml.ast.TypeAlias => [t.with_docs(text)],
-        let l: baml.ast.Let => [l.with_docs(text)],
-        let t: baml.ast.Test => [t.with_docs(text)],
-        let a: baml.ast.AssocType => [a.with_docs(text)],
+        let f: ast.Function => [f.with_docs(text)],
+        let c: ast.Class => [c.with_docs(text)],
+        let e: ast.Enum => [e.with_docs(text)],
+        let i: ast.Interface => [i.with_docs(text)],
+        let i: ast.Implements => [i.with_docs(text)],
+        let t: ast.TypeAlias => [t.with_docs(text)],
+        let l: ast.Let => [l.with_docs(text)],
+        let t: ast.Test => [t.with_docs(text)],
+        let a: ast.AssocType => [a.with_docs(text)],
     }
 }
 
-macro function also_as(f: baml.ast.Function, name: string) -> baml.ast.Item[] {
+macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
     [f, f.with_name(name)]
 }
 
 const AMOUNT: int = 5;
 
 /// Uses a constant of the package, and a quote of another one.
-macro function borrowed(f: baml.ast.Function, text: string) -> baml.ast.Item[] {
+macro function borrowed(f: ast.Function, text: string) -> ast.Item[] {
     let theirs = tools.origin_code();
-    let sum = baml.ast.Expr.new("1 // one");
+    let sum = ast.Expr.new("1 // one");
     [
         f.with_body(quote {
             `${$theirs} ${origin()} ${$AMOUNT + $sum} ${$text}`

@@ -892,7 +892,7 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
 #[test]
 fn throws_and_implements_are_names_where_they_open_nothing() {
     for text in [
-        // The shapes `baml.ast.Function` and `baml.ast.Class` are declared with.
+        // The shapes `ast.Function` and `ast.Class` are declared with.
         "class Function {\n  returns: Type\n  throws: Type?\n  body: Block\n}",
         "class Class {\n  methods: Function[]\n  implements: Implements[]\n  tags: Tag[]\n}",
         "class C { throws: int, implements: int }",
@@ -1007,7 +1007,7 @@ fn dollar_names_are_errors() {
 
 #[test]
 fn macro_functions_and_attributes() {
-    let text = "macro function logged(f: baml.ast.Function) -> baml.ast.Item[] { [f] }\n\
+    let text = "macro function logged(f: ast.Function) -> ast.Item[] { [f] }\n\
                 #[logged]\nfunction a() -> int { 1 }\n\
                 /// Docs.\n#[tools.deprecated(\"use b\", level = 2)]\n@Alias(\"x\")\nclass C {\n  x: int\n  #[logged]\n  function m(self) -> int { 1 }\n}\n\
                 #[m] enum E { A }\n#[m] type T = int\n#[m] interface I { }\n#[m] implements I for C { }\n#[m] const x = 1\n#[m] test \"t\" { 1 }\n";

@@ -123,7 +123,7 @@ function _in_parens(expr: Expr) -> _Piece[] throws never {
 /// an expression stands.
 function _statements(block: Block) -> _Piece[] throws never {
     if (block._pieces.is_empty()) {
-        root.sys.panic("a function without a body has no code to put into a quote");
+        baml.sys.panic("a function without a body has no code to put into a quote");
     }
     let first = block._pieces[0];
     let rest = _Piece {
@@ -167,8 +167,8 @@ class _Err {
 /// (internal) `main` for the `baml` command that started this program. Each answer is
 /// sent when it is there, since the next macro can end this program.
 function _serve(main: (requests: string) -> string throws unknown) -> null throws unknown {
-    for (let request in root.json.decode<_Request[]>(_reply("ready") ?? "[]")) {
-        _reply(`answer ${main(root.json.stringify([request]))}`);
+    for (let request in baml.json.decode<_Request[]>(_reply("ready") ?? "[]")) {
+        _reply(`answer ${main(baml.json.stringify([request]))}`);
     }
     _reply("end");
     null
@@ -180,7 +180,7 @@ function _answers(
     requests: string,
     run: (call: int, item: string) -> _Output[] throws unknown,
 ) -> string {
-    let answers = root.json.decode<_Request[]>(requests).map((request) -> {
+    let answers = baml.json.decode<_Request[]>(requests).map((request) -> {
         {
             let answer: _Ok | _Err = _Ok {
                 Ok: run(request.call, request.item),
@@ -188,25 +188,25 @@ function _answers(
             answer
         } catch_all_panics (e) {
             // The program that this runs in was told to stop.
-            root.panics.Cancelled => {
+            baml.panics.Cancelled => {
                 _end_if_cancelled();
                 _Err { Err: _message(e) }
             },
             _ => _Err { Err: _message(e) },
         }
     });
-    root.json.stringify(answers)
+    baml.json.stringify(answers)
 }
 
 /// (internal) Throws if the task that runs this was told to stop. A macro can also
 /// wait for another task that was.
 function _end_if_cancelled() -> void throws never {
-    root.sys.sleep(root.time.Duration.from_milliseconds(1));
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
 }
 
 /// (internal) What to say about `error`, which a macro threw.
 function _message(error: unknown) -> string throws never {
-    if let panic: root.panics.UserPanic = error {
+    if let panic: baml.panics.UserPanic = error {
         return panic.message;
     }
     { `${error}` } catch_all_panics (e) {

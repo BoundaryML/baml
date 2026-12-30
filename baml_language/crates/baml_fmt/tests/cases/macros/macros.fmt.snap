@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 /// Logs.
-macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function logged(f: ast.Function) -> ast.Item[] {
     let name = f.name.to_string();
     let body = f.body;
     [
@@ -14,7 +14,7 @@ macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
     ]
 }
 
-macro function small(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function small(f: ast.Function) -> ast.Item[] {
     let q = quote { $f };
     [f.with_body(quote { 1 })]
 }

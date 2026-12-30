@@ -9,7 +9,7 @@ function note(name: string, calls: string[]) -> void {
 }
 
 /// Adds the name of the function to its last parameter.
-macro function counted(f: baml.ast.Function, times: int = 1) -> baml.ast.Item[] {
+macro function counted(f: ast.Function, times: int = 1) -> ast.Item[] {
     let name = f.name;
     let label = name.to_string();
     let body = f.body;
@@ -26,9 +26,9 @@ macro function counted(f: baml.ast.Function, times: int = 1) -> baml.ast.Item[] 
 }
 
 /// Adds a class that holds a list of this one.
-macro function listed(c: baml.ast.Class) -> baml.ast.Item[] {
-    let field = baml.ast.Field.new("items", baml.ast.Type.new(`${c.name}[]`));
-    [c, baml.ast.Class.new(_plural(c.name.to_string()), [field])]
+macro function listed(c: ast.Class) -> ast.Item[] {
+    let field = ast.Field.new("items", ast.Type.new(`${c.name}[]`));
+    [c, ast.Class.new(_plural(c.name.to_string()), [field])]
 }
 
 function origin() -> string {
@@ -36,7 +36,7 @@ function origin() -> string {
 }
 
 /// A quote for macros of other packages: `origin` is the one above.
-function origin_code() -> baml.ast.Block {
+function origin_code() -> ast.Block {
     quote { origin() }
 }
 
@@ -45,14 +45,14 @@ class Entry {
 }
 
 /// Uses a type of this package in a signature.
-macro function lists(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function lists(f: ast.Function) -> ast.Item[] {
     let name = f.name.to_string();
     [
         f,
-        baml.ast.Function.new(
+        ast.Function.new(
             `${name}_entries`,
             [],
-            baml.ast.Type.of(quote {
+            ast.Type.of(quote {
                 let _: Entry[] = [];
             }),
             quote { [Entry { name: $name }] },

@@ -94,17 +94,17 @@ class Name {
     }
 
     /// Whether the code is the same text, wherever it was written.
-    implements root.ops.Equals {
+    implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             _text(self._pieces) == _text(other._pieces)
         }
 
-        function hash(self, state: root.hash.Hasher) -> void throws never {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
             _text(self._pieces).hash(state)
         }
     }
 
-    implements root.ToString {
+    implements baml.ToString {
         function to_string(self) -> string throws never {
             _shown(self._pieces)
         }
@@ -140,11 +140,11 @@ class Type {
     /// # Examples
     ///
     /// ```baml
-    /// f.with_returns(baml.ast.Type.of(quote { let _: Entry[] = []; }))
+    /// f.with_returns(ast.Type.of(quote { let _: Entry[] = []; }))
     /// ```
     function of(code: Block) -> Type throws never {
         code.all("TypePattern").at(0)?.get("type")?.to_type()
-            ?? root.sys.panic("no variable in this quote has a type")
+            ?? baml.sys.panic("no variable in this quote has a type")
     }
 
     /// The code as a tree, to look into it or to change a part of it. Panics when
@@ -154,17 +154,17 @@ class Type {
     }
 
     /// Whether the code is the same text, wherever it was written.
-    implements root.ops.Equals {
+    implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             _text(self._pieces) == _text(other._pieces)
         }
 
-        function hash(self, state: root.hash.Hasher) -> void throws never {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
             _text(self._pieces).hash(state)
         }
     }
 
-    implements root.ToString {
+    implements baml.ToString {
         function to_string(self) -> string throws never {
             _shown(self._pieces)
         }
@@ -190,17 +190,17 @@ class Expr {
     }
 
     /// Whether the code is the same text, wherever it was written.
-    implements root.ops.Equals {
+    implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             _text(self._pieces) == _text(other._pieces)
         }
 
-        function hash(self, state: root.hash.Hasher) -> void throws never {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
             _text(self._pieces).hash(state)
         }
     }
 
-    implements root.ToString {
+    implements baml.ToString {
         function to_string(self) -> string throws never {
             _shown(self._pieces)
         }
@@ -236,7 +236,7 @@ class Block {
     /// # Examples
     ///
     /// ```baml
-    /// macro function renames_call(f: baml.ast.Function) -> baml.ast.Item[] {
+    /// macro function renames_call(f: ast.Function) -> ast.Item[] {
     ///     [f.with_body(f.body.map((n) -> {
     ///         if (n.is_call("old_api")) { n.with_callee("new_api") } else { n }
     ///     }))]
@@ -260,17 +260,17 @@ class Block {
     }
 
     /// Whether the code is the same text, wherever it was written.
-    implements root.ops.Equals {
+    implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             _text(self._pieces) == _text(other._pieces)
         }
 
-        function hash(self, state: root.hash.Hasher) -> void throws never {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
             _text(self._pieces).hash(state)
         }
     }
 
-    implements root.ToString {
+    implements baml.ToString {
         function to_string(self) -> string throws never {
             _shown(self._pieces)
         }
@@ -296,8 +296,8 @@ function _is_open(t: Type) -> bool throws never {
 /// # Examples
 ///
 /// ```baml
-/// macro function partial(c: baml.ast.Class) -> baml.ast.Item[] {
-///     [c.with_fields(c.fields.map((f) -> { f.with_type(baml.ast.optional(f.type)) }))]
+/// macro function partial(c: ast.Class) -> ast.Item[] {
+///     [c.with_fields(c.fields.map((f) -> { f.with_type(ast.optional(f.type)) }))]
 /// }
 /// ```
 function optional(t: Type) -> Type throws never {
@@ -339,7 +339,7 @@ class Param {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Param throws never {
         Param {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -347,7 +347,7 @@ class Param {
     /// A copy with another type.
     function with_type(self, type: Type) -> Param throws never {
         Param {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             type: type,
         }
     }
@@ -355,7 +355,7 @@ class Param {
     /// A copy with another default value, or with none.
     function with_default(self, value: Expr?) -> Param throws never {
         Param {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             default: value,
         }
     }
@@ -377,7 +377,7 @@ class Generic {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Generic throws never {
         Generic {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -385,7 +385,7 @@ class Generic {
     /// A copy with other bounds.
     function with_bounds(self, bounds: Type[]) -> Generic throws never {
         Generic {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             bounds: bounds,
         }
     }
@@ -408,7 +408,7 @@ class TagArg {
     /// A copy with another name, or with none.
     function with_name(self, name: string | Name | null) -> TagArg throws never {
         TagArg {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: if (name == null) { null } else { _name(name) },
         }
     }
@@ -416,7 +416,7 @@ class TagArg {
     /// A copy with another value.
     function with_value(self, value: Expr) -> TagArg throws never {
         TagArg {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             value: value,
         }
     }
@@ -438,7 +438,7 @@ class Tag {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Tag throws never {
         Tag {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -446,7 +446,7 @@ class Tag {
     /// A copy with other arguments.
     function with_args(self, args: TagArg[]) -> Tag throws never {
         Tag {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             args: args,
         }
     }
@@ -475,7 +475,7 @@ class Field {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Field throws never {
         Field {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -483,7 +483,7 @@ class Field {
     /// A copy with another type.
     function with_type(self, type: Type) -> Field throws never {
         Field {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             type: type,
         }
     }
@@ -491,7 +491,7 @@ class Field {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Field throws never {
         Field {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -499,7 +499,7 @@ class Field {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Field throws never {
         Field {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             tags: tags,
         }
     }
@@ -526,7 +526,7 @@ class Variant {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Variant throws never {
         Variant {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -534,7 +534,7 @@ class Variant {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Variant throws never {
         Variant {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -542,7 +542,7 @@ class Variant {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Variant throws never {
         Variant {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             tags: tags,
         }
     }
@@ -592,7 +592,7 @@ class Function {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -600,7 +600,7 @@ class Function {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -608,7 +608,7 @@ class Function {
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             generics: generics,
         }
     }
@@ -616,7 +616,7 @@ class Function {
     /// A copy with other parameters.
     function with_params(self, params: Param[]) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             params: params,
         }
     }
@@ -624,7 +624,7 @@ class Function {
     /// A copy with another return type.
     function with_returns(self, returns: Type) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             returns: returns,
         }
     }
@@ -632,7 +632,7 @@ class Function {
     /// A copy with another `throws` type, or with none.
     function with_throws(self, throws: Type?) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             throws: throws,
         }
     }
@@ -640,7 +640,7 @@ class Function {
     /// A copy with another body. A `rust` function becomes one in BAML.
     function with_body(self, body: Block) -> Function throws never {
         Function {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             body: body,
             _keywords: if (_text(self._keywords).starts_with("inline")) {
                 self._keywords
@@ -681,7 +681,7 @@ class Class {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -689,7 +689,7 @@ class Class {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -697,7 +697,7 @@ class Class {
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             generics: generics,
         }
     }
@@ -705,7 +705,7 @@ class Class {
     /// A copy with other fields.
     function with_fields(self, fields: Field[]) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             fields: fields,
         }
     }
@@ -713,7 +713,7 @@ class Class {
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             methods: methods,
         }
     }
@@ -721,7 +721,7 @@ class Class {
     /// A copy with other `implements` blocks.
     function with_implements(self, implements: Implements[]) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             implements: implements,
         }
     }
@@ -729,7 +729,7 @@ class Class {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Class throws never {
         Class {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             tags: tags,
         }
     }
@@ -759,7 +759,7 @@ class Enum {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Enum throws never {
         Enum {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -767,7 +767,7 @@ class Enum {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Enum throws never {
         Enum {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -775,7 +775,7 @@ class Enum {
     /// A copy with other variants.
     function with_variants(self, variants: Variant[]) -> Enum throws never {
         Enum {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             variants: variants,
         }
     }
@@ -783,7 +783,7 @@ class Enum {
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Enum throws never {
         Enum {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             tags: tags,
         }
     }
@@ -821,7 +821,7 @@ class Interface {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -829,7 +829,7 @@ class Interface {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -837,7 +837,7 @@ class Interface {
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             generics: generics,
         }
     }
@@ -845,7 +845,7 @@ class Interface {
     /// A copy with other parents.
     function with_parents(self, parents: Type[]) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             parents: parents,
         }
     }
@@ -853,7 +853,7 @@ class Interface {
     /// A copy with other associated types.
     function with_types(self, types: AssocType[]) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             types: types,
         }
     }
@@ -861,7 +861,7 @@ class Interface {
     /// A copy with other fields.
     function with_fields(self, fields: Field[]) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             fields: fields,
         }
     }
@@ -869,7 +869,7 @@ class Interface {
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Interface throws never {
         Interface {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             methods: methods,
         }
     }
@@ -896,7 +896,7 @@ class FieldLink {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> FieldLink throws never {
         FieldLink {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -904,7 +904,7 @@ class FieldLink {
     /// A copy for another field of the class.
     function with_class_field(self, class_field: string | Name) -> FieldLink throws never {
         FieldLink {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             class_field: _name(class_field),
         }
     }
@@ -912,7 +912,7 @@ class FieldLink {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> FieldLink throws never {
         FieldLink {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -954,7 +954,7 @@ class Implements {
     /// A copy for another interface.
     function with_interface_type(self, interface_type: Type) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             interface_type: interface_type,
         }
     }
@@ -962,7 +962,7 @@ class Implements {
     /// A copy for another type, or for a class that it is put in.
     function with_target(self, target: Type?) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             target: target,
         }
     }
@@ -970,7 +970,7 @@ class Implements {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -978,7 +978,7 @@ class Implements {
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             generics: generics,
         }
     }
@@ -986,7 +986,7 @@ class Implements {
     /// A copy with other associated types.
     function with_types(self, types: AssocType[]) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             types: types,
         }
     }
@@ -994,7 +994,7 @@ class Implements {
     /// A copy with other links of fields.
     function with_links(self, links: FieldLink[]) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             links: links,
         }
     }
@@ -1002,7 +1002,7 @@ class Implements {
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Implements throws never {
         Implements {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             methods: methods,
         }
     }
@@ -1031,7 +1031,7 @@ class TypeAlias {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> TypeAlias throws never {
         TypeAlias {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -1039,7 +1039,7 @@ class TypeAlias {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> TypeAlias throws never {
         TypeAlias {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -1047,7 +1047,7 @@ class TypeAlias {
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> TypeAlias throws never {
         TypeAlias {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             generics: generics,
         }
     }
@@ -1055,7 +1055,7 @@ class TypeAlias {
     /// A copy that names another type.
     function with_type(self, type: Type) -> TypeAlias throws never {
         TypeAlias {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             type: type,
         }
     }
@@ -1085,7 +1085,7 @@ class Let {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Let throws never {
         Let {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -1093,7 +1093,7 @@ class Let {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Let throws never {
         Let {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -1101,7 +1101,7 @@ class Let {
     /// A copy with another type, or with none.
     function with_type(self, type: Type?) -> Let throws never {
         Let {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             type: type,
         }
     }
@@ -1109,7 +1109,7 @@ class Let {
     /// A copy with another value.
     function with_value(self, value: Expr) -> Let throws never {
         Let {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             value: value,
         }
     }
@@ -1144,7 +1144,7 @@ class Test {
             let code: Expr => code,
         };
         Test {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: code,
         }
     }
@@ -1152,7 +1152,7 @@ class Test {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Test throws never {
         Test {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -1160,7 +1160,7 @@ class Test {
     /// A copy that other code runs.
     function with_runners(self, runners: Expr[]) -> Test throws never {
         Test {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             runners: runners,
         }
     }
@@ -1168,7 +1168,7 @@ class Test {
     /// A copy with another body.
     function with_body(self, body: Block) -> Test throws never {
         Test {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             body: body,
         }
     }
@@ -1200,7 +1200,7 @@ class AssocType {
     /// A copy with another name.
     function with_name(self, name: string | Name) -> AssocType throws never {
         AssocType {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             name: _name(name),
         }
     }
@@ -1208,7 +1208,7 @@ class AssocType {
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> AssocType throws never {
         AssocType {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             docs: docs,
         }
     }
@@ -1216,7 +1216,7 @@ class AssocType {
     /// A copy with another bound, or with none.
     function with_bound(self, bound: Type?) -> AssocType throws never {
         AssocType {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             bound: bound,
         }
     }
@@ -1224,7 +1224,7 @@ class AssocType {
     /// A copy with another type, or with none.
     function with_type(self, type: Type?) -> AssocType throws never {
         AssocType {
-            ...root.deep_copy(self),
+            ...baml.deep_copy(self),
             type: type,
         }
     }
@@ -1232,5 +1232,5 @@ class AssocType {
 
 /// Any declaration: what a macro returns a list of.
 ///
-/// A macro whose first parameter is a `baml.ast.Item` goes on all of them.
+/// A macro whose first parameter is an `ast.Item` goes on all of them.
 type Item = Function | Class | Enum | Interface | Implements | TypeAlias | Let | Test | AssocType;

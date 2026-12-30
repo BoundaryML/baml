@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::Piece;
 
-/// `_Question` of the `baml.ast` namespace.
+/// `_Question` of the `ast` namespace.
 #[derive(Deserialize)]
 struct Question {
     wanted: Wanted,
@@ -30,7 +30,7 @@ enum Wanted {
     Type,
 }
 
-/// `_Tree` of the `baml.ast` namespace, which says what the numbers are.
+/// `_Tree` of the `ast` namespace, which says what the numbers are.
 #[derive(Default, Serialize)]
 struct Tree {
     error: Option<String>,
@@ -41,7 +41,7 @@ struct Tree {
     places: Vec<usize>,
 }
 
-/// The `_Tree` of the `baml.ast` namespace for a `_Question`, both as JSON.
+/// The `_Tree` of the `ast` namespace for a `_Question`, both as JSON.
 #[must_use]
 pub fn answer(question: &str) -> String {
     let tree = serde_json::from_str(question)
@@ -206,7 +206,7 @@ const INLINE: &[NodeKind] = &[
     NodeKind::ParenForInHeader,
 ];
 
-/// `Part` of the `baml.ast` namespace for a field of the syntax tree.
+/// `Part` of the `ast` namespace for a field of the syntax tree.
 fn part_name(node: NodeKind, field: &'static str) -> &'static str {
     use NodeKind as K;
     match (node, field) {

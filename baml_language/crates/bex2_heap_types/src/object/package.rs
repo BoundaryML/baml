@@ -186,6 +186,7 @@ pub enum LangPackage {
     Codex,
     /// Schema-aligned parsing (`sap.parse`, `sap.coerce`, `sap.FromLlmOutput`).
     Sap,
+    Ast,
 }
 
 impl LangPackage {
@@ -208,6 +209,7 @@ impl LangPackage {
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
             Self::Sap => "sap",
+            Self::Ast => "ast",
         }
     }
 }

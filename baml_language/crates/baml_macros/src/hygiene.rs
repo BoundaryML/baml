@@ -279,7 +279,7 @@ fn resolve(
     if is_captured(&first) {
         return Err(format!(
             "`{first}`, which the macro does not declare. A quote cannot use a variable of the \
-             code around it by name: splice a `baml.ast.Name` or a `baml.ast.Expr`"
+             code around it by name: splice an `ast.Name` or an `ast.Expr`"
         ));
     }
     if same_package {
@@ -290,7 +290,7 @@ fn resolve(
     if is_here(&first) {
         return Err(format!(
             "`{first}`, which is declared here but not where the macro is. To name something of \
-             the code that the macro is used in, splice a `baml.ast.Name`"
+             the code that the macro is used in, splice an `ast.Name`"
         ));
     }
     if !is_alone && path_package(db, here.root, &first).is_some() {

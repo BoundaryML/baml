@@ -1,4 +1,4 @@
-//! A declaration as the JSON of its class in the `baml.ast` namespace.
+//! A declaration as the JSON of its class in the `ast` namespace.
 
 use baml_syntax::{
     nodes::{
@@ -19,7 +19,7 @@ type Unsupported = String;
 
 type Read<T> = Result<T, Unsupported>;
 
-/// The class of `baml.ast` that a declaration is given to a macro as, and what is
+/// The class of `ast` that a declaration is given to a macro as, and what is
 /// written before it. `None` for a node that no macro can go on.
 fn declaration(tree: &FileTree, node: AnyId) -> Option<(&'static str, List<AnyDoc>)> {
     Some(match node {
@@ -42,7 +42,7 @@ fn declaration(tree: &FileTree, node: AnyId) -> Option<(&'static str, List<AnyDo
 /// A declaration with a `#[...]`.
 pub(crate) struct Annotated {
     pub(crate) node: AnyNodeId,
-    /// The class of `baml.ast` that it is.
+    /// The class of `ast` that it is.
     pub(crate) kind: &'static str,
     pub(crate) range: TextRange,
     /// The first `#[...]`, which runs before the others.
@@ -655,7 +655,7 @@ impl<'t> Reader<'t> {
     }
 }
 
-/// `_Piece` of the `baml.ast` namespace, for text that is in no quote.
+/// `_Piece` of the `ast` namespace, for text that is in no quote.
 fn piece(text: &str, at: i64) -> Value {
     json!({ "text": text, "file": "", "hash": "", "at": at })
 }

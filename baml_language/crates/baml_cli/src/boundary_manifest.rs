@@ -1800,15 +1800,6 @@ fn runs_natively(
     match linked.package(pkg).kind {
         PackageKind::Ordinary => (true, "external crate"),
         PackageKind::Language(lang) => match crate_name.or_else(|| lang.default_rust_crate()) {
-            Some("baml_runtime")
-                if lang == baml_db::LangPackage::Baml
-                    && matches!(&lf.key, FuncKey::Free(ln)
-                        if ln.namespace().len() == 1
-                            && ln.namespace()[0].as_str() == "ast"
-                            && ln.name().as_str() == "_reply") =>
-            {
-                (true, "runtime builtin")
-            }
             Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
             Some(_) => (true, "external crate"),
             None => {
@@ -1855,7 +1846,7 @@ fn runs_natively(
                         }
                         _ => false,
                     },
-                    baml_db::LangPackage::Trace => true,
+                    baml_db::LangPackage::Trace | baml_db::LangPackage::Ast => true,
                     baml_db::LangPackage::Ai => match &lf.key {
                         FuncKey::Free(ln) => {
                             ln.namespace().len() == 1

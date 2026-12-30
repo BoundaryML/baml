@@ -1097,8 +1097,8 @@ pub unsafe extern "C" fn reflect_package_macro_step(
     }
 }
 
-/// `baml.ast._reply(message) -> string? throws never`. Completes synchronously.
-#[unsafe(export_name = "__baml_rust_F_4_baml_1_3_ast_7__ureply")]
+/// `ast._reply(message) -> string? throws never`. Completes synchronously.
+#[unsafe(export_name = "__baml_rust_F_3_ast_0_7__ureply")]
 pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) -> *mut c_void {
     let w = unsafe { &mut *worker };
     let message = unsafe { read_str(arg_at(argv, 0)) }
@@ -1122,7 +1122,7 @@ pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) ->
                     .iter()
                     .any(|error| error.code == "E_RUNTIME_COMPILER_UNAVAILABLE") => {}
             _ => {
-                throw_user_panic(w, "baml.ast: the compiler failed to read the code");
+                throw_user_panic(w, "ast: the compiler failed to read the code");
                 return ptr::null_mut();
             }
         }

@@ -6,7 +6,7 @@ function mark() -> int {
 }
 
 /// `mark` is in this namespace, and `note` at the root.
-macro function traced(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function traced(f: ast.Function) -> ast.Item[] {
     let body = f.body;
     [
         f.with_body(quote {

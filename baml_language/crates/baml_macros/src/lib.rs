@@ -520,8 +520,8 @@ impl<H: Host> Expander<'_, H> {
         for item in output {
             if one.is_member && item.kind != one.call.kind {
                 return Err(format!(
-                    "it returned `baml.ast.{}`. In another declaration it can only return \
-                     `baml.ast.{}`",
+                    "it returned `ast.{}`. In another declaration it can only return \
+                     `ast.{}`",
                     item.kind, one.call.kind
                 ));
             }

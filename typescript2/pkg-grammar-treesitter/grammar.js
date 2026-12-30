@@ -356,7 +356,7 @@ module.exports = grammar({
         ),
       ),
 
-    // `macro function logged(f: baml.ast.Function) -> baml.ast.Item[] { ... }`
+    // `macro function logged(f: ast.Function) -> ast.Item[] { ... }`
     macro_declaration: ($) => seq('macro', $.function_declaration),
 
     // `#[tools.logged(level = 2)]`, before the declaration that it changes.

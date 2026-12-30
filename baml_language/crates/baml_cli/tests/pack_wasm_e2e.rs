@@ -2942,7 +2942,7 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
             r#"function main() -> string throws unknown {
   let pkg = reflect.Package.compile({
     "dyn.baml": `
-      macro function next(f: baml.ast.Function) -> baml.ast.Item[] {
+      macro function next(f: ast.Function) -> ast.Item[] {
         let body = f.body;
         [f.with_body(quote { $body + 1 })]
       }

@@ -300,7 +300,7 @@ class Node {
         }
     }
 
-    implements root.ToString {
+    implements baml.ToString {
         function to_string(self) -> string throws never {
             _shown(_pieces_of(self))
         }
@@ -492,7 +492,7 @@ function _fitted(n: Node, old: Node) -> Node throws never {
         };
         _around("TemplateInterp", "${", "tail", value, "}")
     } else if (old.kind == "Name" && n.kind != "Name") {
-        root.sys.panic(
+        baml.sys.panic(
             `\`${n}\` cannot stand for the name \`${old}\`: replace all of the code that the name is in`,
         )
     } else if (!is_line && old.kind == "Block") {
@@ -551,7 +551,7 @@ function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
     let separator = _separator(owner, name);
     let is_block = old[0].is_line();
     if (separator == null && new.length() != 1) {
-        root.sys.panic(
+        baml.sys.panic(
             `the \`${name ?? owner}\` of a \`${owner}\` is one piece of code, not ${new.length()}`,
         );
     }
@@ -646,7 +646,7 @@ function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, cod
     throws never
 {
     let first = n._parts.find_index(is_old)
-        ?? root.sys.panic(`\`${n}\` has no \`${part}\`: write all of it with a quote`);
+        ?? baml.sys.panic(`\`${n}\` has no \`${part}\`: write all of it with a quote`);
     let old = n.children().filter(is_old);
     let ids = codes.map((code) -> {
         match (code) {
@@ -725,7 +725,7 @@ function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, ski
                     },
                 ]
             } else {
-                root.sys.panic(`\`${n}\` cannot be removed: its value is used`)
+                baml.sys.panic(`\`${n}\` cannot be removed: its value is used`)
             }
         },
         let code: Code => _placed(code, n, owner),
@@ -767,7 +767,7 @@ function _is_name(n: Node?, name: Name) -> bool throws never {
 /// (internal)
 function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
     let fail = () -> never throws never {
-        root.sys.panic(
+        baml.sys.panic(
             `cannot rename \`${from}\` to \`${to}\`: \`${n}\` would mean something else`,
         )
     };
@@ -868,7 +868,7 @@ class _Question {
 /// (internal) What the compiler that runs this macro replies to `message`, or null
 /// without one: the `baml` command that started this program, or the compiler in it.
 //rust:async
-rust "baml_runtime" function _reply(message: string) -> string? throws never
+rust function _reply(message: string) -> string? throws never
 
 /// (internal) The tree of `pieces`. The program of a macro has no parser: it asks
 /// a compiler.
@@ -880,21 +880,21 @@ function _ask(wanted: "a block" | "an expression" | "a type", pieces: _Piece[]) 
         pieces: pieces,
     };
     let tree = {
-        let reply: string = _reply(`parse ${root.json.stringify(question)}`) else {
-            root.sys.panic(
+        let reply: string = _reply(`parse ${baml.json.stringify(question)}`) else {
+            baml.sys.panic(
                 "only a macro can look into code, while the compiler runs it",
             )
         };
-        root.json.decode<_Tree>(reply)
+        baml.json.decode<_Tree>(reply)
     } catch (e) {
-        _ => root.sys.panic(`the compiler did not answer: ${e}`),
+        _ => baml.sys.panic(`the compiler did not answer: ${e}`),
     };
     if let error: string = tree.error {
-        root.sys.panic(`\`${_text(pieces)}\` is not ${wanted}: ${error}`);
+        baml.sys.panic(`\`${_text(pieces)}\` is not ${wanted}: ${error}`);
     }
     // Two trees of the same code have the same numbers, which other trees do not
     // have. They are too small to overflow.
-    let state = root.hash.DefaultHasher.new();
+    let state = baml.hash.DefaultHasher.new();
     wanted.hash(state);
     for (let piece in pieces) {
         `${piece.file}:${piece.at}:${piece.text}`.hash(state);

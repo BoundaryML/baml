@@ -435,11 +435,11 @@ function _macro_error(error: unknown) -> _MacroError throws never {
     match (error) {
         // It ended this program too.
         let end: baml.panics.Exit => throw end,
-        baml.panics.Cancelled => baml.ast._end_if_cancelled(),
+        baml.panics.Cancelled => ast._end_if_cancelled(),
         _ => {},
     }
     _MacroError {
-        Err: baml.ast._message(error),
+        Err: ast._message(error),
     }
 }
 

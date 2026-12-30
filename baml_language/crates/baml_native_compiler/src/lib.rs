@@ -219,7 +219,7 @@ mod tests {
             package_name: "tools".to_owned(),
             files: vec![(
                 "main.baml".to_owned(),
-                "macro function logged(f: baml.ast.Function) -> baml.ast.Item[] { [f] }".to_owned(),
+                "macro function logged(f: ast.Function) -> ast.Item[] { [f] }".to_owned(),
             )],
             nodes,
             direct_mounts: Vec::new(),
@@ -246,7 +246,7 @@ mod tests {
         });
         request.package_name = "app".to_owned();
         request.files[0].1 =
-            "function run(f: baml.ast.Function) -> int { tools.logged(f).length() }".to_owned();
+            "function run(f: ast.Function) -> int { tools.logged(f).length() }".to_owned();
         request.direct_mounts = vec![("tools".to_owned(), tools_id)];
         assert!(texts(&request).contains(&"logged".to_owned()));
     }

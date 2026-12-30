@@ -12,7 +12,7 @@ function same<T>(value: T) -> T {
     value
 }
 
-macro function uses_new_price(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function uses_new_price(f: ast.Function) -> ast.Item[] {
     [
         f.with_body(f.body.map((n) -> {
             if (n.is_call("old_price")) {
@@ -34,11 +34,11 @@ function prices(n: int) -> int {
     }
 }
 
-macro function doubles_returns(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function doubles_returns(f: ast.Function) -> ast.Item[] {
     [
         f.with_body(f.body.map(
             (n) -> {
-                let value: baml.ast.Node = n.get("value") else {
+                let value: ast.Node = n.get("value") else {
                     return n;
                 };
                 if (n.kind == "ReturnExpr") {
@@ -63,11 +63,11 @@ function sum(a: int, b: int) -> int {
     return a + b + inner();
 }
 
-macro function counts_lines(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function counts_lines(f: ast.Function) -> ast.Item[] {
     let steps = f.params[0].name;
     [
         f.with_body(f.body.with_lines(
-            f.body.lines().flat_map((line) -> baml.ast.Code[] {
+            f.body.lines().flat_map((line) -> ast.Code[] {
                 [
                     quote {
                         $steps.push("line");
@@ -85,7 +85,7 @@ function counted(steps: string[]) -> int {
     a + 1
 }
 
-macro function without_logs(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function without_logs(f: ast.Function) -> ast.Item[] {
     [
         f.with_body(f.body.map((n) -> {
             if (n.is_call("calls.push")) {
@@ -106,9 +106,9 @@ function quiet(calls: string[]) -> int {
 }
 
 /// The text of a body after each of many changes.
-macro function shows_changes(f: baml.ast.Function) -> baml.ast.Item[] {
-    let block = (text: string) -> baml.ast.Node { baml.ast.Expr.new(text).node() };
-    let swap = (text: string, from: string, to: baml.ast.Code) -> string {
+macro function shows_changes(f: ast.Function) -> ast.Item[] {
+    let block = (text: string) -> ast.Node { ast.Expr.new(text).node() };
+    let swap = (text: string, from: string, to: ast.Code) -> string {
         block(text)
             .map((n) -> {
                 if (n.kind == "PathExpr" && n.to_string() == from) {
@@ -130,12 +130,12 @@ macro function shows_changes(f: baml.ast.Function) -> baml.ast.Item[] {
         .map((n) -> { n.to_string() })
         .join(" ");
     let texts = [
-        swap("a * b", "a", baml.ast.Expr.new("x - y")),
-        swap("[a, /* two */ b]", "a", baml.ast.Expr.new("x")),
+        swap("a * b", "a", ast.Expr.new("x - y")),
+        swap("[a, /* two */ b]", "a", ast.Expr.new("x")),
         block("f() + g(a, b)")
             .map((n) -> {
                 if (n.kind == "CallExpr") {
-                    n.with("args", [baml.ast.Expr.new("ctx"), ...n.list("args")])
+                    n.with("args", [ast.Expr.new("ctx"), ...n.list("args")])
                 } else {
                     n
                 }
@@ -146,12 +146,12 @@ macro function shows_changes(f: baml.ast.Function) -> baml.ast.Item[] {
         caught(() -> { block("a +").to_string() }),
         calls,
     ];
-    let parts = texts.map((text) -> { baml.ast.Expr.new(baml.json.stringify(text)) });
+    let parts = texts.map((text) -> { ast.Expr.new(baml.json.stringify(text)) });
     [
         f,
         f
             .with_name("changes")
-            .with_returns(baml.ast.Type.new("string[]"))
+            .with_returns(ast.Type.new("string[]"))
             .with_params([])
             .with_body(quote { [$parts] }),
     ]
@@ -163,34 +163,31 @@ function shown(n: int) -> int {
     other(n) // last
 }
 
-macro function with_total(c: baml.ast.Class) -> baml.ast.Item[] {
-    let int_type = baml.ast.Type.new("int");
-    let more = baml.ast.Name.new("more");
-    let total = baml.ast.Function.new(
+macro function with_total(c: ast.Class) -> ast.Item[] {
+    let int_type = ast.Type.new("int");
+    let more = ast.Name.new("more");
+    let total = ast.Function.new(
         "total",
-        [
-            baml.ast.Param.new("self", null),
-            baml.ast.Param.new(more, int_type),
-        ],
+        [ast.Param.new("self", null), ast.Param.new(more, int_type)],
         int_type,
         quote { self.price + $more },
     );
-    let to_string = baml.ast.Function.new(
+    let to_string = ast.Function.new(
         "to_string",
-        [baml.ast.Param.new("self", null)],
-        baml.ast.Type.new("string"),
+        [ast.Param.new("self", null)],
+        ast.Type.new("string"),
         quote { `costs ${self.price}` },
     );
     [
         c.with_methods([...c.methods, total]),
-        baml.ast.Implements.new(
-            baml.ast.Type.new("baml.ToString"),
-            baml.ast.Type.new(c.name.to_string()),
+        ast.Implements.new(
+            ast.Type.new("baml.ToString"),
+            ast.Type.new(c.name.to_string()),
             [to_string],
         ),
-        baml.ast.TypeAlias.new("ThingAlias", baml.ast.Type.new(c.name.to_string())),
-        baml.ast.Let.new("THING_COUNT", int_type, baml.ast.Expr.new("3")),
-        baml.ast.Test.new("a test that a macro made", quote {
+        ast.TypeAlias.new("ThingAlias", ast.Type.new(c.name.to_string())),
+        ast.Let.new("THING_COUNT", int_type, ast.Expr.new("3")),
+        ast.Test.new("a test that a macro made", quote {
             assert.equal(1 + 1, 2);
         }),
     ]
@@ -207,9 +204,9 @@ class Thing {
 }
 
 /// A method knows its class, so that a macro can call another method of it.
-macro function calls_twin(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function calls_twin(f: ast.Function) -> ast.Item[] {
     let twin = `inner_${f.name}`;
-    let call = baml.ast.Expr.new(`${f.class_name ?? "none"}.${twin}`);
+    let call = ast.Expr.new(`${f.class_name ?? "none"}.${twin}`);
     [f.with_name(twin), f.with_body(quote { $call() })]
 }
 
@@ -240,11 +237,11 @@ function starred(text: string) -> string {
 }
 
 /// Puts other code in the places of a template.
-macro function stars(f: baml.ast.Function) -> baml.ast.Item[] {
-    let nothing: baml.ast.Expr[] = [];
+macro function stars(f: ast.Function) -> ast.Item[] {
+    let nothing: ast.Expr[] = [];
     let first = f.body.map((n) -> {
         if (n.kind == "TemplateInterp") {
-            let value = n.get("tail")?.to_expr() ?? baml.ast.Expr.new("0");
+            let value = n.get("tail")?.to_expr() ?? ast.Expr.new("0");
             quote { starred($value) }
         } else if (n.kind == "BacktickString") {
             n.with("parts", [
@@ -291,7 +288,7 @@ test "a macro makes every kind of declaration" {
 }
 
 /// The usual wrapper of a function, which has the type that the function returns.
-macro function wrapped(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function wrapped(f: ast.Function) -> ast.Item[] {
     let body = f.body;
     let returns = f.returns;
     [
@@ -311,7 +308,7 @@ class Holder<T> {
     }
 }
 
-macro function renames_item(a: baml.ast.AssocType) -> baml.ast.AssocType[] {
+macro function renames_item(a: ast.AssocType) -> ast.AssocType[] {
     [a.with_name("Entry").with_docs("Made.")]
 }
 
@@ -323,7 +320,7 @@ interface Shelf {
     function top(self) -> Self.Entry throws never;
 }
 
-macro function wrapped_signature(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function wrapped_signature(f: ast.Function) -> ast.Item[] {
     if (f.body.to_string() != "") {
         baml.sys.panic("a method without a body has an empty one");
     }

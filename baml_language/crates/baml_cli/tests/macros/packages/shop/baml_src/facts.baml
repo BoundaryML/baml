@@ -41,7 +41,7 @@ function facts() -> string {
     `${square} ${square.area()} ${doubled(2)} ${first_of<int>([7]) ?? 0}`
 }
 
-macro function computed(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function computed(f: ast.Function) -> ast.Item[] {
     let text = facts();
     [f.with_body(quote { $text })]
 }
@@ -56,7 +56,7 @@ test "a macro computes what the program does" {
     assert.equal(computed_facts(), facts());
 }
 
-macro function spliced(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function spliced(f: ast.Function) -> ast.Item[] {
     let type = f.returns;
     let below = -2;
     let body = f.body;
@@ -85,9 +85,9 @@ test "values and types go into a quote as they are" {
 }
 
 /// Changes a copy in place.
-macro function twin(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function twin(f: ast.Function) -> ast.Item[] {
     let other = f.with_name(`${f.name}_twin`);
-    other.params[0].default = baml.ast.Expr.new("10 // ten");
+    other.params[0].default = ast.Expr.new("10 // ten");
     [f, other]
 }
 

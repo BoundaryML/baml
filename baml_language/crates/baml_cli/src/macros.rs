@@ -93,7 +93,7 @@ impl Host for Processes<'_> {
         Some(Entry {
             folder: self.cache.join(PACKAGES).join(name),
             code: format!(
-                "function {MAIN}() -> null {{ baml.ast._serve(root.{}) }}\n",
+                "function {MAIN}() -> null {{ ast._serve(root.{}) }}\n",
                 baml_macros::MAIN
             ),
         })

@@ -17,7 +17,7 @@ function _shout(text: string) -> string {
     `${text}!`
 }
 
-macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
+macro function logged(f: ast.Function) -> ast.Item[] {
     let label = _shout(f.name.to_string());
     let body = f.body;
     [
@@ -28,16 +28,16 @@ macro function logged(f: baml.ast.Function) -> baml.ast.Item[] {
     ]
 }
 
-macro function entry(f: baml.ast.Function, size: int = 2) -> baml.ast.Item[] {
+macro function entry(f: ast.Function, size: int = 2) -> ast.Item[] {
     let name = f.name.to_string();
-    let returns = baml.ast.Type.of(quote {
+    let returns = ast.Type.of(quote {
         let _: Entry = null;
     });
     let body = quote {
         let size = $size;
         Entry { name: $name, size }
     };
-    [f, baml.ast.Function.new(`${name}_entry`, [], returns, body)]
+    [f, ast.Function.new(`${name}_entry`, [], returns, body)]
 }
 
 /// Runs `main` of a package with this source, which has this package as `host`.
@@ -70,12 +70,12 @@ function errors(source: string) -> string[] throws unknown {
 
 test "code with its own macros" {
     let source = `
-        macro function between(f: baml.ast.Function, before: string, after: string) -> baml.ast.Item[] {
+        macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
             let body = f.body;
             [f.with_body(quote { $before + $body + $after })]
         }
 
-        macro function twice(f: baml.ast.Function) -> baml.ast.Item[] {
+        macro function twice(f: ast.Function) -> ast.Item[] {
             let body = f.body;
             [f.with_body(quote { let one = $body; one + one })]
         }
@@ -92,11 +92,11 @@ test "code with its own macros" {
 
 test "what a macro makes can have a macro on it" {
     let source = `
-        macro function also_as(f: baml.ast.Function, name: string) -> baml.ast.Item[] {
+        macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
             [f, f.with_name(name)]
         }
 
-        macro function names_itself(f: baml.ast.Function) -> baml.ast.Item[] {
+        macro function names_itself(f: ast.Function) -> ast.Item[] {
             let name = f.name.to_string();
             let body = f.body;
             [f.with_body(quote { $name + ":" + $body })]
@@ -113,7 +113,7 @@ test "what a macro makes can have a macro on it" {
 
 test "a macro looks into a body" {
     let source = `
-        macro function renames(f: baml.ast.Function) -> baml.ast.Item[] {
+        macro function renames(f: ast.Function) -> ast.Item[] {
             [f.with_body(f.body.map((n) -> {
                 if (n.is_call("old")) { n.with_callee("new") } else { n }
             }))]
@@ -155,7 +155,7 @@ test "macros of a package that was compiled the same way" {
         { "main.baml": `
             function star(text: string) -> string { "*" + text + "*" }
 
-            macro function starred(f: baml.ast.Function) -> baml.ast.Item[] {
+            macro function starred(f: ast.Function) -> ast.Item[] {
                 let body = f.body;
                 [f.with_body(quote { base.note("star"); star($body) })]
             }
@@ -179,7 +179,7 @@ test "macros of a package that was compiled the same way" {
 
 test "errors are where the macro is used" {
     let own = `
-        macro function no(f: baml.ast.Function) -> baml.ast.Item[] { throw "no" }
+        macro function no(f: ast.Function) -> ast.Item[] { throw "no" }
 
         #[no]
         function a() -> int { 1 }
@@ -206,7 +206,7 @@ test "errors are where the macro is used" {
 
 test "an error in the code of a macro is where the macro is used" {
     let own = `
-        macro function broken(f: baml.ast.Function) -> baml.ast.Item[] {
+        macro function broken(f: ast.Function) -> ast.Item[] {
             [f.with_body(quote { missing() })]
         }
 
@@ -220,7 +220,7 @@ test "an error in the code of a macro is where the macro is used" {
 
 test "a macro is not a function of the package" {
     let package = reflect.Package.compile({ "main.baml": `
-        macro function same(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
+        macro function same(f: ast.Function) -> ast.Item[] { [f] }
         #[same]
         function one() -> int { 1 }
     ` });
@@ -230,7 +230,7 @@ test "a macro is not a function of the package" {
 test "macros keep nothing for the next ones" {
     let source = `
         const SEEN: string[] = [];
-        macro function counts(f: baml.ast.Function) -> baml.ast.Item[] {
+        macro function counts(f: ast.Function) -> ast.Item[] {
             SEEN.push("x");
             let seen = SEEN.length();
             let body = f.body;
@@ -245,7 +245,7 @@ test "macros keep nothing for the next ones" {
 
 test "a package can have any name" {
     let item = reflect.Package.compile({
-        "main.baml": "macro function same(f: baml.ast.Function) -> baml.ast.Item[] { [f] }",
+        "main.baml": "macro function same(f: ast.Function) -> ast.Item[] { [f] }",
     });
     let source = `
         #[item.same]
@@ -262,14 +262,14 @@ test "a macro that fails in an odd way stops only itself" {
                 function to_string(self) -> string throws never { baml.sys.panic("no text") }
             }
         }
-        macro function odd(f: baml.ast.Function) -> baml.ast.Item[] { throw Odd { n: 1 } }
-        macro function cancels(f: baml.ast.Function) -> baml.ast.Item[] {
+        macro function odd(f: ast.Function) -> ast.Item[] { throw Odd { n: 1 } }
+        macro function cancels(f: ast.Function) -> ast.Item[] {
             let task = spawn { baml.sys.sleep(baml.time.Duration.from_seconds(5)); 1 };
             task.cancel();
             let _ = await task;
             [f]
         }
-        macro function same(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
+        macro function same(f: ast.Function) -> ast.Item[] { [f] }
         #[same]
         function a() -> int { 1 }
         #[odd]
@@ -282,7 +282,7 @@ test "a macro that fails in an odd way stops only itself" {
 
 test "many are compiled at once" {
     let source = (n: int) -> string throws never { `
-        macro function plus(f: baml.ast.Function, n: int) -> baml.ast.Item[] {
+        macro function plus(f: ast.Function, n: int) -> ast.Item[] {
             let body = f.body;
             [f.with_body(quote { $n + $body })]
         }

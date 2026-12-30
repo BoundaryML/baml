@@ -73,24 +73,24 @@ pub(crate) struct Call {
     pub(crate) args: String,
 }
 
-/// `_Request` of the `baml.ast` namespace.
+/// `_Request` of the `ast` namespace.
 #[derive(Debug, Serialize)]
 pub(crate) struct Request<'a> {
     pub(crate) call: usize,
     pub(crate) item: &'a str,
 }
 
-/// `_Ok` or `_Err` of the `baml.ast` namespace.
+/// `_Ok` or `_Err` of the `ast` namespace.
 pub type Answer = Result<Vec<Output>, String>;
 
-/// `_Output` of the `baml.ast` namespace: one declaration that a macro returned.
+/// `_Output` of the `ast` namespace: one declaration that a macro returned.
 #[derive(Debug, Deserialize)]
 pub struct Output {
     pub(crate) kind: String,
     pub(crate) pieces: Vec<Piece>,
 }
 
-/// `_Piece` of the `baml.ast` namespace.
+/// `_Piece` of the `ast` namespace.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Piece {
     pub(crate) text: String,
@@ -120,8 +120,8 @@ pub(crate) fn entry_point(package: &str, calls: &[Call]) -> (String, Vec<Range<u
         };
         let _ = writeln!(
             out,
-            "function {name}({ITEM}: string) -> baml.ast._Output[] {{ \
-             baml.ast._print([...{package}.{path}(baml.json.decode<baml.ast.{kind}>({ITEM}){args})]) }}",
+            "function {name}({ITEM}: string) -> ast._Output[] {{ \
+             ast._print([...{package}.{path}(baml.json.decode<ast.{kind}>({ITEM}){args})]) }}",
         );
         let _ = writeln!(arms, "        {index} => root.{name}(item),");
         ranges.push(start..out.len());
@@ -129,7 +129,7 @@ pub(crate) fn entry_point(package: &str, calls: &[Call]) -> (String, Vec<Range<u
     let _ = write!(
         out,
         "function {MAIN}(requests: string) -> string {{\n    \
-         baml.ast._answers(requests, (call, item) -> {{\n      match (call) {{\n{arms}        \
+         ast._answers(requests, (call, item) -> {{\n      match (call) {{\n{arms}        \
          _ => [],\n      }}\n    }})\n}}\n"
     );
     (out, ranges)

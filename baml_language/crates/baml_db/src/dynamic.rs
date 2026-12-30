@@ -463,8 +463,8 @@ mod tests {
         };
 
         let macros = "\
-macro function logged(f: baml.ast.Function) -> baml.ast.Item[] { [f] }
-inline function snippet() -> baml.ast.Block { quote { 1 } }
+macro function logged(f: ast.Function) -> ast.Item[] { [f] }
+inline function snippet() -> ast.Block { quote { 1 } }
 function tag(body: (role: string, ctx: int) -> string) -> string { body(\"\", 1) }
 class Tag { x: int }";
         let std_nodes = language_nodes(1);
@@ -496,7 +496,7 @@ class Tag { x: int }";
             package_name: "app".to_owned(),
             files: vec![(
                 "main.baml".to_owned(),
-                "function run() -> baml.ast.Block { tools.sub.snippet() }".to_owned(),
+                "function run() -> ast.Block { tools.sub.snippet() }".to_owned(),
             )],
             nodes,
             direct_mounts: vec![("tools".to_owned(), tools_id)],

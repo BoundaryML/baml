@@ -1,9 +1,9 @@
 //! Every part of a declaration can be read and changed.
 
 /// Makes each declaration again from its parts, with all that is in it.
-macro function again(item: baml.ast.Item) -> baml.ast.Item[] {
+macro function again(item: ast.Item) -> ast.Item[] {
     match (item) {
-        let i: baml.ast.Interface => [
+        let i: ast.Interface => [
             i
                 .with_name(i.name)
                 .with_generics(i.generics)
@@ -12,7 +12,7 @@ macro function again(item: baml.ast.Item) -> baml.ast.Item[] {
                 .with_fields(i.fields)
                 .with_methods(i.methods),
         ],
-        let i: baml.ast.Implements => [
+        let i: ast.Implements => [
             i
                 .with_interface_type(i.interface_type)
                 .with_target(i.target)
@@ -21,15 +21,15 @@ macro function again(item: baml.ast.Item) -> baml.ast.Item[] {
                 .with_links(i.links)
                 .with_methods(i.methods),
         ],
-        let t: baml.ast.TypeAlias => [t.with_generics(t.generics).with_type(t.type)],
-        let l: baml.ast.Let => [l.with_type(l.type).with_value(l.value)],
-        let t: baml.ast.Test => [
+        let t: ast.TypeAlias => [t.with_generics(t.generics).with_type(t.type)],
+        let l: ast.Let => [l.with_type(l.type).with_value(l.value)],
+        let t: ast.Test => [
             t
                 .with_name(t.name)
                 .with_runners(t.runners)
                 .with_body(t.body),
         ],
-        let f: baml.ast.Function => [f.with_generics(f.generics)],
+        let f: ast.Function => [f.with_generics(f.generics)],
         _ => [item],
     }
 }
@@ -129,7 +129,7 @@ testset "tests with a runner" with testing.Sequential() {
 }
 
 /// What an interface asks for, as text.
-macro function described_parts(i: baml.ast.Interface) -> baml.ast.Item[] {
+macro function described_parts(i: ast.Interface) -> ast.Item[] {
     let methods = i.methods.map((m) -> {
         let kind = if (m.body.to_string() == "") {
             "must"
@@ -151,12 +151,9 @@ macro function described_parts(i: baml.ast.Interface) -> baml.ast.Item[] {
     ];
     [
         i,
-        baml.ast.Let.new(
-            "PARTS",
-            baml.ast.Type.new("string[]"),
-            baml.ast.Expr.new("[]"),
-        )
-        .with_value(baml.ast.Expr.new(baml.json.stringify(lines))),
+        ast.Let.new("PARTS", ast.Type.new("string[]"), ast.Expr.new("[]")).with_value(
+            ast.Expr.new(baml.json.stringify(lines)),
+        ),
     ]
 }
 
@@ -185,51 +182,48 @@ test "the parts of an interface can be read" {
 }
 
 /// Makes an interface with all that the class has, and implements it.
-macro function with_interface(c: baml.ast.Class) -> baml.ast.Item[] {
-    let int_type = baml.ast.Type.new("int");
+macro function with_interface(c: ast.Class) -> ast.Item[] {
+    let int_type = ast.Type.new("int");
     let name = `Any${c.name}`;
-    let value = baml.ast.Name.new("value");
-    let self_param = baml.ast.Param.new("self", null);
-    let size = baml.ast.Function.new("size", [self_param], int_type, null).with_throws(
-        baml.ast.Type.new("never"),
-    );
-    let generic = baml.ast.Generic.new("X", []).with_name("T").with_bounds([
-        baml.ast.Type.new("baml.ToString"),
+    let value = ast.Name.new("value");
+    let self_param = ast.Param.new("self", null);
+    let size =
+        ast.Function.new("size", [self_param], int_type, null).with_throws(ast.Type.new("never"));
+    let generic = ast.Generic.new("X", []).with_name("T").with_bounds([
+        ast.Type.new("baml.ToString"),
     ]);
-    let same = baml.ast.Function.new(
+    let same = ast.Function.new(
         `same_${c.name}`,
-        [baml.ast.Param.new(value, baml.ast.Type.new("T"))],
-        baml.ast.Type.new("T"),
+        [ast.Param.new(value, ast.Type.new("T"))],
+        ast.Type.new("T"),
         quote { $value },
     )
     .with_generics([generic]);
-    let made = baml.ast.Interface.new(name, [size])
+    let made = ast.Interface.new(name, [size])
         .with_generics([generic])
-        .with_parents([baml.ast.Type.new("Titled")])
-        .with_types([baml.ast.AssocType.new("Extra", null)])
-        .with_fields([baml.ast.Field.new("amount", int_type)]);
-    let block = baml.ast.Implements.new(baml.ast.Type.new("Titled"), null, [
+        .with_parents([ast.Type.new("Titled")])
+        .with_types([ast.AssocType.new("Extra", null)])
+        .with_fields([ast.Field.new("amount", int_type)]);
+    let block = ast.Implements.new(ast.Type.new("Titled"), null, [
         size.with_body(quote { self.total }),
     ])
-    .with_interface_type(baml.ast.Type.new(`${name}<string>`))
-    .with_types([baml.ast.AssocType.new("Extra", int_type)])
+    .with_interface_type(ast.Type.new(`${name}<string>`))
+    .with_types([ast.AssocType.new("Extra", int_type)])
     .with_links([
-        baml.ast.FieldLink.new("sum", "sum")
+        ast.FieldLink.new("sum", "sum")
             .with_name("amount")
             .with_class_field("total")
             .with_docs("The total."),
     ]);
-    let counted = baml.ast.Implements.new(baml.ast.Type.new("Counted"), null, [
+    let counted = ast.Implements.new(ast.Type.new("Counted"), null, [
         size.with_name("count").with_body(quote { self.total }),
     ])
-    .with_target(baml.ast.Type.new(c.name.to_string()));
-    let tag = baml.ast.Tag.new("old", [])
-        .with_name("sap.Alias")
-        .with_args([
-            baml.ast.TagArg.new("x", baml.ast.Expr.new("1"))
-                .with_name("name")
-                .with_value(baml.ast.Expr.new("\"sum\"")),
-        ]);
+    .with_target(ast.Type.new(c.name.to_string()));
+    let tag = ast.Tag.new("old", []).with_name("sap.Alias").with_args([
+        ast.TagArg.new("x", ast.Expr.new("1"))
+            .with_name("name")
+            .with_value(ast.Expr.new("\"sum\"")),
+    ]);
     [
         c.with_implements([...c.implements, block]).with_fields(
             c.fields.map((f) -> {
@@ -243,14 +237,12 @@ macro function with_interface(c: baml.ast.Class) -> baml.ast.Item[] {
         made,
         same,
         counted,
-        baml.ast.TypeAlias.new("ManyOf", baml.ast.Type.new("T[]")).with_generics([
-            baml.ast.Generic.new("T", []),
-        ]),
-        baml.ast.Test.new("old", quote {
+        ast.TypeAlias.new("ManyOf", ast.Type.new("T[]")).with_generics([ast.Generic.new("T", [])]),
+        ast.Test.new("old", quote {
             assert.equal(1, 1);
         })
         .with_name("a made test with another name")
-        .with_runners([baml.ast.Expr.new("testing.Retry(2)")]),
+        .with_runners([ast.Expr.new("testing.Retry(2)")]),
     ]
 }
 
