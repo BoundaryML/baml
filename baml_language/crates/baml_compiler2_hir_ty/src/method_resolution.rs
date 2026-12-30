@@ -1951,8 +1951,8 @@ fn agreed(facts: &Facts<'_>, per_arm: &[Ty]) -> Option<Ty> {
 }
 
 /// The realized interfaces one union arm provides: an interface
-/// existential contributes itself plus its `requires` closure; a bounded
-/// type variable contributes each conjunct's contribution; a concrete arm
+/// existential contributes itself plus its `requires` closure; a type
+/// variable, or a projection from one, what each of its bounds does; a concrete arm
 /// contributes its matched impls' realized interfaces.
 /// Structural roots are included only when they declare `name`.
 fn union_arm_interfaces<'db>(
@@ -1966,46 +1966,72 @@ fn union_arm_interfaces<'db>(
     if fuel == 0 {
         return Vec::new();
     }
-    let mut interfaces = match arm.kind() {
-        InferTy::Interface(qtn, args, pins) => {
-            let root = InferInterface::new(qtn.clone(), args.clone(), pins.clone());
-            let mut out = vec![root.clone()];
-            for required in crate::impls::direct_requires_closure(db, &root, arm) {
-                if !out.contains(&required) {
-                    out.push(required);
-                }
-            }
-            out
-        }
+    let known = match arm.kind() {
+        InferTy::Interface(qtn, args, pins) => Some(vec![InferInterface::new(
+            qtn.clone(),
+            args.clone(),
+            pins.clone(),
+        )]),
         InferTy::TypeVar(param) => {
-            let mut out = Vec::new();
-            for bound in baml_type::normalize::TypeContext::type_var_bound(facts, param) {
-                let root = InferInterface::from_constraint(&bound);
-                if !out.contains(&root) {
-                    out.push(root.clone());
-                }
-                for required in crate::impls::direct_requires_closure(db, &root, arm) {
-                    if !out.contains(&required) {
-                        out.push(required);
-                    }
-                }
-            }
-            out
+            let bounds = baml_type::normalize::TypeContext::type_var_bound(facts, param);
+            Some(bounds.iter().map(InferInterface::from_constraint).collect())
         }
-        _ => {
-            let mut out = Vec::new();
-            for resolved in impls_for_receiver(db, viewer, arm) {
-                if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
-                    continue;
+        InferTy::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+            ..
+        } => Some(
+            match crate::impls::realized_assoc_bound(db, interface, base, member)
+                .as_ref()
+                .map(Ty::kind)
+            {
+                Some(InferTy::Interface(name, args, pins)) => {
+                    vec![InferInterface::new(
+                        name.clone(),
+                        args.clone(),
+                        pins.clone(),
+                    )]
                 }
-                let implemented = resolved.implemented();
-                if !out.contains(&implemented) {
-                    out.push(implemented);
-                }
-            }
-            out
+                _ => Vec::new(),
+            },
+        ),
+        _ => None,
+    };
+    let mut interfaces: Vec<InferInterface> = Vec::new();
+    let mut provide = |interface: InferInterface| {
+        if !interfaces.contains(&interface) {
+            interfaces.push(interface);
         }
     };
+    if let Some(known) = known {
+        for root in known {
+            let required = crate::impls::direct_requires_closure(db, &root, arm);
+            std::iter::once(root).chain(required).for_each(&mut provide);
+        }
+    } else {
+        for resolved in impls_for_receiver(db, viewer, arm) {
+            if crate::impls::impl_bounds_hold(db, facts, &resolved) {
+                let implemented = resolved.implemented();
+                // `implement<T extends Has> Conv<T.Out> for Box<T>` gives
+                // `Box<int>` the `Conv` of what `int.Out` is.
+                provide(InferInterface {
+                    generics: implemented
+                        .generics
+                        .iter()
+                        .map(|arg| {
+                            crate::impls::reduce_closed_projections(
+                                facts,
+                                arg,
+                                crate::infer::PROJECTION_FINALIZE_FUEL,
+                            )
+                        })
+                        .collect(),
+                    ..implemented
+                });
+            }
+        }
+    }
     // Only default roots declaring `name` can matter to the caller, and
     // proving a conditional one (`Compare`) can walk the arm's whole type graph.
     for interface in crate::impls::visible_default_interface_candidates(db, viewer) {
