@@ -13,9 +13,6 @@
 #                          allows sdkgen_python_pydantic2; validated as a unit)
 #   test_crate_exceptions - Test crates exempt from "must have prefix crate" rule
 #   dependency_rules     - Rules that only apply to crates in this namespace
-#   link_crates          - Cross-namespace deps shown as proxy nodes in this cluster
-#   embed_crates         - Crates from other namespaces placed inside this cluster
-#                          (shown with dashed border; reduces cross-cluster noise)
 #
 # Dependency Rules ([[dependency_rules]] or [[namespaces.dependency_rules]]):
 #   pattern              - Simple glob: "foo*", "*bar", or exact match
@@ -26,28 +23,12 @@
 #   regular_deps_only    - If true, rule only applies to [dependencies], not dev/build
 #   reason               - Error message shown when rule is violated
 #
-# Graph visualization ([graph]):
-#   external_deps        - External deps to show as nodes in the graph
-#   [graph.implied_deps] - When a crate depends on both the key and a value,
-#                          the edge to the value is hidden (implied by the key)
-#                          Example: baml_builtins = ["baml_builtins_macros"]
-#
 # Auto-allowed naming suffixes: _types, _test, _tests (no prefix needed)
 # Auto-allowed dependency access: _test/_tests crates
 # Ignore crates by name pattern (glob)
 # ignore_crates = ["sdk_test_*"]
 #
 # ===========================================================================
-
-# Graph visualization settings
-# Run: cargo stow --graph /tmp/deps.svg
-[graph]
-external_deps = ["serde_json", "tokio", "clap", "anyhow", "salsa", "reqwest"]
-
-# Implied dependencies: if a crate depends on both the key and a value,
-# the edge to the value is hidden (it's visually implied by the key).
-[graph.implied_deps]
-baml_type = ["baml_base"]
 
 # Global dependency rules (apply to ALL crate namespaces)
 [[dependency_rules]]
@@ -371,7 +352,6 @@ name = "bcs"
 # lsp namespace configuration
 [[namespaces]]
 name = "baml_lsp"
-link_crates = ["baml_db", "baml_ide"]
 
 # sys namespace configuration
 [[namespaces]]
