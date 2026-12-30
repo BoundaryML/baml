@@ -53,7 +53,7 @@ impl<'t> Scanner<'t> {
             .iter()
             .rposition(|&b| b == b'\n')
             .map_or(0, |i| i + 1);
-        let line = 1 + before.iter().filter(|&&b| b == b'\n').count();
+        let line = before.split(|&b| b == b'\n').count();
         let column = before.len() - line_start;
         format!("{what} at line {line} column {column}")
     }
@@ -242,7 +242,7 @@ impl<'t> Scanner<'t> {
             b'u' => {
                 let unit = self.hex4()?;
                 let code = if (0xD800..0xDC00).contains(&unit) {
-                    for expected in [b'\\', b'u'] {
+                    for expected in *b"\\u" {
                         let Some(b) = self.byte() else {
                             return self.err(EOF_STRING);
                         };
@@ -553,6 +553,7 @@ pub fn write_escaped_str(out: &mut String, s: &str) {
 }
 
 /// Formats canonical little-endian two's-complement `u64` limbs as base-10 text.
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
     const BASE: u128 = 1_000_000_000;
     if limbs.is_empty() || (limbs.len() == 1 && limbs[0] == 0) {

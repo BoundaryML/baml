@@ -176,15 +176,21 @@ pub(crate) struct DecodeExtras {
     /// other: a later JSON key made the same map key.
     pub(crate) replaced: fn(&mut Deferred, &mut OSWorker, usize, usize),
     /// The member a `@json.fallback` union selects by tag, if it is one.
-    pub(crate) tagged_member:
-        fn(&OSWorker, &JsonNode, &[Ty], bool) -> Option<Result<Ty, DecodeErr>>,
+    pub(crate) tagged_member: fn(&OSWorker, &JsonNode, &[Ty], bool) -> Option<TaggedMember>,
     /// The members no JSON can hold, by index, each with a sentence saying so.
-    pub(crate) impossible_members: fn(&OSWorker, &[Ty], bool) -> Vec<(usize, String)>,
+    pub(crate) impossible_members: fn(&OSWorker, &[Ty], bool) -> ImpossibleMembers,
     /// What a field JSON leaves out holds, if its type has an empty value.
     pub(crate) empty_value: fn(&mut OSWorker, &Ty) -> Option<Value>,
 }
 
+/// The member a tag selects, or why it selects none.
+pub(crate) type TaggedMember = Result<Ty, DecodeErr>;
+
+/// Union members by index, each with why no JSON decodes as it.
+pub(crate) type ImpossibleMembers = Vec<(usize, String)>;
+
 /// Where the result of a deferred override call goes.
+#[derive(Clone, Copy)]
 pub(crate) enum Hole {
     Slot(usize),
     Element(usize),
@@ -712,6 +718,7 @@ enum Mode {
 const MAX_EXPLAINED_UNIONS: usize = 200;
 
 /// One decode of a [`JsonNode`] tree.
+#[allow(clippy::struct_excessive_bools)]
 struct Decoder<'n> {
     aliased: bool,
     /// The next class or enum decodes by shape even if it has an override.
@@ -753,22 +760,24 @@ impl<'n> Decoder<'n> {
     }
 
     #[cold]
-    fn too_deep(&self) -> Failure {
-        Some(Box::new(DecodeErr {
-            message: MAX_NESTING_MSG.to_owned(),
-            path: render_path(&self.path),
-            fatal: true,
-        }))
+    fn too_deep<T>(&self) -> Decode<T> {
+        self.fatal(MAX_NESTING_MSG.to_owned())
     }
 
-    /// Fatal, so that no union member hides it.
     #[cold]
-    fn missing_extras(&self, what: &str) -> Failure {
-        Some(Box::new(DecodeErr {
-            message: format!("{what} needs a part of the JSON decoder this program leaves out"),
+    fn missing_extras<T>(&self, what: &str) -> Decode<T> {
+        self.fatal(format!(
+            "{what} needs a part of the JSON decoder this program leaves out"
+        ))
+    }
+
+    /// An error that no union member hides.
+    fn fatal<T>(&self, message: String) -> Decode<T> {
+        Err(Some(Box::new(DecodeErr {
+            message,
             path: render_path(&self.path),
             fatal: true,
-        }))
+        })))
     }
 
     /// Decodes a value one `step` inside the current one.
@@ -791,7 +800,7 @@ impl<'n> Decoder<'n> {
     /// they are: whoever handles it restores them.
     fn decode(&mut self, w: &mut OSWorker, node: &'n JsonNode, ty: &Ty) -> Decode<Value> {
         if self.path.len() > MAX_RECURSION_DEPTH {
-            return Err(self.too_deep());
+            return self.too_deep();
         }
         if self.mode != Mode::Probe || self.path.len() == self.probe_base {
             return self.decode_unseen(w, node, ty);
@@ -831,7 +840,7 @@ impl<'n> Decoder<'n> {
                 };
                 self.alias_steps += 1;
                 if self.alias_steps > MAX_ALIAS_STEPS {
-                    return Err(self.too_deep());
+                    return self.too_deep();
                 }
                 let value = self.decode(w, node, definition)?;
                 self.alias_steps -= 1;
@@ -1084,7 +1093,7 @@ impl<'n> Decoder<'n> {
     fn empty_value(&self, w: &mut OSWorker, ty: &Ty) -> Decode<Option<Value>> {
         match self.extras {
             Some(extras) => Ok((extras.empty_value)(w, ty)),
-            None => Err(self.missing_extras("a field JSON leaves out")),
+            None => self.missing_extras("a field JSON leaves out"),
         }
     }
 

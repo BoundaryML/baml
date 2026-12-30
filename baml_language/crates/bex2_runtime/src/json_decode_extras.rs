@@ -284,14 +284,13 @@ fn flatten_members(w: &OSWorker, ty: &Ty, within: &mut Vec<usize>, out: &mut Vec
     }
 }
 
+/// A field's JSON key, the literal it must hold and whether errors show it.
+type LiteralTag = (String, Literal, bool);
+
 /// The fields of the class `member` that a literal type fixes, by JSON key, or
 /// `None` if it is no class with fields of its own. The other result says
 /// whether it has a `@json.fallback` field.
-fn literal_tags(
-    w: &OSWorker,
-    member: &Ty,
-    aliased: bool,
-) -> Option<(Vec<(String, Literal, bool)>, bool)> {
+fn literal_tags(w: &OSWorker, member: &Ty, aliased: bool) -> Option<(Vec<LiteralTag>, bool)> {
     let Ty::Class(head, args) = member else {
         return None;
     };
