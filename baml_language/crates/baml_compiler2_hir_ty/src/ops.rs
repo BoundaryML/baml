@@ -14,15 +14,9 @@ use baml_type::{
 
 use crate::impls::{RigidBounds, resolve_impl, resolve_impl_checked, resolved_pin};
 
-/// One operator's dispatch contract: the `baml.ops` interface the operator
-/// desugars to and the interface method the dispatch invokes. The single
-/// source of the operator table — inference's interface arms and the IDE's
-/// operator hover/definition both read this instead of re-spelling it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorDispatch {
-    /// Short interface name under `baml.ops` (`Add`, `Compare`, `Index`).
     pub interface: &'static str,
-    /// The interface method the operator dispatches to (`add`, `lt`, `index`).
     pub method: &'static str,
 }
 
@@ -58,8 +52,6 @@ pub fn binary_operator(op: baml_compiler2_ast::BinaryOp) -> Option<OperatorDispa
     }
 }
 
-/// The dispatch contract of a compound assignment (`+=` steps through the
-/// same interface as `+`). Every `AssignOp` dispatches.
 pub fn assign_operator(op: baml_compiler2_ast::AssignOp) -> OperatorDispatch {
     use baml_compiler2_ast::AssignOp;
     let dispatch = |interface, method| OperatorDispatch { interface, method };
@@ -77,8 +69,6 @@ pub fn assign_operator(op: baml_compiler2_ast::AssignOp) -> OperatorDispatch {
     }
 }
 
-/// The dispatch contract of a unary operator: `-` dispatches `Negate.neg`;
-/// `!` is structural boolean algebra.
 pub fn unary_operator(op: baml_compiler2_ast::UnaryOp) -> Option<OperatorDispatch> {
     use baml_compiler2_ast::UnaryOp;
     match op {
@@ -90,7 +80,6 @@ pub fn unary_operator(op: baml_compiler2_ast::UnaryOp) -> Option<OperatorDispatc
     }
 }
 
-/// `base[idx]` dispatches through `baml.ops.Index.index`.
 pub const INDEX_DISPATCH: OperatorDispatch = OperatorDispatch {
     interface: "Index",
     method: "index",
@@ -117,15 +106,10 @@ pub fn operator_output<'db>(
     resolved_pin(db, &resolved, &Name::new("Output"))
 }
 
-/// Whether `ty` is compared by an `Equals` it declares, not by the language's
-/// own equality.
 pub(crate) fn has_own_equality(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     operator_goal(db, "Equals", None).is_some_and(|equals| resolve_impl(db, ty, &equals).is_some())
 }
 
-/// The impl goal an operator application poses: `baml.ops.<interface>` with
-/// the rhs operand filling the single generic slot when present. `None`
-/// when the `baml` package is not installed, so no operator interface exists.
 pub(crate) fn operator_goal(
     db: &dyn baml_compiler2_hir::Db,
     interface: &str,
@@ -175,8 +159,6 @@ pub fn operator_method<'db>(
         return Some(func);
     }
 
-    // The interface's own declaration: default body or required signature —
-    // both are real function items on the interface.
     let interface = crate::layout::interface_ref_of(db, &goal.name)?;
     match crate::method_resolution::interface_method(db, interface, &method_name)? {
         DeclRef::Source(func) => Some(func),

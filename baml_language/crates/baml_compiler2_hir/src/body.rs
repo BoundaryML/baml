@@ -13,18 +13,12 @@ use crate::{
 /// No spans: those are [`function_body_source_map`]'s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBody {
-    /// Expression body (semantic arena, no spans).
     Expr(ExprBody),
-    /// Rust-bound builtin implementation (`rust function` or IO `rust function`).
     Builtin(BuiltinKind),
-    /// Body was omitted or could not be parsed.
     Missing,
 }
 
 impl FunctionBody {
-    /// Whether the body ends in a final expression, the value it evaluates
-    /// to. A body that ends in a statement has none, and neither has a
-    /// function with no expression body at all.
     pub fn has_final_expr(&self) -> bool {
         match self {
             FunctionBody::Expr(body) => body.root_expr.is_some_and(|root| {
@@ -62,9 +56,6 @@ pub fn function_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
     }
 }
 
-/// Whether the `builtin function` named `name` in `file` is
-/// `baml.spawn.__spawn`, which lowers to a task boundary rather than an
-/// operation in place.
 fn is_spawn(db: &dyn crate::Db, file: baml_base::SourceFile, name: &baml_base::Name) -> bool {
     let package = crate::file_package::file_package(db, file);
     name.as_str() == "__spawn"
@@ -118,11 +109,7 @@ pub enum BodyOwnerId<'db> {
     /// function because all its defaults share one arena
     /// (`FunctionDefaults.exprs`).
     ParameterDefaults(FunctionLoc<'db>),
-    /// A class's and its fields' typed tag argument expressions, sharing one
-    /// arena (`ClassTags.exprs`).
     ClassTags(ClassLoc<'db>),
-    /// An enum's and its variants' typed tag argument expressions, sharing one
-    /// arena (`EnumTags.exprs`).
     EnumTags(EnumLoc<'db>),
     /// A function's typed tag argument expressions (`FunctionTags.exprs`).
     FunctionTags(FunctionLoc<'db>),
@@ -188,7 +175,6 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> Option<&'db
     }
 }
 
-/// The body source map of any body owner (spans only).
 pub fn body_source_map<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,
@@ -222,8 +208,6 @@ pub fn body_scope<'db>(
     crate::item_data::item_scope(db, owner.item())
 }
 
-/// Every body owner in `file`: functions (methods included), then top-level
-/// lets, each group in source order.
 pub fn file_body_owners(db: &dyn crate::Db, file: baml_base::SourceFile) -> Vec<BodyOwnerId<'_>> {
     let functions = crate::item_data::file_functions(db, file)
         .iter()

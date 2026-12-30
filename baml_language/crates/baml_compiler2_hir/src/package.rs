@@ -30,17 +30,13 @@ use crate::{
     },
 };
 
-/// A namespace and a root-level declaration with the same name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceShadow<'db> {
-    /// The namespace name that shadows (e.g., "foo" from `foo/`).
     pub ns_name: Name,
-    /// The root-level definition being shadowed.
     pub shadowed_def: Definition<'db>,
 }
 
 impl<'db> NamespaceShadow<'db> {
-    /// The error, at the item's name.
     pub fn to_diagnostic(&self, db: &'db dyn crate::Db) -> Diagnostic {
         let def = self.shadowed_def;
         let file = def.file(db);
@@ -68,8 +64,6 @@ impl<'db> NamespaceShadow<'db> {
         diag.with_phase(DiagnosticPhase::Validation)
     }
 }
-
-// ── Roots as packages ────────────────────────────────────────────────────────
 
 /// Packages in the order they were found.
 type RootSet = IndexSet<SourceRoot, FxBuildHasher>;
@@ -99,7 +93,6 @@ fn edges_by_name(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceRoot> {
     edges.into_iter().map(|edge| edge.root).collect()
 }
 
-/// The `Workspace`-kind source roots, in table order.
 #[salsa::tracked(returns(ref))]
 pub fn workspace_roots(db: &dyn crate::Db) -> Vec<SourceRoot> {
     db.source_roots()
@@ -145,9 +138,6 @@ pub fn world_roots(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceRoot> {
         .collect()
 }
 
-/// Every file of [`world_roots`], root by root in table order, each root's
-/// files in its own order — the file set a program built for `root` is
-/// emitted from.
 #[salsa::tracked(returns(ref))]
 pub fn world_files(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceFile> {
     world_roots(db, root)
@@ -156,12 +146,6 @@ pub fn world_files(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceFile> {
         .collect()
 }
 
-/// The dependency edge of `root` named `name`, if it has one.
-///
-/// The ONE place an edge name becomes the package it reaches: `baml` in
-/// `baml.Array` resolves through the spelling package's own edge list and
-/// nowhere else. A package that lists no edge under a name cannot reach it,
-/// whatever else the database holds.
 pub fn dependency_named(db: &dyn crate::Db, root: SourceRoot, name: &Name) -> Option<SourceRoot> {
     root.dependencies(db)
         .iter()
@@ -197,7 +181,6 @@ pub fn edge_table(db: &dyn crate::Db, root: SourceRoot) -> Vec<(Name, SourceRoot
     edges
 }
 
-/// The spelling of the edge from a package to itself.
 pub use baml_parser::names::ROOT_SEGMENT;
 
 /// How the first segment of a path is read. Decided ONCE, here in HIR, and
@@ -213,21 +196,12 @@ pub use baml_parser::names::ROOT_SEGMENT;
 /// A compiler-written path is read by identity instead ([`PathHead::Lang`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PathHead {
-    /// `root`, or a dependency edge of the reading package: the package it
-    /// reaches. The rest of the path is `<namespaces>.<item>` inside that
-    /// package, then members of the item. A lexical name shadows it, as a
-    /// binding does in a body.
     Package(SourceRoot),
     /// A language package the COMPILER named, by identity
     /// ([`PathOrigin::Compiler`]): read exactly like `Package`, except that
     /// no name in any scope shadows it — rustc's `$crate`. What lowered
     /// syntax reaches the standard library through.
     Lang(SourceRoot),
-    /// A plain name of the surrounding scope: an item of the file's own
-    /// namespace, or a name only a lexical scope declares (a generic
-    /// parameter). The rest of the path are members of what it names. Also
-    /// the head of an item the COMPILER named (`Owner.Method`), which
-    /// is the namespace's item and nothing a binding can shadow.
     Plain,
 }
 
@@ -324,15 +298,12 @@ pub fn path_head_for(
     }
 }
 
-/// Where the language packages are installed in this database.
 pub fn lang_roots(db: &dyn crate::Db) -> LangRoots {
     db.lang_roots_input()
         .map(|input| input.roots(db))
         .unwrap_or_default()
 }
 
-/// What an internal error calls `root`: the package's own name, or its id when
-/// it has none. Never compared, stored or parsed.
 pub fn package_label(db: &dyn crate::Db, root: SourceRoot) -> String {
     root.self_name(db)
         .map_or_else(|| format!("{root:?}"), |name| name.to_string())
@@ -370,8 +341,6 @@ struct Place {
     reaches: Option<FxHashSet<SourceRoot>>,
 }
 
-/// Two packages no program is bound to order: neither depends on the other,
-/// or the owner cannot see one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unrelated;
 
@@ -404,7 +373,6 @@ impl PackageOrder<SourceRoot> for WrittenPackageOrder {
     }
 }
 
-/// The order `owner` writes type heads in. See [`WrittenPackageOrder`].
 #[salsa::tracked(returns(ref))]
 pub fn written_package_order(db: &dyn crate::Db, owner: SourceRoot) -> WrittenPackageOrder {
     let is_language = |root: &SourceRoot| root.kind(db) == SourceRootKind::Stdlib;
@@ -527,10 +495,6 @@ pub fn package_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLo
         .collect()
 }
 
-/// Whether `root` is served from its serialized compiler interface rather
-/// than from source (a runtime mount, or a precompiled stdlib package in a
-/// runtime compile). Such a package has no files: its interface is the
-/// semantic authority, and its rows are its declarations.
 pub fn is_served_from_interface(db: &dyn crate::Db, root: SourceRoot) -> bool {
     root.interface(db).is_some()
 }
@@ -543,21 +507,13 @@ pub fn is_precompiled_stdlib(db: &dyn crate::Db, root: SourceRoot) -> bool {
     root.kind(db) == SourceRootKind::Stdlib && is_served_from_interface(db, root)
 }
 
-// ── Package items ────────────────────────────────────────────────────────────
-
-/// All items across all namespaces within a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageItems<'db> {
-    /// The package these items belong to — the scope in which they, and any
-    /// impls resolving their members, are visible.
     pub root: SourceRoot,
-    /// Namespace path -> items within that namespace.
     pub namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>>,
     conflicts: Vec<NameConflict<'db>>,
     shadows: Vec<NamespaceShadow<'db>>,
 }
-
-// ── Salsa retention safety ────────────────────────────────────────────────
 
 // SAFETY: This type owns its data. Its database lifetime only appears
 // in Salsa identities; it contains no references into query storage.
@@ -584,7 +540,6 @@ impl<'db> PackageItems<'db> {
         self.namespaces.get(namespace)?.types.get(item).copied()
     }
 
-    /// Look up a value by explicit namespace and item name.
     pub fn lookup_value(&self, namespace: &[Name], item: &Name) -> Option<Definition<'db>> {
         self.namespaces.get(namespace)?.values.get(item).copied()
     }
@@ -693,10 +648,6 @@ mod tests {
         }
     }
 
-    /// `app` over `left` and `right`, which share `leaf`, and `zed`, which
-    /// shares nothing; every package over the language's `baml`. The roots
-    /// are created in the order given, which is the only thing a session
-    /// adds. Answers each root by its name.
     fn diamond(creation: [&str; 6]) -> (TestDb, impl Fn(&str) -> SourceRoot) {
         let mut db = TestDb::default();
         let mut roots: Vec<(&str, SourceRoot)> = Vec::new();
@@ -715,7 +666,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("no root {name}"))
                 .1
         };
-        // Edges are declared in an order of their own, last name first.
         for (from, edges) in [
             ("app", vec!["zed", "right", "left", "baml"]),
             ("left", vec!["leaf", "baml"]),
@@ -745,8 +695,6 @@ mod tests {
             line.sort_by(|a, b| order.relation(&root(a), &root(b)).ordering());
             line
         };
-        // The language first, a dependency before its dependent, and `zed`
-        // before `leaf` because its route from `app` is shorter.
         let expected = ["baml", "zed", "leaf", "left", "right", "app"];
         assert_eq!(
             line(["baml", "leaf", "left", "right", "zed", "app"]),
@@ -770,12 +718,10 @@ mod tests {
         let order = written_package_order(&db, root("app"));
         let relation = |a: &str, b: &str| order.relation(&root(a), &root(b));
 
-        // The language's packages, and a package and what it depends on.
         assert_eq!(relation("baml", "leaf"), Relation::Known(Less));
         assert_eq!(relation("app", "baml"), Relation::Known(Greater));
         assert_eq!(relation("leaf", "left"), Relation::Known(Less));
         assert_eq!(relation("app", "leaf"), Relation::Known(Greater));
-        // Siblings: an order, and one no program is held to.
         assert_eq!(
             relation("left", "right"),
             Relation::Arbitrary(Less, Unrelated)
@@ -784,7 +730,6 @@ mod tests {
             relation("leaf", "zed"),
             Relation::Arbitrary(Greater, Unrelated)
         );
-        // A package `app` cannot see comes after every one it can.
         assert_eq!(
             order.relation(&root("app"), &stranger),
             Relation::Arbitrary(Less, Unrelated)
@@ -803,8 +748,6 @@ mod tests {
                 root: leaf,
             }],
         );
-        // The same root reached under a different spelling: names are on
-        // edges, so the consumer's alias resolves to the one root.
         let app = db.add_root(
             None,
             SourceRootKind::Workspace,
@@ -828,10 +771,6 @@ mod tests {
         assert_eq!(package_dependency_closure(&db, leaf), &[]);
     }
 
-    /// Two equally short edge paths reach `l` from an app that depends on
-    /// `b` and `c`, both of which depend on `l`. The spelling is the one
-    /// whose edge names come first, whichever order the app lists its edges
-    /// in, so two databases that list them differently agree.
     #[test]
     fn a_tie_between_equally_short_edge_paths_is_broken_by_edge_name() {
         let mut db = TestDb::default();
@@ -883,7 +822,6 @@ mod tests {
         );
         let path = |segments: &[&str]| segments.iter().copied().map(Name::new).collect::<Vec<_>>();
 
-        // `root` is the package itself; an edge name is the package it reaches.
         assert_eq!(
             path_head(&db, app, &[], &path(&["root", "Foo"])),
             PathHead::Package(app)
@@ -892,11 +830,6 @@ mod tests {
             path_head(&db, app, &[], &path(&["util", "Foo"])),
             PathHead::Package(lib)
         );
-        // A name no edge carries - the dependency's OWN name included - is a
-        // plain name of the scope: `Cart.empty` starts at the item `Cart`.
-        // A package's own declared name is not an edge either: `lib` spells
-        // itself as `root` only, and `lib.Foo` written inside it is the item
-        // `lib` of its scope followed by a member.
         assert_eq!(
             path_head(&db, lib, &[], &path(&["lib", "Foo"])),
             PathHead::Plain
@@ -913,14 +846,10 @@ mod tests {
             path_head(&db, app, &[], &path(&["Cart", "empty"])),
             PathHead::Plain
         );
-        // A package segment qualifies what follows it; alone, a name is the
-        // item of that name, whatever packages are called.
         assert_eq!(path_head(&db, app, &[], &path(&["util"])), PathHead::Plain);
         assert_eq!(path_head(&db, app, &[], &path(&["root"])), PathHead::Plain);
     }
 }
-
-// ── Dependency tables ────────────────────────────────────────────────────────
 
 /// The shortest edge path from `owner` to `target`, as `(parent, edge name,
 /// child)` hops in order — breadth-first over the edge tables, so the located
@@ -982,15 +911,6 @@ pub fn edge_spelling(db: &dyn crate::Db, owner: SourceRoot, target: SourceRoot) 
     )
 }
 
-/// A compile-time head as `owner` locates it: its declaring package by edge
-/// path ([`edge_spelling`]). The spelling of a head in anything several
-/// artifacts of `owner` must agree on, or that outlives the compile — an
-/// identity component, a cached seed.
-///
-/// # Panics
-///
-/// When no edge path from `owner` reaches the head's package (see
-/// [`edge_spelling`]).
 pub fn located_head(db: &dyn crate::Db, owner: SourceRoot, decl: &DeclName) -> PathName {
     decl.map_key(|declaring| edge_spelling(db, owner, *declaring))
 }
@@ -1014,7 +934,6 @@ impl DependencyTable {
         }
     }
 
-    /// The package bound to `slot` (`DepSlot::SELF` is the table's owner).
     pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
         match slot.dependency_index() {
             None => self.owner,
@@ -1022,31 +941,18 @@ impl DependencyTable {
         }
     }
 
-    /// Number of external dependency slots (excluding [`DepSlot::SELF`]).
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Whether no external dependency slots have been interned.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Remove every dependency slot at index `>= base` and return their roots
-    /// in slot order.
     pub fn drain_roots_from(&mut self, base: usize) -> Vec<SourceRoot> {
         self.entries.drain(base..).collect()
     }
 
-    /// The slot `root` is (or becomes) bound to.
-    ///
-    /// How the package is reached is not decided here: [`Self::locators`]
-    /// reads every route once the table is whole.
-    ///
-    /// # Panics
-    ///
-    /// In debug builds, if `root` is neither a language package nor reachable
-    /// from `owner` via edge tables.
     pub fn slot(&mut self, db: &dyn crate::Db, root: SourceRoot) -> DepSlot {
         if root == self.owner {
             return DepSlot::SELF;
@@ -1062,7 +968,6 @@ impl DependencyTable {
         DepSlot::of_dependency_index(index)
     }
 
-    /// The roots bound to slots `1..`, in slot order.
     pub fn roots(&self) -> impl Iterator<Item = SourceRoot> + '_ {
         self.entries.iter().copied()
     }
@@ -1167,10 +1072,6 @@ impl DependencyTable {
     }
 }
 
-/// An edge a dependency passes on to its dependents because it leads to a
-/// package whose declaration the dependency passes on: edge `edge` of
-/// package `from` leads to package `to`. Read from the dependency's own
-/// table, so `from` is the dependency or a package its table holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassedOn {
     pub from: SourceRoot,
