@@ -28,10 +28,9 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{
     extern_loc::{
-        AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef,
-        extern_alias_generic_params, extern_alias_row, extern_class_row, extern_enum_row,
-        extern_impl_row, extern_interface_row, mounted_alias_loc, mounted_class_loc,
-        mounted_enum_loc, mounted_interface_loc,
+        AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_row,
+        extern_class_row, extern_enum_row, extern_impl_row, extern_interface_row,
+        mounted_alias_loc, mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
     },
     facts::definition_of,
     lower::{class_qualified_name, qualify_def, resolve_class_fields},
@@ -141,10 +140,7 @@ pub fn interface_head<'db>(
     interface: InterfaceRef<'db>,
 ) -> DeclName {
     match interface {
-        DeclRef::Source(interface) => {
-            let name = &item_data::interface_data(db, interface).name;
-            qualify_def(db, Definition::Interface(interface), name)
-        }
+        DeclRef::Source(interface) => crate::lower::interface_qualified_name(db, interface),
         DeclRef::External(interface) => interface.head(db).clone(),
     }
 }
@@ -940,11 +936,7 @@ pub fn interface_assoc_decls<'db>(
 ) -> InterfaceAssocDecls {
     match interface {
         DeclRef::Source(interface) => {
-            let frame = crate::lower::interface_frame(db, interface);
-            let self_param = frame
-                .first()
-                .unwrap_or_else(|| unreachable!("an interface frame starts with `Self`"))
-                .clone();
+            let self_param = crate::interfaces::interface_self_param(db, interface);
             let members = item_data::interface_data(db, interface)
                 .associated_types
                 .iter()
@@ -987,7 +979,7 @@ pub fn interface_assoc_decls<'db>(
 pub fn alias_value<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db>) -> Ty {
     match alias {
         DeclRef::Source(alias) => crate::lower::type_alias_value(db, alias),
-        DeclRef::External(alias) => extern_alias_row(db, alias).clone(),
+        DeclRef::External(alias) => extern_alias_row(db, alias).1.clone(),
     }
 }
 
@@ -998,7 +990,7 @@ pub fn alias_generic_params<'db>(
 ) -> Vec<ParamTy> {
     match alias {
         DeclRef::Source(alias) => crate::lower::type_alias_generic_frame(db, alias),
-        DeclRef::External(alias) => extern_alias_generic_params(db, alias).to_vec(),
+        DeclRef::External(alias) => extern_alias_row(db, alias).0.to_vec(),
     }
 }
 

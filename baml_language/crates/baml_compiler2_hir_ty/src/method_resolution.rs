@@ -32,7 +32,6 @@ use crate::{
     extern_loc::{
         FunctionRef, ImplRef, InterfaceRef, extern_function_row, extern_interface_method,
         extern_interface_row, mounted_class_method, mounted_interface_loc,
-        mounted_interface_method,
     },
     facts::Facts,
 };
@@ -458,7 +457,7 @@ pub(crate) fn declared_method_self_restriction<'db>(
 ) -> Option<crate::diagnostics::SelfCallPosition> {
     let callable = if baml_compiler2_hir::package::is_served_from_interface(db, target.name.root())
     {
-        DeclRef::External(mounted_interface_method(db, &target.name, name)?)
+        DeclRef::External(extern_interface_method(db, &target.name, name)?)
     } else {
         let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
             return None;

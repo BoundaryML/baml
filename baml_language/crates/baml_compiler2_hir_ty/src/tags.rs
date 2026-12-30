@@ -268,7 +268,7 @@ pub struct CheckedClassTags<'db> {
     pub field_tags: Vec<Vec<ResolvedTag<'db>>>,
     /// Tag argument expressions paired with their expected `build_tag`
     /// parameter type, consumed by `infer_body(BodyOwnerId::ClassTags)`.
-    pub(crate) arg_checks: Vec<(ExprId, Option<Ty>)>,
+    pub(crate) arg_checks: Vec<(ExprId, Ty)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
 
@@ -284,7 +284,7 @@ pub struct CheckedEnumTags<'db> {
     pub variant_tags: Vec<Vec<ResolvedTag<'db>>>,
     /// Tag argument expressions paired with their expected `build_tag`
     /// parameter type, consumed by `infer_body(BodyOwnerId::EnumTags)`.
-    pub(crate) arg_checks: Vec<(ExprId, Option<Ty>)>,
+    pub(crate) arg_checks: Vec<(ExprId, Ty)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
 
@@ -433,7 +433,7 @@ struct TagChecker<'a, 'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
     exprs: &'a TagExprs,
-    arg_checks: Vec<(ExprId, Option<Ty>)>,
+    arg_checks: Vec<(ExprId, Ty)>,
     diagnostics: Vec<(TextRange, TirTypeError)>,
 }
 
@@ -580,7 +580,7 @@ impl<'a, 'db> TagChecker<'a, 'db> {
 
         for (slot, param) in slots.iter().zip(params) {
             if let Some(expr) = slot {
-                self.arg_checks.push((*expr, Some(param.ty.clone())));
+                self.arg_checks.push((*expr, param.ty.clone()));
             }
         }
 

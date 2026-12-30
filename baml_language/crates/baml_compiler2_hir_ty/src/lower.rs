@@ -1637,7 +1637,7 @@ impl<'db> LowerCtx<'db> {
             let cross_package = package != self.package_items.root;
             if is_served_from_interface(self.db, package) {
                 if let Some(function) =
-                    crate::extern_loc::mounted_function_named(self.db, package, namespace, item)
+                    crate::extern_loc::extern_function_named(self.db, package, namespace, item)
                     && (!cross_package
                         || !crate::extern_loc::extern_function_row(self.db, function)
                             .is_language_internal)

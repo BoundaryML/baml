@@ -977,7 +977,7 @@ fn infer_body_impl<'db>(
         // The tag arena has no single root: each matched tag argument checks
         // against its `build_tag` parameter's declared type and must satisfy
         // the compile-time constant expression gate.
-        let arg_checks: &[(ExprId, Option<baml_type::Ty>)] = match owner {
+        let arg_checks: &[(ExprId, baml_type::Ty)] = match owner {
             BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
             BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
             _ => unreachable!(),
@@ -985,18 +985,11 @@ fn infer_body_impl<'db>(
         if let Some(arena) = body.expr_body() {
             ctx.register_property_shorthands(arena);
             for (expr_id, expected) in arg_checks {
-                match expected {
-                    Some(ty) => {
-                        let expected_ty = crate::impls::interned_ty(ty);
-                        if expected_ty.has_error() {
-                            ctx.infer_expr(arena, *expr_id, &Expectation::None);
-                        } else {
-                            ctx.check_expr(arena, *expr_id, &expected_ty);
-                        }
-                    }
-                    None => {
-                        ctx.infer_expr(arena, *expr_id, &Expectation::None);
-                    }
+                let expected_ty = crate::impls::interned_ty(expected);
+                if expected_ty.has_error() {
+                    ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                } else {
+                    ctx.check_expr(arena, *expr_id, &expected_ty);
                 }
                 if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
                     ty.has_error()

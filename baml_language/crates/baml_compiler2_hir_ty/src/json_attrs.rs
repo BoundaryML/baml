@@ -76,10 +76,10 @@ pub fn override_of<'a>(
 }
 
 /// A class's field, with the stdlib tags it carries.
-struct TaggedField<'db> {
-    name: &'db Name,
-    ty: &'db Ty,
-    tags: StdlibTags,
+pub(crate) struct TaggedField<'db> {
+    pub(crate) name: &'db Name,
+    pub(crate) ty: &'db Ty,
+    pub(crate) tags: StdlibTags,
 }
 
 impl TaggedField<'_> {
@@ -89,7 +89,7 @@ impl TaggedField<'_> {
     }
 }
 
-fn tagged_fields<'db>(
+pub(crate) fn tagged_fields<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Vec<TaggedField<'db>> {

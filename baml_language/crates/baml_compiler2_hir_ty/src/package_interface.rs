@@ -23,7 +23,7 @@ use baml_compiler2_hir::{
     package::{DependencyTable, edge_table, is_served_from_interface, package_items},
 };
 use baml_type::{
-    DeclName, FunctionParamMode, FunctionParamTy, Head, Interface, ParamTy, Ty, WireName,
+    DeclName, FunctionParamTy, Interface, ParamTy, Ty, WireName,
     wire::{Dependencies, Digest},
 };
 use indexmap::IndexMap;
@@ -50,29 +50,6 @@ pub struct FileInterfaceFragment {
     pub functions: IndexMap<Name, ExportedFunction>,
     /// Top-level bindings this file exports.
     pub values: IndexMap<Name, ExportedValue>,
-}
-
-/// The only per-file interface data consumed across CLI process boundaries.
-/// Exported types and function signatures are derived through the normal Salsa
-/// package-interface queries; persisting them in each bytecode unit duplicated
-/// work without seeding those queries.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct CallableThrowsFragment<N: Head = DeclName> {
-    pub by_id: BTreeMap<u32, Ty<N>>,
-}
-
-impl<N: Head> CallableThrowsFragment<N> {
-    /// This fragment with every head replaced by what `f` resolves it to —
-    /// the persistence boundary's conversion.
-    pub fn map_heads<M: Head>(&self, f: &mut impl FnMut(&N) -> M) -> CallableThrowsFragment<M> {
-        CallableThrowsFragment {
-            by_id: self
-                .by_id
-                .iter()
-                .map(|(id, ty)| (*id, ty.map_heads(f)))
-                .collect(),
-        }
-    }
 }
 
 /// A value lookup never lies about source ownership: a source-backed result
@@ -907,20 +884,9 @@ fn interface_slot(interface: &DeclName) -> impl Fn(&Name) -> ExternalCallTarget 
     }
 }
 
-/// How the interface of a package that is not derived here is stored.
-#[derive(Clone, Copy)]
-enum StoredAs {
-    /// The entry of a stdlib package in the seed cache.
-    Seed,
-    /// The blob of a stdlib package in the compiler's own build output.
-    Precompiled,
-    /// The artifact a package is mounted from.
-    Mount,
-}
-
 /// The interface `root` is served or seeded from, as stored: decoded, with
-/// no head resolved. `None` for a package whose interface derives from its
-/// source.
+/// no head resolved, and whether it is the precompiled one of a stdlib
+/// package. `None` for a package whose interface derives from its source.
 ///
 /// `seeds.by_package(db)` is a *tracked* read of the `SeededStdlibInterface`
 /// input: databases that seed hold the input from construction (empty until
@@ -936,7 +902,7 @@ enum StoredAs {
 fn stored_interface(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
-) -> Option<(StoredAs, BcuMeta)> {
+) -> Option<(bool, BcuMeta)> {
     let is_stdlib = root.kind(db) == baml_base::SourceRootKind::Stdlib;
     if is_stdlib
         && let Some(name) = root.self_name(db)
@@ -946,7 +912,7 @@ fn stored_interface(
         let wire = borsh::from_slice::<BcuMeta>(bytes).unwrap_or_else(|error| {
             panic!("seeded interface for stdlib package `{name}` does not decode: {error}")
         });
-        return Some((StoredAs::Seed, wire));
+        return Some((false, wire));
     }
     let bytes = root.interface(db).as_ref()?;
     let label = || Viewpoint::canonical(db).display_label(root);
@@ -957,7 +923,7 @@ fn stored_interface(
                 label()
             )
         });
-        (StoredAs::Precompiled, wire)
+        (true, wire)
     } else {
         let wire = BcuMeta::decode_artifact(bytes).unwrap_or_else(|error| {
             panic!(
@@ -965,7 +931,7 @@ fn stored_interface(
                 label()
             )
         });
-        (StoredAs::Mount, wire)
+        (false, wire)
     })
 }
 
@@ -1219,17 +1185,6 @@ fn is_for_tests(db: &dyn baml_compiler2_hir::Db, definition: Definition<'_>) -> 
     }
 }
 
-/// A file's callable-throws fragment as the incremental cache persists it:
-/// every head located by edge path from the file's own package.
-pub fn export_callable_throws_fragment(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-) -> CallableThrowsFragment<baml_type::PathName> {
-    let root = baml_compiler2_hir::file_package::file_package(db, file).root;
-    file_callable_throws_fragment(db, file)
-        .map_heads(&mut |decl| baml_compiler2_hir::package::located_head(db, root, decl))
-}
-
 /// The serialized compiler interface of a mounted (source-less) package.
 pub fn mounted_interface(
     db: &dyn baml_compiler2_hir::Db,
@@ -1291,23 +1246,8 @@ fn external_target<'db>(
     }
 }
 
-fn exported_field_attrs(
-    tags: &crate::tags::StdlibTags,
-    docstring: Option<&str>,
-) -> ExportedFieldAttrs {
-    ExportedFieldAttrs {
-        alias: tags.alias.clone(),
-        description: tags.description.clone(),
-        docstring: docstring.map(str::to_owned),
-        json_rename: tags.json_rename.clone(),
-        json_flatten: tags.json_flatten,
-        json_fallback: tags.json_fallback,
-    }
-}
-
-/// Reduce GROUND associated-type projections for an exported surface:
-/// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known,
-/// and the export (describe, codegen schemas) should say so. Symbolic
+/// Reduce GROUND associated-type projections in a type MIR records:
+/// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. Symbolic
 /// bases (rigid vars) stay - a signature over `T` keeps `T.Item`.
 ///
 /// Unlike [`crate::impls::reduce_ground_projections_plain`], this keeps every
@@ -1361,28 +1301,21 @@ fn map_function_origin(
 /// Assemble an [`ExportedFunction`] from `function_signature` (the one
 /// signature road; `Self`, projections, and bounds resolve exactly as the
 /// type provider sees them) plus the effective-throws oracle
-/// (`callable_throws`). The one place the two facts are paired. Exported
-/// generics are the function's OWN params: the frame minus the enclosing
-/// type's prefix (`enclosing_param_count`, 0 for a free function).
+/// (`callable_throws`). The one place the two facts are paired.
 fn exported_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    enclosing_param_count: usize,
 ) -> ExportedFunction {
     let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
     let sig = crate::lower::function_signature(db, func_loc);
-    let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let params = sig
+    let own = crate::callable::function_signature_ty(db, func_loc);
+    let reduce = |ty: &Ty| crate::impls::reduce_ground_projections_plain(db, ty, 8);
+    let params = own
         .params
         .iter()
         .map(|param| FunctionParamTy {
-            name: Some(param.name.clone()),
-            ty: crate::impls::reduce_ground_projections_plain(db, &param.ty, 8),
-            mode: if param.has_default {
-                FunctionParamMode::Optional
-            } else {
-                FunctionParamMode::Required
-            },
+            ty: reduce(&param.ty),
+            ..param.clone()
         })
         .collect();
     let is_required_iface_method =
@@ -1395,12 +1328,6 @@ fn exported_function<'db>(
     } else {
         crate::callable::callable_throws(db, func_loc).0
     };
-    let builtin_kind = match body.as_ref() {
-        baml_compiler2_hir::body::FunctionBody::Builtin(kind) => Some(*kind),
-        _ => None,
-    };
-    let own_generic_params =
-        sig.generic_params[enclosing_param_count.min(sig.generic_params.len())..].to_vec();
     let all_bounds = crate::lower::function_generic_bounds(db, func_loc);
     let inline = (func_data.is_inline
         && crate::inline_analysis::inline_target_violation(db, func_loc).is_none())
@@ -1415,13 +1342,13 @@ fn exported_function<'db>(
         name: func_data.name.clone(),
         docstring: func_data.docstring.clone(),
         params,
-        return_type: crate::impls::reduce_ground_projections_plain(db, &sig.ret, 8),
+        return_type: reduce(&own.return_type),
         callable_throws,
-        generic_param_bounds: plain_bounds(&own_generic_params, &all_bounds),
-        generic_params: own_generic_params,
-        builtin_kind,
+        generic_param_bounds: plain_bounds(&own.generic_params, &all_bounds),
+        generic_params: own.generic_params.clone(),
+        builtin_kind: own.builtin_kind,
         target: external_target(db, func_loc, &sig.generic_params),
-        linkability: if builtin_kind.is_some() {
+        linkability: if own.builtin_kind.is_some() {
             ExternalLinkability::ReservedBuiltin
         } else {
             ExternalLinkability::Linkable
@@ -1447,30 +1374,26 @@ fn lower_class_export<'db>(
     // The checker's own resolution of the fields (in the class's frame and
     // bounds), so an exported row carries exactly the types the package
     // checked against.
-    let checked_tags = crate::tags::checked_class_tags(db, class_loc);
-    let fields = class_data
-        .fields
-        .iter()
-        .enumerate()
-        .zip(crate::lower::resolve_class_fields(db, class_loc))
-        .map(|((idx, field), (name, field_ty))| {
-            let st = checked_tags
-                .field_tags
-                .get(idx)
-                .map(|tags| crate::tags::stdlib_tags(db, tags))
-                .unwrap_or_default();
-            (
-                name.clone(),
-                field_ty.clone(),
-                exported_field_attrs(&st, field.docstring.as_deref()),
-            )
+    let fields = crate::json_attrs::tagged_fields(db, class_loc)
+        .into_iter()
+        .zip(&class_data.fields)
+        .map(|(field, data)| {
+            let attrs = ExportedFieldAttrs {
+                alias: field.tags.alias,
+                description: field.tags.description,
+                docstring: data.docstring.clone(),
+                json_rename: field.tags.json_rename,
+                json_flatten: field.tags.json_flatten,
+                json_fallback: field.tags.json_fallback,
+            };
+            (field.name.clone(), field.ty.clone(), attrs)
         })
         .collect();
 
     let methods = class_data
         .methods
         .iter()
-        .map(|&method| exported_function(db, method, class_frame.len()))
+        .map(|&method| exported_function(db, method))
         .collect();
 
     // A `rust class` exports no fields: a field written on one is
@@ -1479,7 +1402,7 @@ fn lower_class_export<'db>(
         Some(kind) => ExportedClassBody::RustType(kind),
         None => ExportedClassBody::Fields(fields),
     };
-    let class_st = crate::tags::stdlib_tags(db, &checked_tags.class_tags);
+    let class_tags = &crate::tags::checked_class_tags(db, class_loc).class_tags;
     let crossing =
         crate::layout::class_crossing(db, baml_compiler2_hir::loc::DeclRef::Source(class_loc));
     ExportedType::Class {
@@ -1494,7 +1417,7 @@ fn lower_class_export<'db>(
         generic_params: class_frame,
         is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
         crossing,
-        json_omit_nulls: class_st.json_omit_nulls,
+        json_omit_nulls: crate::tags::stdlib_tags(db, class_tags).json_omit_nulls,
     }
 }
 
@@ -1504,21 +1427,13 @@ fn lower_enum_export<'db>(
     enum_loc: EnumLoc<'db>,
 ) -> ExportedType {
     let enum_data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
-    let checked_enum = crate::tags::checked_enum_tags(db, enum_loc);
     let variant_attrs = enum_data
         .variants
         .iter()
-        .enumerate()
-        .map(|(idx, variant)| {
-            let var_st = checked_enum
-                .variant_tags
-                .get(idx)
-                .map(|tags| crate::tags::stdlib_tags(db, tags))
-                .unwrap_or_default();
-            baml_bcu::ExportedEnumVariantAttrs {
-                docstring: variant.docstring.clone(),
-                json_rename: var_st.json_rename,
-            }
+        .zip(&crate::tags::checked_enum_tags(db, enum_loc).variant_tags)
+        .map(|(variant, tags)| ExportedEnumVariantAttrs {
+            docstring: variant.docstring.clone(),
+            json_rename: crate::tags::stdlib_tags(db, tags).json_rename,
         })
         .collect();
     ExportedType::Enum {
@@ -1558,10 +1473,7 @@ fn lower_interface_export<'db>(
 ) -> ExportedType {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface_loc);
     let frame = crate::lower::interface_frame(db, interface_loc);
-    let self_param = frame
-        .first()
-        .cloned()
-        .expect("interface frame starts with Self");
+    let self_param = crate::interfaces::interface_self_param(db, interface_loc);
     // The one-`Self` test over an exported signature
     // (`callable_breaks_one_self`) recognizes `Self` as frame slot 0 by
     // this exact identity; a rename of the slot must be loud here, and
@@ -1632,7 +1544,7 @@ fn lower_interface_export<'db>(
     let mut required_methods = Vec::new();
     let mut default_methods = Vec::new();
     for &method in &data.methods {
-        let exported = exported_function(db, method, frame.len());
+        let exported = exported_function(db, method);
         if baml_compiler2_hir::item_data::is_required_interface_method(db, method) {
             required_methods.push(exported);
         } else {
@@ -1657,29 +1569,6 @@ fn lower_interface_export<'db>(
 }
 
 // ── file_interface_fragment Salsa query ────────────────────────────────────
-
-#[salsa::tracked(returns(ref))]
-pub fn file_callable_throws_fragment(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-) -> CallableThrowsFragment {
-    let by_id = baml_compiler2_hir::item_data::file_functions(db, file)
-        .iter()
-        // Required interface methods are signature-only items: their
-        // throws is the declared clause read at the DECLARATION scope
-        // (the interface driver), never a callable fixpoint entry.
-        .filter(|&&func_loc| {
-            !baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc)
-        })
-        .map(|&func_loc| {
-            (
-                func_loc.id(db).as_u32(),
-                crate::callable::callable_throws(db, func_loc).0,
-            )
-        })
-        .collect();
-    CallableThrowsFragment { by_id }
-}
 
 #[salsa::tracked(returns(ref))]
 pub fn file_interface_fragment(
@@ -1711,7 +1600,7 @@ pub fn file_interface_fragment(
         }
         match contrib.definition {
             Definition::Function(func_loc) => {
-                functions.insert(name.clone(), exported_function(db, func_loc, 0));
+                functions.insert(name.clone(), exported_function(db, func_loc));
             }
             Definition::Let(let_loc) => {
                 values.insert(
@@ -1744,21 +1633,14 @@ pub fn package_interface(
     // package this also skips the entire derivation from source (signature
     // lowering, body inference, throw-set solving), which is reachable only
     // through this query.
-    let Some((stored, wire)) = stored_interface(db, pkg_id) else {
+    let Some((precompiled, wire)) = stored_interface(db, pkg_id) else {
         return fold_package_interface(db, pkg_id);
     };
     let mut interface = import_interface(db, pkg_id, &wire).unwrap_or_else(|error| {
         let label = Viewpoint::canonical(db).display_label(pkg_id);
-        match stored {
-            StoredAs::Seed => panic!(
-                "seeded interface for stdlib package `{label}` is not a faithful export of its root: {error}"
-            ),
-            StoredAs::Precompiled | StoredAs::Mount => {
-                panic!("package `{label}`'s interface does not resolve from its root: {error}")
-            }
-        }
+        panic!("package `{label}`'s interface does not resolve from its root: {error}")
     });
-    if matches!(stored, StoredAs::Precompiled) {
+    if precompiled {
         mark_precompiled_callables_linkable(&mut interface);
     }
     interface
@@ -1844,7 +1726,7 @@ fn exported_impl_row<'db>(
     let methods = facts
         .methods
         .iter()
-        .map(|&method| exported_function(db, method, generic_params.len()))
+        .map(|&method| exported_function(db, method))
         .collect();
     let origin = match (
         data.origin,

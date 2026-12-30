@@ -340,28 +340,15 @@ fn interface_row_at<'db>(
     }
 }
 
-/// The value the alias row `alias` names — already resolved by the
-/// exporter (one level, as `crate::lower::type_alias_value` resolves a
-/// source alias). TOTAL, as [`extern_function_row`].
+/// The generic parameters the alias row `alias` declares, and the value it
+/// names over them — already resolved by the exporter (one level, as
+/// `crate::lower::type_alias_value` resolves a source alias). TOTAL, as
+/// [`extern_function_row`].
 pub fn extern_alias_row<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: ExternTypeAliasLoc<'db>,
-) -> &'db baml_type::Ty {
-    alias_row_at(db, alias.head(db)).1
-}
-
-/// The generic parameters declared on a mounted type alias row.
-pub fn extern_alias_generic_params<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    alias: ExternTypeAliasLoc<'db>,
-) -> &'db [ParamTy] {
-    alias_row_at(db, alias.head(db)).0
-}
-
-fn alias_row_at<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    head: &DeclName,
 ) -> (&'db [ParamTy], &'db baml_type::Ty) {
+    let head = alias.head(db);
     let Some(ExportedType::TypeAlias {
         generic_params,
         resolved,
@@ -872,19 +859,9 @@ fn mint(db: &dyn baml_compiler2_hir::Db, addr: ExternRowAddr) -> Option<ExternFu
 // A package's rows are minted for CONSUMERS only when the package is served
 // from its interface; a source-backed package's declarations are its items,
 // and its rows exist only for export. The `mounted_*` mints apply that gate,
-// so a resolution ladder that consults them cannot answer a source item with
-// an extern loc. The `extern_*` mints are for callers that hold a
-// served-root head already.
-
-/// [`extern_function_named`] for a package served from its interface.
-pub fn mounted_function_named<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    root: SourceRoot,
-    namespace: &[Name],
-    name: &Name,
-) -> Option<ExternFunctionLoc<'db>> {
-    is_served_from_interface(db, root).then(|| extern_function_named(db, root, namespace, name))?
-}
+// so a caller that may hold a source-backed head cannot be answered with an
+// extern loc. The `extern_*` mints are for callers that hold a served-root
+// head already.
 
 /// [`extern_class_method`] for a class of a package served from its interface.
 pub fn mounted_class_method<'db>(
@@ -893,17 +870,6 @@ pub fn mounted_class_method<'db>(
     name: &Name,
 ) -> Option<ExternFunctionLoc<'db>> {
     is_served_from_interface(db, class.root()).then(|| extern_class_method(db, class, name))?
-}
-
-/// [`extern_interface_method`] for an interface of a package served from its
-/// interface.
-pub fn mounted_interface_method<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: &DeclName,
-    name: &Name,
-) -> Option<ExternFunctionLoc<'db>> {
-    is_served_from_interface(db, interface.root())
-        .then(|| extern_interface_method(db, interface, name))?
 }
 
 /// The free function `namespace.name` of `root`, if exported — by the
