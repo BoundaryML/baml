@@ -1341,6 +1341,57 @@ mod tests {
     }
 
     #[test]
+    fn polls_when_a_call_or_an_await_goes_back_to_the_loop_header() {
+        // `while (i < 100) { last }`. Block 4 goes back to the header.
+        let signed_less_thans = |last: Terminator| {
+            let locals = vec![
+                named("i", RuntimeTy::Int),
+                named("cond", RuntimeTy::Bool),
+                named("f", RuntimeTy::Unknown),
+            ];
+            let condition = assign(1, bin(BinOp::Lt, copy(0), int(100)));
+            let blocks = vec![
+                block(0, vec![assign(0, Rvalue::Use(int(0)))], goto(1)),
+                block(1, vec![condition], branch(1, 2, 3)),
+                block(2, Vec::new(), last),
+                ret(3),
+                block(4, Vec::new(), goto(1)),
+            ];
+            let leaf = returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)));
+            let program = answer_program_with(
+                body(locals, blocks),
+                Vec::new(),
+                vec![unfiled(free("leaf"), bytecode(0, leaf))],
+            );
+            let object = compile_host(&program, o2(true, false)).expect("compile loop");
+            let clif = object.clif.expect("CLIF emitted");
+            tail_fn(&clif).matches("icmp slt ").count()
+        };
+        let call_leaf = |target| call(FuncId::new(1), Vec::new(), 0, target);
+        let call_value = |target| Terminator::CallValue {
+            has_trace: false,
+            layout: CallLayout::positional(0),
+            callee: copy(2),
+            args: Vec::new(),
+            destination: local(0),
+            target: BlockId(target),
+            unwind: None,
+        };
+        let wait = |target| Terminator::Await {
+            future: local(2),
+            destination: local(0),
+            target: BlockId(target),
+            unwind: None,
+        };
+        let last: [&dyn Fn(usize) -> Terminator; 3] = [&call_leaf, &call_value, &wait];
+        for last in last {
+            // One for `i < 100`, and one for the poll.
+            assert_eq!(signed_less_thans(last(4)), 2);
+            assert_eq!(signed_less_thans(last(1)), 2, "{:?}", last(1));
+        }
+    }
+
+    #[test]
     fn emits_prologue_and_loop_backedge_safepoint_polls() {
         let opts = o2(true, false);
 
