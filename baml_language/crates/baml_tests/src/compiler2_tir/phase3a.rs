@@ -648,6 +648,26 @@ fn optional_param_default_cannot_read_its_own_parameter() {
     );
 }
 
+/// A path that names nothing blames the segment after the longest prefix that
+/// names something, and a class static is something.
+#[test]
+fn unresolved_path_blames_the_segment_that_does_not_exist() {
+    let tir = tir_of(
+        r#"
+class Foo {
+  function make() -> int throws never { 1 }
+}
+function after_static() -> void { let x = Foo.make.missing; }
+function after_class() -> void { let x = Foo.absent.other; }
+function whole_path() -> void { let x = nothing.at.all; }
+"#,
+    );
+    for name in ["missing", "absent", "nothing.at.all"] {
+        assert!(tir.contains(&format!("unresolved name: {name}\n")), "{tir}");
+    }
+    assert!(!tir.contains("unresolved name: make"), "{tir}");
+}
+
 #[test]
 fn self_param_default_reports_single_semantic_error() {
     let tir = tir_of(

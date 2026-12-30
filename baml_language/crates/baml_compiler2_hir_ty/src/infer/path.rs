@@ -228,10 +228,18 @@ impl<'db> InferenceContext<'db> {
         // A served dependency's interface cannot tell a declaration it does
         // not carry from a misspelling, so a path into one reports as a path
         // into a source package does.
+        let class_static = |prefix: &[baml_type::Name]| {
+            let (member, class @ [_, ..]) = prefix.split_last()? else {
+                return None;
+            };
+            let class = self.declared_class(&self.lower.resolve_type(head, class)?)?;
+            crate::callable::class_method(self.db, class, member)
+        };
         let failed = (1..segments.len()).rev().find(|&cut| {
             let prefix = &segments[..cut];
             self.lower.resolve_type(head, prefix).is_some()
                 || self.lower.resolve_value(head, prefix).is_some()
+                || class_static(prefix).is_some()
         });
         let (name, suggestions) = match failed {
             Some(cut) => (segments[cut].clone(), Box::default()),
