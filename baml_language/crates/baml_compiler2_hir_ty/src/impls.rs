@@ -1549,39 +1549,23 @@ pub(crate) fn derived_tuple_compare(
     compare: &InferInterface,
 ) -> Option<bool> {
     fn slot(
-        db: &dyn baml_compiler2_hir::Db,
         facts: &crate::facts::Facts<'_>,
         ty: &Ty,
         compare: &InferInterface,
         depth: u32,
     ) -> bool {
-        use baml_type::normalize::TypeContext as _;
         if ty.has_infer() || ty.has_error() {
             return false;
         }
-        let eq = AliasOnlyFacts::new(db);
-        let ty = expand_alias_head(ty, &eq);
-        let proves = |bound: &baml_type::Interface| {
-            let bound = InferInterface::from_constraint(bound);
-            head_matches(&bound, compare, &eq) || interface_requires(db, &bound, compare, &ty)
-        };
+        let ty = expand_alias_head(ty, &AliasOnlyFacts::new(facts.db));
         match ty.kind() {
             InferTy::Tuple(slots) => {
                 depth > 0
                     && slots
                         .iter()
-                        .all(|inner| slot(db, facts, inner, compare, depth - 1))
+                        .all(|inner| slot(facts, inner, compare, depth - 1))
             }
-            InferTy::TypeVar(param) => facts.type_var_bound(param).iter().any(proves),
-            InferTy::AssociatedTypeProjection {
-                interface, member, ..
-            } => baml_type::Interface::try_from(interface).is_ok_and(|interface| {
-                facts
-                    .associated_type_bound(&interface, member.clone())
-                    .iter()
-                    .any(proves)
-            }),
-            _ => resolve_impl(db, &ty, compare).is_some(),
+            _ => meets_bound(facts, &ty, compare) == BoundCheck::Holds,
         }
     }
     if ty.has_infer() || ty.has_error() || !is_compare_interface(db, &compare.name) {
@@ -1589,7 +1573,7 @@ pub(crate) fn derived_tuple_compare(
     }
     let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
     matches!(ty.kind(), InferTy::Tuple(_))
-        .then(|| slot(db, facts, &ty, compare, BLANKET_IMPL_BOUND_DEPTH))
+        .then(|| slot(facts, &ty, compare, BLANKET_IMPL_BOUND_DEPTH))
 }
 
 /// What to make of a bound on an `implements` block's own parameter when the

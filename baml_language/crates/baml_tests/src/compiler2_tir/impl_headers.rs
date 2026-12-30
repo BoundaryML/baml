@@ -104,3 +104,24 @@ implement Conv<int> for Holder<Silent> {}
         );
     }
 }
+
+#[test]
+fn a_tuple_compares_only_when_its_elements_do_for_every_type_argument() {
+    let source = |bound: &str| {
+        format!(
+            r#"
+class Box<T> {{ v: T }}
+implement<T extends baml.ops.Compare> baml.ops.Compare for Box<T> {{
+    function cmp(self, other: Self) -> baml.ops.Ordering throws never {{ self.v.cmp(other.v) }}
+}}
+function less<T{bound}>(a: Box<T>, b: Box<T>) -> bool {{ (a, 1) < (b, 2) }}
+"#
+        )
+    };
+    assert_eq!(
+        messages(&source(" extends baml.ops.Compare")),
+        [] as [String; 0]
+    );
+    let unbounded = messages(&source(""));
+    assert_eq!(unbounded.len(), 1, "{unbounded:#?}");
+}
