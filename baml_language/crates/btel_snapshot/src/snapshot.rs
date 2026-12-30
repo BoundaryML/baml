@@ -228,9 +228,7 @@ impl Snapshot {
         for text in graph.strings.iter().chain(graph.labels.iter()) {
             match text {
                 BexStr::Inline { .. } => stats.copied_bytes += text.byte_len(),
-                BexStr::Flat(_) | BexStr::Slice { .. } | BexStr::Concat(_) => {
-                    stats.shared_bytes += text.byte_len();
-                }
+                BexStr::Flat(_) => stats.shared_bytes += text.byte_len(),
             }
         }
         for bigint in graph.bigints.iter() {

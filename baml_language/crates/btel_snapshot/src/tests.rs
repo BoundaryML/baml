@@ -263,25 +263,6 @@ fn a_leaf_over_the_leaf_limit_is_cut_and_nothing_else_is() {
 }
 
 #[test]
-fn a_sliced_string_is_hashed_once_however_often_it_is_captured() {
-    let hashed = |text: &BexStr| match text {
-        BexStr::Slice { hash, .. } => hash[1].load(std::sync::atomic::Ordering::Acquire) != 0,
-        other => panic!("expected a slice, got {other:?}"),
-    };
-    let source = BexStr::from("a long string to take a part of: ".repeat(8));
-    let part = source.byte_slice(4..204);
-    assert!(!hashed(&part));
-    let pool = SnapshotPool::unbounded(Limits::default());
-    let mut b = pool.try_acquire().unwrap();
-    let id = b.leaves().string(&part).unwrap();
-    // The caller's handle has the hash now, and so has the capture's.
-    assert!(hashed(&part));
-    let snapshot = b.finish(SnapshotValue::String(id), &mut Shaper::default());
-    assert!(hashed(snapshot.string(id)));
-    assert_eq!(snapshot.string(id).content_hash(), part.content_hash());
-}
-
-#[test]
 fn growth_accounts_for_replacement_overlap_and_ignores_idle_budget() {
     let pool = SnapshotPool::with_config(
         usize::MAX,
@@ -376,9 +357,8 @@ fn content_ids_include_value_kinds_omissions_and_leaf_contents() {
         b.finish(SnapshotValue::String(value), &mut Shaper::default())
             .root_id()
     };
-    let rope = BexStr::concat("a".repeat(60).into(), "b".repeat(60).into());
-    let flat = BexStr::from(format!("{}{}", "a".repeat(60), "b".repeat(60)));
-    assert_eq!(string_id(&rope), string_id(&flat));
+    let flat = BexStr::from("a".repeat(120));
+    assert_eq!(string_id(&"a".repeat(120).into()), string_id(&flat));
     assert_ne!(string_id(&flat), string_id(&"different".into()));
     let big_id = |n| {
         let mut b = pool.try_acquire().unwrap();
