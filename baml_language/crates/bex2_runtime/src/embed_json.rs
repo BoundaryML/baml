@@ -1,5 +1,5 @@
 //! Lean JSON encoder and value printer for [`crate::embed`]. Decoding is
-//! [`crate::json_decode`]'s.
+//! `crate::json_decode`'s.
 //!
 //! Keeps wasm32 binaries free of `serde_json`, `BTreeMap`, `baml_type::normalize`,
 //! `baml_type::family`, `resumable::Driver`, `reflect`, and `num_bigint` arithmetic
