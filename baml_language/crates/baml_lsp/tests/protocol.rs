@@ -412,6 +412,7 @@ fn did_open_never_reads_the_opened_file() {
         Executors {
             requests: Arc::new(ThreadPool::new(2)),
             diagnostics: Arc::new(ThreadPool::new(2)),
+            macros: Arc::new(Inline),
             io: io.clone(),
         },
         None,
@@ -2211,6 +2212,7 @@ fn cancel_request_unwinds_the_running_read() {
     let executors = Executors {
         requests: Arc::clone(&manual) as Arc<dyn Executor>,
         diagnostics: Arc::new(Inline),
+        macros: Arc::new(Inline),
         io: Arc::new(Inline),
     };
     let mut h = Harness::with_executors(executors, None);
@@ -2502,6 +2504,7 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
         let executors = Executors {
             requests: Arc::new(Inline),
             diagnostics: Arc::clone(&manual) as Arc<dyn Executor>,
+            macros: Arc::new(Inline),
             io: Arc::new(Inline),
         };
         let mut h = Harness::with_executors(executors, None);
@@ -2557,6 +2560,52 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
         "a real panic waits for the next edit rather than re-running the \
          query that panicked"
     );
+}
+
+/// While macros run, edits land and other roots are checked, and an edit in that
+/// time is checked even when the macros fail.
+#[test]
+fn an_edit_while_macros_run_is_checked_after_them() {
+    let macros = Arc::new(ManualExecutor::default());
+    let executors = Executors {
+        requests: Arc::new(Inline),
+        diagnostics: Arc::new(Inline),
+        macros: Arc::clone(&macros) as Arc<dyn Executor>,
+        io: Arc::new(Inline),
+    };
+    let mut h = Harness::with_executors(executors, None);
+    h.state
+        .set_macro_expander(Arc::new(|_: &mut baml_db::ProjectDatabase, _| {
+            panic!("boom")
+        }));
+    h.fs.add_project(&h.ws);
+    // The declaration of a macro is checked too, not only its uses.
+    let text = "macro function m(n: int) -> ast.Item[] { [] }\n";
+    h.fs.write(h.ws.join("main.baml"), text);
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    let pump = |h: &mut Harness| {
+        while let Ok(event) = h.state.events().try_recv() {
+            h.state.handle_event(event);
+        }
+    };
+    pump(&mut h);
+    h.state.on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
+    pump(&mut h);
+    assert_eq!(macros.parked(), 1, "the macros wait on their own lane");
+
+    let uri = h.uri("main.baml");
+    h.open(s, &uri, 1, &format!("{text}class A {{ x int }}\n"));
+    h.state.on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
+    pump(&mut h);
+    assert_eq!(macros.parked(), 1, "one pass at a time");
+
+    macros.run_all();
+    pump(&mut h);
+    assert_eq!(macros.parked(), 1, "the edit is checked");
+    macros.run_all();
+    pump(&mut h);
+    assert_eq!(macros.parked(), 0, "the same text is not");
 }
 
 // ── Workspaces ───────────────────────────────────────────────────────────
@@ -2804,6 +2853,7 @@ fn the_latest_discovery_counts_whichever_finishes_last() {
     let executors = Executors {
         requests: Arc::new(Inline),
         diagnostics: Arc::new(Inline),
+        macros: Arc::new(Inline),
         io: Arc::clone(&manual) as Arc<dyn Executor>,
     };
     let mut h = Harness::with_executors(executors, None);
@@ -2922,6 +2972,7 @@ fn manual() -> (Arc<ManualExecutor>, Harness) {
     let executors = Executors {
         requests: Arc::new(Inline),
         diagnostics: Arc::new(Inline),
+        macros: Arc::new(Inline),
         io: Arc::clone(&manual) as Arc<dyn Executor>,
     };
     (manual, Harness::with_executors(executors, None))

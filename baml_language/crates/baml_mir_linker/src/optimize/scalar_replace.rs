@@ -1,8 +1,9 @@
-//! Scalar replacement of class instances that never leave their function,
-//! plus Salsa-free type-change classification (`Use` / `Widen` / `Narrow`)
+//! The linker's side of scalar replacement
+//! ([`baml_bcu::mir::passes::scalar_replace`]), plus Salsa-free type-change
+//! classification (`Use` / `Widen` / `Narrow`)
 //! over [`LinkedMirProgram`](crate::LinkedMirProgram).
 //!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::scalar_replace` and
+//! The type-change half is a Salsa-free port of
 //! `baml_compiler2_mir::optimize::contract::type_change`.
 
 use std::collections::VecDeque;
@@ -11,9 +12,9 @@ use baml_base::{LangPackage, Name};
 use baml_bcu::{
     LocalClassDecl, LocalGlobal, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
-        AggregateKind, BlockId, CellId, Constant, Declared, Local, LocalDecl, LocalUse,
-        MirFunctionBody, MirVisitorMut, Operand, OperandKind, Place, PlaceUse, RealizedTy,
-        RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
+        CellId, Constant, Declared, MirFunctionBody, Operand, OperandKind, Place, RealizedTy,
+        RuntimeInterface, RuntimeTy, Rvalue, StatementKind, TyTemplate,
+        passes::scalar_replace::{self, Instance, InstanceTypes},
     },
 };
 use baml_type::{
@@ -22,7 +23,7 @@ use baml_type::{
 };
 use rustc_hash::FxHashSet;
 
-use super::{call_destination, canonicalize_runtime_ty, devirtualize::ImplIndex};
+use super::{canonicalize_runtime_ty, devirtualize::ImplIndex};
 use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
 /// Cached [`TypeDefId`]s for well-known `reflect` interfaces extracted once
@@ -233,14 +234,75 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
     }
 }
 
-/// Replace every non-escaping instance in `body` with one local per field.
-/// Returns `true` if at least one instance was replaced.
 pub(super) fn run(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody, arity: usize) -> bool {
-    let mut changed = false;
-    while replace_once(env, body, arity) {
-        changed = true;
+    scalar_replace::run(&mut Instances(env), body, arity)
+}
+
+struct Instances<'a, 'e>(&'a LinkedTypeEnv<'e>);
+
+impl Instances<'_, '_> {
+    fn class(&self, class: TypeDefId) -> Option<&LocalClassDecl> {
+        match &self.0.type_defs.get(class.as_usize())?.1.decl {
+            LocalTypeDecl::Class(class) => Some(class),
+            _ => None,
+        }
     }
-    changed
+
+    fn declared(&self, instance: Instance<'_>, field: usize) -> Option<&RuntimeTy> {
+        Some(&self.class(instance.class)?.fields.get(field)?.ty)
+    }
+}
+
+impl InstanceTypes for Instances<'_, '_> {
+    /// Finalizers (BEP-042 `cleanup`) and host media classes are observable
+    /// heap objects. The class table settles which have one, so a
+    /// construction's own conservative flag is not needed.
+    fn replaceable(&self, class: TypeDefId, _finalizable: bool) -> Option<usize> {
+        let class = self.class(class)?;
+        (class.cleanup.is_none() && class.media.is_none()).then_some(class.fields.len())
+    }
+
+    fn declared_primitive(&self, instance: Instance<'_>, field: usize) -> Option<RuntimeTy> {
+        self.declared(instance, field)
+            .filter(|ty| matches!(ty, RuntimeTy::Int | RuntimeTy::Float | RuntimeTy::Bool))
+            .cloned()
+    }
+
+    fn declared_unknown(&self, instance: Instance<'_>, field: usize) -> bool {
+        matches!(self.declared(instance, field), Some(RuntimeTy::Unknown))
+    }
+
+    /// The class arguments come from the instance's declared type first (which
+    /// states both `Box<int>` and a symbolic `Box<T>`), then from its
+    /// constructions.
+    fn field_ty(&mut self, instance: Instance<'_>, field: usize) -> Option<RuntimeTy> {
+        let class = self.class(instance.class)?;
+        let declared = class.fields.get(field)?;
+        let generics = class.generic_param_count as usize;
+        let ty = instance.ty.strip_null();
+        let args = match &ty {
+            RuntimeTy::Class(id, args) if *id == instance.class && args.len() == generics => {
+                args.as_ref()
+            }
+            _ => instance.type_args.filter(|args| args.len() == generics)?,
+        };
+        instantiate_field_ty(self.0, class, declared, args)
+    }
+
+    fn slot_ty(&self, ty: RuntimeTy) -> RuntimeTy {
+        canonicalize_runtime_ty(ty)
+    }
+
+    fn moved(
+        &self,
+        declared: Declared<'_>,
+        destination: &Place,
+        operand: &Operand,
+    ) -> Option<Rvalue> {
+        let from = operand_declared_ty(self.0, declared, operand)?;
+        let to = place_ty(self.0, declared, destination)?;
+        Some(type_change(self.0, operand.clone(), &from, &to))
+    }
 }
 
 /// Make each `narrow` or `widen` that no longer changes a type a plain `use`,
@@ -307,598 +369,6 @@ pub(super) fn settle_type_changes(env: &LinkedTypeEnv<'_>, body: &mut MirFunctio
         }
     }
     changed
-}
-
-fn replace_once(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody, arity: usize) -> bool {
-    let Some(mut groups) = Groups::find(env, body, arity) else {
-        return false;
-    };
-    groups.find_escapes(body);
-    if groups.objects.iter().flatten().all(|object| object.escaped) {
-        return false;
-    }
-    groups.rewrite(env, body)
-}
-
-/// An instance the body builds into a root local.
-struct Object {
-    class: TypeDefId,
-    /// Slot count of `class`.
-    fields: usize,
-    /// Common concrete type-arg templates across all `AggregateKind::Class`
-    /// constructions of this root, if all constructions agree and are concrete.
-    concrete_args: Option<Vec<RuntimeTy>>,
-    /// The locals that alias the root.
-    aliases: Vec<Local>,
-    /// Per slot: whether the body stores to it after construction.
-    written: Vec<bool>,
-    /// Whether some mention of a member is not a field access.
-    escaped: bool,
-}
-
-struct Groups {
-    /// Per local: the instance it is a root of.
-    objects: Vec<Option<Object>>,
-    /// Per local: the root of the group it belongs to. A root is its own.
-    root: Vec<Option<Local>>,
-    /// Per alias: the local its defining copy reads.
-    source: Vec<Option<Local>>,
-}
-
-impl Groups {
-    fn find(env: &LinkedTypeEnv<'_>, body: &MirFunctionBody, arity: usize) -> Option<Self> {
-        let n = body.locals.len();
-        // Whole-local definitions; a store to a projection is not one.
-        let mut defs = vec![0usize; n];
-        let mut built = vec![0usize; n];
-        let mut class: Vec<Option<TypeDefId>> = vec![None; n];
-        let mut one_class = vec![true; n];
-        // Track concrete `AggregateKind::Class::type_arg_templates` across constructions.
-        let mut agg_args: Vec<Option<Option<Vec<RuntimeTy>>>> = vec![None; n];
-        let mut copied: Vec<Option<Local>> = vec![None; n];
-
-        for (_, landing) in body.handlers() {
-            defs[landing.error_local.0] += 1;
-            defs[landing.context_local.0] += 1;
-        }
-        for block in &body.blocks {
-            for statement in &block.statements {
-                match &statement.kind {
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value,
-                    } => {
-                        defs[local.0] += 1;
-                        match value {
-                            Rvalue::Aggregate {
-                                kind:
-                                    AggregateKind::Class {
-                                        class: built_as,
-                                        type_arg_templates,
-                                        ..
-                                    },
-                                ..
-                            } => {
-                                built[local.0] += 1;
-                                one_class[local.0] &= class[local.0]
-                                    .replace(*built_as)
-                                    .is_none_or(|c| c == *built_as);
-                                let parsed: Option<Vec<RuntimeTy>> = type_arg_templates
-                                    .iter()
-                                    .map(|t| {
-                                        RealizedTy::try_from(t.clone()).ok().map(RuntimeTy::from)
-                                    })
-                                    .collect();
-                                match &mut agg_args[local.0] {
-                                    slot @ None => *slot = Some(parsed),
-                                    Some(existing) => {
-                                        if *existing != parsed {
-                                            *existing = None;
-                                        }
-                                    }
-                                }
-                            }
-                            value => {
-                                if let Some(source) = value.moved_local() {
-                                    copied[local.0] = Some(source);
-                                }
-                            }
-                        }
-                    }
-                    StatementKind::FreshCell { local, .. } => defs[local.0] += 1,
-                    _ => {}
-                }
-            }
-            match &block.terminator {
-                Some(Terminator::NarrowBind { destination, .. }) => defs[destination.0] += 1,
-                Some(terminator) => {
-                    if let Some(Place::Local(local)) = call_destination(terminator) {
-                        defs[local.0] += 1;
-                    }
-                }
-                None => {}
-            }
-        }
-        if built.iter().all(|&count| count == 0) {
-            return None;
-        }
-
-        let eligible = |local: usize| local > arity && !body.locals[local].is_captured;
-        let mut objects: Vec<Option<Object>> = (0..n).map(|_| None).collect();
-        for local in 0..n {
-            let Some(class_id) = class[local] else {
-                continue;
-            };
-            if !eligible(local) || built[local] != defs[local] || !one_class[local] {
-                continue;
-            }
-            let Some((_, td)) = env.type_defs.get(class_id.as_usize()) else {
-                continue;
-            };
-            let LocalTypeDecl::Class(class_decl) = &td.decl else {
-                continue;
-            };
-            // Finalizers (BEP-042 `cleanup`) and host media classes are observable
-            // heap objects and must not be scalar-replaced.
-            if class_decl.cleanup.is_some() || class_decl.media.is_some() {
-                continue;
-            }
-            let fields = class_decl.fields.len();
-            objects[local] = Some(Object {
-                class: class_id,
-                fields,
-                concrete_args: agg_args[local].take().flatten(),
-                aliases: Vec::new(),
-                written: vec![false; fields],
-                escaped: false,
-            });
-        }
-
-        let mut root: Vec<Option<Local>> = (0..n)
-            .map(|local| objects[local].is_some().then_some(Local(local)))
-            .collect();
-        let mut source: Vec<Option<Local>> = vec![None; n];
-        let alias = |local: usize| eligible(local) && defs[local] == 1 && copied[local].is_some();
-        for local in 0..n {
-            if !alias(local) {
-                continue;
-            }
-            let mut at = local;
-            let mut steps = 0;
-            while alias(at) && steps <= n {
-                at = copied[at].map_or(at, |next| next.0);
-                steps += 1;
-            }
-            if objects[at].is_some() && steps <= n {
-                root[local] = Some(Local(at));
-                source[local] = copied[local];
-                if let Some(object) = &mut objects[at] {
-                    object.aliases.push(Local(local));
-                }
-            }
-        }
-        Some(Self {
-            objects,
-            root,
-            source,
-        })
-    }
-
-    fn is_alias(&self, local: Local) -> bool {
-        self.source[local.0].is_some()
-    }
-
-    fn transfer(&self, statement: &StatementKind, valid: &mut [bool]) {
-        let StatementKind::Assign {
-            destination: Place::Local(local),
-            ..
-        } = statement
-        else {
-            return;
-        };
-        if let Some(object) = &self.objects[local.0] {
-            for alias in &object.aliases {
-                valid[alias.0] = false;
-            }
-        } else if let Some(source) = self.source[local.0] {
-            valid[local.0] = !self.is_alias(source) || valid[source.0];
-        }
-    }
-
-    fn valid_aliases(&self, body: &MirFunctionBody) -> Vec<Option<Vec<bool>>> {
-        fn join(
-            target: BlockId,
-            state: &[bool],
-            entries: &mut [Option<Vec<bool>>],
-            work: &mut VecDeque<BlockId>,
-        ) {
-            let changed = match &mut entries[target.0] {
-                Some(entry) => {
-                    let mut changed = false;
-                    for (mine, theirs) in entry.iter_mut().zip(state) {
-                        changed |= *mine && !*theirs;
-                        *mine &= *theirs;
-                    }
-                    changed
-                }
-                entry @ None => {
-                    *entry = Some(state.to_vec());
-                    true
-                }
-            };
-            if changed {
-                work.push_back(target);
-            }
-        }
-
-        let mut entries: Vec<Option<Vec<bool>>> = vec![None; body.blocks.len()];
-        if self.source.iter().all(Option::is_none) {
-            return entries;
-        }
-        let mut work = VecDeque::new();
-        join(
-            body.entry,
-            &vec![false; body.locals.len()],
-            &mut entries,
-            &mut work,
-        );
-        while let Some(id) = work.pop_front() {
-            let block = &body.blocks[id.0];
-            let mut state = entries[id.0].clone().unwrap_or_default();
-            if let Some(handler) = block.unwind {
-                join(handler, &state, &mut entries, &mut work);
-            }
-            for statement in &block.statements {
-                self.transfer(&statement.kind, &mut state);
-                if let Some(handler) = block.unwind {
-                    join(handler, &state, &mut entries, &mut work);
-                }
-            }
-            for successor in block.terminator.iter().flat_map(Terminator::successors) {
-                join(successor, &state, &mut entries, &mut work);
-            }
-        }
-        entries
-    }
-
-    fn find_escapes(&mut self, body: &mut MirFunctionBody) {
-        let entries = self.valid_aliases(body);
-        for block in &mut body.blocks {
-            let mut valid = entries[block.id.0]
-                .clone()
-                .unwrap_or_else(|| vec![true; self.root.len()]);
-            for statement in &mut block.statements {
-                match &mut statement.kind {
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: Rvalue::Aggregate { fields, .. },
-                    } if self.objects[local.0].is_some() => {
-                        if self.objects[local.0]
-                            .as_ref()
-                            .is_some_and(|object| object.fields != fields.len())
-                        {
-                            self.leak(*local);
-                        }
-                        for field in fields {
-                            visit_operand(field, &mut |place, access| {
-                                self.mention(place, Some(access), &valid);
-                            });
-                        }
-                    }
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
-                    } if self.is_alias(*local) => {}
-                    StatementKind::Drop(Place::Local(local)) if self.root[local.0].is_some() => {}
-                    StatementKind::Intrinsic {
-                        op: baml_bcu::mir::IntrinsicOp::KeepAlive,
-                        args,
-                    } if matches!(
-                        args.as_slice(),
-                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
-                            if self.root[local.0].is_some()
-                                && (!self.is_alias(*local) || valid[local.0])
-                    ) => {}
-                    kind => visit_statement(kind, &mut |place, access| {
-                        self.mention(place, Some(access), &valid);
-                    }),
-                }
-                self.transfer(&statement.kind, &mut valid);
-            }
-            if let Some(terminator) = &mut block.terminator {
-                visit_terminator(terminator, &mut |place, access| {
-                    self.mention(place, Some(access), &valid);
-                });
-            }
-        }
-    }
-
-    fn mention(&mut self, place: &Place, access: Option<Access>, valid: &[bool]) {
-        match place {
-            Place::Local(local) => self.leak(*local),
-            Place::Capture(_) => {}
-            Place::Deref(cell) => {
-                if let Some(local) = cell.local() {
-                    self.leak(local);
-                }
-            }
-            Place::Field { base, field } => {
-                let member = match &**base {
-                    Place::Local(local) => self.root[local.0].map(|root| (*local, root)),
-                    _ => None,
-                };
-                let Some((local, root)) = member else {
-                    return self.mention(base, None, valid);
-                };
-                let current = !self.is_alias(local) || valid[local.0];
-                let Some(object) = &mut self.objects[root.0] else {
-                    return;
-                };
-                if !current || *field >= object.fields {
-                    object.escaped = true;
-                } else if access == Some(Access::Write) {
-                    object.written[*field] = true;
-                }
-            }
-            Place::Index { base, index, .. } => {
-                self.leak(*index);
-                self.mention(base, None, valid);
-            }
-        }
-    }
-
-    fn leak(&mut self, local: Local) {
-        if let Some(root) = self.root[local.0]
-            && let Some(object) = &mut self.objects[root.0]
-        {
-            object.escaped = true;
-        }
-    }
-
-    fn rewrite(&self, env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody) -> bool {
-        let n = body.locals.len();
-        let mut replaced: Vec<Option<Local>> = self
-            .root
-            .iter()
-            .map(|root| {
-                root.filter(|root| {
-                    self.objects[root.0]
-                        .as_ref()
-                        .is_some_and(|object| !object.escaped)
-                })
-            })
-            .collect();
-
-        let mut initial: Vec<Vec<Initial>> = (0..n)
-            .map(|local| match (&self.objects[local], replaced[local]) {
-                (Some(object), Some(_)) => vec![Initial::Unseen; object.fields],
-                _ => Vec::new(),
-            })
-            .collect();
-        for statement in body.blocks.iter().flat_map(|block| &block.statements) {
-            if let StatementKind::Assign {
-                destination: Place::Local(local),
-                value: Rvalue::Aggregate { fields, .. },
-            } = &statement.kind
-                && replaced[local.0] == Some(*local)
-            {
-                for (initial, field) in initial[local.0].iter_mut().zip(fields) {
-                    initial.merge(operand_initial_ty(&body.locals, field));
-                }
-            }
-        }
-
-        let mut slot_tys: Vec<Vec<(RuntimeTy, bool)>> = vec![Vec::new(); n];
-        for root in 0..n {
-            let (Some(object), Some(_)) = (&self.objects[root], replaced[root]) else {
-                continue;
-            };
-            let Some((_, td)) = env.type_defs.get(object.class.as_usize()) else {
-                continue;
-            };
-            let LocalTypeDecl::Class(class_decl) = &td.decl else {
-                continue;
-            };
-            // Obtain class generic arguments from `root`'s declared type first
-            // (which handles both concrete `Box<int>` and symbolic `Box<T>`),
-            // falling back to concrete `AggregateKind::Class::type_arg_templates`.
-            let expected_generics = class_decl.generic_param_count as usize;
-            let stripped_root = body.locals[root].ty.strip_null();
-            let class_args: Option<&[RuntimeTy]> = match &stripped_root {
-                RuntimeTy::Class(id, args)
-                    if *id == object.class && args.len() == expected_generics =>
-                {
-                    Some(args.as_ref())
-                }
-                _ => object
-                    .concrete_args
-                    .as_deref()
-                    .filter(|args| args.len() == expected_generics),
-            };
-            let tys: Option<Vec<(RuntimeTy, bool)>> = initial[root]
-                .iter()
-                .enumerate()
-                .map(|(field_idx, init)| {
-                    let declared_field = class_decl.fields.get(field_idx);
-                    match (init, declared_field) {
-                        // Only the constructions store here, so the slot holds what they hold.
-                        (Initial::Known(ty), _) if !object.written[field_idx] => Some((
-                            ty.clone(),
-                            matches!(ty, RuntimeTy::Unknown)
-                                && declared_field
-                                    .is_some_and(|f| matches!(f.ty, RuntimeTy::Unknown)),
-                        )),
-                        // A later store is checked against the declared primitive type.
-                        (Initial::Known(ty), Some(declared_field))
-                            if matches!(
-                                (&declared_field.ty, ty),
-                                (RuntimeTy::Int, RuntimeTy::Int)
-                                    | (RuntimeTy::Float, RuntimeTy::Float)
-                                    | (RuntimeTy::Bool, RuntimeTy::Bool)
-                            ) =>
-                        {
-                            Some((ty.clone(), false))
-                        }
-                        (_, Some(declared_field)) => {
-                            let args = class_args?;
-                            let ty = instantiate_field_ty(env, class_decl, declared_field, args)?;
-                            let checked_unknown = matches!(ty, RuntimeTy::Unknown);
-                            Some((ty, checked_unknown))
-                        }
-                        (_, None) => None,
-                    }
-                })
-                .collect();
-            match tys {
-                Some(tys) => slot_tys[root] = tys,
-                None => {
-                    for member in &mut replaced {
-                        if *member == Some(Local(root)) {
-                            *member = None;
-                        }
-                    }
-                }
-            }
-        }
-        if replaced.iter().all(Option::is_none) {
-            return false;
-        }
-
-        let mut slots: Vec<Vec<Local>> = vec![Vec::new(); n];
-        for (root, tys) in slot_tys.into_iter().enumerate() {
-            if replaced[root] != Some(Local(root)) {
-                continue;
-            }
-            for (ty, checked_unknown) in tys {
-                slots[root].push(Local(body.locals.len()));
-                body.locals.push(LocalDecl {
-                    name: None,
-                    ty: canonicalize_runtime_ty(ty),
-                    span: body.locals[root].span,
-                    scope_span: None,
-                    is_captured: false,
-                    maybe_omitted: false,
-                    checked_unknown,
-                });
-            }
-        }
-
-        let slot_of = |place: &mut Place| replace_field(place, &replaced, &slots);
-        let MirFunctionBody {
-            blocks,
-            locals,
-            captures,
-            ..
-        } = body;
-        for block in blocks {
-            let statements = std::mem::take(&mut block.statements);
-            block.statements.reserve(statements.len());
-            for mut statement in statements {
-                let span = statement.span;
-                let assign = |locals: &[LocalDecl], local: Local, operand: Operand| -> Statement {
-                    let declared = Declared { locals, captures };
-                    let value = match operand_declared_ty(env, declared, &operand) {
-                        Some(from) => {
-                            let to = &locals[local.0].ty;
-                            type_change(env, operand, &from, to)
-                        }
-                        None => Rvalue::Use(operand),
-                    };
-                    Statement {
-                        kind: StatementKind::Assign {
-                            destination: Place::Local(local),
-                            value,
-                        },
-                        span,
-                    }
-                };
-                match &mut statement.kind {
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: Rvalue::Aggregate { fields, .. },
-                    } if replaced[local.0] == Some(*local) => {
-                        let slots = &slots[local.0];
-                        let mut stores = Vec::with_capacity(slots.len());
-                        for (slot, mut field) in slots.iter().zip(std::mem::take(fields)) {
-                            visit_operand(&mut field, &mut |place, _| slot_of(place));
-                            let direct = match &field {
-                                Operand::Constant(_) => true,
-                                Operand::Copy(Place::Local(read))
-                                | Operand::Move(Place::Local(read)) => !slots.contains(read),
-                                Operand::Copy(_) | Operand::Move(_) => false,
-                            };
-                            if !direct {
-                                let read = Local(locals.len());
-                                locals.push(locals[slot.0].clone());
-                                block.statements.push(assign(locals, read, field));
-                                field = Operand::Copy(Place::Local(read));
-                            }
-                            stores.push(assign(locals, *slot, field));
-                        }
-                        block.statements.extend(stores);
-                    }
-                    StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
-                    } if self.is_alias(*local) && replaced[local.0].is_some() => {}
-                    StatementKind::Drop(Place::Local(local)) if replaced[local.0].is_some() => {}
-                    StatementKind::Intrinsic {
-                        op: baml_bcu::mir::IntrinsicOp::KeepAlive,
-                        args,
-                    } if matches!(
-                        args.as_slice(),
-                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
-                            if replaced[local.0].is_some()
-                    ) =>
-                    {
-                        let (Operand::Copy(Place::Local(local))
-                        | Operand::Move(Place::Local(local))) = &args[0]
-                        else {
-                            unreachable!()
-                        };
-                        let root = replaced[local.0].expect("checked above");
-                        for &slot in &slots[root.0] {
-                            block.statements.push(Statement {
-                                kind: StatementKind::Intrinsic {
-                                    op: baml_bcu::mir::IntrinsicOp::KeepAlive,
-                                    args: vec![Operand::Copy(Place::Local(slot))],
-                                },
-                                span,
-                            });
-                        }
-                    }
-                    kind => {
-                        let mut replaced_any = false;
-                        visit_statement(kind, &mut |place, _| {
-                            let before = place.clone();
-                            slot_of(place);
-                            replaced_any |= *place != before;
-                        });
-                        if replaced_any
-                            && let StatementKind::Assign {
-                                destination,
-                                value: value @ Rvalue::Use(_),
-                            } = kind
-                            && let Rvalue::Use(operand) = value.clone()
-                        {
-                            let declared = Declared { locals, captures };
-                            if let (Some(to), Some(from)) = (
-                                place_ty(env, declared, destination),
-                                operand_declared_ty(env, declared, &operand),
-                            ) {
-                                *value = type_change(env, operand, &from, &to);
-                            }
-                        }
-                        block.statements.push(statement);
-                    }
-                }
-            }
-            if let Some(terminator) = &mut block.terminator {
-                visit_terminator(terminator, &mut |place, _| slot_of(place));
-            }
-        }
-        true
-    }
 }
 
 /// Instantiate a class field's type at `args` (parallel to the class's generic
@@ -1290,102 +760,4 @@ fn type_change(
     } else {
         Rvalue::Narrow(operand)
     }
-}
-
-// ============================================================================
-// Place rewriting & visitors
-// ============================================================================
-
-fn replace_field(place: &mut Place, replaced: &[Option<Local>], slots: &[Vec<Local>]) {
-    match place {
-        Place::Field { base, field } => {
-            if let Place::Local(local) = &**base
-                && let Some(root) = replaced[local.0]
-            {
-                *place = Place::Local(slots[root.0][*field]);
-            } else {
-                replace_field(base, replaced, slots);
-            }
-        }
-        Place::Index { base, .. } => replace_field(base, replaced, slots),
-        Place::Local(_) | Place::Capture(_) | Place::Deref(_) => {}
-    }
-}
-
-#[derive(Clone)]
-enum Initial {
-    Unseen,
-    Known(RuntimeTy),
-    Mixed,
-}
-
-impl Initial {
-    fn merge(&mut self, ty: Option<RuntimeTy>) {
-        *self = match (&*self, ty) {
-            (Initial::Unseen, Some(ty)) => Initial::Known(ty),
-            (Initial::Known(known), Some(ty)) if *known == ty => return,
-            _ => Initial::Mixed,
-        };
-    }
-}
-
-fn operand_initial_ty(locals: &[LocalDecl], operand: &Operand) -> Option<RuntimeTy> {
-    let ty = match operand {
-        Operand::Constant(Constant::Int(_)) => RuntimeTy::Int,
-        Operand::Constant(Constant::Float(_)) => RuntimeTy::Float,
-        Operand::Constant(Constant::Bool(_)) => RuntimeTy::Bool,
-        Operand::Constant(Constant::String(_)) => RuntimeTy::String,
-        Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
-            locals[local.0].ty.clone()
-        }
-        Operand::Constant(_) | Operand::Copy(_) | Operand::Move(_) => return None,
-    };
-    match ty {
-        RuntimeTy::Literal(Literal::Int(_), _) => Some(RuntimeTy::Int),
-        RuntimeTy::Literal(Literal::Float(_), _) => Some(RuntimeTy::Float),
-        RuntimeTy::Literal(Literal::Bool(_), _) => Some(RuntimeTy::Bool),
-        RuntimeTy::Literal(Literal::String(_), _) => Some(RuntimeTy::String),
-        RuntimeTy::Null => None,
-        ty => Some(ty),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
-    Read,
-    Write,
-}
-
-/// Reports every whole place an operand, statement or terminator mentions,
-/// and whether it is written. The local a `FreshCell` or `NarrowBind` defines
-/// is reported as a written bare local, whose rewrite is dropped.
-struct Places<F>(F);
-
-impl<F: FnMut(&mut Place, Access)> MirVisitorMut for Places<F> {
-    fn visit_place(&mut self, place: &mut Place, use_: PlaceUse) {
-        let access = if use_ == PlaceUse::Write {
-            Access::Write
-        } else {
-            Access::Read
-        };
-        (self.0)(place, access);
-    }
-
-    fn visit_local(&mut self, local: &mut Local, use_: LocalUse) {
-        if matches!(use_, LocalUse::FreshCell | LocalUse::Bind) {
-            (self.0)(&mut Place::Local(*local), Access::Write);
-        }
-    }
-}
-
-fn visit_operand(operand: &mut Operand, f: &mut impl FnMut(&mut Place, Access)) {
-    Places(f).visit_operand(operand);
-}
-
-fn visit_statement(statement: &mut StatementKind, f: &mut impl FnMut(&mut Place, Access)) {
-    Places(f).visit_statement_kind(statement);
-}
-
-fn visit_terminator(terminator: &mut Terminator, f: &mut impl FnMut(&mut Place, Access)) {
-    Places(f).visit_terminator(terminator);
 }

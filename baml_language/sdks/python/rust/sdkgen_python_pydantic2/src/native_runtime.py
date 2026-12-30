@@ -2543,10 +2543,13 @@ def _set_exception(fut, e):
         fut.set_exception(e)
 
 
+_DEFAULT_LIB_STEM = "baml_program"
+
+
 def _default_library_path() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     ext = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
-    return os.path.join(here, f"baml_program.{ext}")
+    return os.path.join(here, f"{_DEFAULT_LIB_STEM}.{ext}")
 
 
 class _OpenFailed(OSError):
@@ -5004,7 +5007,7 @@ def _load_cffi(path):
         " baml_lib_result *);"
         "int32_t baml_lib_take(uint64_t, uint8_t *, size_t, size_t *);"
     )
-    return _Cffi(ffi, ffi.dlopen(path))
+    return _Cffi(ffi, ffi.dlopen(path, getattr(ffi, "RTLD_LOCAL", 0)))
 
 
 def _check_timeout(timeout_ms):

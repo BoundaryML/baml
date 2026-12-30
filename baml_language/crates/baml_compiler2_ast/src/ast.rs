@@ -1027,6 +1027,9 @@ impl ArrayExprElement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SiteToken {
     File,
+    /// The file that a `quote` is written in. In an `inline function`, that is not
+    /// the file of the call.
+    QuoteFile,
     Line,
     Column,
     Function,
@@ -1037,6 +1040,7 @@ impl SiteToken {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::File => "__FILE__",
+            Self::QuoteFile => "<file of the quote>",
             Self::Line => "__LINE__",
             Self::Column => "__COLUMN__",
             Self::Function => "__FUNCTION__",
@@ -1720,6 +1724,8 @@ pub enum FunctionOrigin {
     /// Synthesized by the auto-derive pass (e.g. `to_json` / `from_json`
     /// methods generated on every user class).
     AutoDerive,
+    /// A `macro function`, which only the compiler calls.
+    Macro,
     /// The per-file test registrar lowering synthesizes for a file with
     /// tests (`$init_test_<file>`): the function the file's
     /// `$tests_<file>` global holds.

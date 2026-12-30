@@ -96,6 +96,9 @@ pub struct RawFunctionObject {
     /// Minimum number of bound type arguments required by the compiled body
     /// (`0` when the body reads no caller `TypeArgRef` slots).
     pub body_required_type_args: u16,
+    /// A `macro function`. Code compiled at run time links to it, and reflection
+    /// does not show it.
+    pub is_macro: bool,
 }
 const _: () = assert!(::core::mem::offset_of!(RawFunctionObject, entry) == 8);
 
@@ -113,6 +116,7 @@ impl RawFunctionObject {
         signature: Option<ThinPtr<FunctionSignatureMeta>>,
         capture_count: u32,
         body_required_type_args: u16,
+        is_macro: bool,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::RawFunction),
@@ -127,6 +131,7 @@ impl RawFunctionObject {
             signature,
             capture_count,
             body_required_type_args,
+            is_macro,
         }
     }
 }

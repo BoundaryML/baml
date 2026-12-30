@@ -781,6 +781,7 @@ impl TestArgs {
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
         };
         native_flags.validate(true)?;
+        crate::macros::configure(native_flags.rust, false);
 
         let invocation = TestInvocation {
             package: None,

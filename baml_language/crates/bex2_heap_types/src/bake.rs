@@ -854,6 +854,7 @@ mod tests {
                 signature: None,
                 capture_count: 2,
                 body_required_type_args: 1,
+                is_macro: false,
             },
             &mut arena,
         );

@@ -35,6 +35,48 @@ pub struct DynamicCompileRequest {
     /// The compiled package's own edges: the name, and the `id` of the node
     /// it leads to.
     pub direct_mounts: Vec<(String, u64)>,
+    /// What the macros of the package did so far.
+    pub macros: MacroRuns,
+}
+
+/// The programs that run the macros of one package, as far as they have run. The
+/// compiler keeps nothing between two requests: it is asked again with one more
+/// answer each time, until it needs none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct MacroRuns {
+    /// What each [`MacroStep`] returned, by its program and its requests in a row.
+    pub answers: Vec<(String, String)>,
+}
+
+/// What a running program asks its compiler.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum CompilerRequest {
+    Compile(DynamicCompileRequest),
+    /// The syntax tree of code that a macro looks into: a question of the
+    /// `ast` package, as JSON.
+    Tree(String),
+}
+
+/// What the compiler answers. `S` is a compiled package.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum CompilerResponse<S> {
+    Ok(S),
+    Err(Vec<UnitDiagnostic>),
+    /// Macros have to run first.
+    Macros(MacroStep<S>),
+    /// The answer to [`CompilerRequest::Tree`], as JSON.
+    Tree(String),
+}
+
+/// A program to run before a package can be compiled.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct MacroStep<S> {
+    /// Which program this is.
+    pub program: String,
+    /// The program, a package with the mounts of the one that is compiled.
+    pub package: S,
+    /// The argument for the entry point of the program.
+    pub requests: String,
 }
 
 /// How severe a [`UnitDiagnostic`] is.

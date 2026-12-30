@@ -172,8 +172,15 @@ pub fn run_guarded<T>(
     snap: &Snapshot,
     f: impl FnOnce(&Snapshot) -> Result<T, LspError>,
 ) -> Result<Result<T, LspError>, TaskFailure> {
+    guarded(|| f(snap))
+}
+
+/// [`run_guarded`] for work that needs no snapshot.
+pub(crate) fn guarded<T>(
+    f: impl FnOnce() -> Result<T, LspError>,
+) -> Result<Result<T, LspError>, TaskFailure> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| f(snap)))
+        salsa::Cancelled::catch(std::panic::AssertUnwindSafe(f))
     })) {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(cancelled)) => Err(TaskFailure::Cancelled(cancelled)),

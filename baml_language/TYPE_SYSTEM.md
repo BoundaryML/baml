@@ -30,7 +30,7 @@ There is also the bottom-type `never`, which represents a type with no members.
 
 ### Concrete Types
 
-Every run-time value is of exactly one concrete type. They are the types that define a memory layout and specific method implementations. They include all primitives, all class types, all enum types, all function types, and a few special built-in types (such as `Future` or the reflective `type` type). These generally correspond to an `Object` (or inline primitive) in the BEX VM.
+Every run-time value is of exactly one concrete type. They are the types that define a memory layout and specific method implementations. They include all primitives, all class types, all enum types, all tuple types, all function types, and a few special built-in types (such as `Future` or the reflective `type` type). These generally correspond to an `Object` (or inline primitive) in the BEX VM.
 
 As of writing, no concrete types have subtyping relationships with each other. This is because doing so would require a physical conversion-- they cannot be statically cast as their memory layouts differ. So where we could statically upcast an `int` to `baml.ops.Equals` (which accepts any implementing concrete type), we cannot statically convert an `int` to a `float`. Additionally, since the concrete types represent different things, static conversion would generally not be well-defined (e.g. `int`/`float` conversion will always be lossy and/or fallible in either direction). For this reason, it's best to require explicit conversions. To avoid this being too inconvenient, we define operators like `int + float` that do the conversions while still clearly being a computation point.
 

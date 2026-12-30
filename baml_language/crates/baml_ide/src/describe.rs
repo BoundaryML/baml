@@ -16,6 +16,7 @@ use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
     scope::{FileScopeId, ScopeKind},
 };
+use baml_compiler2_metrics::declaration_source;
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
@@ -746,12 +747,13 @@ fn describe_member(
     // Find the member's CST node (FIELD or ENUM_VARIANT).
     let member_range = find_member_range(db, file, sym.name_span, sym.kind)?;
     let full_body = clean_body_source(db, file, member_range);
+    let declaration = without_comments(&baml_parser::typed_tree(db, file), member_range);
 
     // Shape: "field_name: type" or "VariantName" with container context.
     let shape = if let Some(ref container) = sym.container_name {
-        format!("{}.{}", container, full_body.trim())
+        format!("{container}.{}", declaration.trim())
     } else {
-        full_body.trim().to_string()
+        declaration.trim().to_string()
     };
 
     let docstring = member_docstring(db, file, sym);
@@ -857,8 +859,7 @@ fn describe_locals(
                     .into_iter()
                     .filter(|loc| !(loc.file == file && loc.range == param_span))
                     .map(|loc| {
-                        let text = loc.file.text(db);
-                        let (line_number, line_text) = line_at_offset(text, loc.range.start());
+                        let (line_number, line_text) = line_at(db, loc.file, loc.range.start());
                         RefSite {
                             file_path: file_path_string(db, loc.file),
                             file: loc.file,
@@ -968,8 +969,7 @@ fn describe_locals(
                         .into_iter()
                         .filter(|loc| !(loc.file == file && loc.range == binding_span))
                         .map(|loc| {
-                            let text = loc.file.text(db);
-                            let (line_number, line_text) = line_at_offset(text, loc.range.start());
+                            let (line_number, line_text) = line_at(db, loc.file, loc.range.start());
                             RefSite {
                                 file_path: file_path_string(db, loc.file),
                                 file: loc.file,
@@ -2354,8 +2354,7 @@ fn find_references(
         // method signatures/bodies). `references` lists *external* usages.
         .filter(|loc| !(loc.file == file && item_range.contains(loc.range.start())))
         .map(|loc| {
-            let text = loc.file.text(db);
-            let (line_number, line_text) = line_at_offset(text, loc.range.start());
+            let (line_number, line_text) = line_at(db, loc.file, loc.range.start());
             RefSite {
                 file_path: file_path_string(db, loc.file),
                 file: loc.file,
@@ -2428,8 +2427,20 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
     out
 }
 
+/// The source of the declaration at `range`, with non-doc comments removed. If a
+/// macro changed it, this is what the user wrote.
+fn clean_body_source(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+) -> String {
+    let (tree, range) = declaration_source(db, file, range);
+    without_comments(&tree, range)
+}
+
 /// Slice a text range from file text, trimming leading blank lines.
-/// The source text over `range` with non-doc comments removed.
+/// The source text over `range` with non-doc comments removed, and with the
+/// variables of macros called what the macros call them.
 ///
 /// Comment removal is **CST-token based**: only `LINE_COMMENT` (excluding `///`
 /// docs) and `BLOCK_COMMENT` tokens are dropped. A `//`
@@ -2437,12 +2448,8 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
 /// comment token, so it is never touched. A whole-line comment is removed with
 /// its indentation and trailing newline; a trailing inline comment is removed
 /// in place, keeping the code before it. `///` doc comments are kept.
-fn clean_body_source(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    range: TextRange,
-) -> String {
-    let text = file.text(db);
+fn without_comments(tree: &FileTree, range: TextRange) -> String {
+    let text = tree.text();
     let end: usize = range.end().into();
     // Show the body from the start of its first line so the original
     // indentation is preserved. Callers pass either a trimmed item span
@@ -2460,7 +2467,6 @@ fn clean_body_source(
     };
 
     // Deletion intervals, relative to `src`, for every non-doc comment token.
-    let tree = baml_parser::typed_tree(db, file);
     let tokens = tree.tokens();
     let mut deletions: Vec<(usize, usize)> = Vec::new();
     for idx in tokens.iter() {
@@ -2508,7 +2514,18 @@ fn clean_body_source(
     }
     out.push_str(&src[cursor..]);
 
-    out.trim_start_matches('\n').trim_end().to_string()
+    baml_base::without_variable_marks(out.trim_start_matches('\n').trim_end())
+}
+
+/// The line on which the user wrote the code at `offset`, or the macro that made
+/// it, and its number.
+fn line_at(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    offset: text_size::TextSize,
+) -> (usize, String) {
+    let written = file.written_range(db, text_size::TextRange::empty(offset));
+    line_at_offset(file.written_text(db), written.start())
 }
 
 /// Find the 1-based line number and full line text at a byte offset.
@@ -3226,6 +3243,21 @@ inline function fast_add(a: int, b: int) -> int throws never {
             descs[0].shape.starts_with("inline function fast_add("),
             "expected `inline function fast_add(...)`, got: {}",
             descs[0].shape
+        );
+    }
+
+    #[test]
+    fn variables_of_macros_are_shown_as_the_macros_call_them() {
+        let total = baml_base::marked_variable("total", 12);
+        let mut builder = ProjectTest::builder();
+        builder.source(
+            "main.baml",
+            &format!("function f() -> int {{\n    let {total} = 1;\n    {total}\n}}\n"),
+        );
+        let desc = builder.build().describe("f").remove(0);
+        assert_eq!(
+            desc.full_body,
+            "function f() -> int {\n    let total = 1;\n    total\n}"
         );
     }
 }

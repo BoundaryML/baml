@@ -1078,17 +1078,6 @@ pub fn edge_spelling(db: &dyn crate::Db, owner: SourceRoot, target: SourceRoot) 
     )
 }
 
-/// The package `path` locates from `owner`: each edge followed through the
-/// edge table of the package it leaves — the inverse of [`edge_spelling`].
-/// `None` when a hop names an edge the package it leaves does not have.
-pub fn edge_target(db: &dyn crate::Db, owner: SourceRoot, path: &EdgePath) -> Option<SourceRoot> {
-    path.0.iter().try_fold(owner, |current, edge| {
-        edge_table(db, current)
-            .iter()
-            .find_map(|(name, root)| (name == edge).then_some(*root))
-    })
-}
-
 /// A compile-time head as `owner` locates it: its declaring package by edge
 /// path ([`edge_spelling`]). The spelling of a head in anything several
 /// artifacts of `owner` must agree on, or that outlives the compile — an
@@ -1100,14 +1089,6 @@ pub fn edge_target(db: &dyn crate::Db, owner: SourceRoot, path: &EdgePath) -> Op
 /// [`edge_spelling`]).
 pub fn located_head(db: &dyn crate::Db, owner: SourceRoot, decl: &DeclName) -> PathName {
     decl.map_key(|declaring| edge_spelling(db, owner, *declaring))
-}
-
-/// The compile-time head a located name denotes from `owner` — the inverse of
-/// [`located_head`]. `None` when its path leaves `owner`'s edges
-/// ([`edge_target`]).
-pub fn resolve_located(db: &dyn crate::Db, owner: SourceRoot, name: &PathName) -> Option<DeclName> {
-    name.try_map_key(|path| edge_target(db, owner, path).ok_or(()))
-        .ok()
 }
 
 /// An artifact's dependency table under construction: one slot per package

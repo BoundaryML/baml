@@ -16,7 +16,7 @@ use std::{
 };
 
 use baml_type::RealizedTy;
-use bex2_abi::{OSWorker, enum_variant_to_value, value_as_raw_ptr, value_layout};
+use bex2_abi::{OSWorker, enum_variant_to_value, value_as_raw_ptr, value_layout, write_out};
 use bex2_heap_types::{
     EnumVariantObject, LangPackage, ObjectLayout, RustInstanceData, RustInstanceObject, ThinPtr,
     TypeHead, TypeObject, Value, arc_payload_vtable, arc_payload_vtable_eq,
@@ -118,12 +118,6 @@ struct NoopReservedSpan {
 #[derive(Debug)]
 struct NoopSpan {
     closed: AtomicBool,
-}
-
-fn write_out(out: *mut Value, val: Value) {
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
 }
 
 fn alloc_trace_rust_instance<T: Send + Sync + 'static>(
@@ -317,7 +311,7 @@ pub unsafe extern "C" fn trace_options_context(
     }
     let val = alloc_trace_rust_instance(w, "Options", opts);
     w.pop_roots_to(mark);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.Options.mode(self, mode: Mode?) -> Options throws never`
@@ -333,7 +327,7 @@ pub unsafe extern "C" fn trace_options_mode(
         .unwrap_or_default();
     opts.mode = read_mode_arg(unsafe { arg_at(argv, 1) });
     let val = alloc_trace_rust_instance(w, "Options", opts);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.Options._span(self, inputs: bool?, output: bool?, error: bool?) -> Options throws never`
@@ -352,7 +346,7 @@ pub unsafe extern "C" fn trace_options_span(
     opts.output = unsafe { arg_at(argv, 2) }.as_boolean();
     opts.error = unsafe { arg_at(argv, 3) }.as_boolean();
     let val = alloc_trace_rust_instance(w, "Options", opts);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.Options.inspect(self) -> Settings throws never`
@@ -367,7 +361,7 @@ pub unsafe extern "C" fn trace_options_inspect(
         .cloned()
         .unwrap_or_default();
     let val = alloc_settings_val(w, &opts);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.Options.reserve(self) -> ReservedSpan throws never`
@@ -384,7 +378,7 @@ pub unsafe extern "C" fn trace_options_reserve(
     opts.mode = Some(2); // Mode.Span
     let id = NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed);
     let val = alloc_trace_rust_instance(w, "ReservedSpan", NoopReservedSpan { id, options: opts });
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 // ============================================================================
@@ -402,7 +396,7 @@ pub unsafe extern "C" fn trace_reserved_span_id(
     let id = read_rust_payload::<NoopReservedSpan>(unsafe { arg_at(argv, 0) })
         .map_or_else(|| NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed), |r| r.id);
     let val = alloc_trace_rust_instance_eq(w, "SpanId", NoopSpanId { id });
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.ReservedSpan.inspect(self) -> Settings throws never`
@@ -417,7 +411,7 @@ pub unsafe extern "C" fn trace_reserved_span_inspect(
         .map(|r| r.options.clone())
         .unwrap_or_default();
     let val = alloc_settings_val(w, &opts);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 // ============================================================================
@@ -433,7 +427,7 @@ pub unsafe extern "C" fn trace_options(worker: *mut OSWorker, argv: *const Value
         ..NoopOptions::default()
     };
     let val = alloc_trace_rust_instance(w, "Options", opts);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace._span(inputs: bool?, output: bool?, error: bool?) -> Options throws never`
@@ -448,7 +442,7 @@ pub unsafe extern "C" fn trace_span(worker: *mut OSWorker, argv: *const Value, o
         ..NoopOptions::default()
     };
     let val = alloc_trace_rust_instance(w, "Options", opts);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.current_span_id() -> SpanId? throws never`
@@ -458,7 +452,7 @@ pub unsafe extern "C" fn trace_current_span_id(
     _argv: *const Value,
     out: *mut Value,
 ) {
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// `trace._context(metadata, distinct_id) -> Options throws never`
@@ -475,7 +469,7 @@ pub unsafe extern "C" fn trace_context(worker: *mut OSWorker, argv: *const Value
     merge_metadata_arg(w, &mut opts.metadata, w.get_root(r_meta));
     let val = alloc_trace_rust_instance(w, "Options", opts);
     w.pop_roots_to(mark);
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace.current_context() -> Context throws never`
@@ -490,7 +484,7 @@ pub unsafe extern "C" fn trace_current_context(
         program_of(w).and_then(|p| p.find_lang_class(LangPackage::Trace, "", "Context"))
     else {
         throw_user_panic(w, "trace.Context class missing from static metadata");
-        write_out(out, Value::NULL);
+        unsafe { write_out(out, Value::NULL) };
         return;
     };
     let mark = w.root_mark();
@@ -498,7 +492,7 @@ pub unsafe extern "C" fn trace_current_context(
     let r_meta = w.push_root(meta);
     let ctx_val = alloc_instance_with_fields(w, cls, &[], &[Value::NULL, w.get_root(r_meta)]);
     w.pop_roots_to(mark);
-    write_out(out, ctx_val);
+    unsafe { write_out(out, ctx_val) };
 }
 
 /// `trace._start_span(target, inputs, parent, metadata, distinct_id) -> Span throws SpanError`
@@ -516,7 +510,7 @@ pub unsafe extern "C" fn trace_start_span(
             closed: AtomicBool::new(false),
         },
     );
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace._passthrough() -> Options | ReservedSpan throws never`
@@ -528,7 +522,7 @@ pub unsafe extern "C" fn trace_passthrough(
 ) {
     let w = unsafe { &mut *worker };
     let val = alloc_trace_rust_instance(w, "Options", NoopOptions::default());
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `trace._create_span(target, inputs, config) -> Span throws SpanError`
@@ -546,7 +540,7 @@ pub unsafe extern "C" fn trace_create_span(
             closed: AtomicBool::new(false),
         },
     );
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 // ============================================================================
@@ -560,7 +554,7 @@ pub unsafe extern "C" fn trace_span_id(
     _argv: *const Value,
     out: *mut Value,
 ) {
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// `trace.Span.is_closed(self) -> bool throws never`
@@ -572,7 +566,7 @@ pub unsafe extern "C" fn trace_span_is_closed(
 ) {
     let closed = read_rust_payload::<NoopSpan>(unsafe { arg_at(argv, 0) })
         .is_some_and(|s| s.closed.load(Ordering::Relaxed));
-    write_out(out, Value::boolean(closed));
+    unsafe { write_out(out, Value::boolean(closed)) };
 }
 
 fn close_span_arg(argv: *const Value) {
@@ -589,7 +583,7 @@ pub unsafe extern "C" fn trace_span_finish(
     out: *mut Value,
 ) {
     close_span_arg(argv);
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// `trace.Span.fail<E>(self, error: E) -> void throws never`
@@ -600,7 +594,7 @@ pub unsafe extern "C" fn trace_span_fail(
     out: *mut Value,
 ) {
     close_span_arg(argv);
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// `trace.Span.fail_with_context<E>(self, error: E, context: baml.errors.Context) -> void throws never`
@@ -611,7 +605,7 @@ pub unsafe extern "C" fn trace_span_fail_with_context(
     out: *mut Value,
 ) {
     close_span_arg(argv);
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// `trace.Span.close(self) -> void throws never`
@@ -622,7 +616,7 @@ pub unsafe extern "C" fn trace_span_close(
     out: *mut Value,
 ) {
     close_span_arg(argv);
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 /// `trace.Span._activate(self) -> void throws SpanError`
@@ -632,7 +626,7 @@ pub unsafe extern "C" fn trace_span_activate(
     _argv: *const Value,
     out: *mut Value,
 ) {
-    write_out(out, Value::NULL);
+    unsafe { write_out(out, Value::NULL) };
 }
 
 // ============================================================================
@@ -935,7 +929,7 @@ pub unsafe extern "C" fn ai_internal_sanitize_text(
     let w = unsafe { &mut *worker };
     let text_val = unsafe { arg_at(argv, 0) };
     let Some(text) = (unsafe { read_str(text_val) }) else {
-        write_out(out, text_val);
+        unsafe { write_out(out, text_val) };
         return;
     };
     let sanitized = sanitize_text_at(text, 0);
@@ -944,7 +938,7 @@ pub unsafe extern "C" fn ai_internal_sanitize_text(
     } else {
         w.alloc_string_val(&sanitized)
     };
-    write_out(out, val);
+    unsafe { write_out(out, val) };
 }
 
 /// `ai.internal._sanitize_request_header(name: string, value: string) -> string throws never`
@@ -958,14 +952,14 @@ pub unsafe extern "C" fn ai_internal_sanitize_request_header(
     let name_val = unsafe { arg_at(argv, 0) };
     let value_val = unsafe { arg_at(argv, 1) };
     let Some(name) = (unsafe { read_str(name_val) }) else {
-        write_out(out, value_val);
+        unsafe { write_out(out, value_val) };
         return;
     };
     if is_credential_name(name) {
         let val = w.alloc_string_val(REDACTED);
-        write_out(out, val);
+        unsafe { write_out(out, val) };
     } else {
-        write_out(out, value_val);
+        unsafe { write_out(out, value_val) };
     }
 }
 

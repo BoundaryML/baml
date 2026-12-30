@@ -5,6 +5,7 @@
 pub mod core_types;
 pub mod dedent;
 pub mod escape;
+pub mod expansion;
 pub mod files;
 pub mod lang;
 pub mod language;
@@ -17,10 +18,10 @@ pub mod source_path;
 
 // Re-export everything for convenience
 pub use core_types::*;
+pub use expansion::*;
 pub use files::*;
 pub use lang::*;
 pub use language::*;
-pub use qualified_name::{BAML_STD_PREFIX, Namespace, QualifiedName};
 pub use source_path::{InvalidSourcePath, SourcePath};
 
 /// The method name of the `baml.Cleanup` finalizer interface (BEP-042 / BEP-093).

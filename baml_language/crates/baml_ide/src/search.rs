@@ -140,7 +140,7 @@ pub fn search_ranked(
     }
 
     let mut hits: Vec<SearchHit> = Vec::new();
-    for candidate in ranked_candidates(db, viewer, packages) {
+    for candidate in ranked_candidates(db, viewer, packages, internals) {
         if internals.hides(db, &candidate.leaf, candidate.declared_in) {
             continue;
         }
@@ -324,11 +324,13 @@ fn is_searchable(db: &dyn baml_compiler2_hir::Db, name: &Name, def: Definition<'
 }
 
 /// Everything in `packages` the ranked search can land on, addressed from
-/// `viewer`.
+/// `viewer`. The members of an item that `internals` hides are left out with it:
+/// their own names say nothing about it.
 fn ranked_candidates(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
     packages: &[SourceRoot],
+    internals: Internals,
 ) -> Vec<Candidate> {
     let viewpoint = Viewpoint::user_facing(db, viewer);
     let mut out = Vec::new();
@@ -342,7 +344,7 @@ fn ranked_candidates(
         let items = package_items(db, package);
         for (ns_path, ns_items) in &items.namespaces {
             for (name, def) in ns_items.types.iter().chain(ns_items.values.iter()) {
-                if !is_searchable(db, name, *def) {
+                if !is_searchable(db, name, *def) || internals.hides(db, name, def.file(db)) {
                     continue;
                 }
                 let path = dotted(&prefix, ns_path, name.as_str());

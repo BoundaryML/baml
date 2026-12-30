@@ -395,7 +395,9 @@ fn build_package_local_inner(
         })?;
         let bcu_ty = interner.intern_runtime_ty(&ty);
         let file_id = interner.intern_file(binding.file(db));
-        let range = let_source_map(db, binding).span;
+        let range = binding
+            .file(db)
+            .written_range(db, let_source_map(db, binding).span);
         let span = Some(BcuSpan::new(
             file_id,
             u32::from(range.start()),
@@ -726,12 +728,6 @@ fn lower_local_funcs_parallel<'db>(
         if pkg_root != root {
             let _ = interface_digest(db, pkg_root);
         }
-    }
-    if let Some(seeded) = db.seeded_throw_facts() {
-        let _ = seeded.by_file(db);
-    }
-    if let Some(seeded) = db.seeded_callable_throws() {
-        let _ = seeded.by_file(db);
     }
     if let Some(seeded) = db.seeded_stdlib_interface() {
         let _ = seeded.by_package(db);

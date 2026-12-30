@@ -590,3 +590,65 @@ const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
           (identifier)
           (string))))))
 
+==================
+macros: declaration, use, quote
+==================
+
+macro function logged(f: ast.Function) -> ast.Item[] {
+  [f.with_body(quote { $body })]
+}
+
+#[tools.logged("a")]
+class A {
+  #[logged]
+  function f() -> int { quote }
+}
+
+---
+
+(source_file
+  (macro_declaration
+    (function_declaration
+      (identifier)
+      (parameter_list
+        (parameter
+          (identifier)
+          (type_path
+            (identifier)
+            (identifier))))
+      (array_type
+        (type_path
+          (identifier)
+          (identifier)))
+      (function_body
+        (expression_statement
+          (array_expression
+            (call_expression
+              (member_expression
+                (identifier)
+                (property_identifier))
+              (arguments
+                (quote_expression
+                  (block
+                    (expression_statement
+                      (identifier)))))))))))
+  (macro_attribute
+    (attribute_name
+      (identifier)
+      (identifier))
+    (attribute_arguments
+      (string)))
+  (class_declaration
+    (identifier)
+    (class_body
+      (macro_attribute
+        (attribute_name
+          (identifier)))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type_path
+          (identifier))
+        (function_body
+          (expression_statement
+            (identifier)))))))

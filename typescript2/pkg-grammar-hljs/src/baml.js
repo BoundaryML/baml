@@ -75,6 +75,7 @@ export default function baml(hljs) {
       'catch_all|3',
       'throws',
       'spawn|2',
+      'macro',
       'await',
       'defer|2',
       // other keywords

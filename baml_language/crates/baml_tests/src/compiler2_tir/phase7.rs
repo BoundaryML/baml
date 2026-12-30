@@ -3,20 +3,8 @@
 //! Verifies that type narrowing works correctly for null checks, truthiness,
 //! negated conditions, and early-return (diverging then-branch) patterns.
 
-use super::support::{make_db, render_tir};
+use super::support::{make_db, render_labeled_cases, render_tir};
 use crate::engine::TestDbExt;
-
-fn render_labeled_cases(cases: &[(&str, &str)]) -> String {
-    cases
-        .iter()
-        .map(|(label, source)| {
-            let mut db = make_db();
-            let file = db.file("test.baml", source);
-            format!("=== {label} ===\n{}", render_tir(&db, file).trim_end())
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
 
 // ── Null check narrowing: x != null ──────────────────────────────────────────
 

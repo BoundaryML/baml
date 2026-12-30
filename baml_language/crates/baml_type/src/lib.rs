@@ -64,7 +64,6 @@ pub mod simplify_sap;
 pub mod template;
 #[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
-pub mod throw_facts;
 pub mod type_kind;
 pub mod typetag;
 #[cfg(feature = "salsa")]
@@ -240,6 +239,48 @@ pub fn contains_error<N: Clone>(ty: &Ty<N>) -> bool {
     contains_ty_where(ty, &|t| matches!(t, Ty::Error))
 }
 
+/// The one table behind [`Ty::is_concrete`] and
+/// [`InferTy::is_concrete`](crate::InferTy::is_concrete). Both are `ty_family!`
+/// members with the same variant names, so `$member` is the enum's name and
+/// `$abstract` adds the member's own variants, none of which is concrete.
+/// Exhaustive on purpose: a new variant must be classified here.
+macro_rules! family_is_concrete {
+    ($ty:expr, $member:ident $(, $abstract:pat)*) => {
+        match $ty {
+            $member::Int
+            | $member::Bigint
+            | $member::Float
+            | $member::String
+            | $member::Bool
+            | $member::Null
+            | $member::Uint8Array
+            | $member::Class(..)
+            | $member::Enum(..)
+            | $member::List(..)
+            | $member::Map { .. }
+            | $member::Tuple(..)
+            | $member::Function { .. }
+            | $member::Future(..)
+            | $member::Type
+            | $member::Resource
+            | $member::PromptAst => true,
+            $member::Union(..)
+            | $member::Interface(..)
+            | $member::Unknown
+            | $member::Literal(..)
+            | $member::EnumVariant(..)
+            | $member::Never
+            | $member::TypeVar(..)
+            | $member::AssociatedTypeProjection { .. }
+            | $member::TypeAlias(..)
+            | $member::GenericTypeAlias(..)
+            | $member::Error
+            $(| $abstract)* => false,
+        }
+    };
+}
+pub(crate) use family_is_concrete;
+
 impl<N: Clone + PartialEq> Ty<N> {
     /// The bottom type with default attributes.
     pub fn never() -> Self {
@@ -337,40 +378,10 @@ impl<N: Clone + PartialEq> Ty<N> {
     /// `Never`/`TypeVar`/a
     /// projection). This asks the broader "is it a run-time concrete type" the taxonomy
     /// defines — used to gate an interface-bounded type-parameter argument (an
-    /// interface bound admits only a single run-time type, so dispatch is well-defined).
-    ///
-    /// Exhaustive (no wildcard) so a new `Ty<N>` variant must be classified here.
+    /// interface bound admits only a single run-time type, so dispatch is well-defined),
+    /// and to decide which types a blanket `implement<T> I for T` covers.
     pub fn is_concrete(&self) -> bool {
-        match self {
-            Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::Class(..)
-            | Ty::Enum(..)
-            | Ty::List(..)
-            | Ty::Map { .. }
-            | Ty::Tuple(..)
-            | Ty::Function { .. }
-            | Ty::Future(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst => true,
-            Ty::Union(..)
-            | Ty::Interface(..)
-            | Ty::Unknown
-            | Ty::Literal(..)
-            | Ty::EnumVariant(..)
-            | Ty::Never
-            | Ty::TypeVar(..)
-            | Ty::AssociatedTypeProjection { .. }
-            | Ty::TypeAlias(..)
-            | Ty::GenericTypeAlias(..)
-            | Ty::Error => false,
-        }
+        family_is_concrete!(self, Ty)
     }
 
     // --- Primitive constructors ---
@@ -1335,6 +1346,7 @@ mod tests {
             Ty::<TypeName>::null(),
             Ty::class("Foo"),
             Ty::Enum(qtn("Color")),
+            Ty::Tuple(Box::new([ty_int(), ty_string()])),
             Ty::list(ty_int()),
             Ty::Map {
                 key: boxed(ty_string()),

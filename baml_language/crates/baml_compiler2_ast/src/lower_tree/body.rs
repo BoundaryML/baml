@@ -10,14 +10,14 @@ use baml_syntax::{
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
         AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
         DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
-        ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        ObjectLiteral, ParamList, PathExpr, QuoteExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
     tree::{Id, List, Missing},
 };
 use baml_type::NullSpelling;
-use text_size::TextRange;
+use text_size::{TextRange, TextSize};
 
 use super::{View, templates, types};
 use crate::{
@@ -826,6 +826,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             )
         }
         AnyExpr::Lambda(id) => lambda_expr(ctx, v, id),
+        AnyExpr::Quote(id) => quote_expr(ctx, v, id),
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),
         AnyExpr::Spawn(id) => spawn_expr(ctx, v, id),
@@ -866,6 +867,59 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         AnyExpr::TaggedTemplate(id) => templates::tagged_template_expr(ctx, v, id),
         AnyExpr::Bogus(_) => ctx.alloc_expr(Expr::Missing, span),
     }
+}
+
+/// `quote { a $b c }` as `ast._quote(file, hash, ["a ", " c"], [b])`:
+/// the file, the text around the splices, and the variables spliced in. The code
+/// itself is not lowered; it is compiled where the macro's result is put.
+fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> ExprId {
+    let node = *v.node(id);
+    let span = v.range_of(id);
+    let block = *v.node(node.body);
+    let mut start = v.token_range(block.l.idx).start();
+    let end = (block.r).map_or(v.token_range(block.l.idx).end(), |r| {
+        v.token_range(r.idx).end()
+    });
+    let mut texts = Vec::new();
+    let mut splices = Vec::new();
+    let mut text = |ctx: &mut LoweringContext, start: TextSize, end: TextSize| {
+        let range = TextRange::new(start, end);
+        let text = Literal::String(v.tree.text()[range].to_string());
+        texts.push(ArrayExprElement::Item(
+            ctx.alloc_expr(Expr::Literal(text), range),
+        ));
+    };
+    for token in node.splices(v.tree) {
+        let range = v.token_range(token);
+        text(ctx, start, range.start());
+        start = range.end();
+        let variable = TextRange::new(range.start() + TextSize::from(1), range.end());
+        splices.push(ArrayExprElement::Item(ctx.alloc_expr(
+            Expr::Path(baml_base::Path::bare(Name::new(&v.text(token)[1..]))),
+            variable,
+        )));
+    }
+    text(ctx, start, end);
+    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(ast._quote)), span);
+    let hash = Literal::String(baml_base::expansion::text_hash(v.tree.text()));
+    let args = [
+        Expr::SiteToken(crate::ast::SiteToken::QuoteFile),
+        Expr::Literal(hash),
+        Expr::Array { elements: texts },
+        Expr::Array { elements: splices },
+    ]
+    .map(|expr| CallArg::positional(ctx.alloc_expr(expr, span)));
+    let call = ctx.alloc_expr(
+        Expr::Call {
+            callee,
+            type_args: vec![],
+            args: args.into(),
+        },
+        span,
+    );
+    // The user wrote no call.
+    ctx.source_map.synthetic_exprs.insert(call);
+    call
 }
 
 /// One element of a list literal: a value, lowered by `value`, or a
