@@ -63,9 +63,7 @@ pub trait HostSink: Send + Sync {
 /// to account for an answer nobody reads.
 pub struct ReplySlot {
     state: Mutex<SlotState>,
-    program: Arc<Program>,
     handles: Arc<HandleTable>,
-    fn_ty: FnTy,
     call: u64,
     _holds: Vec<HostValueHold>,
 }
@@ -87,7 +85,7 @@ struct Answer {
 impl ReplySlot {
     /// Delivers the host's answer and wakes the waiting task from any thread.
     pub fn answer(&self, status: u32, bytes: Vec<u8>) -> bool {
-        let found = scan::reply(&self.program, &self.fn_ty, status, &bytes);
+        let found = scan::reply(status, &bytes);
         let pinned = self.handles.pin(&found.handles);
         let mut st = self
             .state
@@ -197,6 +195,7 @@ pub fn new_host_closure(
     call: u64,
     host_fn: u64,
     fn_ty: &FnTy,
+    _ref_mode: bool,
 ) -> Result<Value, String> {
     let reg = HostRegistry::current().ok_or("library not initialized")?;
     let sig = {
@@ -485,7 +484,8 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
         handles: &reg.handles,
     };
     let mut bytes = Vec::new();
-    let mut holds = match enc.host_args_held(&fn_ty.params, &all[1..], &mut bytes) {
+    let enc_res = enc.host_args_held(&fn_ty.params, &all[1..], &mut bytes);
+    let mut holds = match enc_res {
         Ok(h) => h,
         Err(e) => {
             raise_violation(
@@ -506,9 +506,7 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
 
     let slot = Arc::new(ReplySlot {
         state: Mutex::new(SlotState::default()),
-        program: Arc::clone(&reg.program),
         handles: Arc::clone(&reg.handles),
-        fn_ty: fn_ty.clone(),
         call,
         _holds: holds,
     });

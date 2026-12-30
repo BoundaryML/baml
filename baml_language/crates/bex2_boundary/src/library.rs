@@ -93,13 +93,10 @@ pub const OPTION_CANCEL_TOKENS: u32 = 1;
 /// Option bits this library knows.
 const KNOWN_OPTIONS: u32 = OPTION_CANCEL_TOKENS;
 
-/// `describe`'s `"capabilities"`: what this library supports beyond format 5.
-pub const CAPABILITIES: &[&str] = &["instantiate", "call_options", "sysops"];
+/// `describe`'s `"capabilities"`: what this library supports beyond the base format.
+pub const CAPABILITIES: &[&str] = &["instantiate", "call_options", "sysops", "handles"];
 
-/// The options block of a call whose target kind has [`TARGET_OPTIONS`]:
-/// returns the plain target kind, the argument bytes after the block, and
-/// the cancel token handles. An option bit this library does not know is a
-/// refusal naming it, never skipped.
+/// Splits [`TARGET_OPTIONS`] from `kind` and `bytes`.
 fn split_call_options(kind: u32, bytes: &[u8]) -> Result<(u32, &[u8], Vec<u64>), String> {
     if kind & TARGET_OPTIONS == 0 {
         return Ok((kind, bytes, Vec::new()));
@@ -684,7 +681,7 @@ impl HostSink for Router {
 }
 
 /// Counts a thread in [`Library::active`] while it lives.
-struct Active<'a>(&'a Library);
+pub(crate) struct Active<'a>(&'a Library);
 
 impl Drop for Active<'_> {
     fn drop(&mut self) {
@@ -802,7 +799,7 @@ impl Library {
     }
 
     /// Counts the caller in `active` unless the library is stopping.
-    fn enter(&self) -> Option<Active<'_>> {
+    pub(crate) fn enter(&self) -> Option<Active<'_>> {
         // SeqCst on both sides: either this sees `stopped`, or `stop` sees the count.
         self.active.fetch_add(1, Ordering::SeqCst);
         if self.stopped.load(Ordering::SeqCst) {
@@ -810,6 +807,11 @@ impl Library {
             return None;
         }
         Some(Active(self))
+    }
+
+    /// Allocates a fresh process-unique staging id for `baml_lib_take`.
+    pub(crate) fn new_take_id(&self) -> u64 {
+        new_id()
     }
 
     /// Stops the library (see the module doc). Called once, by
@@ -874,6 +876,7 @@ impl Library {
             "host_calls_waiting": lock(&self.replies).len(),
             "results_kept": lock(&self.kept).len(),
             "handles": self.handles.len(),
+            "weak_handles": self.handles.weak_len(),
             "handle_counts": self.handles.counts(),
             "call_host_values": self.handles.call_host_value_count(),
             "deadlines": self.deadlines.armed(),
@@ -1010,7 +1013,7 @@ impl Library {
             }
         };
         let Some(_active) = self.enter() else {
-            self.report_unread_args(call, target_kind, target, args);
+            self.report_unread_args(call, target_kind, args);
             self.events.push(Event::finished(
                 call,
                 Status::Refused,
@@ -1021,7 +1024,7 @@ impl Library {
         let (target, ctl) = match self.accept(target_kind, target, timeout_ms, &cancel_tokens) {
             Ok(t) => t,
             Err(why) => {
-                self.report_unread_args(call, target_kind, target, args);
+                self.report_unread_args(call, target_kind, args);
                 self.events
                     .push(Event::finished(call, Status::Refused, why.into_bytes()));
                 return call;
@@ -1053,6 +1056,72 @@ impl Library {
         call
     }
 
+    /// `baml_lib_future_await`: awaits a `Future` handle asynchronously on the
+    /// M:N scheduler (zero spawned OS threads, full `baml_lib_cancel` &
+    /// `timeout_ms` support). Result arrives as `BAML_LIB_EVENT_FINISHED`.
+    pub fn future_await(
+        self: &Arc<Self>,
+        handle: u64,
+        flags: u32,
+        timeout_ms: u64,
+    ) -> Result<u64, (i32, String)> {
+        let Some(_active) = self.enter() else {
+            return Err((-1, "the library is shutting down".to_string()));
+        };
+        if flags != 0 {
+            return Err((-2, format!("unknown future_await flags {flags:#x}")));
+        }
+        if !Engine::can_wait() {
+            return Err((
+                -9,
+                "awaiting a future requires task switching, which this platform lacks".to_string(),
+            ));
+        }
+        if !self.handles.contains(handle) {
+            return Err((5, format!("unknown or released handle {handle:#x}")));
+        }
+        let (ret_ty, throws_ty) = match self.handles.origin(handle) {
+            Some(Origin::Typed(Ty::Future(v, e))) => (Some(*v), Some(*e)),
+            Some(Origin::Untyped) => (None, None),
+            Some(Origin::Object) | Some(Origin::Typed(_)) => {
+                return Err((-5, format!("handle {handle:#x} does not name a future")));
+            }
+            None => {
+                return Err((5, format!("unknown or released handle {handle:#x}")));
+            }
+        };
+        let call = new_id();
+        self.admit().map_err(|e| (-9, e))?;
+        let ctl = Arc::new(CallCtl::default());
+        if timeout_ms != 0
+            && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
+        {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return Err((-9, why));
+        }
+        lock(&self.running).insert(
+            call,
+            CallEntry {
+                ctl: Arc::clone(&ctl),
+                sync: None,
+            },
+        );
+        let pinned = self.handles.pin(&[handle]);
+        self.engine.submit(Box::new(CallReq {
+            lib: Arc::downgrade(self),
+            call,
+            target: Target::Future(handle, ret_ty, throws_ty),
+            entry: None,
+            cancel_tokens: Vec::new(),
+            args: Vec::new(),
+            ctl,
+            delivery: Some(Delivery::Queue),
+            pinned: Some(pinned),
+            args_read: true,
+        }));
+        Ok(call)
+    }
+
     /// `baml_lib_call_sync`: runs the call on this thread when its function
     /// cannot wait (else on the workers), then waits for its result or its
     /// first host call.
@@ -1077,13 +1146,13 @@ impl Library {
         // Counted until the call is handed over or its inline run returns:
         // `stop` waits for that, so it never stops a call that computes.
         let Some(active) = self.enter() else {
-            self.report_unread_args(call, target_kind, target, args);
+            self.report_unread_args(call, target_kind, args);
             return refused("the library is shutting down".to_string());
         };
         let (target, ctl) = match self.accept(target_kind, target, timeout_ms, &cancel_tokens) {
             Ok(t) => t,
             Err(why) => {
-                self.report_unread_args(call, target_kind, target, args);
+                self.report_unread_args(call, target_kind, args);
                 return refused(why);
             }
         };
@@ -1110,6 +1179,7 @@ impl Library {
                 (!cancel_tokens.is_empty()).then(|| self.handles.pin(&cancel_tokens)),
             ),
             Target::Callable(..) => (true, Some(self.pin_call(&target, args, &cancel_tokens))),
+            Target::Future(..) => unreachable!("future_await is async only"),
         };
         let req: Box<dyn CallBody> = Box::new(CallReq {
             lib: Arc::downgrade(self),
@@ -1578,60 +1648,24 @@ impl Library {
         }
     }
 
-    /// Reports the tokens in the arguments of a call that got an id but
-    /// whose arguments are never decoded. An unknown function id or target
-    /// kind has no known layout: nothing is reported.
-    fn report_unread_args(&self, call: u64, target_kind: u32, target: u64, args: &[u8]) {
-        let found = match target_kind {
-            TARGET_EXPORT => {
-                let Ok(id) = u32::try_from(target) else {
-                    return;
-                };
-                if self.program.function(id).is_none() {
-                    return;
-                }
-                scan::export_args(&self.program, id, args)
-            }
-            // The declared type of the function value, while the handle still
-            // names one with an exact type (released or not).
-            // Without one (released, freed or never a function), every
-            // value is read as `unknown`: the tokens in bytes the library
-            // took are still reported.
-            TARGET_CALLABLE => match self.handles.origin(target) {
-                Some(Origin::Typed(Ty::Function(f))) => {
-                    scan::callable_args(&self.program, &f, args)
-                }
-                _ => scan::callable_args(
-                    &self.program,
-                    &FnTy {
-                        params: Vec::new(),
-                        ret: Ty::Unknown,
-                        throws: Ty::Unknown,
-                    },
-                    args,
-                ),
-            },
-            _ => return,
-        };
-        self.report_tokens(&found, call);
+    fn report_unread_args(&self, call: u64, target_kind: u32, args: &[u8]) {
+        if target_kind == TARGET_EXPORT || target_kind == TARGET_CALLABLE {
+            let found = scan::slot_seq(args);
+            self.report_tokens(&found, call);
+        }
     }
 
-    /// The tokens in the arguments of an accepted call it never decodes.
     fn report_unread_target_args(&self, call: u64, target: &Target, args: &[u8]) {
-        let found = match target {
-            Target::Export(id) => scan::export_args(&self.program, *id, args),
-            Target::Callable(_, f) => scan::callable_args(&self.program, f, args),
-        };
-        self.report_tokens(&found, call);
+        if !matches!(target, Target::Future(..)) {
+            let found = scan::slot_seq(args);
+            self.report_tokens(&found, call);
+        }
     }
 
-    /// Pins the handles a call reads later: those in its arguments, and a
-    /// function value target. One pin for both: the call reads them as the
-    /// bytes accepted at this moment.
     fn pin_call(&self, target: &Target, args: &[u8], cancel_tokens: &[u64]) -> Pinned {
         let mut ids = match target {
-            Target::Export(id) => scan::export_args(&self.program, *id, args).handles,
-            Target::Callable(_, f) => scan::callable_args(&self.program, f, args).handles,
+            Target::Export(_) | Target::Callable(..) => scan::slot_seq(args).handles,
+            Target::Future(h, ..) => vec![*h],
         };
         if let Target::Callable(h, _) = target {
             ids.push(*h);
@@ -1737,19 +1771,15 @@ fn debug_panic(finish: bool, func: &str) {
 /// host reply that broke the function type (a contract violation) ends it
 /// Panicked with `baml.panics.HostContractViolation`; any other refusal ends
 /// it Refused with the message.
-fn ended_by(cause: u32, ctl: &CallCtl, program: &Program) -> Option<(Status, Vec<u8>, Holds)> {
+fn ended_by(cause: u32, ctl: &CallCtl) -> Option<(Status, Vec<u8>, Holds)> {
     match cause {
         CAUSE_CANCELLED => Some((Status::Cancelled, Vec::new(), Vec::new())),
         CAUSE_TIMED_OUT => Some((Status::TimedOut, Vec::new(), Vec::new())),
         CAUSE_REFUSED => {
             let r = ctl.refusal();
             Some(if r.violation {
-                let bytes = contract_violation(
-                    program,
-                    &r.message,
-                    r.class_name.as_deref(),
-                    r.language.as_deref(),
-                );
+                let bytes =
+                    contract_violation(&r.message, r.class_name.as_deref(), r.language.as_deref());
                 (Status::Panicked, bytes, Vec::new())
             } else {
                 (Status::Refused, r.message.into_bytes(), Vec::new())
@@ -1767,6 +1797,8 @@ enum Target {
     /// A function value by handle, with the exact type it was issued under:
     /// self-describing arguments and result.
     Callable(u64, FnTy),
+    /// A `Future` handle awaited via `baml_lib_future_await`.
+    Future(u64, Option<Ty>, Option<Ty>),
 }
 
 struct CallReq {
@@ -1814,7 +1846,7 @@ impl CallReq {
     fn debug_name(&self, lib: &Library) -> Option<String> {
         match self.target {
             Target::Export(f) => lib.program.function(f).map(|f| f.name.clone()),
-            Target::Callable(..) => None,
+            Target::Callable(..) | Target::Future(..) => None,
         }
     }
 
@@ -1825,12 +1857,11 @@ impl CallReq {
         // An export's result is typed; a function value's is self-describing,
         // read against its declared result type (a union names its member).
         // Both thrown values are self-describing against the throws type.
-        let (returns, throws, typed) = match &self.target {
-            Target::Export(func) => {
-                let f = program.function(*func).expect("checked at submit");
-                (&f.returns, &f.throws, true)
-            }
-            Target::Callable(_, f) => (&f.ret, &f.throws, false),
+        let unknown = Ty::Unknown;
+        let returns = match &self.target {
+            Target::Export(func) => &program.function(*func).expect("checked at submit").returns,
+            Target::Callable(_, f) => &f.ret,
+            Target::Future(_, ret_ty, _) => ret_ty.as_ref().unwrap_or(&unknown),
         };
         let enc = Encoder {
             program,
@@ -1839,32 +1870,20 @@ impl CallReq {
         let refused = |why: String| (Status::Refused, why.into_bytes(), Vec::new());
         // A refused host reply ends the call whatever its code did after.
         if cause == CAUSE_REFUSED
-            && let Some(end) = ended_by(cause, &self.ctl, program)
+            && let Some(end) = ended_by(cause, &self.ctl)
         {
             return end;
         }
         match outcome {
-            Outcome::CancelledBeforeStart => ended_by(cause, &self.ctl, program).unwrap_or((
-                Status::Cancelled,
-                Vec::new(),
-                Vec::new(),
-            )),
+            Outcome::CancelledBeforeStart => {
+                ended_by(cause, &self.ctl).unwrap_or((Status::Cancelled, Vec::new(), Vec::new()))
+            }
             // A cancel that reached the call before its arguments were
             // refused still ends it Cancelled.
-            Outcome::Refused(why) => {
-                ended_by(cause, &self.ctl, program).unwrap_or_else(|| refused(why))
-            }
+            Outcome::Refused(why) => ended_by(cause, &self.ctl).unwrap_or_else(|| refused(why)),
             Outcome::Returned(v) => {
                 let mut out = Vec::new();
-                let r = if typed {
-                    enc.result_held(returns, v, &mut out)
-                } else {
-                    // The self-describing writer (the thrown values' one, with
-                    // no handle origin: a function value inside the result
-                    // can be released, not passed back, as before).
-                    enc.thrown_held(returns, v, &mut out)
-                };
-                match r {
+                match enc.ref_value_held(v, Some(returns), &mut out) {
                     Ok(holds) => (Status::Returned, out, holds),
                     Err(e) => refused(format!("cannot copy the result: {e}")),
                 }
@@ -1872,18 +1891,16 @@ impl CallReq {
             // The cancellation a cause raised where the code waited ended it.
             Outcome::Threw {
                 cancelled: true, ..
-            } if cause != CAUSE_NONE => ended_by(cause, &self.ctl, program).unwrap_or((
-                Status::Cancelled,
-                Vec::new(),
-                Vec::new(),
-            )),
+            } if cause != CAUSE_NONE => {
+                ended_by(cause, &self.ctl).unwrap_or((Status::Cancelled, Vec::new(), Vec::new()))
+            }
             Outcome::Threw { value, .. } => {
                 let kind = classify_thrown(value);
                 if let ThrownKind::Exited(code) = kind {
                     return (Status::Exited, code.to_le_bytes().to_vec(), Vec::new());
                 }
                 let mut out = Vec::new();
-                match enc.thrown_held(throws, value, &mut out) {
+                match enc.thrown_held(value, &mut out) {
                     Ok(holds) => (
                         if kind == ThrownKind::Panicked {
                             Status::Panicked
@@ -2047,6 +2064,20 @@ impl CallBody for CallReq {
                     self.entry = Some(entry);
                     Ok(())
                 })
+            }
+            Target::Future(handle, ..) => {
+                lib.handles.attach_from_worker(cx.worker());
+                let (value, _) = lib
+                    .handles
+                    .resolve(*handle, at)
+                    .ok_or("the future handle was released before await started")?;
+                if Worker::layout(value) != Some(bex2_embed::heap::ObjectLayout::Future) {
+                    return Err("handle does not name a future".to_string());
+                }
+                args.clear();
+                args.push(value);
+                self.entry = Some(Worker::await_future_trampoline);
+                Ok(())
             }
         };
         // Decoded or refused: the values are in the argument slots (or

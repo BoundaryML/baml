@@ -73,6 +73,9 @@ pub(crate) enum GoTy {
     },
     Optional(Box<Self>),
     Function(GoFunctionKey),
+    Future {
+        value: Box<Self>,
+    },
     TypedUnion(GoUnionKey),
     Tuple(GoTupleKey),
     /// Renders as `any`, but deliberately retains every canonical candidate.
@@ -639,6 +642,16 @@ impl<'a> GoTypeProjection<'a> {
                     GoTy::Unsupported
                 } else {
                     GoTy::Tuple(GoTupleKey(slots.into_boxed_slice()))
+                }
+            }
+            Ty::Future(value, _throws) => {
+                let inner = self.project_inner(value, aliases);
+                if contains_unsupported(&inner) {
+                    GoTy::Unsupported
+                } else {
+                    GoTy::Future {
+                        value: Box::new(inner),
+                    }
                 }
             }
             _ => GoTy::Unsupported,

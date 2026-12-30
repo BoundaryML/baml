@@ -38,6 +38,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 mod analyze;
+mod bridge3;
 mod effect_rename;
 mod embedded_runtime;
 mod emit;

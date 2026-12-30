@@ -17,7 +17,7 @@ use crate::{
 
 fn describe() -> serde_json::Value {
     json!({
-        "format": 5,
+        "format": 7,
         "functions": [
             {"id": 0, "name": "walk", "qualified_name": "walk",
              "params": [
@@ -130,94 +130,52 @@ fn reads_are_bounds_checked() {
 }
 
 #[test]
-fn dynamic_values_round_trip_through_listed_classes_and_enums() {
+fn flat_dynamic_scalars_enums_and_panic_records_round_trip() {
     let l = linked(WALK);
-    let value = Value::Map(vec![
-        (
-            Value::String("who".into()),
-            Value::Instance {
-                class: "Address".into(),
-                fields: vec![
-                    ("street".into(), Value::String("Main".into())),
-                    ("zip".into(), Value::Int(7)),
-                ],
-            },
-        ),
-        (
-            Value::String("c".into()),
-            Value::Enum {
-                name: "Color".into(),
-                variant: "Green".into(),
-            },
-        ),
-        (
-            Value::String("xs".into()),
-            Value::List(vec![Value::Null, Value::Float(2.5), Value::Bool(false)]),
-        ),
-    ]);
-    let (bytes, error) = write(&l, |w| encode_dynamic(&value, w));
-    assert_eq!(error, None);
-    let mut r = Reader::new(&bytes, &l);
-    assert_eq!(decode_dynamic(&mut r), Ok(value));
+    let values = vec![
+        Value::Null,
+        Value::Bool(true),
+        Value::Int(-42),
+        Value::Float(2.5),
+        Value::String("hello".into()),
+        Value::Bytes(vec![1, 2, 3]),
+        Value::BigInt(BigInt::from(1u8) << 80u32),
+        Value::Enum {
+            name: "Color".into(),
+            variant: "Green".into(),
+        },
+        Value::Enum {
+            name: "Unlisted".into(),
+            variant: "Foo".into(),
+        },
+    ];
+    for value in values {
+        let (bytes, error) = write(&l, |w| encode_dynamic(&value, w));
+        assert_eq!(error, None);
+        let mut r = Reader::new(&bytes, &l);
+        assert_eq!(decode_dynamic(&mut r), Ok(value));
+        assert_eq!(r.finish(), Ok(()));
+    }
+
+    // PANIC_RECORD decodes into Value::Instance for error reporting.
+    let mut panic_bytes = Vec::new();
+    panic_bytes.push(crate::tag::PANIC_RECORD);
+    let cls = b"baml.panics.DivisionByZero";
+    panic_bytes.extend_from_slice(&(cls.len() as u32).to_le_bytes());
+    panic_bytes.extend_from_slice(cls);
+    panic_bytes.extend_from_slice(&1u32.to_le_bytes());
+    let fname = b"message";
+    panic_bytes.extend_from_slice(&(fname.len() as u32).to_le_bytes());
+    panic_bytes.extend_from_slice(fname);
+    panic_bytes.push(crate::tag::STRING);
+    let msg = b"divide by zero";
+    panic_bytes.extend_from_slice(&(msg.len() as u32).to_le_bytes());
+    panic_bytes.extend_from_slice(msg);
+    let mut r = Reader::new(&panic_bytes, &l);
+    let got = decode_dynamic(&mut r).unwrap();
+    assert_eq!(got.class_name(), Some("baml.panics.DivisionByZero"));
+    assert_eq!(got.message(), "divide by zero");
     assert_eq!(r.finish(), Ok(()));
-}
-
-#[test]
-fn typed_fields_of_a_dynamic_value_are_checked() {
-    let l = linked(WALK);
-    // A literal field must hold its literal.
-    let wrong_literal = Value::Instance {
-        class: "Node".into(),
-        fields: vec![
-            ("kind".into(), Value::String("branch".into())),
-            ("next".into(), Value::Null),
-        ],
-    };
-    assert!(matches!(
-        write(&l, |w| encode_dynamic(&wrong_literal, w)).1,
-        Some(EncodeError::WrongValue { .. })
-    ));
-    // A field typed `Node` must hold a `Node`, not another class.
-    let wrong_class = Value::Instance {
-        class: "Node".into(),
-        fields: vec![
-            ("kind".into(), Value::String("leaf".into())),
-            (
-                "next".into(),
-                Value::Instance {
-                    class: "Address".into(),
-                    fields: vec![],
-                },
-            ),
-        ],
-    };
-    assert!(matches!(
-        write(&l, |w| encode_dynamic(&wrong_class, w)).1,
-        Some(EncodeError::WrongValue { .. })
-    ));
-    let fine = Value::Instance {
-        class: "Node".into(),
-        fields: vec![
-            ("kind".into(), Value::String("leaf".into())),
-            ("next".into(), Value::Null),
-        ],
-    };
-    assert_eq!(write(&l, |w| encode_dynamic(&fine, w)).1, None);
-}
-
-#[test]
-fn a_value_deeper_than_the_library_reads_is_too_deep_not_a_stack_overflow() {
-    let l = linked(WALK);
-    let mut deep = Value::Int(0);
-    for _ in 0..100_000 {
-        deep = Value::List(vec![deep]);
-    }
-    let (_, error) = write(&l, |w| encode_dynamic(&deep, w));
-    assert_eq!(error, Some(EncodeError::TooDeep { limit: 256 }));
-    // Dropping a 100,000-deep value recurses too; unwind it by hand.
-    while let Value::List(mut items) = deep {
-        deep = items.pop().unwrap_or(Value::Null);
-    }
 }
 
 #[test]
@@ -477,38 +435,6 @@ fn a_projection_matches_the_templates_erased() {
 }
 
 #[test]
-fn a_generic_union_is_laid_out_per_instantiation() {
-    use crate::UnionLayout;
-    let string = json!({"kind": "string"});
-    // `T | string` (arms in variant order `String`, `T`; written `T` first).
-    let layout =
-        |t: serde_json::Value| UnionLayout::of("StringOrT", &[string.clone(), t], &[1, 0]).unwrap();
-    // T = int: two members, canonical numbers (`int` 0, `string` 1).
-    let l = layout(json!({"kind": "int"}));
-    assert!(!l.nullable() && !l.single());
-    assert_eq!((l.number(0), l.number(1)), (1, 0));
-    assert_eq!(l.arm("StringOrT", 0).unwrap(), 1);
-    assert_eq!(l.arm("StringOrT", 1).unwrap(), 0);
-    // T = string: one member, no number; read back as the first arm written.
-    let l = layout(string.clone());
-    assert!(l.single() && !l.nullable());
-    assert_eq!(l.arm("StringOrT", 0).unwrap(), 1);
-    // T = int?: nullable, `int` the member, null the T arm's own.
-    let l = layout(json!({"kind": "optional", "of": {"kind": "int"}}));
-    assert!(l.nullable() && !l.single() && l.optional(1) && !l.optional(0));
-    assert_eq!(l.null_arm(), 1);
-    assert_eq!((l.number(0), l.number(1)), (1, 0));
-    // A union, `unknown` or a nested optional stands for several members.
-    for t in [
-        json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "bool"}]}),
-        json!({"kind": "unknown"}),
-        json!({"kind": "optional", "of": {"kind": "optional", "of": {"kind": "int"}}}),
-    ] {
-        assert!(UnionLayout::of("StringOrT", &[string.clone(), t], &[1, 0]).is_err());
-    }
-}
-
-#[test]
 fn a_host_value_sent_twice_in_one_call_is_one_token() {
     let l = linked(WALK);
     let mut buf = EncodeBuf::new();
@@ -756,104 +682,6 @@ fn tuples_through_arity_32_implement_baml_value() {
         i64,
         i64,
     )>();
-
-    let l = linked(WALK);
-    let t9 = (1i64, 2, 3, 4, 5, 6, 7, 8, 9);
-    let mut buf = EncodeBuf::new();
-    {
-        let mut w = Writer::new(&mut buf, &l);
-        <(_, _, _, _, _, _, _, _, _) as crate::codec::Encode>::encode(&t9, &mut w);
-        assert!(w.finish_sent().is_ok());
-    }
-    let mut r = Reader::new(&buf, &l);
-    let got: (i64, i64, i64, i64, i64, i64, i64, i64, i64) =
-        crate::codec::Decode::decode(&mut r).unwrap();
-    r.finish().unwrap();
-    assert_eq!(got, t9);
-}
-
-#[test]
-fn generic_field_substitution_normalizes_and_round_trips() {
-    let doc = json!({
-        "format": 5,
-        "functions": [],
-        "types": [
-            {
-                "id": 0, "kind": "class", "name": "OptBox", "qualified_name": "OptBox",
-                "fields": [
-                    {"name": "value", "type": {"kind": "optional", "of": {"kind": "erased", "type_param": 0}}}
-                ]
-            },
-            {
-                "id": 1, "kind": "class", "name": "Envelope", "qualified_name": "Envelope",
-                "fields": [
-                    {"name": "item", "type": {"kind": "class", "id": 0, "args": [{"kind": "optional", "of": {"kind": "int"}}]}}
-                ]
-            },
-            {
-                "id": 2, "kind": "class", "name": "PlainBox", "qualified_name": "PlainBox",
-                "fields": [
-                    {"name": "value", "type": {"kind": "erased", "type_param": 0}}
-                ]
-            }
-        ]
-    });
-    let program: &'static Program = Box::leak(Box::new(Program {
-        functions: &[],
-        types: &[],
-    }));
-    let l = Arc::new(Linked::new(program, &doc, None));
-
-    // Comment [9] + [11]: Envelope { item: OptBox<int?> { value: 7 } }
-    // OptBox<int?>.value normalizes Optional(Optional(Int)) -> Optional(Int) (1 presence byte).
-    let env = Value::Instance {
-        class: "Envelope".to_string(),
-        fields: vec![(
-            "item".to_string(),
-            Value::Instance {
-                class: "OptBox".to_string(),
-                fields: vec![("value".to_string(), Value::Int(7))],
-            },
-        )],
-    };
-    let mut buf = EncodeBuf::new();
-    {
-        let mut w = Writer::new(&mut buf, &l);
-        encode_dynamic(&env, &mut w);
-        assert!(w.finish_sent().is_ok());
-    }
-    // Tag INSTANCE(10) + u32(1) + 1 presence byte (1) + i64(7) = 1 + 4 + 1 + 8 = 14 bytes!
-    assert_eq!(buf.len(), 14);
-    let mut r = Reader::new(&buf, &l);
-    assert_eq!(decode_dynamic(&mut r).unwrap(), env);
-    r.finish().unwrap();
-
-    // Comment [10]: Self-described tag-10 PlainBox { value: 7 } decodes its erased
-    // TypeParam field dynamically, while sending a top-level generic instance without
-    // type arguments is still refused.
-    let mut erased_bytes = Vec::new();
-    erased_bytes.push(crate::tag::INSTANCE);
-    erased_bytes.extend_from_slice(&2u32.to_le_bytes());
-    erased_bytes.push(crate::tag::INT);
-    erased_bytes.extend_from_slice(&7i64.to_le_bytes());
-    let mut r = Reader::new(&erased_bytes, &l);
-    let decoded = decode_dynamic(&mut r).unwrap();
-    r.finish().unwrap();
-    assert_eq!(
-        decoded,
-        Value::Instance {
-            class: "PlainBox".to_string(),
-            fields: vec![("value".to_string(), Value::Int(7))],
-        }
-    );
-
-    let mut out = EncodeBuf::new();
-    let mut w = Writer::new(&mut out, &l);
-    encode_dynamic(&decoded, &mut w);
-    assert!(matches!(
-        w.finish_sent(),
-        Err((EncodeError::WrongValue { .. }, _))
-    ));
 }
 
 #[test]
@@ -896,9 +724,7 @@ fn encode_buf_stays_inline_up_to_cap_and_spills_cleanly() {
 }
 
 #[test]
-fn bulk_scalar_vecs_round_trip_and_validate_bounds() {
-    use crate::codec::{Decode, Encode};
-
+fn bulk_scalar_slices_round_trip_and_validate_bounds() {
     let l = linked(WALK);
 
     // Small lists stay inline in EncodeBuf.
@@ -909,56 +735,21 @@ fn bulk_scalar_vecs_round_trip_and_validate_bounds() {
     let mut small_buf = EncodeBuf::new();
     {
         let mut w = Writer::new(&mut small_buf, &l);
-        small_ints.encode(&mut w);
-        small_floats.encode(&mut w);
-        small_bools.encode(&mut w);
+        w.i64_slice(&small_ints);
+        w.f64_slice(&small_floats);
+        w.bool_slice(&small_bools);
         assert!(w.finish_sent().is_ok());
     }
     assert!(small_buf.is_inline());
 
     let mut r = Reader::new(&small_buf, &l);
-    assert_eq!(Vec::<i64>::decode(&mut r), Ok(small_ints));
-    let got_floats = Vec::<f64>::decode(&mut r).unwrap();
+    assert_eq!(r.i64_vec(), Ok(small_ints));
+    let got_floats = r.f64_vec().unwrap();
     assert_eq!(got_floats.len(), small_floats.len());
     for (a, b) in got_floats.iter().zip(&small_floats) {
         assert_eq!(a.to_bits(), b.to_bits());
     }
-    assert_eq!(Vec::<bool>::decode(&mut r), Ok(small_bools));
-    assert_eq!(r.finish(), Ok(()));
-
-    // Large lists spill to heap and round-trip identically (including NaN bits and empty lists).
-    let large_ints: Vec<i64> = (-200..200).map(|i| i * 1_000_003).collect();
-    let large_floats: Vec<f64> = (0..100)
-        .map(|i| {
-            if i == 50 {
-                f64::NAN
-            } else {
-                f64::from(i) * 0.25
-            }
-        })
-        .collect();
-    let large_bools: Vec<bool> = (0..400).map(|i| i % 3 == 0).collect();
-
-    let mut big_buf = EncodeBuf::new();
-    {
-        let mut w = Writer::new(&mut big_buf, &l);
-        Vec::<i64>::new().encode(&mut w);
-        large_ints.encode(&mut w);
-        large_floats.encode(&mut w);
-        large_bools.encode(&mut w);
-        assert!(w.finish_sent().is_ok());
-    }
-    assert!(!big_buf.is_inline());
-
-    let mut r = Reader::new(&big_buf, &l);
-    assert_eq!(Vec::<i64>::decode(&mut r), Ok(vec![]));
-    assert_eq!(Vec::<i64>::decode(&mut r), Ok(large_ints));
-    let got_large_floats = Vec::<f64>::decode(&mut r).unwrap();
-    assert_eq!(got_large_floats.len(), large_floats.len());
-    for (a, b) in got_large_floats.iter().zip(&large_floats) {
-        assert_eq!(a.to_bits(), b.to_bits());
-    }
-    assert_eq!(Vec::<bool>::decode(&mut r), Ok(large_bools));
+    assert_eq!(r.bool_vec(), Ok(small_bools));
     assert_eq!(r.finish(), Ok(()));
 
     // Error paths: invalid bool byte and truncated payload / huge count.

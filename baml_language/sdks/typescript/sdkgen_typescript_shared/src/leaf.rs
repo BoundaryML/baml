@@ -509,6 +509,39 @@ pub(crate) fn render_index_ts_with(
             "import {{ _currentTraceContext, _currentTraceContextAsync }} from \"{runtime_package}\";"
         );
     }
+    if native.is_some() {
+        let b3_syms = [
+            ("BamlRef", "_BamlRef", false),
+            ("BamlWeakRef", "_BamlWeakRef", true),
+            ("REF_HANDLE_TOKEN", "_REF_HANDLE_TOKEN", false),
+            ("REF_ALLOC_TOKEN", "_REF_ALLOC_TOKEN", false),
+            ("ListRef", "_ListRef", true),
+            ("MapRef", "_MapRef", true),
+            ("BytesRef", "_BytesRef", true),
+            ("StringRef", "_StringRef", true),
+            ("BigIntRef", "_BigIntRef", true),
+            ("TupleRef", "_TupleRef", true),
+            ("FutureRef", "_FutureRef", true),
+        ];
+        let used: Vec<String> = b3_syms
+            .iter()
+            .filter(|(_, alias, _)| body_str.contains(alias))
+            .map(|(orig, alias, is_type)| {
+                if *is_type {
+                    format!("type {orig} as {alias}")
+                } else {
+                    format!("{orig} as {alias}")
+                }
+            })
+            .collect();
+        if !used.is_empty() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"{runtime_package}\";",
+                used.join(", ")
+            );
+        }
+    }
     if !body_str.is_empty() {
         if !out.is_empty() {
             out.push('\n');
@@ -873,6 +906,118 @@ fn render_class_ts(
     render_views_ts(out, c, ctx, state, native);
 
     out.push_str("}\n");
+
+    // Bridge3 companion `FooRef` handle class for every concrete non-generic `Fields` class.
+    if native.is_some()
+        && !is_generic
+        && c.crossing == baml_sdkgen_types::ClassCrossing::Fields
+        && runtime_owned_reexport_name(c).is_none()
+    {
+        render_class_ref_ts(out, c, ctx, state, native);
+    }
+}
+
+fn render_class_ref_ts(
+    out: &mut String,
+    c: &TypeScriptClass,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    let ref_name = format!("{}Ref", c.name);
+    let qn = baml_sdkgen_types::describe_name(&c.source);
+    let _ = writeln!(out, "\nexport class {ref_name} extends _BamlRef {{");
+    let _ = writeln!(
+        out,
+        "  static override $bamlQn = {};",
+        crate::ts_string(&qn)
+    );
+
+    // Constructor accepting mixed native/ref fields (plus internal handle token overload).
+    let mut mixed_props: Vec<(&str, &str, bool, TranslatedType, TranslatedType)> = Vec::new();
+    for p in &c.properties {
+        let m = crate::translate_ty::translate_mixed_ty(&p.ty, ctx);
+        let r = crate::translate_ty::translate_ref_ty(&p.ty, ctx);
+        state.merge(&m);
+        state.merge(&r);
+        mixed_props.push((p.name.as_str(), p.name.as_str(), p.nullable, m, r));
+    }
+    if mixed_props.is_empty() {
+        out.push_str("  constructor(init?: {});\n");
+    } else {
+        out.push_str("  constructor(init: {\n");
+        for (name, _, nullable, m, _) in &mixed_props {
+            let marker = if *nullable { "?" } else { "" };
+            let _ = writeln!(out, "    {name}{marker}: {};", m.expr);
+        }
+        out.push_str("  });\n");
+    }
+    out.push_str("  /** @internal */\n");
+    out.push_str(
+        "  constructor(token: typeof _REF_HANDLE_TOKEN, st: any, hid: bigint, typeKey: string);\n",
+    );
+    out.push_str("  constructor(initOrToken?: any, st?: any, hid?: bigint, typeKey?: string) {\n");
+    out.push_str("    if (initOrToken === _REF_HANDLE_TOKEN) {\n");
+    out.push_str("      super(_REF_HANDLE_TOKEN, st, hid, typeKey);\n");
+    out.push_str("    } else {\n");
+    out.push_str("      super(_REF_ALLOC_TOKEN, new.target, initOrToken ?? {});\n");
+    out.push_str("    }\n");
+    out.push_str("  }\n");
+
+    let _ = writeln!(
+        out,
+        "  static fromValue(value: {}): {ref_name} {{\n    return new {ref_name}(value as any);\n  }}",
+        c.name
+    );
+    let _ = writeln!(
+        out,
+        "  override snapshot(): {} {{\n    return super.snapshot() as {};\n  }}",
+        c.name, c.name
+    );
+    let _ = writeln!(
+        out,
+        "  override downgrade(): _BamlWeakRef<{ref_name}> {{\n    return super.downgrade() as _BamlWeakRef<{ref_name}>;\n  }}"
+    );
+
+    let occupied: BTreeSet<&str> = c
+        .static_methods
+        .iter()
+        .chain(&c.instance_methods)
+        .map(|m| m.name.as_str())
+        .chain([
+            "snapshot",
+            "downgrade",
+            "release",
+            "repr",
+            "equals",
+            "toString",
+            "fromValue",
+        ])
+        .collect();
+    for (name, wire, _, m, r) in &mixed_props {
+        if occupied.contains(name) {
+            continue;
+        }
+        let wire_lit = crate::ts_string(wire);
+        let _ = writeln!(
+            out,
+            "  get {name}(): {} {{\n    return this._fieldGet({wire_lit}) as {};\n  }}",
+            r.expr, r.expr
+        );
+        let _ = writeln!(
+            out,
+            "  set {name}(value: {}) {{\n    this._fieldSet({wire_lit}, value);\n  }}",
+            m.expr
+        );
+    }
+
+    for m in &c.static_methods {
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
+    }
+    for m in &c.instance_methods {
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
+    }
+    out.push_str("}\n");
 }
 
 /// A class the engine keeps for itself (`reflect.Package`, …): an instance
@@ -939,6 +1084,7 @@ fn binding_surface<'a>(
     m: &'a TypeScriptMethodBinding,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    use_bridge3: bool,
 ) -> (
     Vec<&'a str>,
     Vec<TranslatedType>,
@@ -956,18 +1102,30 @@ fn binding_surface<'a>(
         .required_args
         .iter()
         .map(|arg| {
-            let tt = translate_ty(&arg.ty, ctx);
+            let tt = if use_bridge3 {
+                crate::translate_ty::translate_mixed_ty(&arg.ty, ctx)
+            } else {
+                translate_ty(&arg.ty, ctx)
+            };
             state.merge(&tt);
             tt
         })
         .collect();
     tys.extend(m.optional_args.iter().map(|arg| {
-        let tt = translate_ty(&arg.ty, ctx);
+        let tt = if use_bridge3 {
+            crate::translate_ty::translate_mixed_ty(&arg.ty, ctx)
+        } else {
+            translate_ty(&arg.ty, ctx)
+        };
         state.merge(&tt);
         tt
     }));
 
-    let ret = crate::translate_ty::translate_return_ty(&m.return_ty, ctx);
+    let ret = if use_bridge3 {
+        crate::translate_ty::translate_ref_ty(&m.return_ty, ctx)
+    } else {
+        crate::translate_ty::translate_return_ty(&m.return_ty, ctx)
+    };
     state.merge(&ret);
 
     let defaults = vec![None; m.required_args.len()]
@@ -987,7 +1145,8 @@ fn method_sig(
     ctx: &TranslateCtx,
     state: &mut RenderState,
 ) -> String {
-    let (names, tys, defaults, ret) = binding_surface(m, ctx, state);
+    let use_bridge3 = native && class_generics.is_empty() && m.generic_params.is_empty();
+    let (names, tys, defaults, ret) = binding_surface(m, ctx, state, use_bridge3);
     let is_async = m.mode == SyncAsync::Async;
     let sig_generics = method_sig_generics(m, class_generics);
     let type_binding_params: &[String] = match m.kind {
@@ -1276,6 +1435,7 @@ fn render_function_ts(
     native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, f.docstring.as_deref(), &f.raises_names);
+    let use_bridge3 = native.is_some() && f.generic_params.is_empty();
     let (tys, ret) = match &f.projection {
         Some(projection) => translate_projected_signature(projection, ctx, state),
         None => {
@@ -1283,12 +1443,20 @@ fn render_function_ts(
                 .arg_tys
                 .iter()
                 .map(|t| {
-                    let tt = translate_ty(t, ctx);
+                    let tt = if use_bridge3 {
+                        crate::translate_ty::translate_mixed_ty(t, ctx)
+                    } else {
+                        translate_ty(t, ctx)
+                    };
                     state.merge(&tt);
                     tt
                 })
                 .collect();
-            let ret = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
+            let ret = if use_bridge3 {
+                crate::translate_ty::translate_ref_ty(&f.return_ty, ctx)
+            } else {
+                crate::translate_ty::translate_return_ty(&f.return_ty, ctx)
+            };
             state.merge(&ret);
             (tys, ret)
         }

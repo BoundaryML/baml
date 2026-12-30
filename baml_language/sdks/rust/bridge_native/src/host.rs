@@ -512,15 +512,26 @@ impl<T: ?Sized + Send + Sync> std::fmt::Display for HostCallable<T> {
 const HOST_CALLABLE: &str = "baml.errors.HostCallable";
 
 impl HostCallable {
-    /// The typed form of its five fields (tag 10's id already read).
-    fn read_fields(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let message = r.string()?;
-        let class_name = r.string()?;
-        let _language = r.string()?;
-        if r.bool()? {
-            let _traceback = r.string()?;
+    fn read_from_handle(handle: super::handles::ObjectHandle) -> Result<Self, DecodeError> {
+        let bytes = handle
+            .instance_fields_bytes(u32::MAX)
+            .map_err(|e| DecodeError::WrongType {
+                expected: "baml.errors.HostCallable",
+                got: Box::leak(e.to_string().into_boxed_str()),
+            })?;
+        let mut r = Reader::new(&bytes, handle.linked());
+        let count = r.count()?;
+        if count < 5 {
+            return Err(DecodeError::WrongType {
+                expected: "5 HostCallable fields",
+                got: "fewer fields",
+            });
         }
-        let value = HostValue::decode(r)?;
+        let message = String::decode(&mut r)?;
+        let class_name = String::decode(&mut r)?;
+        let _language = String::decode(&mut r)?;
+        let _traceback = Option::<String>::decode(&mut r)?;
+        let value = HostValue::decode(&mut r)?;
         Ok(Self {
             message,
             class_name,
@@ -530,30 +541,44 @@ impl HostCallable {
     }
 
     fn write_fields(w: &mut Writer<'_>, message: &str, class_name: &str, value: &HostValue) {
-        w.str(message);
-        w.str(class_name);
-        w.str("rust");
-        w.bool(false);
+        w.count(5);
+        w.slot_string(message);
+        w.slot_string(class_name);
+        w.slot_string("rust");
+        w.slot_null();
         value.send(w);
     }
 }
 
 impl Decode for HostCallable {
     fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::read_fields(r)
+        Self::from_dynamic(r)?.ok_or(DecodeError::WrongType {
+            expected: "baml.errors.HostCallable",
+            got: "another value",
+        })
     }
 }
 
 impl FromDynamic for HostCallable {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        if r.u8()? != tag::INSTANCE {
+        if r.u8()? != tag::REF_HANDLE {
             return Ok(None);
         }
-        let id = r.u32()?;
-        if r.type_name(id) != Some(HOST_CALLABLE) {
+        let id_pos = r.position();
+        let id = r.u64()?;
+        let kind = r.u8()?;
+        let type_id = r.u32()?;
+        if kind != super::handles::handle_kind::INSTANCE
+            || r.type_name(type_id) != Some(HOST_CALLABLE)
+        {
             return Ok(None);
         }
-        Self::read_fields(r).map(Some)
+        let handle = r.adopt_handle(id_pos, id)?;
+        Self::read_from_handle(super::handles::ObjectHandle::from_parts(
+            handle,
+            r.linked_arc(),
+        ))
+        .map(Some)
     }
 }
 
@@ -681,10 +706,6 @@ impl Reply {
         })
     }
 
-    /// A `baml.panics` class with one field, `message`: tag 10 when the
-    /// library lists the class, else `None` for `SdkPanic` (the library
-    /// takes a tag 13 panic only in the forms it reports itself) and the
-    /// tag 13 form for `Cancelled`.
     fn panic_bytes(
         class: &str,
         message: &str,
@@ -692,20 +713,11 @@ impl Reply {
     ) -> Option<super::wire::EncodeBuf> {
         let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
-        if let Some(id) = linked.type_id_by_name(class) {
-            w.u8(tag::INSTANCE);
-            w.u32(id);
-            w.str(message);
-        } else if class == CANCELLED_CLASS {
-            w.u8(tag::UNLISTED_INSTANCE);
-            w.str(class);
-            w.count(1);
-            w.str("message");
-            w.u8(tag::STRING);
-            w.str(message);
-        } else {
-            return None;
-        }
+        w.u8(tag::PANIC_RECORD);
+        w.str(class);
+        w.count(1);
+        w.str("message");
+        w.slot_string(message);
         let _ = w.finish_sent();
         Some(bytes)
     }
@@ -723,24 +735,19 @@ impl Reply {
     }
 
     /// A panic of the host's own: an instance of
-    /// `baml.panics.HostContractViolation` (or its message, when the
-    /// library does not list the class).
+    /// `baml.panics.HostContractViolation` as a flat `PANIC_RECORD`.
     fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
         let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
-        match linked.type_id_by_name("baml.panics.HostContractViolation") {
-            Some(id) => {
-                w.u8(tag::INSTANCE);
-                w.u32(id);
-                w.str(message);
-                w.bool(false);
-                w.bool(false);
-            }
-            None => {
-                w.u8(tag::STRING);
-                w.str(message);
-            }
-        }
+        w.u8(tag::PANIC_RECORD);
+        w.str("baml.panics.HostContractViolation");
+        w.count(3);
+        w.str("message");
+        w.slot_string(message);
+        w.str("class_name");
+        w.slot_null();
+        w.str("language");
+        w.slot_null();
         let sent = w.finish_sent().unwrap_or_else(|(_, sent)| sent);
         Self {
             status: REPLY_PANIC,
@@ -946,6 +953,11 @@ impl Drop for CatchPanic {
 /// When `has_cancel` is `true`, parking is bounded to a short poll interval so
 /// external cancel-token firing is observed promptly even when `deadline` is
 /// `None`.
+pub(crate) fn block_on_simple<F: Future>(future: F) -> F::Output {
+    block_on_cancellable(future, None, false, || false)
+        .expect("non-cancellable future always completes")
+}
+
 pub(crate) fn block_on_cancellable<F: Future>(
     future: F,
     deadline: Option<Instant>,
@@ -1043,7 +1055,7 @@ pub trait HostCallback<Args, Ret, Marker>: Send + Sync + 'static {
         let owner = w.generation();
         let id = register(self.erase(), w.linked_arc(), owner);
         w.sent.host_fns.push(id);
-        w.u8(1);
+        w.u8(tag::HOST_FN);
         w.u64(id);
     }
 }

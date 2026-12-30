@@ -56,13 +56,101 @@ type hostCallThrow struct {
 func (*hostCallThrow) Error() string { return "BAML value thrown by a host callable" }
 
 // bamlErrorCarrier is implemented by BamlError and every error type that
-// embeds it.
+// embeds or wraps it.
 type bamlErrorCarrier interface {
 	error
 	bamlError() *BamlError
 }
 
 func (failure *BamlError) bamlError() *BamlError { return failure }
+
+// ThrownError wraps a typed BAML thrown value (for example a live *InvalidAgeRef
+// handle in Bridge3) while preserving full *BamlError compatibility via Unwrap
+// and callback error forwarding.
+type ThrownError[T any] struct {
+	Baml  *BamlError
+	Value T
+}
+
+func (e *ThrownError[T]) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	if e.Baml != nil {
+		return e.Baml.Error()
+	}
+	return fmt.Sprintf("BAML error: %v", e.Value)
+}
+
+func (e *ThrownError[T]) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Baml
+}
+
+func (e *ThrownError[T]) bamlError() *BamlError {
+	if e == nil {
+		return nil
+	}
+	return e.Baml
+}
+
+// Sentinel errors returned via *HandleError.Unwrap() for Bridge3 C ABI handle
+// operations.
+var (
+	ErrStaleHandle      = errors.New("BAML handle is stale or already released")
+	ErrIndexOutOfBounds = errors.New("BAML index out of bounds")
+	ErrKeyNotFound      = errors.New("BAML map key not found")
+	ErrCycle            = errors.New("BAML cyclic object graph cannot be snapshotted")
+	ErrTypeMismatch     = errors.New("BAML type mismatch")
+	ErrFieldNotFound    = errors.New("BAML field not found")
+	ErrInvalidOperation = errors.New("BAML invalid handle operation")
+	ErrRuntimeShutdown  = errors.New("BAML runtime is not initialized or has shut down")
+	ErrInvalidArgument  = errors.New("BAML invalid ABI argument")
+	ErrInternal         = errors.New("BAML internal runtime error")
+)
+
+// HandleError is returned when a Bridge3 C ABI handle operation fails. Use
+// errors.Is(err, ErrStaleHandle) etc. to match specific failure categories.
+type HandleError struct {
+	Op       string
+	Code     int32
+	Kind     string
+	Message  string
+	Expected string
+	Actual   string
+	Sentinel error
+}
+
+func (e *HandleError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("BAML %s: %s", e.Op, e.Message)
+	}
+	if e.Sentinel != nil {
+		return fmt.Sprintf("BAML %s: %v (code %d)", e.Op, e.Sentinel, e.Code)
+	}
+	return fmt.Sprintf("BAML %s failed with code %d", e.Op, e.Code)
+}
+
+func (e *HandleError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Sentinel
+}
+
+// AbiInfo summarizes the loaded native BAML library's ABI version and
+// capabilities.
+type AbiInfo struct {
+	Format          int      `json:"format"`
+	Handles         bool     `json:"handles"`
+	InterfaceDigest string   `json:"interface_digest"`
+	Capabilities    []string `json:"capabilities"`
+}
 
 // nestingCapError is a value nested past an encoder's own recursion cap. The
 // caps bound the encoders' recursion, not what crosses. They sit far past the

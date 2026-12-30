@@ -699,6 +699,25 @@ impl BridgeBuildArgs {
         for (generator, output_dir) in generators.iter().zip(destinations.iter().cloned()) {
             reporter.spin("Generating", &generator.name);
 
+            let collision_target = match generator.output_type {
+                OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
+                    baml_sdkgen_types::RefCollisionTarget::Python
+                }
+                OutputType::TypescriptNode => baml_sdkgen_types::RefCollisionTarget::TypeScript,
+                OutputType::Rust => baml_sdkgen_types::RefCollisionTarget::Rust,
+                OutputType::Go => baml_sdkgen_types::RefCollisionTarget::Go,
+            };
+            if let Err(collisions) = baml_sdkgen_types::validate_ref_collisions(
+                &pool,
+                collision_target,
+                generator.naming_convention,
+            ) {
+                anyhow::bail!(
+                    "{}",
+                    baml_sdkgen_types::format_ref_collisions(collision_target, &collisions)
+                );
+            }
+
             let mut identifier_renames = Vec::new();
             let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
@@ -2560,8 +2579,8 @@ client_mode = "async"
         assert!(!ts.contains("Greet_sync"), "{ts}");
 
         let rs = fs::read_to_string(project.path().join("rs/baml_sdk/src/lib.rs")).unwrap();
-        assert!(rs.contains("pub fn greet("), "{rs}");
-        assert!(rs.contains("pub fn greet_with_options("), "{rs}");
+        assert!(rs.contains("pub fn greet<"), "{rs}");
+        assert!(rs.contains("pub fn greet_with_options<"), "{rs}");
         assert!(!rs.contains("pub async fn greet"), "{rs}");
         assert!(!rs.contains("greet_sync"), "{rs}");
     }

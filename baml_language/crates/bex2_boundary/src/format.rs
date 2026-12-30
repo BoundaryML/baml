@@ -1,95 +1,84 @@
-//! Byte-format primitives shared by the encoder and the decoder.
+//! Flat, non-recursive wire-format primitives (Format v7) shared by the
+//! encoder, decoder, and scanner.
 //!
-//! The format itself is specified in the crate README. All
-//! integers are little-endian. This module holds only the constants, the
-//! bounds-checked [`Reader`] and the [`Writer`] helpers.
+//! Every value crossing the boundary in either direction is a single flat
+//! `Slot` tagged by [`slot_tag`]: scalars/leaves inline, and every composite
+//! heap object (`Instance`, `List`, `Map`, `Tuple`, `Opaque`, `Function`,
+//! `Future`) — plus `String`, `Bytes`, and `BigInt` on output — as a live heap
+//! handle. There are no nested/recursive value trees on the wire.
+//!
+//! All integers are little-endian.
 
-/// Maximum nesting depth of a value in either direction.
-pub const MAX_DEPTH: usize = 256;
-
-/// Dynamic (self-describing) value tags.
-pub mod dyn_tag {
+/// Unified flat wire slot tags (Format v7, strictly non-recursive).
+pub mod slot_tag {
+    /// Null value (0 payload bytes).
     pub const NULL: u8 = 0;
+    /// Boolean: `u8` (0 or 1).
     pub const BOOL: u8 = 1;
+    /// Signed 64-bit integer: `i64` LE.
     pub const INT: u8 = 2;
+    /// IEEE-754 float: `f64` LE.
     pub const FLOAT: u8 = 3;
+    /// Flat UTF-8 string leaf: `u32` len + bytes.
+    /// Host -> Lib: accepted for string/literal/unknown inputs and map keys.
+    /// Lib -> Host: used for map keys and plain panic messages (normal string
+    /// values return [`REF_HANDLE`] with [`super::handle_kind::STRING`]).
     pub const STRING: u8 = 4;
+    /// Flat raw bytes leaf: `u32` len + bytes.
+    /// Host -> Lib only (Lib -> Host returns [`REF_HANDLE`] with [`super::handle_kind::BYTES`]).
     pub const BYTES: u8 = 5;
+    /// Flat arbitrary-precision integer leaf: `u8` negative + `u32` len + LE magnitude bytes.
+    /// Host -> Lib only (Lib -> Host returns [`REF_HANDLE`] with [`super::handle_kind::BIGINT`]).
     pub const BIGINT: u8 = 6;
-    pub const LIST: u8 = 7;
-    pub const MAP: u8 = 8;
-    pub const TUPLE: u8 = 9;
-    /// An instance of a class listed in the export table: `u32` type id, then the typed fields.
-    pub const INSTANCE: u8 = 10;
-    /// A variant of an enum listed in the export table: `u32` type id, `u32` variant index.
-    pub const ENUM: u8 = 11;
-    /// A value that crosses as a handle (function, future, opaque object):
-    /// `u64` handle, then a `u8` kind (see [`super::handle_kind`]).
-    pub const HANDLE: u8 = 12;
-    /// An instance of a class not listed in the export table: class name, then
-    /// `u32` field count and `(field name, dynamic value)` pairs.
-    pub const UNLISTED_INSTANCE: u8 = 13;
-    /// A variant of an enum not listed in the export table: enum name, variant name.
-    pub const UNLISTED_ENUM: u8 = 14;
-    /// Host to library only: a host function, `u64` host function id.
-    pub const HOST_FUNCTION: u8 = 15;
-    /// Host → library, only where the declared type is a union: `u32` member
-    /// index (as `describe` lists the members), then the value in that
-    /// member's typed form. Lets a host that knows the member say so.
-    pub const MEMBER: u8 = 16;
-    /// A host value, both directions: `u64` token the host chose. Also the
-    /// typed form wherever the declared type is `baml.host.Value`.
-    pub const HOST_VALUE: u8 = 17;
-    /// A `reflect.Type` value, both directions: its description (`len`, then
-    /// UTF-8 JSON in the form `describe` writes types and
-    /// `baml_lib_instantiate` reads them). Also the typed form's content
-    /// wherever the declared type is `type` (there without the tag).
-    pub const TYPE: u8 = 18;
+    /// Listed enum variant: `u32` type_id + `u32` variant_idx.
+    pub const ENUM: u8 = 7;
+    /// Unlisted enum variant: `str` enum_name + `str` variant_name.
+    pub const UNLISTED_ENUM: u8 = 8;
+    /// Host -> Lib live heap handle: `u64` handle_id.
+    pub const HANDLE: u8 = 9;
+    /// Lib -> Host live heap handle: `u64` handle_id + `u8` handle_kind + `u32` type_id
+    /// (`u32::MAX` for unnamed handles: list/map/bytes/string/bigint/tuple/fn/future).
+    pub const REF_HANDLE: u8 = 10;
+    /// Host -> Lib host function id: `u64` host_fn_id.
+    pub const HOST_FUNCTION: u8 = 11;
+    /// Host value token (both directions): `u64` token.
+    pub const HOST_VALUE: u8 = 12;
+    /// Reflected type descriptor (both directions): `u32` len + UTF-8 JSON.
+    pub const TYPE: u8 = 13;
+    /// Host -> Lib omitted default parameter (export calls only): 0 payload bytes.
+    pub const OMITTED: u8 = 14;
+    /// Flat panic record (no handles, non-recursive):
+    /// `str` class_name + `u32` field_count + (`str` field_name + flat leaf slot)*.
+    pub const PANIC_RECORD: u8 = 15;
 }
 
-/// What a dynamic handle (tag 12) names.
+/// What a [`slot_tag::REF_HANDLE`] names.
 pub mod handle_kind {
     pub const FUNCTION: u8 = 0;
     pub const FUTURE: u8 = 1;
+    /// Opaque `rust class` object.
     pub const OBJECT: u8 = 2;
+    /// Concrete BAML `class` instance.
+    pub const INSTANCE: u8 = 3;
+    pub const LIST: u8 = 4;
+    pub const MAP: u8 = 5;
+    pub const BYTES: u8 = 6;
+    /// `StringObject`, `SmallStringObject`, or `StringSliceObject`.
+    pub const STRING: u8 = 7;
+    pub const BIGINT: u8 = 8;
+    pub const TUPLE: u8 = 9;
 }
 
-/// `u8` before a function-typed argument: a handle the host got from the library.
-pub const FUNCTION_ARG_HANDLE: u8 = 0;
-/// `u8` before a function-typed argument: a host function id.
-pub const FUNCTION_ARG_HOST: u8 = 1;
-
-/// Presence byte before each top-level argument.
-pub const ARG_OMITTED: u8 = 0;
-/// Presence byte before each top-level argument.
-pub const ARG_PRESENT: u8 = 1;
-
-/// Bounds-checked reader over untrusted bytes. Every read checks the length
-/// first; nothing here allocates more than the bytes it has already checked.
+/// Bounds-checked reader over untrusted flat wire bytes. Every read checks the
+/// remaining length first; nothing here allocates more than the bytes checked.
 pub struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
-    /// Remaining number of values the input may still produce. Values that
-    /// take at least one byte are bounded by the input length anyway; this
-    /// bounds the zero-byte ones (`null`, literals, empty classes and tuples).
-    budget: usize,
-    /// Elements the decoder may still reserve ahead of reading them, shared by
-    /// every container of the input (one per input byte). A container that
-    /// claims more grows as its elements are actually read.
-    reserve_left: usize,
 }
 
 impl<'a> Reader<'a> {
-    /// Number of values a zero-byte encoding may add beyond one per input byte.
-    const EXTRA_BUDGET: usize = 1 << 16;
-
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            pos: 0,
-            budget: bytes.len().saturating_add(Self::EXTRA_BUDGET),
-            reserve_left: bytes.len(),
-        }
+        Self { bytes, pos: 0 }
     }
 
     pub fn remaining(&self) -> usize {
@@ -98,29 +87,6 @@ impl<'a> Reader<'a> {
 
     pub fn position(&self) -> usize {
         self.pos
-    }
-
-    /// Charges one value against the budget.
-    pub fn charge(&mut self) -> Result<(), String> {
-        if self.budget == 0 {
-            return Err("too many values in the input".to_string());
-        }
-        self.budget -= 1;
-        Ok(())
-    }
-
-    /// Checks that `count` more values may follow, and returns a capacity that
-    /// is safe to pre-allocate for them (taken from the shared reserve budget).
-    pub fn check_count(&mut self, count: usize) -> Result<usize, String> {
-        if count > self.budget {
-            return Err(format!(
-                "length {count} is larger than the input can hold (at offset {})",
-                self.pos
-            ));
-        }
-        let cap = count.min(self.remaining()).min(self.reserve_left);
-        self.reserve_left -= cap;
-        Ok(cap)
     }
 
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
@@ -140,7 +106,6 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
 
-    /// The next byte, without consuming it.
     pub fn peek_u8(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -176,18 +141,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Reads an optional's presence byte (0 absent, 1 present).
-    pub fn present(&mut self) -> Result<bool, String> {
-        match self.u8()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            other => Err(format!(
-                "invalid presence byte {other} for an optional at offset {} (expected 0 or 1)",
-                self.pos - 1
-            )),
-        }
-    }
-
     /// Reads a `u32` length, then that many bytes.
     pub fn blob(&mut self) -> Result<&'a [u8], String> {
         let len = self.u32()? as usize;
@@ -201,11 +154,18 @@ impl<'a> Reader<'a> {
         std::str::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in string at offset {at}"))
     }
 
-    /// Reads a `u32` element count and checks it against the input.
-    pub fn count(&mut self) -> Result<(usize, usize), String> {
+    /// Reads a `u32` count of slots and verifies at least 1 byte per slot remains
+    /// (every flat slot is at least 1 tag byte).
+    pub fn slot_count(&mut self) -> Result<usize, String> {
         let n = self.u32()? as usize;
-        let cap = self.check_count(n)?;
-        Ok((n, cap))
+        if n > self.remaining() {
+            return Err(format!(
+                "count {n} exceeds remaining {} bytes at offset {}",
+                self.remaining(),
+                self.pos
+            ));
+        }
+        Ok(n)
     }
 
     /// Reads a bigint as `(negative, little-endian magnitude limbs)`.
@@ -269,16 +229,10 @@ mod tests {
         assert!(r.u32().is_err());
         let mut r = Reader::new(&[7]);
         assert!(r.bool().is_err());
-        // A length larger than the input never allocates.
         let mut r = Reader::new(&[0xff, 0xff, 0xff, 0xff]);
         assert!(r.blob().is_err());
         let mut r = Reader::new(&[0xff, 0xff, 0xff, 0x7f]);
-        assert!(r.count().is_err());
-        // Nested containers share one reserve budget: the total stays below the input size.
-        let input = [0u8; 64];
-        let mut r = Reader::new(&input);
-        let total: usize = (0..20).map(|_| r.check_count(60).unwrap()).sum();
-        assert!(total <= input.len(), "reserved {total}");
+        assert!(r.slot_count().is_err());
         let mut r = Reader::new(&[2, 0, 0, 0, 0xc3, 0x28]);
         assert!(r.str().is_err());
     }

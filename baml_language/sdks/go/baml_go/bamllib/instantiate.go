@@ -79,7 +79,7 @@ func (p *Program) instantiate(fn uint32, typeArgs []byte) (*derived, error) {
 	d := &derived{
 		id:      id,
 		desc:    desc,
-		discard: p.makeDiscard(desc.Returns, desc.Throws, false),
+		discard: p.discardResult,
 	}
 	if l.insts.m == nil {
 		l.insts.m = map[string]*derived{}

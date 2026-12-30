@@ -17,7 +17,7 @@ use super::{
     library::Linked,
 };
 
-/// Tags of the self-describing form.
+/// Flat Format v7 wire slot tags (strictly non-recursive).
 pub mod tag {
     pub const NULL: u8 = 0;
     pub const BOOL: u8 = 1;
@@ -26,17 +26,15 @@ pub mod tag {
     pub const STRING: u8 = 4;
     pub const BYTES: u8 = 5;
     pub const BIGINT: u8 = 6;
-    pub const LIST: u8 = 7;
-    pub const MAP: u8 = 8;
-    pub const TUPLE: u8 = 9;
-    pub const INSTANCE: u8 = 10;
-    pub const ENUM: u8 = 11;
-    pub const HANDLE: u8 = 12;
-    pub const UNLISTED_INSTANCE: u8 = 13;
-    pub const UNLISTED_ENUM: u8 = 14;
-    pub const HOST_FN: u8 = 15;
-    pub const MEMBER: u8 = 16;
-    pub const HOST_VALUE: u8 = 17;
+    pub const ENUM: u8 = 7;
+    pub const UNLISTED_ENUM: u8 = 8;
+    pub const HANDLE: u8 = 9;
+    pub const REF_HANDLE: u8 = 10;
+    pub const HOST_FN: u8 = 11;
+    pub const HOST_VALUE: u8 = 12;
+    pub const TYPE: u8 = 13;
+    pub const OMITTED: u8 = 14;
+    pub const PANIC_RECORD: u8 = 15;
 }
 
 /// Inline capacity of [`EncodeBuf`] before spilling to a heap `Vec<u8>`.
@@ -113,11 +111,6 @@ impl EncodeBuf {
             Self::Inline { len, .. } => *len = 0,
             Self::Heap(vec) => vec.clear(),
         }
-    }
-
-    #[inline]
-    pub(crate) fn get(&self, index: usize) -> Option<&u8> {
-        self.as_slice().get(index)
     }
 
     #[inline]
@@ -364,16 +357,6 @@ impl<'a> Writer<'a> {
         self.buf.len()
     }
 
-    /// The byte at `at`, if written.
-    pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
-        self.buf.get(at).copied()
-    }
-
-    /// Replaces `remove` bytes at `at` with `bytes`.
-    pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
-        self.buf.splice(at, remove, bytes);
-    }
-
     #[inline]
     pub fn bool(&mut self, v: bool) {
         self.buf.push(u8::from(v));
@@ -492,16 +475,123 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The presence byte of a passed argument.
+    /// Writes a flat `NULL` slot.
     #[inline]
-    pub fn present(&mut self) {
-        self.buf.push(1);
+    pub fn slot_null(&mut self) {
+        self.buf.push(tag::NULL);
     }
 
-    /// The presence byte of an omitted argument (the function uses its default).
+    /// Writes a flat `OMITTED` slot (default parameter in export calls).
+    #[inline]
+    pub fn slot_omitted(&mut self) {
+        self.buf.push(tag::OMITTED);
+    }
+
+    /// Writes a flat `BOOL` slot.
+    #[inline]
+    pub fn slot_bool(&mut self, v: bool) {
+        self.buf.push(tag::BOOL);
+        self.bool(v);
+    }
+
+    /// Writes a flat `INT` slot.
+    #[inline]
+    pub fn slot_int(&mut self, v: i64) {
+        self.buf.push(tag::INT);
+        self.i64(v);
+    }
+
+    /// Writes a flat `FLOAT` slot.
+    #[inline]
+    pub fn slot_float(&mut self, v: f64) {
+        self.buf.push(tag::FLOAT);
+        self.f64(v);
+    }
+
+    /// Writes a flat `STRING` leaf slot.
+    #[inline]
+    pub fn slot_string(&mut self, s: &str) {
+        self.buf.push(tag::STRING);
+        self.str(s);
+    }
+
+    /// Writes a flat `BYTES` leaf slot.
+    #[inline]
+    pub fn slot_bytes(&mut self, b: &[u8]) {
+        self.buf.push(tag::BYTES);
+        self.bytes(b);
+    }
+
+    /// Writes a flat `BIGINT` leaf slot.
+    #[inline]
+    pub fn slot_bigint(&mut self, v: &BigInt) {
+        self.buf.push(tag::BIGINT);
+        self.bigint(v);
+    }
+
+    /// Writes a flat `ENUM` slot.
+    #[inline]
+    pub fn slot_enum(&mut self, type_id: u32, variant: u32) {
+        self.buf.push(tag::ENUM);
+        self.u32(type_id);
+        self.u32(variant);
+    }
+
+    /// Writes a flat `HANDLE` slot, pinning `handle` until the call completes.
+    #[inline]
+    pub fn slot_handle(&mut self, handle: &Handle) {
+        self.buf.push(tag::HANDLE);
+        self.handle(handle);
+    }
+
+    /// Writes a flat `HANDLE` slot for a freshly allocated temporary handle,
+    /// owning it in `self.sent.pins` so it is released once the call/op returns.
+    #[inline]
+    pub fn slot_temp_handle(&mut self, handle: Handle) {
+        self.buf.push(tag::HANDLE);
+        self.u64(handle.id());
+        self.sent.pins.push(handle);
+    }
+
+    /// Allocates a temporary class instance on `bex2_heap` from flat field slots
+    /// and writes its `HANDLE` slot (released automatically once the call finishes).
+    pub fn alloc_temp_instance(
+        &mut self,
+        type_id: u32,
+        encode_fields: impl FnOnce(&mut Writer<'_>),
+    ) {
+        if !self.enter() {
+            return;
+        }
+        let linked = Arc::clone(self.linked);
+        let res = super::handles::ObjectHandle::alloc(&linked, type_id, encode_fields);
+        self.leave();
+        match res {
+            Ok(h) => self.slot_temp_handle(h.into_handle()),
+            Err(e) => self.refuse(e.to_string()),
+        }
+    }
+
+    /// Allocates a temporary typed container (`list`, `map`, `tuple`, generic class)
+    /// on `bex2_heap` from flat slots and writes its `HANDLE` slot (released
+    /// automatically once the call finishes).
+    pub fn alloc_temp_typed(&mut self, type_json: &str, encode_body: impl FnOnce(&mut Writer<'_>)) {
+        if !self.enter() {
+            return;
+        }
+        let linked = Arc::clone(self.linked);
+        let res = super::handles::ObjectHandle::alloc_typed(&linked, type_json, encode_body);
+        self.leave();
+        match res {
+            Ok(h) => self.slot_temp_handle(h.into_handle()),
+            Err(e) => self.refuse(e.to_string()),
+        }
+    }
+
+    /// Writes an omitted argument slot (`slot_tag::OMITTED`).
     #[inline]
     pub fn absent(&mut self) {
-        self.buf.push(0);
+        self.buf.push(tag::OMITTED);
     }
 
     /// The library's id of the SDK's type number `index`, for a tag 10 or 11
@@ -531,10 +621,6 @@ impl<'a> Writer<'a> {
     pub(crate) fn linked_arc(&self) -> &'a Arc<Linked> {
         self.linked
     }
-
-    pub(crate) fn record(&mut self, error: EncodeError) {
-        self.fail(error);
-    }
 }
 
 /// Reads result bytes (library → host).
@@ -542,41 +628,21 @@ pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
     linked: &'a Arc<Linked>,
-    /// The declared type of the value being read, where generated code
-    /// cannot know the library's member order (a thrown value).
-    declared: Option<&'a super::value::DescribedTy>,
     /// Handles already read from these bytes by another reader (a thrown
     /// value is read twice): one owner per encoded handle occurrence
     /// (keyed by wire byte offset and handle id), shared between passes.
     handles: Option<&'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>>,
-    /// A presence byte the bytes do not hold, read as present once at this
-    /// position ([`Reader::present_next`]).
-    present_at: Option<usize>,
-    present_armed: bool,
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
+    #[doc(hidden)]
+    pub fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
         Self {
             buf,
             pos: 0,
             linked,
-            declared: None,
             handles: None,
-            present_at: None,
-            present_armed: false,
         }
-    }
-
-    /// The next byte read is a presence byte that says present, though the
-    /// bytes do not hold it: an optional arm of a generic union (`T | string`
-    /// with `T = Option<i64>`) reads its own presence byte, which the union's
-    /// one presence byte stood for. Reading from here again (a `seek` back)
-    /// sees it again.
-    #[doc(hidden)]
-    pub fn present_next(&mut self) {
-        self.present_at = Some(self.pos);
-        self.present_armed = true;
     }
 
     /// Shares the handles read with every reader given the same table.
@@ -586,91 +652,6 @@ impl<'a> Reader<'a> {
     ) -> Self {
         self.handles = Some(handles);
         self
-    }
-
-    pub(crate) fn with_declared(mut self, ty: Option<&'a super::value::DescribedTy>) -> Self {
-        self.declared = ty;
-        self
-    }
-
-    /// Which arm, and which of that arm's own flat members, the library's
-    /// member `index` of the declared union is. `arms` holds each arm's
-    /// members as shapes. The library lists a throws union in its own
-    /// order (not the source's), so the member is matched by type.
-    ///
-    /// A member that reaches a class or enum the library defines
-    /// differently than the SDK is an error, never a value.
-    ///
-    /// `path` is where the union sits inside the declared type: `e` a
-    /// list element, `v` a map value, `tN.` tuple slot N.
-    pub fn member_arm(
-        &self,
-        index: u32,
-        path: &str,
-        arms: &[&[&str]],
-    ) -> Result<Option<(usize, u32)>, DecodeError> {
-        let Some(member) = self.member_at(index, path) else {
-            return Ok(None);
-        };
-        let mut reached = Vec::new();
-        super::check::mentions(member, &mut reached);
-        if let Some(reason) = self.linked.reached_type_error(reached) {
-            return Err(DecodeError::TypeMismatch { reason });
-        }
-        Ok(arms.iter().enumerate().find_map(|(k, shapes)| {
-            shapes.iter().enumerate().find_map(|(j, shape)| {
-                let ty = super::check::parse_ty(shape)?;
-                super::check::same(member, &ty, self.linked)
-                    .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
-            })
-        }))
-    }
-
-    /// The value of the library's member `index` of the declared union at
-    /// `path`, read in that member's typed form (a literal member reads
-    /// nothing and is its value): for a Rust type that keeps a scalar
-    /// member (`("a" | string)[]` is `Vec<String>`).
-    pub fn member_value(
-        &mut self,
-        index: u32,
-        path: &str,
-    ) -> Result<Option<super::Value>, DecodeError> {
-        let Some(member) = self.member_at(index, path) else {
-            return Ok(None);
-        };
-        super::value::decode_typed(self, member).map(Some)
-    }
-
-    /// The declared union member `index` at `path` (see [`member_arm`]).
-    ///
-    /// [`member_arm`]: Self::member_arm
-    fn member_at(&self, index: u32, path: &str) -> Option<&'a super::value::DescribedTy> {
-        use super::value::DescribedTy as D;
-        fn strip(ty: &D) -> &D {
-            match ty {
-                D::Optional(inner) => inner.as_ref(),
-                other => other,
-            }
-        }
-        let mut declared = self.declared?;
-        let mut rest = path;
-        while let Some(c) = rest.chars().next() {
-            rest = &rest[1..];
-            declared = match (c, strip(declared)) {
-                ('e', D::List(inner)) => inner,
-                ('v', D::Map(_, value)) => value,
-                ('t', D::Tuple(items)) => {
-                    let (n, after) = rest.split_once('.')?;
-                    rest = after;
-                    n.parse::<usize>().ok().and_then(|n| items.get(n))?
-                }
-                _ => return None,
-            };
-        }
-        let D::Union(members) = strip(declared) else {
-            return None;
-        };
-        members.get(index as usize)
     }
 
     /// Fails when bytes are left over.
@@ -706,10 +687,6 @@ impl<'a> Reader<'a> {
 
     #[inline]
     pub fn u8(&mut self) -> Result<u8, DecodeError> {
-        if self.present_armed && self.present_at == Some(self.pos) {
-            self.present_armed = false;
-            return Ok(1);
-        }
         let b = *self.buf.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
         Ok(b)
@@ -748,6 +725,16 @@ impl<'a> Reader<'a> {
     pub fn handle(&mut self) -> Result<Handle, DecodeError> {
         let pos = self.pos;
         let id = self.u64()?;
+        self.adopt_handle(pos, id)
+    }
+
+    /// Adopts an already-read handle ID at byte offset `pos`.
+    ///
+    /// Trial decoders read the raw `u64` id, kind, and type_id first and only
+    /// call `adopt_handle` after all checks pass, so a failed trial never
+    /// creates and drops an owning [`Handle`] (which would call `baml_lib_release`).
+    #[doc(hidden)]
+    pub fn adopt_handle(&self, pos: usize, id: u64) -> Result<Handle, DecodeError> {
         if id == 0 {
             return Err(DecodeError::WrongType {
                 expected: "a handle",
@@ -876,7 +863,8 @@ impl<'a> Reader<'a> {
         self.linked
     }
 
-    pub(crate) fn linked_arc(&self) -> Arc<Linked> {
+    #[doc(hidden)]
+    pub fn linked_arc(&self) -> Arc<Linked> {
         Arc::clone(self.linked)
     }
 
@@ -889,8 +877,5 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn seek(&mut self, pos: usize) {
         self.pos = pos.min(self.buf.len());
-        if self.present_at == Some(self.pos) {
-            self.present_armed = true;
-        }
     }
 }

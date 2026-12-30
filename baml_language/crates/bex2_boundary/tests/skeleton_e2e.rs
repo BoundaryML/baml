@@ -96,7 +96,7 @@ fn init_describe_digest_shutdown() {
     let _g = serial();
     {
         let s = Session::start();
-        assert_eq!(s.describe["format"], 5);
+        assert_eq!(s.describe["format"], 6);
         assert!(s.ids.contains_key("AddOne"));
         let mut d = [0u8; 32];
         assert_eq!(unsafe { (s.api.digest)(d.as_mut_ptr(), 32) }, 32);

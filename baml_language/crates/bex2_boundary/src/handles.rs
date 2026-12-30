@@ -21,15 +21,17 @@
 //!   touching the heap;
 //! - the collector's visitor takes the lock, so it never races a writer.
 //!
-//! Handle ids: `tag << 40 | counter << 24 | (index + 1)`, 24 + 16 + 24 bits.
-//! - `tag` is the library's: a mix of the address of this copy of the code
-//!   (two loaded libraries differ) and the number of its successful init. An
+//! Handle ids: `weak_bit << 63 | tag << 40 | counter << 24 | (index + 1)`,
+//! 1 + 23 + 16 + 24 bits.
+//! - `weak_bit` is 0 for strong handles and 1 for weak handles.
+//! - `tag` is the library's (23 bits): a mix of the address of this copy of the
+//!   code (two loaded libraries differ) and the number of its successful init. An
 //!   id from another library, or from before a shutdown and init, matches no
 //!   slot.
 //! - `counter` changes each time a slot is freed, so a stale id is refused,
 //!   never resolved to another object. A slot whose counter would wrap is
 //!   retired instead of reused.
-//! - at most 2^24 - 1 handles are live at once.
+//! - at most 2^24 - 1 strong handles and 2^24 - 1 weak handles are live at once.
 //!
 //! Handles named in accepted bytes: when the library accepts bytes it reads
 //! later (an async call's arguments, a host reply), it pins the slot of every
@@ -136,8 +138,30 @@ impl Slot {
     }
 }
 
+/// Result of attempting to upgrade a weak handle on a live worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeResult {
+    /// The weak handle id is unknown, invalid, or already released.
+    Unknown,
+    /// The weak handle is valid, but its target object was already collected by GC.
+    Collected,
+    /// The target object is still alive; upgraded to strong handle id (retaining
+    /// any existing strong handle via `by_addr` to preserve 1:1 identity).
+    Live(u64),
+}
+
+struct WeakSlot {
+    value: Value,
+    origin: Origin,
+    counter: u16,
+    used: bool,
+}
+
 const INDEX_BITS: u32 = 24;
 const COUNTER_BITS: u32 = 16;
+const TAG_BITS: u32 = 23;
+const WEAK_BIT: u64 = 1u64 << 63;
+const TAG_MASK: u64 = (1u64 << TAG_BITS) - 1;
 const MAX_SLOTS: usize = (1 << INDEX_BITS) - 1;
 
 #[derive(Default)]
@@ -145,6 +169,9 @@ struct Inner {
     slots: Vec<Slot>,
     free: Vec<u32>,
     live: usize,
+    weak_slots: Vec<WeakSlot>,
+    weak_free: Vec<u32>,
+    weak_live: usize,
     /// Numbers pins and deferred releases, in the order they happen.
     clock: u64,
     /// The slot of each object the host holds a handle to, by the object's
@@ -194,7 +221,7 @@ impl Inner {
 
 pub struct HandleTable {
     inner: Mutex<Inner>,
-    /// This library's tag (24 bits), in every id it issues.
+    /// This library's tag (23 bits), in every strong and weak id it issues.
     tag: u64,
     /// The collector this table is a root of, once attached.
     attached: OnceLock<Arc<SafepointCoordinator>>,
@@ -221,7 +248,7 @@ impl HandleTable {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
-        let tag = ((h >> 40) ^ h).wrapping_add(u64::from(library_tag)) & ((1 << INDEX_BITS) - 1);
+        let tag = ((h >> 40) ^ h).wrapping_add(u64::from(library_tag)) & TAG_MASK;
         Self {
             inner: Mutex::new(Inner::default()),
             tag,
@@ -239,13 +266,34 @@ impl HandleTable {
             | (index as u64 + 1)
     }
 
-    /// `(index, counter)` of an id this table could have issued.
+    fn weak_id(&self, counter: u16, index: usize) -> u64 {
+        WEAK_BIT | self.id(counter, index)
+    }
+
+    /// `(index, counter)` of a strong id this table could have issued.
     fn split(&self, handle: u64) -> Option<(usize, u16)> {
-        if handle >> (INDEX_BITS + COUNTER_BITS) != self.tag {
+        if (handle & WEAK_BIT) != 0 {
+            return None;
+        }
+        if (handle >> (INDEX_BITS + COUNTER_BITS)) != self.tag {
             return None;
         }
         let index = (handle & ((1 << INDEX_BITS) - 1)).checked_sub(1)?;
         let counter = (handle >> INDEX_BITS) as u16;
+        Some((usize::try_from(index).ok()?, counter))
+    }
+
+    /// `(index, counter)` of a weak id this table could have issued.
+    fn split_weak(&self, handle: u64) -> Option<(usize, u16)> {
+        if (handle & WEAK_BIT) == 0 {
+            return None;
+        }
+        let stripped = handle & !WEAK_BIT;
+        if (stripped >> (INDEX_BITS + COUNTER_BITS)) != self.tag {
+            return None;
+        }
+        let index = (stripped & ((1 << INDEX_BITS) - 1)).checked_sub(1)?;
+        let counter = (stripped >> INDEX_BITS) as u16;
         Some((usize::try_from(index).ok()?, counter))
     }
 
@@ -266,12 +314,14 @@ impl HandleTable {
     /// a thread that is not a running mutator (or one in the native state).
     pub fn attach(&self, safepoint: &Arc<SafepointCoordinator>) {
         self.attached.get_or_init(|| {
-            // SAFETY: the table removes the visitor in `Drop`, before its
+            // SAFETY: the table removes both visitors in `Drop`, before its
             // memory goes; the context is this table's stable address.
             // Registered inside `get_or_init` so no concurrent caller passes
             // the `attached.get().is_some()` fast path before GC sees the table.
             unsafe {
                 safepoint.add_extra_root_visitor(visit_table, std::ptr::from_ref(self).cast());
+                safepoint
+                    .add_extra_weak_root_visitor(visit_table_weak, std::ptr::from_ref(self).cast());
             }
             Arc::clone(safepoint)
         });
@@ -283,19 +333,24 @@ impl HandleTable {
         self.attach(&runtime.safepoint);
     }
 
-    /// The handle of `value` for bytes the host receives (rooted by the
-    /// table from now on): the id the host already holds for this object,
-    /// its count one higher, or a new id with a count of one. Call on a
-    /// running worker with `value` live and no allocation since it was read.
-    ///
-    /// The object is found by its address, through a map rebuilt after any
-    /// collection that visited the table: a running worker stops no
-    /// collection's progress while it holds the table lock, and a
-    /// collection that moves objects visits the table (updating its slots)
-    /// before any later call reads the map, so an address in the map is
-    /// always the object's current one.
-    pub fn issue(&self, value: Value, origin: Origin) -> Result<u64, String> {
-        let mut t = self.lock();
+    /// Attaches this table to `worker`'s collector if needed, then issues a
+    /// strong handle for `value`. Enforces H5 by construction so no handle
+    /// can ever be issued before GC root registration.
+    pub fn issue_on_worker(
+        &self,
+        worker: &mut OSWorker,
+        value: Value,
+        origin: Origin,
+    ) -> Result<u64, String> {
+        let mark = worker.root_mark();
+        let r = worker.push_root(value);
+        self.attach_from_worker(worker);
+        let live_val = worker.get_root(r);
+        worker.pop_roots_to(mark);
+        self.issue(live_val, origin)
+    }
+
+    fn issue_locked(&self, t: &mut Inner, value: Value, origin: Origin) -> Result<u64, String> {
         let addr = value.is_object().then(|| value_as_raw_ptr(value) as usize);
         if let Some(index) = addr.and_then(|a| t.held(a)) {
             let slot = &mut t.slots[index];
@@ -343,6 +398,161 @@ impl HandleTable {
         }
         let counter = t.slots[index].counter;
         Ok(self.id(counter, index))
+    }
+
+    /// The handle of `value` for bytes the host receives (rooted by the
+    /// table from now on): the id the host already holds for this object,
+    /// its count one higher, or a new id with a count of one. Call on a
+    /// running worker with `value` live and no allocation since it was read.
+    ///
+    /// The object is found by its address, through a map rebuilt after any
+    /// collection that visited the table: a running worker stops no
+    /// collection's progress while it holds the table lock, and a
+    /// collection that moves objects visits the table (updating its slots)
+    /// before any later call reads the map, so an address in the map is
+    /// always the object's current one.
+    pub fn issue(&self, value: Value, origin: Origin) -> Result<u64, String> {
+        let mut t = self.lock();
+        self.issue_locked(&mut t, value, origin)
+    }
+
+    /// Increments the host reference count of live strong handle `id` by 1.
+    /// Returns `Ok(false)` for an unknown, stale, or weak handle; `Err` on overflow.
+    /// Lock-only (never touches heap or blocks on STW GC).
+    pub fn retain(&self, id: u64) -> Result<bool, String> {
+        let Some((index, counter)) = self.split(id) else {
+            return Ok(false);
+        };
+        let mut t = self.lock();
+        let Some(slot) = t.slots.get_mut(index) else {
+            return Ok(false);
+        };
+        if !slot.used || slot.counter != counter || slot.release_pending {
+            return Ok(false);
+        }
+        if slot.count == u32::MAX {
+            return Err("handle retain count overflow (2^32 - 1)".to_string());
+        }
+        slot.count += 1;
+        Ok(true)
+    }
+
+    /// Checks whether two live strong handles refer to the same underlying object.
+    /// Returns `None` if either handle is unknown, stale, or weak.
+    pub fn same(&self, a: u64, b: u64) -> Option<bool> {
+        let (idx_a, ctr_a) = self.split(a)?;
+        let (idx_b, ctr_b) = self.split(b)?;
+        let t = self.lock();
+        let sa = t.slots.get(idx_a)?;
+        let sb = t.slots.get(idx_b)?;
+        if !sa.resolves(ctr_a, Accepted::NOW) || !sb.resolves(ctr_b, Accepted::NOW) {
+            return None;
+        }
+        Some(idx_a == idx_b)
+    }
+
+    /// Creates a weak handle referencing the object behind live strong handle
+    /// `strong_id`. MUST run on a `RUNNING` mutator (`on_guest_blocking`) so it
+    /// cannot race with STW GC between `visit_roots` and `visit_weak_roots`.
+    pub fn downgrade_on_worker(
+        &self,
+        worker: &mut OSWorker,
+        strong_id: u64,
+    ) -> Result<Option<u64>, String> {
+        self.attach_from_worker(worker);
+        let Some((index, counter)) = self.split(strong_id) else {
+            return Ok(None);
+        };
+        let mut t = self.lock();
+        let Some(slot) = t.slots.get(index) else {
+            return Ok(None);
+        };
+        if !slot.resolves(counter, Accepted::NOW) {
+            return Ok(None);
+        }
+        let value = slot.value;
+        let origin = slot.origin.clone();
+        let widx = if let Some(free_idx) = t.weak_free.pop() {
+            let ws = &mut t.weak_slots[free_idx as usize];
+            ws.value = value;
+            ws.origin = origin;
+            ws.used = true;
+            free_idx as usize
+        } else {
+            let idx = t.weak_slots.len();
+            if idx >= MAX_SLOTS {
+                return Err("too many live weak handles (2^24 - 1)".to_string());
+            }
+            t.weak_slots.push(WeakSlot {
+                value,
+                origin,
+                counter: 1,
+                used: true,
+            });
+            idx
+        };
+        t.weak_live += 1;
+        let wctr = t.weak_slots[widx].counter;
+        Ok(Some(self.weak_id(wctr, widx)))
+    }
+
+    /// Attempts to upgrade weak handle `weak_id` to a live strong handle.
+    /// MUST run on a `RUNNING` mutator (`on_guest_blocking`) so it cannot
+    /// resurrect an unmarked/unforwarded object during STW GC (H2).
+    ///
+    /// Preserves 1:1 identity by routing through `issue_locked` (`by_addr`).
+    pub fn upgrade_on_worker(
+        &self,
+        worker: &mut OSWorker,
+        weak_id: u64,
+    ) -> Result<UpgradeResult, String> {
+        self.attach_from_worker(worker);
+        let Some((index, counter)) = self.split_weak(weak_id) else {
+            return Ok(UpgradeResult::Unknown);
+        };
+        let mut t = self.lock();
+        let Some(ws) = t.weak_slots.get(index) else {
+            return Ok(UpgradeResult::Unknown);
+        };
+        if !ws.used || ws.counter != counter {
+            return Ok(UpgradeResult::Unknown);
+        }
+        if ws.value.is_null() {
+            return Ok(UpgradeResult::Collected);
+        }
+        let value = ws.value;
+        let origin = ws.origin.clone();
+        let strong = self.issue_locked(&mut t, value, origin)?;
+        Ok(UpgradeResult::Live(strong))
+    }
+
+    /// Releases a weak handle. Lock-only (never touches heap or blocks on STW GC).
+    pub fn weak_release(&self, weak_id: u64) -> bool {
+        let Some((index, counter)) = self.split_weak(weak_id) else {
+            return false;
+        };
+        let mut t = self.lock();
+        let Some(ws) = t.weak_slots.get_mut(index) else {
+            return false;
+        };
+        if !ws.used || ws.counter != counter {
+            return false;
+        }
+        ws.used = false;
+        ws.value = Value::NULL;
+        ws.origin = Origin::Object;
+        let reuse = ws.counter.checked_add(1).map(|next| ws.counter = next);
+        t.weak_live -= 1;
+        if reuse.is_some() {
+            t.weak_free
+                .push(u32::try_from(index).expect("index fits u32"));
+        }
+        true
+    }
+
+    /// Live weak slots (for `baml_lib_stats` and tests).
+    pub fn weak_len(&self) -> usize {
+        self.lock().weak_live
     }
 
     /// The value behind `id` and where it came from, for bytes accepted at
@@ -550,7 +760,7 @@ impl HandleTable {
         self.len() == 0
     }
 
-    /// Visits every rooted value (called from the collector's root visitor).
+    /// Visits every rooted strong value (called from the collector's root visitor).
     pub fn visit_roots(&self, visit: &mut dyn FnMut(*mut Value)) {
         let mut t = self.lock();
         // Objects may move: the address map is rebuilt before its next use.
@@ -562,14 +772,29 @@ impl HandleTable {
             visit(v);
         }
     }
+
+    /// Visits every live weak value slot (called from the collector's weak root
+    /// visitor after strong tracing/evacuation completes).
+    pub fn visit_weak_roots(&self, visit: &mut dyn FnMut(*mut Value)) {
+        let mut t = self.lock();
+        for ws in t
+            .weak_slots
+            .iter_mut()
+            .filter(|s| s.used && !s.value.is_null())
+        {
+            visit(&raw mut ws.value);
+        }
+    }
 }
 
-/// The origin of a handle that crossed again: a function value or future
-/// keeps the first declared type it crossed under, and gains one if it had
-/// crossed only in untyped positions so far.
+/// The origin of a handle that crossed again: upgrades `Untyped`/`Object` to
+/// `Typed`, and upgrades `Class(id)` to `Generic(id, args)`.
 fn merge_origin(old: &Origin, new: Origin) -> Origin {
     match (old, new) {
-        (Origin::Untyped, Origin::Typed(t)) => Origin::Typed(t),
+        (Origin::Untyped | Origin::Object, Origin::Typed(t)) => Origin::Typed(t),
+        (Origin::Typed(Ty::Class(a)), Origin::Typed(Ty::Generic(b, args))) if *a == b => {
+            Origin::Typed(Ty::Generic(b, args))
+        }
         (old, _) => old.clone(),
     }
 }
@@ -578,11 +803,12 @@ impl Drop for HandleTable {
     fn drop(&mut self) {
         if let Some(sp) = self.attached.get() {
             sp.remove_extra_root_visitor(visit_table, std::ptr::from_ref(self).cast());
+            sp.remove_extra_weak_root_visitor(visit_table_weak, std::ptr::from_ref(self).cast());
         }
     }
 }
 
-/// The root visitor registered with the collector.
+/// The strong root visitor registered with the collector.
 ///
 /// # Safety
 /// `ctx` points to a live `HandleTable`; called only during a collection.
@@ -593,6 +819,17 @@ unsafe fn visit_table(ctx: *const c_void, visitor: &mut dyn RootVisitor) {
         // SAFETY: the slot holds a live value; the collector updates it in place.
         unsafe { visitor.visit_value(slot, false) };
     });
+}
+
+/// The weak root visitor registered with the collector.
+///
+/// # Safety
+/// `ctx` points to a live `HandleTable`; called only during a collection after
+/// strong tracing/evacuation completes.
+unsafe fn visit_table_weak(ctx: *const c_void, visit: &mut dyn FnMut(*mut Value)) {
+    // SAFETY: caller contract (the table unregisters before it is freed).
+    let table = unsafe { &*ctx.cast::<HandleTable>() };
+    table.visit_weak_roots(visit);
 }
 
 #[cfg(test)]

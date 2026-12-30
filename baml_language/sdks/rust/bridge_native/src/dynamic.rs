@@ -1,12 +1,8 @@
-//! The self-describing form of the Rust types every SDK uses (primitives,
-//! `Option`, `Vec`, `Map`, tuples, [`Value`]), both ways. Generated classes,
-//! enums and unions implement the same traits in generated code.
+//! Flat Format v7 `EncodeDynamic` / `FromDynamic` implementations.
 //!
-//! These are what callbacks and function values cross with: BAML passes a
-//! host function its arguments self-describing and takes its result the
-//! same way, and a call through a function value is self-describing both
-//! ways (`bex2_boundary/README.md`, "Host functions", "Calls through a
-//! function value").
+//! Because every Format v7 wire slot is already self-describing and flat,
+//! `EncodeDynamic` is identical to `Encode` and `FromDynamic` simply checks
+//! the slot tag / handle kind before adopting ownership.
 
 use std::convert::Infallible;
 
@@ -14,24 +10,23 @@ use num_bigint::BigInt;
 
 use super::{
     DecodeError, Map, Reader, Writer,
-    codec::{EncodeDynamic, FromDynamic},
+    codec::{BamlType, Encode, EncodeDynamic, FromDynamic},
+    handles::{handle_kind, try_read_ref_handle_dynamic},
     tag,
     value::{Value, decode_dynamic, encode_dynamic},
 };
 
-/// Reads the tag; `false` (nothing consumed beyond it) when it is not `want`.
 #[inline]
 fn tagged(r: &mut Reader<'_>, want: u8) -> Result<bool, DecodeError> {
     Ok(r.u8()? == want)
 }
 
 macro_rules! scalar {
-    ($ty:ty, $tag:ident, $read:ident, $write:ident) => {
+    ($ty:ty, $tag:ident, $read:ident) => {
         impl EncodeDynamic for $ty {
             #[inline]
             fn encode_dynamic(&self, w: &mut Writer<'_>) {
-                w.u8(tag::$tag);
-                w.$write(*self);
+                self.encode(w);
             }
         }
         impl FromDynamic for $ty {
@@ -47,17 +42,15 @@ macro_rules! scalar {
     };
 }
 
-scalar!(i64, INT, i64, i64);
-scalar!(bool, BOOL, bool, bool);
+scalar!(i64, INT, i64);
+scalar!(bool, BOOL, bool);
 
 impl EncodeDynamic for f64 {
     #[inline]
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.u8(tag::FLOAT);
-        w.f64(*self);
+        self.encode(w);
     }
 }
-
 impl FromDynamic for f64 {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         Ok(match r.u8()? {
@@ -72,73 +65,92 @@ impl FromDynamic for f64 {
 impl EncodeDynamic for str {
     #[inline]
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.u8(tag::STRING);
-        w.str(self);
+        w.slot_string(self);
     }
 }
-
 impl EncodeDynamic for String {
     #[inline]
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        self.as_str().encode_dynamic(w);
+        w.slot_string(self);
     }
 }
-
 impl FromDynamic for String {
-    #[inline]
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(if tagged(r, tag::STRING)? {
-            Some(r.string()?)
-        } else {
-            None
-        })
+        let start = r.position();
+        if r.u8()? == tag::STRING {
+            return Ok(Some(r.string()?));
+        }
+        r.seek(start);
+        if let Some(h) = try_read_ref_handle_dynamic(r, handle_kind::STRING)? {
+            return h
+                .read_string_utf8()
+                .map(Some)
+                .map_err(|_| DecodeError::WrongType {
+                    expected: "string",
+                    got: "unreadable string handle",
+                });
+        }
+        Ok(None)
     }
 }
 
 impl EncodeDynamic for BigInt {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.u8(tag::BIGINT);
-        w.bigint(self);
+        w.slot_bigint(self);
     }
 }
-
 impl FromDynamic for BigInt {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(if tagged(r, tag::BIGINT)? {
-            Some(r.bigint()?)
-        } else {
-            None
-        })
+        let start = r.position();
+        match r.u8()? {
+            tag::BIGINT => return Ok(Some(r.bigint()?)),
+            tag::INT => return Ok(Some(BigInt::from(r.i64()?))),
+            _ => r.seek(start),
+        }
+        if let Some(h) = try_read_ref_handle_dynamic(r, handle_kind::BIGINT)? {
+            return h
+                .read_bigint()
+                .map(Some)
+                .map_err(|_| DecodeError::WrongType {
+                    expected: "bigint",
+                    got: "unreadable bigint handle",
+                });
+        }
+        Ok(None)
     }
 }
 
-// `uint8array` is `Vec<u8>`; no list of `u8` exists in BAML, so `u8` has no
-// self-describing form and this impl does not overlap the `Vec<T>` one.
 impl EncodeDynamic for Vec<u8> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.u8(tag::BYTES);
-        w.bytes(self);
+        w.slot_bytes(self);
     }
 }
-
 impl FromDynamic for Vec<u8> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(if tagged(r, tag::BYTES)? {
-            Some(r.bytes()?)
-        } else {
-            None
-        })
+        let start = r.position();
+        if r.u8()? == tag::BYTES {
+            return Ok(Some(r.bytes()?));
+        }
+        r.seek(start);
+        if let Some(h) = try_read_ref_handle_dynamic(r, handle_kind::BYTES)? {
+            return h
+                .read_bytes_all()
+                .map(Some)
+                .map_err(|_| DecodeError::WrongType {
+                    expected: "bytes",
+                    got: "unreadable bytes handle",
+                });
+        }
+        Ok(None)
     }
 }
 
-/// `null` (a void callback's result).
 impl EncodeDynamic for () {
     #[inline]
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.u8(tag::NULL);
+        w.slot_null();
     }
 }
-
 impl FromDynamic for () {
     #[inline]
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
@@ -146,8 +158,6 @@ impl FromDynamic for () {
     }
 }
 
-/// No value is ever one: a thrown value read as `Infallible` is never of
-/// that type (it stays `Error::Runtime`).
 impl FromDynamic for Infallible {
     #[inline]
     fn from_dynamic(_r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
@@ -159,11 +169,10 @@ impl<T: EncodeDynamic> EncodeDynamic for Option<T> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
         match self {
             Some(value) => value.encode_dynamic(w),
-            None => w.u8(tag::NULL),
+            None => w.slot_null(),
         }
     }
 }
-
 impl<T: FromDynamic> FromDynamic for Option<T> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         let start = r.position();
@@ -189,35 +198,38 @@ impl<T: FromDynamic> FromDynamic for Box<T> {
     }
 }
 
-impl<T: EncodeDynamic> EncodeDynamic for Vec<T> {
+impl<T: Encode + BamlType> EncodeDynamic for Vec<T> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        self.as_slice().encode_dynamic(w);
+        self.encode(w);
     }
 }
-
-impl<T: EncodeDynamic> EncodeDynamic for [T] {
+impl<T: Encode + BamlType> EncodeDynamic for [T] {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        if !w.enter() {
-            return;
-        }
-        w.u8(tag::LIST);
-        w.count(self.len());
-        for item in self {
-            item.encode_dynamic(w);
-        }
-        w.leave();
+        let tj = serde_json::json!({ "kind": "list", "of": T::baml_type() }).to_string();
+        w.alloc_temp_typed(&tj, |w| {
+            w.count(self.len());
+            for item in self {
+                item.encode(w);
+            }
+        });
     }
 }
-
 impl<T: FromDynamic> FromDynamic for Vec<T> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        if !tagged(r, tag::LIST)? {
+        let Some(h) = try_read_ref_handle_dynamic(r, handle_kind::LIST)? else {
             return Ok(None);
-        }
-        let n = r.count()?;
-        let mut items = Vec::with_capacity(r.capacity(n));
+        };
+        let bytes = h
+            .list_slice_bytes(0, u64::MAX)
+            .map_err(|_| DecodeError::WrongType {
+                expected: "list",
+                got: "unreadable list handle",
+            })?;
+        let mut ir = Reader::new(&bytes, h.linked());
+        let n = ir.count()?;
+        let mut items = Vec::with_capacity(ir.capacity(n));
         for _ in 0..n {
-            match T::from_dynamic(r)? {
+            match T::from_dynamic(&mut ir)? {
                 Some(item) => items.push(item),
                 None => return Ok(None),
             }
@@ -226,30 +238,37 @@ impl<T: FromDynamic> FromDynamic for Vec<T> {
     }
 }
 
-impl<K: EncodeDynamic, V: EncodeDynamic> EncodeDynamic for Map<K, V> {
+impl<K: Encode + BamlType, V: Encode + BamlType> EncodeDynamic for Map<K, V> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        if !w.enter() {
-            return;
-        }
-        w.u8(tag::MAP);
-        w.count(self.len());
-        for (k, v) in self {
-            k.encode_dynamic(w);
-            v.encode_dynamic(w);
-        }
-        w.leave();
+        let tj = serde_json::json!({
+            "kind": "map",
+            "key": K::baml_type(),
+            "value": V::baml_type(),
+        })
+        .to_string();
+        w.alloc_temp_typed(&tj, |w| {
+            w.count(self.len());
+            for (k, v) in self {
+                k.encode(w);
+                v.encode(w);
+            }
+        });
     }
 }
-
 impl<K: FromDynamic + std::hash::Hash + Eq, V: FromDynamic> FromDynamic for Map<K, V> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        if !tagged(r, tag::MAP)? {
+        let Some(h) = try_read_ref_handle_dynamic(r, handle_kind::MAP)? else {
             return Ok(None);
-        }
-        let n = r.count()?;
-        let mut map = Map::with_capacity(r.capacity(n));
+        };
+        let bytes = h.map_entries_bytes().map_err(|_| DecodeError::WrongType {
+            expected: "map",
+            got: "unreadable map handle",
+        })?;
+        let mut ir = Reader::new(&bytes, h.linked());
+        let n = ir.count()?;
+        let mut map = Map::with_capacity(ir.capacity(n));
         for _ in 0..n {
-            let (Some(k), Some(v)) = (K::from_dynamic(r)?, V::from_dynamic(r)?) else {
+            let (Some(k), Some(v)) = (K::from_dynamic(&mut ir)?, V::from_dynamic(&mut ir)?) else {
                 return Ok(None);
             };
             map.insert(k, v);
@@ -260,25 +279,26 @@ impl<K: FromDynamic + std::hash::Hash + Eq, V: FromDynamic> FromDynamic for Map<
 
 macro_rules! tuple {
     ($($t:ident $v:ident $i:tt),+) => {
-        impl<$($t: EncodeDynamic),+> EncodeDynamic for ($($t,)+) {
+        impl<$($t: Encode + BamlType),+> EncodeDynamic for ($($t,)+) {
             fn encode_dynamic(&self, w: &mut Writer<'_>) {
-                const ARITY: usize = [$($i),+].len();
-                if !w.enter() {
-                    return;
-                }
-                w.u8(tag::TUPLE);
-                w.count(ARITY);
-                $(self.$i.encode_dynamic(w);)+
-                w.leave();
+                self.encode(w);
             }
         }
         impl<$($t: FromDynamic),+> FromDynamic for ($($t,)+) {
             fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
                 const ARITY: usize = [$($i),+].len();
-                if !tagged(r, tag::TUPLE)? || r.count()? != ARITY {
+                let Some(h) = try_read_ref_handle_dynamic(r, handle_kind::TUPLE)? else {
+                    return Ok(None);
+                };
+                let bytes = h.tuple_elements_bytes().map_err(|_| DecodeError::WrongType {
+                    expected: "tuple",
+                    got: "unreadable tuple handle",
+                })?;
+                let mut ir = Reader::new(&bytes, h.linked());
+                if ir.count()? != ARITY {
                     return Ok(None);
                 }
-                $(let Some($v) = $t::from_dynamic(r)? else { return Ok(None) };)+
+                $(let Some($v) = $t::from_dynamic(&mut ir)? else { return Ok(None) };)+
                 Ok(Some(($($v,)+)))
             }
         }
@@ -308,7 +328,6 @@ impl EncodeDynamic for Value {
         encode_dynamic(self, w);
     }
 }
-
 impl FromDynamic for Value {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         decode_dynamic(r).map(Some)

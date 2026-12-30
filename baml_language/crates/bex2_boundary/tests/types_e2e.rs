@@ -192,7 +192,7 @@ fn class_ref(d: &Json, q: &str) -> Json {
 #[test]
 fn every_kind_is_described() {
     with_library(kinds(), |d, _, _| {
-        assert_eq!(d["format"], 5);
+        assert_eq!(d["format"], 6);
         // Scalars.
         let kinds: Vec<&str> = func(d, "Scalars")["params"]
             .as_array()
@@ -628,6 +628,7 @@ const OLD_DIFFERENCES: &[&str] = &[
     "type baml.time.Duration.kind: \"opaque\" -> \"class\"",
     "type baml.time.Duration.type_params: added 0",
     "type ids differ",
+    "format differs",
 ];
 
 /// `describe` with type ids replaced by qualified names, functions keyed by

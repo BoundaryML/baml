@@ -2,9 +2,7 @@ package bamllib
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"math/big"
 	"os"
@@ -22,42 +20,31 @@ func (e *RefusedError) Error() string { return "BAML library refused the call: "
 
 // statusError turns a finished call that did not return into a Go error.
 func (p *Program) statusError(ctx context.Context, status uint32, data []byte) error {
-	return p.statusErrorAt(ctx, status, data, nil)
-}
-
-// statusErrorAt is statusError for a call whose thrown value has the
-// declared type throws (a function value's): a union in it can arrive as
-// tag 16 (member index, then the member's typed form).
-func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte, throws *TypeNode) error {
 	switch status {
 	case StatusThrew, StatusPanicked:
 		kind := "error"
 		if status == StatusPanicked {
 			kind = "panic"
 		}
-		// Generic: classes as map[string]any and enums as their variant
-		// name, as the other back end gives them, whatever the package
-		// generated for those types.
-		r := Reader{B: data, prog: p, generic: true, declared: throws}
-		className, message, value := r.thrown(kind)
+		r := Reader{B: data, ctx: ctx, prog: p, generic: true}
+		className, message, value, refTypeID := r.thrown(kind)
 		if err := r.Done(); err != nil {
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
 		}
 		if p.m.NewError != nil {
-			// The bytes are kept (a copy: data may be a reused buffer), so a
-			// callback that returns this error throws the same value on.
 			held := &forwardHeld{values: r.held, handles: r.handles}
-			if status == StatusThrew {
-				held.throws = throws
+			bamlErr := p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
+			if status == StatusThrew && refTypeID != ^uint32(0) {
+				if wrap, ok := p.thrownWrappers[refTypeID]; ok && value != nil {
+					return wrap(bamlErr, value)
+				}
 			}
-			return p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
+			return bamlErr
 		}
 		return fmt.Errorf("BAML %s: %s: %s", kind, className, message)
 	case StatusExited:
 		r := Reader{B: data}
 		code := r.I64()
-		// Like the bridge: the process exits with the code BAML passed to
-		// baml.sys.exit (an out-of-range code becomes 1).
 		if code < math.MinInt32 || code > math.MaxInt32 {
 			code = 1
 		}
@@ -69,9 +56,6 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		}
 		return context.Canceled
 	case StatusTimedOut:
-		// The library's timer and Go's can see one deadline in either
-		// order: once the call timed out, wait for the context to say so,
-		// so the error is exactly ctx.Err(), as with the default back end.
 		if done := ctx.Done(); done != nil {
 			if _, ok := ctx.Deadline(); ok {
 				<-done
@@ -81,10 +65,6 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		return context.DeadlineExceeded
 	case StatusRefused:
 		message := string(data)
-		// Bad arguments: the other back end reports them as a BAML
-		// InvalidArgument error, so this one does too. Other refusals (too
-		// many calls in flight, a platform that cannot switch tasks, a result
-		// that cannot be copied) stay a RefusedError.
 		if strings.HasPrefix(message, "argument") && p.m.NewError != nil {
 			return p.m.NewError("error", "baml.errors.TypeMismatch", message, map[string]any{"message": message}, nil, nil)
 		}
@@ -94,46 +74,34 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 	}
 }
 
-// thrown reads a thrown or panic value: its class name (qualified like the
-// other back end: the program's own types carry the `user.` package; a value
-// that is not a class instance is `baml.error` or `baml.panic`), its message
-// field when it has one, and the value.
-func (r *Reader) thrown(kind string) (string, string, any) {
+// thrown reads one Format v7 flat thrown or panic slot.
+func (r *Reader) thrown(kind string) (string, string, any, uint32) {
 	if r.P >= len(r.B) {
 		r.short()
-		return "", "", nil
+		return "", "", nil, ^uint32(0)
 	}
 	tag := r.B[r.P]
 	className := "baml." + kind
+	refTypeID := ^uint32(0)
 	switch tag {
-	case TagInstance:
-		if len(r.B)-r.P >= 5 {
-			id := uint32(r.B[r.P+1]) | uint32(r.B[r.P+2])<<8 | uint32(r.B[r.P+3])<<16 | uint32(r.B[r.P+4])<<24
-			if r.prog != nil && int(id) < len(r.prog.lib.desc.Types) {
-				className = r.prog.qualify(r.prog.lib.desc.Types[id].QualifiedName)
+	case SlotRefHandle:
+		if _, hkind, tid, ok := r.PeekSlotRefHandle(); ok && hkind == HandleKindInstance {
+			refTypeID = tid
+			if r.prog != nil && int(tid) < len(r.prog.lib.desc.Types) {
+				className = r.prog.qualify(r.prog.lib.desc.Types[tid].QualifiedName)
 			}
 		}
-	case TagForeignClass:
+	case SlotPanicRecord:
 		save := r.P
 		r.P++
 		className = r.prog.qualify(r.String())
 		r.P = save
-	case TagMember:
-		// Under a declared union throws type the member is named: an
-		// instance of a class member is that class.
-		if member := r.declaredMember(); member != nil && member.Kind == "class" && member.ID != nil &&
-			r.prog != nil && int(*member.ID) < len(r.prog.lib.desc.Types) {
-			className = r.prog.qualify(r.prog.lib.desc.Types[*member.ID].QualifiedName)
-		}
 	}
-	value := r.AnyAt(r.declared, 0)
+	value := r.ReadSlotAny(0)
 	message := ""
 	switch v := value.(type) {
 	case string:
-		// A runtime panic (division by zero, index out of bounds) is a
-		// string; keep its text, which the other back end gets from a class.
-		// A thrown string has no message, as with the other back end.
-		if tag == TagString && kind == "panic" {
+		if tag == SlotString && kind == "panic" {
 			message = v
 		}
 	case map[string]any:
@@ -141,24 +109,7 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 			message = m
 		}
 	}
-	return className, message, value
-}
-
-// declaredMember is the member a tag 16 at the reader's position names
-// under the declared type (nil when it cannot be told).
-func (r *Reader) declaredMember() *TypeNode {
-	n := r.declared
-	if n != nil && n.Kind == "optional" {
-		n = n.Of
-	}
-	if n == nil || n.Kind != "union" || len(r.B)-r.P < 5 {
-		return nil
-	}
-	i := uint32(r.B[r.P+1]) | uint32(r.B[r.P+2])<<8 | uint32(r.B[r.P+3])<<16 | uint32(r.B[r.P+4])<<24
-	if int(i) >= len(n.Members) {
-		return nil
-	}
-	return n.Members[i]
+	return className, message, value, refTypeID
 }
 
 // qualify adds the `user.` package to a name of the program's own types,
@@ -172,49 +123,197 @@ func (p *Program) qualify(name string) string {
 			return name
 		}
 	}
-	if t, ok := p.lib.desc.typeByName(name); ok && t != nil {
-		return "user." + name
+	if p.lib != nil {
+		if t, ok := p.lib.desc.typeByName(name); ok && t != nil {
+			return "user." + name
+		}
 	}
 	return name
 }
 
-// Any reads a value in the self-describing form. Instances of classes the
-// package generated come back as their Go structs; other classes as
-// map[string]any (keyed by field name), enums as their variant name, lists
-// as []any, maps as map[string]any (or map[any]any for other keys).
-func (r *Reader) Any(depth int) any {
+// ReadSlotAny reads one flat Format v7 slot into a dynamic Go value.
+// For SlotRefHandle:
+//   - If a *FooRef decoder is registered for an Instance handle, returns *FooRef.
+//   - For String/Bytes/BigInt handles, returns *StringRef / *BytesRef / *BigIntRef.
+//   - Otherwise returns *Handle.
+func (r *Reader) ReadSlotAny(depth int) any {
 	if !r.Enter(depth) {
 		return nil
 	}
 	switch tag := r.U8(); tag {
-	case TagNull:
+	case SlotNull:
 		return nil
-	case TagBool:
+	case SlotBool:
 		return r.Bool()
-	case TagInt:
+	case SlotInt:
 		return r.I64()
-	case TagFloat:
+	case SlotFloat:
 		return r.F64()
-	case TagString:
+	case SlotString:
 		return r.String()
-	case TagBytes:
+	case SlotBytes:
 		return r.Bytes()
-	case TagBigint:
+	case SlotBigInt:
 		return r.Bigint()
-	case TagList, TagTuple:
+	case SlotEnum:
+		id := r.U32()
+		idx := r.U32()
+		if r.prog == nil || r.prog.lib == nil || int(id) >= len(r.prog.lib.desc.Types) {
+			r.Failf("enum type id %d out of range", id)
+			return nil
+		}
+		t := &r.prog.lib.desc.Types[id]
+		if int(idx) >= len(t.Variants) {
+			r.Failf("enum variant %d out of range", idx)
+			return nil
+		}
+		if decode, ok := r.prog.decoders[id]; ok && !r.generic {
+			save := r.P
+			r.P -= 9 // rewind to SlotEnum tag
+			v := decode(r, depth)
+			if r.err == nil && r.P != save {
+				r.Failf("enum decoder misread")
+			}
+			return v
+		}
+		return t.Variants[idx]
+	case SlotUnlistedEnum:
+		_ = r.String()
+		return r.String()
+	case SlotRefHandle:
+		hid := r.U64()
+		hkind := r.U8()
+		typeID := r.U32()
+		if r.err != nil {
+			return nil
+		}
+		if r.discard {
+			if r.prog != nil && r.prog.lib != nil {
+				r.prog.lib.releaseRaw(hid)
+			}
+			return nil
+		}
+		h := r.AdoptHandle(hid)
+		if h == nil {
+			return nil
+		}
+		if hkind == HandleKindInstance && r.prog != nil {
+			if dec, ok := r.prog.refDecoders[typeID]; ok {
+				return dec(h)
+			}
+		}
+		switch hkind {
+		case HandleKindString:
+			return WrapStringRef(r.prog, h)
+		case HandleKindBytes:
+			return WrapBytesRef(r.prog, h)
+		case HandleKindBigInt:
+			return WrapBigIntRef(r.prog, h)
+		}
+		return h
+	case SlotHostValue:
+		return r.hostValueToken()
+	case SlotType:
+		return r.String()
+	case SlotPanicRecord:
+		_ = r.String() // class name
 		n := r.Len()
-		out := make([]any, n)
-		for i := range out {
-			out[i] = r.Any(depth + 1)
+		out := make(map[string]any, n)
+		for i := 0; i < n && r.err == nil; i++ {
+			name := r.String()
+			out[name] = r.ReadSlotAny(depth + 1)
 		}
 		return out
-	case TagMap:
-		n := r.Len()
+	default:
+		r.Failf("unknown wire slot tag %d", tag)
+		return nil
+	}
+}
+
+// ReadSlotMaterialized reads one flat Format v7 slot and eagerly materializes
+// any heap handle (String, Bytes, BigInt, List, Map, Tuple, Instance) into plain
+// Go values (`string`, `[]byte`, `*big.Int`, `[]any`, `map[string]any`, etc.),
+// releasing temporary raw handles and detecting cycles with r.Visiting().
+func (r *Reader) ReadSlotMaterialized(depth int) any {
+	if !r.Enter(depth) {
+		return nil
+	}
+	if r.PeekSlotTag() != int(SlotRefHandle) {
+		return r.ReadSlotAny(depth)
+	}
+	hid, hkind, typeID, ok := r.PeekSlotRefHandle()
+	if !ok {
+		r.short()
+		return nil
+	}
+	r.P += 14
+	if r.prog == nil || r.prog.lib == nil {
+		r.Failf("cannot materialize handle %#x without a loaded library", hid)
+		return nil
+	}
+	lib := r.prog.lib
+	ctx := r.Context()
+	visiting := r.Visiting()
+
+	switch hkind {
+	case HandleKindString:
+		defer lib.releaseRaw(hid)
+		s, err := lib.rawStringReadUTF8(ctx, hid)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		return s
+	case HandleKindBytes:
+		defer lib.releaseRaw(hid)
+		b, err := lib.rawBytesReadAll(ctx, hid)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		return b
+	case HandleKindBigInt:
+		defer lib.releaseRaw(hid)
+		neg, mag, err := lib.rawBigIntToWords(ctx, hid)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		return BigIntFromLE(neg, mag, r)
+	case HandleKindList:
+		defer lib.releaseRaw(hid)
+		out, err := SnapshotListRaw(ctx, r.prog, hid, visiting, func(sr *Reader) any {
+			return sr.ReadSlotMaterialized(depth + 1)
+		})
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		return out
+	case HandleKindMap:
+		defer lib.releaseRaw(hid)
+		if _, seen := visiting[hid]; seen {
+			r.Fail(cycleError())
+			return nil
+		}
+		visiting[hid] = struct{}{}
+		defer delete(visiting, hid)
+		raw, err := lib.rawMapEntries(ctx, hid)
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		sr := Reader{B: raw, ctx: ctx, prog: r.prog, visiting: visiting}
+		defer sr.ReleaseRemainingRawHandles(lib)
+		n := sr.Len()
 		strs := make(map[string]any, n)
 		var others map[any]any
-		for i := 0; i < n; i++ {
-			k := r.Any(depth + 1)
-			v := r.Any(depth + 1)
+		for i := 0; i < n && sr.err == nil; i++ {
+			k := sr.ReadSlotMaterialized(depth + 1)
+			v := sr.ReadSlotMaterialized(depth + 1)
+			if sr.err != nil {
+				break
+			}
 			if s, ok := k.(string); ok && others == nil {
 				strs[s] = v
 				continue
@@ -228,62 +327,85 @@ func (r *Reader) Any(depth int) any {
 			if isHashable(k) {
 				others[k] = v
 			} else {
-				r.Failf("map key %T cannot be a Go map key", k)
+				sr.Failf("map key %T cannot be a Go map key", k)
 			}
+		}
+		if err := sr.Done(); err != nil {
+			r.Fail(err)
+			return nil
 		}
 		if others != nil {
 			return others
 		}
 		return strs
-	case TagInstance:
-		id := r.U32()
-		return r.instance(id, nil, depth)
-	case TagEnum:
-		id := r.U32()
-		idx := r.U32()
-		if r.prog == nil || int(id) >= len(r.prog.lib.desc.Types) {
-			r.Failf("enum type id %d out of range", id)
+	case HandleKindTuple:
+		defer lib.releaseRaw(hid)
+		if _, seen := visiting[hid]; seen {
+			r.Fail(cycleError())
 			return nil
 		}
-		t := &r.prog.lib.desc.Types[id]
-		if int(idx) >= len(t.Variants) {
-			r.Failf("enum variant %d out of range", idx)
+		visiting[hid] = struct{}{}
+		defer delete(visiting, hid)
+		raw, err := lib.rawTupleElements(ctx, hid)
+		if err != nil {
+			r.Fail(err)
 			return nil
 		}
-		if decode, ok := r.prog.decoders[id]; ok && !r.generic {
-			// Re-read through the generated decoder, which expects the index.
-			save := r.P
-			r.P -= 4
-			v := decode(r, depth)
-			if r.err == nil && r.P != save {
-				r.Failf("enum decoder misread")
-			}
-			return v
+		sr := Reader{B: raw, ctx: ctx, prog: r.prog, visiting: visiting}
+		defer sr.ReleaseRemainingRawHandles(lib)
+		n := sr.Len()
+		out := make([]any, n)
+		for i := 0; i < n && sr.err == nil; i++ {
+			out[i] = sr.ReadSlotMaterialized(depth + 1)
 		}
-		return t.Variants[idx]
-	case TagForeignClass:
-		_ = r.String() // class name; the value carries only the fields
-		n := r.Len()
-		out := make(map[string]any, n)
-		for i := 0; i < n; i++ {
-			name := r.String()
-			out[name] = r.Any(depth + 1)
+		if err := sr.Done(); err != nil {
+			r.Fail(err)
+			return nil
 		}
 		return out
-	case TagForeignEnum:
-		_ = r.String()
-		return r.String()
-	case TagHandle:
-		// A function value, future or object BAML returned inside `unknown`:
-		// Go owns the handle (released when collected).
-		h := r.Handle()
-		r.U8() // kind: 0 function, 1 future, 2 object
-		return h
-	case TagHostValue:
-		return r.hostValueToken()
+	case HandleKindInstance:
+		if !r.generic {
+			if dec, ok := r.prog.decoders[typeID]; ok {
+				// Rewind 14 bytes so the registered class decoder reads SlotRefHandle.
+				r.P -= 14
+				return dec(r, depth)
+			}
+		}
+		defer lib.releaseRaw(hid)
+		if _, seen := visiting[hid]; seen {
+			r.Fail(cycleError())
+			return nil
+		}
+		visiting[hid] = struct{}{}
+		defer delete(visiting, hid)
+		raw, err := lib.rawInstanceFields(ctx, hid, ^uint32(0))
+		if err != nil {
+			r.Fail(err)
+			return nil
+		}
+		sr := Reader{B: raw, ctx: ctx, prog: r.prog, visiting: visiting}
+		defer sr.ReleaseRemainingRawHandles(lib)
+		n := sr.Len()
+		out := make(map[string]any, n)
+		var fields []FieldDesc
+		if int(typeID) < len(lib.desc.Types) {
+			fields = lib.desc.Types[typeID].Fields
+		}
+		for i := 0; i < n && sr.err == nil; i++ {
+			fname := strconv.Itoa(i)
+			if i < len(fields) {
+				fname = fields[i].Name
+			}
+			out[fname] = sr.ReadSlotMaterialized(depth + 1)
+		}
+		if err := sr.Done(); err != nil {
+			r.Fail(err)
+			return nil
+		}
+		return out
 	default:
-		r.Failf("unknown self-describing tag %d", tag)
-		return nil
+		// Opaque, Function, Future: return the live *Handle.
+		return r.AdoptHandle(hid)
 	}
 }
 
@@ -294,258 +416,18 @@ func isHashable(v any) bool {
 	return reflect.TypeOf(v).Comparable()
 }
 
-// instance reads the typed fields of an instance of library type id.
-// When args is non-empty (an instantiated generic class in a typed position),
-// each field's type has its type parameters substituted and normalized before
-// reading; self-describing tag 10 instances pass nil and keep the erased path.
-func (r *Reader) instance(id uint32, args []*TypeNode, depth int) any {
-	if r.prog == nil || int(id) >= len(r.prog.lib.desc.Types) {
-		r.Failf("class type id %d out of range", id)
-		return nil
-	}
-	if len(args) == 0 && !r.generic {
-		if decode, ok := r.prog.decoders[id]; ok {
-			return decode(r, depth+1)
-		}
-	}
-	t := &r.prog.lib.desc.Types[id]
-	if t.Kind == "opaque" {
-		// An instance of an opaque class is its handle.
-		return r.Handle()
-	}
-	out := make(map[string]any, len(t.Fields))
-	for _, f := range t.Fields {
-		ft := f.Type
-		if len(args) > 0 {
-			ft = substituteTypeNode(r.prog, ft, args)
-		}
-		out[f.Name] = r.Node(ft, depth+1)
-	}
-	return out
-}
-
-// AnyAt reads a self-describing value whose declared type is n (nil:
-// unknown): at a union position it can be tag 16, a member index into the
-// flat member list n gives, then the member's typed form; containers pass
-// their element types down. Anything else reads as Any.
-func (r *Reader) AnyAt(n *TypeNode, depth int) any {
-	if n == nil {
-		return r.Any(depth)
-	}
-	if !r.Enter(depth) {
-		return nil
-	}
-	core := n
-	for core != nil && core.Kind == "optional" {
-		if r.PeekTag() == TagNull {
-			r.U8()
-			return nil
-		}
-		core = core.Of
-	}
-	if core == nil {
-		return r.Any(depth)
-	}
-	switch tag := r.PeekTag(); {
-	case tag == TagMember && core.Kind == "union":
-		r.U8()
-		i := r.U32()
-		if r.err != nil {
-			return nil
-		}
-		if int(i) >= len(core.Members) {
-			r.Failf("union member %d out of range", i)
-			return nil
-		}
-		return r.Node(core.Members[i], depth+1)
-	case tag == TagList && core.Kind == "list":
-		r.U8()
-		out := make([]any, r.Len())
-		for i := range out {
-			out[i] = r.AnyAt(core.Of, depth+1)
-		}
-		return out
-	case tag == TagTuple && core.Kind == "tuple":
-		r.U8()
-		n := r.Len()
-		out := make([]any, n)
-		for i := range out {
-			var item *TypeNode
-			if i < len(core.Items) {
-				item = core.Items[i]
-			}
-			out[i] = r.AnyAt(item, depth+1)
-		}
-		return out
-	case tag == TagMap && core.Kind == "map":
-		r.U8()
-		count := r.Len()
-		strs := make(map[string]any, count)
-		var others map[any]any
-		for i := 0; i < count; i++ {
-			k := r.AnyAt(core.Key, depth+1)
-			v := r.AnyAt(core.MapValue(), depth+1)
-			if s, ok := k.(string); ok && others == nil {
-				strs[s] = v
-				continue
-			}
-			if others == nil {
-				others = make(map[any]any, count)
-				for ks, vs := range strs {
-					others[ks] = vs
-				}
-			}
-			if isHashable(k) {
-				others[k] = v
-			}
-		}
-		if others != nil {
-			return others
-		}
-		return strs
-	}
-	return r.Any(depth)
-}
-
-// Dynamic reads the value at a description-driven site (a `json` value):
-// the typed form of the type the library describes there.
-func (r *Reader) Dynamic(siteIndex int, depth int) any {
-	return r.Node(r.prog.sites[siteIndex].node, depth)
-}
-
-// AnySite reads a self-describing value (a host call's argument, a function
-// value's result) at a description-driven site (a `json` value): the type the
-// library describes there tells its union positions, where the value can be
-// in the member form (tag 16).
-func (r *Reader) AnySite(siteIndex int, depth int) any {
-	return r.AnyAt(r.prog.sites[siteIndex].node, depth)
-}
-
-// Node reads a value in the typed form of type n.
-func (r *Reader) Node(n *TypeNode, depth int) any {
-	if !r.Enter(depth) || n == nil {
-		return nil
-	}
-	switch n.Kind {
-	case "int":
-		return r.I64()
-	case "float":
-		return r.F64()
-	case "bool":
-		return r.Bool()
-	case "string":
-		return r.String()
-	case "bytes":
-		return r.Bytes()
-	case "bigint":
-		return r.Bigint()
-	case "null":
-		return nil
-	case "literal":
-		if n.Bigint {
-			// Typed bytes of a bigint (format 4).
-			return r.Bigint()
-		}
-		var v any
-		dec := json.NewDecoder(bytesReader(n.Value))
-		dec.UseNumber()
-		_ = dec.Decode(&v)
-		if num, ok := v.(json.Number); ok {
-			if i, err := strconv.ParseInt(string(num), 10, 64); err == nil {
-				return i
-			}
-			f, _ := strconv.ParseFloat(string(num), 64)
-			return f
-		}
-		return v
-	case "class":
-		if n.ID == nil {
-			r.Failf("class without id")
-			return nil
-		}
-		return r.instance(*n.ID, n.Args, depth-1)
-	case "enum":
-		if n.ID == nil || r.prog == nil || int(*n.ID) >= len(r.prog.lib.desc.Types) {
-			r.Failf("enum without id")
-			return nil
-		}
-		t := &r.prog.lib.desc.Types[*n.ID]
-		if decode, ok := r.prog.decoders[*n.ID]; ok && !r.generic {
-			return decode(r, depth)
-		}
-		return t.Variants[r.Variant(len(t.Variants))]
-	case "optional":
-		if !r.Present() {
-			return nil
-		}
-		return r.Node(n.Of, depth+1)
-	case "list":
-		count := r.Len()
-		out := make([]any, count)
-		for i := range out {
-			out[i] = r.Node(n.Of, depth+1)
-		}
-		return out
-	case "map":
-		count := r.Len()
-		strs := make(map[string]any, count)
-		var others map[any]any
-		vt := n.MapValue()
-		for i := 0; i < count; i++ {
-			k := r.Node(n.Key, depth+1)
-			v := r.Node(vt, depth+1)
-			if s, ok := k.(string); ok && others == nil {
-				strs[s] = v
-				continue
-			}
-			if others == nil {
-				others = make(map[any]any, count)
-				for ks, vs := range strs {
-					others[ks] = vs
-				}
-			}
-			if isHashable(k) {
-				others[k] = v
-			}
-		}
-		if others != nil {
-			return others
-		}
-		return strs
-	case "tuple":
-		out := make([]any, len(n.Items))
-		for i, item := range n.Items {
-			out[i] = r.Node(item, depth+1)
-		}
-		return out
-	case "union":
-		i := r.U32()
-		if int(i) >= len(n.Members) {
-			r.Failf("union member %d out of range", i)
-			return nil
-		}
-		return r.Node(n.Members[i], depth+1)
-	// erased: library to host, the self-describing form (README).
-	case "unknown", "interface", "erased":
-		return r.Any(depth)
-	case "host_value":
-		return r.HostValue()
-	case "function", "future":
-		return r.Handle()
-	default:
-		r.Failf("values of type %s cannot cross yet", n.Kind)
-		return nil
-	}
-}
-
 type visitKey struct {
 	typ reflect.Type
 	ptr uintptr
 }
 
-// Any writes v in the self-describing form. It knows Go's own values (nil,
-// bool, integers, floats, string, []byte, *big.Int, slices, maps, pointers)
-// and the generated types the program registered with RegisterEncoder.
+var (
+	unknownListTypeJSON = []byte(`{"kind":"list","of":{"kind":"unknown"}}`)
+	unknownMapTypeJSON  = []byte(`{"kind":"map","key":{"kind":"string"},"value":{"kind":"unknown"}}`)
+)
+
+// Any writes v as a single Format v7 flat slot, allocating Go slices/maps/structs
+// bottom-up via Alloc / AllocTyped.
 func (w *Writer) Any(p *Program, v any, depth int) {
 	w.anyWrite(p, v, nil, depth)
 }
@@ -560,56 +442,43 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 	}
 	switch x := v.(type) {
 	case nil:
-		w.U8(TagNull)
+		w.WriteSlotNull()
 	case bool:
-		w.U8(TagBool)
-		w.Bool(x)
+		w.WriteSlotBool(x)
 	case int:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case int8:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case int16:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case int32:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case int64:
-		w.U8(TagInt)
-		w.I64(x)
+		w.WriteSlotInt(x)
 	case uint8:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case uint16:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case uint32:
-		w.U8(TagInt)
-		w.I64(int64(x))
+		w.WriteSlotInt(int64(x))
 	case uint:
 		w.anyUint(uint64(x))
 	case uint64:
 		w.anyUint(x)
 	case float32:
-		w.U8(TagFloat)
-		w.F64(float64(x))
+		w.WriteSlotFloat(float64(x))
 	case float64:
-		w.U8(TagFloat)
-		w.F64(x)
+		w.WriteSlotFloat(x)
 	case string:
-		w.U8(TagString)
-		w.String(x)
+		w.WriteSlotString(x)
 	case []byte:
-		w.U8(TagBytes)
-		w.Bytes(x)
+		w.WriteSlotBytes(x)
 	case *big.Int:
-		w.U8(TagBigint)
-		w.Bigint(x)
+		w.WriteSlotBigInt(x)
 	case big.Int:
-		w.U8(TagBigint)
-		w.Bigint(&x)
+		w.WriteSlotBigInt(&x)
+	case *Handle:
+		w.WriteSlotHandle(x)
 	case []any:
 		if len(x) > 0 {
 			key := visitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
@@ -623,14 +492,14 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 			active[key] = true
 			defer delete(active, key)
 		}
-		w.U8(TagList)
-		w.Len(len(x))
-		for _, e := range x {
-			if w.err != nil {
-				return
+		w.AllocTypedSlot(unknownListTypeJSON, len(x), func(ew *Writer) {
+			for _, e := range x {
+				if ew.err != nil {
+					return
+				}
+				ew.anyWrite(p, e, active, depth+1)
 			}
-			w.anyWrite(p, e, active, depth+1)
-		}
+		})
 	case map[string]any:
 		if len(x) > 0 {
 			key := visitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
@@ -644,21 +513,20 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 			active[key] = true
 			defer delete(active, key)
 		}
-		w.U8(TagMap)
 		keys := make([]string, 0, len(x))
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys) // a stable order: Go maps iterate randomly
-		w.Len(len(keys))
-		for _, k := range keys {
-			if w.err != nil {
-				return
+		sort.Strings(keys)
+		w.AllocTypedSlot(unknownMapTypeJSON, len(keys), func(ew *Writer) {
+			for _, k := range keys {
+				if ew.err != nil {
+					return
+				}
+				ew.WriteSlotString(k)
+				ew.anyWrite(p, x[k], active, depth+1)
 			}
-			w.U8(TagString)
-			w.String(k)
-			w.anyWrite(p, x[k], active, depth+1)
-		}
+		})
 	default:
 		if p != nil {
 			if enc, ok := p.encoderFor(v); ok {
@@ -670,11 +538,101 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 	}
 }
 
-// JSON writes v, a value at a `json` site, in the self-describing form,
-// preserving nil collections as JSON null, rejecting non-finite floats with
-// today's Go back end's message (`baml_go.JSON`), and rejecting cycles.
+// JSON writes v as a Format v7 flat slot, preserving nil collections as SlotNull,
+// rejecting non-finite floats with `baml_go.JSON`'s exact error messages, and
+// rejecting cycles.
 func (w *Writer) JSON(p *Program, v any, depth int) {
+	if err := validateJSON(reflect.ValueOf(v), nil, "$", depth); err != nil {
+		w.Fail(err)
+		return
+	}
 	w.writeJSON(p, reflect.ValueOf(v), nil, "$", depth)
+}
+
+func validateJSON(v reflect.Value, active map[visitKey]bool, path string, depth int) error {
+	if depth >= MaxDepth {
+		return fmt.Errorf("encode baml.json.json at %s: value is nested deeper than %d levels", path, MaxDepth)
+	}
+	if !v.IsValid() {
+		return nil
+	}
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return nil
+		}
+		return validateJSON(v.Elem(), active, path, depth+1)
+	}
+	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Map || v.Kind() == reflect.Slice) && v.IsNil() {
+		return nil
+	}
+	if v.CanInterface() {
+		switch v.Interface().(type) {
+		case *big.Int, big.Int:
+			return nil
+		}
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		key := visitKey{typ: v.Type(), ptr: v.Pointer()}
+		if active[key] {
+			return fmt.Errorf("encode baml.json.json at %s: cyclic Go pointer cannot cross the BAML ABI", path)
+		}
+		if active == nil {
+			active = map[visitKey]bool{}
+		}
+		active[key] = true
+		defer delete(active, key)
+		return validateJSON(v.Elem(), active, path, depth+1)
+	case reflect.Float32, reflect.Float64:
+		f := v.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("encode baml.json.json at %s: non-finite float %v is not JSON", path, f)
+		}
+		return nil
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Len() > 0 {
+			key := visitKey{typ: v.Type(), ptr: v.Pointer()}
+			if active[key] {
+				return fmt.Errorf("encode baml.json.json at %s: cyclic Go slice cannot cross the BAML ABI", path)
+			}
+			if active == nil {
+				active = map[visitKey]bool{}
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		for i := 0; i < v.Len(); i++ {
+			if err := validateJSON(v.Index(i), active, fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	case reflect.Map:
+		if v.Type().Key().Kind() != reflect.String {
+			return fmt.Errorf("encode baml.json.json at %s: map keys must be strings, got %s", path, v.Type().Key())
+		}
+		if v.Len() > 0 {
+			key := visitKey{typ: v.Type(), ptr: v.Pointer()}
+			if active[key] {
+				return fmt.Errorf("encode baml.json.json at %s: cyclic Go map cannot cross the BAML ABI", path)
+			}
+			if active == nil {
+				active = map[visitKey]bool{}
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		for _, k := range keys {
+			if err := validateJSON(v.MapIndex(k), active, fmt.Sprintf("%s[%s]", path, strconv.Quote(k.String())), depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool, path string, depth int) {
@@ -686,30 +644,28 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 		return
 	}
 	if !v.IsValid() {
-		w.U8(TagNull)
+		w.WriteSlotNull()
 		return
 	}
 	if v.Kind() == reflect.Interface {
 		if v.IsNil() {
-			w.U8(TagNull)
+			w.WriteSlotNull()
 			return
 		}
 		w.writeJSON(p, v.Elem(), active, path, depth+1)
 		return
 	}
 	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Map || v.Kind() == reflect.Slice) && v.IsNil() {
-		w.U8(TagNull)
+		w.WriteSlotNull()
 		return
 	}
 	if v.CanInterface() {
 		switch x := v.Interface().(type) {
 		case *big.Int:
-			w.U8(TagBigint)
-			w.Bigint(x)
+			w.WriteSlotBigInt(x)
 			return
 		case big.Int:
-			w.U8(TagBigint)
-			w.Bigint(&x)
+			w.WriteSlotBigInt(&x)
 			return
 		}
 	}
@@ -727,14 +683,9 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 		defer delete(active, key)
 		w.writeJSON(p, v.Elem(), active, path, depth+1)
 	case reflect.Bool:
-		w.U8(TagBool)
-		w.Bool(v.Bool())
-	case reflect.String:
-		w.U8(TagString)
-		w.String(v.String())
+		w.WriteSlotBool(v.Bool())
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		w.U8(TagInt)
-		w.I64(v.Int())
+		w.WriteSlotInt(v.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		w.anyUint(v.Uint())
 	case reflect.Float32, reflect.Float64:
@@ -743,15 +694,11 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 			w.Failf("encode baml.json.json at %s: non-finite float %v is not JSON", path, f)
 			return
 		}
-		w.U8(TagFloat)
-		w.F64(f)
-	case reflect.Slice:
-		if v.Type().Elem().Kind() == reflect.Uint8 {
-			w.U8(TagBytes)
-			w.Bytes(v.Bytes())
-			return
-		}
-		if v.Len() > 0 {
+		w.WriteSlotFloat(f)
+	case reflect.String:
+		w.WriteSlotString(v.String())
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Len() > 0 {
 			key := visitKey{typ: v.Type(), ptr: v.Pointer()}
 			if active[key] {
 				w.Failf("encode baml.json.json at %s: cyclic Go slice cannot cross the BAML ABI", path)
@@ -763,84 +710,61 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 			active[key] = true
 			defer delete(active, key)
 		}
-		w.U8(TagList)
-		w.Len(v.Len())
-		for i := 0; i < v.Len() && w.err == nil; i++ {
-			w.writeJSON(p, v.Index(i), active, fmt.Sprintf("%s[%d]", path, i), depth+1)
-		}
-	case reflect.Array:
-		w.U8(TagList)
-		w.Len(v.Len())
-		for i := 0; i < v.Len() && w.err == nil; i++ {
-			w.writeJSON(p, v.Index(i), active, fmt.Sprintf("%s[%d]", path, i), depth+1)
-		}
+		w.AllocTypedSlot(unknownListTypeJSON, v.Len(), func(ew *Writer) {
+			for i := 0; i < v.Len() && ew.err == nil; i++ {
+				ew.writeJSON(p, v.Index(i), active, fmt.Sprintf("%s[%d]", path, i), depth+1)
+			}
+		})
 	case reflect.Map:
-		key := visitKey{typ: v.Type(), ptr: v.Pointer()}
-		if active[key] {
-			w.Failf("encode baml.json.json at %s: cyclic Go map cannot cross the BAML ABI", path)
+		if v.Type().Key().Kind() != reflect.String {
+			w.Failf("encode baml.json.json at %s: map keys must be strings, got %s", path, v.Type().Key())
 			return
 		}
-		if active == nil {
-			active = map[visitKey]bool{}
-		}
-		active[key] = true
-		defer delete(active, key)
-		type entry struct{ k, v reflect.Value }
-		entries := make([]entry, 0, v.Len())
-		for it := v.MapRange(); it.Next(); {
-			entries = append(entries, entry{it.Key(), it.Value()})
-		}
-		sort.SliceStable(entries, func(i, j int) bool {
-			return fmt.Sprint(entries[i].k.Interface()) < fmt.Sprint(entries[j].k.Interface())
-		})
-		w.U8(TagMap)
-		w.Len(len(entries))
-		for _, e := range entries {
-			if w.err != nil {
+		if v.Len() > 0 {
+			key := visitKey{typ: v.Type(), ptr: v.Pointer()}
+			if active[key] {
+				w.Failf("encode baml.json.json at %s: cyclic Go map cannot cross the BAML ABI", path)
 				return
 			}
-			at := fmt.Sprintf("%s[%v]", path, e.k.Interface())
-			if e.k.Kind() == reflect.String {
-				at = fmt.Sprintf("%s[%q]", path, e.k.String())
-				w.U8(TagString)
-				w.String(e.k.String())
-			} else {
-				w.writeJSON(p, e.k, active, path, depth+1)
-				if w.err != nil {
+			if active == nil {
+				active = map[visitKey]bool{}
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		w.AllocTypedSlot(unknownMapTypeJSON, len(keys), func(ew *Writer) {
+			for _, k := range keys {
+				if ew.err != nil {
 					return
 				}
+				ew.WriteSlotString(k.String())
+				ew.writeJSON(p, v.MapIndex(k), active, fmt.Sprintf("%s[%s]", path, strconv.Quote(k.String())), depth+1)
 			}
-			w.writeJSON(p, e.v, active, at, depth+1)
-		}
+		})
 	default:
-		if p != nil && v.CanInterface() {
-			if enc, ok := p.encoderFor(v.Interface()); ok {
-				enc(w, v.Interface(), depth)
-				return
-			}
-		}
-		w.Failf("unsupported Go value of type %s for a BAML value of unknown type", v.Type())
+		w.Failf("encode baml.json.json at %s: unsupported Go type %s", path, v.Type())
 	}
 }
 
 func (w *Writer) anyUint(x uint64) {
 	if x > math.MaxInt64 {
-		w.U8(TagBigint)
-		w.Bigint(new(big.Int).SetUint64(x))
+		w.Failf("the Go uint %d does not fit in a BAML int", x)
 		return
 	}
-	w.U8(TagInt)
-	w.I64(int64(x))
+	w.WriteSlotInt(int64(x))
 }
 
 func (w *Writer) anyReflect(p *Program, v reflect.Value, active map[visitKey]bool, depth int) {
-	if w.err != nil {
+	if !v.IsValid() {
+		w.WriteSlotNull()
 		return
 	}
 	switch v.Kind() {
 	case reflect.Pointer:
 		if v.IsNil() {
-			w.U8(TagNull)
+			w.WriteSlotNull()
 			return
 		}
 		key := visitKey{typ: v.Type(), ptr: v.Pointer()}
@@ -854,14 +778,22 @@ func (w *Writer) anyReflect(p *Program, v reflect.Value, active map[visitKey]boo
 		active[key] = true
 		defer delete(active, key)
 		w.anyWrite(p, v.Elem().Interface(), active, depth+1)
-	case reflect.Interface:
-		if v.IsNil() {
-			w.U8(TagNull)
+	case reflect.Bool:
+		w.WriteSlotBool(v.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		w.WriteSlotInt(v.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		w.anyUint(v.Uint())
+	case reflect.Float32, reflect.Float64:
+		w.WriteSlotFloat(v.Float())
+	case reflect.String:
+		w.WriteSlotString(v.String())
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
+			w.WriteSlotBytes(v.Bytes())
 			return
 		}
-		w.anyWrite(p, v.Elem().Interface(), active, depth+1)
-	case reflect.Slice:
-		if v.Len() > 0 {
+		if v.Kind() == reflect.Slice && v.Len() > 0 {
 			key := visitKey{typ: v.Type(), ptr: v.Pointer()}
 			if active[key] {
 				w.Failf("cyclic Go slice cannot cross the BAML ABI")
@@ -873,19 +805,13 @@ func (w *Writer) anyReflect(p *Program, v reflect.Value, active map[visitKey]boo
 			active[key] = true
 			defer delete(active, key)
 		}
-		w.U8(TagList)
-		w.Len(v.Len())
-		for i := 0; i < v.Len() && w.err == nil; i++ {
-			w.anyWrite(p, v.Index(i).Interface(), active, depth+1)
-		}
-	case reflect.Array:
-		w.U8(TagList)
-		w.Len(v.Len())
-		for i := 0; i < v.Len() && w.err == nil; i++ {
-			w.anyWrite(p, v.Index(i).Interface(), active, depth+1)
-		}
+		w.AllocTypedSlot(unknownListTypeJSON, v.Len(), func(ew *Writer) {
+			for i := 0; i < v.Len() && ew.err == nil; i++ {
+				ew.anyWrite(p, v.Index(i).Interface(), active, depth+1)
+			}
+		})
 	case reflect.Map:
-		if !v.IsNil() && v.Len() > 0 {
+		if v.Len() > 0 {
 			key := visitKey{typ: v.Type(), ptr: v.Pointer()}
 			if active[key] {
 				w.Failf("cyclic Go map cannot cross the BAML ABI")
@@ -897,49 +823,23 @@ func (w *Writer) anyReflect(p *Program, v reflect.Value, active map[visitKey]boo
 			active[key] = true
 			defer delete(active, key)
 		}
-		w.U8(TagMap)
-		// Entries, not keys looked up again: a NaN key cannot be found.
-		type entry struct{ k, v reflect.Value }
-		entries := make([]entry, 0, v.Len())
-		for it := v.MapRange(); it.Next(); {
-			entries = append(entries, entry{it.Key(), it.Value()})
-		}
-		sort.SliceStable(entries, func(i, j int) bool {
-			return fmt.Sprint(entries[i].k.Interface()) < fmt.Sprint(entries[j].k.Interface())
+		keys := v.MapKeys()
+		w.AllocTypedSlot(unknownMapTypeJSON, len(keys), func(ew *Writer) {
+			for _, k := range keys {
+				if ew.err != nil {
+					return
+				}
+				ew.anyWrite(p, k.Interface(), active, depth+1)
+				ew.anyWrite(p, v.MapIndex(k).Interface(), active, depth+1)
+			}
 		})
-		w.Len(len(entries))
-		for _, e := range entries {
-			if w.err != nil {
-				return
-			}
-			w.anyWrite(p, e.k.Interface(), active, depth+1)
-			if w.err != nil {
-				return
-			}
-			w.anyWrite(p, e.v.Interface(), active, depth+1)
-		}
-	case reflect.String:
-		w.U8(TagString)
-		w.String(v.String())
-	case reflect.Bool:
-		w.U8(TagBool)
-		w.Bool(v.Bool())
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		w.U8(TagInt)
-		w.I64(v.Int())
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		w.anyUint(v.Uint())
-	case reflect.Float32, reflect.Float64:
-		w.U8(TagFloat)
-		w.F64(v.Float())
 	default:
-		w.Failf("unsupported Go value of type %s for a BAML value of unknown type", v.Type())
+		w.Failf("values of Go type %s cannot cross dynamically yet", v.Type())
 	}
 }
 
-// RegisterEncoder tells the program how to write a generated Go type in the
-// self-describing form (for a value of that type inside `unknown` or a
-// union). Called from generated init code.
+// RegisterEncoder tells Writer.Any how to encode a generated Go value (a
+// struct, enum, or union) as a Format v7 flat slot.
 func (p *Program) RegisterEncoder(sample any, encode func(*Writer, any, int)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -950,24 +850,8 @@ func (p *Program) RegisterEncoder(sample any, encode func(*Writer, any, int)) {
 }
 
 func (p *Program) encoderFor(v any) (func(*Writer, any, int), bool) {
+	p.mu.Lock()
 	enc, ok := p.anyEncoders[reflect.TypeOf(v)]
+	p.mu.Unlock()
 	return enc, ok
 }
-
-type byteReader struct {
-	b []byte
-	i int
-}
-
-func (b *byteReader) Read(p []byte) (int, error) {
-	if b.i >= len(b.b) {
-		// io.EOF, not an error of its own: json.Decoder needs it to end a
-		// top-level value, and fails on any other error.
-		return 0, io.EOF
-	}
-	n := copy(p, b.b[b.i:])
-	b.i += n
-	return n, nil
-}
-
-func bytesReader(b []byte) *byteReader { return &byteReader{b: b} }

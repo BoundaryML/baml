@@ -1,28 +1,10 @@
 // @ts-nocheck: runtime code, checked by the generator's tests; this keeps a
 // project's stricter tsconfig flags from failing on it.
-// Runtime of a BAML SDK generated with `backend = "native"`: the SDK calls a
-// BAML program compiled to a shared library (`baml pack --native --shared`)
-// through its `baml_lib_*` C functions (`_baml_ffi.ts`). This file loads the
-// library, runs calls, watches the library's wake descriptor from the event
-// loop, maps host cancellation (`AbortSignal`) and timeouts to the library,
-// and turns call statuses into the errors the default back end throws. The
-// same file for every program.
-//
-// Async calls always run on a library worker; their results come through
-// the event pump, so the event loop never runs BAML code. `_sync` calls run
-// on the calling thread.
-//
-// Deadlines (`$baml.timeoutMs`) go to the library, which ends the call where
-// its code next waits; the status says what ended the call, so code that
-// only computes past its deadline still returns its value, as today.
-//
-// JS functions passed for function-typed parameters (host functions) run on
-// this thread, in the async context of the call whose BAML code calls them,
-// through the same event pump. As today, a `_sync` call cannot take one.
-
-// It also exports, under the names the generated tree imports, what the
-// bridge runtime (`@boundaryml/baml-bridge`) gives SDKs of the default back
-// end; handle types (files, streams, media...) are placeholders that throw.
+// Runtime of a BAML SDK generated with `backend = "native"` (Format v7 flat
+// handles-only wire protocol): loads the compiled shared library via
+// `_baml_ffi.ts`, runs async/sync calls over flat wire slots, manages live
+// handle proxies and client-side `.snapshot()`, pumps events, and maps
+// statuses and handle-op error codes to TypeScript errors.
 
 import { AsyncResource } from "node:async_hooks";
 import * as net from "node:net";
@@ -34,55 +16,65 @@ import { loadLibrary, OpenFailed, type NativeLib } from "./_baml_ffi.js";
 import {
   ArgError,
   abortArgs,
+  atEntry,
+  atField,
+  atIndex,
   badArgument,
-  encodeTyped,
-  fqnOf,
-  hostType,
-  setKey,
-  BamlAbortError,
-  BamlInvalidArgumentError,
-  decodeTyped,
   beginArgs,
+  BamlAbortError,
   BamlCancelledError,
+  BamlCycleError,
   BamlError,
+  BamlInvalidArgumentError,
   BamlPanic,
   BamlRefusedError,
   BamlTimeoutError,
-  NativeObject,
-  NativeUnavailableError,
-  Reader,
-  Writer,
+  checkJson,
   classNameOf,
   currentFrame,
-  decAny,
-  decAt,
   describeValue,
-  encAny,
+  describedType,
+  enumByName,
+  enumValue,
+  FieldNotFoundError,
+  fqnOf,
   frameHooks,
   hooks,
+  hostType,
   instanceByName,
+  isTupleValue,
+  markArgs,
+  nameOfHost,
+  NativeObject,
+  NativeUnavailableError,
   own,
+  Reader,
   registry,
+  ReleasedHandleError,
   resetDerived,
+  rollbackArgs,
+  setKey,
+  SLOT_BIGINT,
+  SLOT_BOOL,
+  SLOT_BYTES,
+  SLOT_ENUM,
+  SLOT_FLOAT,
+  SLOT_HANDLE,
+  SLOT_HOST_FUNCTION,
+  SLOT_HOST_VALUE,
+  SLOT_INT,
+  SLOT_NULL,
+  SLOT_OMITTED,
+  SLOT_PANIC_RECORD,
+  SLOT_REF_HANDLE,
+  SLOT_STRING,
+  SLOT_TYPE,
+  SLOT_UNLISTED_ENUM,
   takeArgs,
-  unavailable,
-  e_int,
-  e_float,
-  e_bool,
-  e_str,
-  e_bytes,
-  e_bigint,
-  d_int,
-  d_float,
-  d_bool,
-  d_str,
-  d_bytes,
-  d_bigint,
-  d_null,
   tupleValue,
-  atField,
-  atIndex,
-  atEntry,
+  TypeMismatchError,
+  unavailable,
+  Writer,
   type ArgFrame,
 } from "./_baml_rt.js";
 
@@ -90,29 +82,30 @@ export {
   BamlAbortError,
   BamlCancelledError,
   BamlClientError,
+  BamlCycleError,
   BamlError,
   BamlInvalidArgumentError,
   BamlPanic,
   BamlRefusedError,
   BamlTimeoutError,
+  FieldNotFoundError,
   NativeObject,
   NativeUnavailableError,
+  own,
+  ReleasedHandleError,
+  TypeMismatchError,
 } from "./_baml_rt.js";
-export { own } from "./_baml_rt.js";
 export type { BamlProgramInfo, NativeLib } from "./_baml_ffi.js";
 
-/** What `_baml_codecs.ts` (generated) hands the runtime when it loads. The
- * codecs import this module, not the other way round, so the generated tree
- * has no import cycle through the runtime. */
+/** What `_baml_codecs.ts` (generated) hands the runtime when it loads. */
 export interface Codecs {
   FUNCS: readonly string[];
   FUNC_ARITY: readonly number[];
   WHY: Readonly<Record<string, string>>;
-  /** FQN -> describe name of each generic function (absent in SDKs
-   * generated before generics). */
   GENERIC?: Readonly<Record<string, string>>;
   SHAPES: string;
   OK: boolean[];
+  REF_CLASSES?: Record<string, () => any>;
   bindClasses(st: State, byName: Map<string, any>): void;
 }
 
@@ -126,11 +119,6 @@ export function registerCodecs(c: Codecs): void {
 // Names the generated tree imports
 // ---------------------------------------------------------------------------
 
-/** A runtime spelling of a statically known BAML type, as today's SDK takes
- * it: a primitive name (`"int"`), `String` / `Boolean` / `BigInt` /
- * `Uint8Array`, a generated class or enum, `{ class, args }`, `{ list }`,
- * `{ map: [k, v] }`, `{ optional }`, `{ union: [...] }`, `{ tuple: [...] }`,
- * or a `BamlType`. */
 export type BamlTypeToken = unknown;
 
 export interface BamlTypeMetadata {
@@ -140,7 +128,6 @@ export interface BamlTypeMetadata {
   other?: Record<string, string>;
 }
 
-/** A type with its metadata (today's row for `reflect.Class.new`). */
 export class BamlTypeMetadataRow {
   constructor(
     readonly ty: BamlType,
@@ -151,8 +138,6 @@ export class BamlTypeMetadataRow {
   ) {}
 }
 
-/** Checks a type token's shape (what can be told without the library: the
- * classes and enums it names are looked up when it is used). */
 function checkToken(token: unknown): void {
   if (token instanceof BamlType) return;
   if (token === String || token === Boolean || token === BigInt || token === Uint8Array) return;
@@ -178,15 +163,8 @@ function checkToken(token: unknown): void {
     if (!Array.isArray(t.tuple) || t.tuple.length === 0) unsupportedToken(token);
     t.tuple.forEach(checkToken);
   }
-  // Any other object is an enum (the generated enum object), looked up
-  // when the type is used.
 }
 
-/** A BAML type as a value, as today's SDK has it: made from a type token
- * (`BamlType.from({ tuple: ["int", "string"] })`) and passed where a type
- * argument goes (`$types: { T: ... }`). Its shape is checked when it is
- * made; it is read against the loaded library (the type
- * `baml_lib_instantiate` takes) when it is used. */
 export class BamlType {
   readonly #token: unknown;
 
@@ -194,7 +172,7 @@ export class BamlType {
     this.#token = token;
   }
 
-  /** @internal The token it stands for. */
+  /** @internal */
   get _token(): unknown {
     return this.#token;
   }
@@ -235,16 +213,6 @@ function unavailableError(fqn: string, fallback?: string): NativeUnavailableErro
   );
 }
 
-/** The binding of a free function or a static method. One of three:
- * - a generic one (`generics.typeParams`): a `GenericFn`, run through
- *   `baml_lib_instantiate`;
- * - a function of another package: a `DescribedFn`, bound from the library's
- *   `describe` at its first call;
- * - a function the native library cannot run (a stream, a
- *   handle type), or a static method that only its class's type parameters
- *   make generic (no receiver carries them): calling it throws, with the
- *   reason.
- * An async binding returns a rejected promise, as any other failure would. */
 export function defineFunction(
   fqn: string,
   mode?: unknown,
@@ -253,9 +221,6 @@ export function defineFunction(
   generics?: GenericParams,
 ): any {
   if ((generics?.typeParams?.length ?? 0) > 0 || (generics?.classTypeParams?.length ?? 0) > 0) {
-    // A free function, or a static method: no receiver, so a static method's
-    // class parameters are inferred from its arguments or named in `$types`
-    // (else `unknown`).
     const g = new GenericFn(fqn, mode, required ?? [], optional ?? [], generics!.typeParams ?? [], generics!.classTypeParams ?? [], false);
     return g.bind(undefined);
   }
@@ -268,9 +233,6 @@ export function defineFunction(
   };
 }
 
-/** An instance method: the generated class field calls `.bind(this)` on it.
- * Its class's type arguments come from the receiver's `$types`, its own from
- * the call's `$types` option or the values, as today. */
 export function defineInstanceFunction(
   fqn: string,
   mode?: unknown,
@@ -292,10 +254,6 @@ export function defineInstanceFunction(
   return { bind: () => f };
 }
 
-/** A function of another package: the library exports it (by default
- * `baml.spawn.CancelToken`; a library packed with
- * `BAML_BOUNDARY_EXPORT_PACKAGES` exports more), bound from `describe` at
- * its first call, its arguments and result coded from `describe`. */
 class DescribedFn {
   constructor(
     readonly fqn: string,
@@ -308,23 +266,26 @@ class DescribedFn {
   bind(self: unknown): (...args: unknown[]) => unknown {
     if (this.mode === "async") {
       return async (...args: unknown[]) => {
-        const [st, fid, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
-        return await st.runAsync(0, fid, bytes, frame, ctl, this.fqn, dec, throwsType);
+        const [st, fid, bytes, frame, temps, ctl, retType, throwsType] = this.prepare(self, args);
+        return await st.runAsync(TARGET_EXPORT, fid, bytes, frame, temps, ctl, this.fqn, retType, throwsType);
       };
     }
     return (...args: unknown[]) => {
-      const [st, fid, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
-      const r = st.runSync(0, fid, bytes, frame, ctl, this.fqn, throwsType);
+      const [st, fid, bytes, frame, temps, ctl, retType, throwsType] = this.prepare(self, args);
+      const r = st.runSync(TARGET_EXPORT, fid, bytes, frame, temps, ctl, this.fqn, throwsType);
       st.decoding++;
       try {
-        return dec(r);
+        return st.decodeSlot(r, retType);
       } finally {
         st.decoding--;
       }
     };
   }
 
-  private prepare(self: unknown, args: unknown[]): [State, number, Uint8Array, ArgFrame, Controls | null, (r: Reader) => unknown, any] {
+  private prepare(
+    self: unknown,
+    args: unknown[],
+  ): [State, number, Uint8Array, ArgFrame, bigint[], Controls | null, any, any] {
     const limit = this.required.length;
     if (args.length > limit + 1) {
       throw new TypeError(
@@ -359,15 +320,11 @@ class DescribedFn {
         if (v !== undefined) kwargs.set(n, v);
       }
     }
-    const [encs, dec] = callCodecs(st, entry);
-    const [bytes, frame] = encodeParams(this.fqn, entry.params, encs, kwargs);
-    return [st, entry.id, bytes, frame, ctl, dec, entry.throws ?? null];
+    const [bytes, frame, temps] = encodeKwargs(st, this.fqn, entry.params ?? [], kwargs);
+    return [st, entry.id, bytes, frame, temps, ctl, entry.returns, entry.throws ?? null];
   }
 }
 
-/** The describe entry of a function of another package, by qualified name
- * (a method by its class, `method_of`, and its own name); undefined when
- * the library does not export it. */
 function describedEntry(st: State, fqn: string): any {
   const g = gen(st);
   const key = `described:${fqn}`;
@@ -378,8 +335,6 @@ function describedEntry(st: State, fqn: string): any {
   let e: any;
   for (const f of st.describe.functions) {
     const mo = f.method_of;
-    // A method of an interface implementation is found by its export name
-    // (`<Dog as Animal>.speak`); its class's own `speak` has the short one.
     if (mo !== null && mo !== undefined && f.interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
@@ -394,80 +349,56 @@ function describedEntry(st: State, fqn: string): any {
   return e;
 }
 
-/** Argument bytes, each parameter by its encoder (`encs`, from its describe
- * type), with the frame of what they send (handles pinned, host functions
- * registered). */
-function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: Map<string, unknown>): [Uint8Array, ArgFrame] {
+function encodeKwargs(
+  st: State,
+  fqn: string,
+  params: any[],
+  kwargs: Map<string, unknown>,
+): [Uint8Array, ArgFrame, bigint[]] {
+  const values = params.map((p) => (kwargs.has(p.name) ? kwargs.get(p.name) : undefined));
   const w = new Writer(64);
+  const temps: bigint[] = [];
   beginArgs();
-  let i = 0;
   try {
-    for (; i < params.length; i++) {
-      const p = params[i];
-      if (kwargs.has(p.name)) {
-        w.u8(1);
-        encs[i](kwargs.get(p.name), w);
-      } else if (p.has_default) {
-        w.u8(0);
-      } else {
-        // `undefined` for a nullable parameter is `null`, as today.
-        w.u8(1);
-        encs[i](null, w);
-      }
-    }
+    st.encodeCallArgs(fqn, params, values, w, temps);
   } catch (e) {
     abortArgs();
-    throw badArgument(fqn, e, params[i]?.name);
+    st.releaseTemps(temps);
+    throw e;
   }
-  return [w.bytes(), takeArgs()];
+  return [Buffer.from(w.bytes()), takeArgs(), temps];
 }
 
-/** Generic-binding contract of a callable, as today's back end takes it:
- * `typeParams` are the callee's own `<...>` (the `$types` option binds
- * them), `classTypeParams` its generic class's (bound from the receiver's
- * `$types` field). */
 export interface GenericParams {
   typeParams?: readonly string[];
   classTypeParams?: readonly string[];
 }
 
 // ---------------------------------------------------------------------------
-// Generic functions: a derived function per list of type arguments
-// (`baml_lib_instantiate`), its description driving the encode and decode.
+// Generic functions (`baml_lib_instantiate`)
 // ---------------------------------------------------------------------------
 
 const NOT_INSTANTIABLE = 9;
-/** OR-ed into a call's target kind: its argument bytes start with an
- * options block. */
 const TARGET_OPTIONS = 0x100;
 
-/** What generic calls derive from one load of the library: a new load
- * starts afresh (derived ids belong to one library state). */
 type GenState = {
   derived: Map<string, [number | bigint, any]>;
   entries: Map<string, any>;
   hostNames: Map<unknown, string> | null;
   byQn: Map<string, any>;
-  /** Codecs built from describe types, by type. */
-  encoders: Map<string, Enc>;
-  decoders: Map<string, (r: Reader) => any>;
-  /** Per described function or instance (its describe entry): its
-   * parameters' encoders and its result's decoder. */
-  calls: WeakMap<object, [Enc[], (r: Reader) => any]>;
 };
 const genStates: WeakMap<State, GenState> = new WeakMap();
 
 function gen(st: State): GenState {
   let g = genStates.get(st);
   if (g === undefined) {
-    g = { derived: new Map(), entries: new Map(), hostNames: null, byQn: new Map(), encoders: new Map(), decoders: new Map(), calls: new WeakMap() };
+    g = { derived: new Map(), entries: new Map(), hostNames: null, byQn: new Map() };
     for (const t of st.describe.types) g.byQn.set(t.qualified_name, t);
     genStates.set(st, g);
   }
   return g;
 }
 
-/** Host class or enum -> describe name. */
 function hostNames(st: State): Map<unknown, string> {
   const g = gen(st);
   if (g.hostNames === null) {
@@ -480,7 +411,6 @@ function hostNames(st: State): Map<unknown, string> {
   return g.hostNames;
 }
 
-/** A stable key of a describe type (equality of two types). */
 function tkey(t: any): string {
   if (t === null || typeof t !== "object") return JSON.stringify(t);
   if (Array.isArray(t)) return `[${t.map(tkey).join(",")}]`;
@@ -499,8 +429,6 @@ function unsupportedToken(token: unknown): never {
 
 const PRIMITIVE_TOKENS = new Set(["int", "float", "string", "bool", "null", "bytes", "bigint"]);
 
-/** A type token (`'int'`, `{ list: T }`, a generated class...) as a
- * describe type, as `baml_lib_instantiate` takes type arguments. */
 function descOfToken(st: State, token: any): any {
   if (token instanceof BamlType) return descOfToken(st, token._token);
   if (token === String) return { kind: "string" };
@@ -546,8 +474,6 @@ function namedDesc(st: State, host: unknown, args: readonly unknown[]): any {
   return node;
 }
 
-/** A describe type as today's type token (a generic instance's `$types`);
- * undefined when it has none. */
 function tokenOfDesc(st: State, t: any): any {
   switch (t?.kind) {
     case "int":
@@ -591,8 +517,6 @@ function tokenOfDesc(st: State, t: any): any {
   return undefined;
 }
 
-/** The join of describe types a position showed: one type, or a flat union
- * of the distinct ones in order (null when there are none). */
 function join(types: any[]): any {
   const out: any[] = [];
   const keys = new Set<string>();
@@ -614,8 +538,6 @@ function join(types: any[]): any {
 
 const TWO63 = 9223372036854775808;
 
-/** The generated class of an instance (through its prototype chain) and
- * its describe name, or undefined. */
 function classOfValue(st: State, v: object): [any, string] | undefined {
   const names = hostNames(st);
   for (let p = Object.getPrototypeOf(v); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
@@ -626,9 +548,6 @@ function classOfValue(st: State, v: object): [any, string] | undefined {
   return undefined;
 }
 
-/** The type a host value has, as a describe type (for inference); null
- * when the value says nothing (an empty container, an object the library
- * lists no class for). */
 function descOfValue(st: State, v: any): any {
   if (v === null || v === undefined) return { kind: "null" };
   switch (typeof v) {
@@ -643,6 +562,7 @@ function descOfValue(st: State, v: any): any {
     case "function":
       return null;
   }
+  if (v instanceof BamlRef) return v._descTy ?? null;
   if (v instanceof Uint8Array) return { kind: "bytes" };
   if (Array.isArray(v)) {
     const el = join(v.map((x) => descOfValue(st, x)).filter((t) => t !== null));
@@ -659,7 +579,6 @@ function descOfValue(st: State, v: any): any {
   }
   const found = classOfValue(st, v);
   if (found === undefined) {
-    // As today: a host object with no BAML form is refused before the call.
     if (v instanceof HostValue || owners.has(v)) return null;
     throw new NoBamlType(Object.getPrototypeOf(v)?.constructor?.name || "Object");
   }
@@ -668,8 +587,6 @@ function descOfValue(st: State, v: any): any {
   const node: any = { kind: entry?.kind === "enum" ? "enum" : "class", qualified_name: qn };
   const n = entry?.type_params ?? 0;
   if (n > 0) {
-    // Its type arguments from `$types` when it carries them all, else from
-    // its fields, as today's engine reads them.
     const names: readonly string[] | undefined = ctor.$generic;
     const tys = receiverTypes(v);
     if (names !== undefined && tys !== undefined && names.every((x) => tys[x] !== undefined)) {
@@ -689,16 +606,12 @@ function descOfValue(st: State, v: any): any {
   return node;
 }
 
-/** A value inference cannot type: an object with no BAML form. */
 class NoBamlType extends TypeError {}
 
 function isParam(t: any): boolean {
   return t?.kind === "erased" && t.type_param !== undefined;
 }
 
-/** Records, per type parameter `tmpl` mentions, the type the host value `v`
- * shows there and whether the position is invariant (inside a container or
- * a class argument). */
 function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant: boolean): void {
   const k = tmpl?.kind;
   if (isParam(tmpl)) {
@@ -708,8 +621,6 @@ function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant:
   }
   if (k === "optional") {
     if (v === null || v === undefined) {
-      // A null under `T | ... | null`: the parameters only that union names
-      // bind `never` unless something else binds them.
       const inner = tmpl.of;
       for (const m of inner.kind === "union" ? inner.members : [inner]) {
         if (isParam(m) && m.type_param < obs.length) obs[m.type_param].push([{ kind: "never" }, false]);
@@ -733,13 +644,10 @@ function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant:
     });
   } else if (k === "union") {
     const params = tmpl.members.filter(isParam);
-    // With two parameters in one union a value cannot say which it is.
     if (params.length === 1) {
       const got = descOfValue(st, v);
       const concrete = new Set(tmpl.members.filter((m: any) => !isParam(m)).map(tkey));
       if (got !== null && !concrete.has(tkey(got))) infer(st, params[0], v, obs, invariant);
-      // A concrete sibling takes the value: nothing pins the parameter,
-      // which binds `never` unless something else does.
       else if (got !== null && params[0].type_param < obs.length) obs[params[0].type_param].push([{ kind: "never" }, false]);
     }
   } else if (k === "class" && tmpl.args?.length) {
@@ -748,7 +656,6 @@ function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant:
   }
 }
 
-/** `t` (a describe type) seen where `tmpl` stands. */
 function record(tmpl: any, t: any, obs: [any, boolean][][], invariant: boolean): void {
   if (isParam(tmpl)) {
     if (tmpl.type_param < obs.length) obs[tmpl.type_param].push([t, invariant]);
@@ -765,9 +672,6 @@ function record(tmpl: any, t: any, obs: [any, boolean][][], invariant: boolean):
   }
 }
 
-/** One type parameter's binding from its observations: the invariant ones
- * must agree and take every covariant one; covariant ones alone join.
- * `conflict(detail)` throws when they cannot be reconciled. */
 function resolveObs(o: [any, boolean][], conflict: ((detail: string) => never) | null): any {
   const inv: any[] = [];
   for (const [t, invariant] of o) if (invariant && !inv.some((x) => tkey(x) === tkey(t))) inv.push(t);
@@ -851,8 +755,6 @@ function normalizeDescType(t: any): any {
   return t;
 }
 
-/** `t` with each type parameter `i` replaced by `args[i]` (a class's fields
- * over its parameters), normalized to match the library's substituted wire layout. */
 function subst(t: any, args: readonly any[]): any {
   if (Array.isArray(t)) return t.map((x) => subst(x, args));
   if (t === null || typeof t !== "object") return t;
@@ -862,369 +764,6 @@ function subst(t: any, args: readonly any[]): any {
   return normalizeDescType(out);
 }
 
-// ---------------------------------------------------------------------------
-// Codecs of describe types (a generic function's instance, a function of
-// another package): built once per library state from the generated codecs
-// (a class the SDK has keeps its own encoder and decoder) and small
-// combinators, cached by type and per call.
-// ---------------------------------------------------------------------------
-
-/** The parameters' encoders and the result's decoder of a describe entry
- * (a function of another package, or a generic function's instance). */
-function callCodecs(st: State, entry: any): [Enc[], (r: Reader) => any] {
-  const g = gen(st);
-  let hit = g.calls.get(entry);
-  if (hit === undefined) {
-    hit = [(entry.params ?? []).map((p: any) => encOf(st, p.type)), decOf(st, entry.returns)];
-    g.calls.set(entry, hit);
-  }
-  return hit;
-}
-
-const PRIMITIVE_ENCODERS: Record<string, Enc> = {
-  int: e_int,
-  float: e_float,
-  bool: e_bool,
-  string: e_str,
-  bytes: e_bytes,
-  bigint: e_bigint,
-};
-const PRIMITIVE_DECODERS: Record<string, (r: Reader) => any> = {
-  int: d_int,
-  float: d_float,
-  bool: d_bool,
-  string: d_str,
-  bytes: d_bytes,
-  bigint: d_bigint,
-  null: d_null,
-  never: d_null,
-};
-
-/** The encoder of describe type `t` (typed form). */
-function encOf(st: State, t: any): Enc {
-  const cache = gen(st).encoders;
-  const key = JSON.stringify(t);
-  let e = cache.get(key);
-  if (e === undefined) {
-    // A class may name itself: the entry exists before its fields are built.
-    let real: Enc | null = null;
-    cache.set(key, (v, w) => real!(v, w));
-    real = buildEnc(st, t);
-    cache.set(key, real);
-    e = real;
-  }
-  return e;
-}
-
-/** The decoder of describe type `t` (typed form). */
-function decOf(st: State, t: any): (r: Reader) => any {
-  const cache = gen(st).decoders;
-  const key = JSON.stringify(t);
-  let d = cache.get(key);
-  if (d === undefined) {
-    let real: ((r: Reader) => any) | null = null;
-    cache.set(key, (r) => real!(r));
-    real = buildDec(st, t);
-    cache.set(key, real);
-    d = real;
-  }
-  return d;
-}
-
-function buildEnc(st: State, t: any): Enc {
-  const prim = PRIMITIVE_ENCODERS[t.kind];
-  if (prim !== undefined) return prim;
-  switch (t.kind) {
-    case "optional": {
-      const inner = encOf(st, t.of);
-      return (v, w) => {
-        if (v === null || v === undefined) return w.u8(0);
-        w.u8(1);
-        inner(v, w);
-      };
-    }
-    case "never":
-      return (v) => {
-        if (v !== null && v !== undefined) throw new ArgError(`${describeValue(v)} cannot cross as never`);
-      };
-    case "union": {
-      const members: any[] = t.members;
-      // Only an instance of a generic class needs its member named (tag 16):
-      // the self-describing form has no place for its type arguments.
-      const generic = members.some((m) => m.kind === "class" && (registry.types[m.id]?.type_params ?? 0) > 0);
-      if (!generic) return encAny;
-      const typed = members.map((m) => encOf(st, m));
-      return (v, w) => {
-        const i = genericMember(st, members, v);
-        if (i < 0) return encAny(v, w);
-        w.u8(16);
-        w.u32(i);
-        typed[i](v, w);
-      };
-    }
-    case "list": {
-      const prims: Record<string, (w: Writer, v: unknown[]) => void> = {
-        int: (w, v) => w.i64List(v),
-        float: (w, v) => w.f64List(v),
-        bool: (w, v) => w.boolList(v),
-      };
-      const list = prims[t.of.kind];
-      if (list !== undefined) {
-        return (v, w) => {
-          if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
-          list(w, v);
-        };
-      }
-      const inner = encOf(st, t.of);
-      return (v, w) => {
-        if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
-        const n = v.length;
-        w.u32(n);
-        let i = 0;
-        try {
-          for (; i < n; i++) inner(v[i], w);
-        } catch (e) {
-          atIndex(e, i);
-          throw e;
-        }
-      };
-    }
-    case "map": {
-      const ke = encOf(st, t.key);
-      const ve = encOf(st, t.value);
-      // Object keys are strings; an int-keyed map converts back.
-      const numeric = t.key.kind === "int" || t.key.kind === "float";
-      return (v, w) => {
-        const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
-        if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a map, got ${describeValue(v)}`);
-        const keys = Object.keys(v);
-        w.u32(keys.length);
-        for (const k of keys) {
-          try {
-            ke(numeric ? Number(k) : k, w);
-          } catch (e) {
-            atEntry(e, k, false);
-            throw e;
-          }
-          try {
-            ve(v[k], w);
-          } catch (e) {
-            atEntry(e, k, true);
-            throw e;
-          }
-        }
-      };
-    }
-    case "tuple": {
-      const items: Enc[] = t.items.map((it: any) => encOf(st, it));
-      const n = items.length;
-      return (v, w) => {
-        if (!Array.isArray(v) || v.length !== n) throw new ArgError(`expected a tuple of ${n}`);
-        let i = 0;
-        try {
-          for (; i < n; i++) items[i](v[i], w);
-        } catch (e) {
-          atIndex(e, i);
-          throw e;
-        }
-      };
-    }
-    case "class": {
-      const entry = registry.types[t.id];
-      const host = entry === undefined ? undefined : hostType(entry.qualified_name);
-      if (!t.args || t.args.length === 0) {
-        // The SDK's own encoder of the class when it has one (it takes an
-        // instance, with its method fields, or a plain object).
-        const c = host === undefined ? undefined : registry.sdClass.get(host);
-        if (c !== undefined) return c[1];
-        return (v, w) => encodeTyped(t, v, w);
-      }
-      const names: string[] = (entry.fields ?? []).map((f: any) => f.name);
-      const fields: [string, Enc, boolean][] = (entry.fields ?? []).map((f: any) => {
-        const ft = subst(f.type, t.args);
-        return [f.name, encOf(st, ft), ft.kind === "optional" || ft.kind === "null"];
-      });
-      return (v, w) => {
-        if (v === null || typeof v !== "object") throw new ArgError(`expected a ${entry.qualified_name}, got ${describeValue(v)}`);
-        // An instance's own keys include its method fields.
-        const extra = typeof host === "function" && v instanceof host ? [] : Object.keys(v).filter((k) => !names.includes(k));
-        if (registry.bad.has(entry.qualified_name) || extra.length > 0) {
-          throw new ArgError(
-            `${entry.qualified_name} cannot be sent: the library was built from another version of the program ` +
-              `(fields [${names}] in the library, [${Object.keys(v)}] in this value)`,
-          );
-        }
-        for (const [name, fe, nullable] of fields) {
-          const x = own(v, name);
-          if (x === undefined && !nullable) throw new ArgError(`${entry.qualified_name} requires field \`${name}\``);
-          try {
-            fe(x, w);
-          } catch (e) {
-            atField(e, name);
-            throw e;
-          }
-        }
-      };
-    }
-  }
-  if (t.kind === "function") {
-    const spec = describedFnSpec(st, t);
-    if (spec !== null) return (v, w) => encFn(v, w, spec);
-  }
-  // Leaves the SDK has no generated codec for here (a literal, an enum by
-  // its describe variants, a handle, a host value, `unknown`).
-  return (v, w) => encodeTyped(t, v, w);
-}
-
-/** The function type `t` of a generic function's derived description (a
- * host function or a function value in its arguments, a function value in
- * its result), as a FnSpec: arguments and results self-describing, bound
- * to `t` for what the library sends. Null when `t` has no parts. */
-function describedFnSpec(st: State, t: any): FnSpec | null {
-  const full = t.params !== undefined ? t : t.signature ? { kind: "function", ...t.signature } : null;
-  if (full === null) return null;
-  const key = st.ckey(full);
-  let spec = describedFnSpecs.get(key);
-  if (spec === undefined) {
-    const n: number = (full.params ?? []).length;
-    const thrown = full.throws?.kind;
-    spec = {
-      names: Array.from({ length: n }, (_, i) => `arg${i}`),
-      ret: encAny,
-      throws: thrown === undefined || thrown === "unknown" ? null : thrown === "never" ? false : encAny,
-      args: (xs: unknown[], w: Writer) => {
-        w.u32(xs.length);
-        for (const x of xs) encAny(x, w);
-      },
-      key,
-      sites: [],
-      described: full,
-    };
-    describedFnSpecs.set(key, spec);
-  }
-  return spec;
-}
-
-const describedFnSpecs = new Map<string, FnSpec>();
-
-function buildDec(st: State, t: any): (r: Reader) => any {
-  const prim = PRIMITIVE_DECODERS[t.kind];
-  if (prim !== undefined) return prim;
-  switch (t.kind) {
-    case "optional": {
-      const inner = decOf(st, t.of);
-      return (r) => (r.u8() ? inner(r) : null);
-    }
-    case "list": {
-      const inner = decOf(st, t.of);
-      return (r) => {
-        const n = r.u32();
-        const out: unknown[] = new Array(n);
-        for (let i = 0; i < n; i++) out[i] = inner(r);
-        return out;
-      };
-    }
-    case "map": {
-      const kd = decOf(st, t.key);
-      const vd = decOf(st, t.value);
-      return (r) => {
-        const n = r.u32();
-        const out: Record<string, unknown> = Object.create(null);
-        for (let i = 0; i < n; i++) {
-          const k = kd(r);
-          setKey(out, String(k), vd(r));
-        }
-        return out;
-      };
-    }
-    case "tuple": {
-      const items: ((r: Reader) => any)[] = t.items.map((it: any) => decOf(st, it));
-      return (r) => tupleValue(items.map((d) => d(r)));
-    }
-    case "union": {
-      const members: ((r: Reader) => any)[] = t.members.map((m: any) => decOf(st, m));
-      return (r) => members[r.u32()](r);
-    }
-    case "class": {
-      if (!t.args || t.args.length === 0) {
-        // An opaque class the SDK's codecs never reached (a `CancelToken`
-        // of a function bound from describe): its handle, as its class.
-        const e = registry.types[t.id];
-        if (e?.kind === "opaque" && !registry.handleClass.has(t.id)) {
-          return (r) => {
-            const cls = hostType(e.qualified_name);
-            const id = r.u64();
-            return typeof cls === "function" ? handleObj(cls, id) : hooks.untypedHandle(id, 2);
-          };
-        }
-        const own_ = registry.classDec.get(t.id);
-        if (own_ !== undefined) return own_;
-        return (r) => decodeTyped(t, r);
-      }
-      const entry = registry.types[t.id];
-      const fields: [string, (r: Reader) => any][] = (entry.fields ?? []).map((f: any) => [f.name, decOf(st, subst(f.type, t.args))]);
-      const qn = entry.qualified_name;
-      const tokens = t.args.map((a: any) => tokenOfDesc(st, a));
-      return (r) => {
-        const values: Record<string, unknown> = {};
-        for (const [name, fd] of fields) setKey(values, name, fd(r));
-        const cls = registry.bad.has(qn) ? undefined : hostType(qn);
-        if (typeof cls !== "function") return new NativeObject(fqnOf(qn), values);
-        if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
-        // `new`, as the generated decoders build instances: a class's
-        // instance methods are fields its constructor binds.
-        const o = new cls({});
-        for (const k of Object.keys(values)) setKey(o, k, values[k]);
-        const names: readonly string[] | undefined = cls.$generic;
-        if (names !== undefined && names.length === tokens.length && tokens.every((x: any) => x !== undefined)) {
-          const types: Record<string, unknown> = {};
-          names.forEach((n, i) => (types[n] = tokens[i]));
-          Object.defineProperty(o, "$types", { value: types, enumerable: false, writable: true, configurable: true });
-        }
-        return o;
-      };
-    }
-  }
-  if (t.kind === "function") {
-    const spec = describedFnSpec(st, t);
-    if (spec !== null) return (r) => closure(spec, r.u64());
-  }
-  return (r) => decodeTyped(t, r);
-}
-
-/** A describe type with classes and enums by qualified name (ids and
- * display names dropped), for comparing types. */
-function normT(t: any): any {
-  if (Array.isArray(t)) return t.map(normT);
-  if (t === null || typeof t !== "object") return t;
-  const out: any = {};
-  for (const k of Object.keys(t)) if (k !== "id" && k !== "name") out[k] = normT(t[k]);
-  if (t.id !== undefined && (t.kind === "class" || t.kind === "enum")) out.qualified_name = registry.types[t.id]?.qualified_name;
-  return out;
-}
-
-/** The member index of a union that an instance of a generic class is, or
- * -1 (anything else crosses self-describing). */
-function genericMember(st: State, members: any[], v: any): number {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return -1;
-  let got: any;
-  try {
-    got = descOfValue(st, v);
-  } catch {
-    return -1;
-  }
-  if (got?.kind !== "class" || !(gen(st).byQn.get(got.qualified_name)?.type_params > 0)) return -1;
-  const want = tkey(normT(got));
-  const same: number[] = [];
-  members.forEach((m, i) => {
-    if (m.kind === "class" && normT(m).qualified_name === got.qualified_name) same.push(i);
-  });
-  for (const i of same) if (tkey(normT(members[i])) === want) return i;
-  return same.length === 1 ? same[0] : -1;
-}
-
-/** The derived function of generic function `fid` for `targs` (describe
- * types): its id and description, cached on the library state. */
 function instantiate(st: State, fid: number, targs: any[]): [number | bigint, any] {
   const g = gen(st);
   const raw = JSON.stringify(targs);
@@ -1263,8 +802,6 @@ function instantiate(st: State, fid: number, targs: any[]): [number | bigint, an
   return res;
 }
 
-/** The generic function's describe entry: a free function by name, a
- * method by its class (`method_of`) and its own name. */
 function genericEntry(st: State, dname: string): any {
   const g = gen(st);
   let e = g.entries.get(dname);
@@ -1274,8 +811,6 @@ function genericEntry(st: State, dname: string): any {
   const meth = dname.slice(dot + 1);
   for (const f of st.describe.functions) {
     const mo = f.method_of;
-    // A method of an interface implementation is found by its export name
-    // (`<Dog as Animal>.speak`); its class's own `speak` has the short one.
     if (mo !== null && mo !== undefined && f.interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
@@ -1292,8 +827,6 @@ function genericEntry(st: State, dname: string): any {
   return e;
 }
 
-/** The `$types` field of a generic receiver (its class's type arguments by
- * name), or undefined when it carries none. */
 function receiverTypes(self: unknown): Record<string, unknown> | undefined {
   if (self !== null && typeof self === "object") {
     const t = (self as { $types?: unknown }).$types;
@@ -1302,8 +835,6 @@ function receiverTypes(self: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
-/** The caller's `$types` option on the callee's own parameters, in
- * declaration order; today's checks and messages. */
 function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): [string, unknown][] {
   if (typeParams.length === 0) {
     if (typesOpt !== undefined && typesOpt !== null) {
@@ -1330,9 +861,6 @@ function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): [
   return typeParams.filter((n) => obj[n] !== undefined).map((n) => [n, obj[n]]);
 }
 
-/** One generic function or method: each call binds its type arguments
- * (given, from the receiver, or inferred from the values), derives the
- * function for them once per library state, and calls it. */
 class GenericFn {
   readonly name: string;
   constructor(
@@ -1351,16 +879,16 @@ class GenericFn {
   bind(self: unknown): (...args: unknown[]) => unknown {
     if (this.mode === "async") {
       return async (...args: unknown[]) => {
-        const [st, derived, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
-        return await st.runAsync(0, derived, bytes, frame, ctl, this.fqn, dec, throwsType);
+        const [st, derived, bytes, frame, temps, ctl, retType, throwsType] = this.prepare(self, args);
+        return await st.runAsync(TARGET_EXPORT, derived, bytes, frame, temps, ctl, this.fqn, retType, throwsType);
       };
     }
     return (...args: unknown[]) => {
-      const [st, derived, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
-      const r = st.runSync(0, derived, bytes, frame, ctl, this.fqn, throwsType);
+      const [st, derived, bytes, frame, temps, ctl, retType, throwsType] = this.prepare(self, args);
+      const r = st.runSync(TARGET_EXPORT, derived, bytes, frame, temps, ctl, this.fqn, throwsType);
       st.decoding++;
       try {
-        return dec(r);
+        return st.decodeSlot(r, retType);
       } finally {
         st.decoding--;
       }
@@ -1378,7 +906,6 @@ class GenericFn {
         if (token !== undefined) bound[i] = descOfToken(st, token);
       }
     }
-    // A static method also takes its class's parameters by name.
     const nameable = this.instance ? this.typeParams : [...this.classTypeParams, ...this.typeParams];
     const given = resolveTypesOption(typesOpt, nameable);
     if (given.length > 0 && this.instance && this.classTypeParams.length > 0 && recv === undefined) {
@@ -1387,8 +914,8 @@ class GenericFn {
       );
     }
     for (const [n, token] of given) {
-      const own = this.typeParams.indexOf(n);
-      bound[own >= 0 ? ncls + own : names.indexOf(n)] = descOfToken(st, token);
+      const ownIdx = this.typeParams.indexOf(n);
+      bound[ownIdx >= 0 ? ncls + ownIdx : names.indexOf(n)] = descOfToken(st, token);
     }
     const obs: [any, boolean][][] = names.map(() => []);
     for (const p of entry.params ?? []) {
@@ -1403,11 +930,8 @@ class GenericFn {
     const conflict = (detail: string): never => {
       throw new TypeError(`\`${this.name}\` was called with arguments whose types can't be reconciled. ${detail}`);
     };
-    // A given type argument wins; a value that does not fit it is refused
-    // when it is encoded.
     for (let i = 0; i < names.length; i++) if (bound[i] === null) bound[i] = resolveObs(obs[i], conflict);
     for (let i = 0; i < ncls; i++) {
-      // A static method does not use its class's parameters.
       if (bound[i] === null && !this.instance) bound[i] = { kind: "unknown" };
     }
     const missing = bound.findIndex((t) => t === null);
@@ -1422,7 +946,10 @@ class GenericFn {
     return bound;
   }
 
-  private prepare(self: unknown, args: unknown[]): [State, number | bigint, Uint8Array, ArgFrame, Controls | null, (r: Reader) => unknown, any] {
+  private prepare(
+    self: unknown,
+    args: unknown[],
+  ): [State, number | bigint, Uint8Array, ArgFrame, bigint[], Controls | null, any, any] {
     const limit = this.required.length;
     if (args.length > limit + 1) {
       throw new TypeError(
@@ -1449,9 +976,8 @@ class GenericFn {
     }
     const targs = this.typeArgs(st, entry, self, kwargs, typesOpt);
     const [derived, desc] = instantiate(st, entry.id, targs);
-    const [encs, dec] = callCodecs(st, desc);
-    const [bytes, frame] = encodeParams(this.fqn, desc.params, encs, kwargs);
-    return [st, derived, bytes, frame, ctl, dec, desc.throws ?? entry.throws ?? null];
+    const [bytes, frame, temps] = encodeKwargs(st, this.fqn, desc.params ?? [], kwargs);
+    return [st, derived, bytes, frame, temps, ctl, desc.returns, desc.throws ?? entry.throws ?? null];
   }
 }
 
@@ -1461,7 +987,6 @@ class Placeholder {
   }
 }
 
-/** Media values need handles, which the native library does not have yet. */
 class MediaPlaceholder extends Placeholder {
   static fromUrl(..._args: unknown[]): never {
     return unavailable(`${this.name}.fromUrl`);
@@ -1474,19 +999,14 @@ class MediaPlaceholder extends Placeholder {
   }
 }
 
-/** Passed by the runtime to build an object that owns a handle. */
 const HANDLE = Symbol("baml.handle");
 
-/** The base of an opaque class (files, sockets, cancel tokens...): its
- * instances own a handle the library issued, released when the object is
- * collected. Only the library makes them. */
 export class BamlReference {
   constructor(...args: unknown[]) {
     if (args[0] !== HANDLE) unavailable(`constructing ${new.target.name} (only BAML returns one)`);
   }
 }
 
-// Classes, not values: the generated tree uses these names as types too.
 export class BamlImage extends MediaPlaceholder {}
 export class BamlAudio extends MediaPlaceholder {}
 export class BamlPdf extends MediaPlaceholder {}
@@ -1495,7 +1015,6 @@ export class BamlPrompt extends Placeholder {}
 export class BamlStream<_N = unknown, _Y = unknown, _F = unknown> extends Placeholder {}
 export class BamlFunctionSpec<_O = unknown> extends Placeholder {}
 export class BamlTypeMap extends Placeholder {}
-/** `reflect.Type.of(token)`, as today's runtime member. */
 export const reflectType = Object.freeze({
   of(token: BamlType | BamlTypeToken): BamlType {
     return BamlType.from(token);
@@ -1504,7 +1023,6 @@ export const reflectType = Object.freeze({
 export class TraceUsageError extends Error {}
 export const registerCapture = (..._args: unknown[]): void => undefined;
 export const captureFor = (..._args: unknown[]): undefined => undefined;
-/** Tracing is not wired to the native library: returns the body as is. */
 export function _instrument(a: unknown, b?: unknown): any {
   return typeof a === "function" ? a : b;
 }
@@ -1517,7 +1035,7 @@ export const _invoke = (): never => unavailable("experimental.invoke");
 export const _invokeSync = (): never => unavailable("experimental.invoke_sync");
 
 // ---------------------------------------------------------------------------
-// The library
+// Wire protocol constants (Format v7)
 // ---------------------------------------------------------------------------
 
 const RETURNED = 0;
@@ -1531,6 +1049,7 @@ const OK = 0;
 const TOO_SMALL = 1;
 const EMPTY = 2;
 const ALREADY = 3;
+const UNKNOWN_HANDLE = 5;
 const HOST_CALL = 6;
 const EVENT_FINISHED = 1;
 const EVENT_HOST_CALL = 2;
@@ -1637,22 +1156,35 @@ function parseSysops(sysops?: NativeSysops | null): {
   }
   return { sysopFlags: SYSOP_POLICY_SET, sysopPolicyMask: mask, envOverrides, handlers };
 }
+
 const REPLY_RETURNED = 0;
 const REPLY_THREW = 1;
 const REPLY_HOST_ERROR = 2;
-/** A panic of the host's own (a BAML panic a nested call raised, or a
- * contract violation the SDK found): one self-describing value. */
 const REPLY_PANIC = 3;
-/** Today's message for a JS function passed to a sync call. */
 const SYNC_CALLBACK =
   "host callables are only supported on the async call path; use the async API instead of synchronously invoking a function that takes a callback";
-/** Today's message for a sync call whose BAML code reaches a JS function an
- * earlier async call passed (kept in a closure, for example). */
 const SYNC_RETAINED_CALLBACK =
   "host callables are only supported on the async call path; use the async API instead of synchronously invoking a returned closure that retains a host callback";
-/** The byte format this runtime reads (`"format"` in describe). */
-const FORMAT = 5;
+const FORMAT = 7;
 const OUT_CAP = 4096;
+const TARGET_EXPORT = 0;
+const TARGET_CALLABLE = 1;
+const HANDLE_KIND_FUNCTION = 0;
+const HANDLE_KIND_FUTURE = 1;
+const HANDLE_KIND_OBJECT = 2;
+const HANDLE_KIND_INSTANCE = 3;
+const HANDLE_KIND_LIST = 4;
+const HANDLE_KIND_MAP = 5;
+const HANDLE_KIND_BYTES = 6;
+const HANDLE_KIND_STRING = 7;
+const HANDLE_KIND_BIGINT = 8;
+const HANDLE_KIND_TUPLE = 9;
+const ERR_TYPE_MISMATCH = -5;
+const ERR_INDEX_OUT_OF_BOUNDS = -6;
+const ERR_KEY_NOT_FOUND = -7;
+const ERR_CYCLE = -8;
+const ERR_INVALID_OPERATION = -9;
+const ERR_FIELD_NOT_FOUND = -10;
 const STALE =
   "the library was built from another version of the program (regenerate the SDK or repack the library): ";
 const CANCELLED_CLASS = "baml.panics.Cancelled";
@@ -1662,33 +1194,21 @@ type Pending = {
   reject: (e: unknown) => void;
 };
 
-/** An async call in flight: who waits, where its host calls run (the async
- * context of the call: `AsyncLocalStorage` stores, as today), and what its
- * argument bytes sent (handles stay pinned until it ends: the library reads
- * an async call's arguments on a worker, after `baml_lib_call` returned). */
 type Running = {
   waiter: Pending | null;
-  /** Reads a result (a late one too: a call given up still releases the
-   * handles its result brings). */
-  decode: (r: Reader) => unknown;
-  /** The call's declared throws type (a late thrown value may name its
-   * union member). */
+  retType: any;
   throwsType: any;
   resource: AsyncResource;
   frame: ArgFrame;
 };
 
-/** A JS function passed for a function-typed parameter: what the library
- * calls it by (its id), its function type, and the async context of the call
- * that passed it (where it runs once that call has returned). */
 type HostFn = {
   fn: (...args: unknown[]) => unknown;
-  spec: FnSpec;
+  desc: any;
   resource: AsyncResource | null;
   name: string;
 };
 
-/** Throws on an option key the function does not declare. */
 export function checkOptions(opts: object, keys: readonly string[], fqn: string): void {
   if (typeof opts !== "object" || Array.isArray(opts)) {
     throw new TypeError(`${fqn}: options must be an object`);
@@ -1700,36 +1220,21 @@ export function checkOptions(opts: object, keys: readonly string[], fqn: string)
   }
 }
 
-/** The `$baml` controls of one call, read once, before its arguments are
- * encoded: after the encode, no user code (a getter, a proxy trap) may run
- * before the bytes reach the library, since a nested call reuses the
- * writer. */
 export interface Controls {
   readonly timeoutMs: number | null;
   readonly signal: AbortSignal | null;
-  /** `$baml.cancel`: a `baml.spawn.CancelToken` the library returned (sent
-   * as the call's options block), or null. */
   readonly cancel?: object | null;
-  /** When the options were read (`performance.now()`): as today, a call's
-   * deadline counts from there, the argument encode included. */
   readonly started: number;
 }
 
-/** What is left of a call's deadline, in whole milliseconds: null when it
- * has none, 0 when it has passed. */
 function remaining(ctl: Controls | null): number | null {
   if (ctl === null || ctl.timeoutMs === null) return null;
   if (ctl.timeoutMs === 0) return 0;
   return Math.max(0, Math.ceil(ctl.timeoutMs - (performance.now() - ctl.started)));
 }
 
-/** `AbortSignal`'s own `aborted` getter: a subclass cannot run code here. */
 const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
 
-/** Checks a call's options object and reads its `$baml` controls once. Runs
- * before the arguments are encoded. */
-/** The key `upcast` looks a view up by: the interface token's FQN, then its
- * arguments as BAML writes them (`"user.Into string"`). */
 export function viewKey(iface: unknown, args: readonly string[]): string {
   const fqn = iface !== null && typeof iface === "object" ? (iface as { __baml_interface_fqn__?: unknown }).__baml_interface_fqn__ : undefined;
   if (typeof fqn !== "string") {
@@ -1741,7 +1246,6 @@ export function viewKey(iface: unknown, args: readonly string[]): string {
   return [fqn, ...args].join(" ");
 }
 
-/** `upcast` to an interface the class does not implement. */
 export function notImplemented(self: object, iface: { readonly __baml_interface_fqn__: string }, args: readonly string[], offered: readonly string[]): never {
   const show = (key: string): string => {
     const [fqn, ...a] = key.split(" ");
@@ -1753,7 +1257,6 @@ export function notImplemented(self: object, iface: { readonly __baml_interface_
 
 export function controls(opts: unknown, keys: readonly string[], fqn: string): Controls | null {
   if (opts === undefined) return null;
-  // `null` is not an options object, as today.
   if (opts === null) throw new TypeError(`${fqn}: options must be an object`);
   checkOptions(opts as object, keys, fqn);
   const b = own(opts, "$baml");
@@ -1762,7 +1265,6 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
   for (const k of Object.keys(b)) {
     if (!CONTROLS.has(k)) throw new TypeError(`unknown $baml control \`${k}\``);
   }
-  // Each control is read exactly once.
   const cancel = own(b, "cancel");
   const trace = own(b, "trace");
   const signal = own(b, "signal");
@@ -1785,35 +1287,46 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
   return { timeoutMs, signal: signal ?? null, cancel: cancel ?? null, started: performance.now() };
 }
 
-/** Options a call reads from `$baml`. */
 export interface CallOptions {
   readonly timeoutMs?: number | null;
   readonly signal?: AbortSignal | null;
   readonly [key: string]: unknown;
 }
 
+/** Raw slot parsed during `.snapshot()` before recursing into children, so all
+ * child handles from one batch FFI call are tracked and released in `finally`. */
+type RawSnapshotSlot =
+  | { kind: "value"; value: unknown }
+  | { kind: "ref"; hid: bigint; hkind: number; tid: number; entry: { hid: bigint; transferred: boolean } };
+
 export class State {
   readonly lib: NativeLib;
   readonly path: string;
   readonly describe: any;
   readonly fids: number[] = [];
-  /** An exported function's declared throws type, by function id. */
   readonly throwsByFid: Map<number, any> = new Map();
   readonly why: string[] = [];
-  /** Describe name of a class or enum whose shape differs -> what differs. */
   readonly bad: Map<string, string> = new Map();
   broken: string | null = null;
   private out = Buffer.alloc(OUT_CAP);
-  // `baml_lib_result` / `baml_lib_event`: 40 bytes since format 4.
   private res = Buffer.alloc(40);
   private ev = Buffer.alloc(40);
   private evbuf = Buffer.alloc(OUT_CAP);
-  /** Async calls in flight, by call id. */
   private readonly running = new Map<number, Running>();
-  /** Host functions by id (ids are never reused). */
   readonly hostFns: Map<number, HostFn> = new Map();
-  /** Host value token -> [the JS value, sends not yet dropped]. */
   readonly hostValues: Map<bigint, [unknown, number]> = new Map();
+  readonly intern = new Map<string, WeakRef<BamlRef>>();
+  readonly refFinalizer = new FinalizationRegistry<HandleRef>((ref) => ref.close());
+  readonly weakFinalizer = new FinalizationRegistry<{ st: State; weakId: bigint }>((entry) => {
+    if (entry.st === state && entry.st.broken === null) {
+      entry.st.lib.handleWeakRelease?.(entry.weakId);
+    }
+  });
+  readonly refClassByTid = new Map<number, any>();
+  readonly refClassByQn = new Map<string, any>();
+  readonly funcParams: any[][] = [];
+  readonly funcRetTypes: any[] = [];
+  readonly interfaceDigest: string;
   private socket: net.Socket | null = null;
   private readonly sysopHandlers: Map<number, (...args: any[]) => any>;
   private readonly httpOps = new Map<
@@ -1846,8 +1359,6 @@ export class State {
       errLen,
     );
     if (rc === ALREADY) {
-      // The library has one instance per process (dlopen hands back the same
-      // one): two pumps on its wake pipe would take each other's events.
       throw new Error(
         `the BAML library ${libPath} is already initialized in this process: by another generated package, ` +
           `by this package in another worker thread (each worker_threads thread loads its own copy of the SDK, ` +
@@ -1868,22 +1379,13 @@ export class State {
         `the BAML library ${libPath} uses byte format ${this.describe.format}; this SDK reads format ${FORMAT}: regenerate the SDK with the matching BAML`,
       );
     }
+    this.interfaceDigest = this.lib.interfaceDigest();
     this.bind();
-    // The event reader starts now, unref'd: a program that only makes sync
-    // calls still hears of failures nobody awaited (as today, they are
-    // thrown on their own) while its event loop runs.
     if (process.versions.bun === undefined) this.watch();
   }
 
-  // -- binding the generated codecs to this build of the library -------------
+  // -- binding to this build of the library ----------------------------------
 
-  /** A class, enum or function whose shape differs from the SDK's (a library
-   * packed from another version of the program) is not used: the functions
-   * that reach it throw, with what differs; the rest of the library works. */
-  /** A class is bad when anything its fields reach is bad: an unchanged
-   * class around a changed one would otherwise be read with the SDK's layout
-   * of the inner one (thrown values, values through `unknown`). Then every
-   * typed codec of a bad type is unregistered, so its values go by name. */
   private closeBad(): void {
     const types: any[] = this.describe.types;
     const reach = (t: any, out: Set<string>): void => {
@@ -1931,16 +1433,10 @@ export class State {
     }
     registry.bad = new Set(this.bad.keys());
     for (const [cls, qn] of [...registry.classQn]) {
-      if (this.bad.has(qn)) {
-        registry.classQn.delete(cls);
-        registry.sdClass.delete(cls);
-      }
+      if (this.bad.has(qn)) registry.classQn.delete(cls);
     }
     for (const t of types) {
-      if (this.bad.has(t.qualified_name)) {
-        registry.classDec.delete(t.id);
-        registry.enumVals.delete(t.id);
-      }
+      if (this.bad.has(t.qualified_name)) registry.enumVals.delete(t.id);
     }
   }
 
@@ -1949,14 +1445,6 @@ export class State {
     if (c === null) throw new Error("the SDK's codecs did not load (_baml_codecs.js)");
     const funcs = new Map<string, any>();
     for (const f of this.describe.functions) {
-      // A method is matched by its class (`method_of`, through the type's
-      // qualified name) and its own name, however `describe` spells the
-      // class in the method's name (the bare class name drops the
-      // namespace: `Greeter.create` for `methods_on_classes.Greeter`). The
-      // Python runtime matches the same way.
-      // A method of an interface implementation is matched by its export
-      // name (`<Dog as Animal>.speak`): its class's own `speak` has the
-      // short one.
       const owner = f.method_of;
       const t = owner !== null && owner !== undefined && f.interface === undefined ? this.describe.types[owner] : undefined;
       if (t !== undefined) funcs.set(`${t.qualified_name}.${String(f.name).split(".").pop()}`, f);
@@ -1986,50 +1474,6 @@ export class State {
       }
     });
     registry.types = this.describe.types;
-    // Each function type in full, from the first of its own sites the
-    // library exports: union members are in the order the library indexes
-    // them there (keys sort them, so two function types that differ only in
-    // member order share a key).
-    for (const spec of fnSpecs) {
-      spec.described = null;
-      for (const [name, pos] of spec.sites) {
-        const f = funcs.get(name);
-        const t = f === undefined ? undefined : pos < 0 ? f.returns : f.params[pos]?.type;
-        if (t?.kind === "function" && t.params !== undefined && this.ckey(t) === spec.key) {
-          spec.described = t;
-          break;
-        }
-      }
-    }
-    // A function type inside another value (a class field, a list element)
-    // has no site: the first describe type with its key. Nested, `describe`
-    // puts its parts under `signature`.
-    const unbound = new Map<string, any[]>();
-    for (const spec of fnSpecs) {
-      if (spec.described === null) unbound.set(spec.key, [...(unbound.get(spec.key) ?? []), spec]);
-    }
-    if (unbound.size > 0) {
-      const scan = (node: unknown): void => {
-        if (unbound.size === 0 || node === null || typeof node !== "object") return;
-        if (Array.isArray(node)) {
-          for (const v of node) scan(v);
-          return;
-        }
-        const n = node as any;
-        if (n.kind === "function" && n.signature !== null && typeof n.signature === "object") {
-          const full = { kind: "function", ...n.signature };
-          const key = this.ckey(full);
-          const specs = unbound.get(key);
-          if (specs !== undefined) {
-            for (const spec of specs) spec.described = full;
-            unbound.delete(key);
-          }
-        }
-        for (const v of Object.values(n)) scan(v);
-      };
-      scan(this.describe.types);
-      scan(this.describe.functions);
-    }
     resetDerived();
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
@@ -2065,17 +1509,47 @@ export class State {
         this.why[i] = STALE + why;
       }
     }
-    // Published last: a function is usable once every table is bound.
+    this.refClassByTid.clear();
+    this.refClassByQn.clear();
+    const refMap: Record<string, () => any> = c.REF_CLASSES ?? {};
+    for (const [qn, getRef] of Object.entries(refMap)) {
+      const t = byName.get(qn);
+      if (t !== undefined && t.kind === "class") {
+        let refCls: any;
+        try {
+          refCls = getRef();
+        } catch {
+          continue;
+        }
+        if (typeof refCls === "function") {
+          const tid = t.id;
+          this.refClassByTid.set(tid, refCls);
+          this.refClassByQn.set(qn, refCls);
+          refCls.$bamlTypeId = tid;
+          refCls.$bamlFieldsDesc = t.fields ?? [];
+          const fmap = new Map<string, number>();
+          (t.fields ?? []).forEach((fd: any, idx: number) => fmap.set(fd.name, idx));
+          refCls.$bamlFieldIndex = fmap;
+        }
+      }
+    }
+    this.funcParams.length = 0;
+    this.funcRetTypes.length = 0;
+    for (let i = 0; i < c.FUNCS.length; i++) {
+      const f = funcs.get(c.FUNCS[i]);
+      if (f !== undefined && this.fids[i] >= 0) {
+        this.funcParams.push(f.params ?? []);
+        this.funcRetTypes.push(f.returns);
+      } else {
+        this.funcParams.push([]);
+        this.funcRetTypes.push(undefined);
+      }
+    }
     this.fids.forEach((fid, i) => {
       c.OK[i] = fid >= 0;
     });
   }
 
-  /** The type id of class `qn` when the library lists it with the SDK's
-   * shape; null when it is not listed, or differs (recorded in `bad`).
-   * For concrete generic instances (`argKeys` and `fieldKeys` provided),
-   * also validates substituted field types against the library's generic
-   * class definition before publishing `OK`. */
   checkClass(
     byName: Map<string, any>,
     qn: string,
@@ -2111,10 +1585,6 @@ export class State {
     return t.id;
   }
 
-  /** `NTy::key` from a describe type: full depth, literal values, a union
-   * as the sorted set of its (flat) member keys, `opt(...)` when it admits
-   * null. When `typeParams` is supplied, substitutes `type_param` indices
-   * for checking concrete generic class instances. */
   ckey(t: any, typeParams?: string[]): string {
     if (
       typeof t.type_param === "number" &&
@@ -2174,9 +1644,9 @@ export class State {
         return "unknown";
       case "never":
         return "null";
+      case "future":
+        return `future(${this.ckey(t.of, typeParams)})!${this.ckey(t.throws, typeParams)}`;
       case "function": {
-        // A function type in full; inside another value, the parts are
-        // under `signature`.
         const f = t.params !== undefined ? t : t.signature;
         if (f !== undefined && f !== null && f.params !== undefined) {
           return `fn(${f.params.map((x: any) => this.ckey(x, typeParams)).join(",")})->${this.ckey(f.returns, typeParams)}!${this.ckey(f.throws, typeParams)}`;
@@ -2187,7 +1657,1252 @@ export class State {
     return k;
   }
 
-  // -- calls -------------------------------------------------------------------
+  // -- Format v7 flat handle runtime -----------------------------------------
+
+  raiseRc(rc: number, hid?: bigint): never {
+    const msg = this.lib.lastError();
+    if (rc === UNKNOWN_HANDLE) {
+      throw new ReleasedHandleError(msg || (hid !== undefined ? `handle 0x${hid.toString(16)} was released` : "handle was released"));
+    }
+    if (rc === -1) {
+      throw new ReleasedHandleError(msg || "the BAML library is not initialized or has shut down");
+    }
+    if (rc === ERR_TYPE_MISMATCH) throw new TypeMismatchError(msg || "type mismatch");
+    if (rc === ERR_INDEX_OUT_OF_BOUNDS) throw new RangeError(msg || "index out of bounds");
+    if (rc === ERR_KEY_NOT_FOUND) throw new BamlError(msg || "key not found");
+    if (rc === ERR_CYCLE) throw new BamlCycleError(msg || "cycle detected while snapshotting live object graph");
+    if (rc === ERR_FIELD_NOT_FOUND) throw new FieldNotFoundError(msg || "field not found");
+    if (rc === ERR_INVALID_OPERATION) throw new BamlError(msg || "invalid handle operation");
+    throw new BamlError(msg || `native handle operation failed (${rc})`);
+  }
+
+  runStaged(fn: (out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number, hid?: bigint): Buffer {
+    if (this.broken !== null) throw new Error(`the BAML library cannot be used: ${this.broken}`);
+    const out = Buffer.allocUnsafe(OUT_CAP);
+    const outLen = Buffer.alloc(8);
+    const outTakeId = Buffer.alloc(8);
+    const rc = fn(out, OUT_CAP, outLen, outTakeId);
+    if (rc === OK) {
+      const n = Number(readU64(outLen, 0));
+      return out.subarray(0, n);
+    }
+    if (rc === TOO_SMALL) {
+      const n = Number(readU64(outLen, 0));
+      const takeId = readU64(outTakeId, 0);
+      const big = Buffer.allocUnsafe(n);
+      const got = Buffer.alloc(8);
+      const rc2 = this.lib.take(Number(takeId), big, n, got);
+      if (rc2 !== OK) this.raiseRc(rc2, hid);
+      return big.subarray(0, Number(readU64(got, 0)));
+    }
+    this.raiseRc(rc, hid);
+  }
+
+  releaseTemps(temps: bigint[]): void {
+    if (this.broken !== null) {
+      temps.length = 0;
+      return;
+    }
+    for (let i = 0; i < temps.length; i++) {
+      this.lib.release(temps[i]);
+    }
+    temps.length = 0;
+  }
+
+  abiInfo(): { format: number; capabilities: string[]; handles: boolean; interfaceDigest: string } {
+    const caps: string[] = Array.isArray(this.describe.capabilities) ? [...this.describe.capabilities] : [];
+    return {
+      format: Number(this.describe.format ?? FORMAT),
+      capabilities: caps,
+      handles: caps.includes("handles"),
+      interfaceDigest: this.interfaceDigest,
+    };
+  }
+
+  internProxy<T extends BamlRef>(hid: bigint, typeKey: string, factory: (st: State, h: bigint, tk: string) => T): T {
+    const key = `${hid}:${typeKey}`;
+    const existing = this.intern.get(key)?.deref();
+    if (existing !== undefined && !existing._released) {
+      if (this.broken === null) this.lib.release(hid);
+      return existing as T;
+    }
+    const proxy = factory(this, hid, typeKey);
+    this.intern.set(key, new WeakRef(proxy));
+    return proxy;
+  }
+
+  typeKeyOf(t: any): string {
+    if (t === null || t === undefined) return "any";
+    switch (t.kind) {
+      case "class":
+        return `instance:${t.id}`;
+      case "list":
+        return `list:${this.typeKeyOf(t.of)}`;
+      case "map":
+        return `map:${this.typeKeyOf(t.key)}:${this.typeKeyOf(t.value)}`;
+      case "tuple":
+        return `tuple:${(t.items ?? []).map((x: any) => this.typeKeyOf(x)).join(",")}`;
+      case "future":
+        return `future:${this.typeKeyOf(t.of)}:${this.typeKeyOf(t.throws)}`;
+      case "optional":
+        return `opt:${this.typeKeyOf(t.of)}`;
+      case "union":
+        return `union:${(t.members ?? []).map((m: any) => this.typeKeyOf(m)).join("|")}`;
+      case "enum":
+        return `enum:${t.id}`;
+      case "function":
+        return `fn:${this.ckey(t)}`;
+      default:
+        return String(t.kind);
+    }
+  }
+
+  private narrowUnionMember(unionT: any, kind: number, tid: number): any {
+    for (const m of unionT.members ?? []) {
+      const mk = m.kind;
+      if (kind === HANDLE_KIND_INSTANCE && mk === "class" && m.id === tid) return m;
+      if (kind === HANDLE_KIND_LIST && mk === "list") return m;
+      if (kind === HANDLE_KIND_MAP && mk === "map") return m;
+      if (kind === HANDLE_KIND_BYTES && mk === "bytes") return m;
+      if (kind === HANDLE_KIND_STRING && mk === "string") return m;
+      if (kind === HANDLE_KIND_BIGINT && mk === "bigint") return m;
+      if (kind === HANDLE_KIND_TUPLE && mk === "tuple") return m;
+      if (kind === HANDLE_KIND_FUTURE && mk === "future") return m;
+      if (kind === HANDLE_KIND_FUNCTION && mk === "function") return m;
+      if (kind === HANDLE_KIND_OBJECT && mk === "class" && m.id === tid) return m;
+    }
+    return undefined;
+  }
+
+  wrapRefHandle(hid: bigint, kind: number, tid: number, t?: any): unknown {
+    if (t !== null && t !== undefined && t.kind === "optional") t = t.of;
+    if (t !== null && t !== undefined && t.kind === "union") t = this.narrowUnionMember(t, kind, tid);
+    if (kind === HANDLE_KIND_INSTANCE) {
+      const refCls = this.refClassByTid.get(tid);
+      if (refCls !== undefined) {
+        return this.internProxy(hid, `instance:${tid}`, (st, h, tk) => new refCls(REF_HANDLE_TOKEN, st, h, tk));
+      }
+      if (tid !== 0xffffffff && tid < this.describe.types.length) {
+        const td = this.describe.types[tid];
+        if (td.kind === "opaque") {
+          const cls = registry.handleClass.get(tid) ?? hostType(td.qualified_name);
+          return typeof cls === "function" ? handleObj(cls, hid) : new NativeHandle(kind);
+        }
+        return this.internProxy(hid, `instance:${tid}`, (st, h, tk) => new BamlRef(REF_HANDLE_TOKEN, st, h, tk, kind, tid, t));
+      }
+      return new NativeHandle(kind);
+    }
+    if (kind === HANDLE_KIND_LIST) {
+      const elemT = t !== null && t !== undefined && t.kind === "list" ? t.of : undefined;
+      const tk = `list:${this.typeKeyOf(elemT)}`;
+      return this.internProxy(hid, tk, (st, h, k) => new ListRef(REF_HANDLE_TOKEN, st, h, k, elemT));
+    }
+    if (kind === HANDLE_KIND_MAP) {
+      const keyT = t !== null && t !== undefined && t.kind === "map" ? t.key : { kind: "string" };
+      const valT = t !== null && t !== undefined && t.kind === "map" ? t.value : undefined;
+      const tk = `map:${this.typeKeyOf(keyT)}:${this.typeKeyOf(valT)}`;
+      return this.internProxy(hid, tk, (st, h, k) => new MapRef(REF_HANDLE_TOKEN, st, h, k, keyT, valT));
+    }
+    if (kind === HANDLE_KIND_BYTES) {
+      return this.internProxy(hid, "bytes", (st, h, k) => new BytesRef(REF_HANDLE_TOKEN, st, h, k));
+    }
+    if (kind === HANDLE_KIND_STRING) {
+      return this.internProxy(hid, "string", (st, h, k) => new StringRef(REF_HANDLE_TOKEN, st, h, k));
+    }
+    if (kind === HANDLE_KIND_BIGINT) {
+      return this.internProxy(hid, "bigint", (st, h, k) => new BigIntRef(REF_HANDLE_TOKEN, st, h, k));
+    }
+    if (kind === HANDLE_KIND_TUPLE) {
+      const itemsT = t !== null && t !== undefined && t.kind === "tuple" ? t.items : undefined;
+      const tk = `tuple:${itemsT ? itemsT.map((x: any) => this.typeKeyOf(x)).join(",") : ""}`;
+      return this.internProxy(hid, tk, (st, h, k) => new TupleRef(REF_HANDLE_TOKEN, st, h, k, itemsT));
+    }
+    if (kind === HANDLE_KIND_FUTURE) {
+      const okT = t !== null && t !== undefined && t.kind === "future" ? t.of : undefined;
+      const errT = t !== null && t !== undefined && t.kind === "future" ? t.throws : undefined;
+      const tk = `future:${this.typeKeyOf(okT)}:${this.typeKeyOf(errT)}`;
+      return this.internProxy(hid, tk, (st, h, k) => new FutureRef(REF_HANDLE_TOKEN, st, h, k, okT, errT));
+    }
+    if (kind === HANDLE_KIND_FUNCTION) {
+      const full = t?.params !== undefined ? t : t?.signature ? { kind: "function", ...t.signature } : t;
+      return closure(full ?? null, hid);
+    }
+    if (kind === HANDLE_KIND_OBJECT) {
+      const cls =
+        registry.handleClass.get(tid) ??
+        (tid !== 0xffffffff && tid < this.describe.types.length ? hostType(this.describe.types[tid].qualified_name) : undefined);
+      return typeof cls === "function" ? handleObj(cls, hid) : new NativeHandle(kind);
+    }
+    return new NativeHandle(kind);
+  }
+
+  // -- Unified Format v7 flat slot decoder -----------------------------------
+
+  decodeSlot(r: Reader, t?: any): unknown {
+    const tag = r.u8();
+    switch (tag) {
+      case SLOT_NULL:
+        return null;
+      case SLOT_BOOL:
+        return r.bool();
+      case SLOT_INT:
+        return r.i64();
+      case SLOT_FLOAT:
+        return r.f64();
+      case SLOT_STRING:
+        return r.str();
+      case SLOT_BYTES:
+        return r.bytesValue();
+      case SLOT_BIGINT:
+        return r.bigint();
+      case SLOT_ENUM: {
+        const tid = r.u32();
+        const idx = r.u32();
+        return enumValue(tid, idx);
+      }
+      case SLOT_UNLISTED_ENUM: {
+        const name = r.str();
+        return enumByName(name, r.str());
+      }
+      case SLOT_REF_HANDLE: {
+        const hid = r.u64();
+        const kind = r.u8();
+        const tid = r.u32();
+        return this.wrapRefHandle(hid, kind, tid, t);
+      }
+      case SLOT_HOST_VALUE:
+        return hostValueOfToken(r.u64());
+      case SLOT_TYPE: {
+        const desc = JSON.parse(r.str());
+        const tok = tokenOfDesc(this, desc);
+        return tok !== undefined ? BamlType.from(tok) : desc;
+      }
+      case SLOT_PANIC_RECORD: {
+        const className = r.str();
+        const count = r.u32();
+        const fields: Record<string, unknown> = {};
+        for (let i = 0; i < count; i++) {
+          const fname = r.str();
+          setKey(fields, fname, this.decodeSlot(r, undefined));
+        }
+        return instanceByName(className, fields);
+      }
+      default:
+        throw new Error(`unknown Format v7 wire slot tag ${tag}`);
+    }
+  }
+
+  // -- Unified Format v7 flat slot encoder -----------------------------------
+
+  matchesRefType(t: any, v: unknown): boolean {
+    if (!(v instanceof BamlRef)) return false;
+    switch (t.kind) {
+      case "class":
+        return v._kind === HANDLE_KIND_INSTANCE && v._typeId === t.id;
+      case "list": {
+        if (v._kind !== HANDLE_KIND_LIST) return false;
+        const elemT = (v as ListRef)._elemT;
+        return elemT === undefined || this.typeKeyOf(elemT) === this.typeKeyOf(t.of);
+      }
+      case "map": {
+        if (v._kind !== HANDLE_KIND_MAP) return false;
+        const keyT = (v as MapRef)._keyT;
+        const valT = (v as MapRef)._valT;
+        if (keyT !== undefined && this.typeKeyOf(keyT) !== this.typeKeyOf(t.key)) return false;
+        return valT === undefined || this.typeKeyOf(valT) === this.typeKeyOf(t.value);
+      }
+      case "bytes":
+        return v._kind === HANDLE_KIND_BYTES;
+      case "string":
+        return v._kind === HANDLE_KIND_STRING;
+      case "bigint":
+        return v._kind === HANDLE_KIND_BIGINT;
+      case "tuple": {
+        if (v._kind !== HANDLE_KIND_TUPLE) return false;
+        const itemsT = (v as TupleRef)._itemsT;
+        if (itemsT === undefined) return true;
+        const want = t.items ?? [];
+        return (
+          itemsT.length === want.length &&
+          itemsT.every((a: any, i: number) => this.typeKeyOf(a) === this.typeKeyOf(want[i]))
+        );
+      }
+      case "future": {
+        if (v._kind !== HANDLE_KIND_FUTURE) return false;
+        const okT = (v as FutureRef)._okT;
+        const errT = (v as FutureRef)._errT;
+        if (okT !== undefined && this.typeKeyOf(okT) !== this.typeKeyOf(t.of)) return false;
+        return errT === undefined || this.typeKeyOf(errT) === this.typeKeyOf(t.throws);
+      }
+      case "unknown":
+      case "interface":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private exactNativeMatch(m: any, v: any): boolean {
+    switch (m.kind) {
+      case "null":
+        return v === null || v === undefined;
+      case "bool":
+        return typeof v === "boolean";
+      case "int":
+        return typeof v === "number" && Number.isInteger(v) && v >= -TWO63 && v < TWO63;
+      case "float":
+        return typeof v === "number" && !Number.isInteger(v);
+      case "bigint":
+        return typeof v === "bigint";
+      case "string":
+        return typeof v === "string";
+      case "bytes":
+        return v instanceof Uint8Array;
+      case "class": {
+        const td = this.describe.types[m.id];
+        if (td?.kind === "opaque") {
+          const cls = registry.handleClass.get(m.id) ?? hostType(td.qualified_name);
+          return typeof cls === "function" && v instanceof cls;
+        }
+        const cls = hostType(td.qualified_name);
+        if (typeof cls === "function" && v instanceof cls) return true;
+        if (v !== null && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype) {
+          const fnames = new Set((td.fields ?? []).map((f: any) => f.name));
+          const vkeys = Object.keys(v);
+          const allRequiredPresent = (td.fields ?? []).every(
+            (f: any) => f.type.kind === "optional" || f.type.kind === "null" || Object.prototype.hasOwnProperty.call(v, f.name),
+          );
+          return allRequiredPresent && vkeys.every((k) => fnames.has(k));
+        }
+        return false;
+      }
+      case "enum": {
+        const td = this.describe.types[m.id];
+        return typeof v === "string" && (td.variants ?? []).includes(v);
+      }
+      case "literal":
+        return m.bigint ? typeof v === "bigint" && String(v) === m.value : v === m.value;
+      case "list":
+        return Array.isArray(v);
+      case "map":
+        return (
+          v instanceof Map ||
+          (v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Uint8Array) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null))
+        );
+      case "tuple":
+        return Array.isArray(v) && v.length === (m.items ?? []).length;
+      case "function":
+        return typeof v === "function";
+      case "host_value":
+        return v instanceof HostValue;
+      default:
+        return false;
+    }
+  }
+
+  /** Allocates a BAML class instance (`baml_lib_alloc` or `baml_lib_alloc_typed`
+   * for generic classes) from a plain JS object or generated value class. All
+   * intermediate child temp handles are released immediately in `finally`. */
+  allocClass(ty: any, td: any, val: any): bigint {
+    if (val === null || typeof val !== "object" || Array.isArray(val)) {
+      throw new ArgError(`expected ${td.qualified_name}, got ${describeValue(val)}`);
+    }
+    const fields: any[] = td.fields ?? [];
+    const libNames: string[] = fields.map((f: any) => f.name);
+    const cls = hostType(td.qualified_name);
+    const isInstance = typeof cls === "function" && val instanceof cls;
+    const methodNames = isInstance ? registry.classMethods[td.qualified_name] : undefined;
+    const keys =
+      methodNames === undefined ? Object.keys(val) : Object.keys(val).filter((k) => !methodNames.includes(k));
+    const extra = isInstance ? [] : keys.filter((k) => !libNames.includes(k));
+    if (registry.bad.has(td.qualified_name) || extra.length > 0) {
+      if (registry.bad.has(td.qualified_name)) {
+        throw new ArgError(
+          `${td.qualified_name} cannot be sent: the library was built from another version of the program ` +
+            `(fields [${libNames}] in the library, [${keys}] in this value)`,
+        );
+      }
+      throw new ArgError(`${td.qualified_name} has no field \`${extra[0]}\``);
+    }
+    const targs: any[] | undefined = ty?.args?.length ? ty.args : undefined;
+    const w = new Writer(64);
+    const childTemps: bigint[] = [];
+    beginArgs();
+    try {
+      w.u32(fields.length);
+      for (const fd of fields) {
+        const fty = targs !== undefined ? subst(fd.type, targs) : fd.type;
+        const fv = own(val, fd.name);
+        if (fv === undefined && fty.kind !== "optional" && fty.kind !== "null") {
+          throw new ArgError(`${td.qualified_name} requires field \`${fd.name}\``);
+        }
+        try {
+          this.encodeSlot(fv === undefined ? null : fv, fty, w, childTemps);
+        } catch (e) {
+          atField(e, fd.name);
+          throw e;
+        }
+      }
+    } catch (e) {
+      const f = takeArgs();
+      this.abortFrame(f);
+      this.releaseTemps(childTemps);
+      throw e;
+    }
+    const frame = takeArgs();
+    const bytes = Buffer.from(w.bytes());
+    const outHandle = Buffer.alloc(8);
+    try {
+      let rc: number;
+      if (targs === undefined) {
+        rc = this.lib.alloc!(td.id, bytes, bytes.length, outHandle);
+      } else {
+        const tj = Buffer.from(JSON.stringify(ty), "utf8");
+        rc = this.lib.allocTyped!(tj, tj.length, bytes, bytes.length, outHandle);
+      }
+      if (rc !== OK) this.raiseRc(rc);
+      this.commitTokens(frame);
+      this.finishFrame(frame);
+      return readU64(outHandle, 0);
+    } catch (e) {
+      this.abortFrame(frame);
+      throw e;
+    } finally {
+      this.releaseTemps(childTemps);
+    }
+  }
+
+  /** Allocates a container (`list`, `map`, `tuple`) via `baml_lib_alloc_typed`.
+   * Releases intermediate `childTemps` immediately in `finally`. */
+  private allocTypedContainer(ty: any, writeBody: (w: Writer, childTemps: bigint[]) => void): bigint {
+    const w = new Writer(64);
+    const childTemps: bigint[] = [];
+    beginArgs();
+    try {
+      writeBody(w, childTemps);
+    } catch (e) {
+      const f = takeArgs();
+      this.abortFrame(f);
+      this.releaseTemps(childTemps);
+      throw e;
+    }
+    const frame = takeArgs();
+    const bytes = Buffer.from(w.bytes());
+    const tj = Buffer.from(JSON.stringify(ty), "utf8");
+    const outHandle = Buffer.alloc(8);
+    try {
+      const rc = this.lib.allocTyped!(tj, tj.length, bytes, bytes.length, outHandle);
+      if (rc !== OK) this.raiseRc(rc);
+      this.commitTokens(frame);
+      this.finishFrame(frame);
+      return readU64(outHandle, 0);
+    } catch (e) {
+      this.abortFrame(frame);
+      throw e;
+    } finally {
+      this.releaseTemps(childTemps);
+    }
+  }
+
+  /** Encodes an untyped / `unknown` value into one flat Format v7 slot. */
+  private encodeAnySlot(val: unknown, w: Writer, temps: bigint[]): void {
+    if (val === null || val === undefined) {
+      w.u8(SLOT_NULL);
+      return;
+    }
+    switch (typeof val) {
+      case "boolean":
+        w.u8(SLOT_BOOL);
+        w.u8(val ? 1 : 0);
+        return;
+      case "number":
+        if (Number.isInteger(val) && val >= -TWO63 && val < TWO63) {
+          w.u8(SLOT_INT);
+          w.i64(val);
+        } else {
+          w.u8(SLOT_FLOAT);
+          w.f64(val);
+        }
+        return;
+      case "string":
+        w.u8(SLOT_STRING);
+        w.str(val);
+        return;
+      case "bigint":
+        w.u8(SLOT_BIGINT);
+        w.bigint(val);
+        return;
+    }
+    if (val instanceof Uint8Array) {
+      w.u8(SLOT_BYTES);
+      w.bytesValue(val);
+      return;
+    }
+    if (val instanceof BamlRef) {
+      w.u8(SLOT_HANDLE);
+      w.u64(val._live(val.constructor.name));
+      return;
+    }
+    if (val instanceof HostValue) {
+      hostValueBytes(val, w);
+      return;
+    }
+    if (val instanceof BamlType) {
+      w.u8(SLOT_TYPE);
+      w.str(JSON.stringify(descOfToken(this, val)));
+      return;
+    }
+    if (typeof val === "function") {
+      const ref = owners.get(val);
+      if (ref !== undefined && closureSpecs.has(val)) {
+        w.u8(SLOT_HANDLE);
+        w.u64(ref.live("this BAML closure"));
+        return;
+      }
+      throw new ArgError("a function cannot cross as an untyped value (only where a function type is declared)");
+    }
+    if (Array.isArray(val)) {
+      if (isTupleValue(val)) {
+        const ty = { kind: "tuple", items: val.map(() => ({ kind: "unknown" })) };
+        const hid = this.allocTypedContainer(ty, (cw, ct) => {
+          cw.u32(val.length);
+          for (let i = 0; i < val.length; i++) {
+            try {
+              this.encodeAnySlot(val[i], cw, ct);
+            } catch (e) {
+              atIndex(e, i);
+              throw e;
+            }
+          }
+        });
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+      const ty = { kind: "list", of: { kind: "unknown" } };
+      const hid = this.allocTypedContainer(ty, (cw, ct) => {
+        cw.u32(val.length);
+        for (let i = 0; i < val.length; i++) {
+          try {
+            this.encodeAnySlot(val[i], cw, ct);
+          } catch (e) {
+            atIndex(e, i);
+            throw e;
+          }
+        }
+      });
+      temps.push(hid);
+      w.u8(SLOT_HANDLE);
+      w.u64(hid);
+      return;
+    }
+    const own0 = Object.getPrototypeOf(val);
+    for (let proto = own0; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      const ctor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
+      const htid = registry.handleTid.get(ctor);
+      if (htid !== undefined) {
+        const id = owners.get(val as object)?.live(describeValue(val));
+        if (id === undefined) {
+          throw new ArgError(`${describeValue(val)} crosses as a handle: only a value the library returned can be sent back`);
+        }
+        w.u8(SLOT_HANDLE);
+        w.u64(id);
+        return;
+      }
+      const qn = nameOfHost(ctor);
+      if (qn !== undefined) {
+        const td = describedType(qn);
+        if (td === undefined || td.kind !== "class") {
+          throw new ArgError(`${qn} cannot cross: the library does not list it`);
+        }
+        const hid = this.allocClass({ kind: "class", id: td.id }, td, val);
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+    }
+    if (val instanceof NativeObject) {
+      const td = describedType(val.className);
+      if (td !== undefined && td.kind === "class") {
+        const hid = this.allocClass({ kind: "class", id: td.id }, td, val.fields);
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+    }
+    if (val instanceof Map) {
+      const ty = { kind: "map", key: { kind: "unknown" }, value: { kind: "unknown" } };
+      const hid = this.allocTypedContainer(ty, (cw, ct) => {
+        cw.u32(val.size);
+        for (const [mk, mv] of val.entries()) {
+          try {
+            this.encodeAnySlot(mk, cw, ct);
+          } catch (e) {
+            atEntry(e, mk, false);
+            throw e;
+          }
+          try {
+            this.encodeAnySlot(mv, cw, ct);
+          } catch (e) {
+            atEntry(e, mk, true);
+            throw e;
+          }
+        }
+      });
+      temps.push(hid);
+      w.u8(SLOT_HANDLE);
+      w.u64(hid);
+      return;
+    }
+    if (own0 === Object.prototype || own0 === null) {
+      const keys = Object.keys(val as object);
+      const ty = { kind: "map", key: { kind: "string" }, value: { kind: "unknown" } };
+      const hid = this.allocTypedContainer(ty, (cw, ct) => {
+        cw.u32(keys.length);
+        for (const k of keys) {
+          cw.u8(SLOT_STRING);
+          cw.str(k);
+          try {
+            this.encodeAnySlot((val as Record<string, unknown>)[k], cw, ct);
+          } catch (e) {
+            atEntry(e, k, true);
+            throw e;
+          }
+        }
+      });
+      temps.push(hid);
+      w.u8(SLOT_HANDLE);
+      w.u64(hid);
+      return;
+    }
+    throw new ArgError(`${describeValue(val)} cannot cross the boundary: the library lists no class for it`);
+  }
+
+  /** Encodes `val` against describe type `ty` into one flat Format v7 slot.
+   * Composite JS values are allocated bottom-up via `baml_lib_alloc` /
+   * `baml_lib_alloc_typed`, with temporary handles pushed to `temps`. */
+  encodeSlot(val: unknown, ty: any, w: Writer, temps: bigint[]): void {
+    if (ty === null || ty === undefined || ty.kind === "unknown" || ty.kind === "interface" || ty.kind === "erased") {
+      this.encodeAnySlot(val, w, temps);
+      return;
+    }
+    if (ty.kind === "alias") {
+      if (ty.qualified_name === "baml.json.json") checkJson(val);
+      this.encodeAnySlot(val, w, temps);
+      return;
+    }
+    switch (ty.kind) {
+      case "optional":
+        if (val === null || val === undefined) {
+          w.u8(SLOT_NULL);
+          return;
+        }
+        this.encodeSlot(val, ty.of, w, temps);
+        return;
+      case "null":
+      case "never":
+        if (val !== null && val !== undefined) throw new ArgError(`expected ${ty.kind}, got ${describeValue(val)}`);
+        w.u8(SLOT_NULL);
+        return;
+      case "bool":
+        w.u8(SLOT_BOOL);
+        w.bool(val);
+        return;
+      case "int":
+        w.u8(SLOT_INT);
+        w.i64(val);
+        return;
+      case "float":
+        w.u8(SLOT_FLOAT);
+        w.f64(val);
+        return;
+      case "string":
+        if (val instanceof StringRef) {
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live("StringRef"));
+          return;
+        }
+        if (val instanceof BamlRef || typeof val !== "string") {
+          throw new ArgError(`expected string or StringRef, got ${describeValue(val)}`);
+        }
+        w.u8(SLOT_STRING);
+        w.str(val);
+        return;
+      case "bytes":
+        if (val instanceof BytesRef) {
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live("BytesRef"));
+          return;
+        }
+        if (val instanceof BamlRef || !(val instanceof Uint8Array)) {
+          throw new ArgError(`expected Uint8Array or BytesRef, got ${describeValue(val)}`);
+        }
+        w.u8(SLOT_BYTES);
+        w.bytesValue(val);
+        return;
+      case "bigint":
+        if (val instanceof BigIntRef) {
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live("BigIntRef"));
+          return;
+        }
+        if (val instanceof BamlRef || typeof val !== "bigint") {
+          throw new ArgError(`expected bigint or BigIntRef, got ${describeValue(val)}`);
+        }
+        w.u8(SLOT_BIGINT);
+        w.bigint(val);
+        return;
+      case "literal":
+        if (ty.bigint) {
+          if (val instanceof BigIntRef) {
+            w.u8(SLOT_HANDLE);
+            w.u64(val._live("BigIntRef"));
+            return;
+          }
+          if (typeof val !== "bigint" || String(val) !== ty.value) {
+            throw new ArgError(`expected ${ty.value}n, got ${describeValue(val)}`);
+          }
+          w.u8(SLOT_BIGINT);
+          w.bigint(val);
+          return;
+        }
+        if (typeof ty.value === "string") {
+          if (val instanceof StringRef) {
+            w.u8(SLOT_HANDLE);
+            w.u64(val._live("StringRef"));
+            return;
+          }
+          if (val !== ty.value) throw new ArgError(`expected ${JSON.stringify(ty.value)}, got ${describeValue(val)}`);
+          w.u8(SLOT_STRING);
+          w.str(val);
+          return;
+        }
+        if (typeof ty.value === "boolean") {
+          if (val !== ty.value) throw new ArgError(`expected ${ty.value}, got ${describeValue(val)}`);
+          w.u8(SLOT_BOOL);
+          w.bool(val);
+          return;
+        }
+        if (typeof ty.value === "number") {
+          if (!(val === ty.value || (typeof val === "bigint" && val === BigInt(ty.value)))) {
+            throw new ArgError(`expected ${ty.value}, got ${describeValue(val)}`);
+          }
+          if (Number.isInteger(ty.value)) {
+            w.u8(SLOT_INT);
+            w.i64(val);
+          } else {
+            w.u8(SLOT_FLOAT);
+            w.f64(val);
+          }
+          return;
+        }
+        throw new ArgError(`expected ${JSON.stringify(ty.value)}, got ${describeValue(val)}`);
+      case "enum": {
+        const vt = this.describe.types[ty.id];
+        const idx = (vt.variants ?? []).indexOf(val);
+        if (idx < 0 || (ty.variant !== undefined && idx !== ty.variant)) {
+          throw new ArgError(`${describeValue(val)} is not a variant of ${vt.qualified_name}`);
+        }
+        w.u8(SLOT_ENUM);
+        w.u32(ty.id);
+        w.u32(idx);
+        return;
+      }
+      case "host_value":
+        hostValueBytes(val, w);
+        return;
+      case "type":
+        w.u8(SLOT_TYPE);
+        w.str(JSON.stringify(descOfToken(this, val)));
+        return;
+      case "future":
+        if (!(val instanceof FutureRef)) throw new ArgError(`expected FutureRef, got ${describeValue(val)}`);
+        w.u8(SLOT_HANDLE);
+        w.u64(val._live("FutureRef"));
+        return;
+      case "function": {
+        if (typeof val !== "function") throw new ArgError(`expected a function, got ${describeValue(val)}`);
+        const ref = owners.get(val);
+        if (ref !== undefined && closureSpecs.has(val)) {
+          w.u8(SLOT_HANDLE);
+          w.u64(ref.live("this BAML closure"));
+          return;
+        }
+        const full = ty.params !== undefined ? ty : ty.signature ? { kind: "function", ...ty.signature } : ty;
+        const id = nextHostFn++;
+        this.hostFns.set(id, {
+          fn: val as (...a: unknown[]) => unknown,
+          desc: full,
+          resource: null,
+          name: (val as any).name || "anonymous",
+        });
+        currentFrame()?.hostFns.push(id);
+        w.u8(SLOT_HOST_FUNCTION);
+        w.u64(id);
+        return;
+      }
+      case "class": {
+        const td = this.describe.types[ty.id];
+        if (td.kind === "opaque") {
+          const cls = registry.handleClass.get(ty.id) ?? hostType(td.qualified_name);
+          const hid = cls !== undefined ? handleOf(val, cls, td.qualified_name) : owners.get(val as object)?.live(td.qualified_name);
+          if (hid === undefined) throw new ArgError(`${td.qualified_name} crosses as a handle`);
+          w.u8(SLOT_HANDLE);
+          w.u64(hid);
+          return;
+        }
+        if (val instanceof BamlRef) {
+          if (val._kind !== HANDLE_KIND_INSTANCE || val._typeId !== ty.id) {
+            throw new ArgError(`expected ${td.qualified_name}, got ${describeValue(val)}`);
+          }
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live(td.qualified_name));
+          return;
+        }
+        const hid = this.allocClass(ty, td, val);
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+      case "list": {
+        if (val instanceof ListRef) {
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live("ListRef"));
+          return;
+        }
+        if (val instanceof BamlRef || !Array.isArray(val)) {
+          throw new ArgError(`expected array or ListRef, got ${describeValue(val)}`);
+        }
+        const hid = this.allocTypedContainer(ty, (cw, ct) => {
+          cw.u32(val.length);
+          for (let i = 0; i < val.length; i++) {
+            try {
+              this.encodeSlot(val[i], ty.of, cw, ct);
+            } catch (e) {
+              atIndex(e, i);
+              throw e;
+            }
+          }
+        });
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+      case "map": {
+        if (val instanceof MapRef) {
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live("MapRef"));
+          return;
+        }
+        if (val instanceof BamlRef || val === null || typeof val !== "object") {
+          throw new ArgError(`expected map object or MapRef, got ${describeValue(val)}`);
+        }
+        if (val instanceof Map) {
+          const hid = this.allocTypedContainer(ty, (cw, ct) => {
+            cw.u32(val.size);
+            for (const [mk, mv] of val.entries()) {
+              try {
+                this.encodeSlot(mk, ty.key, cw, ct);
+              } catch (e) {
+                atEntry(e, mk, false);
+                throw e;
+              }
+              try {
+                this.encodeSlot(mv, ty.value, cw, ct);
+              } catch (e) {
+                atEntry(e, mk, true);
+                throw e;
+              }
+            }
+          });
+          temps.push(hid);
+          w.u8(SLOT_HANDLE);
+          w.u64(hid);
+          return;
+        }
+        const proto = Object.getPrototypeOf(val);
+        if (proto !== Object.prototype && proto !== null) {
+          throw new ArgError(`expected plain object, Map, or MapRef, got ${describeValue(val)}`);
+        }
+        const keys = Object.keys(val as object);
+        const hid = this.allocTypedContainer(ty, (cw, ct) => {
+          cw.u32(keys.length);
+          for (const k of keys) {
+            let parsedKey: unknown;
+            if (ty.key.kind === "int" || ty.key.kind === "float") {
+              parsedKey = Number(k);
+            } else if (ty.key.kind === "bool") {
+              if (k !== "true" && k !== "false") {
+                throw new ArgError(`expected bool map key ("true" or "false"), got ${JSON.stringify(k)}`);
+              }
+              parsedKey = k === "true";
+            } else if (ty.key.kind === "bigint") {
+              try {
+                parsedKey = BigInt(k);
+              } catch {
+                throw new ArgError(`expected bigint map key, got ${JSON.stringify(k)}`);
+              }
+            } else {
+              parsedKey = k;
+            }
+            try {
+              this.encodeSlot(parsedKey, ty.key, cw, ct);
+            } catch (e) {
+              atEntry(e, k, false);
+              throw e;
+            }
+            try {
+              this.encodeSlot((val as Record<string, unknown>)[k], ty.value, cw, ct);
+            } catch (e) {
+              atEntry(e, k, true);
+              throw e;
+            }
+          }
+        });
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+      case "tuple": {
+        if (val instanceof TupleRef) {
+          w.u8(SLOT_HANDLE);
+          w.u64(val._live("TupleRef"));
+          return;
+        }
+        const items = ty.items ?? [];
+        if (val instanceof BamlRef || !Array.isArray(val) || val.length !== items.length) {
+          throw new ArgError(`expected tuple of ${items.length} or TupleRef, got ${describeValue(val)}`);
+        }
+        const hid = this.allocTypedContainer(ty, (cw, ct) => {
+          cw.u32(items.length);
+          for (let i = 0; i < items.length; i++) {
+            try {
+              this.encodeSlot(val[i], items[i], cw, ct);
+            } catch (e) {
+              atIndex(e, i);
+              throw e;
+            }
+          }
+        });
+        temps.push(hid);
+        w.u8(SLOT_HANDLE);
+        w.u64(hid);
+        return;
+      }
+      case "union": {
+        const members: any[] = ty.members ?? [];
+        if (val instanceof BamlRef) {
+          for (let i = 0; i < members.length; i++) {
+            if (this.matchesRefType(members[i], val)) {
+              w.u8(SLOT_HANDLE);
+              w.u64(val._live(val.constructor.name));
+              return;
+            }
+          }
+          throw new ArgError(`handle ${describeValue(val)} does not match any union member`);
+        }
+        // Try tuple members before list members (JS arrays represent both).
+        const ordered = [
+          ...members.filter((m) => m.kind === "tuple"),
+          ...members.filter((m) => m.kind !== "tuple"),
+        ];
+        let firstErr: ArgError | null = null;
+        for (const exactOnly of [true, false]) {
+          for (const m of ordered) {
+            if (exactOnly && !this.exactNativeMatch(m, val)) continue;
+            const mark = markArgs();
+            const p0 = w.p;
+            const t0 = temps.length;
+            try {
+              this.encodeSlot(val, m, w, temps);
+              return;
+            } catch (e) {
+              w.p = p0;
+              rollbackArgs(mark);
+              this.releaseTemps(temps.splice(t0));
+              if (!(e instanceof ArgError)) throw e;
+              if (firstErr === null) firstErr = e;
+            }
+          }
+        }
+        throw new ArgError(
+          `${describeValue(val)} does not match any union member${firstErr !== null ? `: ${firstErr.message}` : ""}`,
+        );
+      }
+      default:
+        this.encodeAnySlot(val, w, temps);
+    }
+  }
+
+  /** Encodes export call arguments (`u32 count` + `count` flat slots). */
+  encodeCallArgs(fqn: string, params: any[], values: readonly unknown[], w: Writer, temps: bigint[]): void {
+    w.u32(params.length);
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i];
+      const v = values[i];
+      if (v === undefined) {
+        if (p.has_default) {
+          w.u8(SLOT_OMITTED);
+        } else if (p.type.kind === "optional" || p.type.kind === "null" || p.type.kind === "unknown") {
+          w.u8(SLOT_NULL);
+        } else {
+          w.u8(SLOT_OMITTED);
+        }
+        continue;
+      }
+      try {
+        this.encodeSlot(v, p.type, w, temps);
+      } catch (e) {
+        if (e instanceof ReleasedHandleError) throw e;
+        throw badArgument(fqn, e, p.name);
+      }
+    }
+  }
+
+  // -- Client-side `.snapshot()` handle walker (Format v7, no baml_lib_snapshot) --
+
+  private parseRawSnapshotSlot(
+    r: Reader,
+    childHids: { hid: bigint; transferred: boolean }[],
+  ): RawSnapshotSlot {
+    const tag = r.u8();
+    switch (tag) {
+      case SLOT_NULL:
+        return { kind: "value", value: null };
+      case SLOT_BOOL:
+        return { kind: "value", value: r.bool() };
+      case SLOT_INT:
+        return { kind: "value", value: r.i64() };
+      case SLOT_FLOAT:
+        return { kind: "value", value: r.f64() };
+      case SLOT_STRING:
+        return { kind: "value", value: r.str() };
+      case SLOT_BYTES:
+        return { kind: "value", value: r.bytesValue() };
+      case SLOT_BIGINT:
+        return { kind: "value", value: r.bigint() };
+      case SLOT_ENUM: {
+        const tid = r.u32();
+        const idx = r.u32();
+        return { kind: "value", value: enumValue(tid, idx) };
+      }
+      case SLOT_UNLISTED_ENUM: {
+        const name = r.str();
+        return { kind: "value", value: enumByName(name, r.str()) };
+      }
+      case SLOT_REF_HANDLE: {
+        const hid = r.u64();
+        const hkind = r.u8();
+        const tid = r.u32();
+        const entry = { hid, transferred: false };
+        childHids.push(entry);
+        return { kind: "ref", hid, hkind, tid, entry };
+      }
+      case SLOT_HOST_VALUE:
+        return { kind: "value", value: hostValueOfToken(r.u64()) };
+      case SLOT_TYPE: {
+        const desc = JSON.parse(r.str());
+        const tok = tokenOfDesc(this, desc);
+        return { kind: "value", value: tok !== undefined ? BamlType.from(tok) : desc };
+      }
+      case SLOT_PANIC_RECORD: {
+        const className = r.str();
+        const count = r.u32();
+        const fields: Record<string, unknown> = {};
+        for (let i = 0; i < count; i++) {
+          const fname = r.str();
+          setKey(fields, fname, this.decodeSlot(r, undefined));
+        }
+        return { kind: "value", value: instanceByName(className, fields) };
+      }
+      default:
+        throw new Error(`unknown Format v7 wire slot tag ${tag}`);
+    }
+  }
+
+  private materializeSnapshotSlot(slot: RawSnapshotSlot, visiting: Set<bigint>): unknown {
+    if (slot.kind === "value") return slot.value;
+    if (
+      slot.hkind === HANDLE_KIND_OBJECT ||
+      slot.hkind === HANDLE_KIND_FUNCTION ||
+      slot.hkind === HANDLE_KIND_FUTURE
+    ) {
+      slot.entry.transferred = true;
+      return this.wrapRefHandle(slot.hid, slot.hkind, slot.tid, undefined);
+    }
+    return this.snapshotHandle(slot.hid, slot.hkind, slot.tid, visiting);
+  }
+
+  private releaseSnapshotChildren(childHids: { hid: bigint; transferred: boolean }[]): void {
+    if (this.broken !== null) return;
+    for (let i = 0; i < childHids.length; i++) {
+      if (!childHids[i].transferred) this.lib.release(childHids[i].hid);
+    }
+  }
+
+  snapshotHandle(hid: bigint, kind: number, tid: number, visiting: Set<bigint>): unknown {
+    if (kind === HANDLE_KIND_STRING) {
+      const bytes = this.runStaged(
+        (out, cap, outLen, outTake) => this.lib.stringReadUtf8!(hid, out, cap, outLen, outTake),
+        hid,
+      );
+      return bytes.toString("utf8");
+    }
+    if (kind === HANDLE_KIND_BYTES) {
+      const outLen = Buffer.alloc(8);
+      const rc = this.lib.bytesLen!(hid, outLen);
+      if (rc !== OK) this.raiseRc(rc, hid);
+      const len = Number(readU64(outLen, 0));
+      if (len === 0) return new Uint8Array(0);
+      const out = Buffer.allocUnsafe(len);
+      const outRead = Buffer.alloc(8);
+      let off = 0;
+      while (off < len) {
+        const slice = off === 0 ? out : out.subarray(off);
+        const rc2 = this.lib.bytesReadAt!(hid, BigInt(off), slice, len - off, outRead);
+        if (rc2 !== OK) this.raiseRc(rc2, hid);
+        const n = Number(readU64(outRead, 0));
+        if (n <= 0) break;
+        off += n;
+      }
+      return new Uint8Array(out.subarray(0, off));
+    }
+    if (kind === HANDLE_KIND_BIGINT) {
+      const outNeg = Buffer.alloc(1);
+      const mag = this.runStaged(
+        (out, cap, outLen, outTake) => this.lib.bigintToWords!(hid, outNeg, out, cap, outLen, outTake),
+        hid,
+      );
+      let v = 0n;
+      for (let i = mag.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(mag[i]);
+      return outNeg[0] !== 0 && v !== 0n ? -v : v;
+    }
+    if (kind === HANDLE_KIND_INSTANCE) {
+      if (visiting.has(hid)) {
+        throw new BamlCycleError("cycle detected while snapshotting live object graph");
+      }
+      visiting.add(hid);
+      const childHids: { hid: bigint; transferred: boolean }[] = [];
+      try {
+        let actualTid = tid;
+        if (actualTid === 0xffffffff) {
+          const outTid = Buffer.alloc(4);
+          const rc = this.lib.handleTypeId!(hid, outTid);
+          if (rc !== OK) this.raiseRc(rc, hid);
+          actualTid = outTid.readUInt32LE(0);
+        }
+        const td = actualTid !== 0xffffffff && actualTid < this.describe.types.length ? this.describe.types[actualTid] : undefined;
+        if (td === undefined || td.kind !== "class") {
+          throw new TypeMismatchError(`cannot snapshot unlisted class handle 0x${hid.toString(16)}`);
+        }
+        const bytes = this.runStaged(
+          (out, cap, outLen, outTake) => this.lib.instanceFields!(hid, actualTid, out, cap, outLen, outTake),
+          hid,
+        );
+        const r = new Reader(bytes);
+        const count = r.u32();
+        const raw: RawSnapshotSlot[] = new Array(count);
+        for (let i = 0; i < count; i++) raw[i] = this.parseRawSnapshotSlot(r, childHids);
+        const fields: Record<string, unknown> = {};
+        const fdescs: any[] = td.fields ?? [];
+        for (let i = 0; i < count; i++) {
+          const fname = fdescs[i]?.name ?? `field_${i}`;
+          setKey(fields, fname, this.materializeSnapshotSlot(raw[i], visiting));
+        }
+        return instanceByName(td.qualified_name, fields);
+      } finally {
+        this.releaseSnapshotChildren(childHids);
+        visiting.delete(hid);
+      }
+    }
+    if (kind === HANDLE_KIND_LIST) {
+      if (visiting.has(hid)) {
+        throw new BamlCycleError("cycle detected while snapshotting live object graph");
+      }
+      visiting.add(hid);
+      const childHids: { hid: bigint; transferred: boolean }[] = [];
+      try {
+        const bytes = this.runStaged(
+          (out, cap, outLen, outTake) =>
+            this.lib.listSlice!(hid, 0n, BigInt("18446744073709551615"), out, cap, outLen, outTake),
+          hid,
+        );
+        const r = new Reader(bytes);
+        const count = r.u32();
+        const raw: RawSnapshotSlot[] = new Array(count);
+        for (let i = 0; i < count; i++) raw[i] = this.parseRawSnapshotSlot(r, childHids);
+        const out: unknown[] = new Array(count);
+        for (let i = 0; i < count; i++) out[i] = this.materializeSnapshotSlot(raw[i], visiting);
+        return out;
+      } finally {
+        this.releaseSnapshotChildren(childHids);
+        visiting.delete(hid);
+      }
+    }
+    if (kind === HANDLE_KIND_MAP) {
+      if (visiting.has(hid)) {
+        throw new BamlCycleError("cycle detected while snapshotting live object graph");
+      }
+      visiting.add(hid);
+      const childHids: { hid: bigint; transferred: boolean }[] = [];
+      try {
+        const bytes = this.runStaged(
+          (out, cap, outLen, outTake) => this.lib.mapEntries!(hid, out, cap, outLen, outTake),
+          hid,
+        );
+        const r = new Reader(bytes);
+        const count = r.u32();
+        const raw: [RawSnapshotSlot, RawSnapshotSlot][] = new Array(count);
+        for (let i = 0; i < count; i++) {
+          const ks = this.parseRawSnapshotSlot(r, childHids);
+          const vs = this.parseRawSnapshotSlot(r, childHids);
+          raw[i] = [ks, vs];
+        }
+        const out: Record<string, unknown> = Object.create(null);
+        for (let i = 0; i < count; i++) {
+          const k = this.materializeSnapshotSlot(raw[i][0], visiting);
+          const v = this.materializeSnapshotSlot(raw[i][1], visiting);
+          setKey(out, String(k), v);
+        }
+        return out;
+      } finally {
+        this.releaseSnapshotChildren(childHids);
+        visiting.delete(hid);
+      }
+    }
+    if (kind === HANDLE_KIND_TUPLE) {
+      if (visiting.has(hid)) {
+        throw new BamlCycleError("cycle detected while snapshotting live object graph");
+      }
+      visiting.add(hid);
+      const childHids: { hid: bigint; transferred: boolean }[] = [];
+      try {
+        const bytes = this.runStaged(
+          (out, cap, outLen, outTake) => this.lib.tupleElements!(hid, out, cap, outLen, outTake),
+          hid,
+        );
+        const r = new Reader(bytes);
+        const count = r.u32();
+        const raw: RawSnapshotSlot[] = new Array(count);
+        for (let i = 0; i < count; i++) raw[i] = this.parseRawSnapshotSlot(r, childHids);
+        const out: unknown[] = new Array(count);
+        for (let i = 0; i < count; i++) out[i] = this.materializeSnapshotSlot(raw[i], visiting);
+        return tupleValue(out);
+      } finally {
+        this.releaseSnapshotChildren(childHids);
+        visiting.delete(hid);
+      }
+    }
+    throw new BamlError(`cannot snapshot handle of kind ${kind}`);
+  }
+
+  // -- Calls ------------------------------------------------------------------
 
   unavailable(fi: number, fqn: string): never {
     throw new NativeUnavailableError(`\`${fqn}\` is not available on the native back end: ${this.why[fi]}`);
@@ -2200,30 +2915,74 @@ export class State {
     return fid;
   }
 
-  /** Decodes running (a result's decoder assigns fields, which runs
-   * inherited setters, and one of those can call BAML): a sync call that
-   * starts meanwhile gets an output buffer of its own, so it cannot
-   * overwrite the bytes being decoded. */
   decoding = 0;
 
-  /** Runs a call on this thread. The result is read straight from the shared
-   * output buffer: the generated code decodes it before any other call (no
-   * user code runs in between). */
-  callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
+  callSyncRef(fi: number, args: Uint8Array, temps: bigint[], ctl: Controls | null, fqn: string): unknown {
     const frame = takeArgs();
     let fid: number;
     try {
       fid = this.fid(fi, fqn);
     } catch (e) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw e;
     }
-    return this.runSync(0, fid, args, frame, ctl, fqn, this.throwsByFid.get(fid));
+    const r = this.runSync(TARGET_EXPORT, fid, args, frame, temps, ctl, fqn, this.throwsByFid.get(fid));
+    const retType = this.funcRetTypes[fi];
+    this.decoding++;
+    try {
+      return this.decodeSlot(r, retType);
+    } finally {
+      this.decoding--;
+    }
   }
 
-  /** `kind` and `args` with the call's options block in front (`$baml.cancel`:
-   * option bit 0, one token handle, pinned with the call's arguments), or
-   * unchanged when it has none. */
+  callAsyncRef(fi: number, args: Uint8Array, temps: bigint[], ctl: Controls | null, fqn: string): Promise<unknown> {
+    const frame = takeArgs();
+    let fid: number;
+    try {
+      fid = this.fid(fi, fqn);
+    } catch (e) {
+      this.abortFrame(frame);
+      this.releaseTemps(temps);
+      throw e;
+    }
+    const retType = this.funcRetTypes[fi];
+    return this.runAsync(TARGET_EXPORT, fid, args, frame, temps, ctl, fqn, retType, this.throwsByFid.get(fid));
+  }
+
+  async awaitFuture(fref: FutureRef<any>, timeoutMs = 0): Promise<unknown> {
+    if (this.broken !== null) throw new Error(`the BAML library cannot be used: ${this.broken}`);
+    const awaitFn = this.lib.futureAwait;
+    if (awaitFn === undefined) throw new NativeUnavailableError("baml_lib_future_await is not available in this library");
+    const hid = fref._requireLive();
+    const outCall = Buffer.alloc(8);
+    const frame: ArgFrame = { hostFns: [], pins: [fref._ref], tokens: [] };
+    fref._ref.pins += 1;
+    const rc = awaitFn(hid, 0, BigInt(Math.max(0, Math.trunc(timeoutMs))), outCall);
+    if (rc !== OK) {
+      this.abortFrame(frame);
+      this.raiseRc(rc, hid);
+    }
+    const cid = Number(readU64(outCall, 0));
+    const okT = fref._okT;
+    const errT = fref._errT;
+    const resource = new AsyncResource("BamlFutureAwait");
+    const done = new Promise<[number, Buffer]>((resolve, reject) => {
+      this.running.set(cid, {
+        waiter: { resolve, reject },
+        frame,
+        resource,
+        retType: okT,
+        throwsType: errT,
+      });
+    });
+    this.watch();
+    const [status, data] = await done;
+    if (status !== RETURNED) this.throwCall(status, data, "Future.await", null, true, errT);
+    return this.decodeSlot(new Reader(data), okT);
+  }
+
   private withOptions(kind: number, args: Uint8Array, frame: ArgFrame, ctl: Controls | null): [number, Uint8Array] {
     const token = ctl?.cancel ?? null;
     if (token === null) return [kind, args];
@@ -2236,8 +2995,6 @@ export class State {
     if (ref === undefined) {
       throw new TypeError("$baml.cancel: a CancelToken crosses as a handle: only a token the library returned can be sent");
     }
-    // Pinned with this call's own frame (the frame being encoded, if any,
-    // belongs to an outer call).
     if (ref.closed) throw new TypeError("$baml.cancel: this CancelToken was released: its handle is gone");
     if (ref.st !== state) throw new TypeError("$baml.cancel: this CancelToken belongs to another load of the library");
     ref.pins += 1;
@@ -2251,55 +3008,60 @@ export class State {
     return [kind | TARGET_OPTIONS, w.bytes()];
   }
 
-  /** A sync call of an export (kind 0) or a function value (kind 1). */
   runSync(
     kind: number,
     target: number | bigint,
     args: Uint8Array,
     frame: ArgFrame,
+    temps: bigint[],
     ctl: Controls | null,
     fqn: string,
     throwsType: any = null,
   ): Reader {
-    // As today: a JS function cannot be passed to a sync call (Node cannot
-    // run it while the call blocks the event loop). Refused before the call.
     if (frame.hostFns.length > 0) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw new Error(SYNC_CALLBACK);
     }
     if (this.sysopHandlers.size > 0) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw new Error(
         "synchronous calls cannot run while JavaScript sysop handlers are registered (the blocked event loop cannot dispatch them); use the async function or a static env override map",
       );
     }
-    // Aborted while the arguments were encoded (a getter can abort).
     if (ctl !== null && ctl.signal !== null && ABORTED.call(ctl.signal)) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw abortError(fqn, "aborted before the call started");
     }
     const timeoutMs = remaining(ctl);
     if (timeoutMs === 0) {
-      // The library reads 0 as "no deadline"; a deadline of 0 ms has passed.
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw timeoutError(fqn, 0);
     }
     if (this.broken !== null) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw new Error(`the BAML library cannot be used: ${this.broken}`);
     }
     try {
       [kind, args] = this.withOptions(kind, args, frame, ctl);
     } catch (e) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw e;
     }
     const res = this.res;
     const out = this.decoding > 0 ? Buffer.allocUnsafe(OUT_CAP) : this.out;
-    // The library reads a sync call's arguments before `call_sync` returns
-    // (the first time): host value tokens count from there.
     this.commitTokens(frame);
-    let rc = this.lib.callSync(kind, target, args, args.length, timeoutMs ?? 0, out, OUT_CAP, res);
+    let rc: number;
+    try {
+      rc = this.lib.callSync(kind, target, args, args.length, timeoutMs ?? 0, out, OUT_CAP, res);
+    } finally {
+      this.releaseTemps(temps);
+    }
     let refusal: Error | null = null;
     let data: Buffer;
     try {
@@ -2310,8 +3072,6 @@ export class State {
           data = out.subarray(0, n);
         } else if (rc === TOO_SMALL) {
           data = Buffer.alloc(n);
-          // A host call's arguments are kept by its reply id, a result by
-          // its call id.
           const key = hostCall ? readU64(res, 24) : readU64(res, 0);
           const rc2 = this.lib.take(key as any, data, n, null);
           if (rc2 !== OK) throw new Error(`baml_lib_take failed (${rc2})`);
@@ -2319,15 +3079,6 @@ export class State {
           throw new Error(`baml_lib_call_sync failed (${rc})`);
         }
         if (!hostCall) break;
-        // BAML code of this sync call reached a JS function an earlier async
-        // call passed (a closure keeps it, or a task of that call): refused
-        // before it runs, as today. The host call is answered at once with a
-        // host error carrying that refusal, so the library holds nothing for
-        // it, and the call goes on to its end; whatever that end is, the
-        // caller gets the refusal.
-        // The host call's reply id, read before anything can run user code
-        // (formatting the refusal's stack can call a `prepareStackTrace` hook
-        // that makes a sync BAML call, which reuses `res`).
         const replyId = readU64(res, 24);
         const err = refusal ?? sdkPanic(`VM internal error: bridge failure: ${SYNC_RETAINED_CALLBACK}`);
         refusal = err;
@@ -2337,12 +3088,12 @@ export class State {
         } catch (e) {
           answer = lastResortAnswer(e);
         }
-        // Counted before the reply: the call goes on inside `reply_sync`,
-        // and its drop notice is read only after. (A call that had already
-        // ended drops the reply unread: its token then stays counted, a few
-        // bytes for the rest of the process.)
         for (const t of answer.tokens) this.countToken(t);
-        rc = this.lib.replySync(replyId, REPLY_HOST_ERROR, answer.bytes, answer.bytes.length, out, OUT_CAP, res);
+        try {
+          rc = this.lib.replySync(replyId, REPLY_HOST_ERROR, answer.bytes, answer.bytes.length, out, OUT_CAP, res);
+        } finally {
+          if (answer.temps) this.releaseTemps(answer.temps);
+        }
         if (rc < 0 || rc === 7 || rc === 8) for (const t of answer.tokens) this.dropToken(t);
       }
     } finally {
@@ -2361,32 +3112,20 @@ export class State {
     return new Reader(data!);
   }
 
-  /** Every async call runs on a library worker and its result comes through
-   * the event pump, so the event loop never runs BAML code. */
-  async callAsync<T>(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string, decode: (r: Reader) => T): Promise<T> {
-    const frame = takeArgs();
-    let fid: number;
-    try {
-      fid = this.fid(fi, fqn);
-    } catch (e) {
-      this.abortFrame(frame);
-      throw e;
-    }
-    return this.runAsync(0, fid, args, frame, ctl, fqn, decode, this.throwsByFid.get(fid));
-  }
-
-  async runAsync<T>(
+  async runAsync(
     kind: number,
     target: number | bigint,
     args: Uint8Array,
     frame: ArgFrame,
+    temps: bigint[],
     ctl: Controls | null,
     fqn: string,
-    decode: (r: Reader) => T,
+    retType: any = undefined,
     throwsType: any = null,
-  ): Promise<T> {
+  ): Promise<unknown> {
     if (process.versions.bun !== undefined) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw new NativeUnavailableError(
         `\`${fqn}\`: async calls under Bun are not available on the native back end yet (the event pump watches the library's pipe with node:net, which Bun does not deliver); use the _sync function`,
       );
@@ -2395,51 +3134,51 @@ export class State {
     const timeoutMs = remaining(ctl);
     if (timeoutMs === 0) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw timeoutError(fqn, 0);
     }
     if (signal !== null && ABORTED.call(signal)) {
-      // Aborted while the arguments were encoded (a getter can abort).
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw abortError(fqn, "aborted before the call started");
     }
     if (this.broken !== null) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw new Error(`the BAML library cannot be used: ${this.broken}`);
     }
     try {
       [kind, args] = this.withOptions(kind, args, frame, ctl);
     } catch (e) {
       this.abortFrame(frame);
+      this.releaseTemps(temps);
       throw e;
     }
     let onAbort: (() => void) | null = null;
     let cid = 0;
     const done = new Promise<[number, Buffer]>((resolve, reject) => {
       const lib = this.lib;
-      cid = lib.call(kind, target, args, args.length, timeoutMs ?? 0);
+      try {
+        cid = lib.call(kind, target, args, args.length, timeoutMs ?? 0);
+      } finally {
+        // `baml_lib_call` pins every handle in `args` synchronously before returning.
+        this.releaseTemps(temps);
+      }
       if (cid === 0) {
         this.abortFrame(frame);
         reject(new Error("the BAML library did not start the call (baml_lib_call returned 0: the library is not initialized, or the argument buffer was invalid)"));
         return;
       }
       this.commitTokens(frame);
-      // A handle named in bytes the library accepted stays valid until it
-      // has read them (library guarantee): the arguments' pins go now.
       this.endFrame(frame);
-      // Host functions these arguments registered run in this call's async
-      // context once it has returned (a task it started calls back).
       const resource = new AsyncResource("BamlCall");
       for (const id of frame.hostFns) {
         const h = this.hostFns.get(id);
         if (h !== undefined) h.resource = resource;
       }
-      // Nothing can read the call's events before this: this thread is the
-      // only one that drains.
-      this.running.set(cid, { waiter: { resolve, reject }, decode, throwsType, resource, frame });
+      this.running.set(cid, { waiter: { resolve, reject }, retType, throwsType, resource, frame });
       this.watch();
       if (signal !== null) {
-        // Host cancellation: ask the library to stop the call where it next
-        // waits. Its late event finds no waiter and is dropped.
         onAbort = () => {
           if (this.abandon(cid)) reject(abortError(fqn, "aborted"));
         };
@@ -2450,15 +3189,12 @@ export class State {
     try {
       const [status, data] = await done;
       if (status !== RETURNED) this.throwCall(status, data, fqn, ctl, true, throwsType);
-      return decode(new Reader(data));
+      return this.decodeSlot(new Reader(data), retType);
     } finally {
       if (onAbort !== null) signal!.removeEventListener("abort", onAbort);
     }
   }
 
-  /** Gives up waiting for an async call (an abort): the library is asked to
-   * stop it where it next waits; its end, when it arrives, only unpins what
-   * its arguments sent. False when the call already ended. */
   private abandon(cid: number): boolean {
     const r = this.running.get(cid);
     if (r === undefined || r.waiter === null) return false;
@@ -2468,11 +3204,8 @@ export class State {
     return true;
   }
 
-  // -- argument frames -----------------------------------------------------------
+  // -- Argument frames -------------------------------------------------------
 
-  /** The arguments never reached the library: the host functions they
-   * registered are forgotten, the handles they pinned let go, and the host
-   * value tokens they would have sent are not counted. */
   abortFrame(f: ArgFrame): void {
     for (const id of f.hostFns) this.hostFns.delete(id);
     if (f.hostFns.length > 0) this.updateRef();
@@ -2482,21 +3215,17 @@ export class State {
     f.tokens.length = 0;
   }
 
-  /** The call that sent these arguments has ended: its pins are let go. */
   endFrame(f: ArgFrame): void {
     for (const ref of f.pins) ref.unpin();
     f.pins.length = 0;
   }
 
-  /** The call that sent these arguments has ended: what it kept pinned to
-   * its end (a function value's target) is let go too. */
   finishFrame(f: ArgFrame): void {
     this.endFrame(f);
     for (const ref of f.keep ?? []) ref.unpin();
     if (f.keep !== undefined) f.keep.length = 0;
   }
 
-  /** The library took the bytes: each host value token in them counts once. */
   commitTokens(f: ArgFrame): void {
     for (const t of f.tokens) this.countToken(t);
     f.tokens.length = 0;
@@ -2512,9 +3241,6 @@ export class State {
     pendingTokenValues.delete(t);
   }
 
-  /** One send of `t` dropped. A token at zero is forgotten after the current
-   * turn: a value decoded in this turn (a result read after the event that
-   * dropped it) still finds its JS value. */
   dropToken(t: bigint): void {
     const e = this.hostValues.get(t);
     if (e === undefined) return;
@@ -2527,15 +3253,8 @@ export class State {
     }
   }
 
-  // -- the event pump ------------------------------------------------------------
+  // -- Event pump ------------------------------------------------------------
 
-  /** Watches the wake descriptor while calls are pending: a `net.Socket` on
-   * the library's pipe. Its `data` event fires when the library signals an
-   * event (the byte it reads is only a wake-up; `baml_lib_next_event` drains
-   * the queue). The socket is unref'd while no call is pending, so an idle
-   * SDK does not keep the process alive; it keeps reading meanwhile, so host
-   * calls of tasks that outlived their call, and the library's notices, are
-   * still read while the event loop runs. */
   private watch(): void {
     if (this.socket === null) {
       const socket = new net.Socket({ fd: this.lib.wakeFd(), readable: true, writable: false });
@@ -2547,14 +3266,12 @@ export class State {
     this.updateRef();
   }
 
-  /** The wake socket holds the event loop while a call is waited for. */
   private updateRef(): void {
     if (this.socket === null) return;
     if (this.waiting() > 0) this.socket.ref();
     else this.socket.unref();
   }
 
-  /** Calls someone still waits for. */
   private waiting(): number {
     let n = 0;
     for (const r of this.running.values()) if (r.waiter !== null) n++;
@@ -2565,8 +3282,6 @@ export class State {
     this.updateRef();
   }
 
-  /** The event pump cannot go on: fail every waiting call, and every later
-   * call at once, instead of letting them hang. */
   private failAll(why: string): void {
     this.broken = why;
     const running = [...this.running.values()];
@@ -2578,7 +3293,6 @@ export class State {
     this.socket?.unref();
   }
 
-  /** Pops every queued event and handles it. */
   drain(): void {
     try {
       this.drainEvents();
@@ -2607,9 +3321,6 @@ export class State {
       }
       const kind = ev.readUInt32LE(8);
       const cid = ev.readUInt32LE(0) + ev.readUInt32LE(4) * 4294967296;
-      // An event whose handling fails (user code that throws where nothing
-      // else caught it) is that event's failure only: the pump goes on.
-      // Only `baml_lib_next_event` itself or the wake pipe stop it.
       try {
         this.handleEvent(kind, cid, n);
       } catch (e) {
@@ -2620,41 +3331,42 @@ export class State {
 
   private handleEvent(kind: number, cid: number, n: number): void {
     const ev = this.ev;
-    {
-      switch (kind) {
-        case EVENT_FINISHED: {
-          const r = this.running.get(cid);
-          if (r === undefined) return;
-          this.running.delete(cid);
-          this.finishFrame(r.frame);
-          const result: [number, Buffer] = [ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n))];
-          if (r.waiter !== null) r.waiter.resolve(result);
-          else dropLate(r, result);
-          return;
-        }
-        case EVENT_HOST_CALL:
-          this.onHostCall(cid, readU64(ev, 24), Number(readU64(ev, 32)), Buffer.from(this.evbuf.subarray(0, n)));
-          return;
-        case EVENT_HOST_FN_DROPPED:
-          // The library let go of the closure: the JS function is released
-          // (a host call to it still running holds it itself).
-          {
-            const id = Number(readU64(ev, 32));
-            this.hostFns.delete(id);
-            if (this.hostFns.size === 0) this.updateRef();
-          }
-          return;
-        case EVENT_HOST_VALUE_DROPPED:
-          this.dropToken(readU64(ev, 32));
-          return;
-        case EVENT_UNHANDLED:
-          reportUnhandled(this, ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n)));
-          return;
-        case EVENT_SYSOP:
-          this.onSysop(Number(readU64(ev, 24)), readU64(ev, 32), Buffer.from(this.evbuf.subarray(0, n)));
-          return;
+    switch (kind) {
+      case EVENT_FINISHED: {
+        const r = this.running.get(cid);
+        if (r === undefined) return;
+        this.running.delete(cid);
+        this.finishFrame(r.frame);
+        const result: [number, Buffer] = [ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n))];
+        if (r.waiter !== null) r.waiter.resolve(result);
+        else this.dropLate(result);
+        return;
       }
-      // A kind this runtime does not know (partial results, later) is skipped.
+      case EVENT_HOST_CALL:
+        this.onHostCall(cid, readU64(ev, 24), Number(readU64(ev, 32)), Buffer.from(this.evbuf.subarray(0, n)));
+        return;
+      case EVENT_HOST_FN_DROPPED: {
+        const id = Number(readU64(ev, 32));
+        this.hostFns.delete(id);
+        if (this.hostFns.size === 0) this.updateRef();
+        return;
+      }
+      case EVENT_HOST_VALUE_DROPPED:
+        this.dropToken(readU64(ev, 32));
+        return;
+      case EVENT_UNHANDLED:
+        reportUnhandled(this, ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n)));
+        return;
+      case EVENT_SYSOP:
+        this.onSysop(Number(readU64(ev, 24)), readU64(ev, 32), Buffer.from(this.evbuf.subarray(0, n)));
+        return;
+    }
+  }
+
+  /** Releases any handle returned by an abandoned async call immediately. */
+  private dropLate([status, data]: [number, Buffer]): void {
+    if ((status === RETURNED || status === THREW) && data.length >= 14 && data[0] === SLOT_REF_HANDLE) {
+      if (this.broken === null) this.lib.release(readU64(data, 1));
     }
   }
 
@@ -2711,7 +3423,7 @@ export class State {
       }
     }
     if (kind === SYSOP_KIND_ENV) {
-      if (verb === 1) return; // ENV_CANCEL
+      if (verb === 1) return;
       if (verb === 0) {
         if (!handler) {
           this.sysopComplete(opId, SYSOP_STATUS_END);
@@ -2922,22 +3634,11 @@ export class State {
     }
   }
 
-  // -- host calls ------------------------------------------------------------------
+  // -- Host calls ------------------------------------------------------------
 
-  /** A host call that came as an event: BAML code of an async call (or of a
-   * task that outlived its call) calls a JS function. It runs on this
-   * thread, in the async context of the call running that code (as today:
-   * a callback kept and reached by a later call sees that later call's
-   * `AsyncLocalStorage`), or of the call that passed it once that call has
-   * returned. A Promise it returns is awaited; the answer goes back with
-   * `baml_lib_host_reply` (a call cancelled meanwhile refuses it: dropped). */
   private onHostCall(cid: number, reply: bigint, hid: number, data: Buffer): void {
     const h = this.hostFns.get(hid);
-    // Every host call gets exactly one reply, whatever fails while it is
-    // built (a reply that cannot be built is a panic saying why).
     let replied = false;
-    // The callback's own async resource, destroyed once it has answered (as
-    // today: `destroy` comes when the execution ends, not at collection).
     let execution: AsyncResource | null = null;
     const send = (make: () => Answer) => {
       if (replied) return;
@@ -2949,14 +3650,14 @@ export class State {
       } catch (e) {
         a = lastResortAnswer(e);
       }
-      const rc = this.lib.hostReply(reply, a.status, a.bytes, a.bytes.length);
-      // The tokens count once the library took the reply (a call cancelled
-      // meanwhile refuses it).
+      let rc: number;
+      try {
+        rc = this.lib.hostReply(reply, a.status, a.bytes, a.bytes.length);
+      } finally {
+        if (a.temps) this.releaseTemps(a.temps);
+      }
       if (rc === OK) for (const t of a.tokens) this.countToken(t);
       else for (const t of a.tokens) pendingTokenValues.delete(t);
-      // A handle in a reply the library accepted stays valid until it has
-      // read the reply, whatever the host does meanwhile (library
-      // guarantee): the SDK's pins go now, accepted or not.
       for (const ref of a.pins ?? []) ref.unpin();
     };
     if (h === undefined) {
@@ -2967,7 +3668,7 @@ export class State {
     const run = () => {
       let args: unknown[];
       try {
-        args = hostArgs(data, h.spec.described);
+        args = this.hostArgs(data, h.desc);
       } catch (e) {
         send(() => errorAnswer(this, h, e));
         return;
@@ -2979,8 +3680,6 @@ export class State {
         send(() => errorAnswer(this, h, e));
         return;
       }
-      // Reading `then` runs user code (a getter, a Proxy trap): a failure
-      // there is the callback's error, as today.
       let thenable: boolean;
       try {
         thenable = isPromiseLike(result);
@@ -2989,7 +3688,6 @@ export class State {
         return;
       }
       if (thenable) {
-        // Adopted with `Promise.resolve`, so a thenable settles once.
         let p: Promise<unknown>;
         try {
           p = Promise.resolve(result);
@@ -3005,8 +3703,6 @@ export class State {
         send(() => valueAnswer(this, h, result));
       }
     };
-    // Each execution gets a child context of the call's, as today: a store a
-    // callback enters (`enterWith`) stays its own.
     const child = () => {
       execution = new AsyncResource("BamlHostCallback");
       return execution.runInAsyncScope(run);
@@ -3015,51 +3711,79 @@ export class State {
       if (resource !== null) resource.runInAsyncScope(child);
       else child();
     } catch (e) {
-      // Whatever escaped still gets its reply.
       send(() => lastResortAnswer(e));
     }
   }
 
-  // -- statuses ----------------------------------------------------------------------
+  private hostArgs(data: Buffer, described: any): unknown[] {
+    const r = new Reader(data);
+    const n = r.u32();
+    const out: unknown[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      out[i] = this.decodeSlot(r, described?.params?.[i]);
+    }
+    return out;
+  }
 
-  /** Throws what a finished call's status means. A JS error a callback
-   * threw that BAML code passed on (a `baml.errors.HostCallable` holding it
-   * as a host value) comes back as the same object, as today. */
-  throwCall(status: number, data: Buffer, fqn: string, ctl: Controls | null, asynchronous: boolean, throwsType: any = null): never {
+  // -- Statuses --------------------------------------------------------------
+
+  throwCall(
+    status: number,
+    data: Buffer,
+    fqn: string,
+    ctl: Controls | null,
+    asynchronous: boolean,
+    throwsType: any = null,
+  ): never {
     if (status === THREW) {
-      // A thrown value of a call through a function value is read against
-      // the function type's throws type (it may name its union member).
-      const value = decAt(throwsType, new Reader(data));
+      const value = this.decodeSlot(new Reader(data), throwsType);
       const original = hostErrorOf(this, value);
       if (original !== NONE) throw original;
       const className = classNameOf(value);
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }
     if (status === TIMED_OUT) throw timeoutError(fqn, ctl?.timeoutMs ?? 0);
-    // A call its cancel token ended rejects with `BamlAbortError`, sync too,
-    // as today.
-    throwStatus(status, data, fqn, asynchronous || (status === CANCELLED && (ctl?.cancel ?? null) !== null));
+    this.throwStatus(status, data, fqn, asynchronous || (status === CANCELLED && (ctl?.cancel ?? null) !== null));
   }
-}
 
-/** The end of a call given up (an abort): its value is read and dropped, so
- * the handles it brings are owned (and released when collected) and the host
- * values it carries are seen. */
-function dropLate(r: Running, [status, data]: [number, Buffer]): void {
-  try {
-    if (status === RETURNED) r.decode(new Reader(data));
-    else if (status === THREW) decAt(r.throwsType, new Reader(data));
-    else if (status === PANICKED) decAny(new Reader(data));
-  } catch {
-    // nothing waits for it
+  private throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false): never {
+    switch (status) {
+      case PANICKED: {
+        const value = this.decodeSlot(new Reader(data), undefined);
+        const className = classNameOf(value);
+        const panic = new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
+        panicBytes.set(panic, Buffer.from(data));
+        throw panic;
+      }
+      case CANCELLED:
+      case TIMED_OUT:
+        throw asynchronous || status === TIMED_OUT
+          ? abortError(fqn, status === CANCELLED ? "cancelled" : "timed out")
+          : new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: cancelled`), className: CANCELLED_CLASS });
+      case EXITED: {
+        const code = new Reader(data).i64();
+        process.exit(code >= -2147483648 && code <= 2147483647 ? code : 1);
+      }
+      case REFUSED: {
+        const msg = data.toString("utf8");
+        if (/^missing required argument `/.test(msg)) {
+          throw new BamlInvalidArgumentError(`${fqn}: ${msg}`, { value: msg, className: "baml.errors.InvalidArgument" });
+        }
+        if (/was not issued with (?:this parameter's|the) exact type/.test(msg)) {
+          throw new BamlError(`baml.errors.TypeMismatch: ${fqn}: ${msg}`, { value: msg, className: "baml.errors.TypeMismatch" });
+        }
+        throw new BamlRefusedError(`${fqn}: ${msg}`, { value: msg });
+      }
+    }
+    throw new Error(`${fqn}: unknown call status ${status}`);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Host functions: answers
+// Host functions: answers (Format v7 flat slots)
 // ---------------------------------------------------------------------------
 
-type Answer = { status: number; bytes: Uint8Array; tokens: bigint[]; pins?: any[] };
+type Answer = { status: number; bytes: Uint8Array; tokens: bigint[]; pins?: any[]; temps?: bigint[] };
 
 function readU64(b: Buffer, at: number): bigint {
   return (BigInt(b.readUInt32LE(at + 4)) << BigInt(32)) | BigInt(b.readUInt32LE(at));
@@ -3069,35 +3793,24 @@ function isPromiseLike(v: unknown): v is PromiseLike<unknown> {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as any).then === "function";
 }
 
-/** A host call's arguments: a count, then each self-describing, read
- * against the parameter types of its function type. */
-function hostArgs(data: Buffer, described: any): unknown[] {
-  const r = new Reader(data);
-  const n = r.u32();
-  const out: unknown[] = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = decAt(described?.params?.[i], r);
-  return out;
-}
-
-
-/** Encodes with a frame of its own, so the host value tokens the bytes send
- * are known. */
-function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bigint[]; pins: any[] } {
+function withReplyFrame(
+  st: State,
+  write: (w: Writer, temps: bigint[]) => void,
+): { bytes: Uint8Array; tokens: bigint[]; pins: any[]; temps: bigint[] } {
   const w = new Writer(64);
+  const temps: bigint[] = [];
   beginArgs();
   try {
-    write(w);
+    write(w, temps);
   } catch (e) {
     abortArgs();
+    st.releaseTemps(temps);
     throw e;
   }
   const f = takeArgs();
-  return { bytes: Buffer.from(w.bytes()), tokens: f.tokens, pins: f.pins };
+  return { bytes: Buffer.from(w.bytes()), tokens: f.tokens, pins: f.pins, temps };
 }
 
-/** The answer for a value a JS function returned: written against the
- * function type's result type, or as itself when it does not fit (the
- * library then ends the call with a contract violation, as today). */
 function valueAnswer(st: State, h: HostFn, value: unknown): Answer {
   const violation = (why: string) =>
     panicAnswer(
@@ -3107,39 +3820,35 @@ function valueAnswer(st: State, h: HostFn, value: unknown): Answer {
         language: null,
       }),
     );
-  let why = "";
-  try {
-    const a = withTokens((w) => h.spec.ret(value, w));
-    return { status: REPLY_RETURNED, ...a };
-  } catch (e) {
-    why = e instanceof ArgError ? `: ${e.message}` : "";
-  }
-  // As today: a JS number is not a bigint (the library would widen an int).
-  const declared = h.spec.described?.returns;
+  const declared = h.desc?.returns;
   const base = declared?.kind === "optional" ? declared.of : declared;
   if (typeof value === "number" && (base?.kind === "bigint" || (base?.kind === "literal" && base.bigint))) {
     return violation(": expected bigint, found number");
   }
-  // As itself: the library ends the call with a contract violation.
+  let why = "";
   try {
-    const a = withTokens((w) => encAny(value, w));
+    const a = withReplyFrame(st, (w, temps) => st.encodeSlot(value, declared, w, temps));
+    return { status: REPLY_RETURNED, ...a };
+  } catch (e) {
+    why = e instanceof ArgError ? `: ${e.message}` : "";
+  }
+  try {
+    const a = withReplyFrame(st, (w, temps) => st.encodeSlot(value, { kind: "unknown" }, w, temps));
     return { status: REPLY_RETURNED, ...a };
   } catch {
-    // No BAML value at all: the SDK reports the violation itself.
+    // No BAML value at all: report contract violation directly.
   }
   return violation(why);
 }
 
-/** Today's `BamlPanic` of class `baml.panics.SdkPanic`. */
 function sdkPanic(message: string): BamlPanic {
   const className = "baml.panics.SdkPanic";
   return new BamlPanic(`${className}: ${message}`, { value: instanceByName(className, { message }), className });
 }
 
-/** The reply when building one failed: a panic with a plain ASCII message. */
 function lastResortAnswer(e: unknown): Answer {
   const w = new Writer(128);
-  w.u8(4);
+  w.u8(SLOT_STRING);
   let why = "unprintable";
   try {
     why = String(e instanceof Error ? e.message : e).replace(/[^\x20-\x7e]/g, "?");
@@ -3150,46 +3859,106 @@ function lastResortAnswer(e: unknown): Answer {
   return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
 }
 
-/** A PANIC reply: one self-describing value (a string, or an instance of a
- * `baml.panics` class the library lists). Uncaught, the call ends Panicked
- * with it, whatever the function type's throws. */
-function panicAnswer(value: unknown): Answer {
-  try {
-    return { status: REPLY_PANIC, ...withTokens((w) => encAny(value, w)) };
-  } catch {
-    const w = new Writer(64);
-    w.u8(4);
-    w.str(safeStringify(describeThrown(value)));
-    return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
+function writeLeafSlot(w: Writer, v: unknown): void {
+  if (v === null || v === undefined) {
+    w.u8(SLOT_NULL);
+  } else if (typeof v === "boolean") {
+    w.u8(SLOT_BOOL);
+    w.u8(v ? 1 : 0);
+  } else if (typeof v === "number") {
+    if (Number.isInteger(v) && v >= -TWO63 && v < TWO63) {
+      w.u8(SLOT_INT);
+      w.i64(v);
+    } else {
+      w.u8(SLOT_FLOAT);
+      w.f64(v);
+    }
+  } else if (typeof v === "bigint") {
+    w.u8(SLOT_BIGINT);
+    w.bigint(v);
+  } else if (v instanceof Uint8Array) {
+    w.u8(SLOT_BYTES);
+    w.bytesValue(v);
+  } else {
+    w.u8(SLOT_STRING);
+    w.str(safeStringify(v));
   }
 }
 
-/** The answer for an error a JS function threw. A `BamlError` with a value
- * throws that value into BAML code when the function type's throws type
- * takes it; anything else is the host's own error (a host error: the
- * library builds a `baml.errors.HostCallable` holding the error object). */
+function panicAnswer(value: unknown): Answer {
+  try {
+    if (typeof value === "string") {
+      const w = new Writer(64);
+      w.u8(SLOT_STRING);
+      w.str(value);
+      return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
+    }
+    if (value instanceof BamlRef) {
+      const w = new Writer(16);
+      beginArgs();
+      try {
+        w.u8(SLOT_HANDLE);
+        w.u64(value._live(value.constructor.name));
+      } catch (e) {
+        abortArgs();
+        throw e;
+      }
+      const f = takeArgs();
+      return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: f.tokens, pins: f.pins };
+    }
+    if (value instanceof NativeObject) {
+      const keys = Object.keys(value.fields);
+      const w = new Writer(128);
+      w.u8(SLOT_PANIC_RECORD);
+      w.str(value.className);
+      w.u32(keys.length);
+      for (const k of keys) {
+        w.str(k);
+        writeLeafSlot(w, value.fields[k]);
+      }
+      return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
+    }
+    const qn = classNameOf(value);
+    if (qn !== undefined && value !== null && typeof value === "object") {
+      const td = describedType(qn);
+      const fnames: string[] = td?.fields ? td.fields.map((f: any) => f.name) : Object.keys(value as object);
+      const w = new Writer(128);
+      w.u8(SLOT_PANIC_RECORD);
+      w.str(qn);
+      w.u32(fnames.length);
+      for (const k of fnames) {
+        w.str(k);
+        writeLeafSlot(w, own(value, k) ?? null);
+      }
+      return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
+    }
+  } catch {
+    // fall through to string panic
+  }
+  const w = new Writer(64);
+  w.u8(SLOT_STRING);
+  w.str(safeStringify(describeThrown(value)));
+  return { status: REPLY_PANIC, bytes: Buffer.from(w.bytes()), tokens: [] };
+}
+
 function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
-  // A BAML panic (a nested call's DivisionByZero, say) leaves as that same
-  // panic, as today: never as a host error BAML code could catch.
   if (err instanceof BamlPanic) {
-    // A panic the library raised goes back as the bytes it came in (a
-    // runtime panic is a tag 13 instance, possibly without fields); one
-    // built in JS is written from its value.
     const raw = panicBytes.get(err);
     if (raw !== undefined) return { status: REPLY_PANIC, bytes: raw, tokens: [] };
     return panicAnswer(err.value !== null && err.value !== undefined ? err.value : err.message);
   }
   if (err instanceof BamlError && err.value !== null && err.value !== undefined) {
-    // Its value, against the declared throws type; one the type does not
-    // take is sent as itself and the library ends the call with a contract
-    // violation, as today (never a host error BAML code could catch).
-    const writers = h.spec.throws ? [h.spec.throws, encAny] : [encAny];
-    for (const write of writers) {
+    const declaredThrows = h.desc?.throws;
+    const targets =
+      declaredThrows !== undefined && declaredThrows !== null && declaredThrows.kind !== "never"
+        ? [declaredThrows, { kind: "unknown" }]
+        : [{ kind: "unknown" }];
+    for (const ty of targets) {
       try {
-        const a = withTokens((w) => write(err.value, w));
+        const a = withReplyFrame(st, (w, temps) => st.encodeSlot(err.value, ty, w, temps));
         return { status: REPLY_THREW, ...a };
       } catch {
-        // the next form
+        // try fallback
       }
     }
     return panicAnswer(
@@ -3203,44 +3972,57 @@ function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
   return hostErrorBytes(st, err);
 }
 
-/** A host error reply: `HostCallable`'s message, class name, language and
- * stack, then the error object as a host value (as today's back end
- * describes an error). */
+/** Format v7 `REPLY_HOST_ERROR`: `u32 field_count` + `field_count` flat slots
+ * for `baml.errors.HostCallable`. */
 function hostErrorBytes(st: State, err: unknown): Answer {
   let d: { className: string; message: string; stack: string | undefined };
   try {
     d = describeError(err);
   } catch (e) {
-    // As today: the host call fails as a bridge failure, an SdkPanic.
     return panicAnswer(
       new NativeObject("baml.panics.SdkPanic", {
         message: `VM internal error: bridge failure: host callable dispatch failed and the error could not be reported: ${safeStringify(e)}`,
       }),
     );
   }
-  const kept = err;
-  // Text crosses as UTF-8: a lone surrogate is replaced, not refused.
-  const wf = (x: string) => (typeof (x as any).toWellFormed === "function" ? (x as any).toWellFormed() : x.replace(/[\ud800-\udfff]/g, "\ufffd"));
+  const wf = (x: string) =>
+    typeof (x as any).toWellFormed === "function" ? (x as any).toWellFormed() : x.replace(/[\ud800-\udfff]/g, "\ufffd");
   const className = wf(d.className);
   const message = wf(d.message);
   const stack = d.stack === undefined ? undefined : wf(d.stack);
-  const token = newToken(kept);
+  const token = newToken(err);
+  const td = describedType("baml.errors.HostCallable");
+  const fieldNames: string[] = td?.fields?.length
+    ? td.fields.map((f: any) => f.name)
+    : ["message", "class_name", "language", "traceback", "_handle"];
   const w = new Writer(256);
-  w.str(message);
-  w.str(className);
-  w.str("nodejs");
-  if (stack === undefined) w.u8(0);
-  else {
-    w.u8(1);
-    w.str(stack);
+  w.u32(fieldNames.length);
+  for (const name of fieldNames) {
+    if (name === "message") {
+      w.u8(SLOT_STRING);
+      w.str(message);
+    } else if (name === "class_name") {
+      w.u8(SLOT_STRING);
+      w.str(className);
+    } else if (name === "language") {
+      w.u8(SLOT_STRING);
+      w.str("nodejs");
+    } else if (name === "traceback") {
+      if (stack === undefined) w.u8(SLOT_NULL);
+      else {
+        w.u8(SLOT_STRING);
+        w.str(stack);
+      }
+    } else if (name === "_handle") {
+      w.u8(SLOT_HOST_VALUE);
+      w.u64(token);
+    } else {
+      w.u8(SLOT_NULL);
+    }
   }
-  w.u8(17);
-  w.u64(token);
   return { status: REPLY_HOST_ERROR, bytes: Buffer.from(w.bytes()), tokens: [token] };
 }
 
-/** As today's back end: `String(v)` (so `{}` is "[object Object]"), and
- * "<unstringifiable error>" when that throws. */
 function safeStringify(v: unknown): string {
   try {
     return String(v);
@@ -3249,9 +4031,6 @@ function safeStringify(v: unknown): string {
   }
 }
 
-/** As today's back end describes a thrown value (`describeError` in the
- * bridge): it may throw (a getter, a Proxy trap), and then the host call
- * fails as a bridge failure (see `errorAnswer`). */
 function describeError(err: unknown): { className: string; message: string; stack: string | undefined } {
   if (err instanceof Error) {
     const name = err.name;
@@ -3271,27 +4050,36 @@ function describeError(err: unknown): { className: string; message: string; stac
 }
 
 const NONE = Symbol("none");
-
-/** Panics the library raised -> their self-describing bytes. */
 const panicBytes = new WeakMap<object, Buffer>();
 
-/** The JS error a thrown `baml.errors.HostCallable` holds, when it is one
- * this process's callbacks threw. */
 function hostErrorOf(st: State, value: unknown): unknown {
   if (classNameOf(value) !== "baml.errors.HostCallable") return NONE;
-  const handle = value instanceof NativeObject ? value.fields._handle : (value as any)?._handle;
+  let handle: unknown;
+  if (value instanceof NativeObject) {
+    handle = value.fields._handle;
+  } else if (value instanceof BamlRef) {
+    const tid = value._typeId;
+    if (tid !== null && tid < st.describe.types.length) {
+      const fields: any[] = st.describe.types[tid]?.fields ?? [];
+      const idx = fields.findIndex((f: any) => f.name === "_handle");
+      if (idx >= 0) {
+        const bytes = st.runStaged(
+          (out, cap, outLen, outTake) => st.lib.fieldGet!(value._hid, tid, idx, out, cap, outLen, outTake),
+          value._hid,
+        );
+        handle = st.decodeSlot(new Reader(bytes), fields[idx].type);
+      }
+    }
+  } else {
+    handle = (value as any)?._handle;
+  }
   if (!(handle instanceof HostValue)) return NONE;
   const e = st.hostValues.get(handle.token);
-  // As today: what the callback threw comes back as itself (a primitive
-  // too); `undefined`, and an object that could not be described, stay the
-  // BamlError of their HostCallable.
   if (e === undefined || e[0] === undefined) return NONE;
+  if (value instanceof BamlRef) value.release();
   return e[0];
 }
 
-/** As today: a failure of a spawned task nobody awaited is thrown on its own
- * (an uncaught exception), a cancelled one is logged. The library reports it
- * after a collection, possibly long after its call returned. */
 function reportUnhandled(st: State, status: number, data: Buffer): void {
   let error: unknown;
   try {
@@ -3313,17 +4101,12 @@ function cancelledValue(message: string): unknown {
   return instanceByName(CANCELLED_CLASS, { message });
 }
 
-/** As today's SDK: an aborted call rejects with `BamlAbortError` whose
- * `reason` is a `BamlCancelledError`. */
 function abortError(fqn: string, message: string): BamlAbortError {
   return new BamlAbortError(`${fqn}: ${message}`, {
     reason: new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: ${message}`), className: CANCELLED_CLASS }),
   });
 }
 
-/** As today's SDK: a call past its `timeoutMs` rejects with `BamlAbortError`
- * whose `reason` is the cancellation (a `BamlTimeoutError`, which is a
- * `BamlCancelledError`). */
 function timeoutError(fqn: string, timeoutMs: number): BamlAbortError {
   const message = `${fqn}: timed out after ${timeoutMs} ms`;
   return new BamlAbortError(message, {
@@ -3340,51 +4123,6 @@ function checkTimeout(timeoutMs: unknown): number {
   return timeoutMs;
 }
 
-/** Turns a finished call's status into the error the default back end throws. */
-function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false, fid = -1): never {
-  switch (status) {
-    case THREW: {
-      // Read against the function's declared throws type, so a union member
-      // it names (tag 16) is read.
-      const value = decAt(state?.throwsByFid.get(fid), new Reader(data));
-      const className = classNameOf(value);
-      throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
-    }
-    case PANICKED: {
-      const value = decAny(new Reader(data));
-      const className = classNameOf(value);
-      const panic = new BamlPanic(`${className ?? "panic"}: ${describeThrown(value)}`, { value, className });
-      // Kept so a callback that lets it propagate passes the same panic on
-      // (a PANIC reply carries these bytes unchanged).
-      panicBytes.set(panic, Buffer.from(data));
-      throw panic;
-    }
-    case CANCELLED:
-    case TIMED_OUT:
-      throw asynchronous || status === TIMED_OUT
-        ? abortError(fqn, status === CANCELLED ? "cancelled" : "timed out")
-        : new BamlCancelledError(`${fqn}: cancelled`, { value: cancelledValue(`${fqn}: cancelled`), className: CANCELLED_CLASS });
-    case EXITED: {
-      // As the default back end: a code that does not fit an i32 exits 1.
-      const code = new Reader(data).i64();
-      process.exit(code >= -2147483648 && code <= 2147483647 ? code : 1);
-    }
-    case REFUSED: {
-      const msg = data.toString("utf8");
-      // As today: an omitted argument is an InvalidArgument error, a function
-      // value of another function type a TypeMismatch.
-      if (/^missing required argument `/.test(msg)) {
-        throw new BamlInvalidArgumentError(`${fqn}: ${msg}`, { value: msg, className: "baml.errors.InvalidArgument" });
-      }
-      if (/was not issued with (?:this parameter's|the) exact type/.test(msg)) {
-        throw new BamlError(`baml.errors.TypeMismatch: ${fqn}: ${msg}`, { value: msg, className: "baml.errors.TypeMismatch" });
-      }
-      throw new BamlRefusedError(`${fqn}: ${msg}`, { value: msg });
-    }
-  }
-  throw new Error(`${fqn}: unknown call status ${status}`);
-}
-
 function describeThrown(value: unknown): string {
   try {
     return typeof value === "string" ? value : (JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? `${v}n` : v)) ?? String(value));
@@ -3397,18 +4135,9 @@ function describeThrown(value: unknown): string {
 // Handles: values the library holds for the host
 // ---------------------------------------------------------------------------
 
-/** One handle the library issued, owned by one JS object. Released with
- * `baml_lib_release` when the object is collected (a `FinalizationRegistry`)
- * or let go with `release`. A call that sends it pins it until the call ends
- * (an async call's arguments are read on a library worker after
- * `baml_lib_call` returned): a release meanwhile takes effect when the last
- * call that sent it has ended. */
 class HandleRef {
   pins = 0;
   closed = false;
-  /** How many times the host received this handle into this object: the
-   * library counts each crossing of one BAML object (always the same id
-   * while the host holds it), and gets one count back per crossing. */
   counts = 1;
   constructor(
     readonly id: bigint,
@@ -3436,7 +4165,6 @@ class HandleRef {
     if (this.closed && this.pins === 0) this.free();
   }
 
-  /** The handle id, pinned for the call being encoded. */
   live(what: string): bigint {
     if (this.closed) throw new ArgError(`${what} was released: its handle is gone`);
     if (this.st !== state) throw new ArgError(`${what} belongs to another load of the library`);
@@ -3449,15 +4177,9 @@ class HandleRef {
   }
 }
 
-/** Object -> the handle it owns. */
 const owners = new WeakMap<object, HandleRef>();
-/** Function values the library returned -> their function type. */
-const closureSpecs = new WeakMap<object, FnSpec>();
+const closureSpecs = new WeakMap<object, any>();
 const finalizer = new FinalizationRegistry<HandleRef>((ref) => ref.close());
-
-/** Per load, handle id -> the object that owns it: one BAML object is one
- * reference on the host, so a second crossing of an object the host still
- * holds gives back the same JS object (`same(h) === h`). */
 const liveHandles = new WeakMap<State, Map<bigint, WeakRef<object>>>();
 
 function own_(o: object, id: bigint): void {
@@ -3469,21 +4191,15 @@ function own_(o: object, id: bigint): void {
   live.set(id, new WeakRef(o));
 }
 
-/** The object of this load that owns handle `id`, when the host still
- * holds it (not released): it takes one more count, given back with the
- * others when it is released or collected. */
 function liveOwner(id: bigint): any {
   const o = state === null ? undefined : liveHandles.get(state)?.get(id)?.deref();
   if (o === undefined) return undefined;
   const ref = owners.get(o);
   if (ref === undefined || ref.closed) return undefined;
-  ref.counts += 1;
+  if (state !== null && state.broken === null) state.lib.release(id);
   return o;
 }
 
-/** An instance of the generated class `cls` that owns handle `id`: an opaque
- * class (a Rust-backed class: files, sockets, cancel tokens), the only kind
- * of class that crosses as a handle. */
 export function handleObj(cls: any, id: bigint): unknown {
   const same = liveOwner(id);
   if (same !== undefined) return same;
@@ -3495,9 +4211,6 @@ export function handleObj(cls: any, id: bigint): unknown {
   return o;
 }
 
-/** The handle an instance of `cls` holds, pinned for this call. Only an
- * object the library returned holds one: one built in JS has nothing to
- * send. */
 export function handleOf(v: unknown, cls: any, what: string): bigint {
   const ref = v !== null && (typeof v === "object" || typeof v === "function") ? owners.get(v as object) : undefined;
   if (!(v instanceof cls) || ref === undefined) {
@@ -3508,96 +4221,37 @@ export function handleOf(v: unknown, cls: any, what: string): bigint {
   return ref.live(`this ${what}`);
 }
 
-/** A handle the library sent with no type (tag 12, or a function value
- * inside another value): it can be released, not used. */
 class NativeHandle {
   constructor(readonly kind: number) {}
 }
 
-/** Lets go of the handle a value the library returned holds, before it is
- * collected (a call using it keeps it until that call ends). Native back end
- * only. */
 export function release(v: unknown): void {
+  if (v instanceof BamlRef || v instanceof BamlWeakRef) {
+    v.release();
+    return;
+  }
   if (v !== null && (typeof v === "object" || typeof v === "function")) owners.get(v as object)?.close();
 }
 
 // ---------------------------------------------------------------------------
-// Function types: host functions and function values
+// Function values (BAML closures)
 // ---------------------------------------------------------------------------
-
-/** A function type the library checks every value against: its parameter
- * names, how a host function's result and thrown value are written
- * (self-describing; `throws` is null when the type declares none, any value
- * is then taken, and false for `throws never`), and how a function value's
- * arguments are written (a count, then each argument self-describing). */
-export interface FnSpec {
-  readonly names: readonly string[];
-  readonly ret: (v: unknown, w: Writer) => void;
-  readonly throws: ((v: unknown, w: Writer) => void) | null | false;
-  readonly args: (xs: unknown[], w: Writer) => void;
-  readonly key: string;
-  /** Every site of it: a function's describe name and a parameter index
-   * (-1 for the result). */
-  readonly sites: readonly [string, number][];
-  /** The function type as `describe` writes it in full (parameter types,
-   * result, throws), bound at load: values the library sends at a union
-   * position may name their member (tag 16), read against these types. */
-  described: any;
-}
-
-/** Every function type of the SDK, bound to its `describe` type at load. */
-const fnSpecs: FnSpec[] = [];
-
-export function fnSpec(
-  names: readonly string[],
-  ret: FnSpec["ret"],
-  throws: FnSpec["throws"],
-  args: FnSpec["args"],
-  key: string,
-  sites: readonly [string, number][],
-): FnSpec {
-  const spec: FnSpec = { names, ret, throws, args, key, sites, described: null };
-  fnSpecs.push(spec);
-  return spec;
-}
 
 let nextHostFn = 1;
 
-/** A function-typed parameter: a function value the library returned (kind
- * 0, its handle: the library checks it was issued under this type), or a JS
- * function, which becomes a host function (kind 1). */
-export function encFn(v: unknown, w: Writer, spec: FnSpec): void {
-  if (typeof v !== "function") throw new ArgError(`expected a function, got ${describeValue(v)}`);
-  const ref = owners.get(v);
-  if (ref !== undefined && closureSpecs.has(v)) {
-    w.u8(0);
-    w.u64(ref.live("this BAML closure"));
-    return;
-  }
-  const st = state ?? ensure();
-  const id = nextHostFn++;
-  st.hostFns.set(id, { fn: v as (...a: unknown[]) => unknown, spec, resource: null, name: (v as any).name || "anonymous" });
-  currentFrame()?.hostFns.push(id);
-  w.u8(1);
-  w.u64(id);
-}
-
-/** A BAML function value the library returned, as today: calling it runs an
- * async call (`await f(...)`), `f.callSync(...)` blocks. Arguments go by
- * position; a trailing object carries `$baml`. Its handle is released when
- * the function is collected. */
-export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promise<unknown> {
+function closure(desc: any, id: bigint): (...args: unknown[]) => Promise<unknown> {
   const same = liveOwner(id);
   if (same !== undefined) return same;
+  const paramTypes: any[] = desc?.params ?? [];
+  const n = paramTypes.length;
   const call = (args: unknown[], asynchronous: boolean): any => {
-    const n = spec.names.length;
-    if (args.length > n + 1) {
+    if (desc !== null && args.length > n + 1) {
       throw new TypeError(
         `got ${args.length} arguments but this BAML closure accepts ${n} required arguments and one optional-arguments object`,
       );
     }
     let ctl: Controls | null = null;
-    if (args.length > n) {
+    if (desc !== null && args.length > n) {
       const opts = args[n];
       if (opts !== null && opts !== undefined && (Array.isArray(opts) || typeof opts !== "object")) {
         throw new TypeError("optional BAML closure arguments must be passed as an object");
@@ -3614,77 +4268,80 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
         ctl = controls({ $baml: own(opts, "$baml") }, [], "BAML closure");
       }
     }
-    if (args.length < n) {
-      // As today: the call is made and refused for the missing argument.
+    if (desc !== null && args.length < n) {
       const e = new BamlInvalidArgumentError(
-        `baml.errors.InvalidArgument: Missing argument '${spec.names[args.length]}' for function 'BAML closure'`,
+        `baml.errors.InvalidArgument: Missing argument 'arg${args.length}' for function 'BAML closure'`,
         { className: "baml.errors.InvalidArgument" },
       );
       if (asynchronous) return Promise.reject(e);
       throw e;
     }
-    const values = args.slice(0, n);
+    const values = desc !== null ? args.slice(0, n) : args;
     const st = state ?? ensure();
     const w = new Writer(64);
+    const temps: bigint[] = [];
     beginArgs();
     let target: bigint;
     try {
-      spec.args(values, w);
+      w.u32(values.length);
+      for (let i = 0; i < values.length; i++) {
+        try {
+          st.encodeSlot(values[i], paramTypes[i], w, temps);
+        } catch (e) {
+          if (e instanceof ArgError) e.param = `arg${i}`;
+          throw e;
+        }
+      }
     } catch (e) {
       const fr = takeArgs();
       st.abortFrame(fr);
+      st.releaseTemps(temps);
+      if (e instanceof ReleasedHandleError) throw e;
       if (e instanceof ArgError) throw badArgument("BAML closure", e);
       throw e;
     }
     const frame = takeArgs();
-    // The function value itself stays pinned until the call ends (its
-    // arguments' handles only until the library accepted the bytes).
     try {
       target = owners.get(f)!.live("this BAML closure");
     } catch (e) {
       st.abortFrame(frame);
+      st.releaseTemps(temps);
       throw e instanceof ArgError ? new TypeError(e.message) : e;
     }
     const tref = owners.get(f)!;
     tref.pins += 1;
     (frame.keep ??= []).push(tref);
     const bytes = Buffer.from(w.bytes());
-    const ret = (r: Reader) => decAt(spec.described?.returns, r);
-    if (asynchronous) return st.runAsync(1, target, bytes, frame, ctl, "BAML closure", ret, spec.described?.throws);
-    const r = st.runSync(1, target, bytes, frame, ctl, "BAML closure", spec.described?.throws);
+    if (asynchronous) {
+      return st.runAsync(TARGET_CALLABLE, target, bytes, frame, temps, ctl, "BAML closure", desc?.returns, desc?.throws);
+    }
+    const r = st.runSync(TARGET_CALLABLE, target, bytes, frame, temps, ctl, "BAML closure", desc?.throws);
     st.decoding++;
     try {
-      return ret(r);
+      return st.decodeSlot(r, desc?.returns);
     } finally {
       st.decoding--;
     }
   };
   const f = async (...args: unknown[]): Promise<unknown> => await call(args, true);
-  // Named `closure`, as today's.
   Object.defineProperty(f, "name", { value: "closure" });
   Object.defineProperty(f, "callSync", { value: (...args: unknown[]) => call(args, false) });
   own_(f, id);
-  closureSpecs.set(f, spec);
+  closureSpecs.set(f, desc ?? true);
   return f;
 }
 
 // ---------------------------------------------------------------------------
-// Host values (`baml.host.Value`) and host errors
+// Host values (`baml.host.Value`)
 // ---------------------------------------------------------------------------
 
-/** A value the host owns that BAML holds (`baml.host.Value`), such as the
- * `_handle` of a `baml.errors.HostCallable`: as today, only one BAML gave can
- * be sent back; `value` is the JS value it stands for. */
 export class BamlHandle {
   declare readonly token: bigint;
   declare readonly value: unknown;
   constructor(token: bigint, value: unknown) {
-    // Not enumerable: kept out of JSON and messages, as today's has no own
-    // keys.
     Object.defineProperty(this, "token", { value: token });
     Object.defineProperty(this, "value", { value });
   }
-  /** Another wrapper of the same host value (as today's `clone()`). */
   clone(): BamlHandle {
     const c = new BamlHandle(this.token, this.value);
     if (issued.has(this)) issued.add(c);
@@ -3695,16 +4352,12 @@ export class BamlHandle {
   }
 }
 
-/** A host value (today's class name is `BamlHandle`). */
 export { BamlHandle as HostValue };
 const HostValue: typeof BamlHandle = BamlHandle;
 type HostValue = BamlHandle;
 
-/** Host value wrappers BAML gave the host (and their clones). */
 const issued = new WeakSet<object>();
-
 let nextToken = BigInt(1);
-/** Values of tokens being sent, until the library takes them. */
 const pendingTokenValues = new Map<bigint, unknown>();
 
 function newToken(value: unknown): bigint {
@@ -3714,25 +4367,15 @@ function newToken(value: unknown): bigint {
   return t;
 }
 
-/** A `baml.host.Value`: tag 17 and its token, counted when the library takes
- * the bytes. Only one BAML gave can be sent, as today. */
-export function hostValueBytes(v: unknown, w: Writer): void {
-  // Only a wrapper BAML gave (or a clone of one): one built in JS would name
-  // a token the host never sent, or another value's.
+function hostValueBytes(v: unknown, w: Writer): void {
   if (!(v instanceof HostValue) || !issued.has(v)) {
     throw new ArgError("baml.host.Value is built only by BAML; pass the instance you received");
   }
   const st = state ?? ensure();
   if (!st.hostValues.has(v.token)) pendingTokenValues.set(v.token, v.value);
   currentFrame()?.tokens.push(v.token);
-  w.u8(17);
+  w.u8(SLOT_HOST_VALUE);
   w.u64(v.token);
-}
-
-/** A host value read from typed bytes (tag 17, then the token). */
-export function hostValueOf(r: Reader): HostValue {
-  r.u8();
-  return hostValueOfToken(r.u64());
 }
 
 function hostValueOfToken(token: bigint): HostValue {
@@ -3742,18 +4385,6 @@ function hostValueOfToken(token: bigint): HostValue {
   return hv;
 }
 
-hooks.handleObj = handleObj;
-hooks.handleId = (v) => (v !== null && (typeof v === "object" || typeof v === "function") ? owners.get(v as object)?.live("this value") : undefined);
-hooks.untypedHandle = (id, kind) => {
-  const same = liveOwner(id);
-  if (same !== undefined) return same;
-  const o = new NativeHandle(kind);
-  own_(o, id);
-  return o;
-};
-hooks.isHostValue = (v) => v instanceof HostValue;
-hooks.hostValueBytes = hostValueBytes;
-hooks.hostValueOfToken = hostValueOfToken;
 frameHooks.abort = (f) => {
   for (const t of f.tokens) {
     if (!(state?.hostValues.has(t) ?? false)) pendingTokenValues.delete(t);
@@ -3769,15 +4400,7 @@ let state: State | null = null;
 let loadError: unknown = null;
 let options = { path: null as string | null, workers: 0, maxCalls: 0, sysops: null as NativeSysops | null };
 
-/** The directory of the file this code is in (the package's runtime, or a
- * bundle that contains it), in an ES module or a CommonJS one, without
- * `import.meta` (a CommonJS build cannot contain it). Read from this
- * function's own stack frame, parsed from the end so a `)` or `:` in the
- * path does not cut it; a global `__dirname` (set by `node -e` and ESM
- * shims) is only a fallback. */
 function hereDir(): string {
-  // The stack as text, whatever the application set: a stack trace limit
-  // of 0, or a `prepareStackTrace` that returns call sites.
   const E = Error as any;
   const limit = E.stackTraceLimit;
   const prepare = E.prepareStackTrace;
@@ -3792,7 +4415,6 @@ function hereDir(): string {
     E.prepareStackTrace = prepare;
   }
   const lines = stack.split("\n");
-  // This function's frame (the first one, if a minifier renamed it).
   const frame = lines.find((l) => l.includes("hereDir")) ?? lines[1];
   const m = frame?.match(/((?:file:\/\/)?\/.*):\d+:\d+\)?\s*$/);
   if (m) return path.dirname(m[1].startsWith("file://") ? fileURLToPath(m[1]) : m[1]);
@@ -3807,19 +4429,12 @@ function defaultLibraryPath(): string {
   return path.join(hereDir(), `${DEFAULT_LIB_STEM}.${ext}`);
 }
 
-/** Loads the program's library. Optional: the first call loads it with the
- * defaults. `path` defaults to `$BAML_NATIVE_LIBRARY`, else
- * `baml_program.<so|dylib|dll>` next to the generated package. `workers`
- * (0: one per core) and `maxCalls` (0: 16384) go to `baml_lib_init`. The
- * library has one instance per process, usable from the thread that loads
- * it (not from `worker_threads`). */
 export function initNative(opts: { path?: string; workers?: number; maxCalls?: number; sysops?: NativeSysops } = {}): void {
   if (state !== null) throw new Error(`the BAML library is already loaded from ${state.path}`);
   options = { path: opts.path ?? null, workers: opts.workers ?? 0, maxCalls: opts.maxCalls ?? 0, sysops: opts.sysops ?? null };
   ensure();
 }
 
-/** Program metadata matching the Wasm runtime's `BamlProgramInfo` shape. */
 export function programInfo(): import("./_baml_ffi.js").BamlProgramInfo {
   const st = state ?? ensure();
   return {
@@ -3835,8 +4450,6 @@ export function programInfo(): import("./_baml_ffi.js").BamlProgramInfo {
   };
 }
 
-/** Loads the library (once) and binds the codecs to it. A failed load is
- * remembered: later calls repeat its cause. */
 export function ensure(): State {
   if (state !== null) return state;
   if (loadError !== null) {
@@ -3846,191 +4459,734 @@ export function ensure(): State {
     const p = options.path ?? process.env.BAML_NATIVE_LIBRARY ?? defaultLibraryPath();
     state = new State(p, options.workers, options.maxCalls, options.sysops);
   } catch (e) {
-    // Anything after the open is repeated as the cause of later calls; a
-    // file that could not be opened may be given again with another path.
     if (!(e instanceof OpenFailed)) loadError = e;
     throw e;
   }
   return state;
 }
 
-/** Called by a function's argument encoder until the function is known to
- * be usable: loads the library, binds the tables, and says a function is
- * not available before its arguments are read. */
 export function prepare(fi: number, fqn: string): void {
   const st = ensure();
   if (st.fids[fi] < 0) st.unavailable(fi, fqn);
 }
 
-export function callSync(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string): Reader {
-  return (state ?? ensure()).callSync(fi, args, ctl, fqn);
-}
-
-/** A sync call and the decode of its result, with the decode counted (see
- * `State.decoding`). */
-export function callSyncDecode<T>(
-  fi: number,
-  args: Uint8Array,
-  ctl: Controls | null,
-  fqn: string,
-  decode: (r: Reader) => T,
-): T {
-  const st = state ?? ensure();
-  const r = st.callSync(fi, args, ctl, fqn);
-  st.decoding++;
-  try {
-    return decode(r);
-  } finally {
-    st.decoding--;
-  }
-}
-
-export function callAsync<T>(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string, decode: (r: Reader) => T): Promise<T> {
-  return (state ?? ensure()).callAsync(fi, args, ctl, fqn, decode);
-}
-
 // ---------------------------------------------------------------------------
-// The body of a generated function: one routine for every function, built
-// from the generated codecs of its parameters' and result's types.
+// Generated function call wrapper (`functionSpec`)
 // ---------------------------------------------------------------------------
-
-/** An encoder of one type (typed form). */
-export type Enc = (v: any, w: Writer) => void;
-/** How an omitted argument is written: 0 absent (a default applies, or the
- * library refuses a required one), 1 a present null (an optional or
- * `unknown` parameter), 2 present with no bytes (a `null` parameter). */
-export type Absent = 0 | 1 | 2;
 
 const W = new Writer();
-/** Encoders running (a getter on an argument can call another function): a
- * nested one gets a writer of its own. */
 let writing = 0;
 
-function writeAbsent(w: Writer, a: Absent): void {
-  if (a === 0) w.u8(0);
-  else if (a === 1) {
-    w.u8(1);
-    w.u8(0);
-  } else w.u8(1);
-}
-
-/** Function `fi`'s call: `call(a0, ..., ctl)` for up to two parameters,
- * `call([a0, ...], ctl)` for more; `undefined` omits an argument. Built once
- * per function; no and one or two parameters get their own loop-free
- * encoder. */
 export function functionSpec(
   fi: number,
   fqn: string,
   names: readonly string[],
-  encoders: readonly Enc[],
-  absent: readonly Absent[],
-  decode: (r: Reader) => any,
   mode: "sync" | "async" = "sync",
 ): any {
   let ok: boolean[] | null = codecs === null ? null : codecs.OK;
-  const n = encoders.length;
-  const start = (): Writer => {
-    // Load the library and bind the tables before the first encode, and say
-    // a function is not available before reading its arguments.
+  const n = names.length;
+  const encodeValues = (values: readonly unknown[]): [Uint8Array, bigint[]] => {
     if (ok === null || !ok[fi]) {
       prepare(fi, fqn);
       ok = codecs!.OK;
     }
+    const stCur = state ?? ensure();
     const w = writing++ === 0 ? W.reset() : new Writer(64);
-    // Host functions and handles the arguments send are collected for the
-    // call (a frame of their own: a getter can start another call).
+    const temps: bigint[] = [];
     beginArgs();
-    return w;
-  };
-  let encode: (a0?: any, a1?: any) => Uint8Array;
-  if (n === 0) {
-    encode = () => {
-      start();
+    try {
+      stCur.encodeCallArgs(fqn, stCur.funcParams[fi] ?? [], values, w, temps);
+      return [Buffer.from(w.bytes()), temps];
+    } catch (e) {
+      abortArgs();
+      stCur.releaseTemps(temps);
+      throw e;
+    } finally {
       writing--;
-      return new Uint8Array(0);
-    };
-  } else if (n === 1) {
-    const [e0] = encoders;
-    const [s0] = absent;
-    const [n0] = names;
-    encode = (a0: any) => {
-      const w = start();
-      try {
-        if (a0 === undefined) writeAbsent(w, s0);
-        else {
-          w.u8(1);
-          e0(a0, w);
-        }
-        return w.bytes();
-      } catch (e) {
-        abortArgs();
-        throw badArgument(fqn, e, n0);
-      } finally {
-        writing--;
-      }
-    };
-  } else if (n === 2) {
-    const [e0, e1] = encoders;
-    const [s0, s1] = absent;
-    const [n0, n1] = names;
-    encode = (a0: any, a1: any) => {
-      const w = start();
-      try {
-        if (a0 === undefined) writeAbsent(w, s0);
-        else {
-          w.u8(1);
-          e0(a0, w);
-        }
-        try {
-          if (a1 === undefined) writeAbsent(w, s1);
-          else {
-            w.u8(1);
-            e1(a1, w);
-          }
-        } catch (e) {
-          if (e instanceof ArgError && e.param === undefined) e.param = n1;
-          throw e;
-        }
-        return w.bytes();
-      } catch (e) {
-        abortArgs();
-        throw badArgument(fqn, e, e instanceof ArgError && e.param !== undefined ? e.param : n0);
-      } finally {
-        writing--;
-      }
-    };
-  } else {
-    encode = (xs: any[]) => {
-      const w = start();
-      let i = 0;
-      try {
-        for (; i < n; i++) {
-          const x = xs[i];
-          if (x === undefined) writeAbsent(w, absent[i]);
-          else {
-            w.u8(1);
-            encoders[i](x, w);
-          }
-        }
-        return w.bytes();
-      } catch (e) {
-        abortArgs();
-        throw badArgument(fqn, e, names[i]);
-      } finally {
-        writing--;
-      }
-    };
-  }
-  const sync = (bytes: Uint8Array, ctl: Controls | null): any => callSyncDecode(fi, bytes, ctl, fqn, decode);
-  const later = (bytes: Uint8Array, ctl: Controls | null): Promise<any> => callAsync(fi, bytes, ctl, fqn, decode);
+    }
+  };
+  const sync = (values: readonly unknown[], ctl: Controls | null): any => {
+    const [bytes, temps] = encodeValues(values);
+    return (state ?? ensure()).callSyncRef(fi, bytes, temps, ctl, fqn);
+  };
+  const later = (values: readonly unknown[], ctl: Controls | null): Promise<any> => {
+    const [bytes, temps] = encodeValues(values);
+    return (state ?? ensure()).callAsyncRef(fi, bytes, temps, ctl, fqn);
+  };
   if (mode === "async") {
-    if (n === 0) return async (ctl: Controls | null) => await later(encode(), ctl);
-    if (n === 1) return async (a0: any, ctl: Controls | null) => await later(encode(a0), ctl);
-    if (n === 2) return async (a0: any, a1: any, ctl: Controls | null) => await later(encode(a0, a1), ctl);
-    return async (xs: any[], ctl: Controls | null) => await later(encode(xs), ctl);
+    if (n === 0) return async (ctl: Controls | null) => await later([], ctl);
+    if (n === 1) return async (a0: any, ctl: Controls | null) => await later([a0], ctl);
+    if (n === 2) return async (a0: any, a1: any, ctl: Controls | null) => await later([a0, a1], ctl);
+    return async (xs: any[], ctl: Controls | null) => await later(xs, ctl);
   }
-  if (n === 0) return (ctl: Controls | null) => sync(encode(), ctl);
-  if (n === 1) return (a0: any, ctl: Controls | null) => sync(encode(a0), ctl);
-  if (n === 2) return (a0: any, a1: any, ctl: Controls | null) => sync(encode(a0, a1), ctl);
-  return (xs: any[], ctl: Controls | null) => sync(encode(xs), ctl);
+  if (n === 0) return (ctl: Controls | null) => sync([], ctl);
+  if (n === 1) return (a0: any, ctl: Controls | null) => sync([a0], ctl);
+  if (n === 2) return (a0: any, a1: any, ctl: Controls | null) => sync([a0, a1], ctl);
+  return (xs: any[], ctl: Controls | null) => sync(xs, ctl);
 }
+
+// ---------------------------------------------------------------------------
+// Bridge3 live handle proxies (Format v7)
+// ---------------------------------------------------------------------------
+
+export const REF_HANDLE_TOKEN: unique symbol = Symbol("baml.refHandle");
+export const REF_ALLOC_TOKEN: unique symbol = Symbol("baml.refAlloc");
+
+function withHandleOpFrame<T>(
+  st: State,
+  encodeFn: (w: Writer, temps: bigint[]) => void,
+  callFn: (bytes: Uint8Array) => T,
+): T {
+  const w = new Writer(64);
+  const temps: bigint[] = [];
+  beginArgs();
+  try {
+    encodeFn(w, temps);
+  } catch (e) {
+    const f = takeArgs();
+    st.abortFrame(f);
+    st.releaseTemps(temps);
+    throw e;
+  }
+  const frame = takeArgs();
+  const bytes = Buffer.from(w.bytes());
+  try {
+    const out = callFn(bytes);
+    st.commitTokens(frame);
+    st.finishFrame(frame);
+    return out;
+  } catch (e) {
+    st.abortFrame(frame);
+    throw e;
+  } finally {
+    st.releaseTemps(temps);
+  }
+}
+
+export class BamlRef {
+  static $bamlQn = "";
+  static $bamlTypeId: number | null = null;
+  static $bamlFieldsDesc: any[] = [];
+  static $bamlFieldIndex = new Map<string, number>();
+
+  readonly _st: State;
+  readonly _hid: bigint;
+  readonly _typeKey: string;
+  readonly _ref: HandleRef;
+  readonly _kind: number;
+  readonly _typeId: number | null;
+  readonly _descTy: any;
+  _released = false;
+
+  constructor(token: unknown, a?: any, b?: any, c?: any, d?: any, e?: any, f?: any) {
+    if (token === REF_ALLOC_TOKEN) {
+      const cls: typeof BamlRef = a;
+      const init: Record<string, unknown> = b ?? {};
+      const st = state ?? ensure();
+      const tid = cls.$bamlTypeId;
+      if (tid === null) {
+        throw new NativeUnavailableError(`\`${cls.name}\` is not bound in this native library`);
+      }
+      const td = st.describe.types[tid];
+      const hid = st.allocClass({ kind: "class", id: tid }, td, init);
+      const typeKey = `instance:${tid}`;
+      this._st = st;
+      this._hid = hid;
+      this._typeKey = typeKey;
+      this._kind = HANDLE_KIND_INSTANCE;
+      this._typeId = tid;
+      this._descTy = { kind: "class", id: tid };
+      const ref = new HandleRef(hid, st);
+      this._ref = ref;
+      st.refFinalizer.register(this, ref, ref);
+      st.intern.set(`${hid}:${typeKey}`, new WeakRef(this));
+      return;
+    }
+    if (token !== REF_HANDLE_TOKEN || a === undefined || b === undefined || c === undefined) {
+      throw new TypeError("BamlRef cannot be constructed directly");
+    }
+    const st: State = a;
+    const hid: bigint = b;
+    const typeKey: string = c;
+    const kind: number | undefined = d;
+    const tid: number | null | undefined = e;
+    const descTy: any = f;
+    this._st = st;
+    this._hid = hid;
+    this._typeKey = typeKey;
+    const cls = this.constructor as typeof BamlRef;
+    this._kind = kind ?? HANDLE_KIND_INSTANCE;
+    this._typeId = tid !== undefined ? tid : cls.$bamlTypeId;
+    this._descTy = descTy ?? (this._typeId !== null ? { kind: "class", id: this._typeId } : undefined);
+    const ref = new HandleRef(hid, st);
+    this._ref = ref;
+    st.refFinalizer.register(this, ref, ref);
+  }
+
+  _requireLive(): bigint {
+    if (this._released || this._ref.closed) {
+      throw new ReleasedHandleError(`${this.constructor.name} handle 0x${this._hid.toString(16)} was released`);
+    }
+    return this._hid;
+  }
+
+  _live(what: string): bigint {
+    if (this._released || this._ref.closed) {
+      throw new ReleasedHandleError(`${what} handle 0x${this._hid.toString(16)} was released`);
+    }
+    return this._ref.live(what);
+  }
+
+  release(): void {
+    if (this._released) return;
+    this._released = true;
+    const key = `${this._hid}:${this._typeKey}`;
+    if (this._st.intern.get(key)?.deref() === this) {
+      this._st.intern.delete(key);
+    }
+    this._st.refFinalizer.unregister(this._ref);
+    this._ref.close();
+  }
+
+  [Symbol.dispose](): void {
+    this.release();
+  }
+
+  equals(other: unknown): boolean {
+    return other instanceof BamlRef && this._hid === other._hid && this._st === other._st;
+  }
+
+  repr(): string {
+    if (this._released || this._ref.closed) {
+      return `<${this.constructor.name} released 0x${this._hid.toString(16)}>`;
+    }
+    const fn = this._st.lib.repr;
+    if (fn === undefined) return `<${this.constructor.name} 0x${this._hid.toString(16)}>`;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(this._hid, out, cap, outLen, outTake), this._hid);
+    return bytes.toString("utf8");
+  }
+
+  toString(): string {
+    try {
+      return this.repr();
+    } catch {
+      return `<${this.constructor.name} 0x${this._hid.toString(16)}>`;
+    }
+  }
+
+  snapshot(): any {
+    const hid = this._requireLive();
+    return this._st.snapshotHandle(hid, this._kind, this._typeId ?? 0xffffffff, new Set());
+  }
+
+  downgrade(): BamlWeakRef<any> {
+    const hid = this._requireLive();
+    const outWeak = Buffer.alloc(8);
+    const rc = this._st.lib.handleDowngrade!(hid, outWeak);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    const weakId = readU64(outWeak, 0);
+    const kind = this._kind;
+    const tid = this._typeId ?? 0xffffffff;
+    const descTy = this._descTy;
+    return new BamlWeakRef(this._st, weakId, (strongHid) => this._st.wrapRefHandle(strongHid, kind, tid, descTy) as any);
+  }
+
+  _fieldGet(fieldName: string): any {
+    const hid = this._requireLive();
+    const cls = this.constructor as typeof BamlRef;
+    const tid = cls.$bamlTypeId!;
+    const idx = cls.$bamlFieldIndex.get(fieldName)!;
+    const fdesc = cls.$bamlFieldsDesc[idx].type;
+    const fn = this._st.lib.fieldGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, tid, idx, out, cap, outLen, outTake), hid);
+    return this._st.decodeSlot(new Reader(bytes), fdesc);
+  }
+
+  _fieldSet(fieldName: string, value: unknown): void {
+    const hid = this._requireLive();
+    const cls = this.constructor as typeof BamlRef;
+    const tid = cls.$bamlTypeId!;
+    const idx = cls.$bamlFieldIndex.get(fieldName)!;
+    const fdesc = cls.$bamlFieldsDesc[idx].type;
+    const fn = this._st.lib.fieldSet!;
+    withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(value, fdesc, w, temps),
+      (bytes) => {
+        const rc = fn(hid, tid, idx, bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  static _allocInit<T extends BamlRef>(this: any, init: Record<string, unknown>): T {
+    const st = state ?? ensure();
+    const tid: number | null = this.$bamlTypeId;
+    if (tid === null) {
+      throw new NativeUnavailableError(`\`${this.name}\` is not bound in this native library`);
+    }
+    const td = st.describe.types[tid];
+    const hid = st.allocClass({ kind: "class", id: tid }, td, init);
+    return st.internProxy(hid, `instance:${tid}`, (s, h, tk) => new this(REF_HANDLE_TOKEN, s, h, tk));
+  }
+}
+
+export class BamlWeakRef<T extends BamlRef = BamlRef> {
+  private readonly _st: State;
+  private readonly _weakId: bigint;
+  private readonly _wrap: (hid: bigint) => T;
+  private readonly _token: { st: State; weakId: bigint };
+  private _released = false;
+
+  constructor(st: State, weakId: bigint, wrap: (hid: bigint) => T) {
+    this._st = st;
+    this._weakId = weakId;
+    this._wrap = wrap;
+    this._token = { st, weakId };
+    st.weakFinalizer.register(this, this._token, this._token);
+  }
+
+  upgrade(): T | null {
+    if (this._released) {
+      throw new ReleasedHandleError(`BamlWeakRef 0x${this._weakId.toString(16)} was released`);
+    }
+    const outHandle = Buffer.alloc(8);
+    const rc = this._st.lib.handleUpgrade!(this._weakId, outHandle);
+    if (rc === EMPTY) return null;
+    if (rc !== OK) this._st.raiseRc(rc, this._weakId);
+    const hid = readU64(outHandle, 0);
+    if (hid === 0n) return null;
+    return this._wrap(hid);
+  }
+
+  release(): void {
+    if (this._released) return;
+    this._released = true;
+    this._st.weakFinalizer.unregister(this._token);
+    if (this._st === state && this._st.broken === null) {
+      this._st.lib.handleWeakRelease?.(this._weakId);
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.release();
+  }
+}
+
+export class StringRef extends BamlRef {
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
+    super(token, st, hid, typeKey, HANDLE_KIND_STRING, null, { kind: "string" });
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.stringLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  override snapshot(): string {
+    return super.snapshot() as string;
+  }
+}
+
+export class BytesRef extends BamlRef {
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
+    super(token, st, hid, typeKey, HANDLE_KIND_BYTES, null, { kind: "bytes" });
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.bytesLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  readAt(offset: number, length: number): Uint8Array {
+    const hid = this._requireLive();
+    if (offset < 0 || length < 0) throw new RangeError(`invalid range offset=${offset}, length=${length}`);
+    if (length === 0) return new Uint8Array(0);
+    const buf = Buffer.allocUnsafe(length);
+    const outRead = Buffer.alloc(8);
+    const rc = this._st.lib.bytesReadAt!(hid, BigInt(offset), buf, length, outRead);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    const n = Number(readU64(outRead, 0));
+    return new Uint8Array(buf.subarray(0, n));
+  }
+
+  writeAt(offset: number, data: Uint8Array): void {
+    const hid = this._requireLive();
+    if (offset < 0) throw new RangeError(`negative offset ${offset}`);
+    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const rc = this._st.lib.bytesWriteAt!(hid, BigInt(offset), buf, buf.length);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+  }
+
+  override snapshot(): Uint8Array {
+    return super.snapshot() as Uint8Array;
+  }
+}
+
+export class BigIntRef extends BamlRef {
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string) {
+    super(token, st, hid, typeKey, HANDLE_KIND_BIGINT, null, { kind: "bigint" });
+  }
+
+  override snapshot(): bigint {
+    return super.snapshot() as bigint;
+  }
+}
+
+export class ListRef<T = unknown> extends BamlRef {
+  readonly _elemT: any;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, elemT: any) {
+    super(token, st, hid, typeKey, HANDLE_KIND_LIST, null, { kind: "list", of: elemT });
+    this._elemT = elemT;
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.listLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  get(index: number): T {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const fn = this._st.lib.listGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, BigInt(index), out, cap, outLen, outTake), hid);
+    return this._st.decodeSlot(new Reader(bytes), this._elemT) as T;
+  }
+
+  set(index: number, value: unknown): void {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const elemT = this._elemT ?? { kind: "unknown" };
+    const fn = this._st.lib.listSet!;
+    withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(value, elemT, w, temps),
+      (bytes) => {
+        const rc = fn(hid, BigInt(index), bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  push(value: unknown): void {
+    const hid = this._requireLive();
+    const elemT = this._elemT ?? { kind: "unknown" };
+    const fn = this._st.lib.listPush!;
+    withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(value, elemT, w, temps),
+      (bytes) => {
+        const rc = fn(hid, bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  insert(index: number, value: unknown): void {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const elemT = this._elemT ?? { kind: "unknown" };
+    const fn = this._st.lib.listInsert!;
+    withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(value, elemT, w, temps),
+      (bytes) => {
+        const rc = fn(hid, BigInt(index), bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  pop(): T | undefined {
+    const hid = this._requireLive();
+    const fn = this._st.lib.listPop!;
+    const out = Buffer.allocUnsafe(OUT_CAP);
+    const outLen = Buffer.alloc(8);
+    const outTake = Buffer.alloc(8);
+    const rc = fn(hid, out, OUT_CAP, outLen, outTake);
+    if (rc === EMPTY) return undefined;
+    let bytes: Buffer;
+    if (rc === OK) {
+      bytes = out.subarray(0, Number(readU64(outLen, 0)));
+    } else if (rc === TOO_SMALL) {
+      const n = Number(readU64(outLen, 0));
+      const big = Buffer.allocUnsafe(n);
+      const got = Buffer.alloc(8);
+      const rc2 = this._st.lib.take(Number(readU64(outTake, 0)), big, n, got);
+      if (rc2 !== OK) this._st.raiseRc(rc2, hid);
+      bytes = big.subarray(0, Number(readU64(got, 0)));
+    } else {
+      this._st.raiseRc(rc, hid);
+    }
+    return this._st.decodeSlot(new Reader(bytes), this._elemT) as T;
+  }
+
+  remove(index: number): T {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const fn = this._st.lib.listRemove!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, BigInt(index), out, cap, outLen, outTake), hid);
+    return this._st.decodeSlot(new Reader(bytes), this._elemT) as T;
+  }
+
+  slice(start: number, end: number): T[] {
+    const hid = this._requireLive();
+    const fn = this._st.lib.listSlice!;
+    const bytes = this._st.runStaged(
+      (out, cap, outLen, outTake) => fn(hid, BigInt(Math.max(0, start)), BigInt(Math.max(0, end)), out, cap, outLen, outTake),
+      hid,
+    );
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const res: T[] = new Array(n);
+    for (let i = 0; i < n; i++) res[i] = this._st.decodeSlot(r, this._elemT) as T;
+    return res;
+  }
+
+  clear(): void {
+    const hid = this._requireLive();
+    const rc = this._st.lib.listClear!(hid);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+  }
+
+  [Symbol.iterator](): IterableIterator<T> {
+    const hid = this._requireLive();
+    const fn = this._st.lib.listSlice!;
+    const bytes = this._st.runStaged(
+      (out, cap, outLen, outTake) => fn(hid, 0n, BigInt("18446744073709551615"), out, cap, outLen, outTake),
+      hid,
+    );
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const res: T[] = new Array(n);
+    for (let i = 0; i < n; i++) res[i] = this._st.decodeSlot(r, this._elemT) as T;
+    return res[Symbol.iterator]();
+  }
+}
+
+export class MapRef<K = string, V = unknown> extends BamlRef {
+  readonly _keyT: any;
+  readonly _valT: any;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, keyT: any, valT: any) {
+    super(token, st, hid, typeKey, HANDLE_KIND_MAP, null, { kind: "map", key: keyT, value: valT });
+    this._keyT = keyT ?? { kind: "string" };
+    this._valT = valT;
+  }
+
+  get size(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.mapLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  has(key: K): boolean {
+    const hid = this._requireLive();
+    const outPresent = Buffer.alloc(1);
+    withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(key, this._keyT, w, temps),
+      (bytes) => {
+        const rc = this._st.lib.mapHas!(hid, bytes, bytes.length, outPresent);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+    return outPresent[0] !== 0;
+  }
+
+  getEntry(key: K): { found: true; value: V } | { found: false } {
+    const hid = this._requireLive();
+    const outPresent = Buffer.alloc(1);
+    const fn = this._st.lib.mapGet!;
+    const bytes = withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(key, this._keyT, w, temps),
+      (kbytes) =>
+        this._st.runStaged(
+          (out, cap, outLen, outTake) => fn(hid, kbytes, kbytes.length, outPresent, out, cap, outLen, outTake),
+          hid,
+        ),
+    );
+    if (outPresent[0] === 0) return { found: false };
+    return { found: true, value: this._st.decodeSlot(new Reader(bytes), this._valT) as V };
+  }
+
+  get(key: K): V | undefined {
+    const e = this.getEntry(key);
+    return e.found ? e.value : undefined;
+  }
+
+  set(key: K, value: unknown): void {
+    const hid = this._requireLive();
+    const valT = this._valT ?? { kind: "unknown" };
+    const fn = this._st.lib.mapSet!;
+    const kw = new Writer(32);
+    const vw = new Writer(64);
+    const temps: bigint[] = [];
+    beginArgs();
+    try {
+      this._st.encodeSlot(key, this._keyT, kw, temps);
+      this._st.encodeSlot(value, valT, vw, temps);
+    } catch (e) {
+      this._st.abortFrame(takeArgs());
+      this._st.releaseTemps(temps);
+      throw e;
+    }
+    const frame = takeArgs();
+    const kbytes = Buffer.from(kw.bytes());
+    const vbytes = Buffer.from(vw.bytes());
+    try {
+      const rc = fn(hid, kbytes, kbytes.length, vbytes, vbytes.length);
+      if (rc !== OK) this._st.raiseRc(rc, hid);
+      this._st.commitTokens(frame);
+      this._st.finishFrame(frame);
+    } catch (e) {
+      this._st.abortFrame(frame);
+      throw e;
+    } finally {
+      this._st.releaseTemps(temps);
+    }
+  }
+
+  delete(key: K): V | undefined {
+    const hid = this._requireLive();
+    const outPresent = Buffer.alloc(1);
+    const fn = this._st.lib.mapDelete!;
+    const bytes = withHandleOpFrame(
+      this._st,
+      (w, temps) => this._st.encodeSlot(key, this._keyT, w, temps),
+      (kbytes) =>
+        this._st.runStaged(
+          (out, cap, outLen, outTake) => fn(hid, kbytes, kbytes.length, outPresent, out, cap, outLen, outTake),
+          hid,
+        ),
+    );
+    if (outPresent[0] === 0) return undefined;
+    return this._st.decodeSlot(new Reader(bytes), this._valT) as V;
+  }
+
+  keys(): K[] {
+    const hid = this._requireLive();
+    const fn = this._st.lib.mapKeys!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, out, cap, outLen, outTake), hid);
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const out: K[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = this._st.decodeSlot(r, this._keyT) as K;
+    return out;
+  }
+
+  entries(): [K, V][] {
+    const hid = this._requireLive();
+    const fn = this._st.lib.mapEntries!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, out, cap, outLen, outTake), hid);
+    const r = new Reader(bytes);
+    const n = r.u32();
+    const out: [K, V][] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = this._st.decodeSlot(r, this._keyT) as K;
+      const v = this._st.decodeSlot(r, this._valT) as V;
+      out[i] = [k, v];
+    }
+    return out;
+  }
+
+  values(): V[] {
+    return this.entries().map(([, v]) => v);
+  }
+
+  clear(): void {
+    const hid = this._requireLive();
+    const rc = this._st.lib.mapClear!(hid);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+  }
+
+  [Symbol.iterator](): IterableIterator<[K, V]> {
+    return this.entries()[Symbol.iterator]();
+  }
+}
+
+export class TupleRef<T extends readonly unknown[] = readonly unknown[]> extends BamlRef {
+  readonly _itemsT: any[] | undefined;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, itemsT?: any[]) {
+    super(token, st, hid, typeKey, HANDLE_KIND_TUPLE, null, { kind: "tuple", items: itemsT });
+    this._itemsT = itemsT;
+  }
+
+  get length(): number {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(8);
+    const rc = this._st.lib.tupleLen!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return Number(readU64(out, 0));
+  }
+
+  get<I extends number>(index: I): T[I] {
+    const hid = this._requireLive();
+    if (index < 0) throw new RangeError(`negative index ${index}`);
+    const fn = this._st.lib.tupleGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, BigInt(index), out, cap, outLen, outTake), hid);
+    const itemT = this._itemsT !== undefined ? this._itemsT[index] : undefined;
+    return this._st.decodeSlot(new Reader(bytes), itemT) as T[I];
+  }
+}
+
+/** Live handle to an in-flight BAML `Future<T, E>` on `bex2_heap`.
+ * Intentionally NOT a JS thenable (no `.then()`), so `async` functions
+ * returning `Promise<FutureRef<T>>` never auto-unwrap it. Call `.toPromise()`. */
+export class FutureRef<T = unknown> extends BamlRef {
+  readonly _okT: any;
+  readonly _errT: any;
+
+  constructor(token: unknown, st: State, hid: bigint, typeKey: string, okT: any, errT: any) {
+    super(token, st, hid, typeKey, HANDLE_KIND_FUTURE, null, { kind: "future", of: okT, throws: errT });
+    this._okT = okT;
+    this._errT = errT;
+  }
+
+  toPromise(timeoutMs = 0): Promise<T> {
+    this._requireLive();
+    return this._st.awaitFuture(this, timeoutMs) as Promise<T>;
+  }
+
+  cancel(): boolean {
+    const hid = this._requireLive();
+    const out = Buffer.alloc(1);
+    const rc = this._st.lib.futureCancel!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return out[0] !== 0;
+  }
+}
+
+export function abiInfo(): { format: number; capabilities: string[]; handles: boolean; interfaceDigest: string } {
+  return (state ?? ensure()).abiInfo();
+}
+
+export function nativeStats(): Record<string, number> {
+  return (state ?? ensure()).lib.stats();
+}
+
+hooks.refClassName = (v: unknown): string | undefined => {
+  if (v instanceof BamlRef) {
+    const qn = (v.constructor as typeof BamlRef).$bamlQn;
+    if (qn) return fqnOf(qn);
+    if (v._typeId !== null && state !== null && v._typeId < state.describe.types.length) {
+      return fqnOf(state.describe.types[v._typeId].qualified_name);
+    }
+    return v.constructor.name;
+  }
+  return undefined;
+};

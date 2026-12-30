@@ -57,10 +57,19 @@ const TOO_SMALL: i32 = 1;
 #[cfg_attr(not(unix), allow(dead_code))]
 const EMPTY: i32 = 2;
 const ALREADY: i32 = 3;
+const UNKNOWN_HANDLE: i32 = 5;
 const HOST_CALL: i32 = 6;
 const UNKNOWN_REPLY: i32 = 7;
 const WRONG_REPLY: i32 = 8;
 const NOT_INSTANTIABLE: i32 = 9;
+const ERR_NOT_INITIALIZED: i32 = -1;
+const ERR_INVALID_ARG: i32 = -2;
+const ERR_TYPE_MISMATCH: i32 = -5;
+const ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
+const ERR_KEY_NOT_FOUND: i32 = -7;
+const ERR_CYCLE: i32 = -8;
+const ERR_INVALID_OPERATION: i32 = -9;
+const ERR_FIELD_NOT_FOUND: i32 = -10;
 
 const RETURNED: u32 = 0;
 const THREW: u32 = 1;
@@ -86,8 +95,8 @@ const EVENT_HOST_VALUE_DROPPED: u32 = 5;
 #[cfg_attr(not(unix), allow(dead_code))]
 const EVENT_SYSOP: u32 = 6;
 
-/// The byte format this crate reads and writes (`bex2_boundary/README.md`).
-const FORMAT: u64 = 5;
+/// The flat handles-only wire format version (Format v7).
+const FORMAT: u64 = 7;
 
 #[repr(C)]
 struct Config {
@@ -102,7 +111,7 @@ struct Config {
 
 #[repr(C)]
 #[derive(Default)]
-struct CallResult {
+pub(crate) struct CallResult {
     call: u64,
     status: u32,
     kind: u32,
@@ -113,7 +122,7 @@ struct CallResult {
 
 #[repr(C)]
 #[derive(Default)]
-struct Event {
+pub(crate) struct Event {
     call: u64,
     kind: u32,
     status: u32,
@@ -136,6 +145,62 @@ type InstantiateFn =
     unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
 type ReplySyncFn =
     unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut CallResult) -> i32;
+type InterfaceDigestFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
+
+// Bridge3 flat handle operation C ABI function types (Format v7).
+type LastErrorFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
+type AllocFn = unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32;
+type AllocTypedFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32;
+type InstanceFieldsFn = unsafe extern "C" fn(u64, u32, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type FieldGetFn = unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type FieldSetFn = unsafe extern "C" fn(u64, u32, u32, *const u8, usize) -> i32;
+type LeafAllocFn = unsafe extern "C" fn(*const u8, usize, *mut u64) -> i32;
+type ContainerLenFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
+type ListGetFn = unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type ListSetFn = unsafe extern "C" fn(u64, u64, *const u8, usize) -> i32;
+type ListPushFn = unsafe extern "C" fn(u64, *const u8, usize) -> i32;
+type ListPopFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type ListSliceFn = unsafe extern "C" fn(u64, u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type ContainerClearFn = unsafe extern "C" fn(u64) -> i32;
+type MapHasFn = unsafe extern "C" fn(u64, *const u8, usize, *mut u8) -> i32;
+type MapGetFn = unsafe extern "C" fn(
+    u64,
+    *const u8,
+    usize,
+    *mut u8,
+    *mut u8,
+    usize,
+    *mut usize,
+    *mut u64,
+) -> i32;
+type MapSetFn = unsafe extern "C" fn(u64, *const u8, usize, *const u8, usize) -> i32;
+type BytesReadAtFn = unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize) -> i32;
+type BytesWriteAtFn = unsafe extern "C" fn(u64, u64, *const u8, usize) -> i32;
+type BigIntFromWordsFn = unsafe extern "C" fn(u8, *const u8, usize, *mut u64) -> i32;
+type BigIntToWordsFn =
+    unsafe extern "C" fn(u64, *mut u8, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type HandleRetainFn = unsafe extern "C" fn(u64) -> i32;
+type HandleKindFn = unsafe extern "C" fn(u64, *mut u8) -> i32;
+type HandleTypeIdFn = unsafe extern "C" fn(u64, *mut u32) -> i32;
+type HandleSameFn = unsafe extern "C" fn(u64, u64, *mut u8) -> i32;
+type HandleDowngradeFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
+type HandleUpgradeFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
+pub(crate) type HandleWeakReleaseFn = unsafe extern "C" fn(u64) -> i32;
+type FutureAwaitFn = unsafe extern "C" fn(u64, u32, u64, *mut u64) -> i32;
+type FutureCancelFn = unsafe extern "C" fn(u64, *mut u8) -> i32;
+
+/// Runtime ABI metadata reported by `abi_info()` on a generated SDK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiInfo {
+    /// Wire/describe format version (6 for Bridge3 v1).
+    pub format: u64,
+    /// Capabilities advertised by the loaded native library.
+    pub capabilities: Vec<String>,
+    /// Hex-encoded 32-byte SHA-256 interface digest from `baml_lib_interface_digest`.
+    pub interface_digest: String,
+    /// Whether the loaded library advertises the Bridge3 `"handles"` capability.
+    pub handles: bool,
+}
 
 /// What a generated SDK knows about its program, as static tables.
 #[doc(hidden)]
@@ -231,6 +296,8 @@ pub struct Linked {
     pub(crate) call_options: bool,
     /// Library function id of `baml.spawn.CancelToken.is_cancelled`, if exported.
     cancel_token_is_cancelled: Option<u32>,
+    /// Runtime ABI metadata captured at load time for `abi_info()`.
+    abi_info: AbiInfo,
 }
 
 impl Linked {
@@ -316,6 +383,24 @@ impl Linked {
             .get("baml.spawn.CancelToken.is_cancelled")
             .and_then(|f| f["id"].as_u64())
             .and_then(|id| u32::try_from(id).ok());
+        let capabilities: Vec<String> = describe["capabilities"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let format = describe["format"].as_u64().unwrap_or(FORMAT);
+        let handles = capabilities.iter().any(|c| c == "handles");
+        let interface_digest = shared.map(Shared::interface_digest_hex).unwrap_or_default();
+        let call_options = capabilities.iter().any(|c| c == "call_options");
+        let abi_info = AbiInfo {
+            format,
+            capabilities,
+            interface_digest,
+            handles,
+        };
         let mut linked = Self {
             shared,
             program,
@@ -328,10 +413,9 @@ impl Linked {
             described,
             by_name,
             derived: Mutex::new(HashMap::new()),
-            call_options: describe["capabilities"]
-                .as_array()
-                .is_some_and(|c| c.iter().any(|v| v.as_str() == Some("call_options"))),
+            call_options,
             cancel_token_is_cancelled,
+            abi_info,
         };
         // Every SDK type the library lists under its name, whatever its shape.
         linked.sdk_index_of_lib = linked
@@ -554,7 +638,8 @@ impl Linked {
     }
 
     #[inline]
-    pub(crate) fn type_id(&self, index: usize) -> Option<u32> {
+    #[doc(hidden)]
+    pub fn type_id(&self, index: usize) -> Option<u32> {
         self.type_ids.get(index).copied().flatten()
     }
 
@@ -593,6 +678,111 @@ impl Linked {
         self.shared.map(|s| s.api.release)
     }
 
+    /// The function that releases this library's weak handles.
+    pub(crate) fn weak_release_fn(&self) -> Option<HandleWeakReleaseFn> {
+        self.shared.map(|s| s.api.handle_weak_release)
+    }
+
+    /// Runtime ABI metadata for this loaded library.
+    pub(crate) fn abi_info(&self) -> &AbiInfo {
+        &self.abi_info
+    }
+
+    /// Returns the loaded library's bound C ABI function table.
+    pub(crate) fn api(&self) -> Result<&Api, super::error::HandleError> {
+        self.shared
+            .map(|s| &s.api)
+            .ok_or_else(|| super::error::HandleError::RuntimeShutdown {
+                message: "no BAML library is loaded".to_string(),
+            })
+    }
+
+    /// Reads the calling thread's last handle-op error JSON/message from `baml_lib_last_error`.
+    pub(crate) fn last_error_message(&self) -> String {
+        let Some(shared) = self.shared else {
+            return String::new();
+        };
+        let mut buf = [0u8; 512];
+        // SAFETY: valid writable buffer.
+        let n = unsafe { (shared.api.last_error)(buf.as_mut_ptr(), buf.len()) };
+        if n == 0 {
+            return String::new();
+        }
+        let raw = if n <= buf.len() {
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        } else {
+            let mut big = vec![0u8; n];
+            // SAFETY: valid writable buffer.
+            let m = unsafe { (shared.api.last_error)(big.as_mut_ptr(), big.len()) };
+            big.truncate(m.min(big.len()));
+            String::from_utf8_lossy(&big).into_owned()
+        };
+        if let Ok(json) = serde_json::from_str::<Json>(&raw)
+            && let Some(msg) = json["message"].as_str()
+        {
+            return msg.to_string();
+        }
+        raw
+    }
+
+    /// Maps a non-OK C ABI handle-op return code to a structured `HandleError`.
+    pub(crate) fn map_handle_error(&self, rc: i32, handle_id: u64) -> super::error::HandleError {
+        let message = self.last_error_message();
+        match rc {
+            UNKNOWN_HANDLE => super::error::HandleError::StaleHandle { handle_id, message },
+            ERR_NOT_INITIALIZED => super::error::HandleError::RuntimeShutdown { message },
+            ERR_TYPE_MISMATCH => super::error::HandleError::TypeMismatch { message },
+            ERR_INDEX_OUT_OF_BOUNDS => super::error::HandleError::IndexOutOfBounds { message },
+            ERR_KEY_NOT_FOUND => super::error::HandleError::KeyNotFound { message },
+            ERR_CYCLE => super::error::HandleError::Cycle { message },
+            ERR_INVALID_OPERATION | ERR_INVALID_ARG => {
+                super::error::HandleError::InvalidOperation { message }
+            }
+            ERR_FIELD_NOT_FOUND => super::error::HandleError::FieldNotFound { message },
+            code => super::error::HandleError::Unknown { code, message },
+        }
+    }
+
+    /// Fetches variable-size staged bytes after a handle op returned `BAML_LIB_TOO_SMALL`
+    /// with `take_id` (Option A1 atomic staging).
+    pub(crate) fn take_staged(
+        &self,
+        take_id: u64,
+        needed_len: usize,
+    ) -> Result<Vec<u8>, super::error::HandleError> {
+        let api = self.api()?;
+        let mut out = vec![0u8; needed_len];
+        let mut got = 0usize;
+        // SAFETY: `out` holds `needed_len` writable bytes.
+        let rc = unsafe { (api.take)(take_id, out.as_mut_ptr(), out.len(), &raw mut got) };
+        if rc != OK {
+            return Err(self.map_handle_error(rc, 0));
+        }
+        out.truncate(got.min(out.len()));
+        Ok(out)
+    }
+
+    /// Starts the event reader thread when a handle op encoded host functions or
+    /// host values (so their drop notices and callbacks are processed).
+    pub(crate) fn ensure_reader_for_sent(
+        &self,
+        sent: &super::host::Sent,
+    ) -> Result<(), super::error::HandleError> {
+        let Some(shared) = self.shared else {
+            return Ok(());
+        };
+        if !sent.host_fns.is_empty() {
+            shared
+                .start_reader()
+                .map_err(|e| super::error::HandleError::InvalidOperation {
+                    message: e.to_string(),
+                })?;
+        } else if !sent.tokens.is_empty() {
+            let _ = shared.start_reader();
+        }
+        Ok(())
+    }
+
     /// Which load of the library this is: handle ids are the library's
     /// own, so two handles name one object only within one load.
     pub(crate) fn load_id(&self) -> usize {
@@ -605,11 +795,6 @@ impl Linked {
             load: self.load_id(),
             generation: self.shared.and_then(Shared::observe_generation),
         }
-    }
-
-    /// The library's id of the class or enum named `name`.
-    pub(crate) fn type_id_by_name(&self, name: &str) -> Option<u32> {
-        self.by_name.get(name).copied()
     }
 
     pub(crate) fn described_by_name(&self, name: &str) -> Option<(u32, &TypeDef)> {
@@ -849,6 +1034,13 @@ mod shape {
                 out.push('}');
             }
             DescribedTy::Function { params: None, .. } => out.push_str("!function"),
+            DescribedTy::Future(of, throws) => {
+                out.push_str("future(");
+                write_ty(out, of, linked);
+                out.push_str(")^{");
+                write_ty(out, throws, linked);
+                out.push('}');
+            }
             DescribedTy::Other(kind) if kind == "never" => out.push_str("never"),
             DescribedTy::Other(kind) => {
                 let _ = write!(out, "!{kind}");
@@ -860,23 +1052,70 @@ mod shape {
 // Without the Unix event thread, the event functions are bound but unused.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy)]
-struct Api {
-    call: CallFn,
-    call_sync: CallSyncFn,
-    take: TakeFn,
-    cancel: CancelFn,
-    wake_fd: WakeFdFn,
-    next_event: NextEventFn,
-    stats: DescribeFn,
-    release: ReleaseFn,
-    host_reply: HostReplyFn,
-    reply_sync: ReplySyncFn,
+pub(crate) struct Api {
+    pub(crate) call: CallFn,
+    pub(crate) call_sync: CallSyncFn,
+    pub(crate) take: TakeFn,
+    pub(crate) cancel: CancelFn,
+    pub(crate) wake_fd: WakeFdFn,
+    pub(crate) next_event: NextEventFn,
+    pub(crate) stats: DescribeFn,
+    pub(crate) interface_digest: InterfaceDigestFn,
+    pub(crate) release: ReleaseFn,
+    pub(crate) host_reply: HostReplyFn,
+    pub(crate) reply_sync: ReplySyncFn,
     /// `baml_lib_instantiate` (generic functions), absent from libraries
     /// built before it.
-    instantiate: Option<InstantiateFn>,
+    pub(crate) instantiate: Option<InstantiateFn>,
     /// `baml_lib_sysop_complete` (host-delegated sysops), absent from
     /// libraries built before it.
-    sysop_complete: Option<SysopCompleteFn>,
+    pub(crate) sysop_complete: Option<SysopCompleteFn>,
+    // Bridge3 flat handle ops (Format v7).
+    pub(crate) last_error: LastErrorFn,
+    pub(crate) alloc: AllocFn,
+    pub(crate) alloc_typed: AllocTypedFn,
+    pub(crate) instance_fields: InstanceFieldsFn,
+    pub(crate) field_get: FieldGetFn,
+    pub(crate) field_set: FieldSetFn,
+    pub(crate) list_len: ContainerLenFn,
+    pub(crate) list_get: ListGetFn,
+    pub(crate) list_set: ListSetFn,
+    pub(crate) list_insert: ListSetFn,
+    pub(crate) list_push: ListPushFn,
+    pub(crate) list_pop: ListPopFn,
+    pub(crate) list_remove: ListGetFn,
+    pub(crate) list_slice: ListSliceFn,
+    pub(crate) list_clear: ContainerClearFn,
+    pub(crate) map_len: ContainerLenFn,
+    pub(crate) map_has: MapHasFn,
+    pub(crate) map_get: MapGetFn,
+    pub(crate) map_set: MapSetFn,
+    pub(crate) map_delete: MapGetFn,
+    pub(crate) map_keys: ListPopFn,
+    pub(crate) map_entries: ListPopFn,
+    pub(crate) map_clear: ContainerClearFn,
+    pub(crate) bytes_alloc: LeafAllocFn,
+    pub(crate) bytes_len: ContainerLenFn,
+    pub(crate) bytes_read_at: BytesReadAtFn,
+    pub(crate) bytes_write_at: BytesWriteAtFn,
+    pub(crate) string_alloc: LeafAllocFn,
+    pub(crate) string_len: ContainerLenFn,
+    pub(crate) string_read_utf8: ListPopFn,
+    pub(crate) bigint_from_words: BigIntFromWordsFn,
+    pub(crate) bigint_to_words: BigIntToWordsFn,
+    pub(crate) tuple_len: ContainerLenFn,
+    pub(crate) tuple_get: ListGetFn,
+    pub(crate) tuple_elements: ListPopFn,
+    pub(crate) handle_retain: HandleRetainFn,
+    pub(crate) handle_kind: HandleKindFn,
+    pub(crate) handle_type_id: HandleTypeIdFn,
+    pub(crate) handle_same: HandleSameFn,
+    pub(crate) handle_downgrade: HandleDowngradeFn,
+    pub(crate) handle_upgrade: HandleUpgradeFn,
+    pub(crate) handle_weak_release: HandleWeakReleaseFn,
+    pub(crate) repr: ListPopFn,
+    pub(crate) future_await: FutureAwaitFn,
+    pub(crate) future_cancel: FutureCancelFn,
 }
 
 /// A host call that arrived as an event for an async call still running:
@@ -915,21 +1154,15 @@ enum Slot {
 #[derive(Clone)]
 struct Drain {
     linked: Arc<Linked>,
-    returns: Option<Arc<DescribedTy>>,
-    throws: Option<Arc<DescribedTy>>,
 }
 
 impl Drain {
-    /// Reads a result nobody will take, so every handle in it is released.
+    /// Reads a flat Format v7 slot nobody will take, releasing any handle in it.
     fn run(&self, status: u32, bytes: &[u8]) {
-        let mut r = Reader::new(bytes, &self.linked);
-        let value = match (status, &self.returns, &self.throws) {
-            (RETURNED, Some(ty), _) => super::value::decode_typed(&mut r, ty),
-            (THREW, _, Some(ty)) => super::value::decode_declared(&mut r, ty),
-            (RETURNED | THREW | PANICKED, _, _) => decode_dynamic(&mut r),
-            _ => return,
-        };
-        drop(value);
+        if matches!(status, RETURNED | THREW | PANICKED) {
+            let mut r = Reader::new(bytes, &self.linked);
+            let _ = decode_dynamic(&mut r);
+        }
     }
 }
 
@@ -1005,11 +1238,57 @@ impl Shared {
             wake_fd: symbol(&lib, b"baml_lib_wake_fd")?,
             next_event: symbol(&lib, b"baml_lib_next_event")?,
             stats: symbol(&lib, b"baml_lib_stats")?,
+            interface_digest: symbol(&lib, b"baml_lib_interface_digest")?,
             release: symbol(&lib, b"baml_lib_release")?,
             host_reply: symbol(&lib, b"baml_lib_host_reply")?,
             reply_sync: symbol(&lib, b"baml_lib_reply_sync")?,
             instantiate: symbol(&lib, b"baml_lib_instantiate").ok(),
             sysop_complete: symbol(&lib, b"baml_lib_sysop_complete").ok(),
+            last_error: symbol(&lib, b"baml_lib_last_error")?,
+            alloc: symbol(&lib, b"baml_lib_alloc")?,
+            alloc_typed: symbol(&lib, b"baml_lib_alloc_typed")?,
+            instance_fields: symbol(&lib, b"baml_lib_instance_fields")?,
+            field_get: symbol(&lib, b"baml_lib_field_get")?,
+            field_set: symbol(&lib, b"baml_lib_field_set")?,
+            list_len: symbol(&lib, b"baml_lib_list_len")?,
+            list_get: symbol(&lib, b"baml_lib_list_get")?,
+            list_set: symbol(&lib, b"baml_lib_list_set")?,
+            list_insert: symbol(&lib, b"baml_lib_list_insert")?,
+            list_push: symbol(&lib, b"baml_lib_list_push")?,
+            list_pop: symbol(&lib, b"baml_lib_list_pop")?,
+            list_remove: symbol(&lib, b"baml_lib_list_remove")?,
+            list_slice: symbol(&lib, b"baml_lib_list_slice")?,
+            list_clear: symbol(&lib, b"baml_lib_list_clear")?,
+            map_len: symbol(&lib, b"baml_lib_map_len")?,
+            map_has: symbol(&lib, b"baml_lib_map_has")?,
+            map_get: symbol(&lib, b"baml_lib_map_get")?,
+            map_set: symbol(&lib, b"baml_lib_map_set")?,
+            map_delete: symbol(&lib, b"baml_lib_map_delete")?,
+            map_keys: symbol(&lib, b"baml_lib_map_keys")?,
+            map_entries: symbol(&lib, b"baml_lib_map_entries")?,
+            map_clear: symbol(&lib, b"baml_lib_map_clear")?,
+            bytes_alloc: symbol(&lib, b"baml_lib_bytes_alloc")?,
+            bytes_len: symbol(&lib, b"baml_lib_bytes_len")?,
+            bytes_read_at: symbol(&lib, b"baml_lib_bytes_read_at")?,
+            bytes_write_at: symbol(&lib, b"baml_lib_bytes_write_at")?,
+            string_alloc: symbol(&lib, b"baml_lib_string_alloc")?,
+            string_len: symbol(&lib, b"baml_lib_string_len")?,
+            string_read_utf8: symbol(&lib, b"baml_lib_string_read_utf8")?,
+            bigint_from_words: symbol(&lib, b"baml_lib_bigint_from_words")?,
+            bigint_to_words: symbol(&lib, b"baml_lib_bigint_to_words")?,
+            tuple_len: symbol(&lib, b"baml_lib_tuple_len")?,
+            tuple_get: symbol(&lib, b"baml_lib_tuple_get")?,
+            tuple_elements: symbol(&lib, b"baml_lib_tuple_elements")?,
+            handle_retain: symbol(&lib, b"baml_lib_handle_retain")?,
+            handle_kind: symbol(&lib, b"baml_lib_handle_kind")?,
+            handle_type_id: symbol(&lib, b"baml_lib_handle_type_id")?,
+            handle_same: symbol(&lib, b"baml_lib_handle_same")?,
+            handle_downgrade: symbol(&lib, b"baml_lib_handle_downgrade")?,
+            handle_upgrade: symbol(&lib, b"baml_lib_handle_upgrade")?,
+            handle_weak_release: symbol(&lib, b"baml_lib_handle_weak_release")?,
+            repr: symbol(&lib, b"baml_lib_repr")?,
+            future_await: symbol(&lib, b"baml_lib_future_await")?,
+            future_cancel: symbol(&lib, b"baml_lib_future_cancel")?,
         };
         let init: InitFn = symbol(&lib, b"baml_lib_init")?;
         let key = api.call as usize;
@@ -1097,6 +1376,22 @@ impl Shared {
     /// Identity of this loaded image in the process.
     fn load_id(&self) -> usize {
         std::ptr::from_ref(self) as usize
+    }
+
+    /// Lowercase hex encoding of the 32-byte SHA-256 `baml_lib_interface_digest`.
+    fn interface_digest_hex(&self) -> String {
+        let mut digest = [0u8; 32];
+        // SAFETY: `digest` holds 32 writable bytes.
+        let n = unsafe { (self.api.interface_digest)(digest.as_mut_ptr(), digest.len()) };
+        if n != 32 {
+            return String::new();
+        }
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        hex
     }
 
     fn describe(&self) -> Result<Json, SdkError> {
@@ -1628,6 +1923,17 @@ impl Library {
         self.linked.shared().map(Shared::stats).unwrap_or_default()
     }
 
+    /// Runtime ABI metadata (`format`, `capabilities`, `interface_digest`, `handles`).
+    pub fn abi_info(&self) -> AbiInfo {
+        self.linked.abi_info().clone()
+    }
+
+    /// The linked runtime tables, used by generated `*Ref` constructors and helpers.
+    #[doc(hidden)]
+    pub fn linked(&self) -> &Arc<Linked> {
+        &self.linked
+    }
+
     /// Why the SDK's function number `index` cannot be called, if it cannot.
     pub fn function_error(&self, index: usize) -> Option<String> {
         self.linked.function(index).err().map(|e| e.to_string())
@@ -1997,7 +2303,7 @@ async fn call_target_inner<T, E>(
     kind: u32,
     target: u64,
     pin: Option<Handle>,
-    returns: Option<Arc<DescribedTy>>,
+    _returns: Option<Arc<DescribedTy>>,
     throws: Option<Arc<DescribedTy>>,
     options: super::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
@@ -2028,8 +2334,6 @@ async fn call_target_inner<T, E>(
         shared,
         drain: Drain {
             linked: Arc::clone(&linked),
-            returns,
-            throws: throws.clone(),
         },
         kind,
         target,
@@ -2040,9 +2344,43 @@ async fn call_target_inner<T, E>(
         pins,
         _target: target_pin,
         running: Vec::new(),
+        future_handle: None,
     }
     .await?;
     let result = finish(&linked, status, &bytes, throws.as_deref(), decode, thrown);
+    drop(window);
+    result
+}
+
+/// Awaits a BAML `FutureRef` handle via `baml_lib_future_await` on the shared
+/// event thread (same host-call and cancel-on-drop machinery as `CallFuture`).
+pub(crate) async fn await_future_ref<T, E>(
+    linked: Arc<Linked>,
+    handle: Handle,
+    timeout_ms: u64,
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+) -> Result<T, Error<E>> {
+    let shared = linked.shared()?;
+    shared.start_reader()?;
+    let (status, bytes, window) = CallFuture {
+        shared,
+        drain: Drain {
+            linked: Arc::clone(&linked),
+        },
+        kind: 0,
+        target: handle.id(),
+        args: EncodeBuf::new(),
+        timeout_ms,
+        call: None,
+        sent: None,
+        pins: Vec::new(),
+        _target: Some(handle.clone()),
+        running: Vec::new(),
+        future_handle: Some(handle),
+    }
+    .await?;
+    let result = finish(&linked, status, &bytes, None, decode, thrown);
     drop(window);
     result
 }
@@ -2051,7 +2389,7 @@ fn finish<T, E>(
     linked: &Arc<Linked>,
     status: u32,
     bytes: &[u8],
-    throws: Option<&DescribedTy>,
+    _throws: Option<&DescribedTy>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
@@ -2067,30 +2405,41 @@ fn finish<T, E>(
             // error): a handle in them gets one owner, shared by both.
             let handles = std::cell::RefCell::new(HashMap::new());
             let mut first = Reader::new(bytes, linked).with_handles(&handles);
-            let value = match throws {
-                // At its declared throws type, where a union names its member.
-                Some(ty) => super::value::decode_declared(&mut first, ty),
-                None => decode_dynamic(&mut first),
+            let value = decode_dynamic(&mut first)
+                .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")));
+            let mut thrown_val = ThrownValue::new(value.clone());
+            if let Value::RefHandle {
+                ref handle,
+                kind,
+                type_id,
+                ..
+            } = value
+            {
+                thrown_val = thrown_val.with_ref_handle(
+                    super::handles::ObjectHandle::from_parts(handle.clone(), Arc::clone(linked)),
+                    kind,
+                    type_id,
+                );
             }
-            .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")));
-            let mut r = Reader::new(bytes, linked)
-                .with_declared(throws)
-                .with_handles(&handles);
+            let mut r = Reader::new(bytes, linked).with_handles(&handles);
             match thrown(&mut r) {
                 Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                     value: Box::new(e),
                     trace: Vec::new(),
-                    thrown: ThrownValue::new(value),
+                    thrown: thrown_val,
                 }),
                 // A thrown value of a type the library changed: never
                 // a value of the SDK's type.
                 Err(e @ DecodeError::TypeMismatch { .. }) => Err(Error::Decode(e)),
-                _ => Err(Error::Runtime {
-                    class_name: value.error_class_name(),
-                    message: value.message(),
-                    trace: Vec::new(),
-                    thrown: ThrownValue::new(value),
-                }),
+                _ => {
+                    let message = runtime_error_message(linked, &value);
+                    Err(Error::Runtime {
+                        class_name: value.error_class_name(),
+                        message,
+                        trace: Vec::new(),
+                        thrown: thrown_val,
+                    })
+                }
             }
         }
         PANICKED => {
@@ -2237,6 +2586,8 @@ struct CallFuture {
     /// Host calls being answered: (reply id, host function, the answer's
     /// future).
     running: Vec<(u64, u64, super::host::HostFuture)>,
+    /// When `Some`, start via `baml_lib_future_await` instead of `baml_lib_call`.
+    future_handle: Option<Handle>,
 }
 
 impl CallFuture {
@@ -2256,23 +2607,44 @@ impl CallFuture {
             }
             return Err(error);
         }
-        // SAFETY: `args` is valid for its length during the call.
-        let call = unsafe {
-            (self.shared.api.call)(
-                self.kind,
-                self.target,
-                self.args.as_ptr(),
-                self.args.len(),
-                self.timeout_ms,
-            )
-        };
-        if call == 0 {
-            drop(calls);
-            if let Some(sent) = self.sent.take() {
-                sent.undo();
+        let call = if let Some(ref future_handle) = self.future_handle {
+            let mut out_call = 0u64;
+            // SAFETY: valid out-pointer; `future_handle` is pinned in `self._target`.
+            let rc = unsafe {
+                (self.shared.api.future_await)(
+                    future_handle.id(),
+                    self.kind,
+                    self.timeout_ms,
+                    &raw mut out_call,
+                )
+            };
+            if rc != OK || out_call == 0 {
+                drop(calls);
+                return Err(SdkError::new(format!(
+                    "baml_lib_future_await failed ({rc})"
+                )));
             }
-            return Err(SdkError::new("the BAML library is not running"));
-        }
+            out_call
+        } else {
+            // SAFETY: `args` is valid for its length during the call.
+            let call = unsafe {
+                (self.shared.api.call)(
+                    self.kind,
+                    self.target,
+                    self.args.as_ptr(),
+                    self.args.len(),
+                    self.timeout_ms,
+                )
+            };
+            if call == 0 {
+                drop(calls);
+                if let Some(sent) = self.sent.take() {
+                    sent.undo();
+                }
+                return Err(SdkError::new("the BAML library is not running"));
+            }
+            call
+        };
         calls.slots.insert(
             call,
             Slot::Pending {
@@ -2575,6 +2947,11 @@ impl LibrarySlot {
         self.get().map(|_| ())
     }
 
+    /// Runtime ABI metadata (`format`, `capabilities`, `interface_digest`, `handles`).
+    pub fn abi_info(&'static self) -> Result<AbiInfo, SdkError> {
+        Ok(self.get()?.abi_info())
+    }
+
     /// Where the library is (or will be) loaded from: the loaded path; else
     /// the path given to [`init_with_path`](Self::init_with_path), the
     /// environment variable, or the library's file name next to the
@@ -2627,6 +3004,35 @@ fn same_file(a: &Path, b: &Path) -> bool {
         )
 }
 
+fn runtime_error_message(linked: &Arc<Linked>, value: &Value) -> String {
+    if let Value::RefHandle {
+        handle,
+        kind,
+        type_id,
+        ..
+    } = value
+    {
+        let obj = super::handles::ObjectHandle::from_parts(handle.clone(), Arc::clone(linked));
+        if *kind == super::handles::handle_kind::STRING {
+            if let Ok(s) = obj.read_string_utf8() {
+                return s;
+            }
+        } else if *kind == super::handles::handle_kind::INSTANCE
+            && *type_id != u32::MAX
+            && let Some(def) = linked.described(*type_id)
+            && let TypeKind::Class(fields) = &def.kind
+            && let Some(idx) = fields.iter().position(|(name, _)| name == "message")
+            && let Ok(raw) = obj.field_get_bytes(*type_id, idx as u32)
+        {
+            let mut r = Reader::new(&raw, linked);
+            if let Ok(msg) = <String as super::codec::Decode>::decode(&mut r) {
+                return msg;
+            }
+        }
+    }
+    value.message()
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -2636,9 +3042,9 @@ mod drain_tests {
     use super::*;
 
     #[test]
-    fn drain_decodes_declared_throws_union_member_with_handle() {
+    fn drain_decodes_flat_ref_handle_slot() {
         let doc = serde_json::json!({
-            "format": 5,
+            "format": 7,
             "functions": [],
             "types": [
                 {
@@ -2654,31 +3060,49 @@ mod drain_tests {
             types: &[],
         }));
         let linked = Arc::new(Linked::new(program, &doc, None));
-        let throws = Arc::new(DescribedTy::Union(vec![
-            DescribedTy::Int,
-            DescribedTy::Class(0),
-        ]));
-        // Encoded THREW payload: tag MEMBER(16), member index 1 (opaque Tok), handle id 99.
         let mut bytes = Vec::new();
-        bytes.push(super::super::tag::MEMBER);
-        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(super::super::tag::REF_HANDLE);
         bytes.extend_from_slice(&99u64.to_le_bytes());
+        bytes.push(super::super::handles::handle_kind::OBJECT);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
 
-        // Sanity check: decode_declared decodes the handle, while decode_dynamic fails on MEMBER.
-        let mut r_dyn = Reader::new(&bytes, &linked);
-        assert!(decode_dynamic(&mut r_dyn).is_err());
-        let mut r_decl = Reader::new(&bytes, &linked);
-        let decoded = super::super::value::decode_declared(&mut r_decl, &throws).unwrap();
-        assert!(matches!(decoded, Value::Object { ref class, .. } if class == "Tok"));
-        r_decl.finish().unwrap();
+        let mut r = Reader::new(&bytes, &linked);
+        let decoded = decode_dynamic(&mut r).unwrap();
+        assert!(matches!(
+            decoded,
+            Value::RefHandle {
+                kind: super::super::handles::handle_kind::OBJECT,
+                type_id: 0,
+                ..
+            }
+        ));
+        r.finish().unwrap();
 
-        // Drain::run decodes with declared throws type and drops the handle cleanly.
-        let drain = Drain {
-            linked,
-            returns: None,
-            throws: Some(throws),
-        };
+        let drain = Drain { linked };
         drain.run(THREW, &bytes);
+    }
+
+    #[test]
+    fn bridge3_v7_constants_match_c_header() {
+        assert_eq!(FORMAT, 7);
+        assert_eq!(UNKNOWN_HANDLE, 5);
+        assert_eq!(ERR_TYPE_MISMATCH, -5);
+        assert_eq!(ERR_INDEX_OUT_OF_BOUNDS, -6);
+        assert_eq!(ERR_KEY_NOT_FOUND, -7);
+        assert_eq!(ERR_CYCLE, -8);
+        assert_eq!(ERR_INVALID_OPERATION, -9);
+        assert_eq!(ERR_FIELD_NOT_FOUND, -10);
+        assert_eq!(super::super::tag::REF_HANDLE, 10);
+        assert_eq!(super::super::handles::handle_kind::FUNCTION, 0);
+        assert_eq!(super::super::handles::handle_kind::FUTURE, 1);
+        assert_eq!(super::super::handles::handle_kind::OBJECT, 2);
+        assert_eq!(super::super::handles::handle_kind::INSTANCE, 3);
+        assert_eq!(super::super::handles::handle_kind::LIST, 4);
+        assert_eq!(super::super::handles::handle_kind::MAP, 5);
+        assert_eq!(super::super::handles::handle_kind::BYTES, 6);
+        assert_eq!(super::super::handles::handle_kind::STRING, 7);
+        assert_eq!(super::super::handles::handle_kind::BIGINT, 8);
+        assert_eq!(super::super::handles::handle_kind::TUPLE, 9);
     }
 
     #[test]

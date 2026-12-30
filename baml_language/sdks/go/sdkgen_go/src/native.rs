@@ -1,24 +1,18 @@
 //! How a generated package calls BAML: the package calls a
 //! BAML program compiled with `baml pack --native --shared` through its
 //! `baml_lib_*` C functions, using the runtime package
-//! `github.com/boundaryml/baml-go/bamllib`.
+//! `github.com/boundaryml/baml-go/bamllib` over the Format v7 flat
+//! handles-only wire protocol.
 //!
 //! Names, packages, the Go types (`types.go`) and the skip logic of
-//! signatures are in the crate root. This module adds, for the root package:
+//! signatures are in the crate root. This module adds, for each package:
 //!
 //! - `native_functions.go`: one body per BAML function the library can run
-//!   (encode the arguments, call, turn the status into a result or an error,
-//!   decode), plus
-//!   straight-line encode and decode functions for every type those
-//!   functions reach, in the byte format of `bex2_boundary/README.md`;
-//! - `native/native.go`: the manifest (function, type and union-site names
-//!   the runtime resolves to the library's ids when it loads) and `Load`.
-//!
-//! Union members: the library writes a union as a member index in an order
-//! of its own, which can differ between two places the same union appears.
-//! Each place the library writes a union is a *site*; the generated code
-//! names a site's members by key ([`member_key`]) and the runtime learns the
-//! library's order from `describe` when the library loads.
+//!   (encode arguments as flat slots, call, turn the status into a result or
+//!   an error, decode flat slot), plus straight-line flat-slot encode and
+//!   decode helpers for every type those functions reach;
+//! - `native/native.go`: the manifest (function and type names the runtime
+//!   resolves to the library's ids when it loads) and `Load`.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -26,7 +20,7 @@ use std::{
 };
 
 use baml_base::Name as BaseName;
-use baml_sdkgen_types::{ClassCrossing, Name, Symbol, SymbolPool, Ty, UnionNamer, describe_name};
+use baml_sdkgen_types::{ClassCrossing, Name, Symbol, SymbolPool, Ty, describe_name};
 
 use crate::{
     BAML_GO_MODULE, BANNER, DynamicDocContext, GeneratedFunction, TypeImportContext, TypeVarScope,
@@ -36,25 +30,15 @@ use crate::{
     packages::GoPackages,
     render_go_doc_comment, render_go_literal_value, render_projected_go_type,
     rendering::{GeneratorIdent, GoImports},
-    types::{
-        GoCallbackReturn, GoCallbackThrows, GoFunctionKey, GoLiteral, GoTy, GoTypeProjection,
-        GoUnionKey,
-    },
+    types::{GoCallbackReturn, GoFunctionKey, GoLiteral, GoTy, GoTypeProjection, GoUnionKey},
 };
-
-/// Whether unions inside self-describing values the host sends (a host
-/// function's reply, the arguments of a call through a function value) name
-/// their member with tag 16. The library takes tag 16 in typed positions
-/// only for now; until it takes it there too, those unions are sent plain
-/// and the library picks the member.
-const MEMBER_FORM_IN_SELF_DESCRIBING: bool = true;
 
 /// Import path of the runtime package of the native back end.
 pub(crate) const BAMLLIB_MODULE: &str = "github.com/boundaryml/baml-go/bamllib";
 /// Import aliases. Generated names never start with `_`, so these cannot
 /// collide with projected BAML names.
-const LIB: &str = "_bamllib";
-const NATIVE: &str = "_bamlnative";
+pub(crate) const LIB: &str = "_bamllib";
+pub(crate) const NATIVE: &str = "_bamlnative";
 /// Placeholders for the writer and reader variables. Helpers name them `w`
 /// and `r`; a function body names them `_bamlW_` and `_bamlR_`, because a
 /// BAML parameter may be called `w` or `r`.
@@ -74,10 +58,6 @@ pub(crate) fn route(
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
 ) -> Result<NativeRoute, String> {
-    // Every function, generic or not, of the project or of another package:
-    // the native renderer writes it in its own Go package; the library
-    // exports those its `describe` lists, and the others fail at the call as
-    // not available natively.
     skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Static), Err)
 }
 
@@ -146,9 +126,7 @@ pub(crate) fn skip_reason(
     None
 }
 
-/// Whether a whole parameter or result of type `ty` can cross: a function
-/// type is allowed there (a Go function passed to BAML, or a function value
-/// BAML returns), not nested in another value.
+/// Whether a whole parameter or result of type `ty` can cross.
 fn supported_whole(
     ty: &GoTy,
     pool: &SymbolPool,
@@ -178,16 +156,14 @@ fn supported_whole(
     Ok(())
 }
 
-/// Whether values of `ty` can cross the native library as bytes.
-fn supported(
+/// Whether values of `ty` can cross the native library over Format v7 flat slots.
+pub(crate) fn supported(
     ty: &GoTy,
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
     visiting: &mut BTreeSet<Name>,
 ) -> Result<(), String> {
     match ty {
-        // A recursive alias crosses as its body, unrolled once, its
-        // self-references self-describing.
         GoTy::RecursiveAlias(name) => {
             if !visiting.insert(name.clone()) {
                 return Ok(());
@@ -211,16 +187,14 @@ fn supported(
         | GoTy::Uint8Array
         | GoTy::Literal(_)
         | GoTy::Enum(_)
-        | GoTy::EnumVariant(..) => Ok(()),
-        // `json` is a recursive alias: the library exports functions that
-        // take or return it, with `unknown` at its self-references
-        // ([`JSON_KEY`]); values cross self-described.
-        GoTy::Json => Ok(()),
+        | GoTy::EnumVariant(..)
+        | GoTy::Json
+        | GoTy::HostValue
+        | GoTy::TypeVar(_) => Ok(()),
         GoTy::Media(_) => Err("media values do not compile natively yet".to_string()),
         GoTy::ReflectedType => Err(
             "`type` values need handles, which the native library does not support yet".to_string(),
         ),
-        GoTy::HostValue => Ok(()),
         GoTy::Prompt(_) | GoTy::FunctionSpec { .. } | GoTy::Stream { .. } => {
             Err("LLM values do not compile natively yet".to_string())
         }
@@ -233,16 +207,10 @@ fn supported(
                 ))
             }
         }
-        // A function value inside another value (a class field, a list
-        // element, an optional): issued and taken back under its declared
-        // type, as a whole one (bex2_boundary README, "Handles").
         GoTy::Function(_) => supported_whole(ty, pool, projection, visiting),
-        // Its values cross through the codec of the type argument.
-        GoTy::TypeVar(_) => Ok(()),
+        GoTy::Future { value } => supported(value, pool, projection, visiting),
         GoTy::Unsupported => Err("the type has no Go representation".to_string()),
         GoTy::Class(name, arguments) => {
-            // A generic class instance crosses through its codec, which
-            // composes its type arguments' codecs.
             for argument in arguments {
                 supported(argument, pool, projection, visiting)?;
             }
@@ -272,12 +240,6 @@ fn supported(
             supported(value, pool, projection, visiting)
         }
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
-            // Members the library carries alike (an enum and its variants,
-            // and containers of them) are one
-            // member there, or the whole union when nothing else is left:
-            // the generated code tells them apart by value, which it can do
-            // through lists, maps and optionals but not through tuples or
-            // unions.
             for group in alike_groups(key.members()) {
                 if group.len() > 1
                     && let Some(member) = group
@@ -307,9 +269,8 @@ fn supported(
     }
 }
 
-/// The key of a union member, matched against the runtime's
-/// `TypeNode.key` (bamllib/describe.go). Nested unions list their member
-/// keys sorted, because the library's order is its own there too.
+/// The key of a type matched against the runtime's `TypeNode.key`
+/// (`bamllib/describe.go`).
 fn member_key(ty: &GoTy) -> String {
     match ty {
         GoTy::String => "string".to_string(),
@@ -319,8 +280,6 @@ fn member_key(ty: &GoTy) -> String {
         GoTy::Null => "null".to_string(),
         GoTy::Uint8Array => "bytes".to_string(),
         GoTy::Bigint => "bigint".to_string(),
-        // A bigint literal is a type of its own since format 4 (a union
-        // member of its own, `describe`: `{"kind": "literal", "bigint": true}`).
         GoTy::Literal(GoLiteral::Bigint(value)) => format!("lit:n:{value}"),
         GoTy::Literal(GoLiteral::String(value)) => format!("lit:s:{value}"),
         GoTy::Literal(GoLiteral::Int(value)) => format!("lit:i:{value}"),
@@ -363,16 +322,9 @@ fn member_key(ty: &GoTy) -> String {
                 union
             }
         }
-        GoTy::Json => "unknown".to_string(),
+        GoTy::Json | GoTy::RecursiveAlias(_) => "unknown".to_string(),
         GoTy::HostValue => "host_value".to_string(),
-        // A generic function's or class's own type parameter, as `describe`
-        // writes it in the template.
         GoTy::TypeVar(_) => "erased".to_string(),
-        // A recursive alias's reference to itself, inside the body `describe`
-        // unrolls once (see `NativeRenderer::expand_aliases`).
-        GoTy::RecursiveAlias(_) => "unknown".to_string(),
-        // A function type written in full (a whole parameter or result):
-        // its parameters and result, as `describe` gives them.
         GoTy::Function(key) => {
             let params = key
                 .required_params()
@@ -386,21 +338,16 @@ fn member_key(ty: &GoTy) -> String {
             };
             format!("fn({params})->{ret}")
         }
+        GoTy::Future { .. } => "future".to_string(),
         _ => "unsupported".to_string(),
     }
 }
 
 /// The library's type JSON for `json`: a recursive alias expanded one level,
-/// its inner references read as `unknown`, in the canonical form of
-/// [`type_key`].
+/// its inner references read as `unknown`, in the canonical form of [`type_key`].
 const JSON_KEY: &str = "opt(union(bigint,bool,float,int,list(unknown),map(string,unknown),string))";
 
-/// The canonical key of the type the library describes for a value of `ty`,
-/// compared at load with the key the runtime computes from `describe`
-/// (`canonicalKey` in bamllib/describe.go). Unions are flattened the way the
-/// library flattens them ([`flat_member_keys`]), sorted and deduplicated, and
-/// a nullable one is `opt(union(...))`; members the library carries alike
-/// (enum variants are their enum) meet.
+/// Canonical key compared at load against `canonicalKey` in `bamllib/describe.go`.
 fn type_key(ty: &GoTy) -> String {
     match ty {
         GoTy::Optional(inner) => {
@@ -448,10 +395,6 @@ fn type_key(ty: &GoTy) -> String {
     }
 }
 
-/// The keys of a union's members, flat as the library describes them
-/// (`bex2_boundary` README, "Unions and optionals"): a union member contributes
-/// its members, an optional member null and its inner type, and null only
-/// makes the whole union nullable.
 fn flat_member_keys(members: &[GoTy], nullable: &mut bool, out: &mut Vec<String>) {
     for member in members {
         match member {
@@ -466,7 +409,6 @@ fn flat_member_keys(members: &[GoTy], nullable: &mut bool, out: &mut Vec<String>
                 flat_member_keys(key.members(), nullable, out);
             }
             GoTy::Json => {
-                // `json` is a nullable union itself.
                 *nullable = true;
                 let members = JSON_KEY
                     .strip_prefix("opt(union(")
@@ -479,7 +421,6 @@ fn flat_member_keys(members: &[GoTy], nullable: &mut bool, out: &mut Vec<String>
     }
 }
 
-/// Splits a comma-separated key list at depth zero.
 fn split_top_level(keys: &str) -> Vec<String> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0usize, 0usize);
@@ -500,9 +441,6 @@ fn split_top_level(keys: &str) -> Vec<String> {
     out
 }
 
-/// The indices of `members` grouped by [`type_key`], in order of first
-/// appearance: each group is one member of the library's union (the library
-/// carries enum variants as their enum, and removes duplicates).
 fn alike_groups(members: &[GoTy]) -> Vec<Vec<usize>> {
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, member) in members.iter().enumerate() {
@@ -515,14 +453,29 @@ fn alike_groups(members: &[GoTy]) -> Vec<Vec<usize>> {
     groups.into_iter().map(|(_, group)| group).collect()
 }
 
-/// Whether the library writes a union of `members` as one plain type, with
-/// no member index (its members all carry alike).
-fn collapses(members: &[GoTy]) -> bool {
+/// Whether the library carries all members of `members` as one type (e.g. an
+/// enum and its variants).
+pub(crate) fn collapses(members: &[GoTy]) -> bool {
     members.len() > 1 && alike_groups(members).len() == 1
 }
 
-/// The type the library carries for `ty`: enum variants are their enum,
-/// also inside lists, maps and optionals. Its Go type is the same as `ty`'s.
+/// Whether a projected Go field name collides with one of the reserved methods
+/// on `*FooRef` / `bamllib.ObjectHandle`.
+pub(crate) fn collides_with_ref_method(field_go: &str) -> bool {
+    matches!(
+        field_go,
+        "Snapshot"
+            | "Downgrade"
+            | "Equal"
+            | "Repr"
+            | "Release"
+            | "Close"
+            | "Handle"
+            | "Program"
+            | "BAMLTypeID"
+    )
+}
+
 fn erased(ty: &GoTy) -> GoTy {
     match ty {
         GoTy::EnumVariant(name, _) => GoTy::Enum(name.clone()),
@@ -536,8 +489,6 @@ fn erased(ty: &GoTy) -> GoTy {
     }
 }
 
-/// Whether a value of `ty` can be told from the other members of its
-/// group by looking at it (see [`erased`]).
 fn pickable(ty: &GoTy) -> bool {
     match ty {
         GoTy::List(inner) | GoTy::Optional(inner) => pickable(inner),
@@ -547,7 +498,6 @@ fn pickable(ty: &GoTy) -> bool {
     }
 }
 
-/// Whether `ty` holds an enum variant, whose values a check must look at.
 fn narrower_than_erased(ty: &GoTy) -> bool {
     match ty {
         GoTy::EnumVariant(..) => true,
@@ -555,50 +505,6 @@ fn narrower_than_erased(ty: &GoTy) -> bool {
         GoTy::Map { key, value } => narrower_than_erased(key) || narrower_than_erased(value),
         _ => false,
     }
-}
-
-/// Where a union site's path starts.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SiteRoot {
-    /// The result of function `index` (manifest order).
-    Func(usize),
-    /// Parameter `param` of function `index` (an encode site).
-    Param(usize, usize),
-    /// Field `field` of type `index` (manifest order).
-    Field(usize, usize),
-    /// Inside union site `index`.
-    Site(usize),
-}
-
-/// The context a decoder is generated in: where its value sits, so union
-/// sites inside it get their path.
-#[derive(Clone)]
-struct Place {
-    root: SiteRoot,
-    path: Vec<String>,
-}
-
-impl Place {
-    fn step(&self, step: impl Into<String>) -> Self {
-        let mut path = self.path.clone();
-        path.push(step.into());
-        Self {
-            root: self.root,
-            path,
-        }
-    }
-}
-
-/// Whether a place is a class's field itself (or the value of an optional
-/// field): a function type there is held as a `baml_go.ReturnedFunction`.
-fn is_field_function(place: &Place) -> bool {
-    matches!(place.root, SiteRoot::Field(..)) && place.path.iter().all(|step| step == "o")
-}
-
-struct SiteOut {
-    root: SiteRoot,
-    path: Vec<String>,
-    members: Option<Vec<String>>,
 }
 
 enum TypeOut {
@@ -611,91 +517,58 @@ enum TypeOut {
         name: String,
         variants: Vec<String>,
     },
-    /// An opaque class: it crosses as a handle.
     Opaque {
         name: String,
     },
 }
 
 /// One function of the manifest.
-struct FuncOut {
-    name: String,
-    /// Its Go name (for the names of its helpers).
-    go: String,
-    /// The class of a method (its describe name): `describe` lists methods
-    /// as `Class.method` with the class's id.
-    owner: Option<String>,
-    /// The [`type_key`] of each parameter and of the result.
-    params: Vec<String>,
-    returns: String,
-    /// Type slots the function's values reach (a mismatch fails only them).
-    types: Vec<usize>,
-    /// Parameter names and whether each has a default: arguments go by
-    /// position, so a reordered library must be refused.
-    param_names: Vec<String>,
-    defaulted: Vec<bool>,
-    /// A method of an `implements` block: the interface with its
-    /// arguments, as `bamllib` keys it (`Animal`, `Into<string>`).
-    interface: Option<String>,
+pub(crate) struct FuncOut {
+    pub(crate) name: String,
+    pub(crate) owner: Option<String>,
+    pub(crate) params: Vec<String>,
+    pub(crate) returns: String,
+    pub(crate) types: Vec<usize>,
+    pub(crate) param_names: Vec<String>,
+    pub(crate) defaulted: Vec<bool>,
+    pub(crate) interface: Option<String>,
 }
 
-/// Renders the root package's native file and the manifest.
+/// Renders each package's `native_functions.go` and `native/native.go`.
 pub(crate) struct NativeRenderer<'a> {
-    pool: &'a SymbolPool,
-    names: &'a GoNames,
-    packages: &'a GoPackages,
-    projection: &'a GoTypeProjection<'a>,
-    cyclic_edges: &'a BTreeSet<(Name, Name)>,
-    sdk_import_path: &'a str,
-    root_baml: BaseName,
-    /// The package whose file is being written (the root package, or the
-    /// package of the functions being rendered), and the other packages'
-    /// output so far.
-    current_baml: BaseName,
-    current_go: GoPackageName,
+    pub(crate) pool: &'a SymbolPool,
+    pub(crate) names: &'a GoNames,
+    pub(crate) packages: &'a GoPackages,
+    pub(crate) projection: &'a GoTypeProjection<'a>,
+    pub(crate) cyclic_edges: &'a BTreeSet<(Name, Name)>,
+    pub(crate) sdk_import_path: &'a str,
+    pub(crate) root_baml: BaseName,
+    pub(crate) current_baml: BaseName,
+    pub(crate) current_go: GoPackageName,
     outputs: std::collections::BTreeMap<BaseName, PackageOutput>,
-    imports: GoImports,
-    /// Package-level helpers (codecs).
-    helpers: String,
-    /// Function bodies and option setters.
-    body: String,
-    /// Registrations for the program (run in `init`).
-    registrations: String,
-    funcs: Vec<FuncOut>,
+    pub(crate) imports: GoImports,
+    pub(crate) helpers: String,
+    pub(crate) body: String,
+    pub(crate) registrations: String,
+    pub(crate) funcs: Vec<FuncOut>,
     types: Vec<TypeOut>,
     type_index: HashMap<Name, usize>,
-    sites: Vec<SiteOut>,
-    /// Typed encoders, by (type, owner package).
+    /// Flat-slot encoders by (type, owner package).
     encoders: HashMap<(GoTy, BaseName), String>,
-    /// Self-describing encoders.
-    dyn_encoders: HashMap<(GoTy, BaseName), String>,
-    /// Value checks of union members the library carries alike.
-    fits: HashMap<(GoTy, BaseName), String>,
-    /// Decoders of values with no union inside (site-independent).
+    /// Flat-slot value decoders by (type, owner package).
     decoders: HashMap<(GoTy, BaseName), String>,
-    /// Self-describing decoders (host-call arguments, function value
-    /// results).
-    dyn_decoders: HashMap<(GoTy, BaseName), String>,
+    /// Value checks for union members carried alike.
+    fits: HashMap<(GoTy, BaseName), String>,
+    class_fields_decoders: HashMap<Name, String>,
     class_decoders: HashMap<Name, String>,
     class_encoders: HashMap<Name, String>,
     enum_codecs: HashMap<Name, (String, String)>,
-    /// Helper names taken (see [`Self::helper_name`]).
     used_names: BTreeSet<String>,
-    /// Where type parameters are named while a generic function or a
-    /// generic class's codec is rendered.
     type_scope: TypeScope,
-    /// The members of unions as written in BAML (the Go projection sorts
-    /// them): the library numbers a union's members in that order.
     union_orders: HashMap<GoUnionKey, Vec<GoTy>>,
-    /// The recursive aliases whose body is being written inline at a typed
-    /// position: a reference to one of them inside is self-describing.
-    alias_unroll: Vec<Name>,
-    /// The self-describing codec pairs of recursive aliases, by alias.
     alias_codecs: HashMap<Name, (String, String)>,
 }
 
-/// One package's native file while another package is written: its
-/// imports, helpers, bodies and registrations, and the helpers it has.
 #[derive(Default)]
 struct PackageOutput {
     imports: GoImports,
@@ -703,10 +576,9 @@ struct PackageOutput {
     body: String,
     registrations: String,
     encoders: HashMap<(GoTy, BaseName), String>,
-    dyn_encoders: HashMap<(GoTy, BaseName), String>,
-    fits: HashMap<(GoTy, BaseName), String>,
     decoders: HashMap<(GoTy, BaseName), String>,
-    dyn_decoders: HashMap<(GoTy, BaseName), String>,
+    fits: HashMap<(GoTy, BaseName), String>,
+    class_fields_decoders: HashMap<Name, String>,
     class_decoders: HashMap<Name, String>,
     class_encoders: HashMap<Name, String>,
     enum_codecs: HashMap<Name, (String, String)>,
@@ -714,7 +586,6 @@ struct PackageOutput {
     used_names: BTreeSet<String>,
 }
 
-/// The owners of the type parameters in scope (see [`TypeVarScope`]).
 #[derive(Clone, Default)]
 struct TypeScope {
     callable: Option<BamlFqn>,
@@ -737,9 +608,7 @@ impl TypeScope {
     }
 }
 
-/// Whether a value of `ty` crosses through a codec found at run time
-/// (`CodecFor`): its type involves a type parameter or an instantiated
-/// generic class. (A function type is a host function, handled apart.)
+/// Whether a value of `ty` crosses through a codec found at run time (`CodecFor`).
 fn needs_codec(ty: &GoTy) -> bool {
     match ty {
         GoTy::TypeVar(_) => true,
@@ -820,26 +689,20 @@ impl<'a> NativeRenderer<'a> {
             funcs: Vec::new(),
             types: Vec::new(),
             type_index: HashMap::new(),
-            sites: Vec::new(),
             encoders: HashMap::new(),
-            dyn_encoders: HashMap::new(),
-            fits: HashMap::new(),
             decoders: HashMap::new(),
-            dyn_decoders: HashMap::new(),
+            fits: HashMap::new(),
+            class_fields_decoders: HashMap::new(),
             class_decoders: HashMap::new(),
             class_encoders: HashMap::new(),
             enum_codecs: HashMap::new(),
             used_names: BTreeSet::new(),
             type_scope: TypeScope::default(),
             union_orders: HashMap::new(),
-            alias_unroll: Vec::new(),
             alias_codecs: HashMap::new(),
         }
     }
 
-    /// Makes `package`'s native file the one being written: the functions
-    /// of a package live in its Go package (a method must sit next to its
-    /// type), with helpers of their own.
     pub(crate) fn enter_package(&mut self, package: &BaseName) {
         if *package == self.current_baml {
             return;
@@ -850,10 +713,9 @@ impl<'a> NativeRenderer<'a> {
             body: std::mem::take(&mut self.body),
             registrations: std::mem::take(&mut self.registrations),
             encoders: std::mem::take(&mut self.encoders),
-            dyn_encoders: std::mem::take(&mut self.dyn_encoders),
-            fits: std::mem::take(&mut self.fits),
             decoders: std::mem::take(&mut self.decoders),
-            dyn_decoders: std::mem::take(&mut self.dyn_decoders),
+            fits: std::mem::take(&mut self.fits),
+            class_fields_decoders: std::mem::take(&mut self.class_fields_decoders),
             class_decoders: std::mem::take(&mut self.class_decoders),
             class_encoders: std::mem::take(&mut self.class_encoders),
             enum_codecs: std::mem::take(&mut self.enum_codecs),
@@ -868,10 +730,9 @@ impl<'a> NativeRenderer<'a> {
         self.body = next.body;
         self.registrations = next.registrations;
         self.encoders = next.encoders;
-        self.dyn_encoders = next.dyn_encoders;
-        self.fits = next.fits;
         self.decoders = next.decoders;
-        self.dyn_decoders = next.dyn_decoders;
+        self.fits = next.fits;
+        self.class_fields_decoders = next.class_fields_decoders;
         self.class_decoders = next.class_decoders;
         self.class_encoders = next.class_encoders;
         self.enum_codecs = next.enum_codecs;
@@ -880,7 +741,6 @@ impl<'a> NativeRenderer<'a> {
         self.current_go = self.packages.get(package).go_name().clone();
     }
 
-    /// Every package's `native_functions.go`, by BAML package.
     pub(crate) fn render_files(&mut self) -> Vec<(BaseName, String)> {
         let packages = std::iter::once(self.current_baml.clone())
             .chain(self.outputs.keys().cloned())
@@ -900,10 +760,7 @@ impl<'a> NativeRenderer<'a> {
         files
     }
 
-    /// A helper's name, from the BAML names it is about (`encodePerson`,
-    /// `decodeListOfInt`, `encodeEchoUnionValue`): lower camel case, with a
-    /// number only when two helpers would otherwise share a name.
-    fn helper_name(&mut self, base: &str) -> String {
+    pub(crate) fn helper_name(&mut self, base: &str) -> String {
         let mut chars = base.chars();
         let base = match chars.next() {
             Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
@@ -918,9 +775,6 @@ impl<'a> NativeRenderer<'a> {
         name
     }
 
-    /// A Go type's name for a helper's name: the type's own Go name without
-    /// its package, and containers spelled out (`ListOfInt`,
-    /// `MapOfStringToPerson`, `OptionalMood`).
     fn ty_name(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         match ty {
             GoTy::String => "String".to_string(),
@@ -970,6 +824,7 @@ impl<'a> NativeRenderer<'a> {
                 format!("{}{}", unqualified(&go), upper_camel(variant.as_str()))
             }
             GoTy::Function(_) => "Function".to_string(),
+            GoTy::Future { value } => format!("FutureOf{}", self.ty_name(value, owner)),
             other => {
                 let go = self.go_type(other, owner);
                 unqualified(&go)
@@ -977,88 +832,22 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    /// Where a site is, for a helper's name: the function and parameter
-    /// (`EchoUnionValue`), the function's result (`EchoUnionResult`), or the
-    /// class and field (`PersonPet`), then the path inside.
-    fn place_name(&self, place: &Place) -> String {
-        let mut name = self.root_name(place.root);
-        for step in &place.path {
-            match step.as_str() {
-                "o" => {}
-                "l" => name.push_str("Item"),
-                "k" => name.push_str("Key"),
-                "v" => name.push_str("Value"),
-                "r" => name.push_str("Result"),
-                "x" => name.push_str("Error"),
-                other => {
-                    let (kind, index) = other.split_at(1);
-                    let _ = match kind {
-                        "t" => write!(name, "Slot{index}"),
-                        "p" => write!(name, "Arg{index}"),
-                        "m" => write!(name, "Member{index}"),
-                        _ => write!(name, "{}", upper_camel(other)),
-                    };
-                }
-            }
-        }
-        name
-    }
-
-    fn root_name(&self, root: SiteRoot) -> String {
-        match root {
-            SiteRoot::Func(index) => self
-                .funcs
-                .get(index)
-                .map(|f| format!("{}Result", f.go))
-                .unwrap_or_default(),
-            SiteRoot::Param(index, param) => self
-                .funcs
-                .get(index)
-                .map(|f| {
-                    let name = f.param_names.get(param).map_or("", String::as_str);
-                    format!("{}{}", f.go, upper_camel(name))
-                })
-                .unwrap_or_default(),
-            SiteRoot::Field(slot, field) => match self.types.get(slot) {
-                Some(TypeOut::Class { name, fields, .. }) => format!(
-                    "{}{}",
-                    upper_camel(name.rsplit('.').next().unwrap_or(name)),
-                    upper_camel(fields.get(field).map_or("", String::as_str))
-                ),
-                _ => String::new(),
-            },
-            SiteRoot::Site(parent) => self
-                .sites
-                .get(parent)
-                .map(|site| {
-                    let place = Place {
-                        root: site.root,
-                        path: site.path.clone(),
-                    };
-                    format!("{}Member", self.place_name(&place))
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    fn lib_import(&mut self) {
+    pub(crate) fn lib_import(&mut self) {
         self.imports
             .add_package(&GoPackageName::new(LIB), BAMLLIB_MODULE);
     }
 
-    fn runtime_import(&mut self) {
+    pub(crate) fn runtime_import(&mut self) {
         self.imports
             .add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
     }
 
-    fn native_import(&mut self) {
+    pub(crate) fn native_import(&mut self) {
         let path = format!("{}/native", self.sdk_import_path);
         self.imports.add_package(&GoPackageName::new(NATIVE), &path);
     }
 
-    /// The Go type of `ty` as written in the root package, for a value whose
-    /// unions and tuples belong to `owner`; adds the imports it needs.
-    fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    pub(crate) fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let context = TypeImportContext {
             current_package: &self.current_go,
             pool: self.pool,
@@ -1072,8 +861,6 @@ impl<'a> NativeRenderer<'a> {
         render_projected_go_type(ty, owner, &self.current_go, self.names, scope.scope())
     }
 
-    /// Imports for the members of unions and slots of tuples, which the
-    /// codecs spell out (the surface type alone does not).
     fn add_nested_imports(&mut self, ty: &GoTy, owner: &BaseName) {
         match ty {
             GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
@@ -1124,7 +911,6 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    /// Imports the Go package that declares the unions and tuples of `owner`.
     fn use_owner_package(&mut self, owner: &BaseName) {
         let target = self.packages.get(owner);
         if target.go_name() != &self.current_go {
@@ -1133,13 +919,11 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    fn class_fields(&self, name: &Name) -> Vec<(String, String, GoTy, bool)> {
+    pub(crate) fn class_fields(&self, name: &Name) -> Vec<(String, String, GoTy, bool)> {
         let Symbol::Class(class) = &self.pool[name] else {
             unreachable!("a class codec is generated only for a class")
         };
         let fqn = BamlFqn::symbol(name);
-        // A field name is relative to the package that declares the class
-        // (`v.Nanoseconds`, not `v.baml.Nanoseconds`).
         let owner_go = self.packages.get(name.package()).go_name();
         class
             .properties
@@ -1162,8 +946,7 @@ impl<'a> NativeRenderer<'a> {
             .collect()
     }
 
-    /// The type slots of the classes and enums values of `ty` reach.
-    fn reach(&mut self, ty: &GoTy, visited: &mut BTreeSet<Name>, out: &mut Vec<usize>) {
+    pub(crate) fn reach(&mut self, ty: &GoTy, visited: &mut BTreeSet<Name>, out: &mut Vec<usize>) {
         match ty {
             GoTy::RecursiveAlias(name) => {
                 if visited.insert(name.clone()) {
@@ -1204,9 +987,6 @@ impl<'a> NativeRenderer<'a> {
                 }
             }
             GoTy::Function(key) => {
-                // Its parameters and result: the library lists what an
-                // exported signature carries, not a function type's throws
-                // (thrown values are read generically).
                 for param in key.required_params() {
                     self.reach(param.ty(), visited, out);
                 }
@@ -1214,11 +994,12 @@ impl<'a> NativeRenderer<'a> {
                     self.reach(ret, visited, out);
                 }
             }
+            GoTy::Future { value } => self.reach(value, visited, out),
             _ => {}
         }
     }
 
-    fn type_slot(&mut self, name: &Name) -> usize {
+    pub(crate) fn type_slot(&mut self, name: &Name) -> usize {
         if let Some(&index) = self.type_index.get(name) {
             return index;
         }
@@ -1251,21 +1032,101 @@ impl<'a> NativeRenderer<'a> {
         index
     }
 
-    fn new_site(&mut self, place: &Place, members: Option<Vec<String>>) -> usize {
-        let index = self.sites.len();
-        self.sites.push(SiteOut {
-            root: place.root,
-            path: place.path.clone(),
-            members,
-        });
-        index
+    // ------------------------------------------------------------ describe type JSON for AllocTyped
+
+    /// Produces a Go `[]byte` expression for the `describe` TypeNode JSON
+    /// passed to `baml_lib_alloc_typed`.
+    pub(crate) fn type_json_expr(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+        self.lib_import();
+        match ty {
+            GoTy::String => r#"[]byte(`{"kind":"string"}`)"#.to_string(),
+            GoTy::Int => r#"[]byte(`{"kind":"int"}`)"#.to_string(),
+            GoTy::Float => r#"[]byte(`{"kind":"float"}`)"#.to_string(),
+            GoTy::Bool => r#"[]byte(`{"kind":"bool"}`)"#.to_string(),
+            GoTy::Null => r#"[]byte(`{"kind":"null"}`)"#.to_string(),
+            GoTy::Uint8Array => r#"[]byte(`{"kind":"bytes"}`)"#.to_string(),
+            GoTy::Bigint => r#"[]byte(`{"kind":"bigint"}`)"#.to_string(),
+            GoTy::HostValue => r#"[]byte(`{"kind":"host_value"}`)"#.to_string(),
+            GoTy::Function(_) => r#"[]byte(`{"kind":"function"}`)"#.to_string(),
+            GoTy::Future { .. } => r#"[]byte(`{"kind":"future"}`)"#.to_string(),
+            GoTy::Literal(lit) => {
+                let json = match lit {
+                    GoLiteral::String(s) => {
+                        let escaped = json_quote(s);
+                        format!(r#"{{"kind":"literal","value":{escaped}}}"#)
+                    }
+                    GoLiteral::Int(i) => format!(r#"{{"kind":"literal","value":{i}}}"#),
+                    GoLiteral::Bool(b) => format!(r#"{{"kind":"literal","value":{b}}}"#),
+                    GoLiteral::Float(f) => format!(r#"{{"kind":"literal","value":{f}}}"#),
+                    GoLiteral::Bigint(n) => {
+                        let escaped = json_quote(n);
+                        format!(r#"{{"kind":"literal","bigint":true,"value":{escaped}}}"#)
+                    }
+                };
+                format!("[]byte({json:?})")
+            }
+            GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+                self.native_import();
+                let slot = self.type_slot(name);
+                format!("{LIB}.EnumTypeJSON({NATIVE}.Program, {slot})")
+            }
+            GoTy::Class(name, args) | GoTy::Opaque(name, args) if args.is_empty() => {
+                self.native_import();
+                let slot = self.type_slot(name);
+                format!("{LIB}.ClassTypeJSON({NATIVE}.Program, {slot})")
+            }
+            GoTy::List(inner) => {
+                let inner_tj = self.type_json_expr(inner, owner);
+                format!("{LIB}.ListTypeJSON({inner_tj})")
+            }
+            GoTy::Optional(inner) => {
+                let inner_tj = self.type_json_expr(inner, owner);
+                format!("{LIB}.OptionalTypeJSON({inner_tj})")
+            }
+            GoTy::Map { key, value } => {
+                let k_tj = self.type_json_expr(key, owner);
+                let v_tj = self.type_json_expr(value, owner);
+                format!("{LIB}.MapTypeJSON({k_tj}, {v_tj})")
+            }
+            GoTy::Tuple(key) => {
+                let items = key
+                    .slots()
+                    .iter()
+                    .map(|s| self.type_json_expr(s, owner))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{LIB}.TupleTypeJSON({items})")
+            }
+            GoTy::TypedUnion(key) => {
+                let members = key
+                    .members()
+                    .iter()
+                    .map(|m| self.type_json_expr(m, owner))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{LIB}.UnionTypeJSON({members})")
+            }
+            GoTy::DynamicUnion { key, nullable } => {
+                let members = key
+                    .members()
+                    .iter()
+                    .map(|m| self.type_json_expr(m, owner))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let u = format!("{LIB}.UnionTypeJSON({members})");
+                if *nullable {
+                    format!("{LIB}.OptionalTypeJSON({u})")
+                } else {
+                    u
+                }
+            }
+            _ => r#"[]byte(`{"kind":"unknown"}`)"#.to_string(),
+        }
     }
 
-    // ------------------------------------------------------------ enums
+    // ------------------------------------------------------------ enums & literals
 
-    /// (index function, decode function) of an enum.
-    /// The Go constant of enum variant `variant` of `name`.
-    fn variant_ident(&self, name: &Name, variant: &BaseName) -> String {
+    pub(crate) fn variant_ident(&self, name: &Name, variant: &BaseName) -> String {
         self.names
             .project(
                 &BamlFqn::symbol(name).member(variant),
@@ -1276,9 +1137,16 @@ impl<'a> NativeRenderer<'a> {
             .to_string()
     }
 
-    /// A function that reports whether a Go value of the erased type of
-    /// `ty` (see [`erased`]) is a value of `ty`: the variant, the literal,
-    /// every element. Only for types [`narrower_than_erased`].
+    pub(crate) fn literal_value(&mut self, ty: &GoTy) -> String {
+        let GoTy::Literal(literal) = ty else {
+            unreachable!()
+        };
+        if matches!(literal, GoLiteral::Bigint(_) | GoLiteral::Float(_)) {
+            self.runtime_import();
+        }
+        render_go_literal_value(literal, &GeneratorIdent::RuntimePackage.to_string())
+    }
+
     fn fits_fn(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(function) = self.fits.get(&key) {
@@ -1324,11 +1192,13 @@ impl<'a> NativeRenderer<'a> {
         function
     }
 
-    fn enum_codec(&mut self, name: &Name) -> (String, String) {
+    /// Returns `(index_fn, decode_fn)` for an enum over Format v7 `SlotEnum`.
+    pub(crate) fn enum_codec(&mut self, name: &Name) -> (String, String) {
         if let Some(codec) = self.enum_codecs.get(name) {
             return codec.clone();
         }
         self.lib_import();
+        self.native_import();
         let slot = self.type_slot(name);
         let enum_name = self.ty_name(&GoTy::Enum(name.clone()), name.package());
         let index_fn = self.helper_name(&format!("{enum_name}Index"));
@@ -1373,11 +1243,11 @@ impl<'a> NativeRenderer<'a> {
             .to_string();
         let _ = writeln!(
             out,
-            "\t}}\n\t\u{1}w.Failf(\"invalid BAML enum %q variant %q\", {wire:?}, string(v))\n\treturn 0\n}}\n"
+            "\t}}\n\tw.Failf(\"invalid BAML enum %q variant %q\", {wire:?}, string(v))\n\treturn 0\n}}\n"
         );
         let _ = writeln!(
             out,
-            "func {decode_fn}(r *{LIB}.Reader) {ty} {{\n\tswitch \u{1}r.Variant({}) {{",
+            "func {decode_fn}(r *{LIB}.Reader) {ty} {{\n\tif r.ExpectSlot({LIB}.SlotEnum) != {LIB}.SlotEnum || !r.TypeID({slot}) {{\n\t\treturn \"\"\n\t}}\n\tswitch r.Variant({}) {{",
             variants.len()
         );
         for (index, variant) in variants.iter().enumerate() {
@@ -1385,21 +1255,22 @@ impl<'a> NativeRenderer<'a> {
         }
         let _ = writeln!(out, "\t}}\n\treturn \"\"\n}}\n");
         self.helpers.push_str(&out);
-        self.native_import();
         let _ = writeln!(
             self.registrations,
-            "\t{NATIVE}.Program.RegisterDecoder({slot}, func(r *{LIB}.Reader, d int) any {{ return {decode_fn}(\u{1}r) }})"
+            "\t{NATIVE}.Program.RegisterDecoder({slot}, func(r *{LIB}.Reader, d int) any {{ return {decode_fn}(r) }})"
         );
         let _ = writeln!(
             self.registrations,
-            "\t{NATIVE}.Program.RegisterEncoder({ty}(\"\"), func(w *{LIB}.Writer, v any, d int) {{ \u{1}w.U8({LIB}.TagEnum); \u{1}w.U32({NATIVE}.Program.TypeID({slot})); \u{1}w.U32({index_fn}(\u{1}w, v.({ty}))) }})"
+            "\t{NATIVE}.Program.RegisterEncoder({ty}(\"\"), func(w *{LIB}.Writer, v any, d int) {{ w.WriteSlotEnum({NATIVE}.Program.TypeID({slot}), {index_fn}(w, v.({ty}))) }})"
         );
         (index_fn, decode_fn)
     }
 
     // ------------------------------------------------------------ classes
 
-    fn class_encoder(&mut self, name: &Name) -> String {
+    /// Flat-slot encoder for plain Go class struct `name`: allocates a live
+    /// instance bottom-up via `AllocClassSlot` and emits `SlotHandle`.
+    pub(crate) fn class_encoder(&mut self, name: &Name) -> String {
         if let Some(encoder) = self.class_encoders.get(name) {
             return encoder.clone();
         }
@@ -1411,38 +1282,75 @@ impl<'a> NativeRenderer<'a> {
         self.class_encoders.insert(name.clone(), function.clone());
         let owner = name.package().clone();
         let ty = self.go_type(&GoTy::Class(name.clone(), Box::new([])), &owner);
-        let mut out = format!(
-            "func {function}(w *{LIB}.Writer, v {ty}, d int) {{\n\tif d >= {LIB}.MaxDepth {{\n\t\t\u{1}w.Failf(\"value is nested deeper than %d levels\", {LIB}.MaxDepth)\n\t\treturn\n\t}}\n"
-        );
-        for (index, (baml, go, field_ty, pointer)) in
-            self.class_fields(name).into_iter().enumerate()
-        {
-            let place = Place {
-                root: SiteRoot::Field(slot, index),
-                path: Vec::new(),
-            };
+        let fields = self.class_fields(name);
+        let field_count = fields.len();
+        let mut fields_body = String::new();
+        for (baml, go, field_ty, pointer) in fields {
             let value = if pointer {
                 let _ = writeln!(
-                    out,
-                    "\tif v.{go} == nil {{\n\t\t\u{1}w.Failf(\"required field {baml} of {} is nil\")\n\t\treturn\n\t}}",
+                    fields_body,
+                    "\t\tif v.{go} == nil {{\n\t\t\tew.Failf(\"required field {baml} of {} is nil\")\n\t\t\treturn\n\t\t}}",
                     describe_name(name)
                 );
                 format!("*v.{go}")
             } else {
                 format!("v.{go}")
             };
-            out.push_str(&self.encode_stmt(&field_ty, &owner, &value, "d", 1, Some(&place)));
+            fields_body.push_str(
+                &self
+                    .encode_slot_stmt_inner(&field_ty, &owner, &value, "d+1", 2, true)
+                    .replace(WRITER, "ew"),
+            );
         }
-        out.push_str("}\n\n");
+        let out = format!(
+            "func {function}(w *{LIB}.Writer, v {ty}, d int) {{\n\
+             \tif !{LIB}.CheckDepth(w, d) {{\n\t\treturn\n\t}}\n\
+             \tw.AllocClassSlot({NATIVE}.Program, {slot}, {field_count}, func(ew *{LIB}.Writer) {{\n\
+             {fields_body}\t}})\n\
+             }}\n\n"
+        );
         self.helpers.push_str(&out);
         let _ = writeln!(
             self.registrations,
-            "\t{NATIVE}.Program.RegisterEncoder({ty}{{}}, func(w *{LIB}.Writer, v any, d int) {{ \u{1}w.U8({LIB}.TagInstance); \u{1}w.U32({NATIVE}.Program.TypeID({slot})); {function}(\u{1}w, v.({ty}), d+1) }})"
+            "\t{NATIVE}.Program.RegisterEncoder({ty}{{}}, func(w *{LIB}.Writer, v any, d int) {{ {function}(w, v.({ty}), d+1) }})"
         );
         function
     }
 
-    fn class_decoder(&mut self, name: &Name) -> String {
+    /// Generates `func decode<Class>Fields(r *bamllib.Reader) (v <Class>)` which
+    /// reads `fieldCount` flat slots from an `InstanceFields` payload into `v`.
+    /// Shared by BOTH `class_decoder` AND Bridge3 `(*FooRef).Snapshot(ctx)`!
+    pub(crate) fn class_fields_decoder(&mut self, name: &Name) -> String {
+        if let Some(decoder) = self.class_fields_decoders.get(name) {
+            return decoder.clone();
+        }
+        self.lib_import();
+        let class_name = self.ty_name(&GoTy::Class(name.clone(), Box::new([])), name.package());
+        let function = self.helper_name(&format!("decode{class_name}Fields"));
+        self.class_fields_decoders
+            .insert(name.clone(), function.clone());
+        let owner = name.package().clone();
+        let ty = self.go_type(&GoTy::Class(name.clone(), Box::new([])), &owner);
+        let mut out = format!("func {function}(r *{LIB}.Reader) (v {ty}) {{\n");
+        for (_, go, field_ty, pointer) in self.class_fields(name) {
+            let expr = self
+                .decode_value_slot_expr_inner(&field_ty, &owner, "1", true)
+                .replace(READER, "r");
+            if pointer {
+                let _ = writeln!(out, "\t{{\n\t\tx := {expr}\n\t\tv.{go} = &x\n\t}}");
+            } else {
+                let _ = writeln!(out, "\tv.{go} = {expr}");
+            }
+        }
+        out.push_str("\treturn v\n}\n\n");
+        self.helpers.push_str(&out);
+        function
+    }
+
+    /// Flat-slot value decoder for plain Go class struct `name`: reads
+    /// `SlotRefHandle(HandleKindInstance, slot)`, walks fields via
+    /// `InstanceFields` with cycle detection, and releases the temporary handle.
+    pub(crate) fn class_decoder(&mut self, name: &Name) -> String {
         if let Some(decoder) = self.class_decoders.get(name) {
             return decoder.clone();
         }
@@ -1454,36 +1362,27 @@ impl<'a> NativeRenderer<'a> {
         self.class_decoders.insert(name.clone(), function.clone());
         let owner = name.package().clone();
         let ty = self.go_type(&GoTy::Class(name.clone(), Box::new([])), &owner);
-        let mut out = format!(
-            "func {function}(r *{LIB}.Reader, d int) (v {ty}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n"
+        let field_count = self.class_fields(name).len();
+        let fields_fn = self.class_fields_decoder(name);
+        let out = format!(
+            "func {function}(r *{LIB}.Reader, d int) (v {ty}) {{\n\
+             \tif !r.Enter(d) {{\n\t\treturn v\n\t}}\n\
+             \t{LIB}.ReadInstanceSlots(r, {slot}, {field_count}, func(fr *{LIB}.Reader) {{\n\
+             \t\tv = {fields_fn}(fr)\n\
+             \t}})\n\
+             \treturn v\n\
+             }}\n\n"
         );
-        for (index, (_, go, field_ty, pointer)) in self.class_fields(name).into_iter().enumerate() {
-            let place = Place {
-                root: SiteRoot::Field(slot, index),
-                path: Vec::new(),
-            };
-            let expr = self.decode_expr(&field_ty, &owner, &place, "d+1");
-            if pointer {
-                let _ = writeln!(out, "\t{{\n\t\tx := {expr}\n\t\tv.{go} = &x\n\t}}");
-            } else {
-                let _ = writeln!(out, "\tv.{go} = {expr}");
-            }
-        }
-        out.push_str("\treturn v\n}\n\n");
         self.helpers.push_str(&out);
         let _ = writeln!(
             self.registrations,
-            "\t{NATIVE}.Program.RegisterDecoder({slot}, func(r *{LIB}.Reader, d int) any {{ return {function}(\u{1}r, d) }})"
+            "\t{NATIVE}.Program.RegisterDecoder({slot}, func(r *{LIB}.Reader, d int) any {{ return {function}(r, d) }})"
         );
         function
     }
 
     // ------------------------------------------------------------ type codecs
 
-    /// The `BAMLCodec` method of every class and enum across all packages
-    /// that crosses natively: how a value of it crosses the library, found
-    /// by `CodecFor` when it is a type argument or inside a generic class.
-    /// Each codec is emitted in its declaring Go package beside its type.
     pub(crate) fn render_type_codecs(&mut self, renderable: &BTreeSet<Name>) {
         let mut names = self
             .pool
@@ -1541,9 +1440,6 @@ impl<'a> NativeRenderer<'a> {
         self.render_union_codecs();
     }
 
-    /// The `BAMLCodec` method of every union type across all packages whose
-    /// members are plain values (a union used as a type argument): its
-    /// members numbered in the order of the type it states.
     pub(crate) fn render_union_codecs(&mut self) {
         let packages = self
             .packages
@@ -1561,26 +1457,23 @@ impl<'a> NativeRenderer<'a> {
             }
             self.enter_package(&package);
             for key in keys {
-                let plain = |ty: &GoTy| -> bool {
-                    fn plain(ty: &GoTy) -> bool {
-                        match ty {
-                            GoTy::String
-                            | GoTy::Int
-                            | GoTy::Float
-                            | GoTy::Bool
-                            | GoTy::Bigint
-                            | GoTy::Uint8Array
-                            | GoTy::Enum(_) => true,
-                            GoTy::Class(_, arguments) => arguments.iter().all(plain),
-                            GoTy::List(inner) => plain(inner),
-                            GoTy::Map { key, value } => {
-                                matches!(key.as_ref(), GoTy::String) && plain(value)
-                            }
-                            _ => false,
+                fn plain(ty: &GoTy) -> bool {
+                    match ty {
+                        GoTy::String
+                        | GoTy::Int
+                        | GoTy::Float
+                        | GoTy::Bool
+                        | GoTy::Bigint
+                        | GoTy::Uint8Array
+                        | GoTy::Enum(_) => true,
+                        GoTy::Class(_, arguments) => arguments.iter().all(plain),
+                        GoTy::List(inner) => plain(inner),
+                        GoTy::Map { key, value } => {
+                            matches!(key.as_ref(), GoTy::String) && plain(value)
                         }
+                        _ => false,
                     }
-                    plain(ty)
-                };
+                }
                 if !key.members().iter().all(plain) || collapses(key.members()) {
                     continue;
                 }
@@ -1589,66 +1482,35 @@ impl<'a> NativeRenderer<'a> {
                 if supported(&ty, self.pool, self.projection, &mut visiting).is_err() {
                     continue;
                 }
-                // Its members' wire numbers (the canonical order).
-                let Some(numbers) = self.member_numbers(key.members()) else {
-                    continue;
-                };
                 self.lib_import();
                 let go = self.go_type(&ty, &package);
                 let names: &'a GoNames = self.names;
                 let union_names = names.union(&package, &key);
-                let place = Place {
-                    root: SiteRoot::Func(usize::MAX),
-                    path: Vec::new(),
-                };
                 let mut types = String::new();
                 let mut encode = String::new();
-                let mut decode = String::new();
-                for (index, member) in key.members().iter().enumerate() {
+                let mut decode = String::from("\t\tmark := r.Mark()\n");
+                for member in key.members() {
                     let arm = union_names.arm(member);
                     let wrapper = arm.wrapper().identifier(&self.current_go).to_string();
                     let constructor = arm.constructor().identifier(&self.current_go).to_string();
                     let member_go = self.go_type(member, &package);
                     let _ = write!(types, ", {LIB}.TypeArgOf[{member_go}]");
-                    let stmt = self.encode_stmt(member, &package, "a.Value", "d+1", 3, None);
-                    let number = numbers[index];
-                    let _ = write!(
-                        encode,
-                        "\t\tcase {wrapper}:\n\t\t\tw.U8({LIB}.TagMember)\n\t\t\tw.U32({number})\n{stmt}"
-                    );
-                    let expr = self.decode_expr(member, &package, &place, "d+1");
-                    let _ = write!(
+                    let stmt = self
+                        .encode_slot_stmt(member, &package, "a.Value", "d+1", 3)
+                        .replace(WRITER, "w");
+                    let _ = write!(encode, "\t\tcase {wrapper}:\n{stmt}");
+                    let expr = self
+                        .decode_value_slot_expr(member, &package, "d+1")
+                        .replace(READER, "r");
+                    let _ = writeln!(
                         decode,
-                        "\t\tcase {number}:\n\t\t\treturn {constructor}({expr})\n"
+                        "\t\tif x := {expr}; r.Err() == nil {{\n\t\t\treturn {constructor}(x)\n\t\t}}\n\t\tr.Reset(mark)"
                     );
                 }
-                let (encode_any_body, decode_any_body) = if needs_codec(&ty) {
-                    (
-                        format!(
-                            "w.Failf(\"a union with an instantiated generic class ({go}) crosses the BAML library only where its type arguments are known\")"
-                        ),
-                        format!(
-                            "if r.PeekTag() == {LIB}.TagMember {{ r.Tag({LIB}.TagMember); switch i := r.Member(); i {{\n{decode}\t\tdefault:\n\t\t\tr.Failf(\"union member %d out of range\", i)\n\t\t}}; return zero }} else {{ r.Failf(\"cannot decode {go} without union member tag\"); return zero }}"
-                        ),
-                    )
-                } else {
-                    let encode_any = self.dyn_encoder(&ty, &package);
-                    let decode_any = self.dyn_decode_expr(&ty, &package, "d", None);
-                    (
-                        format!("{encode_any}(w, v, d)"),
-                        format!("return {}", decode_any.replace('\u{1}', "")),
-                    )
-                };
                 let var = Self::codec_var(&go);
-                let decode_any_sig = if needs_codec(&ty) {
-                    format!("(zero {go})")
-                } else {
-                    go.clone()
-                };
                 let _ = write!(
                     self.helpers,
-                    "// BAMLCodec is how a {go} crosses the native BAML library as a type\n\
-                     // argument: its members by their wire numbers (the canonical order).\n\
+                    "// BAMLCodec is how a {go} crosses the native BAML library as a type argument.\n\
                      func ({go}) BAMLCodec() (*{LIB}.Codec[{go}], error) {{ return {var}, nil }}\n\n\
                      var {var} = &{LIB}.Codec[{go}]{{\n\
                      \tType: func(p *{LIB}.Program) (any, error) {{ return {LIB}.UnionType(p{types}) }},\n\
@@ -1657,19 +1519,17 @@ impl<'a> NativeRenderer<'a> {
                      \t\tdefault:\n\t\t\tw.Failf(\"zero or invalid {go} union value\")\n\t\t}}\n\
                      \t}},\n\
                      \tDecode: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
-                     \t\tswitch i := r.Member(); i {{\n{decode}\
-                     \t\tdefault:\n\t\t\tr.Failf(\"union member %d out of range\", i)\n\t\t}}\n\
+                     \t\tif !r.Enter(d) {{\n\t\t\treturn v\n\t\t}}\n\
+                     \t\tdefer r.BeginTrial()()\n{decode}\
+                     \t\tr.Failf(\"value did not match any arm of {go}\")\n\
                      \t\treturn v\n\
                      \t}},\n\
-                     \tEncodeAny: func(w *{LIB}.Writer, v {go}, d int) {{ {encode_any_body} }},\n\
-                     \tDecodeAny: func(r *{LIB}.Reader, d int) {decode_any_sig} {{ {decode_any_body} }},\n\
                      }}\n\n",
                 );
             }
         }
     }
 
-    /// `codecPerson` for `Person`: the name of a type's codec variable.
     fn codec_var(go: &str) -> String {
         let mut chars = go.chars();
         match chars.next() {
@@ -1680,14 +1540,12 @@ impl<'a> NativeRenderer<'a> {
 
     fn class_type_codec(&mut self, name: &Name) {
         self.lib_import();
-        self.native_import();
         let owner = name.package().clone();
         let ty = GoTy::Class(name.clone(), Box::new([]));
         let go = self.go_type(&ty, &owner);
         let slot = self.type_slot(name);
         let encoder = self.class_encoder(name);
         let decoder = self.class_decoder(name);
-        let decode_any = self.dyn_decode_expr(&ty, &owner, "d", None);
         let var = Self::codec_var(&go);
         let _ = write!(
             self.helpers,
@@ -1697,26 +1555,18 @@ impl<'a> NativeRenderer<'a> {
              \tType: func(p *{LIB}.Program) (any, error) {{ return {LIB}.ClassType(p, {slot}) }},\n\
              \tEncode: func(w *{LIB}.Writer, v {go}, d int) {{ {encoder}(w, v, d+1) }},\n\
              \tDecode: func(r *{LIB}.Reader, d int) {go} {{ return {decoder}(r, d) }},\n\
-             \tEncodeAny: func(w *{LIB}.Writer, v {go}, d int) {{\n\
-             \t\tw.U8({LIB}.TagInstance)\n\
-             \t\tw.U32({NATIVE}.Program.TypeID({slot}))\n\
-             \t\t{encoder}(w, v, d+1)\n\
-             \t}},\n\
-             \tDecodeAny: func(r *{LIB}.Reader, d int) {go} {{ return {} }},\n\
              }}\n\n",
-            decode_any.replace('\u{1}', "")
         );
     }
 
     fn opaque_type_codec(&mut self, name: &Name) {
         self.lib_import();
-        self.native_import();
         let owner = name.package().clone();
         let ty = GoTy::Opaque(name.clone(), Box::new([]));
         let go = self.go_type(&ty, &owner);
         let slot = self.type_slot(name);
         let owner_fn = self.opaque_owner_fn();
-        let decoder = self.opaque_decoder(&ty, &owner);
+        let decoder = self.opaque_decoder(&ty, &owner, slot);
         let var = Self::codec_var(&go);
         let _ = write!(
             self.helpers,
@@ -1724,19 +1574,8 @@ impl<'a> NativeRenderer<'a> {
              func ({go}) BAMLCodec() (*{LIB}.Codec[{go}], error) {{ return {var}, nil }}\n\n\
              var {var} = &{LIB}.Codec[{go}]{{\n\
              \tType: func(p *{LIB}.Program) (any, error) {{ return {LIB}.ClassType(p, {slot}) }},\n\
-             \tEncode: func(w *{LIB}.Writer, v {go}, d int) {{ w.Handle({owner_fn}(v.BAMLInput())) }},\n\
+             \tEncode: func(w *{LIB}.Writer, v {go}, d int) {{ w.WriteSlotHandle({owner_fn}(v.BAMLInput())) }},\n\
              \tDecode: func(r *{LIB}.Reader, d int) {go} {{ return {decoder}(r) }},\n\
-             \tEncodeAny: func(w *{LIB}.Writer, v {go}, d int) {{\n\
-             \t\tw.U8({LIB}.TagInstance)\n\
-             \t\tw.U32({NATIVE}.Program.TypeID({slot}))\n\
-             \t\tw.Handle({owner_fn}(v.BAMLInput()))\n\
-             \t}},\n\
-             \tDecodeAny: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
-             \t\tif r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !r.TypeID({slot}) {{\n\
-             \t\t\treturn v\n\
-             \t\t}}\n\
-             \t\treturn {decoder}(r)\n\
-             \t}},\n\
              }}\n\n"
         );
     }
@@ -1756,25 +1595,12 @@ impl<'a> NativeRenderer<'a> {
              func ({go}) BAMLCodec() (*{LIB}.Codec[{go}], error) {{ return {var}, nil }}\n\n\
              var {var} = &{LIB}.Codec[{go}]{{\n\
              \tType: func(p *{LIB}.Program) (any, error) {{ return {LIB}.EnumType(p, {slot}) }},\n\
-             \tEncode: func(w *{LIB}.Writer, v {go}, d int) {{ w.U32({index_fn}(w, v)) }},\n\
+             \tEncode: func(w *{LIB}.Writer, v {go}, d int) {{ w.WriteSlotEnum({NATIVE}.Program.TypeID({slot}), {index_fn}(w, v)) }},\n\
              \tDecode: func(r *{LIB}.Reader, d int) {go} {{ return {decode_fn}(r) }},\n\
-             \tEncodeAny: func(w *{LIB}.Writer, v {go}, d int) {{\n\
-             \t\tw.U8({LIB}.TagEnum)\n\
-             \t\tw.U32({NATIVE}.Program.TypeID({slot}))\n\
-             \t\tw.U32({index_fn}(w, v))\n\
-             \t}},\n\
-             \tDecodeAny: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
-             \t\tif r.Tag({LIB}.TagEnum) != {LIB}.TagEnum || !r.TypeID({slot}) {{\n\
-             \t\t\treturn v\n\
-             \t\t}}\n\
-             \t\treturn {decode_fn}(r)\n\
-             \t}},\n\
              }}\n\n"
         );
     }
 
-    /// A generic class's codec composes its type arguments' codecs: fields
-    /// typed by a type parameter cross through `CodecFor` of the argument.
     fn generic_class_type_codec(&mut self, name: &Name, params: &[BaseName]) {
         self.lib_import();
         self.native_import();
@@ -1811,58 +1637,36 @@ impl<'a> NativeRenderer<'a> {
                 self.record_union_orders(&property.ty);
             }
         }
+        let fields = self.class_fields(name);
+        let field_count = fields.len();
         let mut encode = String::new();
         let mut decode = String::new();
-        let mut decode_any = String::new();
-        for (index, (baml, field, field_ty, pointer)) in
-            self.class_fields(name).into_iter().enumerate()
-        {
-            let place = Place {
-                root: SiteRoot::Field(slot, index),
-                path: Vec::new(),
-            };
+        for (baml, field, field_ty, pointer) in fields {
             let value = if pointer {
                 let _ = writeln!(
                     encode,
-                    "\t\tif v.{field} == nil {{\n\t\t\tw.Failf(\"required field {baml} of {} is nil\")\n\t\t\treturn\n\t\t}}",
+                    "\t\t\t\tif v.{field} == nil {{\n\t\t\t\t\tew.Failf(\"required field {baml} of {} is nil\")\n\t\t\t\t\treturn\n\t\t\t\t}}",
                     describe_name(name)
                 );
                 format!("*v.{field}")
             } else {
                 format!("v.{field}")
             };
-            encode.push_str(&self.encode_stmt(&field_ty, &owner, &value, "d", 2, Some(&place)));
-            let expr = self.decode_expr(&field_ty, &owner, &place, "d+1");
-            // In the self-describing form (tag 10), positions typed by a
-            // class parameter are self-describing (crate README, "Typed
-            // form"); the other fields are typed.
-            let any_expr = match &field_ty {
-                GoTy::TypeVar(_) => self.codec_decode_any(&field_ty, &owner, "d+1"),
-                GoTy::List(inner) if matches!(inner.as_ref(), GoTy::TypeVar(_)) => {
-                    let inner = self.go_type(inner, &owner);
-                    format!("{LIB}.DecodeListAny[{inner}](\u{1}r, d+1)")
-                }
-                GoTy::Optional(inner) if matches!(inner.as_ref(), GoTy::TypeVar(_)) => {
-                    let inner = self.go_type(inner, &owner);
-                    format!("{LIB}.DecodeOptionalAny[{inner}](\u{1}r, d+1)")
-                }
-                GoTy::Map { key, value } if matches!(value.as_ref(), GoTy::TypeVar(_)) => {
-                    let key = self.go_type(key, &owner);
-                    let value = self.go_type(value, &owner);
-                    format!("{LIB}.DecodeMapAny[{key}, {value}](\u{1}r, d+1)")
-                }
-                other if needs_codec(other) => self.codec_decode_any(other, &owner, "d+1"),
-                _ => expr.clone(),
-            };
-            for (out, expr) in [(&mut decode, expr), (&mut decode_any, any_expr)] {
-                if pointer {
-                    let _ = writeln!(
-                        out,
-                        "\t\t{{\n\t\t\tx := {expr}\n\t\t\tv.{field} = &x\n\t\t}}"
-                    );
-                } else {
-                    let _ = writeln!(out, "\t\tv.{field} = {expr}");
-                }
+            encode.push_str(
+                &self
+                    .encode_slot_stmt_inner(&field_ty, &owner, &value, "d+1", 4, true)
+                    .replace(WRITER, "ew"),
+            );
+            let expr = self
+                .decode_value_slot_expr_inner(&field_ty, &owner, "d+1", true)
+                .replace(READER, "fr");
+            if pointer {
+                let _ = writeln!(
+                    decode,
+                    "\t\t\t\t{{\n\t\t\t\t\tx := {expr}\n\t\t\t\t\tv.{field} = &x\n\t\t\t\t}}"
+                );
+            } else {
+                let _ = writeln!(decode, "\t\t\t\tv.{field} = {expr}");
             }
         }
         let _ = write!(
@@ -1870,71 +1674,27 @@ impl<'a> NativeRenderer<'a> {
             "// BAMLCodec is how a {go} crosses the native BAML library: its fields\n\
              // typed by a type parameter cross through the type argument's codec.\n\
              func ({receiver}) BAMLCodec() (*{LIB}.Codec[{go}], error) {{\n\
+             \ttyp := func(p *{LIB}.Program) (any, error) {{ return {LIB}.ClassType(p, {slot}{type_args}) }}\n\
              \treturn &{LIB}.Codec[{go}]{{\n\
-             \t\tType: func(p *{LIB}.Program) (any, error) {{ return {LIB}.ClassType(p, {slot}{type_args}) }},\n\
+             \t\tType: typ,\n\
              \t\tEncode: func(w *{LIB}.Writer, v {go}, d int) {{\n\
-             \t\t\tif !{LIB}.CheckDepth(w, d) {{\n\t\t\t\treturn\n\t\t\t}}\n{}\t\t}},\n\
-             \t\tDecode: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
-             \t\t\tif !r.Enter(d) {{\n\t\t\t\treturn v\n\t\t\t}}\n{}\t\t\treturn v\n\t\t}},\n\
-             \t\tEncodeAny: func(w *{LIB}.Writer, v {go}, d int) {{\n\
-             \t\t\tw.Failf(\"an instance of the generic class {} crosses the BAML library only where its type arguments are known\")\n\
+             \t\t\tif !{LIB}.CheckDepth(w, d) {{\n\t\t\t\treturn\n\t\t\t}}\n\
+             \t\t\t{LIB}.AllocGenericClassSlot(w, typ, {field_count}, func(ew *{LIB}.Writer) {{\n\
+             {encode}\t\t\t}})\n\
              \t\t}},\n\
-             \t\tDecodeAny: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
-             \t\t\tif r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !r.TypeID({slot}) {{\n\t\t\t\treturn v\n\t\t\t}}\n{}\t\t\treturn v\n\t\t}},\n\
+             \t\tDecode: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
+             \t\t\tif !r.Enter(d) {{\n\t\t\t\treturn v\n\t\t\t}}\n\
+             \t\t\t{LIB}.ReadInstanceSlots(r, {slot}, {field_count}, func(fr *{LIB}.Reader) {{\n\
+             {decode}\t\t\t}})\n\
+             \t\t\treturn v\n\
+             \t\t}},\n\
              \t}}, nil\n\
              }}\n\n",
-            indent_lines(&encode),
-            indent_lines(&decode),
-            describe_name(name),
-            indent_lines(&decode_any),
         );
-    }
-
-    /// The wire number of each member of a plain union (rule 9: its place
-    /// in the library's canonical order, from the shared
-    /// `UnionNamer::member_numbers`), fixed when the code is generated; or
-    /// `None` when the library carries two members alike (an enum and its
-    /// variant), where the place's table from `describe` still decides.
-    fn member_numbers(&self, members: &[GoTy]) -> Option<Vec<u32>> {
-        if alike_groups(members).len() != members.len() {
-            return None;
-        }
-        let key = GoUnionKey::from_members(members);
-        let source = self.projection.union_source(&key)?;
-        let namer = UnionNamer::new(self.pool);
-        let shape = namer.shape(&source);
-        let numbers = namer.member_numbers(&shape, None);
-        let by_member: HashMap<GoTy, u32> = shape
-            .members
-            .iter()
-            .zip(numbers)
-            .map(|(member, number)| (self.projection.project(&member.ty), number))
-            .collect();
-        if by_member.len() != members.len() {
-            return None;
-        }
-        members
-            .iter()
-            .map(|member| by_member.get(member).copied())
-            .collect()
-    }
-
-    /// The statements that name member `index` of a union written at
-    /// `site`: tag 16 and its wire number.
-    fn member_tag(site: usize, index: usize, numbers: Option<&[u32]>, tabs: &str) -> String {
-        match numbers {
-            Some(numbers) => format!(
-                "{tabs}\u{1}w.U8({LIB}.TagMember)\n{tabs}\u{1}w.U32({})\n",
-                numbers[index]
-            ),
-            None => format!("{tabs}\u{1}w.Member({NATIVE}.Program, {site}, {index})\n"),
-        }
     }
 
     // ------------------------------------------------------------ recursive aliases
 
-    /// A recursive alias's body, and whether the alias is a defined type
-    /// (its body is not a union: values convert to and from the body).
     fn alias_body(&self, name: &Name) -> (GoTy, bool) {
         let Symbol::TypeAlias(alias) = &self.pool[name] else {
             unreachable!("a recursive alias reference names an alias")
@@ -1948,9 +1708,6 @@ impl<'a> NativeRenderer<'a> {
         (body, !union_bodied)
     }
 
-    /// `ty` with each recursive alias replaced by its body, once: what
-    /// `describe` writes (a reference inside the body is `unknown`), for the
-    /// keys checked at load.
     fn expand_aliases(&self, ty: &GoTy, unrolling: &mut Vec<Name>) -> GoTy {
         match ty {
             GoTy::RecursiveAlias(name) if !unrolling.contains(name) => {
@@ -1993,11 +1750,7 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    /// The key of `ty` as the library describes it (recursive aliases
-    /// unrolled once).
-    fn described_key(&self, ty: &GoTy) -> String {
-        // A function type written in full: its parameters and result each
-        // as described.
+    pub(crate) fn described_key(&self, ty: &GoTy) -> String {
         if let GoTy::Function(key) = ty {
             let params = key
                 .required_params()
@@ -2014,10 +1767,6 @@ impl<'a> NativeRenderer<'a> {
         type_key(&self.expand_aliases(ty, &mut Vec::new()))
     }
 
-    /// The self-describing codec pair of recursive alias `name`
-    /// (`encodeRecListAny`, `decodeRecListAny`): a reference to the alias
-    /// inside its own body is `unknown` to the library, so it crosses
-    /// self-describing, through these, by name.
     fn alias_codec(&mut self, name: &Name) -> (String, String) {
         if let Some(pair) = self.alias_codecs.get(name) {
             return pair.clone();
@@ -2027,8 +1776,8 @@ impl<'a> NativeRenderer<'a> {
         let alias = GoTy::RecursiveAlias(name.clone());
         let alias_go = self.go_type(&alias, &owner);
         let base = unqualified(&alias_go);
-        let encoder = self.helper_name(&format!("encode{base}Any"));
-        let decoder = self.helper_name(&format!("decode{base}Any"));
+        let encoder = self.helper_name(&format!("encode{base}Slot"));
+        let decoder = self.helper_name(&format!("decode{base}Slot"));
         self.alias_codecs
             .insert(name.clone(), (encoder.clone(), decoder.clone()));
         let (body, defined) = self.alias_body(name);
@@ -2038,8 +1787,12 @@ impl<'a> NativeRenderer<'a> {
         } else {
             "v".to_string()
         };
-        let stmt = self.dyn_stmt(&body, &owner, &value, "d", 1, None);
-        let read = self.dyn_decode_expr(&body, &owner, "d+1", None);
+        let stmt = self
+            .encode_slot_stmt(&body, &owner, &value, "d+1", 1)
+            .replace(WRITER, "w");
+        let read = self
+            .decode_value_slot_expr(&body, &owner, "d+1")
+            .replace(READER, "r");
         let read = if defined {
             format!("{alias_go}({read})")
         } else {
@@ -2047,11 +1800,8 @@ impl<'a> NativeRenderer<'a> {
         };
         let _ = write!(
             self.helpers,
-            "// {encoder} writes a {base} self-describing (its references to itself are\n\
-             // unknown to the library).\n\
-             func {encoder}(w *{LIB}.Writer, v {alias_go}, d int) {{\n\
+            "func {encoder}(w *{LIB}.Writer, v {alias_go}, d int) {{\n\
              \tif !{LIB}.CheckDepth(w, d) {{\n\t\treturn\n\t}}\n{stmt}}}\n\n\
-             // {decoder} reads a self-describing {base}.\n\
              func {decoder}(r *{LIB}.Reader, d int) (v {alias_go}) {{\n\
              \tif !r.Enter(d) {{\n\t\treturn v\n\t}}\n\
              \treturn {read}\n\
@@ -2062,8 +1812,7 @@ impl<'a> NativeRenderer<'a> {
 
     // ------------------------------------------------------------ codecs found at run time
 
-    /// Records the member order, as written, of every union in `ty`.
-    fn record_union_orders(&mut self, ty: &Ty) {
+    pub(crate) fn record_union_orders(&mut self, ty: &Ty) {
         match ty {
             Ty::Union(members) => {
                 if let GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } =
@@ -2106,8 +1855,6 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    /// The arms of a union with a type-parameter arm, as `ArmOf` values,
-    /// and whether it is nullable.
     fn union_arms(&mut self, ty: &GoTy, owner: &BaseName) -> (bool, String) {
         let (key, mut nullable) = match ty {
             GoTy::DynamicUnion { key, nullable } => (key, *nullable),
@@ -2115,8 +1862,6 @@ impl<'a> NativeRenderer<'a> {
             _ => unreachable!("union arms of a union"),
         };
         let mut arms = Vec::new();
-        // In the order written: the library numbers the members of each
-        // instantiation in that order (see `UnionOf`).
         let members = match self.union_orders.get(key) {
             Some(order) if order.len() == key.members().len() => order.clone(),
             _ => key.members().to_vec(),
@@ -2138,8 +1883,6 @@ impl<'a> NativeRenderer<'a> {
         (nullable, arms.join(", "))
     }
 
-    /// Statements that write `value`, whose type needs a codec found at run
-    /// time ([`needs_codec`]), in the typed form.
     fn codec_encode(
         &mut self,
         ty: &GoTy,
@@ -2166,32 +1909,6 @@ impl<'a> NativeRenderer<'a> {
         format!("{tabs}{call}\n")
     }
 
-    /// The self-describing counterpart of [`Self::codec_encode`].
-    fn codec_encode_any(
-        &mut self,
-        ty: &GoTy,
-        owner: &BaseName,
-        value: &str,
-        depth: &str,
-        indent: usize,
-    ) -> String {
-        self.lib_import();
-        let tabs = "\t".repeat(indent);
-        let call = match ty {
-            GoTy::DynamicUnion { .. } => {
-                self.native_import();
-                let (nullable, arms) = self.union_arms(ty, owner);
-                format!(
-                    "{LIB}.EncodeUnionAny(\u{1}w, {NATIVE}.Program, {value}, {depth}, {nullable}, {arms})"
-                )
-            }
-            _ => format!("{LIB}.EncodeAny(\u{1}w, {value}, {depth})"),
-        };
-        format!("{tabs}{call}\n")
-    }
-
-    /// An expression that reads a value whose type needs a codec found at
-    /// run time, in the typed form.
     fn codec_decode(&mut self, ty: &GoTy, owner: &BaseName, depth: &str) -> String {
         self.lib_import();
         match ty {
@@ -2220,113 +1937,96 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    /// The self-describing counterpart of [`Self::codec_decode`].
-    fn codec_decode_any(&mut self, ty: &GoTy, owner: &BaseName, depth: &str) -> String {
-        self.lib_import();
-        if matches!(ty, GoTy::DynamicUnion { .. }) {
-            return format!("\u{1}r.Any({depth})");
-        }
-        let go = self.go_type(ty, owner);
-        format!("{LIB}.DecodeAny[{go}](\u{1}r, {depth})")
-    }
+    // ------------------------------------------------------------ ONE flat-slot value encoder
 
-    // ------------------------------------------------------------ encoding
-
-    /// Statements that write `value` (of type `ty`) in the typed form. With
-    /// a `place`, unions name their member with tag 16 (an encode site);
-    /// without one (inside a value written for `Writer.Any`), they are
-    /// self-describing and the library picks the member.
-    fn encode_stmt(
+    /// Emits statements writing plain Go value `value` as ONE Format v7 flat slot.
+    pub(crate) fn encode_slot_stmt(
         &mut self,
         ty: &GoTy,
         owner: &BaseName,
         value: &str,
         depth: &str,
         indent: usize,
-        place: Option<&Place>,
+    ) -> String {
+        self.encode_slot_stmt_inner(ty, owner, value, depth, indent, false)
+    }
+
+    /// Like `encode_slot_stmt`, for a field of a Go struct (where function-typed
+    /// fields hold `baml_go.ReturnedFunction[...]` instead of a raw callback).
+    pub(crate) fn encode_slot_stmt_field(
+        &mut self,
+        ty: &GoTy,
+        owner: &BaseName,
+        value: &str,
+        depth: &str,
+        indent: usize,
+    ) -> String {
+        self.encode_slot_stmt_inner(ty, owner, value, depth, indent, true)
+    }
+
+    fn encode_slot_stmt_inner(
+        &mut self,
+        ty: &GoTy,
+        owner: &BaseName,
+        value: &str,
+        depth: &str,
+        indent: usize,
+        in_field: bool,
     ) -> String {
         if needs_codec(ty) {
             return self.codec_encode(ty, owner, value, depth, indent);
         }
         if let GoTy::RecursiveAlias(name) = ty {
-            // At a typed position the library describes the body unrolled
-            // once; a reference inside it is self-describing.
-            if self.alias_unroll.contains(name) {
-                let (encoder, _) = self.alias_codec(name);
-                return format!(
-                    "{}{encoder}(\u{1}w, {value}, {depth})\n",
-                    "\t".repeat(indent)
-                );
-            }
-            let (body, defined) = self.alias_body(name);
-            let value = if defined {
-                format!("{}({value})", self.go_type(&body, owner))
-            } else {
-                value.to_string()
-            };
-            self.alias_unroll.push(name.clone());
-            let stmt = self.encode_stmt(&body, owner, &value, depth, indent, place);
-            self.alias_unroll.pop();
-            return stmt;
+            let (encoder, _) = self.alias_codec(name);
+            return format!(
+                "{}{encoder}(\u{1}w, {value}, {depth})\n",
+                "\t".repeat(indent)
+            );
         }
         let tabs = "\t".repeat(indent);
         let line = |text: String| format!("{tabs}{text}\n");
         match ty {
-            GoTy::String => line(format!("\u{1}w.String({value})")),
-            GoTy::Int => line(format!("\u{1}w.I64({value})")),
-            GoTy::Float => line(format!("\u{1}w.F64({value})")),
-            GoTy::Bool => line(format!("\u{1}w.Bool({value})")),
-            GoTy::Uint8Array => line(format!("\u{1}w.Bytes({value})")),
-            GoTy::Bigint => line(format!("\u{1}w.Bigint({value})")),
-            // A bigint literal crosses as a bigint; any other value is an
-            // error, as for the other literals.
-            GoTy::Literal(GoLiteral::Bigint(_)) => {
-                let literal = self.literal_value(ty);
-                format!(
-                    "{tabs}if {value} == nil || {value}.Cmp({literal}) != 0 {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}}\n{tabs}\u{1}w.Bigint({value})\n"
-                )
-            }
-            GoTy::Null => String::new(),
-            // A literal takes no bytes; a different Go value is an error, not
-            // the literal.
-            GoTy::Literal(_) => {
-                let literal = self.literal_value(ty);
-                format!(
-                    "{tabs}if {value} != {literal} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}}\n"
-                )
-            }
-            // `json` and a nullable dynamic union are written as an optional
-            // around a self-describing value (unions cross flat: one presence
-            // byte for the whole nullable union).
-            GoTy::DynamicUnion {
-                nullable: true,
-                key,
-            } if place.is_some() && !collapses(key.members()) => {
-                // One presence byte, then the member named (tag 16).
-                let encoder = self.dyn_union_encoder(key, owner, place.expect("place"));
-                format!(
-                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{tabs}\t{encoder}(\u{1}w, {value}, {depth})\n{tabs}}}\n"
-                )
-            }
-            GoTy::Json | GoTy::DynamicUnion { nullable: true, .. } => {
-                self.native_import();
-                if let GoTy::DynamicUnion { key, .. } = ty {
-                    self.register_members(key.members(), owner);
+            GoTy::String => line(format!("\u{1}w.WriteSlotString({value})")),
+            GoTy::Int => line(format!("\u{1}w.WriteSlotInt({value})")),
+            GoTy::Float => line(format!("\u{1}w.WriteSlotFloat({value})")),
+            GoTy::Bool => line(format!("\u{1}w.WriteSlotBool({value})")),
+            GoTy::Uint8Array => line(format!("\u{1}w.WriteSlotBytes({value})")),
+            GoTy::Bigint => line(format!("\u{1}w.WriteSlotBigInt({value})")),
+            GoTy::Null => line("\u{1}w.WriteSlotNull()".to_string()),
+            GoTy::Literal(lit) => match lit {
+                GoLiteral::Bigint(_) => {
+                    let literal = self.literal_value(ty);
+                    format!(
+                        "{tabs}if {value} == nil || {value}.Cmp({literal}) != 0 {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}} else {{\n{tabs}\t\u{1}w.WriteSlotBigInt({value})\n{tabs}}}\n"
+                    )
                 }
-                // A `json` value refuses NaN and infinities, as today.
-                let write = if matches!(ty, GoTy::Json) {
-                    "JSON"
-                } else {
-                    "Any"
-                };
-                format!(
-                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{tabs}\t\u{1}w.{write}({NATIVE}.Program, {value}, {depth})\n{tabs}}}\n"
-                )
+                GoLiteral::String(_) => {
+                    let literal = self.literal_value(ty);
+                    format!(
+                        "{tabs}if {value} != {literal} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}} else {{\n{tabs}\t\u{1}w.WriteSlotString({value})\n{tabs}}}\n"
+                    )
+                }
+                GoLiteral::Int(i) => format!(
+                    "{tabs}if {value} != int64({i}) {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %d\", {value}, int64({i}))\n{tabs}}} else {{\n{tabs}\t\u{1}w.WriteSlotInt({value})\n{tabs}}}\n"
+                ),
+                GoLiteral::Bool(_) => {
+                    let literal = self.literal_value(ty);
+                    format!(
+                        "{tabs}if {value} != {literal} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}} else {{\n{tabs}\t\u{1}w.WriteSlotBool({value})\n{tabs}}}\n"
+                    )
+                }
+                GoLiteral::Float(_) => {
+                    let literal = self.literal_value(ty);
+                    format!(
+                        "{tabs}if {value} != {literal} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the literal %v\", {value}, {literal})\n{tabs}}} else {{\n{tabs}\t\u{1}w.WriteSlotFloat({value})\n{tabs}}}\n"
+                    )
+                }
+            },
+            GoTy::Json => {
+                self.native_import();
+                line(format!("\u{1}w.JSON({NATIVE}.Program, {value}, {depth})"))
             }
-            GoTy::DynamicUnion { key, .. } if collapses(key.members()) => {
-                // The library writes the union as the one type its members
-                // carry as (see `collapses`): the typed form of that type,
-                // once the value is one of the members.
+            GoTy::DynamicUnion { key, nullable } if collapses(key.members()) => {
                 let members = key.members();
                 let general = erased(&members[0]);
                 let go = self.go_type(&general, owner);
@@ -2347,281 +2047,184 @@ impl<'a> NativeRenderer<'a> {
                         checks.join(" || ")
                     )
                 };
-                let stmt = self.encode_stmt(&general, owner, "_bamlU_", depth, indent + 1, None);
-                format!(
+                let stmt = self.encode_slot_stmt(&general, owner, "_bamlU_", depth, indent + 1);
+                let non_nil = format!(
                     "{tabs}if _bamlU_, ok := {value}.({go}); ok {{\n{check}{stmt}{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"a Go %T is not a {}\", {value})\n{tabs}}}\n",
                     go.replace('"', "")
-                )
+                );
+                if *nullable {
+                    format!(
+                        "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.WriteSlotNull()\n{tabs}}} else {{\n{}{tabs}}}\n",
+                        indent_lines(&non_nil)
+                    )
+                } else {
+                    non_nil
+                }
             }
-            GoTy::DynamicUnion { key, .. } if place.is_some() => {
-                let encoder = self.dyn_union_encoder(key, owner, place.expect("place"));
-                line(format!("{encoder}(\u{1}w, {value}, {depth})"))
-            }
-            GoTy::DynamicUnion { key, .. } => {
+            GoTy::DynamicUnion { key, nullable } => {
                 self.native_import();
                 self.register_members(key.members(), owner);
-                line(format!("\u{1}w.Any({NATIVE}.Program, {value}, {depth})"))
+                if *nullable {
+                    line(format!("\u{1}w.Any({NATIVE}.Program, {value}, {depth})"))
+                } else {
+                    format!(
+                        "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.FailMismatch(\"null is not a member of the union\")\n{tabs}}} else {{\n{tabs}\t\u{1}w.Any({NATIVE}.Program, {value}, {depth})\n{tabs}}}\n"
+                    )
+                }
             }
             GoTy::Enum(name) => {
+                self.native_import();
+                let slot = self.type_slot(name);
                 let (index_fn, _) = self.enum_codec(name);
-                line(format!("\u{1}w.U32({index_fn}(\u{1}w, {value}))"))
+                line(format!(
+                    "\u{1}w.WriteSlotEnum({NATIVE}.Program.TypeID({slot}), {index_fn}(\u{1}w, {value}))"
+                ))
             }
-            // A variant crosses as its enum; another variant is an error, as
-            // for literals.
             GoTy::EnumVariant(name, variant) => {
+                self.native_import();
+                let slot = self.type_slot(name);
                 let (index_fn, _) = self.enum_codec(name);
                 let constant = self.variant_ident(name, variant);
                 format!(
-                    "{tabs}if {value} != {constant} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the enum variant %v\", {value}, {constant})\n{tabs}}}\n{tabs}\u{1}w.U32({index_fn}(\u{1}w, {value}))\n"
+                    "{tabs}if {value} != {constant} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the enum variant %v\", {value}, {constant})\n{tabs}}}\n{tabs}\u{1}w.WriteSlotEnum({NATIVE}.Program.TypeID({slot}), {index_fn}(\u{1}w, {value}))\n"
                 )
             }
             GoTy::Class(name, _) => {
                 let encoder = self.class_encoder(name);
                 line(format!("{encoder}(\u{1}w, {value}, {depth}+1)"))
             }
-            GoTy::TypedUnion(_) if place.is_some() => {
-                // The member is named (tag 16, the library's index at this
-                // site), then its value in the typed form.
-                let encoder = self.union_encoder(ty, owner, place.expect("place"), false);
-                line(format!("{encoder}(\u{1}w, {value}, {depth})"))
-            }
-            GoTy::TypedUnion(union) if collapses(union.members()) => {
-                // The library writes the union as the one type its members
-                // carry as (an enum and its variants): the typed form of the
-                // arm's value.
-                let encoder = self.collapsed_union_encoder(ty, owner);
-                line(format!("{encoder}(\u{1}w, {value}, {depth})"))
-            }
             GoTy::TypedUnion(_) => {
-                // Without a site, a union is written self-describing.
-                let encoder = self.dyn_encoder(ty, owner);
+                let encoder = self.typed_union_encoder(ty, owner);
                 line(format!("{encoder}(\u{1}w, {value}, {depth})"))
             }
             GoTy::HostValue => {
                 self.runtime_import();
                 format!(
-                    "{tabs}if {value} == (baml_go.HostValue{{}}) {{\n{tabs}\t\u{1}w.Failf(\"uninitialized BAML host value\")\n{tabs}}} else {{\n{tabs}\t\u{1}w.HostValue({value}, {value})\n{tabs}}}\n"
+                    "{tabs}if {value} == (baml_go.HostValue{{}}) {{\n{tabs}\t\u{1}w.Failf(\"uninitialized BAML host value\")\n{tabs}}} else {{\n{tabs}\t\u{1}w.WriteSlotHostValue({value}, {value})\n{tabs}}}\n"
                 )
             }
-            // An opaque instance: the handle the library issued for it.
             GoTy::Opaque(..) => {
                 let owner_fn = self.opaque_owner_fn();
-                line(format!("\u{1}w.Handle({owner_fn}({value}.BAMLInput()))"))
+                line(format!(
+                    "\u{1}w.WriteSlotHandle({owner_fn}({value}.BAMLInput()))"
+                ))
             }
-            // A class's function-typed field holds a `baml_go.ReturnedFunction`:
-            // one the library returned goes back as its handle, one Go made
-            // as a host function.
-            GoTy::Function(key) if place.is_some_and(is_field_function) => {
-                let place = place.expect("a field's place");
-                let factory = self.host_fn_factory_returned(key, owner, place);
+            GoTy::Future { .. } => {
+                format!(
+                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.WriteSlotHandle(_h.Handle())\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.WriteSlotHandle(_h)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML FutureRef handle\")\n{tabs}}}\n"
+                )
+            }
+            GoTy::Function(key) if in_field => {
+                let factory = self.host_fn_factory_returned(key, owner);
                 self.native_import();
-                let tabs = "\t".repeat(indent);
+                self.runtime_import();
                 format!(
                     "{tabs}if h, ok := baml_go.NativeFunctionOwner({value}.BAMLFunction()); ok {{\n\
-                     {tabs}\t\u{1}w.FuncHandle(h.(*{LIB}.Handle))\n\
+                     {tabs}\t\u{1}w.WriteSlotHandle(h.(*{LIB}.Handle))\n\
                      {tabs}}} else {{\n\
-                     {tabs}\t\u{1}w.HostFn({NATIVE}.Program, {factory}({value}))\n\
+                     {tabs}\t\u{1}w.WriteSlotHostFn({NATIVE}.Program, {factory}({value}))\n\
                      {tabs}}}\n"
                 )
             }
-            GoTy::Function(key) => match place {
-                Some(place) => {
-                    let factory = self.host_fn_factory(key, owner, place);
-                    self.native_import();
-                    line(format!(
-                        "\u{1}w.HostFn({NATIVE}.Program, {factory}({value}))"
-                    ))
-                }
-                None => line("\u{1}w.Failf(\"a function cannot be sent here\")".to_string()),
-            },
+            GoTy::Function(key) => {
+                let factory = self.host_fn_factory(key, owner);
+                self.native_import();
+                line(format!(
+                    "\u{1}w.WriteSlotHostFn({NATIVE}.Program, {factory}({value}))"
+                ))
+            }
             GoTy::Optional(inner) => {
-                let inner_place = match inner.as_ref() {
-                    GoTy::TypedUnion(_) => place.cloned(),
-                    _ => place.map(|place| place.step("o")),
-                };
-                if matches!(inner.as_ref(), GoTy::Bigint) {
-                    format!(
-                        "{tabs}\u{1}w.Present({value} != nil)\n{tabs}if {value} != nil {{\n{tabs}\t\u{1}w.Bigint({value})\n{tabs}}}\n"
-                    )
+                let deref = if matches!(inner.as_ref(), GoTy::Bigint) {
+                    value.to_string()
                 } else {
-                    // The library counts the optional as a level.
-                    let inner_stmt = self.encode_stmt(
-                        inner,
-                        owner,
-                        &format!("(*{value})"),
-                        &format!("{depth}+1"),
-                        indent + 1,
-                        inner_place.as_ref(),
-                    );
-                    format!(
-                        "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{inner_stmt}{tabs}}}\n"
-                    )
-                }
+                    format!("(*{value})")
+                };
+                let inner_stmt = self.encode_slot_stmt_inner(
+                    inner,
+                    owner,
+                    &deref,
+                    &format!("{depth}+1"),
+                    indent + 1,
+                    in_field,
+                );
+                format!(
+                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.WriteSlotNull()\n{tabs}}} else {{\n{inner_stmt}{tabs}}}\n"
+                )
             }
             GoTy::List(_) | GoTy::Map { .. } | GoTy::Tuple(_) => {
-                let encoder = self.container_encoder(ty, owner, place);
+                let encoder = self.container_encoder(ty, owner);
                 line(format!("{encoder}(\u{1}w, {value}, {depth})"))
             }
             _ => line("\u{1}w.Failf(\"unsupported value\")".to_string()),
         }
     }
 
-    fn container_encoder(&mut self, ty: &GoTy, owner: &BaseName, place: Option<&Place>) -> String {
-        // Unions inside are encode sites of their own place: such an
-        // encoder is not shared.
-        let reusable = place.is_none() || !contains_encode_site(ty);
+    fn container_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
-        if reusable && let Some(encoder) = self.encoders.get(&key) {
+        if let Some(encoder) = self.encoders.get(&key) {
             return encoder.clone();
         }
         self.lib_import();
-        // A shared encoder is named by its type; one of a site's own by the
-        // site.
-        let base = match (reusable, place) {
-            (false, Some(place)) => format!("encode{}", self.place_name(place)),
-            _ => format!("encode{}", self.ty_name(ty, owner)),
-        };
+        let base = format!("encode{}", self.ty_name(ty, owner));
         let function = self.helper_name(&base);
-        if reusable {
-            self.encoders.insert(key, function.clone());
-        }
-        let place = if reusable { None } else { place };
+        self.encoders.insert(key, function.clone());
         let go = self.go_type(ty, owner);
-        let mut out = format!("func {function}(w *{LIB}.Writer, v {go}, d int) {{\n");
+        let tj = self.type_json_expr(ty, owner);
+        let mut out = format!(
+            "func {function}(w *{LIB}.Writer, v {go}, d int) {{\n\tif !{LIB}.CheckDepth(w, d) {{\n\t\treturn\n\t}}\n"
+        );
         match ty {
-            // Elements that take no bytes (null, literals) need no loop.
             GoTy::List(inner) => {
-                out.push_str("\t\u{1}w.Len(len(v))\n");
-                let item = self.encode_stmt(
-                    inner,
-                    owner,
-                    "e",
-                    "d+1",
-                    2,
-                    place.map(|p| p.step("l")).as_ref(),
+                let item = self
+                    .encode_slot_stmt(inner, owner, "e", "d+1", 3)
+                    .replace(WRITER, "ew");
+                let _ = write!(
+                    out,
+                    "\tw.AllocTypedSlot({tj}, len(v), func(ew *{LIB}.Writer) {{\n\t\tfor _, e := range v {{\n{item}\t\t}}\n\t}})\n"
                 );
-                if !item.is_empty() {
-                    let _ = write!(out, "\tfor _, e := range v {{\n{item}\t}}\n");
-                }
             }
             GoTy::Map { key, value } => {
-                out.push_str("\t\u{1}w.Len(len(v))\n");
-                let key_stmt = self.encode_stmt(
-                    key,
-                    owner,
-                    "k",
-                    "d+1",
-                    2,
-                    place.map(|p| p.step("k")).as_ref(),
+                let k_stmt = self
+                    .encode_slot_stmt(key, owner, "k", "d+1", 3)
+                    .replace(WRITER, "ew");
+                let v_stmt = self
+                    .encode_slot_stmt(value, owner, "e", "d+1", 3)
+                    .replace(WRITER, "ew");
+                let _ = write!(
+                    out,
+                    "\tw.AllocTypedSlot({tj}, len(v), func(ew *{LIB}.Writer) {{\n\t\tfor k, e := range v {{\n{k_stmt}{v_stmt}\t\t}}\n\t}})\n"
                 );
-                let item = self.encode_stmt(
-                    value,
-                    owner,
-                    "e",
-                    "d+1",
-                    2,
-                    place.map(|p| p.step("v")).as_ref(),
-                );
-                let header = match (key_stmt.is_empty(), item.is_empty()) {
-                    (true, true) => None,
-                    (false, true) => Some("for k := range v"),
-                    (true, false) => Some("for _, e := range v"),
-                    (false, false) => Some("for k, e := range v"),
-                };
-                if let Some(header) = header {
-                    let _ = write!(out, "\t{header} {{\n{key_stmt}{item}\t}}\n");
-                }
             }
             GoTy::Tuple(tuple) => {
+                let count = tuple.slots().len();
+                let mut body = String::new();
                 for (index, slot) in tuple.slots().iter().enumerate() {
-                    out.push_str(&self.encode_stmt(
-                        slot,
-                        owner,
-                        &format!("v.Item{index}"),
-                        "d+1",
-                        1,
-                        place.map(|p| p.step(format!("t{index}"))).as_ref(),
-                    ));
+                    body.push_str(
+                        &self
+                            .encode_slot_stmt(slot, owner, &format!("v.Item{index}"), "d+1", 2)
+                            .replace(WRITER, "ew"),
+                    );
                 }
+                let _ = write!(
+                    out,
+                    "\tw.AllocTypedSlot({tj}, {count}, func(ew *{LIB}.Writer) {{\n{body}\t}})\n"
+                );
             }
             _ => unreachable!(),
         }
         out.push_str("}\n\n");
         self.helpers.push_str(&out);
-        function
-    }
-
-    /// A function that writes a value of `ty` in the self-describing form.
-    fn dyn_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
-        let key = (ty.clone(), owner.clone());
-        if let Some(encoder) = self.dyn_encoders.get(&key) {
-            return encoder.clone();
-        }
-        self.lib_import();
-        let base = format!("encode{}Any", self.ty_name(ty, owner));
-        let function = self.helper_name(&base);
-        self.dyn_encoders.insert(key, function.clone());
-        let go = self.go_type(ty, owner);
-        let mut out = format!("func {function}(w *{LIB}.Writer, v {go}, d int) {{\n");
-        if let GoTy::TypedUnion(union) = ty {
-            self.use_owner_package(owner);
-            let names: &'a GoNames = self.names;
-            let union_names = names.union(owner, union);
-            let mut clauses = String::new();
-            let mut uses_value = false;
-            for member in union.members() {
-                let wrapper = union_names
-                    .arm(member)
-                    .wrapper()
-                    .identifier(&self.current_go)
-                    .to_string();
-                let _ = writeln!(clauses, "\tcase {wrapper}:");
-                if matches!(member, GoTy::Literal(_)) {
-                    // A literal arm carries no Go value: write the literal.
-                    let literal = self.literal_value(member);
-                    let stmt = self.dyn_stmt(member, owner, &literal, "d", 2, None);
-                    clauses.push_str(&stmt);
-                } else {
-                    uses_value = true;
-                    let stmt = self.dyn_stmt(member, owner, "a.Value", "d", 2, None);
-                    clauses.push_str(&stmt);
-                }
-            }
-            if uses_value {
-                out.push_str("\tswitch a := v.Variant().(type) {\n");
-            } else {
-                out.push_str("\tswitch v.Variant().(type) {\n");
-            }
-            out.push_str(&clauses);
-            let _ = writeln!(
-                out,
-                "\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
-                go.rsplit('.').next().unwrap_or(&go)
-            );
+        if matches!(ty, GoTy::Tuple(tuple) if tuple.is_named()) {
             self.native_import();
             let _ = writeln!(
                 self.registrations,
-                "\t{NATIVE}.Program.RegisterEncoder({go}{{}}, func(w *{LIB}.Writer, v any, d int) {{ {function}(\u{1}w, v.({go}), d) }})"
+                "\t{NATIVE}.Program.RegisterEncoder({go}{{}}, func(w *{LIB}.Writer, v any, d int) {{ {function}(w, v.({go}), d) }})"
             );
-        } else {
-            out.push_str(&self.dyn_stmt(ty, owner, "v", "d", 1, None));
-            out.push_str("}\n\n");
-            if matches!(ty, GoTy::Tuple(tuple) if tuple.is_named()) {
-                // A tuple struct inside `any` (a dynamic union's member).
-                self.native_import();
-                let _ = writeln!(
-                    self.registrations,
-                    "\t{NATIVE}.Program.RegisterEncoder({go}{{}}, func(w *{LIB}.Writer, v any, d int) {{ {function}(w, v.({go}), d) }})"
-                );
-            }
         }
-        self.helpers.push_str(&out);
         function
     }
 
-    /// Writes a union the library carries as one type (an enum and its
-    /// variants) in that type's typed form.
-    fn collapsed_union_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    fn typed_union_encoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(encoder) = self.encoders.get(&key) {
             return encoder.clone();
@@ -2631,7 +2234,7 @@ impl<'a> NativeRenderer<'a> {
         };
         self.lib_import();
         self.use_owner_package(owner);
-        let base = format!("encode{}Collapsed", self.ty_name(ty, owner));
+        let base = format!("encode{}", self.ty_name(ty, owner));
         let function = self.helper_name(&base);
         self.encoders.insert(key, function.clone());
         let go = self.go_type(ty, owner);
@@ -2645,14 +2248,14 @@ impl<'a> NativeRenderer<'a> {
                 .wrapper()
                 .identifier(&self.current_go)
                 .to_string();
-            // A literal arm writes its literal; any other arm its value in
-            // the member's own typed form, which checks variants.
             let stmt = if matches!(member, GoTy::Literal(_)) {
                 let literal = self.literal_value(member);
-                self.encode_stmt(&erased(member), owner, &literal, "d", 2, None)
+                self.encode_slot_stmt(member, owner, &literal, "d+1", 2)
+                    .replace(WRITER, "w")
             } else {
                 uses_value = true;
-                self.encode_stmt(member, owner, "a.Value", "d", 2, None)
+                self.encode_slot_stmt(member, owner, "a.Value", "d+1", 2)
+                    .replace(WRITER, "w")
             };
             let _ = write!(clauses, "\tcase {wrapper}:\n{stmt}");
         }
@@ -2663,15 +2266,48 @@ impl<'a> NativeRenderer<'a> {
         };
         let _ = writeln!(
             self.helpers,
-            "func {function}(w *{LIB}.Writer, v {go}, d int) {{\n\t{switch} {{\n{clauses}\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
+            "func {function}(w *{LIB}.Writer, v {go}, d int) {{\n\t{switch} {{\n{clauses}\tdefault:\n\t\tw.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
             go.rsplit('.').next().unwrap_or(&go)
+        );
+        self.native_import();
+        let _ = writeln!(
+            self.registrations,
+            "\t{NATIVE}.Program.RegisterEncoder({go}{{}}, func(w *{LIB}.Writer, v any, d int) {{ {function}(w, v.({go}), d) }})"
         );
         function
     }
 
-    /// `opaqueOwner(input)`: the handle an opaque wrapper holds
-    /// (nil for one the library did not issue, which the writer refuses).
-    fn opaque_owner_fn(&mut self) -> String {
+    fn register_members(&mut self, members: &[GoTy], owner: &BaseName) {
+        for member in members {
+            match member {
+                GoTy::Class(name, arguments) if arguments.is_empty() => {
+                    self.class_encoder(name);
+                    self.class_decoder(name);
+                }
+                GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+                    self.enum_codec(name);
+                }
+                GoTy::TypedUnion(_) => {
+                    self.typed_union_encoder(member, owner);
+                }
+                GoTy::List(inner) | GoTy::Optional(inner) => {
+                    self.register_members(std::slice::from_ref(inner.as_ref()), owner);
+                }
+                GoTy::Map { key, value } => {
+                    self.register_members(&[key.as_ref().clone(), value.as_ref().clone()], owner);
+                }
+                GoTy::Tuple(tuple) => {
+                    self.register_members(tuple.slots(), owner);
+                    if tuple.is_named() {
+                        self.container_encoder(member, owner);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn opaque_owner_fn(&mut self) -> String {
         let function = "opaqueOwner".to_string();
         if !self.helpers.contains("func opaqueOwner(") {
             self.lib_import();
@@ -2684,9 +2320,8 @@ impl<'a> NativeRenderer<'a> {
         function
     }
 
-    /// A function that reads a handle (typed form: a u64) as the generated
-    /// wrapper of opaque class `ty`, which owns it from then on.
-    fn opaque_decoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    /// Reads `SlotRefHandle(HandleKindObject, slot)` into the generated opaque wrapper.
+    pub(crate) fn opaque_decoder(&mut self, ty: &GoTy, owner: &BaseName, slot: usize) -> String {
         let key = (ty.clone(), owner.clone());
         if let Some(function) = self.decoders.get(&key) {
             return function.clone();
@@ -2699,13 +2334,11 @@ impl<'a> NativeRenderer<'a> {
         let go = self.go_type(ty, owner);
         let _ = writeln!(
             self.helpers,
-            "func {function}(r *{LIB}.Reader) (v {go}) {{\n\th := r.Handle()\n\tif h == nil {{\n\t\treturn v\n\t}}\n\tx, err := v.BAMLDecode(baml_go.NativeOpaqueValue(h))\n\tif err != nil {{\n\t\tr.Fail(err)\n\t\treturn v\n\t}}\n\tv, _ = x.({go})\n\treturn v\n}}\n"
+            "func {function}(r *{LIB}.Reader) (v {go}) {{\n\th := r.ReadSlotRefHandle({LIB}.HandleKindObject, {slot})\n\tif h == nil {{\n\t\treturn v\n\t}}\n\tx, err := v.BAMLDecode(baml_go.NativeOpaqueValue(h))\n\tif err != nil {{\n\t\tr.Fail(err)\n\t\treturn v\n\t}}\n\tv, _ = x.({go})\n\treturn v\n}}\n"
         );
         function
     }
 
-    /// A function that reads a host value (tag 17 and its token) as the
-    /// `baml_go.HostValue` Go sent.
     fn host_value_decoder(&mut self) -> String {
         let function = "decodeHostValue".to_string();
         if !self.helpers.contains("func decodeHostValue(") {
@@ -2713,230 +2346,14 @@ impl<'a> NativeRenderer<'a> {
             self.runtime_import();
             let _ = writeln!(
                 self.helpers,
-                "func {function}(r *{LIB}.Reader) baml_go.HostValue {{\n\tv, _ := r.HostValue().(baml_go.HostValue)\n\treturn v\n}}\n"
+                "func {function}(r *{LIB}.Reader) baml_go.HostValue {{\n\tv, _ := r.ReadSlotHostValue().(baml_go.HostValue)\n\treturn v\n}}\n"
             );
         }
         function
     }
 
-    /// A function that writes a typed union at encode site `place`: tag 16
-    /// and the library's index of the arm (resolved from `describe` at
-    /// load), then the arm's value in its typed form. Where the library
-    /// carries the union as one type (an enum and its variants), the value
-    /// is written in that type's own form instead (typed, or with `dyn`
-    /// self-describing).
-    fn union_encoder(
-        &mut self,
-        ty: &GoTy,
-        owner: &BaseName,
-        place: &Place,
-        dyn_form: bool,
-    ) -> String {
-        let GoTy::TypedUnion(union) = ty else {
-            unreachable!()
-        };
-        self.lib_import();
-        self.native_import();
-        self.use_owner_package(owner);
-        let members = union.members().to_vec();
-        let numbers = self.member_numbers(&members);
-        let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
-        let child = Place {
-            root: SiteRoot::Site(site),
-            path: Vec::new(),
-        };
-        let base = format!("encode{}", self.place_name(place));
-        let function = self.helper_name(&base);
-        let go = self.go_type(ty, owner);
-        let names: &'a GoNames = self.names;
-        let union_names = names.union(owner, union);
-        let wrappers = members
-            .iter()
-            .map(|member| {
-                union_names
-                    .arm(member)
-                    .wrapper()
-                    .identifier(&self.current_go)
-                    .to_string()
-            })
-            .collect::<Vec<_>>();
-        let mut out = format!("func {function}(w *{LIB}.Writer, v {go}, d int) {{\n");
-        if collapses(&members) {
-            // The library carries the whole union as one type.
-            let mut clauses = String::new();
-            let mut uses_value = false;
-            for (index, member) in members.iter().enumerate() {
-                let stmt = if matches!(member, GoTy::Literal(_)) {
-                    let literal = self.literal_value(member);
-                    if dyn_form {
-                        self.dyn_stmt(member, owner, &literal, "d", 3, None)
-                    } else {
-                        self.encode_stmt(&erased(member), owner, &literal, "d", 3, None)
-                    }
-                } else {
-                    uses_value = true;
-                    if dyn_form {
-                        self.dyn_stmt(member, owner, "a.Value", "d", 3, None)
-                    } else {
-                        self.encode_stmt(member, owner, "a.Value", "d", 3, None)
-                    }
-                };
-                let _ = write!(clauses, "\t\tcase {}:\n{stmt}", wrappers[index]);
-            }
-            let switch = if uses_value {
-                "switch a := v.Variant().(type)"
-            } else {
-                "switch v.Variant().(type)"
-            };
-            let _ = write!(
-                out,
-                "\tif \u{1}w.SiteCollapsed({NATIVE}.Program, {site}) {{\n\t\t{switch} {{\n{clauses}\t\tdefault:\n\t\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t\t}}\n\t\treturn\n\t}}\n",
-                go.rsplit('.').next().unwrap_or(&go)
-            );
-        }
-        let mut clauses = String::new();
-        let mut uses_value = false;
-        for (index, member) in members.iter().enumerate() {
-            let arm_place = child.step(format!("m{index}"));
-            let stmt = match member {
-                GoTy::Literal(GoLiteral::Bigint(_)) => {
-                    let literal = self.literal_value(member);
-                    format!("\t\t\u{1}w.Bigint({literal})\n")
-                }
-                GoTy::Literal(_) | GoTy::Null => String::new(),
-                _ => {
-                    uses_value = true;
-                    self.encode_stmt(member, owner, "a.Value", "d+1", 2, Some(&arm_place))
-                }
-            };
-            let tag = Self::member_tag(site, index, numbers.as_deref(), "\t\t");
-            let _ = write!(clauses, "\tcase {}:\n{tag}{stmt}", wrappers[index]);
-        }
-        let switch = if uses_value {
-            "switch a := v.Variant().(type)"
-        } else {
-            "switch v.Variant().(type)"
-        };
-        let _ = writeln!(
-            out,
-            "\t{switch} {{\n{clauses}\tdefault:\n\t\t\u{1}w.Failf(\"zero or invalid {} union value\")\n\t}}\n}}\n",
-            go.rsplit('.').next().unwrap_or(&go)
-        );
-        self.helpers.push_str(&out);
-        function
-    }
+    // ------------------------------------------------------------ callbacks & closures
 
-    /// A function that writes a dynamic union (Go `any`) at encode site
-    /// `place`: a type switch over the members' Go types names the member
-    /// (tag 16), then writes its value in the typed form. Members of one Go
-    /// type are told apart by value: literals and enum variants first, then
-    /// the general member. Any other Go value is written self-describing, as
-    /// today, and BAML picks the member or refuses it.
-    fn dyn_union_encoder(
-        &mut self,
-        key: &crate::types::GoUnionKey,
-        owner: &BaseName,
-        place: &Place,
-    ) -> String {
-        self.lib_import();
-        self.native_import();
-        let members = key.members().to_vec();
-        let numbers = self.member_numbers(&members);
-        let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
-        let child = Place {
-            root: SiteRoot::Site(site),
-            path: Vec::new(),
-        };
-        let base = format!("encode{}", self.place_name(place));
-        let function = self.helper_name(&base);
-        // Group by Go type, in member order.
-        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-        for (index, member) in members.iter().enumerate() {
-            let go = self.go_type(member, owner);
-            match groups.iter_mut().find(|(g, _)| *g == go) {
-                Some((_, group)) => group.push(index),
-                None => groups.push((go, vec![index])),
-            }
-        }
-        let mut out = format!(
-            "func {function}(w *{LIB}.Writer, v any, d int) {{\n\tswitch x := v.(type) {{\n"
-        );
-        for (go, group) in &groups {
-            let _ = writeln!(out, "\tcase {go}:\n\t\t_ = x");
-            let mut narrow = group
-                .iter()
-                .copied()
-                .filter(|&index| matches!(members[index], GoTy::Literal(_) | GoTy::EnumVariant(..)))
-                .collect::<Vec<_>>();
-            narrow.sort_unstable();
-            let general = group
-                .iter()
-                .copied()
-                .find(|&index| !matches!(members[index], GoTy::Literal(_) | GoTy::EnumVariant(..)));
-            for index in narrow {
-                let check = match &members[index] {
-                    GoTy::Literal(GoLiteral::Bigint(_)) => {
-                        let literal = self.literal_value(&members[index]);
-                        format!("x != nil && x.Cmp({literal}) == 0")
-                    }
-                    GoTy::Literal(GoLiteral::Int(value)) => format!("x == int64({value})"),
-                    GoTy::Literal(_) => {
-                        let literal = self.literal_value(&members[index]);
-                        format!("x == {literal}")
-                    }
-                    GoTy::EnumVariant(name, variant) => {
-                        format!("x == {}", self.variant_ident(name, variant))
-                    }
-                    _ => unreachable!(),
-                };
-                let stmt = self.encode_stmt(
-                    &members[index],
-                    owner,
-                    "x",
-                    "d+1",
-                    3,
-                    Some(&child.step(format!("m{index}"))),
-                );
-                let tag = Self::member_tag(site, index, numbers.as_deref(), "\t\t\t");
-                let _ = write!(out, "\t\tif {check} {{\n{tag}{stmt}\t\t\treturn\n\t\t}}\n");
-            }
-            match general {
-                Some(index) => {
-                    let stmt = self.encode_stmt(
-                        &members[index],
-                        owner,
-                        "x",
-                        "d+1",
-                        2,
-                        Some(&child.step(format!("m{index}"))),
-                    );
-                    let tag = Self::member_tag(site, index, numbers.as_deref(), "\t\t");
-                    let _ = write!(out, "{tag}{stmt}");
-                }
-                None => {
-                    // As today: BAML checks a value of no member.
-                    let _ = writeln!(out, "\t\t\u{1}w.Any({NATIVE}.Program, v, d)");
-                }
-            }
-        }
-        // Any other Go value (an `int`, a `[]any`, ...) is written plain,
-        // and BAML picks the member or refuses it.
-        self.register_members(&members, owner);
-        let _ = writeln!(
-            out,
-            "\tdefault:\n\t\t\u{1}w.Any({NATIVE}.Program, v, d)\n\t}}\n}}\n"
-        );
-        self.helpers.push_str(&out);
-        function
-    }
-
-    /// A function that turns a Go function of the callback type `key` into
-    /// the host function adapter the library calls: it reads the
-    /// self-describing arguments, calls the Go function with the call's
-    /// context, and writes the result (or what it threw) self-describing,
-    /// naming union members at the sites under `place` (the parameter that
-    /// takes the function: `r` its result, `x` its throws). nil stays nil
-    /// (the argument then fails with "host callable is nil").
     fn fn_type_params(&self, key: &GoFunctionKey, function: &str) -> (String, String) {
         let mut vars = Vec::new();
         type_vars_of(&GoTy::Function(key.clone()), &mut vars);
@@ -2962,18 +2379,15 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    fn host_fn_factory(&mut self, key: &GoFunctionKey, owner: &BaseName, place: &Place) -> String {
+    fn host_fn_factory(&mut self, key: &GoFunctionKey, owner: &BaseName) -> String {
         self.lib_import();
         self.native_import();
         self.runtime_import();
         self.imports
             .add_generator(GeneratorIdent::ContextPackage, "context");
-        let base = format!("{}Callback", self.place_name(place));
-        let function = self.helper_name(&base);
+        let function = self.helper_name("callback");
         let go = self.callback_go_type(key, owner);
         let params = key.required_params().collect::<Vec<_>>();
-        // A function type over type parameters: the factory is generic
-        // over them, and its values cross through their codecs.
         let (clause, instantiated) = self.fn_type_params(key, &function);
         let mut body = format!(
             "func {function}{clause}(f {go}) {LIB}.HostFn {{\n\tif f == nil {{\n\t\treturn nil\n\t}}\n\treturn func(ctx context.Context, r *{LIB}.Reader, w *{LIB}.Writer) uint32 {{\n\t\tif !r.Count({}) {{\n\t\t\treturn w.ArgumentError({NATIVE}.Program, r.Err())\n\t\t}}\n",
@@ -2981,18 +2395,15 @@ impl<'a> NativeRenderer<'a> {
         );
         let mut call_args = vec!["ctx".to_string()];
         for (index, param) in params.iter().enumerate() {
-            let expr = self.dyn_decode_expr(
-                param.ty(),
-                owner,
-                "1",
-                Some(&place.step(format!("p{index}"))),
-            );
+            let expr = self
+                .decode_value_slot_expr(param.ty(), owner, "1")
+                .replace(READER, "r");
             let _ = writeln!(body, "\t\ta{index} := {expr}");
             call_args.push(format!("a{index}"));
         }
         let _ = writeln!(
             body,
-            "\t\tif err := r.Err(); err != nil {{\n\t\t\treturn w.ArgumentError({NATIVE}.Program, err)\n\t\t}}"
+            "\t\tif err := r.Done(); err != nil {{\n\t\t\treturn w.ArgumentError({NATIVE}.Program, err)\n\t\t}}"
         );
         let call = format!("f({})", call_args.join(", "));
         let returns_error = key.throws().returns_error();
@@ -3014,58 +2425,33 @@ impl<'a> NativeRenderer<'a> {
         if returns_error {
             body.push_str("\t\tif err != nil {\n");
             if let Some(thrown) = key.throws().thrown() {
-                // A value thrown with baml_go.Throw as the declared Go type
-                // crosses as the declared throws type.
                 let thrown_go = self.go_type(thrown, owner);
-                let throws_place = place.step("x");
-                let first_site = self.sites.len();
-                let stmt = self.dyn_stmt(thrown, owner, "t.Value", "0", 4, Some(&throws_place));
-                if matches!(
-                    key.throws(),
-                    GoCallbackThrows::Values {
-                        host_callable: true,
-                        ..
-                    }
-                ) {
-                    // The declared union also has baml.errors.HostCallable,
-                    // which Go raises as an error and never writes as a
-                    // member: the site lists it so it maps onto the
-                    // library's union.
-                    for site in &mut self.sites[first_site..] {
-                        if site.root == throws_place.root
-                            && site.path == throws_place.path
-                            && let Some(members) = &mut site.members
-                        {
-                            members.push("class:baml.errors.HostCallable".to_string());
-                        }
-                    }
-                }
+                let stmt = self
+                    .encode_slot_stmt(thrown, owner, "t.Value", "0", 4)
+                    .replace(WRITER, "w");
                 let _ = write!(
                     body,
                     "\t\t\tif t, ok := err.(*baml_go.ThrownValue[{thrown_go}]); ok {{\n{stmt}\t\t\t\tif err := w.Err(); err != nil {{\n\t\t\t\t\treturn w.ContractViolation({NATIVE}.Program, \"the callable's thrown value does not inhabit its declared type: \"+err.Error())\n\t\t\t\t}}\n\t\t\t\treturn {LIB}.ReplyThrew\n\t\t\t}}\n"
                 );
             }
-            // A BAML error thrown on names its union member as this
-            // callback declares it (the site of its throws type).
-            let throws_site = self.new_site(&place.step("x"), None);
             let _ = writeln!(
                 body,
-                "\t\t\treturn w.FailureAt({NATIVE}.Program, err, {throws_site})\n\t\t}}"
+                "\t\t\treturn w.Failure({NATIVE}.Program, err)\n\t\t}}"
             );
         }
         match key.returns() {
             GoCallbackReturn::Value(ret) => {
-                let stmt = self.dyn_stmt(ret, owner, "result", "0", 2, Some(&place.step("r")));
+                let stmt = self
+                    .encode_slot_stmt(ret, owner, "result", "0", 2)
+                    .replace(WRITER, "w");
                 body.push_str(&stmt);
-                // A result the SDK cannot write broke the declared
-                // contract.
                 let _ = writeln!(
                     body,
                     "\t\tif err := w.Err(); err != nil {{\n\t\t\treturn w.ContractViolation({NATIVE}.Program, \"the callable's result does not inhabit its declared type: \"+err.Error())\n\t\t}}"
                 );
             }
             GoCallbackReturn::Null => {
-                let _ = writeln!(body, "\t\t\u{1}w.U8({LIB}.TagNull)");
+                let _ = writeln!(body, "\t\tw.WriteSlotNull()");
             }
             GoCallbackReturn::Never => {
                 let _ = writeln!(
@@ -3082,18 +2468,9 @@ impl<'a> NativeRenderer<'a> {
         instantiated
     }
 
-    /// The Go function type of a callback parameter.
-    /// The host-function factory of a class's function-typed field: it
-    /// takes the field's `baml_go.ReturnedFunction` and calls its `Call`.
-    fn host_fn_factory_returned(
-        &mut self,
-        key: &GoFunctionKey,
-        owner: &BaseName,
-        place: &Place,
-    ) -> String {
-        let factory = self.host_fn_factory(key, owner, place);
-        let base = format!("{}Field", self.place_name(place));
-        let function = self.helper_name(&base);
+    fn host_fn_factory_returned(&mut self, key: &GoFunctionKey, owner: &BaseName) -> String {
+        let factory = self.host_fn_factory(key, owner);
+        let function = self.helper_name("callbackField");
         let (clause, instantiated) = self.fn_type_params(key, &function);
         let scope = self.type_scope.clone();
         let returned = crate::render_returned_callback_go_type(
@@ -3127,8 +2504,7 @@ impl<'a> NativeRenderer<'a> {
         };
         let _ = writeln!(
             self.helpers,
-            "// {function} is the host function of a field's Go function.\n\
-             func {function}{clause}(f {returned}) {LIB}.HostFn {{\n\
+            "func {function}{clause}(f {returned}) {LIB}.HostFn {{\n\
              \tif f.Call == nil {{\n\t\treturn nil\n\t}}\n\
              \treturn {factory}(func({}){results} {{ {body} }})\n}}\n",
             parameters.join(", "),
@@ -3145,22 +2521,13 @@ impl<'a> NativeRenderer<'a> {
         crate::render_callback_go_type(key, owner, &self.current_go, self.names, scope.scope())
     }
 
-    /// An expression that wraps a function value BAML returned (its handle,
-    /// read from the result) in today's surface, a
-    /// `baml_go.ReturnedFunction` whose `Call` calls it through the library
-    /// (target kind 1): self-describing arguments, naming union members at
-    /// the sites under `place` (the function's result: `p<k>` its
-    /// parameters), and a self-describing result. A failure is returned when
-    /// the function type's Go surface returns an error, and panics
-    /// otherwise.
-    fn closure_expr(&mut self, key: &GoFunctionKey, owner: &BaseName, place: &Place) -> String {
+    fn closure_expr(&mut self, key: &GoFunctionKey, owner: &BaseName) -> String {
         self.lib_import();
         self.native_import();
         self.runtime_import();
         self.imports
             .add_generator(GeneratorIdent::ContextPackage, "context");
-        let base = format!("{}Function", self.place_name(place));
-        let function = self.helper_name(&base);
+        let function = self.helper_name("returnedFunction");
         let (clause, instantiated) = self.fn_type_params(key, &function);
         for ty in key.component_tys() {
             self.go_type(ty, owner);
@@ -3193,10 +2560,6 @@ impl<'a> NativeRenderer<'a> {
             (None, true) => format!("return {err}"),
             (_, false) => format!("panic({err})"),
         };
-        // Where the function type's returns and throws sit in `describe`:
-        // unions in discarded results or thrown values can arrive as tag 16.
-        let returns_site = self.new_site(&place.step("r"), None);
-        let throws_site = self.new_site(&place.step("x"), None);
         let mut body = format!(
             "func {function}{clause}(h *{LIB}.Handle) {returned} {{\n\treturn baml_go.NewReturnedFunction(baml_go.NativeFunction(h), func({}){results} {{\n",
             parameters.join(", ")
@@ -3206,34 +2569,31 @@ impl<'a> NativeRenderer<'a> {
         }
         let _ = writeln!(
             body,
-            "\t\t_, timeout, cancel, err := baml_go.NativeCallOptions(\"\", options_)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc, err := {NATIVE}.Program.BeginValue(ctx, h, timeout, cancel...)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc.ReturnsAt({returns_site})\n\t\tc.ThrowsAt({throws_site})\n\t\t\u{1}w := c.Writer()\n\t\t\u{1}w.U32({})",
+            "\t\t_, timeout, cancel, err := baml_go.NativeCallOptions(\"\", options_)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc, err := {NATIVE}.Program.BeginValue(ctx, h, timeout, cancel...)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tw := c.Writer()\n\t\tw.U32({})",
             fail("err"),
             fail("err"),
             params.len()
         );
         for (index, param) in params.iter().enumerate() {
-            let stmt = self.dyn_stmt(
-                param.ty(),
-                owner,
-                &format!("a{index}"),
-                "0",
-                2,
-                Some(&place.step(format!("p{index}"))),
-            );
+            let stmt = self
+                .encode_slot_stmt(param.ty(), owner, &format!("a{index}"), "0", 2)
+                .replace(WRITER, "w");
             body.push_str(&stmt);
         }
         let _ = writeln!(
             body,
-            "\t\t\u{1}r, err := c.Run()\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}",
+            "\t\tr, err := c.Run()\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}",
             fail("err")
         );
         match key.ret() {
             Some(ret) => {
-                let expr = self.dyn_decode_expr(ret, owner, "0", Some(&place.step("r")));
+                let expr = self
+                    .decode_value_slot_expr(ret, owner, "0")
+                    .replace(READER, "r");
                 let _ = writeln!(body, "\t\tresult := {expr}");
             }
             None => {
-                let _ = writeln!(body, "\t\t\u{1}r.Tag({LIB}.TagNull)");
+                let _ = writeln!(body, "\t\tr.ReadSlotNull()");
             }
         }
         let _ = writeln!(
@@ -3249,489 +2609,38 @@ impl<'a> NativeRenderer<'a> {
         }
         body.push_str("\t})\n}\n\n");
         self.helpers.push_str(&body);
-        format!("{instantiated}(\u{1}r.Handle())")
+        format!("{instantiated}(\u{1}r.ReadSlotRefHandle({LIB}.HandleKindFunction, -1))")
     }
 
-    /// An expression that reads a value of `ty` in the self-describing form
-    /// (a host call's argument, a function value's result) as its Go type.
-    /// A union member is told apart by the value: narrower members (a
-    /// literal, an enum variant) are tried first, then the others in order.
-    fn dyn_decode_expr(
+    // ------------------------------------------------------------ ONE flat-slot value decoder
+
+    /// Returns a Go expression decoding ONE Format v7 flat slot into plain Go
+    /// value of type `ty`. Used uniformly for regular functions, generic codecs,
+    /// callbacks, closures, and Bridge3 `.Snapshot(ctx)`.
+    pub(crate) fn decode_value_slot_expr(
         &mut self,
         ty: &GoTy,
         owner: &BaseName,
         depth: &str,
-        place: Option<&Place>,
     ) -> String {
-        if needs_codec(ty) {
-            return self.codec_decode_any(ty, owner, depth);
-        }
-        if let GoTy::RecursiveAlias(name) = ty {
-            // At a place (a host call's argument) the library may name the
-            // body's union member (tag 16): read the body there, unrolled
-            // once; references inside are plain self-describing.
-            if place.is_some() && !self.alias_unroll.contains(name) {
-                let (body, defined) = self.alias_body(name);
-                self.alias_unroll.push(name.clone());
-                let expr = self.dyn_decode_expr(&body, owner, depth, place);
-                self.alias_unroll.pop();
-                return if defined {
-                    format!("{}({expr})", self.go_type(ty, owner))
-                } else {
-                    expr
-                };
-            }
-            let (_, decoder) = self.alias_codec(name);
-            return format!("{decoder}(\u{1}r, {depth})");
-        }
-        // `json` is a union whose member the library names (tag 16), at
-        // any depth: read against the type `describe` gives at this site.
-        if let (GoTy::Json, Some(place)) = (ty, place) {
-            self.lib_import();
-            let site = self.new_site(place, None);
-            return format!("\u{1}r.AnySite({site}, {depth})");
-        }
-        let simple = match ty {
-            GoTy::String => Some("\u{1}r.SDString()".to_string()),
-            GoTy::Int => Some("\u{1}r.SDInt()".to_string()),
-            GoTy::Float => Some("\u{1}r.SDFloat()".to_string()),
-            GoTy::Bool => Some("\u{1}r.SDBool()".to_string()),
-            GoTy::Uint8Array => Some("\u{1}r.SDBytes()".to_string()),
-            GoTy::Bigint => Some("\u{1}r.SDBigint()".to_string()),
-            GoTy::Json => Some(format!("\u{1}r.Any({depth})")),
-            GoTy::DynamicUnion { .. } if place.is_none() => Some(format!("\u{1}r.Any({depth})")),
-            _ => None,
-        };
-        if let Some(expr) = simple {
-            self.lib_import();
-            return expr;
-        }
-        // With a place, unions inside are sites of their own (tag 16 from
-        // the library names their member): such a decoder is not shared.
-        let reusable = place.is_none() || !contains_site(ty);
-        let place = if reusable { None } else { place };
-        let key = (ty.clone(), owner.clone());
-        if reusable && let Some(function) = self.dyn_decoders.get(&key) {
-            return format!("{function}(\u{1}r, {depth})");
-        }
-        self.lib_import();
-        // A shared decoder is named by its type; one of a site's own by the
-        // site.
-        let base = match place {
-            Some(place) => format!("decode{}Any", self.place_name(place)),
-            None => format!("decode{}Any", self.ty_name(ty, owner)),
-        };
-        let function = self.helper_name(&base);
-        if reusable {
-            self.dyn_decoders.insert(key, function.clone());
-        }
-        let go = self.go_type(ty, owner);
-        let mut out = format!(
-            "func {function}(r *{LIB}.Reader, d int) (v {go}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n"
-        );
-        // At a union position, the member form: tag 16, the library's index
-        // at this site, then the member's typed form.
-        if let (GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. }, Some(place)) = (ty, place) {
-            let site_fn = self.union_site_form(ty, owner, place, false, false);
-            let _ = writeln!(
-                out,
-                "\tif \u{1}r.PeekTag() == {LIB}.TagMember {{\n\t\t\u{1}r.U8()\n\t\treturn {site_fn}(\u{1}r, d)\n\t}}"
-            );
-        }
-        match ty {
-            GoTy::Null => {
-                self.runtime_import();
-                let _ = writeln!(out, "\t\u{1}r.Tag({LIB}.TagNull)\n\treturn v\n}}\n");
-            }
-            GoTy::Literal(literal) => {
-                let (read, value) = match literal {
-                    GoLiteral::String(_) => ("\u{1}r.SDString()", self.literal_value(ty)),
-                    GoLiteral::Int(value) => ("\u{1}r.SDInt()", format!("int64({value})")),
-                    GoLiteral::Bool(_) => ("\u{1}r.SDBool()", self.literal_value(ty)),
-                    GoLiteral::Float(_) => ("\u{1}r.SDFloat()", self.literal_value(ty)),
-                    GoLiteral::Bigint(_) => ("\u{1}r.SDBigint()", self.literal_value(ty)),
-                };
-                let check = if matches!(literal, GoLiteral::Bigint(_)) {
-                    format!("x == nil || x.Cmp({value}) != 0")
-                } else {
-                    format!("x != {value}")
-                };
-                let _ = writeln!(
-                    out,
-                    "\tx := {read}\n\tif \u{1}r.Err() == nil && ({check}) {{\n\t\t\u{1}r.Failf(\"%v is not the literal %v\", x, {value})\n\t}}\n\treturn {value}\n}}\n"
-                );
-            }
-            GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
-                let (_, decode) = self.enum_codec(name);
-                let slot = self.type_slot(name);
-                let check = match ty {
-                    GoTy::EnumVariant(_, variant) => {
-                        let constant = self.variant_ident(name, variant);
-                        format!(
-                            "\tif \u{1}r.Err() == nil && v != {constant} {{\n\t\t\u{1}r.Failf(\"%v is not the enum variant %v\", v, {constant})\n\t}}\n"
-                        )
-                    }
-                    _ => String::new(),
-                };
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.Tag({LIB}.TagEnum) != {LIB}.TagEnum || !\u{1}r.TypeID({slot}) {{\n\t\treturn v\n\t}}\n\tv = {decode}(\u{1}r)\n{check}\treturn v\n}}\n"
-                );
-            }
-            GoTy::Class(name, _) => {
-                let decoder = self.class_decoder(name);
-                let slot = self.type_slot(name);
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !\u{1}r.TypeID({slot}) {{\n\t\treturn v\n\t}}\n\treturn {decoder}(\u{1}r, d)\n}}\n"
-                );
-            }
-            GoTy::HostValue => {
-                self.runtime_import();
-                let _ = writeln!(
-                    out,
-                    "\tv, _ = \u{1}r.HostValue().(baml_go.HostValue)\n\treturn v\n}}\n"
-                );
-            }
-            GoTy::Opaque(name, _) => {
-                let slot = self.type_slot(name);
-                let decoder = self.opaque_decoder(ty, owner);
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !\u{1}r.TypeID({slot}) {{\n\t\treturn v\n\t}}\n\treturn {decoder}(\u{1}r)\n}}\n"
-                );
-            }
-            GoTy::Optional(inner) => {
-                let inner_place = match inner.as_ref() {
-                    GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } => place.cloned(),
-                    _ => place.map(|place| place.step("o")),
-                };
-                let expr = self.dyn_decode_expr(inner, owner, "d+1", inner_place.as_ref());
-                let tail = if matches!(inner.as_ref(), GoTy::Bigint) {
-                    format!("\treturn {expr}\n")
-                } else {
-                    format!("\tx := {expr}\n\treturn &x\n")
-                };
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.PeekTag() == {LIB}.TagNull {{\n\t\t\u{1}r.U8()\n\t\treturn nil\n\t}}\n{tail}}}\n"
-                );
-            }
-            GoTy::List(inner) => {
-                let expr =
-                    self.dyn_decode_expr(inner, owner, "d+1", place.map(|p| p.step("l")).as_ref());
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.Tag({LIB}.TagList) != {LIB}.TagList {{\n\t\treturn v\n\t}}\n\tv = make({go}, \u{1}r.Len())\n\tfor i := range v {{\n\t\tif \u{1}r.Err() != nil {{\n\t\t\tbreak\n\t\t}}\n\t\tv[i] = {expr}\n\t}}\n\treturn v\n}}\n"
-                );
-            }
-            GoTy::Map { key, value } => {
-                let key_expr =
-                    self.dyn_decode_expr(key, owner, "d+1", place.map(|p| p.step("k")).as_ref());
-                let value_expr =
-                    self.dyn_decode_expr(value, owner, "d+1", place.map(|p| p.step("v")).as_ref());
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.Tag({LIB}.TagMap) != {LIB}.TagMap {{\n\t\treturn v\n\t}}\n\tn := \u{1}r.Len()\n\tv = make({go}, n)\n\tfor i := 0; i < n && \u{1}r.Err() == nil; i++ {{\n\t\tk := {key_expr}\n\t\tv[k] = {value_expr}\n\t}}\n\treturn v\n}}\n"
-                );
-            }
-            GoTy::Tuple(tuple) => {
-                let _ = writeln!(
-                    out,
-                    "\tif \u{1}r.Tag({LIB}.TagTuple) != {LIB}.TagTuple {{\n\t\treturn v\n\t}}\n\tif n := \u{1}r.Len(); \u{1}r.Err() == nil && n != {} {{\n\t\t\u{1}r.Failf(\"a tuple of %d items where %d were expected\", n, {})\n\t\treturn v\n\t}}",
-                    tuple.slots().len(),
-                    tuple.slots().len()
-                );
-                for (index, slot) in tuple.slots().iter().enumerate() {
-                    let expr = self.dyn_decode_expr(
-                        slot,
-                        owner,
-                        "d+1",
-                        place.map(|p| p.step(format!("t{index}"))).as_ref(),
-                    );
-                    let _ = writeln!(out, "\tv.Item{index} = {expr}");
-                }
-                out.push_str("\treturn v\n}\n");
-            }
-            GoTy::DynamicUnion { .. } => {
-                let _ = writeln!(out, "\treturn \u{1}r.Any(d)\n}}\n");
-            }
-            GoTy::TypedUnion(union) => {
-                self.use_owner_package(owner);
-                let names: &'a GoNames = self.names;
-                let union_names = names.union(owner, union);
-                let members = union.members().to_vec();
-                // Narrower members first: a value that fits a literal or an
-                // enum variant is that member.
-                let mut order = (0..members.len()).collect::<Vec<_>>();
-                order.sort_by_key(|&index| {
-                    !matches!(members[index], GoTy::Literal(_) | GoTy::EnumVariant(..))
-                });
-                out.push_str("\tmark := \u{1}r.Mark()\n");
-                for index in order {
-                    let member = &members[index];
-                    let constructor = union_names
-                        .arm(member)
-                        .constructor()
-                        .identifier(&self.current_go)
-                        .to_string();
-                    let expr = self.dyn_decode_expr(member, owner, "d+1", None);
-                    let value = if matches!(member, GoTy::Literal(_)) {
-                        format!("{constructor}()")
-                    } else {
-                        format!("{constructor}(x)")
-                    };
-                    let _ = writeln!(
-                        out,
-                        "\tif x := {expr}; \u{1}r.Err() == nil {{\n\t\t_ = x\n\t\treturn {value}\n\t}}\n\t\u{1}r.Reset(mark)"
-                    );
-                }
-                let _ = writeln!(
-                    out,
-                    "\t\u{1}r.Failf(\"the value is none of the union's members\")\n\treturn v\n}}\n"
-                );
-            }
-            _ => {
-                let _ = writeln!(
-                    out,
-                    "\t\u{1}r.Failf(\"values of this type cannot cross natively\")\n\treturn v\n}}\n"
-                );
-            }
-        }
-        self.helpers.push_str(&out);
-        format!("{function}(\u{1}r, {depth})")
+        self.decode_value_slot_expr_inner(ty, owner, depth, false)
     }
 
-    /// A dynamic union is written with `Writer.Any`, which finds the
-    /// generated types it can hold through their registered encoders.
-    fn register_members(&mut self, members: &[GoTy], owner: &BaseName) {
-        for member in members {
-            match member {
-                GoTy::Class(name, arguments) if arguments.is_empty() => {
-                    self.class_encoder(name);
-                }
-                GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
-                    self.enum_codec(name);
-                }
-                GoTy::TypedUnion(_) => {
-                    self.dyn_encoder(member, owner);
-                }
-                GoTy::List(inner) | GoTy::Optional(inner) => {
-                    self.register_members(std::slice::from_ref(inner.as_ref()), owner);
-                }
-                GoTy::Map { key, value } => {
-                    self.register_members(&[key.as_ref().clone(), value.as_ref().clone()], owner);
-                }
-                GoTy::Tuple(tuple) => {
-                    self.register_members(tuple.slots(), owner);
-                    if tuple.is_named() {
-                        self.dyn_encoder(member, owner);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn literal_value(&mut self, ty: &GoTy) -> String {
-        let GoTy::Literal(literal) = ty else {
-            unreachable!()
-        };
-        if matches!(literal, GoLiteral::Bigint(_) | GoLiteral::Float(_)) {
-            self.runtime_import();
-        }
-        render_go_literal_value(literal, &GeneratorIdent::RuntimePackage.to_string())
-    }
-
-    /// Statements that write `value` in the self-describing form (with a
-    /// `place`, unions name their member: tag 16).
-    fn dyn_stmt(
+    fn decode_value_slot_expr_inner(
         &mut self,
         ty: &GoTy,
         owner: &BaseName,
-        value: &str,
         depth: &str,
-        indent: usize,
-        place: Option<&Place>,
+        in_field: bool,
     ) -> String {
-        if needs_codec(ty) {
-            return self.codec_encode_any(ty, owner, value, depth, indent);
-        }
-        if let GoTy::RecursiveAlias(name) = ty {
-            let (encoder, _) = self.alias_codec(name);
-            return format!(
-                "{}{encoder}(\u{1}w, {value}, {depth})\n",
-                "\t".repeat(indent)
-            );
-        }
-        let tabs = "\t".repeat(indent);
-        let tagged =
-            |tag: &str, write: String| format!("{tabs}\u{1}w.U8({LIB}.{tag})\n{tabs}{write}\n");
-        match ty {
-            GoTy::Null => format!("{tabs}\u{1}w.U8({LIB}.TagNull)\n"),
-            GoTy::String | GoTy::Literal(GoLiteral::String(_)) => {
-                tagged("TagString", format!("\u{1}w.String({value})"))
-            }
-            GoTy::Int | GoTy::Literal(GoLiteral::Int(_)) => {
-                tagged("TagInt", format!("\u{1}w.I64({value})"))
-            }
-            GoTy::Float | GoTy::Literal(GoLiteral::Float(_)) => {
-                tagged("TagFloat", format!("\u{1}w.F64({value})"))
-            }
-            GoTy::Bool | GoTy::Literal(GoLiteral::Bool(_)) => {
-                tagged("TagBool", format!("\u{1}w.Bool({value})"))
-            }
-            GoTy::Uint8Array => tagged("TagBytes", format!("\u{1}w.Bytes({value})")),
-            GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)) => {
-                tagged("TagBigint", format!("\u{1}w.Bigint({value})"))
-            }
-            GoTy::Json => {
-                // NaN and infinities are refused, as today.
-                self.native_import();
-                format!("{tabs}\u{1}w.JSON({NATIVE}.Program, {value}, {depth})\n")
-            }
-            GoTy::DynamicUnion { .. } => {
-                self.native_import();
-                format!("{tabs}\u{1}w.Any({NATIVE}.Program, {value}, {depth})\n")
-            }
-            GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
-                self.native_import();
-                let (index_fn, _) = self.enum_codec(name);
-                let slot = self.type_slot(name);
-                let check = match ty {
-                    GoTy::EnumVariant(_, variant) => {
-                        let constant = self.variant_ident(name, variant);
-                        format!(
-                            "{tabs}if {value} != {constant} {{\n{tabs}\t\u{1}w.FailMismatch(\"%v is not the enum variant %v\", {value}, {constant})\n{tabs}}}\n"
-                        )
-                    }
-                    _ => String::new(),
-                };
-                format!(
-                    "{check}{tabs}\u{1}w.U8({LIB}.TagEnum)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.U32({index_fn}(\u{1}w, {value}))\n"
-                )
-            }
-            GoTy::Class(name, _) => {
-                self.native_import();
-                let encoder = self.class_encoder(name);
-                let slot = self.type_slot(name);
-                format!(
-                    "{tabs}\u{1}w.U8({LIB}.TagInstance)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}{encoder}(\u{1}w, {value}, {depth}+1)\n"
-                )
-            }
-            GoTy::HostValue => {
-                self.runtime_import();
-                format!(
-                    "{tabs}if {value} == (baml_go.HostValue{{}}) {{\n{tabs}\t\u{1}w.Failf(\"uninitialized BAML host value\")\n{tabs}}} else {{\n{tabs}\t\u{1}w.HostValue({value}, {value})\n{tabs}}}\n"
-                )
-            }
-            GoTy::Opaque(name, _) => {
-                self.native_import();
-                let slot = self.type_slot(name);
-                let owner_fn = self.opaque_owner_fn();
-                format!(
-                    "{tabs}\u{1}w.U8({LIB}.TagInstance)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.Handle({owner_fn}({value}.BAMLInput()))\n"
-                )
-            }
-            GoTy::Optional(inner) => {
-                let deref = if matches!(inner.as_ref(), GoTy::Bigint) {
-                    value.to_string()
-                } else {
-                    format!("(*{value})")
-                };
-                let inner_place = match inner.as_ref() {
-                    GoTy::TypedUnion(_) => place.cloned(),
-                    _ => place.map(|place| place.step("o")),
-                };
-                let inner_stmt = self.dyn_stmt(
-                    inner,
-                    owner,
-                    &deref,
-                    depth,
-                    indent + 1,
-                    inner_place.as_ref(),
-                );
-                format!(
-                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.U8({LIB}.TagNull)\n{tabs}}} else {{\n{inner_stmt}{tabs}}}\n"
-                )
-            }
-            GoTy::TypedUnion(_) if place.is_some() && MEMBER_FORM_IN_SELF_DESCRIBING => {
-                let encoder = self.union_encoder(ty, owner, place.expect("place"), true);
-                format!("{tabs}{encoder}(\u{1}w, {value}, {depth}+1)\n")
-            }
-            GoTy::TypedUnion(_) => {
-                let encoder = self.dyn_encoder(ty, owner);
-                format!("{tabs}{encoder}(\u{1}w, {value}, {depth}+1)\n")
-            }
-            GoTy::List(inner) => {
-                let inner_stmt = self.dyn_stmt(
-                    inner,
-                    owner,
-                    "e",
-                    &format!("{depth}+1"),
-                    indent + 1,
-                    place.map(|p| p.step("l")).as_ref(),
-                );
-                format!(
-                    "{tabs}\u{1}w.U8({LIB}.TagList)\n{tabs}\u{1}w.Len(len({value}))\n{tabs}for _, e := range {value} {{\n{tabs}\t_ = e\n{inner_stmt}{tabs}}}\n"
-                )
-            }
-            GoTy::Map { key, value: item } => {
-                let key_stmt = self.dyn_stmt(
-                    key,
-                    owner,
-                    "k",
-                    &format!("{depth}+1"),
-                    indent + 1,
-                    place.map(|p| p.step("k")).as_ref(),
-                );
-                let item_stmt = self.dyn_stmt(
-                    item,
-                    owner,
-                    "e",
-                    &format!("{depth}+1"),
-                    indent + 1,
-                    place.map(|p| p.step("v")).as_ref(),
-                );
-                format!(
-                    "{tabs}\u{1}w.U8({LIB}.TagMap)\n{tabs}\u{1}w.Len(len({value}))\n{tabs}for k, e := range {value} {{\n{tabs}\t_, _ = k, e\n{key_stmt}{item_stmt}{tabs}}}\n"
-                )
-            }
-            GoTy::Tuple(tuple) => {
-                let mut out = format!(
-                    "{tabs}\u{1}w.U8({LIB}.TagTuple)\n{tabs}\u{1}w.Len({})\n",
-                    tuple.slots().len()
-                );
-                for (index, slot) in tuple.slots().iter().enumerate() {
-                    out.push_str(&self.dyn_stmt(
-                        slot,
-                        owner,
-                        &format!("{value}.Item{index}"),
-                        depth,
-                        indent,
-                        place.map(|p| p.step(format!("t{index}"))).as_ref(),
-                    ));
-                }
-                out
-            }
-            _ => format!("{tabs}\u{1}w.Failf(\"unsupported value\")\n"),
-        }
-    }
-
-    // ------------------------------------------------------------ decoding
-
-    /// An expression that reads a value of `ty` (typed form) at `place`.
-    fn decode_expr(&mut self, ty: &GoTy, owner: &BaseName, place: &Place, depth: &str) -> String {
         if needs_codec(ty) {
             return self.codec_decode(ty, owner, depth);
         }
-        // An optional function-typed field: a pointer to the function
-        // value's `baml_go.ReturnedFunction`.
         if let GoTy::Optional(inner) = ty
             && let GoTy::Function(key) = inner.as_ref()
-            && is_field_function(place)
+            && in_field
         {
-            let expr = self.decode_expr(inner, owner, &place.step("o"), depth);
+            let expr = self.closure_expr(key, owner);
             let scope = self.type_scope.clone();
             let returned = crate::render_returned_callback_go_type(
                 key,
@@ -3741,316 +2650,324 @@ impl<'a> NativeRenderer<'a> {
                 scope.scope(),
             );
             return format!(
-                "func() *{returned} {{\n\t\tif !\u{1}r.Present() {{\n\t\t\treturn nil\n\t\t}}\n\t\tx := {expr}\n\t\treturn &x\n\t}}()"
+                "func() *{returned} {{\n\t\tif \u{1}r.PeekSlotTag() == int({LIB}.SlotNull) {{\n\t\t\t\u{1}r.U8()\n\t\t\treturn nil\n\t\t}}\n\t\tx := {expr}\n\t\treturn &x\n\t}}()"
             );
         }
         if let GoTy::RecursiveAlias(name) = ty {
-            if self.alias_unroll.contains(name) {
-                let (_, decoder) = self.alias_codec(name);
-                return format!("{decoder}(\u{1}r, {depth})");
-            }
-            let (body, defined) = self.alias_body(name);
-            self.alias_unroll.push(name.clone());
-            let expr = self.decode_expr(&body, owner, place, depth);
-            self.alias_unroll.pop();
-            return if defined {
-                format!("{}({expr})", self.go_type(ty, owner))
-            } else {
-                expr
-            };
+            let (_, decoder) = self.alias_codec(name);
+            return format!("{decoder}(\u{1}r, {depth})");
         }
         match ty {
-            GoTy::String => "\u{1}r.String()".to_string(),
-            GoTy::Int => "\u{1}r.I64()".to_string(),
-            GoTy::Float => "\u{1}r.F64()".to_string(),
-            GoTy::Bool => "\u{1}r.Bool()".to_string(),
-            GoTy::Uint8Array => "\u{1}r.Bytes()".to_string(),
-            GoTy::Bigint => "\u{1}r.Bigint()".to_string(),
-            GoTy::Literal(GoLiteral::Bigint(_)) => {
-                let literal = self.literal_value(ty);
-                format!("\u{1}r.BigintLiteral({literal})")
-            }
+            GoTy::String => "\u{1}r.ReadSlotStringValue()".to_string(),
+            GoTy::Int => "\u{1}r.ReadSlotInt()".to_string(),
+            GoTy::Float => "\u{1}r.ReadSlotFloat()".to_string(),
+            GoTy::Bool => "\u{1}r.ReadSlotBool()".to_string(),
+            GoTy::Uint8Array => "\u{1}r.ReadSlotBytesValue()".to_string(),
+            GoTy::Bigint => "\u{1}r.ReadSlotBigIntValue()".to_string(),
             GoTy::Null => {
                 self.runtime_import();
-                format!("{}.Null{{}}", GeneratorIdent::RuntimePackage)
+                format!(
+                    "func() {0}.Null {{ \u{1}r.ReadSlotNull(); return {0}.Null{{}} }}()",
+                    GeneratorIdent::RuntimePackage
+                )
             }
-            // Typed, so `result_ := ...` has the Go type of the surface.
-            GoTy::Literal(GoLiteral::Int(value)) => format!("int64({value})"),
-            GoTy::Literal(_) => self.literal_value(ty),
-            GoTy::Json => {
-                let site = self.new_site(place, None);
-                format!("\u{1}r.Dynamic({site}, {depth})")
-            }
+            GoTy::Literal(lit) => match lit {
+                GoLiteral::String(s) => format!("\u{1}r.ReadSlotStringLiteral({s:?})"),
+                GoLiteral::Int(i) => format!("\u{1}r.ReadSlotIntLiteral({i})"),
+                GoLiteral::Bool(b) => format!("\u{1}r.ReadSlotBoolLiteral({b})"),
+                GoLiteral::Float(_) => {
+                    let literal = self.literal_value(ty);
+                    format!("\u{1}r.ReadSlotFloatLiteral({literal})")
+                }
+                GoLiteral::Bigint(_) => {
+                    let literal = self.literal_value(ty);
+                    format!("\u{1}r.ReadSlotBigIntLiteral({literal})")
+                }
+            },
+            GoTy::Json => format!("\u{1}r.ReadSlotMaterialized({depth})"),
             GoTy::HostValue => {
                 self.runtime_import();
                 format!("{}(\u{1}r)", self.host_value_decoder())
             }
-            GoTy::Opaque(..) => {
-                let decoder = self.opaque_decoder(ty, owner);
+            GoTy::Opaque(name, _) => {
+                let slot = self.type_slot(name);
+                let decoder = self.opaque_decoder(ty, owner, slot);
                 format!("{decoder}(\u{1}r)")
             }
-            GoTy::Function(key) => self.closure_expr(key, owner, place),
-            GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+            GoTy::Future { .. } => {
+                format!("any(\u{1}r.ReadSlotRefHandle({LIB}.HandleKindFuture, -1))")
+            }
+            GoTy::Function(key) => self.closure_expr(key, owner),
+            GoTy::Enum(name) => {
                 let (_, decode) = self.enum_codec(name);
                 format!("{decode}(\u{1}r)")
+            }
+            GoTy::EnumVariant(name, variant) => {
+                let (_, decode) = self.enum_codec(name);
+                let go = self.go_type(ty, owner);
+                let constant = self.variant_ident(name, variant);
+                format!(
+                    "func() {go} {{ x := {decode}(\u{1}r); if \u{1}r.Err() == nil && x != {constant} {{ \u{1}r.Failf(\"%v is not the enum variant %v\", x, {constant}) }}; return x }}()"
+                )
             }
             GoTy::Class(name, _) => {
                 let decoder = self.class_decoder(name);
                 format!("{decoder}(\u{1}r, {depth})")
             }
-            GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } => {
-                let function = self.union_site(ty, owner, place, false);
+            GoTy::TypedUnion(_) => {
+                let function = self.typed_union_decoder(ty, owner);
                 format!("{function}(\u{1}r, {depth})")
             }
-            GoTy::Optional(inner)
-                if matches!(
-                    inner.as_ref(),
-                    GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. }
-                ) =>
-            {
-                let function = self.union_site(inner, owner, place, true);
+            GoTy::DynamicUnion { key, nullable } if collapses(key.members()) => {
+                let function = self.collapsed_dynamic_union_decoder(ty, owner, *nullable);
                 format!("{function}(\u{1}r, {depth})")
+            }
+            GoTy::DynamicUnion { key, nullable } => {
+                self.register_members(key.members(), owner);
+                if *nullable {
+                    format!("\u{1}r.ReadSlotMaterialized({depth})")
+                } else {
+                    format!(
+                        "func() any {{ if \u{1}r.PeekSlotTag() == int({LIB}.SlotNull) {{ \u{1}r.Failf(\"null where a value is required\"); return nil }}; return \u{1}r.ReadSlotMaterialized({depth}) }}()"
+                    )
+                }
             }
             GoTy::Optional(_) | GoTy::List(_) | GoTy::Map { .. } | GoTy::Tuple(_) => {
-                let function = self.container_decoder(ty, owner, place);
+                let function = self.container_decoder(ty, owner);
                 format!("{function}(\u{1}r, {depth})")
             }
             _ => "nil /* unsupported */".to_string(),
         }
     }
 
-    fn container_decoder(&mut self, ty: &GoTy, owner: &BaseName, place: &Place) -> String {
-        let reusable = !contains_site(ty);
+    fn container_decoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let key = (ty.clone(), owner.clone());
-        if reusable && let Some(decoder) = self.decoders.get(&key) {
+        if let Some(decoder) = self.decoders.get(&key) {
             return decoder.clone();
         }
         self.lib_import();
-        let base = if reusable {
-            format!("decode{}", self.ty_name(ty, owner))
-        } else {
-            format!("decode{}", self.place_name(place))
-        };
+        let base = format!("decode{}", self.ty_name(ty, owner));
         let function = self.helper_name(&base);
-        if reusable {
-            self.decoders.insert(key, function.clone());
-        }
+        self.decoders.insert(key, function.clone());
         let go = self.go_type(ty, owner);
         let mut out = format!(
-            "func {function}(r *{LIB}.Reader, d int) (v {go}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n"
+            "func {function}(r *{LIB}.Reader, d int) (v {go}) {{\n\tif !r.Enter(d) {{\n\t\treturn v\n\t}}\n"
         );
         match ty {
             GoTy::Optional(inner) => {
-                let expr = self.decode_expr(inner, owner, &place.step("o"), "d+1");
+                let expr = self
+                    .decode_value_slot_expr(inner, owner, "d+1")
+                    .replace(READER, "r");
                 if matches!(inner.as_ref(), GoTy::Bigint) {
                     let _ = writeln!(
                         out,
-                        "\tif !\u{1}r.Present() {{\n\t\treturn nil\n\t}}\n\treturn {expr}\n}}\n"
+                        "\tif r.PeekSlotTag() == int({LIB}.SlotNull) {{\n\t\tr.U8()\n\t\treturn nil\n\t}}\n\treturn {expr}\n}}\n"
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "\tif !\u{1}r.Present() {{\n\t\treturn nil\n\t}}\n\tx := {expr}\n\treturn &x\n}}\n"
+                        "\tif r.PeekSlotTag() == int({LIB}.SlotNull) {{\n\t\tr.U8()\n\t\treturn nil\n\t}}\n\tx := {expr}\n\treturn &x\n}}\n"
                     );
                 }
             }
             GoTy::List(inner) => {
-                let expr = self.decode_expr(inner, owner, &place.step("l"), "d+1");
+                let elem_go = self.go_type(inner, owner);
+                let expr = self
+                    .decode_value_slot_expr(inner, owner, "d+1")
+                    .replace(READER, "lr");
                 let _ = writeln!(
                     out,
-                    "\tv = make({go}, \u{1}r.Len())\n\tfor i := range v {{\n\t\tif \u{1}r.Err() != nil {{\n\t\t\tbreak\n\t\t}}\n\t\tv[i] = {expr}\n\t}}\n\treturn v\n}}\n"
+                    "\treturn {LIB}.ReadListSlots(r, func(lr *{LIB}.Reader) {elem_go} {{ return {expr} }})\n}}\n"
                 );
             }
             GoTy::Map { key, value } => {
-                let key_expr = self.decode_expr(key, owner, &place.step("k"), "d+1");
-                let value_expr = self.decode_expr(value, owner, &place.step("v"), "d+1");
+                let key_go = self.go_type(key, owner);
+                let val_go = self.go_type(value, owner);
+                let key_expr = self
+                    .decode_value_slot_expr(key, owner, "d+1")
+                    .replace(READER, "kr");
+                let val_expr = self
+                    .decode_value_slot_expr(value, owner, "d+1")
+                    .replace(READER, "vr");
                 let _ = writeln!(
                     out,
-                    "\tn := \u{1}r.Len()\n\tv = make({go}, n)\n\tfor i := 0; i < n && \u{1}r.Err() == nil; i++ {{\n\t\tk := {key_expr}\n\t\tv[k] = {value_expr}\n\t}}\n\treturn v\n}}\n"
+                    "\treturn {LIB}.ReadMapSlots(r, func(kr *{LIB}.Reader) {key_go} {{ return {key_expr} }}, func(vr *{LIB}.Reader) {val_go} {{ return {val_expr} }})\n}}\n"
                 );
             }
             GoTy::Tuple(tuple) => {
+                let count = tuple.slots().len();
+                let mut slots_body = String::new();
                 for (index, slot) in tuple.slots().iter().enumerate() {
-                    let expr =
-                        self.decode_expr(slot, owner, &place.step(format!("t{index}")), "d+1");
-                    let _ = writeln!(out, "\tv.Item{index} = {expr}");
+                    let expr = self
+                        .decode_value_slot_expr(slot, owner, "d+1")
+                        .replace(READER, "tr");
+                    let _ = writeln!(slots_body, "\t\tv.Item{index} = {expr}");
                 }
-                out.push_str("\treturn v\n}\n");
+                let _ = write!(
+                    out,
+                    "\t{LIB}.ReadTupleSlots(r, {count}, func(tr *{LIB}.Reader) {{\n{slots_body}\t}})\n\treturn v\n}}\n\n"
+                );
             }
             _ => unreachable!(),
         }
-        out.push('\n');
         self.helpers.push_str(&out);
         function
     }
 
-    /// A function that reads the union of type `ty` at `place`. With
-    /// `nullable`, the Go value is a pointer (nil for null); a dynamic union
-    /// is `any` either way (nil for null).
-    fn union_site(&mut self, ty: &GoTy, owner: &BaseName, place: &Place, nullable: bool) -> String {
-        self.union_site_form(ty, owner, place, nullable, true)
-    }
-
-    /// `union_site`, with `presence` false for the member form after tag 16
-    /// in a self-describing value: no presence byte (null is tag 0 there).
-    fn union_site_form(
-        &mut self,
-        ty: &GoTy,
-        owner: &BaseName,
-        place: &Place,
-        nullable: bool,
-        presence: bool,
-    ) -> String {
+    fn typed_union_decoder(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+        let key = (ty.clone(), owner.clone());
+        if let Some(decoder) = self.decoders.get(&key) {
+            return decoder.clone();
+        }
+        let GoTy::TypedUnion(union) = ty else {
+            unreachable!()
+        };
         self.lib_import();
-        let members = match ty {
-            GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => key.members().to_vec(),
-            _ => unreachable!(),
-        };
-        let numbers = self.member_numbers(&members);
-        let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
-        let base = format!("decode{}", self.place_name(place));
+        self.use_owner_package(owner);
+        let base = format!("decode{}", self.ty_name(ty, owner));
         let function = self.helper_name(&base);
+        self.decoders.insert(key, function.clone());
         let go = self.go_type(ty, owner);
-        let typed = matches!(ty, GoTy::TypedUnion(_));
-        let result = if typed && nullable {
-            format!("*{go}")
-        } else {
-            go
-        };
-        let child = Place {
-            root: SiteRoot::Site(site),
-            path: Vec::new(),
-        };
+        let members = union.members().to_vec();
+        let names: &'a GoNames = self.names;
+        let union_names = names.union(owner, union);
+        let constructors: Vec<String> = members
+            .iter()
+            .map(|m| {
+                union_names
+                    .arm(m)
+                    .constructor()
+                    .identifier(&self.current_go)
+                    .to_string()
+            })
+            .collect();
+
         let mut out = format!(
-            "func {function}(r *{LIB}.Reader, d int) (v {result}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n"
+            "func {function}(r *{LIB}.Reader, d int) (v {go}) {{\n\tif !r.Enter(d) || r.Err() != nil {{\n\t\treturn v\n\t}}\n"
         );
-        if presence {
+        if collapses(&members) {
+            let general = erased(&members[0]);
+            let expr = self
+                .decode_value_slot_expr(&general, owner, "d+1")
+                .replace(READER, "r");
             let _ = writeln!(
                 out,
-                "\tif \u{1}r.SiteOptional({site}) && !\u{1}r.Present() {{"
+                "\tu := {expr}\n\tif r.Err() != nil {{\n\t\treturn v\n\t}}"
             );
-            if typed && !nullable {
-                out.push_str("\t\t\u{1}r.Failf(\"null where a value is required\")\n");
-            }
-            out.push_str("\t\treturn v\n\t}\n");
-        }
-        let names: &'a GoNames = self.names;
-        let union_names = if let GoTy::TypedUnion(key) = ty {
-            self.use_owner_package(owner);
-            Some(names.union(owner, key))
-        } else {
-            None
-        };
-        let root_go = &self.current_go.clone();
-        // The value of arm `index` holding `expr`, returned.
-        let ret = |index: usize, expr: &str, tabs: &str| {
-            let member = &members[index];
-            let value = match union_names {
-                Some(names) => {
-                    let constructor = names
-                        .arm(member)
-                        .constructor()
-                        .identifier(root_go)
-                        .to_string();
-                    if matches!(member, GoTy::Literal(_)) {
-                        format!("{constructor}()")
-                    } else {
-                        format!("{constructor}({expr})")
-                    }
-                }
-                None => expr.to_string(),
-            };
-            if typed && nullable {
-                format!("{tabs}x := {value}\n{tabs}return &x\n")
-            } else {
-                format!("{tabs}return {value}\n")
-            }
-        };
-        // Members the library carries alike are one library member (or the
-        // whole union, written as that one type with no index): read the
-        // value once and pick the arm by value, narrower arms first.
-        let groups = alike_groups(&members);
-        let pick = |this: &mut Self, group: &[usize], tabs: &str| {
-            let general = erased(&members[group[0]]);
-            let expr = this.decode_expr(
-                &general,
-                owner,
-                &child.step(format!("m{}", group[0])),
-                "d+1",
-            );
-            let mut out = format!("{tabs}u := {expr}\n");
             let mut fallback = None;
-            for &index in group {
-                if narrower_than_erased(&members[index]) {
-                    let check = this.fits_fn(&members[index], owner);
-                    let _ = writeln!(out, "{tabs}if {check}(u) {{");
-                    out.push_str(&ret(index, "u", &format!("{tabs}\t")));
-                    let _ = writeln!(out, "{tabs}}}");
+            for (index, member) in members.iter().enumerate() {
+                if narrower_than_erased(member) {
+                    let check = self.fits_fn(member, owner);
+                    let ctor = &constructors[index];
+                    let _ = writeln!(out, "\tif {check}(u) {{\n\t\treturn {ctor}(u)\n\t}}");
                 } else if fallback.is_none() {
                     fallback = Some(index);
                 }
             }
             match fallback {
-                Some(index) => out.push_str(&ret(index, "u", tabs)),
+                Some(index) => {
+                    let ctor = &constructors[index];
+                    let _ = writeln!(out, "\treturn {ctor}(u)\n}}\n");
+                }
                 None => {
                     let _ = writeln!(
                         out,
-                        "{tabs}\u{1}r.Failf(\"%v is none of the union's members\", u)\n{tabs}return v"
+                        "\tr.Failf(\"%v is none of the union's members\", u)\n\treturn v\n}}\n"
                     );
                 }
             }
-            out
-        };
-        if groups.len() == 1 && members.len() > 1 {
-            let _ = writeln!(out, "\tif \u{1}r.SiteCollapsed({site}) {{");
-            let block = pick(self, &groups[0], "\t\t");
-            out.push_str(&block);
-            out.push_str("\t}\n");
-        }
-        // Null is the presence byte above (unions cross flat): an index
-        // always names a member.
-        // The member's wire number, known when the code is generated (or
-        // the place's table, for members the library carries alike).
-        match &numbers {
-            Some(_) => {
-                let _ = writeln!(out, "\tswitch member := \u{1}r.U32(); member {{");
-            }
-            None => {
-                let _ = writeln!(out, "\tswitch \u{1}r.Arm({site}) {{");
-            }
-        }
-        for group in &groups {
-            let list = group
-                .iter()
-                .map(|&index| match &numbers {
-                    Some(numbers) => numbers[index].to_string(),
-                    None => index.to_string(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = writeln!(out, "\tcase {list}:");
-            if let [index] = group.as_slice()
-                && !narrower_than_erased(&members[*index])
-            {
-                let member = &members[*index];
-                let expr = self.decode_expr(member, owner, &child.step(format!("m{index}")), "d+1");
-                if matches!(member, GoTy::Literal(GoLiteral::Bigint(_))) {
-                    // A bigint literal takes the bytes of a bigint (format
-                    // 4); its arm has no Go value, so read and check them.
-                    let _ = writeln!(out, "\t\t_ = {expr}");
+        } else {
+            out.push_str("\tdefer r.BeginTrial()()\n\tmark := r.Mark()\n");
+            let mut order = (0..members.len()).collect::<Vec<_>>();
+            order.sort_by_key(|&i| {
+                !matches!(members[i], GoTy::Literal(_) | GoTy::EnumVariant(..))
+                    && !narrower_than_erased(&members[i])
+            });
+            for index in order {
+                let member = &members[index];
+                let ctor = &constructors[index];
+                let expr = self
+                    .decode_value_slot_expr(member, owner, "d+1")
+                    .replace(READER, "r");
+                let value = if matches!(member, GoTy::Literal(_)) {
+                    format!("{ctor}()")
+                } else {
+                    format!("{ctor}(x)")
+                };
+                if narrower_than_erased(member) && !matches!(member, GoTy::EnumVariant(..)) {
+                    let check = self.fits_fn(member, owner);
+                    let _ = writeln!(
+                        out,
+                        "\tif x := {expr}; r.Err() == nil && {check}(x) {{\n\t\treturn {value}\n\t}}\n\tr.Reset(mark)"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "\tif x := {expr}; r.Err() == nil {{\n\t\t_ = x\n\t\treturn {value}\n\t}}\n\tr.Reset(mark)"
+                    );
                 }
-                out.push_str(&ret(*index, &expr, "\t\t"));
-            } else {
-                let block = pick(self, group, "\t\t");
-                out.push_str(&block);
             }
-        }
-        if numbers.is_some() {
-            out.push_str(
-                "\tdefault:\n\t\t\u{1}r.Failf(\"union member %d out of range\", member)\n",
+            let _ = writeln!(
+                out,
+                "\tr.Failf(\"the value is none of the union's members\")\n\treturn v\n}}\n"
             );
         }
-        out.push_str("\t}\n\treturn v\n}\n\n");
+        self.helpers.push_str(&out);
+        function
+    }
+
+    fn collapsed_dynamic_union_decoder(
+        &mut self,
+        ty: &GoTy,
+        owner: &BaseName,
+        nullable: bool,
+    ) -> String {
+        let key = (ty.clone(), owner.clone());
+        if let Some(decoder) = self.decoders.get(&key) {
+            return decoder.clone();
+        }
+        let GoTy::DynamicUnion { key: union, .. } = ty else {
+            unreachable!()
+        };
+        self.lib_import();
+        let base = format!("decode{}", self.ty_name(ty, owner));
+        let function = self.helper_name(&base);
+        self.decoders.insert(key, function.clone());
+        let members = union.members().to_vec();
+        let general = erased(&members[0]);
+        let expr = self
+            .decode_value_slot_expr(&general, owner, "d+1")
+            .replace(READER, "r");
+        let mut out = format!(
+            "func {function}(r *{LIB}.Reader, d int) any {{\n\tif !r.Enter(d) {{\n\t\treturn nil\n\t}}\n"
+        );
+        if nullable {
+            let _ = writeln!(
+                out,
+                "\tif r.PeekSlotTag() == int({LIB}.SlotNull) {{\n\t\tr.U8()\n\t\treturn nil\n\t}}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "\tu := {expr}\n\tif r.Err() != nil {{\n\t\treturn nil\n\t}}"
+        );
+        let mut any_value = false;
+        let mut checks = Vec::new();
+        for member in &members {
+            if narrower_than_erased(member) {
+                checks.push(format!("{}(u)", self.fits_fn(member, owner)));
+            } else {
+                any_value = true;
+            }
+        }
+        if !any_value {
+            let _ = writeln!(
+                out,
+                "\tif !({}) {{\n\t\tr.Failf(\"%v is none of the union's members\", u)\n\t\treturn nil\n\t}}",
+                checks.join(" || ")
+            );
+        }
+        out.push_str("\treturn u\n}\n\n");
         self.helpers.push_str(&out);
         function
     }
@@ -4058,6 +2975,10 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ functions
 
     pub(crate) fn render_function(&mut self, routed: &GeneratedFunction<'_>) {
+        if self.can_use_bridge3_function(routed) {
+            self.render_bridge3_function(routed);
+            return;
+        }
         let function = routed.function;
         let root = self.current_baml.clone();
         let index = self.funcs.len();
@@ -4067,8 +2988,6 @@ impl<'a> NativeRenderer<'a> {
             class: routed.owner_name.map(BamlFqn::symbol),
         };
         let wire = routed.go_name.wire().to_string();
-        // A method is `<class>.<method>` in `describe`; an instance method's
-        // first parameter is `self`, in its typed form.
         let describe = match routed.owner_name {
             Some(owner) => format!("{}.{}", describe_name(owner), function.name),
             None => wire.strip_prefix("user.").unwrap_or(&wire).to_string(),
@@ -4116,7 +3035,6 @@ impl<'a> NativeRenderer<'a> {
         });
         self.funcs.push(FuncOut {
             interface,
-            go: routed.go_name.identifier(&self.current_go).to_string(),
             owner: routed.owner_name.map(describe_name),
             name: describe,
             params,
@@ -4152,10 +3070,6 @@ impl<'a> NativeRenderer<'a> {
         let go_name = routed.go_name.identifier(&self.current_go).to_string();
         let type_scope = self.type_scope.clone();
         let scope = type_scope.scope();
-        // The Go type parameters: a
-        // method helper's (and a static method's) class parameters first,
-        // then the function's own. A method's class parameters come with its
-        // receiver's type.
         let project_param = |parameter: &BaseName, kind: GoNameKind| {
             self.names
                 .project(&routed.fqn.member(parameter), kind, GoVisibility::Exported)
@@ -4176,9 +3090,6 @@ impl<'a> NativeRenderer<'a> {
         for parameter in &function.generic_params {
             type_params.push(project_param(parameter, own_kind));
         }
-        // `T.Item`: a Go type parameter per associated type, declared before
-        // the function's own, which the interfaces constrain (see
-        // `projections`). The library takes no type argument for it.
         let callable_param = |parameter: &BaseName| project_param(parameter, own_kind);
         let interface_ident =
             |interface: &Name| crate::view_ident(interface, self.names, &self.current_go);
@@ -4205,9 +3116,6 @@ impl<'a> NativeRenderer<'a> {
         } else {
             format!("[{}]", declared.join(", "))
         };
-        // The type arguments the library takes, in `describe` order: the
-        // class's parameters (those Go does not state are `Unknown`), then
-        // the function's.
         let class_params = routed
             .owner_name
             .and_then(|owner| match &self.pool[owner] {
@@ -4242,7 +3150,6 @@ impl<'a> NativeRenderer<'a> {
             stated.push(name.clone());
         }
 
-        // Option type and setters.
         let option_type = routed
             .option_type
             .as_ref()
@@ -4259,8 +3166,6 @@ impl<'a> NativeRenderer<'a> {
                     .as_ref()
                     .expect("defaulted argument must have an option setter");
                 let surface = self.signature_type(&argument.argument.ty, scope);
-                // A value over the function's type parameters needs its
-                // own.
                 let mut vars = Vec::new();
                 type_vars_of(&self.projection.project(&argument.argument.ty), &mut vars);
                 let setter_params = vars
@@ -4286,7 +3191,6 @@ impl<'a> NativeRenderer<'a> {
             }
         }
 
-        // Signature.
         let mut signature = vec!["ctx_ context.Context".to_string()];
         if let (Some(ty), false) = (&self_ty, routed.method_syntax) {
             signature.push(format!("receiver_ {}", self.go_type(ty, &root)));
@@ -4341,7 +3245,6 @@ impl<'a> NativeRenderer<'a> {
                 scope,
             )]
         };
-        // Named zero values, not `*new(T)`: a parameter may be called `new`.
         let zeros = (0..return_types.len())
             .map(|index| format!("_bamlZero{index}_"))
             .collect::<Vec<_>>();
@@ -4409,7 +3312,6 @@ impl<'a> NativeRenderer<'a> {
         for (zero, ty) in zeros.iter().zip(&return_types) {
             let _ = writeln!(out, "\tvar {zero} {ty}");
         }
-        // Names a local may not take: the function's parameters.
         let mut taken = routed
             .arguments
             .iter()
@@ -4427,21 +3329,11 @@ impl<'a> NativeRenderer<'a> {
             .any(|a| a.argument.default.is_some());
         let opts = if has_options { "_bamlOpts_" } else { "_" };
         if generic {
-            // WithTypeArg states type arguments in place of the Go ones.
             let _ = writeln!(
                 out,
                 "\t{opts}, _bamlTimeout_, _bamlCancel_, _bamlTypeArgs_, err_ := baml_go.NativeGenericCallOptions({wire:?}, options_)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
                 fail("err_")
             );
-        } else {
-            let _ = writeln!(
-                out,
-                "\t{opts}, _bamlTimeout_, _bamlCancel_, err_ := baml_go.NativeCallOptions({wire:?}, options_)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
-                fail("err_")
-            );
-        }
-        if generic {
-            // The derived function for these type arguments, made once.
             let _ = writeln!(
                 out,
                 "\t_bamlInstance_, err_ := {LIB}.InstanceOf[func({})]({NATIVE}.Program, {index}, _bamlTypeArgs_, {})\n\tif err_ != nil {{\n\t\t{}\n\t}}",
@@ -4457,40 +3349,36 @@ impl<'a> NativeRenderer<'a> {
         } else {
             let _ = writeln!(
                 out,
+                "\t{opts}, _bamlTimeout_, _bamlCancel_, err_ := baml_go.NativeCallOptions({wire:?}, options_)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
+                fail("err_")
+            );
+            let _ = writeln!(
+                out,
                 "\t_bamlCall_, err_ := {NATIVE}.Program.Begin(ctx_, {index}, _bamlTimeout_, _bamlCancel_...)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
                 fail("err_")
             );
         }
-        if !routed.arguments.is_empty() || self_ty.is_some() {
-            out.push_str("\t\u{1}w := _bamlCall_.Writer()\n");
-        }
-        let first_param = usize::from(self_ty.is_some());
+        let total_args = usize::from(self_ty.is_some()) + routed.arguments.len();
+        let _ = writeln!(
+            out,
+            "\t\u{1}w := _bamlCall_.Writer()\n\t\u{1}w.U32({total_args})"
+        );
         if let Some(ty) = &self_ty {
-            let place = Place {
-                root: SiteRoot::Param(index, 0),
-                path: Vec::new(),
-            };
-            out.push_str("\t\u{1}w.Arg(\"self\")\n\t\u{1}w.Present(true)\n");
-            out.push_str(&self.encode_stmt(ty, &root, "receiver_", "0", 1, Some(&place)));
+            out.push_str("\t\u{1}w.Arg(\"self\")\n");
+            out.push_str(&self.encode_slot_stmt(ty, &root, "receiver_", "0", 1));
         }
-        for (position, argument) in routed.arguments.iter().enumerate() {
+        for argument in &routed.arguments {
             let ty = self.projection.project(&argument.argument.ty);
-            let place = Place {
-                root: SiteRoot::Param(index, first_param + position),
-                path: Vec::new(),
-            };
             let _ = writeln!(out, "\t\u{1}w.Arg({:?})", argument.argument.name.as_str());
             if argument.argument.default.is_some() {
                 let surface = self.signature_type(&argument.argument.ty, scope);
-                let stmt = self.encode_stmt(&ty, &root, "_bamlV_", "0", 2, Some(&place));
+                let stmt = self.encode_slot_stmt(&ty, &root, "_bamlV_", "0", 2);
                 let param = argument
                     .option_setter
                     .as_ref()
                     .expect("setter")
                     .wire()
                     .to_string();
-                // The setter stores the parameter's Go type; another
-                // function's setter for a parameter of the same name may not.
                 let assert = if surface == "any" {
                     "\t\t_bamlV_ := _bamlAny_\n".to_string()
                 } else {
@@ -4503,23 +3391,16 @@ impl<'a> NativeRenderer<'a> {
                 };
                 let _ = writeln!(
                     out,
-                    "\tif _bamlAny_, _bamlOk_ := _bamlOpts_[{param:?}]; _bamlOk_ {{\n{assert}\t\t_ = _bamlV_\n\t\t\u{1}w.Present(true)\n{stmt}\t}} else {{\n\t\t\u{1}w.Present(false)\n\t}}"
+                    "\tif _bamlAny_, _bamlOk_ := _bamlOpts_[{param:?}]; _bamlOk_ {{\n{assert}\t\t_ = _bamlV_\n{stmt}\t}} else {{\n\t\t\u{1}w.WriteSlotOmitted()\n\t}}"
                 );
             } else {
                 let value = argument.go_name.identifier(&self.current_go).to_string();
-                out.push_str("\t\u{1}w.Present(true)\n");
-                out.push_str(&self.encode_stmt(&ty, &root, &value, "0", 1, Some(&place)));
+                out.push_str(&self.encode_slot_stmt(&ty, &root, &value, "0", 1));
             }
         }
-        let place = Place {
-            root: SiteRoot::Func(index),
-            path: Vec::new(),
-        };
-        // The decoding statements first, so the reader is bound only when
-        // they use it.
         let mut tail = String::new();
         if function.return_type.is_unit() {
-            tail.push_str("\treturn _bamlCall_.End()\n}\n");
+            tail.push_str("\t\u{1}r.ReadSlotNull()\n\treturn _bamlCall_.End()\n}\n");
         } else if matches!(function.return_type, Ty::Never) {
             let _ = writeln!(
                 tail,
@@ -4528,21 +3409,26 @@ impl<'a> NativeRenderer<'a> {
             );
         } else if let Some(slots) = &expanded {
             let mut results = Vec::new();
+            let mut tuple_body = String::new();
             for (slot_index, slot) in slots.slots().iter().enumerate() {
-                let expr =
-                    self.decode_expr(slot, &root, &place.step(format!("t{slot_index}")), "0");
-                let _ = writeln!(tail, "\t_bamlSlot{slot_index}_ := {expr}");
+                let slot_ty = &return_types[slot_index];
+                let _ = writeln!(tail, "\tvar _bamlSlot{slot_index}_ {slot_ty}");
+                let expr = self
+                    .decode_value_slot_expr(slot, &root, "0")
+                    .replace(READER, "_bamlTr_");
+                let _ = writeln!(tuple_body, "\t\t_bamlSlot{slot_index}_ = {expr}");
                 results.push(format!("_bamlSlot{slot_index}_"));
             }
             let _ = writeln!(
                 tail,
-                "\tif err_ := _bamlCall_.End(); err_ != nil {{\n\t\t{}\n\t}}\n\treturn {}, nil\n}}",
+                "\t{LIB}.ReadTupleSlots(\u{1}r, {}, func(_bamlTr_ *{LIB}.Reader) {{\n{tuple_body}\t}})\n\tif err_ := _bamlCall_.End(); err_ != nil {{\n\t\t{}\n\t}}\n\treturn {}, nil\n}}",
+                slots.slots().len(),
                 fail("err_"),
                 results.join(", ")
             );
         } else {
             let ty = self.projection.project(&function.return_type);
-            let expr = self.decode_expr(&ty, &root, &place, "0");
+            let expr = self.decode_value_slot_expr(&ty, &root, "0");
             let _ = writeln!(
                 tail,
                 "\tresult_ := {expr}\n\tif err_ := _bamlCall_.End(); err_ != nil {{\n\t\t{}\n\t}}\n\treturn result_, nil\n}}",
@@ -4590,7 +3476,6 @@ impl<'a> NativeRenderer<'a> {
         )
     }
 
-    /// The root package's `native_functions.go`.
     pub(crate) fn render_file(&mut self) -> String {
         let local = |code: &str| {
             code.replace(WRITER, "w")
@@ -4615,7 +3500,6 @@ impl<'a> NativeRenderer<'a> {
         plain_aliases(&out)
     }
 
-    /// `native/native.go`: the manifest and `Load`.
     pub(crate) fn render_manifest(&self, default_library: &str) -> String {
         plain_aliases(&self.render_manifest_text(default_library))
     }
@@ -4625,8 +3509,8 @@ impl<'a> NativeRenderer<'a> {
         out.push_str(
             "// Package native holds what the generated package knows about its BAML\n\
              // library (built with `baml pack --native --shared`): the names of its\n\
-             // functions and types, and the places where it writes unions. The runtime\n\
-             // resolves them to the library's ids when the library loads.\n",
+             // functions and types. The runtime resolves them to the library's ids\n\
+             // when the library loads.\n",
         );
         let _ = writeln!(
             out,
@@ -4718,40 +3602,9 @@ impl<'a> NativeRenderer<'a> {
                 }
             }
         }
-        out.push_str("\t},\n\tSites: []_bamllib.SiteSpec{\n");
-        for site in &self.sites {
-            // Rendered as Go integer literals; -1 means "none".
-            let (func, ty, field, parent, arg) = match site.root {
-                SiteRoot::Func(index) => {
-                    (index.to_string(), "-1".to_string(), 0, "-1".to_string(), 0)
-                }
-                SiteRoot::Param(index, param) => (
-                    index.to_string(),
-                    "-1".to_string(),
-                    0,
-                    "-1".to_string(),
-                    param + 1,
-                ),
-                SiteRoot::Field(ty, field) => {
-                    ("-1".to_string(), ty.to_string(), field, "-1".to_string(), 0)
-                }
-                SiteRoot::Site(parent) => {
-                    ("-1".to_string(), "-1".to_string(), 0, parent.to_string(), 0)
-                }
-            };
-            let members = match &site.members {
-                Some(members) => format!("[]string{{{}}}", quoted(members)),
-                None => "nil".to_string(),
-            };
-            let _ = writeln!(
-                out,
-                "\t\t{{Func: {func}, Arg: {arg}, Type: {ty}, Field: {field}, Parent: {parent}, Path: []string{{{}}}, Members: {members}}},",
-                quoted(&site.path)
-            );
-        }
-        out.push_str("\t},\n");
         out.push_str(
-            "\tNewError: func(kind, className, message string, value any, payload []byte, held any) error {\n\
+            "\t},\n\
+             \tNewError: func(kind, className, message string, value any, payload []byte, held any) error {\n\
              \t\treturn baml_go.NewNativeBamlError(kind, className, message, value, payload, held)\n\
              \t},\n\
              \tClassify: func(err error) _bamllib.Failure {\n\
@@ -4774,12 +3627,7 @@ impl<'a> NativeRenderer<'a> {
     }
 }
 
-/// A function body with plain local names (`w`, `r`, `err`, `call`,
-/// `zero`, `result`, ...) for the placeholders it was written with. A local
-/// whose name a parameter of the function already has (`taken`) gets `_`
-/// appended, and only then. Replacements apply only to Go identifiers outside
-/// string literals, raw string literals, rune literals, and comments.
-fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String {
+pub(crate) fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String {
     let pick = |name: &str| {
         let mut name = name.to_string();
         while taken.contains(&name) {
@@ -4808,6 +3656,7 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
         ("_bamlOk_", "ok"),
         ("_bamlTyped_", "typed"),
         ("_bamlU_", "u"),
+        ("_bamlTr_", "tr"),
         ("err_", "err"),
         ("result_", "result"),
     ] {
@@ -4824,7 +3673,6 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            // Line comment `//...\n`
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
                 let start = i;
                 i += 2;
@@ -4833,7 +3681,6 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
                 }
                 out.push_str(&code[start..i]);
             }
-            // Block comment `/*...*/`
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
                 let start = i;
                 i += 2;
@@ -4843,7 +3690,6 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
                 i = (i + 2).min(bytes.len());
                 out.push_str(&code[start..i]);
             }
-            // Interpreted string literal `"..."` or rune literal `'...'`
             b'"' | b'\'' => {
                 let quote = bytes[i];
                 let start = i;
@@ -4861,7 +3707,6 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
                 }
                 out.push_str(&code[start..i]);
             }
-            // Raw string literal `` `...` ``
             b'`' => {
                 let start = i;
                 i += 1;
@@ -4874,7 +3719,6 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
                 }
                 out.push_str(&code[start..i]);
             }
-            // Sentinel placeholders `\u{1}w` and `\u{1}r`
             0x01 if i + 1 < bytes.len() && (bytes[i + 1] == b'w' || bytes[i + 1] == b'r') => {
                 if bytes[i + 1] == b'w' {
                     out.push_str(&writer_name);
@@ -4883,7 +3727,6 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
                 }
                 i += 2;
             }
-            // Go identifier
             b if is_ident_start(b) => {
                 let start = i;
                 i += 1;
@@ -4913,9 +3756,7 @@ fn readable_locals(code: &str, zeros: usize, taken: &BTreeSet<String>) -> String
     out
 }
 
-/// `first_name` → `FirstName`: a BAML name in upper camel case, for the
-/// names of helpers.
-fn upper_camel(name: &str) -> String {
+pub(crate) fn upper_camel(name: &str) -> String {
     name.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .map(|part| {
@@ -4928,16 +3769,12 @@ fn upper_camel(name: &str) -> String {
         .collect()
 }
 
-/// A Go type's name without its package qualifier or type arguments.
 fn unqualified(go: &str) -> String {
     let base = go.split('[').next().unwrap_or(go);
     let base = base.rsplit('.').next().unwrap_or(base);
     base.trim_start_matches('*').to_string()
 }
 
-/// `code` with the runtime packages under their own names (`bamllib`,
-/// `native`) where nothing in it is called that; otherwise they keep the
-/// `_baml` prefix that keeps them apart from BAML names.
 fn plain_aliases(code: &str) -> String {
     let visible = without_comments_and_strings(code);
     let used_as_word = |word: &str| {
@@ -4963,7 +3800,6 @@ fn plain_aliases(code: &str) -> String {
     out
 }
 
-/// `code` indented one more tab.
 fn indent_lines(code: &str) -> String {
     code.lines()
         .map(|line| {
@@ -4976,13 +3812,7 @@ fn indent_lines(code: &str) -> String {
         .collect()
 }
 
-/// The import block without the imports `code` does not use. Imports are
-/// collected generously while rendering (a type's package, `math/big` for a
-/// bigint anywhere in it); Go rejects an unused one, so the final text
-/// decides.
 fn used_imports(block: &str, code: &str) -> String {
-    // Only references count: not a doc comment that mentions `big.`, not a
-    // string such as "user.big.Thing".
     let code = without_comments_and_strings(code);
     let mut kept = Vec::new();
     for line in block.lines().filter(|line| !line.trim().is_empty()) {
@@ -4992,8 +3822,6 @@ fn used_imports(block: &str, code: &str) -> String {
             continue;
         };
         let path = trimmed[path_start..].trim_matches('"');
-        // An import without an alias is named by its package clause, which
-        // is the last path segment except for the runtime module.
         let alias = match trimmed[..path_start].trim() {
             "" if path == BAML_GO_MODULE => GeneratorIdent::RuntimePackage.as_str(),
             "" => path.rsplit('/').next().unwrap_or(path),
@@ -5004,7 +3832,6 @@ fn used_imports(block: &str, code: &str) -> String {
         }
     }
     if kept.len() <= 2 {
-        // Only `import (` and `)` are left.
         return String::new();
     }
     let mut out = kept.join("\n");
@@ -5012,8 +3839,6 @@ fn used_imports(block: &str, code: &str) -> String {
     out
 }
 
-/// Whether `code` names `alias.` as a qualified identifier (not as the tail
-/// of a longer identifier such as `_bamlbig.`).
 fn references(code: &str, alias: &str) -> bool {
     let needle = format!("{alias}.");
     code.match_indices(&needle).any(|(at, _)| {
@@ -5024,8 +3849,6 @@ fn references(code: &str, alias: &str) -> bool {
     })
 }
 
-/// Go source with comments and string, rune and raw-string literals blanked
-/// out, so that import usage is decided from code alone.
 fn without_comments_and_strings(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut chars = code.chars().peekable();
@@ -5077,7 +3900,6 @@ fn without_comments_and_strings(code: &str) -> String {
     out
 }
 
-/// Whether generated statements read from the reader `r`.
 fn uses_reader(code: &str) -> bool {
     code.contains(READER)
 }
@@ -5090,28 +3912,26 @@ fn quoted(items: &[String]) -> String {
         .join(", ")
 }
 
-/// Whether encoding `ty` reaches a typed union (an encode site) or a
-/// function directly (not through a class, whose encoder owns its sites).
-fn contains_encode_site(ty: &GoTy) -> bool {
-    match ty {
-        GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } | GoTy::Function(_) => true,
-        GoTy::List(inner) | GoTy::Optional(inner) => contains_encode_site(inner),
-        GoTy::Map { key, value } => contains_encode_site(key) || contains_encode_site(value),
-        GoTy::Tuple(key) => key.slots().iter().any(contains_encode_site),
-        _ => false,
+fn json_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
     }
-}
-
-/// Whether decoding `ty` reaches a union or `json` value directly (not
-/// through a class, whose decoder owns its own sites).
-fn contains_site(ty: &GoTy) -> bool {
-    match ty {
-        GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } | GoTy::Json => true,
-        GoTy::List(inner) | GoTy::Optional(inner) => contains_site(inner),
-        GoTy::Map { key, value } => contains_site(key) || contains_site(value),
-        GoTy::Tuple(key) => key.slots().iter().any(contains_site),
-        _ => false,
-    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -5233,8 +4053,6 @@ mod tests {
         ])
     }
 
-    /// Generic functions, and functions whose values reach an instantiated
-    /// generic class, have codecs like any other.
     #[test]
     fn generic_functions_are_generated_codecs() {
         let t = || Ty::TypeVar(baml_sdkgen_types::ParamTy::new(0, BaseName::new("T")));
@@ -5281,9 +4099,6 @@ mod tests {
         );
         let native_functions = file(&generated, "native_functions.go");
         assert!(native_functions.contains("func Plain("));
-        // Generic functions are generated codecs too: their type arguments'
-        // codecs are found at run time, and the instance is made once per
-        // type arguments.
         assert!(
             native_functions.contains("func Identity[T any](ctx_ context.Context, x T, "),
             "{native_functions}"
@@ -5300,7 +4115,6 @@ mod tests {
             native_functions.contains("bamllib.Decode[T](r, 0)"),
             "{native_functions}"
         );
-        // A callback over T: a factory generic over T.
         assert!(
             native_functions.contains("func Apply[T any]("),
             "{native_functions}"
@@ -5309,7 +4123,6 @@ mod tests {
             native_functions.contains("[T any](f func(context.Context, T) T) bamllib.HostFn"),
             "{native_functions}"
         );
-        // Not generic, but its result is an instance of a generic class.
         assert!(
             native_functions.contains("func IntBox("),
             "{native_functions}"
@@ -5318,7 +4131,6 @@ mod tests {
             native_functions.contains("bamllib.Decode[Box[int64]](r, 0)"),
             "{native_functions}"
         );
-        // The generic class composes its argument's codec.
         assert!(
             native_functions.contains("func (Box[T]) BAMLCodec() (*bamllib.Codec[Box[T]], error)"),
             "{native_functions}"
@@ -5338,17 +4150,17 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         for signature in [
-            "func RoundTripPerson(ctx_ context.Context, person Person, options_ ...baml_go.CallOption) (Person, error) {",
+            "func RoundTripPerson(ctx_ context.Context, person PersonInput, options_ ...baml_go.CallOption) (*PersonRef, error) {",
             "func RoundTripInt(ctx_ context.Context, value int64, options_ ...baml_go.CallOption) (int64, error) {",
         ] {
             assert!(functions.contains(signature), "{signature}\n{functions}");
         }
         assert!(functions.contains("native.Program.Begin(ctx_, "));
-        assert!(functions.contains("w.I64(value)"));
-        assert!(functions.contains("r.I64()"));
-        // Straight-line class codecs.
-        assert!(functions.contains("w.String(v.Name)"));
-        assert!(functions.contains("v.Age = r.I64()"));
+        assert!(functions.contains("w.WriteSlotInt(value)"));
+        assert!(functions.contains("r.ReadSlotInt()"));
+        assert!(functions.contains("ew.WriteSlotString(v.Name)"));
+        assert!(functions.contains("v.Age = r.ReadSlotInt()"));
+        assert!(!functions.contains("BeginRef("));
         let manifest = file(&generated, "native/native.go");
         assert!(
             manifest.contains(r#"{Name: "round_trip_person", Params: []string{"class:Person"}, Returns: "class:Person", Types: []int{0}, ParamNames: []string{"person"}, Defaulted: []bool{false}}"#),
@@ -5358,6 +4170,7 @@ mod tests {
             manifest.contains(r#"{Name: "Person", Fields: []string{"name", "age"}, FieldTypes: []string{"string", "int"}}"#),
             "{manifest}"
         );
+        assert!(!manifest.contains("Sites:"), "{manifest}");
         assert!(
             manifest.contains(r#"DefaultLibrary:    "baml_sdk""#)
                 || manifest.contains(r#"DefaultLibrary: "baml_sdk""#),
@@ -5390,11 +4203,11 @@ mod tests {
             "{functions}"
         );
         assert!(functions.contains(r#"opts["opt"]"#));
-        assert!(functions.contains("w.Present(false)"));
+        assert!(functions.contains("w.WriteSlotOmitted()"));
     }
 
     #[test]
-    fn unions_are_sites_resolved_by_member_keys() {
+    fn unions_use_flat_slot_dispatch() {
         let pool = SymbolPool::from([function(
             &user("pick"),
             vec![argument(
@@ -5406,41 +4219,21 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
-        // Member numbers are fixed when the code is generated: the canonical
-        // order (int before string).
+        assert!(functions.contains("IntOrStringRef"), "{functions}");
         assert!(
-            functions.contains("switch member := r.U32(); member {"),
+            functions.contains("BAMLDecodeIntOrStringRefSlot(r)"),
             "{functions}"
         );
         assert!(
-            functions.contains("\tcase 0:\n\t\treturn NewIntOrStringFromInt("),
+            functions.contains("value.BAMLEncodeIntOrStringSlot(w)"),
             "{functions}"
         );
-        assert!(
-            manifest.contains(r#"Members: []string{"string", "int"}"#)
-                || manifest.contains(r#"Members: []string{"int", "string"}"#),
-            "{manifest}"
-        );
-        // Host to library, a typed union names its member: tag 16 and its
-        // wire number.
-        assert!(
-            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(1)\n\t\tw.String(a.Value)"),
-            "{functions}"
-        );
-        assert!(manifest.contains("{Func: 0, Arg: 1,"), "{manifest}");
-        // The argument is not written self-describing (the union's own
-        // codec, for when it is a type argument, has that form too).
-        let body = &functions[functions.find("func Pick(").expect("Pick")..];
-        let body = &body[..body.find("\n}\n").expect("end of Pick")];
-        assert!(!body.contains("bamllib.TagInt"), "{body}");
+        assert!(!functions.contains("r.Arm("), "{functions}");
+        assert!(!manifest.contains("Sites:"), "{manifest}");
     }
 
     #[test]
     fn nested_nullable_unions_cross_flat() {
-        // `(int | bool)? | bool`: the library describes it as
-        // optional(union[int, bool]) (format 3). The site lists the flat
-        // members, null is the presence byte, and an argument is one
-        // presence byte and the self-describing value.
         let nested = || {
             Ty::Union(
                 vec![
@@ -5458,26 +4251,16 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
+        assert!(!manifest.contains("Sites:"), "{manifest}");
         assert!(
-            manifest.contains(r#"Members: []string{"int", "bool"}"#)
-                || manifest.contains(r#"Members: []string{"bool", "int"}"#),
-            "{manifest}"
-        );
-        assert!(!manifest.contains("Encode"), "{manifest}");
-        assert!(
-            functions.contains("r.SiteOptional(1) && !r.Present()"),
+            functions.contains("PeekSlotTag() == int(bamllib.SlotNull)"),
             "{functions}"
         );
-        assert!(!functions.contains("case -1"), "{functions}");
-        assert!(functions.contains("w.Present(false)"), "{functions}");
+        assert!(functions.contains("WriteSlotNull()"), "{functions}");
     }
 
     #[test]
     fn unions_the_library_writes_as_one_type_pick_the_arm_by_value() {
-        // `E0 | E0.A`: the library carries the variant as its enum and
-        // writes the union as plain `E0`, with no member index. The decoder
-        // reads the enum when the site is collapsed and picks the variant
-        // arm when the value is that variant; arguments use the typed form.
         let e0 = user("E0");
         let enum_ = Symbol::Enum(baml_sdkgen_types::Enum {
             name: e0.clone(),
@@ -5517,22 +4300,13 @@ mod tests {
         let generated = native(&pool);
         assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
         let functions = file(&generated, "native_functions.go");
-        assert!(functions.contains("if r.SiteCollapsed(1) {"), "{functions}");
-        assert!(functions.contains("\tcase 0, 1:\n\t\tu := "), "{functions}");
         assert!(functions.contains("return v == E0A"), "{functions}");
-        // An argument: the one type's own form where the library collapses
-        // the union, the member named otherwise.
-        assert!(
-            functions.contains("if w.SiteCollapsed(native.Program, 0) {"),
-            "{functions}"
-        );
         assert!(functions.contains("is not the enum variant"), "{functions}");
-        assert!(!functions.contains("_bamlNativeEncodeAny"), "{functions}");
+        assert!(!functions.contains("SiteCollapsed"), "{functions}");
     }
 
     #[test]
     fn functions_the_library_cannot_run_are_skipped_with_a_reason() {
-        // A function that returns a spec: a value only the engine can hold.
         let spec_name = Name::new(BaseName::new("ai"), vec![], BaseName::new("FunctionSpec"));
         let mut spec_class = class(&spec_name, vec![]);
         if let Symbol::Class(class) = &mut spec_class.1 {
@@ -5556,15 +4330,6 @@ mod tests {
                 Freshness::Regular,
             ),
         );
-        let json = function(
-            &user("parse"),
-            vec![argument("s", Ty::String)],
-            Ty::TypeAlias(Name::new(
-                BaseName::new("baml"),
-                vec![BaseName::new("json")],
-                BaseName::new("json"),
-            )),
-        );
         let json_ty = || {
             Ty::TypeAlias(Name::new(
                 BaseName::new("baml"),
@@ -5572,6 +4337,7 @@ mod tests {
                 BaseName::new("json"),
             ))
         };
+        let json = function(&user("parse"), vec![argument("s", Ty::String)], json_ty());
         let keep = function(&user("keep"), vec![argument("j", json_ty())], Ty::Int);
         let pool = SymbolPool::from([spec_class, spec, media, literal, json, keep]);
         let generated = native(&pool);
@@ -5585,20 +4351,15 @@ mod tests {
             generated.warnings
         );
         assert!(reason("user.hello").is_none());
-        // `json` crosses self-described: the library exports it with
-        // `unknown` at its self-references.
         assert!(reason("user.parse").is_none(), "{:?}", generated.warnings);
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Hello("));
         assert!(functions.contains("func Parse("));
-        // A json argument refuses NaN and infinities, as today.
         assert!(functions.contains(".JSON("), "{functions}");
         assert!(!functions.contains("func Extract("));
         assert!(!functions.contains("func DescribeImage("));
     }
 
-    /// Review C1: a package of primitive functions has no codec helper, so
-    /// it must not import the runtime package it does not name.
     #[test]
     fn primitive_only_package_imports_only_what_it_uses() {
         let pool = SymbolPool::from([function(
@@ -5609,8 +4370,6 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Add("), "{functions}");
-        // Used through `baml_go.NativeCallOptions`, imported from the embedded
-        // `<sdk_import_path>/baml_go` package without an alias.
         assert!(
             functions.contains("\"example.com/project/baml_sdk/baml_go\""),
             "{functions}"
@@ -5664,8 +4423,6 @@ mod tests {
         }
     }
 
-    /// Review C2: a class of another package is read and written with field
-    /// names relative to its own package.
     #[test]
     fn class_of_another_package_uses_its_own_field_names() {
         let duration = Name::new(
@@ -5682,13 +4439,16 @@ mod tests {
             ),
         ]);
         let generated = native(&pool);
+        let baml_functions = file(&generated, "baml/native_functions.go");
+        assert!(baml_functions.contains("v.Nanoseconds"), "{baml_functions}");
+        assert!(!baml_functions.contains("v.baml."), "{baml_functions}");
         let functions = file(&generated, "native_functions.go");
-        assert!(functions.contains("v.Nanoseconds"), "{functions}");
-        assert!(!functions.contains("v.baml."), "{functions}");
+        assert!(
+            functions.contains("baml.BAMLDecodeTimeDurationRef"),
+            "{functions}"
+        );
     }
 
-    /// A class with an underscore field crosses by its fields like any other
-    /// (only a `rust class` is a handle): its functions are rendered.
     #[test]
     fn class_with_an_underscore_field_crosses_by_its_fields() {
         let secret = user("Secret");
@@ -5714,8 +4474,6 @@ mod tests {
         assert!(file(&generated, "native/native.go").contains("Secret"));
     }
 
-    /// Review N3: a doc comment that mentions `big.` must not keep the
-    /// `math/big` import, which the code itself does not use.
     #[test]
     fn imports_are_decided_by_references_not_comments() {
         let mut documented = function(
@@ -5743,8 +4501,6 @@ mod tests {
         ));
     }
 
-    /// Review N4: a bigint literal parameter is checked like the other
-    /// literals, and a bigint literal result too.
     #[test]
     fn bigint_literals_are_checked() {
         let five = Ty::Literal(
@@ -5762,15 +4518,13 @@ mod tests {
             "{functions}"
         );
         assert!(
-            functions.contains("BigintLiteral(baml_go.MustBigIntLiteral(\"5\"))"),
+            functions.contains("ReadSlotBigIntLiteral(baml_go.MustBigIntLiteral(\"5\"))"),
             "{functions}"
         );
     }
 
-    /// Format 4: each bigint literal is a union member of its own (keyed by
-    /// its value), so `1n | 2n` is an ordinary union site, not one type.
     #[test]
-    fn bigint_literal_unions_have_a_member_index() {
+    fn bigint_literal_unions_decode_by_literal_value() {
         let big = |n: i64| {
             Ty::Literal(
                 baml_base::Literal::Bigint(num_bigint::BigInt::from(n)),
@@ -5786,19 +4540,21 @@ mod tests {
         assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
         let manifest = file(&generated, "native/native.go");
         assert!(
-            manifest.contains(r#"Members: []string{"lit:n:1", "lit:n:2"}"#),
-            "{manifest}"
-        );
-        assert!(
             manifest.contains(r#"Returns: "union(lit:n:1,lit:n:2)""#),
             "{manifest}"
         );
         let functions = file(&generated, "native_functions.go");
         assert!(!functions.contains("SiteCollapsed"), "{functions}");
+        assert!(
+            functions.contains("ReadSlotBigIntLiteral(baml_go.MustBigIntLiteral(\"1\"))"),
+            "{functions}"
+        );
+        assert!(
+            functions.contains("ReadSlotBigIntLiteral(baml_go.MustBigIntLiteral(\"2\"))"),
+            "{functions}"
+        );
     }
 
-    /// Review N1: parameter names and defaults are in the manifest, so a
-    /// library whose parameters were reordered is refused at load.
     #[test]
     fn manifest_names_parameters_and_defaults() {
         let mut b = argument("b", Ty::Int);
@@ -5815,8 +4571,6 @@ mod tests {
         );
     }
 
-    /// Verification review 2, C1: a parameter named `new` must not shadow
-    /// what the body uses (no `*new(T)`).
     #[test]
     fn a_parameter_named_new_does_not_break_the_body() {
         let generated = native(&SymbolPool::from([function(
@@ -5826,13 +4580,14 @@ mod tests {
         )]));
         let functions = file(&generated, "native_functions.go");
         assert!(!functions.contains("new("), "{functions}");
-        assert!(functions.contains("var zero []int64"), "{functions}");
+        assert!(
+            functions.contains("var zero *bamllib.ListRef[int64, int64, int64]"),
+            "{functions}"
+        );
     }
 
-    /// A union with two list members is sent with its member named (tag
-    /// 16), so the library never has to pick between them.
     #[test]
-    fn unions_of_two_lists_name_their_member() {
+    fn unions_of_two_lists_use_flat_slot_encoding() {
         let ambiguous =
             || Ty::Union(vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::String))].into());
         let generated = native(&SymbolPool::from([
@@ -5844,11 +4599,11 @@ mod tests {
         assert!(functions.contains("func Takes("), "{functions}");
         assert!(functions.contains("func Gives("), "{functions}");
         assert!(
-            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(0)"),
+            functions.contains("BAMLEncodeIntListOrStringListSlot"),
             "{functions}"
         );
         assert!(
-            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(1)"),
+            functions.contains("BAMLDecodeIntListOrStringListRefSlot"),
             "{functions}"
         );
     }
@@ -5875,9 +4630,6 @@ mod tests {
         function
     }
 
-    /// Methods are exported as `Class.method`: an instance method is a Go
-    /// method whose receiver is sent first (`self`), a static one a package
-    /// helper; both are found by their class at load.
     #[test]
     fn methods_are_exported_by_their_class() {
         let counter = user("Counter");
@@ -5919,9 +4671,6 @@ mod tests {
         );
     }
 
-    /// A Go function passed to BAML becomes a host function adapter; a
-    /// function value BAML returns becomes a `baml_go.ReturnedFunction`
-    /// calling its handle; host values cross as tag 17 tokens.
     #[test]
     fn callbacks_function_values_and_host_values() {
         let int_to_int = || callable(vec![(None, Ty::Int)], Ty::Int, Ty::Never);
@@ -5958,16 +4707,17 @@ mod tests {
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
         assert!(
-            functions.contains("w.HostFn(native.Program, applyFCallback(f))"),
+            functions.contains("w.WriteSlotHostFn(native.Program, bridge3HostFn(f))"),
             "{functions}"
         );
-        assert!(functions.contains("if !r.Count(1) {"), "{functions}");
+        assert!(functions.contains("if !args.Count(1) {"), "{functions}");
         assert!(
             manifest.contains(r#"Params: []string{"fn(int)->int", "int"}"#),
             "{manifest}"
         );
         assert!(
-            functions.contains("baml_go.NewReturnedFunction(baml_go.NativeFunction(h)"),
+            functions
+                .contains("bridge3Closure(r.ReadSlotRefHandle(bamllib.HandleKindFunction, -1))"),
             "{functions}"
         );
         assert!(
@@ -5978,14 +4728,11 @@ mod tests {
             .iter()
             .any(|warning| warning.starts_with("user.echo_host"))
         {
-            // `baml.host.Value` is not in this hand-built pool's projection.
             return;
         }
         assert!(functions.contains("HostValue("), "{functions}\n{skipped:?}");
     }
 
-    /// A function type nested in another value, or one with optional
-    /// parameters, stays unavailable, with the reason.
     #[test]
     fn function_types_the_library_cannot_take_are_skipped() {
         let nested = Ty::List(Box::new(callable(
@@ -6016,8 +4763,6 @@ mod tests {
                 .map(|warning| warning.reason.clone())
                 .unwrap_or_default()
         };
-        // The shared signature rules already refuse a list of functions;
-        // the native rule covers what they let through.
         assert!(!reason("user.hof").is_empty(), "hof is generated");
         assert!(
             reason("user.opt").contains("optional parameters"),
@@ -6071,12 +4816,11 @@ mod tests {
                 Ty::TypeAlias(tree_name),
             ),
         ]);
-        // Native: both packages define their own local recursive alias helpers.
         let nat = native(&pool);
         let models_nat = file(&nat, "packages/models/native_functions.go");
         let root_nat = file(&nat, "native_functions.go");
-        assert!(models_nat.contains("func encodeTreeAny("), "{models_nat}");
-        assert!(root_nat.contains("func encodeTreeAny("), "{root_nat}");
+        assert!(models_nat.contains("func encodeTreeSlot("), "{models_nat}");
+        assert!(root_nat.contains("func encodeTreeSlot("), "{root_nat}");
     }
 
     #[test]
@@ -6145,8 +4889,6 @@ mod tests {
                 origin: origin(),
             }),
         );
-        // Also put a colliding class `SourceView` in `user` with a `user.Source` interface,
-        // and a colliding field `as_source` on `Reader`.
         let local_iface = user("Local");
         let local_view_collision = user("LocalView");
         let pool = SymbolPool::from([
@@ -6168,16 +4910,11 @@ mod tests {
             class(&local_view_collision, vec![("x", Ty::Int)]),
         ]);
         let nat = native(&pool);
-        // Interface-only package `models` emits `packages/models/types.go` with `SourceView`.
         let models_types = file(&nat, "packages/models/types.go");
         assert!(
             models_types.contains("type SourceView interface"),
             "{models_types}"
         );
-        // Root `types.go`:
-        // 1) `AsSource()` keeps its base name while colliding field `as_source` gets suffixed.
-        // 2) Tuple return in view & plain wrapper adapts expanded helper slots into named tuple.
-        // 3) `LocalView` struct and `Local`'s view interface do not share the same identifier.
         let root_types = file(&nat, "types.go");
         assert!(
             root_types.contains("func (value_ Reader) AsSource() models.SourceView"),
@@ -6235,14 +4972,16 @@ mod tests {
         let nat = native(&pool);
         let fns = file(&nat, "native_functions.go");
         assert!(
-            fns.contains("func makeIdentityResultFunction[T any](h *bamllib.Handle)"),
+            fns.contains("func returnedFunction[T any](h *bamllib.Handle)"),
             "{fns}"
         );
         assert!(
-            fns.contains("makeIdentityResultFunction[T](r.Handle())"),
+            fns.contains(
+                "returnedFunction[T](r.ReadSlotRefHandle(bamllib.HandleKindFunction, -1))"
+            ),
             "{fns}"
         );
-        assert!(fns.contains("c.ReturnsAt("), "{fns}");
+        assert!(!fns.contains("c.ReturnsAt("), "{fns}");
     }
 
     #[test]
@@ -6267,6 +5006,9 @@ mod tests {
         let nat = native(&pool);
         let fns = file(&nat, "native_functions.go");
         assert!(fns.contains("call.Abort()"), "{fns}");
-        assert!(fns.contains(r#"result := "err_""#), "{fns}");
+        assert!(
+            fns.contains(r#"result := r.ReadSlotStringLiteral("err_")"#),
+            "{fns}"
+        );
     }
 }

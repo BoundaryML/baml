@@ -28,7 +28,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 // HostFn is the adapter generated for a Go function passed to BAML: it
@@ -84,6 +86,10 @@ func (l *Library) answerEvent(ctx context.Context, call, reply, fnID uint64, fn 
 	rb := replyPool.Get().(*replyBuf)
 	rb.w.reset()
 	rb.w.lib = l
+	rb.w.ctx = ctx
+	if fn != nil {
+		rb.w.prog = fn.prog
+	}
 	l.invoke(ctx, fnID, fn, args, &rb.w, func(status uint32) {
 		l.hv.endRead(read)
 		rc := l.api.hostReply(reply, status, rb)
@@ -149,7 +155,9 @@ func (l *Library) invoke(ctx context.Context, fnID uint64, fn *hostFn, args []by
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
 	defer cancel()
-	r := Reader{B: args, prog: fn.prog}
+	r := Reader{B: args, prog: fn.prog, ctx: cbctx}
+	w.ctx = cbctx
+	w.prog = fn.prog
 	status = fn.fn(cbctx, &r, w)
 	finished = true
 }
@@ -178,52 +186,18 @@ func (w *Writer) ContractViolation(p *Program, message string) uint32 {
 	return w.PanicReply(p, "baml.panics.HostContractViolation", message)
 }
 
-// PanicReply answers with a panic of class className (a baml.panics class
-// the library lists, whose fields are a message and optional strings),
-// falling back to baml.panics.HostContractViolation, and to a host error
-// when neither is listed.
+// PanicReply answers with a Format v7 SlotPanicRecord carrying className and
+// message. The library constructs the listed baml.panics class (or falls back
+// to a panic string).
 func (w *Writer) PanicReply(p *Program, className, message string) uint32 {
 	w.discard()
 	message = strings.ToValidUTF8(message, "\uFFFD")
-	desc := &w.lib.desc
-	t, ok := desc.typeByName(className)
-	if !ok || !panicClassWritable(t) {
-		t, ok = desc.typeByName("baml.panics.HostContractViolation")
-	}
-	if !ok || !panicClassWritable(t) {
-		return w.lib.writeHostError(w, errors.New(message), "")
-	}
-	w.U8(TagInstance)
-	w.U32(t.ID)
-	for _, f := range t.Fields {
-		switch {
-		case f.Name == "message":
-			w.String(message)
-		case f.Type != nil && f.Type.Kind == "optional":
-			w.U8(0)
-		default:
-			w.String("")
-		}
-	}
+	w.U8(SlotPanicRecord)
+	w.String(className)
+	w.U32(1)
+	w.String("message")
+	w.WriteSlotString(message)
 	return ReplyPanic
-}
-
-func panicClassWritable(t *TypeDesc) bool {
-	if t.Kind != "class" {
-		return false
-	}
-	for _, f := range t.Fields {
-		if f.Type == nil {
-			return false
-		}
-		switch {
-		case f.Name == "message" && f.Type.Kind == "string":
-		case f.Type.Kind == "optional", f.Type.Kind == "string":
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // Failure is how a generated adapter answers with the error its Go function
@@ -256,18 +230,12 @@ func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 	f := p.m.Classify(err)
 	switch f.Kind {
 	case FailForward:
-		// The bytes came from the library, under the nested call's declared
-		// throws type: rewritten for this site (forward.go).
-		var nested, declared *TypeNode
 		var held []heldValue
 		var handles []*Handle
 		if info, ok := f.Held.(*forwardHeld); ok && info != nil {
-			nested, held, handles = info.throws, info.values, info.handles
+			held, handles = info.values, info.handles
 		}
-		if !f.Panic && throwsSite >= 0 && throwsSite < len(p.sites) && p.sites[throwsSite].err == nil {
-			declared = p.sites[throwsSite].node
-		}
-		out, rerr := p.retargetThrown(f.Payload, nested, declared)
+		out, rerr := forwardSlot(f.Payload)
 		if rerr != nil {
 			return w.ContractViolation(p, "the BAML error the callable returned cannot be thrown on: "+rerr.Error()), true
 		}
@@ -281,7 +249,6 @@ func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 			w.retainToken(h.token, h.value)
 		}
 		if f.Panic {
-			// A panic stays a panic, whatever the callback declares.
 			return ReplyPanic, true
 		}
 		return ReplyThrew, true
@@ -312,22 +279,22 @@ type Failure struct {
 	GoType  string // FailThrown: the Go type it was thrown as
 }
 
-// writeHostError writes a host error (reply status 2): message, the Go
-// type's name, "go", the traceback, and the error itself as a host value.
-// BAML builds a baml.errors.HostCallable around it.
+// writeHostError writes a Format v7 host error (reply status 2): u32 count (5)
+// followed by 5 flat slots for baml.errors.HostCallable (message, class_name,
+// language, traceback, _handle).
 func (l *Library) writeHostError(w *Writer, err error, traceback string) uint32 {
 	w.discard()
 	w.lib = l
-	w.String(strings.ToValidUTF8(err.Error(), "�"))
-	w.String(hostErrorClassName(err))
-	w.String("go")
+	w.U32(5)
+	w.WriteSlotString(strings.ToValidUTF8(err.Error(), "\uFFFD"))
+	w.WriteSlotString(hostErrorClassName(err))
+	w.WriteSlotString("go")
 	if traceback == "" {
-		w.U8(0)
+		w.WriteSlotNull()
 	} else {
-		w.U8(1)
-		w.String(strings.ToValidUTF8(traceback, "�"))
+		w.WriteSlotString(strings.ToValidUTF8(traceback, "\uFFFD"))
 	}
-	w.HostValue(nil, err)
+	w.WriteSlotHostValue(nil, err)
 	return ReplyHostError
 }
 
@@ -393,13 +360,52 @@ type Handle struct {
 	pins     atomic.Int64
 	released atomic.Bool // Release was called
 	freed    atomic.Bool // baml_lib_release ran
+	wrapMu   sync.Mutex
+	wrappers map[reflect.Type]any // reflect.Type of *W -> weak.Pointer[W]
 }
 
 func (l *Library) newHandle(id uint64) *Handle {
+	l.internMu.Lock()
+	if wp, ok := l.intern[id]; ok {
+		if existing := wp.Value(); existing != nil && !existing.released.Load() {
+			l.internMu.Unlock()
+			// Deduplicate: release the duplicate C handle count outside the
+			// lock so repeated crossings never accumulate refcounts (H1).
+			l.api.release(id)
+			return existing
+		}
+	}
 	h := &Handle{id: id, lib: l}
+	l.intern[id] = weak.Make(h)
+	l.internMu.Unlock()
 	l.handles.Add(1)
 	runtime.SetFinalizer(h, func(h *Handle) { h.free() })
 	return h
+}
+
+// InternWrapper returns the canonical *W wrapper for h (creating one via
+// makeWrapper on first access) without creating a strong reference cycle
+// between h and *W.
+func InternWrapper[W any](h *Handle, makeWrapper func(*Handle) *W) *W {
+	if h == nil {
+		return nil
+	}
+	t := reflect.TypeFor[*W]()
+	h.wrapMu.Lock()
+	defer h.wrapMu.Unlock()
+	if h.wrappers == nil {
+		h.wrappers = make(map[reflect.Type]any, 2)
+	}
+	if raw, ok := h.wrappers[t]; ok {
+		if wp, ok := raw.(weak.Pointer[W]); ok {
+			if existing := wp.Value(); existing != nil {
+				return existing
+			}
+		}
+	}
+	w := makeWrapper(h)
+	h.wrappers[t] = weak.Make(w)
+	return w
 }
 
 // SameReference reports whether h and other (a *Handle) name the same BAML
@@ -439,6 +445,11 @@ func (h *Handle) Release() {
 	if h == nil || h.released.Swap(true) {
 		return
 	}
+	h.lib.internMu.Lock()
+	if wp, ok := h.lib.intern[h.id]; ok && wp.Value() == h {
+		delete(h.lib.intern, h.id)
+	}
+	h.lib.internMu.Unlock()
 	if h.pins.Load() == 0 {
 		h.free()
 	}
@@ -463,6 +474,12 @@ func (h *Handle) free() {
 	if h.freed.Swap(true) {
 		return
 	}
+	runtime.SetFinalizer(h, nil)
+	h.lib.internMu.Lock()
+	if wp, ok := h.lib.intern[h.id]; ok && wp.Value() == h {
+		delete(h.lib.intern, h.id)
+	}
+	h.lib.internMu.Unlock()
 	h.lib.api.release(h.id)
 	h.lib.handles.Add(-1)
 }

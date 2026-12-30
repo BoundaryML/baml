@@ -11,7 +11,8 @@ use std::{
 
 pub(crate) use baml_sdkgen_types::allocate_one;
 use baml_sdkgen_types::{
-    Candidate, Case, ClassCrossing, Name, NamingConvention, Symbol, SymbolPool, allocate_distinct,
+    Candidate, Case, ClassCrossing, Name, NamingConvention, Symbol, SymbolPool, Ty,
+    allocate_distinct,
 };
 
 use crate::routing::{LeafPath, raw_route_segments, sanitize_python_module_segment};
@@ -99,6 +100,10 @@ pub(crate) struct PythonNames {
     renames: Vec<IdentifierRename>,
     /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
+    /// Concrete non-generic `Fields` classes that receive a Bridge3 `*Ref` companion class.
+    class_ref_names: HashSet<Name>,
+    /// Non-recursive type alias definitions (`name -> resolves_to`), used by Bridge3 ref/mixed stubs.
+    type_aliases: HashMap<Name, Ty>,
     /// The native back end: its generated code also binds the names in
     /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
     native: bool,
@@ -210,6 +215,36 @@ impl PythonNames {
                     | Symbol::Interface(_) => None,
                 })
                 .collect(),
+            class_ref_names: pool
+                .iter()
+                .filter_map(|(name, symbol)| match symbol {
+                    Symbol::Class(class)
+                        if class.crossing == ClassCrossing::Fields
+                            && class.generic_params.is_empty()
+                            && !matches!(
+                                name.to_string().as_str(),
+                                "baml.media.Image"
+                                    | "baml.media.Audio"
+                                    | "baml.media.Pdf"
+                                    | "baml.media.Video"
+                                    | "ai.stream.Stream"
+                                    | "ai.FunctionSpec"
+                            ) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            type_aliases: pool
+                .iter()
+                .filter_map(|(name, symbol)| match symbol {
+                    Symbol::TypeAlias(alias) if !alias.recursive => {
+                        Some((name.clone(), alias.resolves_to.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
         };
         names.allocate_modules(pool);
         names.allocate_leaf_bindings(pool);
@@ -222,6 +257,16 @@ impl PythonNames {
     /// How the class `name` crosses the boundary, if the program declares it.
     pub(crate) fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
         self.class_crossings.get(name).copied()
+    }
+
+    /// Whether `name` is a concrete non-generic `Fields` class with a Bridge3 `*Ref` companion.
+    pub(crate) fn has_class_ref(&self, name: &Name) -> bool {
+        self.class_ref_names.contains(name)
+    }
+
+    /// Non-recursive type alias target, if `name` is one.
+    pub(crate) fn type_alias_target(&self, name: &Name) -> Option<&Ty> {
+        self.type_aliases.get(name)
     }
 
     pub(crate) fn renames(&self) -> &[IdentifierRename] {

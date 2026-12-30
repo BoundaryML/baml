@@ -175,7 +175,7 @@ fn native_crate_calls_the_library_instead_of_embedding_bytecode() {
     assert!(lib.contains("mod_native;"), "{lib}");
     assert!(lib.contains("pubmodbaml_bridge;"), "{lib}");
     assert!(lib.contains(
-        "pubuse_native::{init,init_with_config,init_with_path,library_handle,library_path};"
+        "pubuse_native::{abi_info,init,init_with_config,init_with_path,library_handle,library_path,};"
     ));
     assert!(!lib.contains("_inlinedbaml"));
 }
@@ -208,31 +208,18 @@ fn class_codec_is_straight_line_in_field_order() {
     assert!(lib.contains("pubstructPerson{pubname:::std::string::String,pubage:::core::primitive::i64,pubnick:::std::option::Option<::std::string::String>,pubtags:::std::vec::Vec<::std::string::String>,}"), "{lib}");
     assert!(
         lib.contains(&flat(
-            "impl crate::baml_bridge::codec::Encode for Person {
-            fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                if !__w.enter() { return; }
-                __w.str(&self.name);
-                __w.i64(self.age);
-                match &self.nick {
-                    ::std::option::Option::Some(__some) => { __w.bool(true); __w.str(__some); }
-                    ::std::option::Option::None => __w.bool(false),
-                }
-                __w.count(self.tags.len());
-                for __item in self.tags.iter() { __w.str(__item); }
-                __w.leave();
-            }
-        }"
+            "pub fn __baml_encode_field_slots(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                __w.count(4usize);
+                __w.slot_string(&self.name);
+                __w.slot_int(self.age);"
         )),
         "{lib}"
     );
-    assert!(lib.contains(&flat(
-        "Self { name: __r.string()?, age: __r.i64()?,
-                nick: if __r.bool()? { ::std::option::Option::Some(__r.string()?) } else { ::std::option::Option::None },"
-    )), "{lib}");
-    // Self-describing: tag 10, the library's id of type number 0.
-    assert!(lib.contains(&flat(
-        "__w.u8(crate::baml_bridge::tag::INSTANCE); let __id = __w.type_id(0usize); __w.u32(__id);"
-    )));
+    assert!(lib.contains(&flat("alloc_temp_instance(__id,")), "{lib}");
+    assert!(
+        lib.contains(&flat("decode_instance_handle(__r, 0usize, \"Person\",")),
+        "{lib}"
+    );
 }
 
 #[test]
@@ -243,7 +230,7 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     assert!(!lib.contains("birthday_sync"), "{lib}");
     assert!(
         lib.contains(&flat(
-            "pub async fn birthday(p: impl ::std::borrow::Borrow<crate::Person>"
+            "pub async fn birthday<'__baml_a>(p: impl ::std::convert::Into<crate::PersonArg<'__baml_a>>"
         )),
         "{lib}"
     );
@@ -252,7 +239,7 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     )));
     assert!(
         lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::codec::Decode::decode(__r,),"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::PersonRef as crate::baml_bridge::DecodeRef>::decode_ref(__r,),"
         )),
         "{lib}"
     );
@@ -310,20 +297,17 @@ fn unknown_crosses_as_a_dynamic_value() {
     );
     assert!(!lib.contains("echo_unknown_sync"), "{lib}");
     assert!(lib.contains(&flat("-> ::std::result::Result<crate::baml_bridge::Value,")));
-    assert!(lib.contains(&flat("let x = &x;")));
-    assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(x, __w);")));
+    assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(&x, __w);")));
     assert!(
         lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::decode_dynamic(__r,"
-        )) || lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::decode_dynamic(__r)"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::baml_bridge::Value as crate::baml_bridge::DecodeRef>::decode_ref(__r,)"
         )),
         "{lib}"
     );
 }
 
 #[test]
-fn union_parameters_name_their_member_and_are_read_by_index() {
+fn union_parameters_encode_flat_slots_and_decode_by_slot_tag() {
     let f = name("user", &[], "pick");
     let mut pool = SymbolPool::new();
     let union = Ty::Union(vec![Ty::Int, Ty::String].into());
@@ -332,31 +316,13 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
         Symbol::Function(function(&f, vec![("x", union.clone())], union)),
     );
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
-    // Host to library, typed or self-describing, the member is named:
-    // tag 16, its index, its typed value.
     assert!(
         lib.contains(&flat(
-            "__w.u8(crate::baml_bridge::tag::MEMBER);
-            __w.u32(crate::baml_bridge::codec::EncodeMember::member(self));
-            crate::baml_bridge::codec::EncodeMember::encode_member_value(self, __w);"
+            "Self::Int(__value) => { __w.slot_int(*__value); } Self::String(__value) => { __w.slot_string(__value); }"
         )),
         "{lib}"
     );
-    assert!(
-        lib.contains(&flat(
-            "match self { Self::Int(__value) => 0u32, Self::String(__value) => 1u32, }"
-        )),
-        "{lib}"
-    );
-    assert!(
-        lib.contains(&flat(
-            "match self { Self::Int(__value) => { __w.i64(*__value); } Self::String(__value) => { __w.str(__value); } }"
-        )),
-        "{lib}"
-    );
-    assert!(lib.contains(&flat(
-        "0u32 => Self::Int(__r.i64()?), 1u32 => Self::String(__r.string()?),"
-    )));
+    assert!(!lib.contains("tag::MEMBER"), "{lib}");
 }
 
 #[test]
@@ -464,7 +430,7 @@ fn handle_classes_and_methods_are_generated() {
         lib.contains(&flat("pub struct Socket(crate::baml_bridge::Handle);")),
         "{lib}"
     );
-    assert!(lib.contains(&flat("__w.handle(&self.0);")), "{lib}");
+    assert!(lib.contains(&flat("__w.slot_handle(&self.0);")), "{lib}");
     assert!(lib.contains(&flat("pub async fn fd(&self")), "{lib}");
     assert!(lib.contains(&flat("pub async fn zero(")), "{lib}");
     assert!(!lib.contains("fd_sync"), "{lib}");
@@ -510,12 +476,22 @@ fn generated_locals_never_shadow_a_parameter() {
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
     assert!(
         lib.contains(&flat(
-            "let w = &w; let r = &r; let __baml_arg_0_ = &__baml_arg_0;"
+            "pub async fn f<'__baml_a>(w: ::core::primitive::i64, r: impl ::std::convert::Into<crate::baml_bridge::StringArg<'__baml_a>>, __baml_arg_0: ::core::primitive::bool"
         )),
         "{lib}"
     );
-    assert!(lib.contains(&flat("__w.present(); __w.i64(*w);")), "{lib}");
-    assert!(lib.contains(&flat("__w.present(); __w.str(r);")), "{lib}");
+    assert!(
+        lib.contains(&flat(
+            "crate::baml_bridge::EncodeMixed::encode_mixed(&w, __w);"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat(
+            "crate::baml_bridge::EncodeMixed::encode_mixed(&r, __w);"
+        )),
+        "{lib}"
+    );
 }
 
 #[test]
@@ -708,11 +684,9 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
     );
     // The alias is spliced: one enum of the three members.
     let lib = flat(text(&generated, "src/lib.rs"));
-    for (i, member) in ["A", "B", "C"].iter().enumerate() {
+    for member in ["A", "B", "C"] {
         assert!(
-            lib.contains(&flat(&format!(
-                "{i}u32 => Self::{member}(crate::baml_bridge::codec::Decode::decode(__r)?)"
-            ))),
+            lib.contains(&flat(&format!("Self::{member}(__value)"))),
             "{lib}"
         );
     }
@@ -721,7 +695,7 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
 }
 
 #[test]
-fn a_union_of_two_lists_names_its_member() {
+fn a_union_of_two_lists_encodes_typed_list_handles() {
     let f = name("user", &[], "lists");
     let mut pool = SymbolPool::new();
     let union = Ty::Union(vec![Ty::List(Box::new(Ty::String)), Ty::List(Box::new(Ty::Int))].into());
@@ -743,17 +717,8 @@ fn a_union_of_two_lists_names_its_member() {
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains("pubasyncfnlists"), "{lib}");
     assert!(lib.contains("pubasyncfnmake_lists"), "{lib}");
-    // Host to library the member is named: tag 16 and its index.
-    assert!(
-        lib.contains(&flat("__w.u8(crate::baml_bridge::tag::MEMBER);")),
-        "{lib}"
-    );
-    // Members are numbered in the canonical order (rule 9): `int[]` before
-    // `string[]`, however the union is written.
-    assert!(
-        lib.contains(&flat("Self::IntList(__value) => 0u32,")),
-        "{lib}"
-    );
+    assert!(lib.contains("alloc_temp_typed"), "{lib}");
+    assert!(!lib.contains("tag::MEMBER"), "{lib}");
 }
 
 fn alias(n: &Name, ty: Ty) -> Symbol {
@@ -850,10 +815,11 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     );
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains(&flat("__w.invalid(\"5n\");")), "{lib}");
-    assert!(lib.contains(&flat("__w.bigint(x);")), "{lib}");
+    assert!(lib.contains(&flat("__w.slot_bigint(&x);")), "{lib}");
     // The result's value is checked too.
     assert!(
-        lib.contains(&flat("let __value = __r.bigint()?; if __value != <crate::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
+        lib.contains("BigIntascrate::baml_bridge::codec::Decode>::decode(__r,)?")
+            && lib.contains("from_str(\"5\")"),
         "{lib}"
     );
 }
@@ -1171,23 +1137,16 @@ fn literal_unions_and_recursive_aliases_are_represented() {
                     "missing `{expected}` in {native}"
                 );
             }
-            // A self-reference is written without the member form.
-            assert!(
-                lib.contains(
-                    "for__itemin__value.iter(){crate::IntOrRecListList::__encode_plain(__item,__w);"
-                ) && lib.contains(
-                    "<crate::RecListascrate::baml_bridge::codec::FromDynamic>::from_dynamic("
-                ),
-                "{lib}"
-            );
-            // Comment [16]: recursive newtype implements `BamlType`.
+            // Recursive encoders guard depth with `__w.enter()` / `__w.leave()`
+            // and recursive newtypes implement `BamlType`.
             assert!(
                 lib.contains("implcrate::baml_bridge::codec::BamlTypeforNested{"),
                 "{lib}"
             );
-            // Comment [17]: recursive encoders guard depth with `__w.enter()` / `__w.leave()`.
             assert!(
-                lib.contains("pubfn__encode_plain(&self,__w:&mutcrate::baml_bridge::Writer<'_>){if!__w.enter(){return;}"),
+                lib.contains(
+                    "fnencode(&self,__w:&mutcrate::baml_bridge::Writer<'_>){if!__w.enter(){return;}"
+                ),
                 "{lib}"
             );
         }
@@ -1354,9 +1313,14 @@ fn sync_client_mode_emits_unsuffixed_sync_bindings() {
     );
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
     let lib = flat(text(&generated, "src/lib.rs"));
-    assert!(lib.contains("pubfnbirthday("), "{lib}");
-    assert!(lib.contains("pubfnbirthday_with_options("), "{lib}");
+    assert!(lib.contains("pubfnbirthday<'__baml_a>("), "{lib}");
+    assert!(
+        lib.contains("pubfnbirthday_with_options<'__baml_a>("),
+        "{lib}"
+    );
     assert!(lib.contains(".call_sync("), "{lib}");
+    assert!(lib.contains("pubstructPersonRef("), "{lib}");
+    assert!(lib.contains("pubenumPersonArg<'a>"), "{lib}");
     assert!(!lib.contains("pubasyncfnbirthday("), "{lib}");
     assert!(!lib.contains("birthday_sync"), "{lib}");
     assert!(!lib.contains(".await"), "{lib}");

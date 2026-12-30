@@ -268,6 +268,13 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
         }
     }
 
+    pub(crate) fn from_library_parts(handle: Handle, linked: Arc<Linked>) -> Self {
+        Self {
+            target: Target::Value { handle, linked },
+            marker: PhantomData,
+        }
+    }
+
     fn from_handle(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             target: Target::Value {
@@ -292,8 +299,7 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
     pub fn encode(&self, w: &mut Writer<'_>) {
         match &self.target {
             Target::Value { handle, .. } => {
-                w.u8(0);
-                w.handle(handle);
+                w.slot_handle(handle);
             }
             Target::Host(call) => {
                 let call = Arc::clone(call);
@@ -304,7 +310,7 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
                     owner,
                 );
                 w.sent.host_fns.push(id);
-                w.u8(1);
+                w.u8(super::tag::HOST_FN);
                 w.u64(id);
             }
         }
@@ -317,40 +323,43 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
             Target::Host(_) => None,
         }
     }
+
+    pub(crate) fn library_target_parts(&self) -> Result<(&Handle, &Arc<Linked>), Error<Throws>> {
+        match &self.target {
+            Target::Value { handle, linked } => Ok((handle, linked)),
+            Target::Host(_) => Err(Error::Sdk(super::SdkError::new(
+                "this function value is the host's own closure: call the closure itself",
+            ))),
+        }
+    }
 }
 
-/// Inside a self-describing value (a list a callback receives): tag 12 and
-/// its handle, as the library writes a function value there. A host closure
-/// has no self-describing form (the library refuses a host function there).
 impl<Args, Ret, Throws> EncodeDynamic for BamlFunction<Args, Ret, Throws> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        match &self.target {
-            Target::Value { handle, .. } => {
-                w.u8(super::tag::HANDLE);
-                w.handle(handle);
-                // Function handle kind byte (`0` = function, per `bex2_boundary/README.md`).
-                w.u8(0);
-            }
-            Target::Host(_) => w.refuse(
-                "a host function inside a self-describing value (it needs a declared function \
-                 type)"
-                    .to_string(),
-            ),
-        }
+        self.encode(w);
     }
 }
 
 impl<Args, Ret, Throws> FromDynamic for BamlFunction<Args, Ret, Throws> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        if r.u8()? != super::tag::HANDLE {
+        if r.u8()? != super::tag::REF_HANDLE {
             return Ok(None);
         }
-        let func = Self::from_handle(r)?;
-        // Function handle kind byte (`0` = function).
-        if r.u8()? != 0 {
+        let id_pos = r.position();
+        let id = r.u64()?;
+        let kind = r.u8()?;
+        let _type_id = r.u32()?;
+        if kind != 0 {
             return Ok(None);
         }
-        Ok(Some(func))
+        let handle = r.adopt_handle(id_pos, id)?;
+        Ok(Some(Self {
+            target: Target::Value {
+                handle,
+                linked: r.linked_arc(),
+            },
+            marker: PhantomData,
+        }))
     }
 }
 

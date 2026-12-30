@@ -10,6 +10,7 @@ mod naming;
 mod native;
 mod output_writer;
 mod projections;
+mod ref_collisions;
 mod routing;
 mod skip_warning;
 mod string_literal;
@@ -30,6 +31,10 @@ pub use native::{
 };
 pub use output_writer::*;
 pub use projections::*;
+pub use ref_collisions::{
+    BUILTIN_REF_NAMES, RefCollisionTarget, RefNameCollision, format_ref_collisions,
+    validate_ref_collisions,
+};
 pub use routing::{RuntimeImport, namespace_segments};
 pub use skip_warning::SkipWarning;
 pub use string_literal::quoted_string;

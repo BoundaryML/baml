@@ -496,6 +496,12 @@ impl NativePlan {
                     self.reach_from(t, out, seen);
                 }
             }
+            NTy::Future(ok, throws) => {
+                self.reach_from(ok, out, seen);
+                if let NThrows::Ty(t) = throws.as_ref() {
+                    self.reach_from(t, out, seen);
+                }
+            }
             _ => {}
         }
     }
@@ -1011,6 +1017,10 @@ impl Builder<'_> {
                     || self.contains_generic_class(&f.ret)
                     || matches!(&f.throws, NThrows::Ty(t) if self.contains_generic_class(t))
             }
+            NTy::Future(ok, throws) => {
+                self.contains_generic_class(ok)
+                    || matches!(throws.as_ref(), NThrows::Ty(t) if self.contains_generic_class(t))
+            }
             _ => false,
         }
     }
@@ -1033,6 +1043,10 @@ impl Builder<'_> {
                 f.params.iter().any(|(_, p)| self.nty_contains(p, needle))
                     || self.nty_contains(&f.ret, needle)
                     || matches!(&f.throws, NThrows::Ty(t) if self.nty_contains(t, needle))
+            }
+            NTy::Future(ok, throws) => {
+                self.nty_contains(ok, needle)
+                    || matches!(throws.as_ref(), NThrows::Ty(t) if self.nty_contains(t, needle))
             }
             _ => false,
         }
@@ -1251,8 +1265,22 @@ impl Builder<'_> {
                 }
                 return self.function_type(params, ret, throws);
             }
-            Ty::Future(..) => {
-                return Err("futures need handles, not supported natively yet".into());
+            Ty::Future(value, throws) => {
+                if !self.plan.caps.handles {
+                    return Err("futures need handles, not supported natively yet".into());
+                }
+                let ok = match value.as_ref() {
+                    Ty::Never => NTy::Null,
+                    t => self.lower(t)?,
+                };
+                let thr = match throws.as_ref() {
+                    Ty::TypeVar(p) if crate::is_synthetic_effect_param(p.name()) => {
+                        NThrows::Undeclared
+                    }
+                    Ty::Never => NThrows::Never,
+                    t => NThrows::Ty(self.lower(t)?),
+                };
+                NTy::Future(Box::new(ok), Box::new(thr))
             }
             Ty::Type => return Err("`type` values need handles, not supported natively yet".into()),
             Ty::Resource | Ty::PromptAst => {
@@ -1716,16 +1744,32 @@ mod tests {
             plan.function("user.f").unwrap().params[0].1.key(&plan),
             "list(fn(fn()->int!null)->int!null)"
         );
-        // A future inside a function type is still rejected.
+        // A future requires `handles` capability; with `NativeCaps::ALL` it lowers to `NTy::Future`.
         let with_future = Ty::List(Box::new(fn_ty(
             vec![Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never))],
             Ty::Int,
             Ty::Never,
         )));
-        let err = plan_with(func(vec![with_future], Ty::Int), vec![], NativeCaps::ALL)
-            .function("user.f")
-            .unwrap_err();
-        assert!(err.contains("exact"), "{err}");
+        let plan = plan_with(
+            func(vec![with_future.clone()], Ty::Int),
+            vec![],
+            NativeCaps::ALL,
+        );
+        assert_eq!(
+            plan.function("user.f").unwrap().params[0].1.key(&plan),
+            "list(fn(future(int)!null)->int!null)"
+        );
+        let err = plan_with(
+            func(
+                vec![Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never))],
+                Ty::Int,
+            ),
+            vec![],
+            NativeCaps::NONE,
+        )
+        .function("user.f")
+        .unwrap_err();
+        assert!(err.contains("futures need handles"), "{err}");
         // A result function type needs function values.
         let ret = fn_ty(vec![Ty::Int], Ty::Int, Ty::Never);
         let caps = NativeCaps {

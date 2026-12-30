@@ -18,7 +18,7 @@ use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
@@ -302,11 +302,17 @@ pub const MAX_GUESTS: usize = 16;
 /// Stack size for the dedicated worker-0 serving thread.
 const MAIN_STACK: usize = 16 * 1024 * 1024;
 
+struct GuestPool {
+    idle: Vec<Guest>,
+    live: usize,
+}
+
 /// The running boundary engine backed by [`bex2_embed::call::Engine`].
 pub struct Engine {
     embed: Arc<EmbedEngine>,
     driver: Mutex<Option<JoinHandle<()>>>,
-    guests: Mutex<Vec<Guest>>,
+    guests: Mutex<GuestPool>,
+    guests_cv: Condvar,
     guest_count: AtomicUsize,
 }
 
@@ -362,7 +368,11 @@ impl Engine {
         Ok(Arc::new(Self {
             embed,
             driver: Mutex::new(driver),
-            guests: Mutex::new(Vec::new()),
+            guests: Mutex::new(GuestPool {
+                idle: Vec::new(),
+                live: 0,
+            }),
+            guests_cv: Condvar::new(),
             guest_count: AtomicUsize::new(0),
         }))
     }
@@ -428,16 +438,18 @@ impl Engine {
     }
 
     /// Runs `f` on a pooled [`Guest`] mutator on the guest's guard-paged stack.
+    /// Returns `None` immediately if all [`MAX_GUESTS`] are busy.
     pub fn on_guest<R>(&self, f: impl FnOnce(*mut OSWorker) -> R) -> Option<R> {
-        let pooled = lock(&self.guests).pop();
-        let mut guest = match pooled {
-            Some(g) => g,
-            None => {
-                let n = self.guest_count.fetch_add(1, Ordering::Relaxed);
-                if n >= MAX_GUESTS && Self::can_wait() {
-                    self.guest_count.fetch_sub(1, Ordering::Relaxed);
-                    return None;
-                }
+        let mut guest = {
+            let mut pool = lock(&self.guests);
+            if let Some(g) = pool.idle.pop() {
+                g
+            } else if pool.live >= MAX_GUESTS && Self::can_wait() {
+                return None;
+            } else {
+                pool.live += 1;
+                self.guest_count.store(pool.live, Ordering::Relaxed);
+                drop(pool);
                 self.embed.new_guest(GUEST_STACK)
             }
         };
@@ -445,15 +457,57 @@ impl Engine {
         let result = guest.run(|w| f(w.raw_mut()));
         let ok = result.is_some();
 
-        let mut pool = lock(&self.guests);
-        if ok && pool.len() < MAX_GUESTS {
-            pool.push(guest);
-        } else {
-            drop(pool);
-            self.guest_count.fetch_sub(1, Ordering::Relaxed);
-            drop(guest);
-        }
+        self.return_guest(guest, ok);
         result
+    }
+
+    /// Runs `f` on a pooled [`Guest`] mutator, blocking on `guests_cv` until a
+    /// guest slot becomes available when all [`MAX_GUESTS`] are busy.
+    ///
+    /// Both `idle` and `live` are updated under the same `guests` mutex before
+    /// notifying `guests_cv`, preventing lost wakeups.
+    pub fn on_guest_blocking<R>(&self, f: impl FnOnce(*mut OSWorker) -> R) -> Option<R> {
+        let mut guest = {
+            let mut pool = lock(&self.guests);
+            loop {
+                if let Some(g) = pool.idle.pop() {
+                    break g;
+                }
+                if pool.live < MAX_GUESTS || !Self::can_wait() {
+                    pool.live += 1;
+                    self.guest_count.store(pool.live, Ordering::Relaxed);
+                    drop(pool);
+                    break self.embed.new_guest(GUEST_STACK);
+                }
+                pool = self
+                    .guests_cv
+                    .wait(pool)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+
+        let result = guest.run(|w| f(w.raw_mut()));
+        let ok = result.is_some();
+
+        self.return_guest(guest, ok);
+        result
+    }
+
+    fn return_guest(&self, guest: Guest, ok: bool) {
+        let dropped = {
+            let mut pool = lock(&self.guests);
+            let drop_guest = if ok && pool.idle.len() < MAX_GUESTS {
+                pool.idle.push(guest);
+                None
+            } else {
+                pool.live = pool.live.saturating_sub(1);
+                self.guest_count.store(pool.live, Ordering::Relaxed);
+                Some(guest)
+            };
+            self.guests_cv.notify_one();
+            drop_guest
+        };
+        drop(dropped);
     }
 
     /// Stops worker slot 0 and all background workers cleanly.
@@ -464,8 +518,14 @@ impl Engine {
         }
         // SAFETY: Worker 0 and all background workers have exited above.
         unsafe { self.embed.drop_pending_calls() };
-        let guests = std::mem::take(&mut *lock(&self.guests));
-        self.guest_count.fetch_sub(guests.len(), Ordering::Relaxed);
+        let guests = {
+            let mut pool = lock(&self.guests);
+            let drained = std::mem::take(&mut pool.idle);
+            pool.live = pool.live.saturating_sub(drained.len());
+            self.guest_count.store(pool.live, Ordering::Relaxed);
+            self.guests_cv.notify_all();
+            drained
+        };
         drop(guests);
     }
 }

@@ -702,7 +702,7 @@ pub unsafe extern "C" fn baml_native_rt_array_remove(
     let arr = w.get_root(arr_slot);
     let removed = i64::try_from(idx)
         .ok()
-        .and_then(|idx| unsafe { crate::ops::array_try_remove_at(w, arr, idx) });
+        .and_then(|idx| unsafe { crate::ops::array_try_remove_at(w, arr, idx) }.ok());
     let Some(val) = removed else {
         return 0;
     };
