@@ -2033,6 +2033,30 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         unsafe { ptr.cast::<Object>() }
     }
 
+    /// Whether a string or byte string of `byte_len` bytes fits under the
+    /// heap's external-byte cap (always, where there is none), collecting once
+    /// if that might free enough. Lets a caller that received the bytes from
+    /// outside the program raise a catchable error instead of exhausting the
+    /// heap.
+    pub fn external_bytes_fit(&mut self, byte_len: usize) -> bool {
+        let Some(max_bytes) = self.heap.external_bytes_hard_limit() else {
+            return true;
+        };
+        if byte_len > max_bytes {
+            return false;
+        }
+        let fits = |heap: &Heap| {
+            heap.estimated_external_bytes_live()
+                .saturating_add(byte_len)
+                <= max_bytes
+        };
+        if fits(&self.heap) {
+            return true;
+        }
+        self.collect_major(0);
+        fits(&self.heap)
+    }
+
     /// Enforces the heap's external-byte cap (no-op on native where
     /// `external_bytes_hard_limit()` is `None`), collecting and retrying once
     /// if reclamation might free enough headroom.
@@ -2046,35 +2070,16 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         kind: &str,
         shared_backing: Option<usize>,
     ) -> bool {
-        let Some(max_bytes) = self.heap.external_bytes_hard_limit() else {
-            return true;
-        };
         if let Some(ptr) = shared_backing
             && self.heap.is_external_backing_tracked(ptr)
         {
             return false;
         }
-        if byte_len > max_bytes {
+        if !self.external_bytes_fit(byte_len) {
             self.heap.va.exhausted(
                 "heap",
                 format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
             );
-        }
-        let cur_ext = self.heap.estimated_external_bytes_live();
-        if cur_ext.saturating_add(byte_len) > max_bytes {
-            self.collect_major(0);
-            if let Some(ptr) = shared_backing
-                && self.heap.is_external_backing_tracked(ptr)
-            {
-                return false;
-            }
-            let after = self.heap.estimated_external_bytes_live();
-            if after.saturating_add(byte_len) > max_bytes {
-                self.heap.va.exhausted(
-                    "heap",
-                    format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
-                );
-            }
         }
         true
     }
@@ -2644,6 +2649,20 @@ mod external_bytes_cap_tests {
             res.is_err(),
             "second 10 KiB allocation must trip 16 KiB external-byte cap after Minor GC"
         );
+    }
+
+    #[test]
+    fn external_bytes_fit_collects_garbage_before_saying_no() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        assert!(mutator.external_bytes_fit(usize::MAX), "no cap on native");
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+        assert!(!mutator.external_bytes_fit(16 * 1024 + 1));
+
+        let live = mutator.alloc_bytes(&vec![0xAA; 6 * 1024]);
+        let _root = mutator.push_root(obj_value(live));
+        let _garbage = mutator.alloc_bytes(&vec![0xBB; 8 * 1024]);
+        assert!(mutator.external_bytes_fit(10 * 1024));
+        assert!(!mutator.external_bytes_fit(10 * 1024 + 1));
     }
 
     #[test]

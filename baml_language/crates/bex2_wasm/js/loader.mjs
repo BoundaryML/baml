@@ -8,7 +8,7 @@
 //   const result = await rt.call("my_function", { arg: 1 });
 
 const encoder = new TextEncoder();
-// `ignoreBOM` keeps a leading U+FEFF, which is part of the text.
+// A leading U+FEFF is part of the text, as it is natively.
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -134,6 +134,46 @@ function parseJsonPreservingBigInts(src) {
     out += src[i++];
   }
   return JSON.parse(out);
+}
+
+/** Whether this host writes header values as UTF-8 itself, as Cloudflare Workers do against the standard. */
+const headersAreUtf8 = (() => {
+  try {
+    return new Headers({ x: "\u2713" }).has("x");
+  } catch {
+    return false;
+  }
+})();
+
+/** The UTF-8 bytes of `text` as the characters of the same numbers, which is how a host takes a header value. */
+function byteString(text) {
+  if (headersAreUtf8 || !/[^\0-\x7f]/.test(text)) return text;
+  return Array.from(encoder.encode(text), (b) => String.fromCharCode(b)).join("");
+}
+
+/**
+ * The first header of `init` that `fetch` would leave out without saying so:
+ * browsers drop the ones a page may not set, and every host picks `Host`.
+ */
+function unsendableHeader(url, init) {
+  const kept = new Request(url, { headers: init.headers }).headers;
+  const { protocol, host } = new URL(url);
+  const isUrlHost = (value) =>
+    URL.canParse(`${protocol}//${value}`) && new URL(`${protocol}//${value}`).host === host;
+  return init.headers.find(
+    ([name, value]) => !kept.has(name) || (name.toLowerCase() === "host" && !isUrlHost(value)),
+  )?.[0];
+}
+
+/** An error and what caused it: `fetch failed` alone names no reason. */
+function describeError(e) {
+  const reasons = [];
+  let err = e;
+  for (let depth = 0; err && depth < 4; depth++, err = err.cause ?? err.errors?.[0]) {
+    const reason = err.message || err.code || (err.errors ? "" : String(err));
+    if (reason && !reasons.includes(reason)) reasons.push(reason);
+  }
+  return reasons.join(": ") || String(e);
 }
 
 /** Completion status codes (`baml_wasm_complete`). */
@@ -1044,6 +1084,7 @@ export class BamlRuntime {
   #stdoutSink;
   #stderrSink;
   #fetch;
+  #ownFetch;
   #WebSocket;
   #wsHeaders;
   #fs;
@@ -1107,6 +1148,7 @@ export class BamlRuntime {
     this.#stderrSink = options.stderr
       ? { write: options.stderr, flush() {} }
       : makeDefaultSink(2);
+    this.#ownFetch = options.fetch != null;
     this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
     this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this.#wsHeaders = isNode || options.WebSocket !== undefined;
@@ -1318,6 +1360,20 @@ export class BamlRuntime {
         self.#ops.delete(id);
         entry?.abort?.();
       },
+      // Normalizes a URL, which may be relative to the one at `bptr`. Returns
+      // its length, or -1 if it is not one, and writes what fits.
+      url_parse(ptr, len, bptr, blen, optr, ocap) {
+        const read = (p, n) => decoder.decode(self.#u8().subarray(p >>> 0, (p >>> 0) + (n >>> 0)));
+        let href;
+        try {
+          href = new URL(read(ptr, len), blen === 0 ? undefined : read(bptr, blen)).href;
+        } catch {
+          return -1;
+        }
+        const bytes = encoder.encode(href);
+        self.#u8().set(bytes.subarray(0, ocap >>> 0), optr >>> 0);
+        return bytes.length;
+      },
       http_start(op, ptr, len) {
         self.stats.http_start++;
         const p = ptr >>> 0;
@@ -1411,17 +1467,17 @@ export class BamlRuntime {
       ws_close(socket, code, ptr, len) {
         self.stats.ws_close++;
         const sock = self.#sockets.get(socket >>> 0);
-        if (sock === undefined) return;
+        if (sock === undefined) return 0;
         const p = ptr >>> 0;
         const n = len >>> 0;
         const reason = decoder.decode(self.#u8().subarray(p, p + n));
-        const c = code >>> 0;
-        const sendable = c === 1000 || (c >= 3000 && c <= 4999);
         try {
-          sock.ws.close(sendable ? c : 1000, reason);
+          sock.ws.close(code >>> 0, reason);
         } catch {
-          sock.ws.close();
+          // A `WebSocket` sends no close code but 1000 and 3000 to 4999.
+          return 1;
         }
+        return 0;
       },
       ws_release(socket) {
         self.stats.ws_release++;
@@ -1842,152 +1898,25 @@ export class BamlRuntime {
     }
     let resp;
     try {
-      let fetchUrl = spec.url;
-      let headers = spec.headers ? [...spec.headers] : [];
-      let initialOrigin = null;
-      try {
-        const parsed = new URL(fetchUrl);
-        initialOrigin = parsed.origin;
-        if (parsed.username || parsed.password) {
-          const hasAuth = headers.some(
-            ([k]) => typeof k === "string" && k.toLowerCase() === "authorization",
-          );
-          if (!hasAuth) {
-            const user = decodeURIComponent(parsed.username);
-            const pass = decodeURIComponent(parsed.password);
-            const bytes = encoder.encode(`${user}:${pass}`);
-            let bin = "";
-            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-            headers.push(["authorization", `Basic ${btoa(bin)}`]);
-          }
-          parsed.username = "";
-          parsed.password = "";
-          fetchUrl = parsed.toString();
-        }
-      } catch {
-        // Leave malformed URLs to fetch so it surfaces the host error.
-      }
-      const isCredentialHeader = (name) =>
-        typeof name === "string" &&
-        /^(authorization|proxy-authorization|cookie)$|(^|[-_])(auth|token|key|secret|cookie)($|[-_])/i.test(
-          name,
-        );
-      let method = spec.method;
-      let reqBody = body.length > 0 && method !== "GET" && method !== "HEAD" ? body : undefined;
-      let currentUrl = fetchUrl;
-      for (let redirects = 0; ; redirects++) {
-        const init = {
-          method,
-          headers,
-          signal: controller.signal,
-          redirect: "manual",
-        };
-        if (reqBody !== undefined) init.body = reqBody;
-        resp = await this.#fetch(currentUrl, init);
-        const isRedirect =
-          resp.status === 301 ||
-          resp.status === 302 ||
-          resp.status === 303 ||
-          resp.status === 307 ||
-          resp.status === 308;
-        const location = isRedirect ? resp.headers.get("location") : null;
-        if (!location) break;
-        if (redirects >= 20) {
-          resp.body?.cancel().catch(() => {});
-          throw new Error("too many redirects");
-        }
-        resp.body?.cancel().catch(() => {});
-        const currentParsed = new URL(currentUrl);
-        const nextUrl = new URL(location, currentUrl);
-        const isLoopbackHost = (u) => {
-          const h = u.hostname.toLowerCase().replace(/\.$/, "");
-          return (
-            h === "localhost" ||
-            h === "::1" ||
-            h === "[::1]" ||
-            /^\[?::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]?$/.test(h) ||
-            /^127(?:\.\d{1,3}){3}$/.test(h)
-          );
-        };
-        const isLocalListenerHost = (u) => {
-          if (isLoopbackHost(u)) return true;
-          const h = u.hostname.toLowerCase();
-          return (
-            h === "0.0.0.0" ||
-            h === "::" ||
-            h === "[::]" ||
-            h === "::ffff:0:0" ||
-            h === "[::ffff:0:0]"
-          );
-        };
-        const isLinkLocalMetadataHost = (u) => {
-          const h = u.hostname.toLowerCase();
-          return (
-            h === "169.254.169.254" ||
-            h === "169.254.170.2" ||
-            h === "169.254.170.23" ||
-            h === "::ffff:a9fe:a9fe" ||
-            h === "[::ffff:a9fe:a9fe]" ||
-            h === "::ffff:a9fe:aa02" ||
-            h === "[::ffff:a9fe:aa02]" ||
-            h === "::ffff:a9fe:aa17" ||
-            h === "[::ffff:a9fe:aa17]" ||
-            h === "fd00:ec2::23" ||
-            h === "[fd00:ec2::23]" ||
-            h === "fd00:ec2::254" ||
-            h === "[fd00:ec2::254]"
-          );
-        };
-        if (currentParsed.protocol === "https:" && nextUrl.protocol === "http:") {
-          throw new Error("refused HTTPS-to-HTTP redirect");
-        }
-        if (initialOrigin !== null && nextUrl.origin !== initialOrigin) {
-          headers = headers.filter(([k]) => !isCredentialHeader(k));
-        }
-        if (
-          (resp.status === 303 && method !== "GET" && method !== "HEAD") ||
-          ((resp.status === 301 || resp.status === 302) && method === "POST")
-        ) {
-          method = "GET";
-          reqBody = undefined;
-          headers = headers.filter(
-            ([k]) =>
-              typeof k !== "string" ||
-              ![
-                "content-length",
-                "content-type",
-                "content-encoding",
-                "content-language",
-                "content-location",
-              ].includes(k.toLowerCase()),
-          );
-        }
-        if (
-          currentParsed.protocol === "http:" &&
-          nextUrl.protocol === "http:" &&
-          isLinkLocalMetadataHost(currentParsed) &&
-          !isLoopbackHost(nextUrl) &&
-          !isLinkLocalMetadataHost(nextUrl)
-        ) {
-          throw new Error(
-            "refused redirect from link-local metadata endpoint to non-allowlisted HTTP host",
-          );
-        }
-        if (
-          currentParsed.protocol === "http:" &&
-          nextUrl.protocol === "http:" &&
-          isLocalListenerHost(currentParsed) &&
-          nextUrl.origin !== currentParsed.origin &&
-          !isLoopbackHost(nextUrl)
-        ) {
-          throw new Error(
-            "refused loopback-HTTP redirect to non-loopback HTTP host",
-          );
-        }
-        currentUrl = nextUrl.toString();
+      // One request. Rust follows redirects, checks URLs and headers, and says
+      // which credentials go where.
+      const init = {
+        method: spec.method,
+        headers: spec.headers.map(([k, v]) => [k, byteString(v)]),
+        signal: controller.signal,
+        redirect: "manual",
+      };
+      // `fetch` refuses a body on GET and HEAD, rather than dropping it.
+      if (body.length > 0) init.body = body;
+      // What an embedder's own `fetch` sends is up to it.
+      const refused = this.#ownFetch ? undefined : unsendableHeader(spec.url, init);
+      if (refused) throw new Error(`this host's fetch cannot send the header '${refused}'`);
+      resp = await this.#fetch(spec.url, init);
+      if (resp.type === "opaqueredirect") {
+        throw new Error("the server redirected, and a browser does not say where to");
       }
     } catch (e) {
-      if (timedOut === null) finish(Status.Error, e?.message ?? String(e));
+      if (timedOut === null) finish(Status.Error, describeError(e));
       return;
     }
     if (!live()) {
@@ -1997,7 +1926,8 @@ export class BamlRuntime {
     respBody = resp.body ?? null;
     const head = {
       status: resp.status,
-      url: resp.url ?? "",
+      // Rust knows the URL unless this `fetch` followed a redirect itself.
+      url: resp.redirected ? resp.url : "",
       headers: [...resp.headers],
     };
     this.complete(op, Status.Data, JSON.stringify(head));
@@ -2043,7 +1973,7 @@ export class BamlRuntime {
       }
       finish(Status.End);
     } catch (e) {
-      if (timedOut === null) finish(Status.Error, e?.message ?? String(e));
+      if (timedOut === null) finish(Status.Error, describeError(e));
     }
   }
 
@@ -2094,7 +2024,7 @@ export class BamlRuntime {
       this.#deferComplete(op, Status.Error, `invalid WebSocket open request: ${e.message}`);
       return;
     }
-    const headers = spec.headers ?? [];
+    const headers = (spec.headers ?? []).map(([k, v]) => [k, byteString(v)]);
     const entry = { kind: "ws_open", abort: null, timers: [] };
     this.#ops.set(op, entry);
     const live = () => this.#ops.get(op) === entry;
@@ -2119,10 +2049,18 @@ export class BamlRuntime {
           : new this.#WebSocket(spec.url);
       ws.binaryType = "arraybuffer";
     } catch (e) {
-      queueMicrotask(() => finish(Status.Error, e?.message ?? String(e)));
+      queueMicrotask(() => finish(Status.Error, describeError(e)));
       return;
     }
-    const sock = { ws, queue: new WsQueue(), recvQueue: [], ended: false, released: false, tail: null };
+    const sock = {
+      ws,
+      queue: new WsQueue(),
+      recvQueue: [],
+      ended: false,
+      released: false,
+      tail: null,
+      maxMessageBytes: spec.max_message_bytes,
+    };
     const abandon = () => {
       sock.released = true;
       for (const cancel of entry.timers) cancel();
@@ -2153,7 +2091,7 @@ export class BamlRuntime {
       finish(Status.End, fsCodec.encodeU32(id));
     });
     ws.addEventListener("error", (ev) => {
-      error = ev?.message || ev?.error?.message || null;
+      error = ev?.error ? describeError(ev.error) : ev?.message || null;
       if (live()) {
         finish(Status.Error, error ?? "the connection failed");
         abandon();
@@ -2195,6 +2133,13 @@ export class BamlRuntime {
     };
     const enqueue = (item) => {
       if (sock.released) return;
+      if (item[0] !== 3 && item.length - 1 > sock.maxMessageBytes) {
+        // Report the size alone: copying the message into linear memory is
+        // what the limit prevents.
+        sock.ended = true;
+        item = tagged(4, fsCodec.encodeU32(item.length - 1));
+        sock.ws.close();
+      }
       sock.queue.push(item);
       this.#wsDeliver(sock);
     };
@@ -2206,7 +2151,7 @@ export class BamlRuntime {
     const p = (sock.tail ?? Promise.resolve())
       .then(async () => enqueue(encode(isBlob ? await data.arrayBuffer() : data)))
       .catch(() => {
-        if (sock.ended && sock.queue.peekLast()?.[0] === 3) return;
+        if (sock.ended && sock.queue.peekLast()?.[0] >= 3) return;
         sock.ended = true;
         enqueue(tagged(3, [0xee, 0x03, 0]));
       });
@@ -2218,11 +2163,11 @@ export class BamlRuntime {
     while (sock.recvQueue.length > 0 && sock.queue.length > 0) {
       const op = sock.recvQueue.shift();
       this.#ops.delete(op);
-      // Keep the close event (tag 3) at the head so every subsequent recv sees it.
-      // Checking `head[0] === 3` (not `sock.ended && length === 1`) guarantees a
+      // Keep what ended the connection (tag 3 or 4) at the head so every
+      // subsequent recv sees it. Checking the tag (not `sock.ended && length === 1`) guarantees a
       // Blob message decoded ahead of close is NEVER mistakenly treated as close.
       const head = sock.queue.peek();
-      const item = head[0] === 3 ? head : sock.queue.shift();
+      const item = head[0] >= 3 ? head : sock.queue.shift();
       this.complete(op, Status.End, item);
     }
   }

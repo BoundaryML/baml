@@ -280,6 +280,7 @@ approved_suffixes = [
     "fs",
     "rawfs",
     "net",
+    "net_policy",
     "http",
     "ws",
     "json",
