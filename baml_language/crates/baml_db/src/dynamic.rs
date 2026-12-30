@@ -35,9 +35,8 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct CompiledDynamicPackage {
     pub linked: LinkedDynamicProgram,
-    pub root_meta: BcuMeta,
     pub root_bcu: BcuModule,
-    /// `root_meta.encode_artifact()` bytes to bake into `PackageObject::surface`.
+    /// The encoded `BcuMeta` of the new package, to bake into `PackageObject::surface`.
     pub surface_bytes: Vec<u8>,
     /// Exact dependency origin for every mounted `PackageIdx` (`0..root_package`).
     pub origins: Vec<DynamicPackageOrigin>,
@@ -330,7 +329,6 @@ pub fn link_dynamic_package(
 
     Ok(CompiledDynamicPackage {
         linked,
-        root_meta,
         root_bcu,
         surface_bytes,
         origins,
