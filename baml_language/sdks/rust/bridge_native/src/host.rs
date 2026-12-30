@@ -32,7 +32,7 @@ use std::{
     time::Instant,
 };
 
-use crate::{
+use super::{
     DecodeError, Reader, Writer,
     codec::{Decode, EncodeDynamic, FromDynamic, Throw},
     error::ThrownValue,
@@ -407,7 +407,7 @@ impl std::fmt::Debug for HostValue {
     }
 }
 
-impl crate::codec::Encode for HostValue {
+impl super::codec::Encode for HostValue {
     fn encode(&self, w: &mut Writer<'_>) {
         self.send(w);
     }
@@ -572,7 +572,7 @@ impl Throw for HostCallable {
 #[doc(hidden)]
 pub struct Reply {
     pub(crate) status: u32,
-    pub(crate) bytes: crate::wire::EncodeBuf,
+    pub(crate) bytes: super::wire::EncodeBuf,
     pub(crate) sent: Sent,
 }
 
@@ -581,7 +581,7 @@ impl Reply {
         linked: &Arc<Linked>,
         write: impl FnOnce(&mut Writer<'_>) -> u32,
     ) -> Result<Self, String> {
-        let mut bytes = crate::wire::EncodeBuf::new();
+        let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         let status = write(&mut w);
         match w.finish_sent() {
@@ -657,7 +657,7 @@ impl Reply {
     fn forward(thrown: &ThrownValue, linked: &Arc<Linked>) -> Self {
         if thrown.is_panic() {
             let bytes = match thrown.bytes() {
-                Some(bytes) => crate::wire::EncodeBuf::from_slice(bytes),
+                Some(bytes) => super::wire::EncodeBuf::from_slice(bytes),
                 // A nested call's cancel or deadline (no bytes came): the
                 // outer call ends as the Cancelled panic, as today.
                 None => {
@@ -673,7 +673,7 @@ impl Reply {
         let status = REPLY_THREW;
         let value = thrown.value().clone();
         Self::build(linked, |w| {
-            crate::value::encode_dynamic(&value, w);
+            super::value::encode_dynamic(&value, w);
             status
         })
         .unwrap_or_else(|e| {
@@ -689,8 +689,8 @@ impl Reply {
         class: &str,
         message: &str,
         linked: &Arc<Linked>,
-    ) -> Option<crate::wire::EncodeBuf> {
-        let mut bytes = crate::wire::EncodeBuf::new();
+    ) -> Option<super::wire::EncodeBuf> {
+        let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         if let Some(id) = linked.type_id_by_name(class) {
             w.u8(tag::INSTANCE);
@@ -726,7 +726,7 @@ impl Reply {
     /// `baml.panics.HostContractViolation` (or its message, when the
     /// library does not list the class).
     fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
-        let mut bytes = crate::wire::EncodeBuf::new();
+        let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         match linked.type_id_by_name("baml.panics.HostContractViolation") {
             Some(id) => {
@@ -1021,7 +1021,7 @@ pub(crate) fn block_on_cancellable<F: Future>(
 ///   enum or union): thrown as that value;
 /// - `Fn(..) -> Result<Ret, E>` with `E: std::error::Error`: a host error,
 ///   which BAML catches as `baml.errors.HostCallable` and which comes back
-///   out as [`HostCallable`] holding `E`. An [`Error`](crate::Error) from a
+///   out as [`HostCallable`] holding `E`. An [`Error`](super::Error) from a
 ///   nested BAML call (or its [`ThrownValue`]) goes back as what BAML threw;
 ///
 /// and the async (`Future`-returning) forms of all three.
@@ -1051,7 +1051,7 @@ pub trait HostCallback<Args, Ret, Marker>: Send + Sync + 'static {
 /// A function value BAML returned, passed back for a parameter of its
 /// function type: the library gets its handle (kind 0), not a host function.
 impl<Args, Ret, Throws> HostCallback<Args, Ret, markers::Function>
-    for crate::BamlFunction<Args, Ret, Throws>
+    for super::BamlFunction<Args, Ret, Throws>
 where
     Args: 'static,
     Ret: 'static,

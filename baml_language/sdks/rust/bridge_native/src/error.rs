@@ -20,7 +20,7 @@
 
 use std::{convert::Infallible, fmt, sync::Arc};
 
-use crate::value::Value;
+use super::value::Value;
 
 /// Error type of a generated BAML function, generic over the function's
 /// declared `throws` type.

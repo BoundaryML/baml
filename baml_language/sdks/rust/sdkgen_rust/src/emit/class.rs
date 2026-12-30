@@ -144,7 +144,7 @@ fn opaque_instance(
     let param_idents: Vec<_> = class_params.iter().map(|p| idents::ident(p)).collect();
     let type_args: Vec<_> = param_idents
         .iter()
-        .map(|id| quote! { <#id as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() })
+        .map(|id| quote! { <#id as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() })
         .collect();
     // The type parameters name what the instance is, not anything it holds:
     // a marker that owns no `T` and leaves the wrapper `Send`, `Sync` and
@@ -159,7 +159,7 @@ fn opaque_instance(
         )
     } else {
         (
-            quote! { <#(#param_idents: ::baml_bridge::BamlValue),*> },
+            quote! { <#(#param_idents: crate::baml_bridge::BamlValue),*> },
             quote! { <#(#param_idents),*> },
             quote! { , ::std::marker::PhantomData<fn() -> (#(#param_idents,)*)> },
             quote! { , ::std::marker::PhantomData },
@@ -178,7 +178,7 @@ fn opaque_instance(
     quote! {
         #(#docs)*
         pub struct #ident #bounded_generics (
-            ::baml_bridge::baml_value::internal::RuntimeInstance #marker
+            crate::baml_bridge::baml_value::internal::RuntimeInstance #marker
         );
 
         #methods_impl
@@ -189,8 +189,8 @@ fn opaque_instance(
             }
         }
 
-        impl #bounded_generics ::baml_bridge::baml_value::internal::Reference for #ident #type_generics {
-            fn reference(&self) -> &::baml_bridge::baml_value::internal::RuntimeInstance {
+        impl #bounded_generics crate::baml_bridge::baml_value::internal::Reference for #ident #type_generics {
+            fn reference(&self) -> &crate::baml_bridge::baml_value::internal::RuntimeInstance {
                 &self.0
             }
         }
@@ -215,27 +215,27 @@ fn opaque_instance(
             }
         }
 
-        impl #bounded_generics ::baml_bridge::baml_value::internal::__BamlValuePrivate
+        impl #bounded_generics crate::baml_bridge::baml_value::internal::__BamlValuePrivate
             for #ident #type_generics
         {
             fn to_baml(
                 &self,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
                 self.0.to_baml(encoder)
             }
 
             fn from_baml(
-                v: ::baml_bridge::wire::BamlOutboundValue,
-            ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
-                ::baml_bridge::baml_value::internal::RuntimeInstance::decode(v, #fqn).map(#wrap)
+                v: crate::baml_bridge::wire::BamlOutboundValue,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                crate::baml_bridge::baml_value::internal::RuntimeInstance::decode(v, #fqn).map(#wrap)
             }
 
-            fn baml_ty() -> ::baml_bridge::wire::BamlTy {
-                ::baml_bridge::baml_value::internal::class_ty(#fqn, ::std::vec![#(#type_args),*])
+            fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
+                crate::baml_bridge::baml_value::internal::class_ty(#fqn, ::std::vec![#(#type_args),*])
             }
         }
     }
@@ -488,7 +488,7 @@ fn fields_struct(
         encode_entries.push(quote! {
             (
                 #field_name,
-                ::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml_in(
+                crate::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml_in(
                     &self.#field_ident,
                     &#field_slot,
                     encoder,
@@ -515,12 +515,12 @@ fn fields_struct(
     // has nothing to take from the accessor afterwards.
     let decode_body = if properties.is_empty() {
         quote! {
-            ::baml_bridge::decode::ClassFields::new(v, #fqn)?;
+            crate::baml_bridge::decode::ClassFields::new(v, #fqn)?;
             ::std::result::Result::Ok(Self {})
         }
     } else {
         quote! {
-            let mut fields = ::baml_bridge::decode::ClassFields::new(v, #fqn)?;
+            let mut fields = crate::baml_bridge::decode::ClassFields::new(v, #fqn)?;
             ::std::result::Result::Ok(Self {
                 #(#decode_fields,)*
             })
@@ -540,9 +540,9 @@ fn fields_struct(
     } else {
         let bounded = param_idents
             .iter()
-            .map(|id| quote! { #id: ::baml_bridge::BamlValue });
+            .map(|id| quote! { #id: crate::baml_bridge::BamlValue });
         let args = param_idents.iter().map(|id| {
-            quote! { <#id as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() }
+            quote! { <#id as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() }
         });
         (
             quote! { <#(#bounded),*> },
@@ -564,7 +564,7 @@ fn fields_struct(
         quote! { encoder }
     };
     let encoded_fields = quote! {
-        |#encoder_param: &mut ::baml_bridge::baml_value::internal::Encoder| {
+        |#encoder_param: &mut crate::baml_bridge::baml_value::internal::Encoder| {
             ::std::result::Result::Ok(::std::vec![#(#encode_entries,)*])
         }
     };
@@ -572,31 +572,31 @@ fn fields_struct(
         quote! {
             fn to_baml_in(
                 &self,
-                _slot: &::baml_bridge::wire::BamlTy,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                _slot: &crate::baml_bridge::wire::BamlTy,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
-                ::baml_bridge::encode::class(#fqn, ::std::vec![], encoder, #encoded_fields)
+                crate::baml_bridge::encode::class(#fqn, ::std::vec![], encoder, #encoded_fields)
             }
         }
     } else {
         quote! {
             fn to_baml_in(
                 &self,
-                slot: &::baml_bridge::wire::BamlTy,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                slot: &crate::baml_bridge::wire::BamlTy,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
-                let #type_args_ident = ::baml_bridge::baml_value::internal::class_slot_args::<Self>(
+                let #type_args_ident = crate::baml_bridge::baml_value::internal::class_slot_args::<Self>(
                     slot,
                     #fqn,
                     #arity,
                 );
-                ::baml_bridge::encode::class(
+                crate::baml_bridge::encode::class(
                     #fqn,
                     ::std::clone::Clone::clone(&#type_args_ident),
                     encoder,
@@ -616,11 +616,11 @@ fn fields_struct(
     let serialize_generics = if param_idents.is_empty() {
         TokenStream::new()
     } else {
-        quote! { <#(#param_idents: ::baml_bridge::BamlValue + ::serde::Serialize),*> }
+        quote! { <#(#param_idents: crate::baml_bridge::BamlValue + ::serde::Serialize),*> }
     };
     let deserialize_bounds = param_idents
         .iter()
-        .map(|id| quote! { #id: ::baml_bridge::BamlValue + ::serde::Deserialize<'de> });
+        .map(|id| quote! { #id: crate::baml_bridge::BamlValue + ::serde::Deserialize<'de> });
     let serde_impls = match (derives_serde, fallback, flatten) {
         (true, Some(raw), _) => {
             let raw = idents::ident(field_ctx.analysis.names.field(name, &raw.name));
@@ -642,9 +642,9 @@ fn fields_struct(
                     fn deserialize<__D: ::serde::Deserializer<'de>>(
                         deserializer: __D,
                     ) -> ::std::result::Result<Self, __D::Error> {
-                        let __baml_raw: ::baml_bridge::Map<
+                        let __baml_raw: crate::baml_bridge::Map<
                             ::std::string::String,
-                            ::baml_bridge::Json,
+                            crate::baml_bridge::Json,
                         > = ::serde::Deserialize::deserialize(deserializer)?;
                         #(#fallback_tags)*
                         ::std::result::Result::Ok(Self {
@@ -679,18 +679,18 @@ fn fields_struct(
         crate::native::class_impls(name, properties, field_ctx)
     } else {
         quote! {
-        impl #bounded_generics ::baml_bridge::baml_value::internal::__BamlValuePrivate
+        impl #bounded_generics crate::baml_bridge::baml_value::internal::__BamlValuePrivate
             for #ident #type_generics
         {
             fn to_baml(
                 &self,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
                 self.to_baml_in(
-                    &<Self as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty(),
+                    &<Self as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty(),
                     encoder,
                 )
             }
@@ -698,13 +698,13 @@ fn fields_struct(
             #to_baml_in
 
             fn from_baml(
-                v: ::baml_bridge::wire::BamlOutboundValue,
-            ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                v: crate::baml_bridge::wire::BamlOutboundValue,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
                 #decode_body
             }
 
-            fn baml_ty() -> ::baml_bridge::wire::BamlTy {
-                ::baml_bridge::baml_value::internal::class_ty(#fqn, #wire_type_args)
+            fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
+                crate::baml_bridge::baml_value::internal::class_ty(#fqn, #wire_type_args)
             }
         }
         }
@@ -733,13 +733,13 @@ fn fields_struct(
 fn tag_kind_check(literal: &baml_base::Literal) -> Option<TokenStream> {
     match literal {
         baml_base::Literal::String(_) => {
-            Some(quote! { ::baml_bridge::serde_json::Value::is_string })
+            Some(quote! { crate::baml_bridge::serde_json::Value::is_string })
         }
         baml_base::Literal::Bool(_) => {
-            Some(quote! { ::baml_bridge::serde_json::Value::is_boolean })
+            Some(quote! { crate::baml_bridge::serde_json::Value::is_boolean })
         }
         baml_base::Literal::Int(_) | baml_base::Literal::Float(_) => {
-            Some(quote! { ::baml_bridge::serde_json::Value::is_number })
+            Some(quote! { crate::baml_bridge::serde_json::Value::is_number })
         }
         baml_base::Literal::Bigint(_) => None,
     }

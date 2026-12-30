@@ -157,12 +157,23 @@ fn native_crate_calls_the_library_instead_of_embedding_bytecode() {
     );
     let manifest = text(&generated, "Cargo.toml");
     assert!(
-        manifest
-            .contains("baml_bridge = { package = \"baml_native\", path = \"../bridge_native\" }"),
-        "{manifest}"
+        !manifest.contains("baml_native") && !manifest.contains("baml_bridge"),
+        "generated Cargo.toml must not depend on an external BAML runtime crate:\n{manifest}"
+    );
+    assert!(manifest.contains("libloading ="), "{manifest}");
+    assert!(
+        generated
+            .files
+            .contains_key(&PathBuf::from("src/baml_bridge/mod.rs"))
+    );
+    assert!(
+        generated
+            .files
+            .contains_key(&PathBuf::from("src/baml_bridge/library.rs"))
     );
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains("mod_native;"), "{lib}");
+    assert!(lib.contains("pubmodbaml_bridge;"), "{lib}");
     assert!(lib.contains(
         "pubuse_native::{init,init_with_config,init_with_path,library_handle,library_path};"
     ));
@@ -170,7 +181,7 @@ fn native_crate_calls_the_library_instead_of_embedding_bytecode() {
 }
 
 #[test]
-fn native_manifest_pins_a_version_under_the_bridge_name() {
+fn native_manifest_has_no_external_baml_runtime_dependency() {
     let (pool, _) = person_pool();
     let generated = to_source_code_for_backend(
         &pool,
@@ -182,10 +193,11 @@ fn native_manifest_pins_a_version_under_the_bridge_name() {
         },
         Backend::Native,
     );
-    assert!(
-        text(&generated, "Cargo.toml")
-            .contains("baml_bridge = { package = \"baml_native\", version = \"=0.26.0\" }")
-    );
+    let manifest = text(&generated, "Cargo.toml");
+    assert!(!manifest.contains("baml_native"), "{manifest}");
+    assert!(!manifest.contains("baml_bridge"), "{manifest}");
+    assert!(manifest.contains("indexmap ="), "{manifest}");
+    assert!(manifest.contains("serde_json ="), "{manifest}");
 }
 
 #[test]
@@ -196,8 +208,8 @@ fn class_codec_is_straight_line_in_field_order() {
     assert!(lib.contains("pubstructPerson{pubname:::std::string::String,pubage:::core::primitive::i64,pubnick:::std::option::Option<::std::string::String>,pubtags:::std::vec::Vec<::std::string::String>,}"), "{lib}");
     assert!(
         lib.contains(&flat(
-            "impl ::baml_bridge::codec::Encode for Person {
-            fn encode(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+            "impl crate::baml_bridge::codec::Encode for Person {
+            fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 if !__w.enter() { return; }
                 __w.str(&self.name);
                 __w.i64(self.age);
@@ -219,7 +231,7 @@ fn class_codec_is_straight_line_in_field_order() {
     )), "{lib}");
     // Self-describing: tag 10, the library's id of type number 0.
     assert!(lib.contains(&flat(
-        "__w.u8(::baml_bridge::tag::INSTANCE); let __id = __w.type_id(0usize); __w.u32(__id);"
+        "__w.u8(crate::baml_bridge::tag::INSTANCE); let __id = __w.type_id(0usize); __w.u32(__id);"
     )));
 }
 
@@ -235,25 +247,27 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
         )),
         "{lib}"
     );
-    assert!(lib.contains(&flat(".call(0usize, ::baml_bridge::CallOptions::new(),")));
+    assert!(lib.contains(&flat(
+        ".call(0usize, crate::baml_bridge::CallOptions::new(),"
+    )));
     assert!(
         lib.contains(&flat(
-            "|__r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::codec::Decode::decode(__r,),"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::codec::Decode::decode(__r,),"
         )),
         "{lib}"
     );
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(
         native.contains(&flat(
-            "::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(p:@Person)->@Person\","
+            "crate::baml_bridge::FunctionDecl { name: \"birthday\", shape: \"(p:@Person)->@Person\","
         )),
         "{native}"
     );
     assert!(native.contains(&flat(
-        "types: &[::baml_bridge::TypeDecl { name: \"Person\", shape: \"{name:string,age:int,nick:string?,tags:string[]}\","
+        "types: &[crate::baml_bridge::TypeDecl { name: \"Person\", shape: \"{name:string,age:int,nick:string?,tags:string[]}\","
     )), "{native}");
     assert!(native.contains(&flat(
-        "::baml_bridge::LibrarySlot::new(&PROGRAM, \"baml_sdk\", \"BAML_SDK_LIBRARY\""
+        "crate::baml_bridge::LibrarySlot::new(&PROGRAM, \"baml_sdk\", \"BAML_SDK_LIBRARY\""
     )));
 }
 
@@ -289,16 +303,23 @@ fn unknown_crosses_as_a_dynamic_value() {
     );
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(
-        lib.contains(&flat("pub async fn echo_unknown(x: ::baml_bridge::Value")),
+        lib.contains(&flat(
+            "pub async fn echo_unknown(x: crate::baml_bridge::Value"
+        )),
         "{lib}"
     );
     assert!(!lib.contains("echo_unknown_sync"), "{lib}");
-    assert!(lib.contains(&flat("-> ::std::result::Result<::baml_bridge::Value,")));
+    assert!(lib.contains(&flat("-> ::std::result::Result<crate::baml_bridge::Value,")));
     assert!(lib.contains(&flat("let x = &x;")));
-    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(x, __w);")));
-    assert!(lib.contains(&flat(
-        "|__r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::decode_dynamic(__r),"
-    )));
+    assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(x, __w);")));
+    assert!(
+        lib.contains(&flat(
+            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::decode_dynamic(__r,"
+        )) || lib.contains(&flat(
+            "|__r: &mut crate::baml_bridge::Reader<'_>| crate::baml_bridge::decode_dynamic(__r)"
+        )),
+        "{lib}"
+    );
 }
 
 #[test]
@@ -315,9 +336,9 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
     // tag 16, its index, its typed value.
     assert!(
         lib.contains(&flat(
-            "__w.u8(::baml_bridge::tag::MEMBER);
-            __w.u32(::baml_bridge::codec::EncodeMember::member(self));
-            ::baml_bridge::codec::EncodeMember::encode_member_value(self, __w);"
+            "__w.u8(crate::baml_bridge::tag::MEMBER);
+            __w.u32(crate::baml_bridge::codec::EncodeMember::member(self));
+            crate::baml_bridge::codec::EncodeMember::encode_member_value(self, __w);"
         )),
         "{lib}"
     );
@@ -440,7 +461,7 @@ fn handle_classes_and_methods_are_generated() {
     let lib = flat(text(&generated, "src/lib.rs"));
     // The opaque class owns a handle; its method sends it as `self`.
     assert!(
-        lib.contains(&flat("pub struct Socket(::baml_bridge::Handle);")),
+        lib.contains(&flat("pub struct Socket(crate::baml_bridge::Handle);")),
         "{lib}"
     );
     assert!(lib.contains(&flat("__w.handle(&self.0);")), "{lib}");
@@ -561,7 +582,7 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
     // The class's own shape carries the literal's value.
     assert!(
         native.contains(&flat(
-            r#"::baml_bridge::TypeDecl { name: "Node", shape: "{kind:lit:\"leaf\",next:@Node?}","#
+            r#"crate::baml_bridge::TypeDecl { name: "Node", shape: "{kind:lit:\"leaf\",next:@Node?}","#
         )),
         "{native}"
     );
@@ -690,7 +711,7 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
     for (i, member) in ["A", "B", "C"].iter().enumerate() {
         assert!(
             lib.contains(&flat(&format!(
-                "{i}u32 => Self::{member}(::baml_bridge::codec::Decode::decode(__r)?)"
+                "{i}u32 => Self::{member}(crate::baml_bridge::codec::Decode::decode(__r)?)"
             ))),
             "{lib}"
         );
@@ -724,7 +745,7 @@ fn a_union_of_two_lists_names_its_member() {
     assert!(lib.contains("pubasyncfnmake_lists"), "{lib}");
     // Host to library the member is named: tag 16 and its index.
     assert!(
-        lib.contains(&flat("__w.u8(::baml_bridge::tag::MEMBER);")),
+        lib.contains(&flat("__w.u8(crate::baml_bridge::tag::MEMBER);")),
         "{lib}"
     );
     // Members are numbered in the canonical order (rule 9): `int[]` before
@@ -832,7 +853,7 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     assert!(lib.contains(&flat("__w.bigint(x);")), "{lib}");
     // The result's value is checked too.
     assert!(
-        lib.contains(&flat("let __value = __r.bigint()?; if __value != <::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
+        lib.contains(&flat("let __value = __r.bigint()?; if __value != <crate::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
         "{lib}"
     );
 }
@@ -875,7 +896,7 @@ fn a_class_with_a_private_field_crosses_by_its_fields() {
         .collect();
     assert!(
         all.contains(&flat(
-            "pub struct Duration { pub _nanoseconds: ::baml_bridge::BigInt, }"
+            "pub struct Duration { pub _nanoseconds: crate::baml_bridge::BigInt, }"
         )),
         "{all}"
     );
@@ -972,10 +993,10 @@ fn callback_generics_are_named_after_their_parameter() {
         .replace(",>", ">")
         .replace(",)", ")");
     assert!(
-        lib.contains("pubasyncfnapply<CbError:::baml_bridge::BamlThrows,CbFn:::baml_bridge::HostCallback<(),::core::primitive::i64,CbFnMarker,Throws=CbError>,CbFnMarker>(cb:CbFn)"),
+        lib.contains("pubasyncfnapply<CbError:crate::baml_bridge::BamlThrows,CbFn:crate::baml_bridge::HostCallback<(),::core::primitive::i64,CbFnMarker,Throws=CbError>,CbFnMarker>(cb:CbFn)"),
         "{lib}"
     );
-    assert!(lib.contains("CbFn_:::baml_bridge::HostCallback<(),::core::primitive::i64,CbFn_Marker,Throws=CbError>"), "{lib}");
+    assert!(lib.contains("CbFn_:crate::baml_bridge::HostCallback<(),::core::primitive::i64,CbFn_Marker,Throws=CbError>"), "{lib}");
     assert!(lib.contains("(cb:CbFn_,x:CbFn)"), "{lib}");
     assert!(!lib.contains("__BamlCb"), "{lib}");
 }
@@ -1154,18 +1175,19 @@ fn literal_unions_and_recursive_aliases_are_represented() {
             assert!(
                 lib.contains(
                     "for__itemin__value.iter(){crate::IntOrRecListList::__encode_plain(__item,__w);"
-                ) && lib
-                    .contains("<crate::RecListas::baml_bridge::codec::FromDynamic>::from_dynamic("),
+                ) && lib.contains(
+                    "<crate::RecListascrate::baml_bridge::codec::FromDynamic>::from_dynamic("
+                ),
                 "{lib}"
             );
             // Comment [16]: recursive newtype implements `BamlType`.
             assert!(
-                lib.contains("impl::baml_bridge::codec::BamlTypeforNested{"),
+                lib.contains("implcrate::baml_bridge::codec::BamlTypeforNested{"),
                 "{lib}"
             );
             // Comment [17]: recursive encoders guard depth with `__w.enter()` / `__w.leave()`.
             assert!(
-                lib.contains("pubfn__encode_plain(&self,__w:&mut::baml_bridge::Writer<'_>){if!__w.enter(){return;}"),
+                lib.contains("pubfn__encode_plain(&self,__w:&mutcrate::baml_bridge::Writer<'_>){if!__w.enter(){return;}"),
                 "{lib}"
             );
         }
@@ -1198,7 +1220,7 @@ fn function_field_nested_unions_and_constructor_keyword_params_compile_cleanly()
     // Comment [12]: nested `int | string` inside function field synthesized `IntOrString`.
     assert!(lib.contains("pubenumIntOrString{"), "{lib}");
     assert!(
-        lib.contains("pubcb:::baml_bridge::BamlFunction<(crate::IntOrString,),"),
+        lib.contains("pubcb:crate::baml_bridge::BamlFunction<(crate::IntOrString,),"),
         "{lib}"
     );
     // Comment [3]: throws type in function shape is delimited with `^{...}`.

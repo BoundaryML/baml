@@ -55,7 +55,6 @@ fn baml(args: &[&str]) -> std::process::Output {
 fn baml_with(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     Command::new(common::baml_cli())
         .args(args)
-        .envs(env.iter().copied())
         .env("BAML_HOME", common::shared_baml_home())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("CI", "true")
@@ -64,6 +63,7 @@ fn baml_with(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
         .env("BAML_TELEMETRY", "off")
         .env_remove("BAML_BOUNDARY_LIB")
         .env_remove("BAML_IO_LIB")
+        .envs(env.iter().copied())
         .output()
         .expect("run baml-cli")
 }
@@ -251,21 +251,10 @@ fn generate(dir: &Path, source: &str) -> String {
     assert_ran(&out, "baml bridge build");
     let manifest = dir.join("sdk/baml_sdk/Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    let runtime = workspace_root().join("sdks/rust/bridge_native");
-    let patched: Vec<String> = text
-        .lines()
-        .map(|line| {
-            if line.starts_with("baml_bridge = { package = \"baml_native\"") {
-                format!(
-                    "baml_bridge = {{ package = \"baml_native\", path = \"{}\" }}",
-                    runtime.display()
-                )
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    fs::write(&manifest, patched.join("\n")).unwrap();
+    assert!(
+        !text.contains("baml_native") && !text.contains("baml_bridge"),
+        "generated native SDK must not depend on an external BAML runtime crate:\n{text}"
+    );
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -1459,4 +1448,52 @@ fn main() {
         "{out_dynamic}"
     );
     assert_eq!(line(&out_dynamic, "dyn_miss"), "None", "{out_dynamic}");
+}
+
+#[test]
+fn self_contained_rust_sdk_auto_loads_built_shared_library() {
+    const SOURCE: &str = r#"
+function add(a: int, b: int) -> int {
+    a + b
+}
+"#;
+    const HOST: &str = r#"
+fn main() {
+    // Do NOT call init_with_path or set BAML_SDK_LIBRARY: the generated crate
+    // embeds its runtime and automatically finds libbaml_sdk.{so,dylib,dll}
+    // emitted inside its own directory by `baml bridge build`.
+    let got = futures::executor::block_on(baml_sdk::add(19, 23)).expect("add");
+    println!("add: {got}");
+    let got_async = futures::executor::block_on(baml_sdk::add(100, 23)).expect("add");
+    println!("add_async: {got_async}");
+}
+"#;
+
+    let libs = ensure_static_libraries();
+    let dir = scratch("self_contained");
+    write_project(&dir, SOURCE);
+    let out = baml_with(
+        &["bridge", "build", "--project-dir", dir.to_str().unwrap()],
+        &[
+            ("BAML_BOUNDARY_LIB", libs.boundary.to_str().unwrap()),
+            ("BAML_NATIVE_STD_LIB_DIR", libs.std_dir.to_str().unwrap()),
+        ],
+    );
+    assert_ran(&out, "baml bridge build (self-contained)");
+
+    let manifest = fs::read_to_string(dir.join("sdk/baml_sdk/Cargo.toml")).unwrap();
+    assert!(
+        !manifest.contains("baml_native") && !manifest.contains("baml_bridge"),
+        "generated Cargo.toml must not depend on an external BAML runtime crate:\n{manifest}"
+    );
+
+    let host = build_host("self_contained_host", &dir, HOST);
+    let run = Command::new(&host)
+        .env_remove("BAML_SDK_LIBRARY")
+        .output()
+        .expect("run self_contained_host");
+    assert_ran(&run, "self_contained_host");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(line(&stdout, "add"), "42", "{stdout}");
+    assert_eq!(line(&stdout, "add_async"), "123", "{stdout}");
 }

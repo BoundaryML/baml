@@ -39,6 +39,7 @@ use quote::quote;
 
 mod analyze;
 mod effect_rename;
+mod embedded_runtime;
 mod emit;
 mod host_types;
 mod idents;
@@ -498,17 +499,17 @@ pub fn to_source_code_for_backend(
         ClientMode::Async => quote! {
             /// Call a BAML function or method chosen at runtime, binding its type
             /// parameters from `types`.
-            pub async fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, ::baml_bridge::Error<Value>> {
-                crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-                ::baml_bridge::dynamic::invoke(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into()).await
+            pub async fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, crate::baml_bridge::Error<Value>> {
+                crate::_runtime::ensure_init().map_err(crate::baml_bridge::Error::Sdk)?;
+                crate::baml_bridge::dynamic::invoke(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into()).await
             }
         },
         ClientMode::Sync => quote! {
             /// Call a BAML function or method chosen at runtime, binding its type
             /// parameters from `types`.
-            pub fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, ::baml_bridge::Error<Value>> {
-                crate::_runtime::ensure_init().map_err(::baml_bridge::Error::Sdk)?;
-                ::baml_bridge::dynamic::invoke_sync(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into())
+            pub fn invoke(target: Target, args: Arguments, types: TypeBindings, baml: impl ::std::convert::Into<crate::BamlOptions>) -> ::std::result::Result<Value, crate::baml_bridge::Error<Value>> {
+                crate::_runtime::ensure_init().map_err(crate::baml_bridge::Error::Sdk)?;
+                crate::baml_bridge::dynamic::invoke_sync(target, args, types, ::std::convert::Into::<crate::BamlOptions>::into(baml).into())
             }
         },
     };
@@ -519,20 +520,20 @@ pub fn to_source_code_for_backend(
             pub use vendor::trace;
             /// Experimental APIs: these may change independently of the stable SDK.
             pub mod experimental {
-                pub use ::baml_bridge::dynamic::{Arguments, Input, Target, Type, TypeBindings, Value};
+                pub use crate::baml_bridge::dynamic::{Arguments, Input, Target, Type, TypeBindings, Value};
                 #experimental_invoke
             }
             pub mod invocation {
                 #[derive(Clone)]
-                pub struct Invocation(::baml_bridge::host_value::Invocation);
+                pub struct Invocation(crate::baml_bridge::host_value::Invocation);
                 /// The invocation the running host callback was called in, captured so work it
                 /// spawns can inherit it; `None` outside a callback.
                 ///
                 /// # Errors
                 ///
                 /// The runtime refused to capture the callback's invocation (it shut down).
-                pub fn current() -> ::std::result::Result<::std::option::Option<Invocation>, ::baml_bridge::SdkError> {
-                    ::baml_bridge::host_value::Invocation::current().map(|current| current.map(Invocation))
+                pub fn current() -> ::std::result::Result<::std::option::Option<Invocation>, crate::baml_bridge::SdkError> {
+                    crate::baml_bridge::host_value::Invocation::current().map(|current| current.map(Invocation))
                 }
                 impl Invocation {
                     /// The invocation's effective cancel token.
@@ -540,7 +541,7 @@ pub fn to_source_code_for_backend(
                     /// # Errors
                     ///
                     /// The token's handle could not be cloned (the runtime shut down).
-                    pub fn cancel(&self) -> ::std::result::Result<crate::baml::spawn::CancelToken, ::baml_bridge::DecodeError> { self.0.cancel() }
+                    pub fn cancel(&self) -> ::std::result::Result<crate::baml::spawn::CancelToken, crate::baml_bridge::DecodeError> { self.0.cancel() }
                     pub fn run<T>(&self, body: impl FnOnce() -> T) -> T { self.0.run(body) }
                     pub fn scope<F: ::std::future::Future>(&self, future: F) -> impl ::std::future::Future<Output = F::Output> + use<F> { self.0.scope(future) }
                 }
@@ -548,7 +549,7 @@ pub fn to_source_code_for_backend(
         }
     } else {
         // Minimal unit-test pools omit bundled stdlib declarations.
-        quote! { pub type BamlOptions = ::baml_bridge::invocation::InvocationOptions; }
+        quote! { pub type BamlOptions = crate::baml_bridge::invocation::InvocationOptions; }
     };
     if has_invocation_types {
         let trace_leaf = vec!["vendor".to_string(), "trace".to_string()];
@@ -683,6 +684,9 @@ pub fn to_source_code_for_backend(
             PathBuf::from("src/_native.rs"),
             FileContent::Text(native::render_native_module(&analysis, &options.lib_name)),
         );
+        for (path, content) in embedded_runtime::files() {
+            files.insert(path, content);
+        }
     }
 
     // The native crate root declares `init_with_path`, `library_path` and
@@ -764,12 +768,12 @@ fn render_runtime_module() -> String {
         RUST_BANNER,
         quote! {
             static INIT: ::std::sync::OnceLock<
-                ::std::result::Result<(), ::baml_bridge::SdkError>,
+                ::std::result::Result<(), crate::baml_bridge::SdkError>,
             > = ::std::sync::OnceLock::new();
 
-            pub(crate) fn ensure_init() -> ::std::result::Result<(), ::baml_bridge::SdkError> {
+            pub(crate) fn ensure_init() -> ::std::result::Result<(), crate::baml_bridge::SdkError> {
                 INIT.get_or_init(|| {
-                    ::baml_bridge::runtime::initialize_from_bytecode_with_metadata(
+                    crate::baml_bridge::runtime::initialize_from_bytecode_with_metadata(
                         crate::_inlinedbaml::BYTECODE,
                         crate::_inlinedbaml::EMBEDDED_BAML_TOML,
                     )
@@ -782,8 +786,8 @@ fn render_runtime_module() -> String {
             /// Optional: every generated function initializes lazily on
             /// first call. Call this at startup to surface initialization
             /// failures early and at a predictable point.
-            pub fn init() -> ::std::result::Result<(), ::baml_bridge::Error> {
-                ensure_init().map_err(::baml_bridge::Error::Sdk)
+            pub fn init() -> ::std::result::Result<(), crate::baml_bridge::Error> {
+                ensure_init().map_err(crate::baml_bridge::Error::Sdk)
             }
         },
     )
@@ -795,25 +799,14 @@ fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
         client_mode: _,
         package_name,
         lib_name,
-        runtime_dep,
+        runtime_dep: _,
         manifest_extra,
         edition,
     } = options;
-    // The native runtime is a different package under the same dependency
-    // name, so `::baml_bridge::…` paths in generated and user code resolve
-    // to whichever runtime the back end uses.
-    let runtime_dep = match backend {
-        Backend::Native => {
-            let package = runtime_package(backend);
-            match runtime_dep.trim().strip_prefix('{') {
-                Some(rest) => format!("{{ package = \"{package}\", {}", rest.trim_start()),
-                None => format!("{{ package = \"{package}\", version = {runtime_dep} }}"),
-            }
-        }
-    };
+    let _ = backend;
     let mut manifest = format!(
         r#"# This file was generated by BAML: please do not edit it. Instead, edit the
-# BAML files and re-generate this code using: baml-cli generate
+# BAML files and re-generate this code using: baml bridge build
 
 [package]
 name = "{package_name}"
@@ -837,8 +830,14 @@ doctest = false
 [workspace]
 
 [dependencies]
-baml_bridge = {runtime_dep}
+indexmap = "2"
+libloading = "0.8"
+num-bigint = "0.4"
 serde = {{ version = "1", features = ["derive"], optional = true }}
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 # `serde::Serialize` and `serde::Deserialize` for the generated classes,
@@ -850,7 +849,7 @@ serde = {{ version = "1", features = ["derive"], optional = true }}
 # applied: `@json` attributes are. BAML standard-library classes, and any class holding a `bigint`,
 # `uint8array`, function or handle, directly or nested, get no impls; the
 # class docs name the field.
-serde = ["dep:serde"]
+serde = ["dep:serde", "indexmap/serde"]
 "#
     );
     if let Some(extra) = manifest_extra {

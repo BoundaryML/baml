@@ -28,7 +28,7 @@ pub(crate) fn own_type_var(scope: &[String]) -> impl Fn(&str) -> Option<TokenStr
     move |name| {
         scope.iter().any(|param| param == name).then(|| {
             let ident = crate::idents::ident(name);
-            quote! { <#ident as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() }
+            quote! { <#ident as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() }
         })
     }
 }
@@ -39,12 +39,12 @@ pub(crate) fn wire_ty(
     ctx: &TyCtx<'_>,
     type_var: TypeVarSpelling<'_>,
 ) -> Result<TokenStream, Unsupported> {
-    let internal = quote! { ::baml_bridge::baml_value::internal };
+    let internal = quote! { crate::baml_bridge::baml_value::internal };
     let primitive = |kind: TokenStream| {
-        quote! { #internal::primitive_ty(::baml_bridge::wire::BamlTyPrimitiveKind::#kind) }
+        quote! { #internal::primitive_ty(crate::baml_bridge::wire::BamlTyPrimitiveKind::#kind) }
     };
     let leaf = |variant: TokenStream| {
-        quote! { #internal::leaf_ty(::baml_bridge::wire::baml_ty::Ty::#variant) }
+        quote! { #internal::leaf_ty(crate::baml_bridge::wire::baml_ty::Ty::#variant) }
     };
     let each = |tys: &[Ty]| {
         tys.iter()
@@ -72,7 +72,7 @@ pub(crate) fn wire_ty(
                 }
                 Literal::Float(value) => quote! { FloatValue(#value.to_string()) },
             };
-            quote! { #internal::literal_ty(::baml_bridge::wire::baml_ty_literal::Literal::#literal) }
+            quote! { #internal::literal_ty(crate::baml_bridge::wire::baml_ty_literal::Literal::#literal) }
         }
         Ty::Media(kind) => {
             let kind = match kind {
@@ -82,7 +82,7 @@ pub(crate) fn wire_ty(
                 MediaKind::Pdf => quote! { Pdf },
                 MediaKind::Generic => quote! { Generic },
             };
-            quote! { #internal::media_ty(::baml_bridge::wire::BamlTyMediaKind::#kind) }
+            quote! { #internal::media_ty(crate::baml_bridge::wire::BamlTyMediaKind::#kind) }
         }
         Ty::Class(name, args) => {
             let fqn = name.to_string();
@@ -132,7 +132,7 @@ pub(crate) fn wire_ty(
             let (non_null, nullable) = unions::strip_null(members);
             match (non_null.as_slice(), nullable) {
                 ([], true) => primitive(quote! { BamlTyPrimitiveNull }),
-                ([], false) => leaf(quote! { Never(::baml_bridge::wire::BamlTyNever {}) }),
+                ([], false) => leaf(quote! { Never(crate::baml_bridge::wire::BamlTyNever {}) }),
                 ([only], false) => wire_ty(only, ctx, type_var)?,
                 ([only], true) => {
                     let inner = wire_ty(only, ctx, type_var)?;
@@ -161,9 +161,9 @@ pub(crate) fn wire_ty(
             let error = wire_ty(error, ctx, type_var)?;
             quote! { #internal::future_ty(#value, #error) }
         }
-        Ty::Type => leaf(quote! { MetaType(::baml_bridge::wire::BamlTyMetaType {}) }),
-        Ty::Resource => leaf(quote! { Resource(::baml_bridge::wire::BamlTyResource {}) }),
-        Ty::PromptAst => leaf(quote! { PromptAst(::baml_bridge::wire::BamlTyPromptAst {}) }),
+        Ty::Type => leaf(quote! { MetaType(crate::baml_bridge::wire::BamlTyMetaType {}) }),
+        Ty::Resource => leaf(quote! { Resource(crate::baml_bridge::wire::BamlTyResource {}) }),
+        Ty::PromptAst => leaf(quote! { PromptAst(crate::baml_bridge::wire::BamlTyPromptAst {}) }),
         // `T.Item` over a type parameter in scope: the associated type's own
         // wire type, as for the type parameter itself.
         Ty::AssociatedTypeProjection { base, .. } if matches!(base.as_ref(), Ty::TypeVar(param) if type_var(param.as_str()).is_some()) =>
@@ -172,9 +172,9 @@ pub(crate) fn wire_ty(
             quote! { <#rust as #internal::__BamlValuePrivate>::baml_ty() }
         }
         Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
-            leaf(quote! { Unknown(::baml_bridge::wire::BamlTyUnknown {}) })
+            leaf(quote! { Unknown(crate::baml_bridge::wire::BamlTyUnknown {}) })
         }
-        Ty::Never => leaf(quote! { Never(::baml_bridge::wire::BamlTyNever {}) }),
+        Ty::Never => leaf(quote! { Never(crate::baml_bridge::wire::BamlTyNever {}) }),
         // Only a recursive alias exists as a declaration at run time: it
         // (the stdlib's `json` too) is spelled by name, and a statement
         // spells any other emitted alias by its body.
@@ -218,7 +218,7 @@ pub(crate) fn function_parts(
     ctx: &TyCtx<'_>,
     type_var: TypeVarSpelling<'_>,
 ) -> Result<FunctionParts, Unsupported> {
-    let internal = quote! { ::baml_bridge::baml_value::internal };
+    let internal = quote! { crate::baml_bridge::baml_value::internal };
     let params = params
         .iter()
         .map(|param| {
