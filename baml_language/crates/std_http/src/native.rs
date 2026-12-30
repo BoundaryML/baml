@@ -2632,11 +2632,9 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let proxy_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let proxy_addr = proxy_listener.local_addr().unwrap();
 
-            let captured = Arc::new(Mutex::new((String::new(), String::new(), String::new())));
-            let captured_bg = Arc::clone(&captured);
-            let done = Arc::new(AtomicBool::new(false));
-            let done_bg = Arc::clone(&done);
-
+            // If the proxy task panics it drops `captured_tx`, which ends the
+            // wait for `captured` below.
+            let (captured_tx, captured) = tokio::sync::oneshot::channel();
             let _proxy = spawn_native(async move {
                 let req_http = serve_once(
                     &proxy_listener,
@@ -2662,10 +2660,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhttps-proxy")
                     .await
                     .unwrap();
-                origin_tls.shutdown().await.unwrap();
+                // Fails if the client, which has the whole response by now,
+                // closed the connection first.
+                let _ = origin_tls.shutdown().await;
 
-                *captured_bg.lock().unwrap() = (req_http, req_connect, req_origin);
-                done_bg.store(true, Ordering::Release);
+                let _ = captured_tx.send((req_http, req_connect, req_origin));
             });
 
             let t = Some(Duration::from_secs(5));
@@ -2708,10 +2707,10 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             .unwrap_or_else(|_| panic!("HTTPS via TLS CONNECT proxy failed"));
             assert_eq!(r2.body.text().await.unwrap(), "https-proxy");
 
-            while !done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
-            captured.lock().unwrap().clone()
+            timeout(Duration::from_secs(5), captured)
+                .await
+                .expect("the proxy task stalled")
+                .expect("the proxy task panicked")
         });
 
         assert!(http_req.starts_with("GET http://origin.test:8080/hello?x=1 HTTP/1.1\r\n"));
