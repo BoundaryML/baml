@@ -1388,8 +1388,8 @@ mod tests {
     }
 
     /// `baml.toml` + `baml_src/` project layout: only the `baml_src/`
-    /// subdirectory is walked, so stray `.baml` files outside (e.g. a
-    /// stale top-level `test_simple.baml`) aren't pulled in.
+    /// subdirectory is walked, so stray `.baml` files outside it aren't
+    /// pulled in.
     #[test]
     fn baml_src_layout_walks_only_baml_src_subtree() {
         let tmp = TempDir::new().unwrap();
