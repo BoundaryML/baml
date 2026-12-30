@@ -499,6 +499,7 @@ pub fn meta(name: &str) -> BcuMeta {
         dependencies: Dependencies::default(),
         rows: PackageInterface::default(),
         inline_mir: baml_bcu::InlineMirSection::default(),
+        quote_files: Vec::new(),
     }
 }
 
@@ -607,6 +608,7 @@ pub fn linked_program(
                 dependencies: Dependencies::default(),
                 rows: PackageInterface::default(),
                 inline_mir: baml_bcu::InlineMirSection::default(),
+                quote_files: Vec::new(),
             },
             file_range: 0..0,
             type_def_range: len(type_defs.len()),

@@ -19,8 +19,7 @@ use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
 pub use baml_native_plan::{
     CompileRoots, NeededRustCrate, PackMode, PackTargetSpec, RuntimeProfile, UnsupportedMir,
-    reach::reaches_runtime_compile,
-    scion_plan::{DynamicPackagePlan, ScionDepOrigin},
+    reach::reaches_runtime_compile, scion_plan::DynamicPackagePlan,
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 

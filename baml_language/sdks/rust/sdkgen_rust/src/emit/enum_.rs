@@ -66,26 +66,26 @@ fn parts(name: &Name, enum_: &Enum, names: &RustNames) -> (TokenStream, TokenStr
         }
     };
     let conversions = quote! {
-        impl ::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
+        impl crate::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
             fn to_baml(
                 &self,
-                _encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                _encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
-                ::std::result::Result::Ok(::baml_bridge::encode::enum_value(#fqn, match self {
+                ::std::result::Result::Ok(crate::baml_bridge::encode::enum_value(#fqn, match self {
                     #(#encode_arms,)*
                 }))
             }
 
             fn from_baml(
-                v: ::baml_bridge::wire::BamlOutboundValue,
-            ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
-                match ::baml_bridge::decode::enum_variant(v, #fqn)?.as_str() {
+                v: crate::baml_bridge::wire::BamlOutboundValue,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                match crate::baml_bridge::decode::enum_variant(v, #fqn)?.as_str() {
                     #(#decode_arms,)*
                     other => ::std::result::Result::Err(
-                        ::baml_bridge::DecodeError::UnknownEnumVariant {
+                        crate::baml_bridge::DecodeError::UnknownEnumVariant {
                             enum_fqn: #fqn,
                             got: other.to_string(),
                         },
@@ -93,8 +93,8 @@ fn parts(name: &Name, enum_: &Enum, names: &RustNames) -> (TokenStream, TokenStr
                 }
             }
 
-            fn baml_ty() -> ::baml_bridge::wire::BamlTy {
-                ::baml_bridge::baml_value::internal::enum_ty(#fqn)
+            fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
+                crate::baml_bridge::baml_value::internal::enum_ty(#fqn)
             }
         }
     };

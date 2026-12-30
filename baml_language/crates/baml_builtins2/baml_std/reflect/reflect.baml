@@ -442,7 +442,8 @@ class InvalidArgumentError {
     got: root.Type,
 }
 
-/// One-shot compiler output consumed by Package._finish.
+/// One-shot compiler output consumed by Package._finish: a package, or the next
+/// program of macros to run (`Package._macro_step`).
 rust class CompileArtifact {}
 
 /// (internal) A value through which a package's tests are reached. The
@@ -476,6 +477,9 @@ class Package {
     /// Compiles `files` into an isolated package, resolving its dependencies
     /// against `packages`.
     ///
+    /// The macros that the source uses run in this program first: those it
+    /// declares, and those of `packages`.
+    ///
     /// # Parameters
     ///
     /// - `files`: source text keyed by path, as the package's `baml_src`.
@@ -490,15 +494,42 @@ class Package {
     function compile(files: map<string, string>, packages: map<string, Package> = {}) -> Package
         throws unknown
     {
-        let artifact = Package._compile(files, packages);
-        Package._finish(artifact, packages)
+        // The macros take time, and someone else can change these meanwhile.
+        let files = { ...files };
+        let packages = { ...packages };
+        let answers: map<string, string> = {};
+        while (true) {
+            // The compiler keeps nothing between two calls. It gets as far as the
+            // next run of macros that `answers` does not have.
+            let artifact = Package._compile(files, packages, answers);
+            let step: string[] = Package._macro_step(artifact) else {
+                return Package._finish(artifact, packages);
+            };
+            let answer = {
+                let main = Package._finish(artifact, packages)
+                    .get_function<(string) -> string throws unknown>("root._baml_macro_main");
+                main(step[1])
+            } catch_all_panics (e) {
+                _ => ast._all_failed(e),
+            };
+            answers.set(step[0] + step[1], answer);
+        }
     }
 
+    /// (internal) The compiler's output for `files`, whose macros returned `answers`
+    /// so far, each by the name of its program and the argument in a row.
     //rust:async
     rust function _compile(
         files: map<string, string>,
         packages: map<string, Package>,
+        answers: map<string, string>,
     ) -> CompileArtifact throws root.errors.CompilationError
+
+    /// (internal) The name of a program of macros to run before the rest can be
+    /// compiled, and the argument for it, or `null` when `artifact` is the package.
+    /// `artifact` is the program then.
+    //rust:allow_object_writes
+    rust function _macro_step(artifact: CompileArtifact) -> string[]? throws never
 
     //rust:allow_object_writes
     //rust:async

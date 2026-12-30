@@ -69,6 +69,46 @@ pub(crate) fn binding_intro_at(cur: Cursor<'_>, n: usize) -> bool {
                 || cur.nth_is(n + 1, TokenKind::LParen)))
 }
 
+/// At `implements I {` or `implements<T> I<T> for`, the head of an
+/// implementation: `implements` is a name anywhere else. An interface on the next line does
+/// not count, so that a name ending one line and a word starting the next stay
+/// apart.
+pub(crate) fn at_implements_head(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Implements)
+        && matches!(
+            after_implemented_interface(cur),
+            Some(TokenKind::LBrace | TokenKind::For)
+        )
+}
+
+/// The token after `implements<T> a.I<T>` at the cursor.
+fn after_implemented_interface(cur: Cursor<'_>) -> Option<TokenKind> {
+    let skip_generics = |at: usize| match cur.kind_at_sig(at) {
+        Some(TokenKind::Less) => generic_args_close(cur, at).map(|close| close + 1),
+        _ => Some(at),
+    };
+    let interface_at = skip_generics(cur.pos() + 1)?;
+    // `implements as x` links a field, `implements with { … }` updates a value.
+    if matches!(
+        cur.kind_at_sig(interface_at)?,
+        TokenKind::As | TokenKind::With
+    ) || !cur.nth_is_ident_at(interface_at)
+        || cur.newline_between_sig(cur.pos(), interface_at)
+    {
+        return None;
+    }
+    let mut end = interface_at + 1;
+    while cur.kind_at_sig(end) == Some(TokenKind::Dot) && cur.nth_is_ident_at(end + 1) {
+        end += 2;
+    }
+    cur.kind_at_sig(skip_generics(end)?)
+}
+
+/// At the `throws` of a clause. `throws:` is the next member, named `throws`.
+pub(crate) fn at_throws_clause(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Throws) && !cur.nth_is(1, TokenKind::Colon)
+}
+
 pub(crate) fn at_catch_clause_start(cur: Cursor<'_>) -> bool {
     matches!(
         cur.kind(0),

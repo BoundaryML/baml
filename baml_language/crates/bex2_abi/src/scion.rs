@@ -7,8 +7,9 @@
 //! machine code + stack maps or a dynamic `.wasm` module + site table.
 
 pub use baml_type::dynamic_compile::{
-    DiagnosticAnnotation, DiagnosticHighlight, DiagnosticRelatedInfo, DiagnosticSeverity,
-    DynamicCompileRequest, MountedPackageNode, UnitDiagnostic,
+    CompilerRequest, CompilerResponse, DiagnosticAnnotation, DiagnosticHighlight,
+    DiagnosticRelatedInfo, DiagnosticSeverity, DynamicCompileRequest, MacroRuns, MacroStep,
+    MountedPackageNode, UnitDiagnostic,
 };
 use bex2_heap_types::ImageTypeId;
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -100,9 +101,5 @@ pub struct StackMapSite {
     pub slots: Vec<u32>,
 }
 
-/// Binary Borsh response returned by a dynamic scion compiler.
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub enum ScionCompileResponse {
-    Ok(Box<Scion>),
-    Err(Vec<UnitDiagnostic>),
-}
+/// What a compiler that makes scions answers.
+pub type ScionCompileResponse = CompilerResponse<Box<Scion>>;

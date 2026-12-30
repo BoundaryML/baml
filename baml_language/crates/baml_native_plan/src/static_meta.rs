@@ -6,7 +6,8 @@ use std::{hash::Hash, mem::offset_of};
 
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
-    mangle_enum_symbol, mangle_package_id, mir::TyTemplate,
+    mangle_enum_symbol, mangle_package_id,
+    mir::{FunctionOrigin, TyTemplate},
 };
 use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageKind};
 use baml_type::typetag;
@@ -139,6 +140,7 @@ const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
             baml_base::LangPackage::ClaudeCode => StaticLangPackage::ClaudeCode,
             baml_base::LangPackage::Codex => StaticLangPackage::Codex,
             baml_base::LangPackage::Sap => StaticLangPackage::Sap,
+            baml_base::LangPackage::Ast => StaticLangPackage::Ast,
         }),
     }
 }
@@ -544,7 +546,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             FuncKey::Free(wn) => (
                 wn.name().as_str().to_owned(),
                 format_namespace_path(wn.namespace()),
-                lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal,
+                lf.body.origin.is_exported(),
             ),
             FuncKey::Method { name, .. }
             | FuncKey::InterfaceDefault { name, .. }
@@ -569,6 +571,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 capture_count: 0,
                 body_required_type_args: spec.body_required_type_args,
                 is_free_export,
+                is_macro: lf.body.origin == FunctionOrigin::Macro,
                 params,
                 ret_ty_idx,
                 throws_ty_idx,
@@ -869,6 +872,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 capture_count,
                 body_required_type_args: spec.body_required_type_args,
                 is_free_export: false,
+                is_macro: false,
                 params,
                 ret_ty_idx,
                 throws_ty_idx,

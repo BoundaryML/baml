@@ -29,6 +29,19 @@ use crate::{
     LinkedMirProgram, MirLinkError, MirPackageInput, PackageEdge, PackageIdx, PackageKind,
 };
 
+/// How a mounted package of a [`LinkedDynamicProgram`] is reached from the newly
+/// compiled package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DynamicPackageOrigin {
+    /// Built-in language package (`baml`, `reflect`, etc.).
+    Language(LangPackage),
+    /// Direct mount edge on the newly compiled package.
+    Direct { edge: String },
+    /// Transitive dependency reached by walking `edge` out of `parent`, which comes
+    /// before it.
+    Transitive { parent: PackageIdx, edge: String },
+}
+
 /// One source-less mounted dependency package (stdlib or user/dynamic) handed
 /// to [`link_dynamic`].
 #[derive(Clone, Debug)]

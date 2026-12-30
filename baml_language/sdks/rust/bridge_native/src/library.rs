@@ -14,11 +14,12 @@
 //! finishes cancels the call (`baml_lib_cancel`), as today's back end does.
 //!
 //! The table of calls in flight and the event thread belong to the loaded
-//! library image, not to one SDK: two generated SDKs that load the same
-//! file share them, so neither takes the other's results. When the event
-//! thread has to stop (the library shut down, a return code it does not
-//! know, a poll error, a panic), every call in flight fails with the reason
-//! and new async calls fail at once instead of waiting forever. A waker
+//! library image owned by this SDK: if another embedded SDK in the same
+//! process has already initialized the same library file (`ALREADY`), loading
+//! fails loudly instead of starting a second reader thread on the same queue.
+//! When the event thread has to stop (the library shut down, a return code it
+//! does not know, a poll error, a panic), every call in flight fails with the
+//! reason and new async calls fail at once instead of waiting forever. A waker
 //! that panics cannot stop it. The library is never unloaded.
 //!
 //! Async calls need a Unix platform for now (the event thread waits with
@@ -40,7 +41,7 @@ use std::{
 
 use serde_json::Value as Json;
 
-use crate::{
+use super::{
     check,
     error::{ArgumentError, DecodeError, Error, SdkError, ThrownValue},
     function::{Handle, ReleaseFn},
@@ -599,8 +600,8 @@ impl Linked {
     }
 
     /// Which loaded library image and active generation this table talks to.
-    pub(crate) fn generation(&self) -> crate::host::Generation {
-        crate::host::Generation {
+    pub(crate) fn generation(&self) -> super::host::Generation {
+        super::host::Generation {
             load: self.load_id(),
             generation: self.shared.and_then(Shared::observe_generation),
         }
@@ -629,7 +630,7 @@ impl Linked {
     fn derived<E>(
         &self,
         index: usize,
-        type_args: &[crate::TypeArg],
+        type_args: &[super::TypeArg],
     ) -> Result<Arc<FunctionLink>, Error<E>> {
         let generic = self.function(index)?;
         let shared = self.shared()?;
@@ -695,8 +696,7 @@ mod shape {
 
     use serde_json::Value as Json;
 
-    use super::{Linked, TypeKind};
-    use crate::value::DescribedTy;
+    use super::{super::value::DescribedTy, Linked, TypeKind};
 
     pub(super) fn of_function(f: &Json, linked: &Linked) -> String {
         let mut out = String::from("(");
@@ -924,8 +924,8 @@ impl Drain {
     fn run(&self, status: u32, bytes: &[u8]) {
         let mut r = Reader::new(bytes, &self.linked);
         let value = match (status, &self.returns, &self.throws) {
-            (RETURNED, Some(ty), _) => crate::value::decode_typed(&mut r, ty),
-            (THREW, _, Some(ty)) => crate::value::decode_declared(&mut r, ty),
+            (RETURNED, Some(ty), _) => super::value::decode_typed(&mut r, ty),
+            (THREW, _, Some(ty)) => super::value::decode_declared(&mut r, ty),
             (RETURNED | THREW | PANICKED, _, _) => decode_dynamic(&mut r),
             _ => return,
         };
@@ -1058,7 +1058,14 @@ impl Shared {
             )
         };
         drop(env_overrides_json);
-        if rc != OK && rc != ALREADY {
+        if rc == ALREADY {
+            return Err(SdkError::new(format!(
+                "the BAML library {} is already initialized in this process by another SDK; \
+                 each SDK must load its own library file",
+                path.display()
+            )));
+        }
+        if rc != OK {
             // A library that started threads before failing must not be
             // unloaded either.
             std::mem::forget(lib);
@@ -1172,7 +1179,7 @@ impl Shared {
             (current, retired)
         };
         if let Some(prev) = retired {
-            crate::host::retire_generation(crate::host::Generation {
+            super::host::retire_generation(super::host::Generation {
                 load: self.load_id(),
                 generation: prev,
             });
@@ -1280,7 +1287,7 @@ impl Shared {
     /// flight fails with the reason and no async call starts after that.
     #[cfg(unix)]
     fn run_reader(&'static self, fd: c_int, generation: Option<u64>) {
-        crate::host::mark_event_thread();
+        super::host::mark_event_thread();
         let (reason, retired) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.read_events(fd, generation)
         })) {
@@ -1379,10 +1386,10 @@ impl Shared {
         match ev.kind {
             EVENT_FINISHED => self.deliver(ev.call, ev.status, bytes.to_vec()),
             EVENT_HOST_CALL => self.host_call(ev.call, ev.reply, ev.host_fn, bytes),
-            EVENT_HOST_FN_DROPPED => crate::host::host_fn_dropped(ev.host_fn),
-            EVENT_HOST_VALUE_DROPPED => crate::host::host_value_dropped(
+            EVENT_HOST_FN_DROPPED => super::host::host_fn_dropped(ev.host_fn),
+            EVENT_HOST_VALUE_DROPPED => super::host::host_value_dropped(
                 ev.host_fn,
-                crate::host::Generation {
+                super::host::Generation {
                     load: self.load_id(),
                     generation,
                 },
@@ -1428,7 +1435,7 @@ impl Shared {
                     let linked = Arc::clone(&drain.linked);
                     drop(calls);
                     drop(window);
-                    self.send_reply(reply, host_fn, crate::host::Reply::cancelled(&linked));
+                    self.send_reply(reply, host_fn, super::host::Reply::cancelled(&linked));
                     return;
                 }
                 _ => {
@@ -1446,14 +1453,14 @@ impl Shared {
     /// Runs a host call of a call that already returned, on the host-call
     /// threads: the closure (a sync one runs there), then its future.
     fn orphan(&'static self, reply: u64, host_fn: u64, bytes: Vec<u8>, window: Window) {
-        let Some(linked) = crate::host::linked_of(host_fn).or_else(|| self.fallback.get().cloned())
+        let Some(linked) = super::host::linked_of(host_fn).or_else(|| self.fallback.get().cloned())
         else {
             // No SDK linked to this image: nothing registered a host
             // function, so the library has no host call to wait for.
             return;
         };
-        crate::host::ORPHANS.spawn(async move {
-            let future = crate::host::dispatch(host_fn, &bytes, &linked);
+        super::host::ORPHANS.spawn(async move {
+            let future = super::host::dispatch(host_fn, &bytes, &linked);
             drop(window);
             let answer = future.await;
             self.send_reply(reply, host_fn, answer);
@@ -1465,13 +1472,13 @@ impl Shared {
     fn orphan_all(
         &'static self,
         queued: Vec<QueuedHostCall>,
-        running: Vec<(u64, u64, crate::host::HostFuture)>,
+        running: Vec<(u64, u64, super::host::HostFuture)>,
     ) {
         for q in queued {
             self.orphan(q.reply, q.host_fn, q.bytes, q.window);
         }
         for (reply, host_fn, future) in running {
-            crate::host::ORPHANS.spawn(async move {
+            super::host::ORPHANS.spawn(async move {
                 let answer = future.await;
                 self.send_reply(reply, host_fn, answer);
             });
@@ -1481,7 +1488,7 @@ impl Shared {
     /// Answers a host call that came as an event. A reply the library does
     /// not take (the call ended meanwhile) gives back what it sent; the
     /// handles in one it takes are kept until the host function is dropped.
-    fn send_reply(&self, reply: u64, host_fn: u64, answer: crate::host::Reply) {
+    fn send_reply(&self, reply: u64, host_fn: u64, answer: super::host::Reply) {
         // SAFETY: `bytes` is valid for its length during the call.
         let rc = unsafe {
             (self.api.host_reply)(
@@ -1578,7 +1585,7 @@ impl Shared {
                     *last = None;
                 }
             }
-            crate::host::retire_generation(crate::host::Generation {
+            super::host::retire_generation(super::host::Generation {
                 load: self.load_id(),
                 generation,
             });
@@ -1637,7 +1644,7 @@ impl Library {
     pub fn call_sync<T, E>(
         &self,
         function: usize,
-        options: crate::CallOptions,
+        options: super::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1664,8 +1671,8 @@ impl Library {
     pub fn call_generic_sync<T, E>(
         &self,
         function: usize,
-        type_args: &[crate::TypeArg],
-        options: crate::CallOptions,
+        type_args: &[super::TypeArg],
+        options: super::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1690,8 +1697,8 @@ impl Library {
     pub async fn call_generic<T, E>(
         &'static self,
         function: usize,
-        type_args: &[crate::TypeArg],
-        options: crate::CallOptions,
+        type_args: &[super::TypeArg],
+        options: super::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1718,7 +1725,7 @@ impl Library {
     pub async fn call<T, E>(
         &'static self,
         function: usize,
-        options: crate::CallOptions,
+        options: super::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1750,7 +1757,7 @@ pub(crate) fn call_target_sync<T, E>(
     kind: u32,
     target: u64,
     pin: Option<Handle>,
-    options: crate::CallOptions,
+    options: super::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1767,7 +1774,7 @@ fn call_target_sync_inner<T, E>(
     target: u64,
     pin: Option<Handle>,
     throws: Option<&DescribedTy>,
-    options: crate::CallOptions,
+    options: super::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1875,8 +1882,8 @@ fn call_target_sync_inner<T, E>(
             // Past the deadline or once any attached cancel token fires, drop
             // the callback future and answer with the Cancelled panic so the
             // library ends the call cleanly.
-            let answer = crate::host::block_on_cancellable(
-                crate::host::dispatch(res.host_fn, bytes, linked),
+            let answer = super::host::block_on_cancellable(
+                super::host::dispatch(res.host_fn, bytes, linked),
                 give_up,
                 cancel_check_fid.is_some(),
                 || {
@@ -1884,7 +1891,7 @@ fn call_target_sync_inner<T, E>(
                         .is_some_and(|fid| any_token_cancelled(shared, fid, &cancel_tokens))
                 },
             )
-            .unwrap_or_else(|| crate::host::Reply::cancelled(linked));
+            .unwrap_or_else(|| super::host::Reply::cancelled(linked));
             let (reply, host_fn) = (res.reply, res.host_fn);
             // SAFETY: the reply's bytes and `out` are valid for their
             // lengths during the call.
@@ -1947,7 +1954,7 @@ fn encode_args(
     args: &mut EncodeBuf,
     linked: &Arc<Linked>,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
-) -> Result<crate::host::Sent, ArgumentError> {
+) -> Result<super::host::Sent, ArgumentError> {
     let mut w = Writer::new(args, linked);
     let encoded = encode(&mut w);
     match (encoded, w.finish_sent()) {
@@ -1973,7 +1980,7 @@ pub(crate) async fn call_target<T, E>(
     kind: u32,
     target: u64,
     pin: Option<Handle>,
-    options: crate::CallOptions,
+    options: super::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1992,7 +1999,7 @@ async fn call_target_inner<T, E>(
     pin: Option<Handle>,
     returns: Option<Arc<DescribedTy>>,
     throws: Option<Arc<DescribedTy>>,
-    options: crate::CallOptions,
+    options: super::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -2012,7 +2019,7 @@ async fn call_target_inner<T, E>(
     // the function value called stays pinned until the call ends.
     let pins = sent.pins;
     let target_pin = pin;
-    let host = crate::host::Sent {
+    let host = super::host::Sent {
         tokens: sent.tokens,
         host_fns: sent.host_fns,
         pins: Vec::new(),
@@ -2062,7 +2069,7 @@ fn finish<T, E>(
             let mut first = Reader::new(bytes, linked).with_handles(&handles);
             let value = match throws {
                 // At its declared throws type, where a union names its member.
-                Some(ty) => crate::value::decode_declared(&mut first, ty),
+                Some(ty) => super::value::decode_declared(&mut first, ty),
                 None => decode_dynamic(&mut first),
             }
             .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")));
@@ -2141,7 +2148,7 @@ fn dynamic(linked: &Arc<Linked>, bytes: &[u8]) -> Value {
 #[allow(clippy::type_complexity)]
 pub(crate) fn apply_options<'a>(
     linked: &Linked,
-    options: &'a crate::CallOptions,
+    options: &'a super::CallOptions,
     kind: u32,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError> + 'a,
 ) -> Result<
@@ -2222,14 +2229,14 @@ struct CallFuture {
     call: Option<u64>,
     /// Host values and host functions the arguments sent, until the call
     /// starts (given back when it does not).
-    sent: Option<crate::host::Sent>,
+    sent: Option<super::host::Sent>,
     /// Handles the arguments name, until the call has an id.
     pins: Vec<Handle>,
     /// The function value called, until the call ends.
     _target: Option<Handle>,
     /// Host calls being answered: (reply id, host function, the answer's
     /// future).
-    running: Vec<(u64, u64, crate::host::HostFuture)>,
+    running: Vec<(u64, u64, super::host::HostFuture)>,
 }
 
 impl CallFuture {
@@ -2289,7 +2296,7 @@ impl CallFuture {
     fn hand_over(&mut self, queued: Vec<QueuedHostCall>, cx: &mut Context<'_>) {
         for host_call in queued {
             let future =
-                crate::host::dispatch(host_call.host_fn, &host_call.bytes, &self.drain.linked);
+                super::host::dispatch(host_call.host_fn, &host_call.bytes, &self.drain.linked);
             drop(host_call.window);
             self.running
                 .push((host_call.reply, host_call.host_fn, future));
@@ -2351,7 +2358,7 @@ impl Future for CallFuture {
                                     this.shared.send_reply(
                                         q.reply,
                                         q.host_fn,
-                                        crate::host::Reply::cancelled(linked),
+                                        super::host::Reply::cancelled(linked),
                                     );
                                 }
                                 for (reply, host_fn, future) in std::mem::take(&mut this.running) {
@@ -2359,7 +2366,7 @@ impl Future for CallFuture {
                                     this.shared.send_reply(
                                         reply,
                                         host_fn,
-                                        crate::host::Reply::cancelled(linked),
+                                        super::host::Reply::cancelled(linked),
                                     );
                                 }
                             } else {
@@ -2388,7 +2395,7 @@ impl Future for CallFuture {
             let had = !queued.is_empty();
             for host_call in queued {
                 let future =
-                    crate::host::dispatch(host_call.host_fn, &host_call.bytes, &this.drain.linked);
+                    super::host::dispatch(host_call.host_fn, &host_call.bytes, &this.drain.linked);
                 drop(host_call.window);
                 this.running
                     .push((host_call.reply, host_call.host_fn, future));
@@ -2430,13 +2437,13 @@ impl Drop for CallFuture {
                     self.shared.send_reply(
                         q.reply,
                         q.host_fn,
-                        crate::host::Reply::cancelled(linked),
+                        super::host::Reply::cancelled(linked),
                     );
                 }
                 for (reply, host_fn, future) in std::mem::take(&mut self.running) {
                     drop(future);
                     self.shared
-                        .send_reply(reply, host_fn, crate::host::Reply::cancelled(linked));
+                        .send_reply(reply, host_fn, super::host::Reply::cancelled(linked));
                 }
             }
             Some(Slot::Done(status, bytes, window, queued)) => {
@@ -2463,6 +2470,10 @@ pub struct LibrarySlot {
     stem: &'static str,
     /// Environment variable naming the library path.
     env: &'static str,
+    /// Optional fallback directory (such as the generated SDK's
+    /// `CARGO_MANIFEST_DIR`) checked when the shared library is not next to
+    /// the executable.
+    fallback_dir: Option<&'static str>,
     /// The path `init_with_path` asked for, before anything loaded.
     requested: Mutex<Option<PathBuf>>,
     /// The loaded library and the path it came from. A failed load is not
@@ -2476,9 +2487,19 @@ impl LibrarySlot {
             program,
             stem,
             env,
+            fallback_dir: None,
             requested: Mutex::new(None),
             library: OnceLock::new(),
         }
+    }
+
+    /// Configures a fallback directory (typically `env!("CARGO_MANIFEST_DIR")`
+    /// of the generated SDK crate) searched when the shared library is not
+    /// found next to the running executable.
+    #[must_use]
+    pub const fn with_fallback_dir(mut self, dir: &'static str) -> Self {
+        self.fallback_dir = Some(dir);
+        self
     }
 
     fn requested(&self) -> std::sync::MutexGuard<'_, Option<PathBuf>> {
@@ -2580,11 +2601,21 @@ impl LibrarySlot {
         } else {
             format!("lib{}.so", self.stem)
         };
-        std::env::current_exe()
+        let exe_path = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default()
-            .join(file)
+            .join(&file);
+        if exe_path.is_file() {
+            return exe_path;
+        }
+        if let Some(dir) = self.fallback_dir {
+            let fallback = Path::new(dir).join(&file);
+            if fallback.is_file() {
+                return fallback;
+            }
+        }
+        exe_path
     }
 }
 
@@ -2629,7 +2660,7 @@ mod drain_tests {
         ]));
         // Encoded THREW payload: tag MEMBER(16), member index 1 (opaque Tok), handle id 99.
         let mut bytes = Vec::new();
-        bytes.push(crate::tag::MEMBER);
+        bytes.push(super::super::tag::MEMBER);
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&99u64.to_le_bytes());
 
@@ -2637,7 +2668,7 @@ mod drain_tests {
         let mut r_dyn = Reader::new(&bytes, &linked);
         assert!(decode_dynamic(&mut r_dyn).is_err());
         let mut r_decl = Reader::new(&bytes, &linked);
-        let decoded = crate::value::decode_declared(&mut r_decl, &throws).unwrap();
+        let decoded = super::super::value::decode_declared(&mut r_decl, &throws).unwrap();
         assert!(matches!(decoded, Value::Object { ref class, .. } if class == "Tok"));
         r_decl.finish().unwrap();
 

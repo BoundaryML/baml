@@ -167,7 +167,11 @@ fn wrong_mir_report<'db>(
             let span = baml_compiler2_hir::item_data::function_source_map(db, function).span;
             let (start, end) = (usize::from(span.start()), usize::from(span.end()));
             let text = file.text(db);
-            (text[..start].matches('\n').count() + 1, &text[start..end])
+            // The line is one that the user can go to, but the text is what was
+            // compiled, which a macro can have made.
+            let written = usize::from(file.written_range(db, span).start());
+            let line = file.written_text(db)[..written].matches('\n').count() + 1;
+            (line, &text[start..end])
         });
     let at = match (file, declared) {
         (Some(file), Some((line, _))) => {

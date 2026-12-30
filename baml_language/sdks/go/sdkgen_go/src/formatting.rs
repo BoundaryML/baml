@@ -44,6 +44,9 @@ pub(super) fn gofmt_generated_files(
     paths.sort();
 
     for path in paths {
+        if path.starts_with("baml_go") {
+            continue;
+        }
         let source = files
             .get(&path)
             .expect("path collected from generated file map");

@@ -1583,7 +1583,7 @@ fn materialize_site_rvalue<'db>(
             let (line, col) = match call_span {
                 Some(span) => {
                     if let Some(Some(sf)) = interner.file_sources.get(span.file.as_usize()) {
-                        byte_offset_to_line_col(sf.text(db), span.start as usize)
+                        byte_offset_to_line_col(sf.written_text(db), span.start as usize)
                     } else if let Some(line_starts) =
                         interner.file_line_starts.get(span.file.as_usize())
                     {

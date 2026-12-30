@@ -10,8 +10,8 @@ use baml_syntax::{
         Attribute, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
         EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
         GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, MethodSig, Name, Param, ParamList, PathSegment, RequiresClause, ReturnType,
-        SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
+        LetItem, MacroAttribute, MethodSig, Name, Param, ParamList, PathSegment, RequiresClause,
+        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
         TypeBindingStmt,
     },
     token::{
@@ -28,10 +28,10 @@ use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     expr::{EXPR_NAME, Restrictions, at_expression_start, expr, with_clause},
-    lookahead::at_binding_intro,
+    lookahead::{at_binding_intro, at_implements_head},
     parser::{Parse, Parser},
     stmts::{Semi, at_let_type, block, body_block, let_stmt},
-    types::{MEMBER_NAME, any_type, is_at_type_start, reject_unmatched_greater},
+    types::{MEMBER_NAME, any_type, eat_throws, is_at_type_start, reject_unmatched_greater},
 };
 
 /// A keyword that always starts a fresh item at module scope; inside a body
@@ -47,10 +47,14 @@ pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Testset,
 ]);
 
+/// Whether the cursor is at a [`TOP_LEVEL_KEYWORD`] that is not a name here.
+fn at_top_level_keyword(cur: Cursor<'_>) -> bool {
+    cur.at_set(TOP_LEVEL_KEYWORD) && (!cur.at(TokenKind::Implements) || at_implements_head(cur))
+}
+
 /// Reserved words of the interface syntax remain valid method and field-link
 /// names — notably on the reflection types.
 const FUNCTION_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
-    TokenKind::Implements,
     TokenKind::Implement,
     TokenKind::Extends,
     TokenKind::Requires,
@@ -92,12 +96,26 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         TokenKind::DirectiveComment,
     ]));
     cur.at_set(ITEM_START)
+        || at_macro_attribute(cur)
+        || at_macro_function(cur)
         || (cur.at(TokenKind::At) && cur.has_newline_ahead())
         || cur.at_in::<LetIntroducer>()
         || at_inline_function(cur)
         || at_function_modifier(cur)
         || at_rust_class(cur)
         || at_default_implements(cur)
+}
+
+/// At `macro function`: `macro` is an ordinary identifier everywhere else.
+fn at_macro_function(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Macro) && cur.nth_is(1, TokenKind::Function)
+}
+
+/// At the `#[` of a macro attribute, with nothing between the two.
+pub(crate) fn at_macro_attribute(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Hash)
+        && cur.nth_is(1, TokenKind::LBracket)
+        && cur.nth(0).map(|idx| idx.0 + 1) == cur.nth(1).map(|idx| idx.0)
 }
 
 /// At `inline function`, `inline rust ["<crate>"] function`, or `inline builtin function`:
@@ -111,6 +129,12 @@ fn at_inline_function(cur: Cursor<'_>) -> bool {
             && (cur.nth_is(2, TokenKind::Function)
                 || (cur.nth_is(2, TokenKind::String) && cur.nth_is(3, TokenKind::Function))))
         || (cur.nth_is(1, TokenKind::Builtin) && cur.nth_is(2, TokenKind::Function))
+}
+
+/// At a field named `implements`. It needs its colon: `implements T` is a block
+/// that lacks its braces.
+fn at_implements_field(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Implements) && cur.nth_is(1, TokenKind::Colon)
 }
 
 /// At `default implements` or `default implement`: `default` is a name anywhere else.
@@ -141,6 +165,7 @@ fn at_rust_class(cur: Cursor<'_>) -> bool {
 /// prefixes before `function`.
 #[derive(Default)]
 struct FunctionPrefixes {
+    macro_kw: Option<Token!["macro"]>,
     inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
@@ -149,6 +174,12 @@ struct FunctionPrefixes {
 /// The optional `inline` and `rust` (with optional `"<crate>"`) or `builtin`
 /// prefixes before `function`, if the cursor is at one.
 fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
+    if at_macro_function(p.cur) {
+        return FunctionPrefixes {
+            macro_kw: p.cur.eat::<ctx::Macro>(),
+            ..FunctionPrefixes::default()
+        };
+    }
     let inline_kw = if at_inline_function(p.cur) {
         p.cur.eat::<ctx::Inline>()
     } else {
@@ -156,6 +187,7 @@ fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
     };
     let (modifier, rust_crate) = eat_function_modifier(p);
     FunctionPrefixes {
+        macro_kw: None,
         inline_kw,
         modifier,
         rust_crate,
@@ -348,17 +380,54 @@ impl Parse for Attribute {
                 },
             );
         }
-        let path = match p.cur.eat_set::<NameToken>(Ident::KINDS) {
-            Some(head) => Ok(dotted_name(
-                p,
-                head,
-                Ident::KINDS,
-                "attribute name segment after dot",
-            )),
-            None => Err(p.missing("attribute name")),
-        };
+        let path = attr_path(p, "attribute name", "attribute name segment after dot");
         let args = attr_args(p, path.is_ok());
         p.alloc(mark, Attribute { at, path, args })
+    }
+}
+
+/// `#[name.segment(args)]`, with the cursor [`at_macro_attribute`].
+fn macro_attribute(p: &mut Parser<'_, '_>) -> Id<MacroAttribute> {
+    let (Some(hash), Some(l)) = (p.cur.eat::<punct::Hash>(), p.cur.eat::<punct::LBracket>()) else {
+        unreachable!("a macro attribute starts with `#[`")
+    };
+    let path = attr_path(p, "macro name", "macro name segment after dot");
+    let args = attr_args(p, path.is_ok());
+    let mut r = p.expect::<punct::RBracket>();
+    if r.is_err() {
+        // The rest of the line can hold it: `#[a b]`.
+        let mut rest = p.cur;
+        while !rest.at_end() && !rest.at(TokenKind::RBracket) && !rest.has_newline_ahead() {
+            rest.skip();
+        }
+        if !rest.has_newline_ahead()
+            && let Some(found) = rest.eat::<punct::RBracket>()
+        {
+            p.cur = rest;
+            r = Ok(found);
+        }
+    }
+    p.alloc(
+        Mark::of(hash),
+        MacroAttribute {
+            hash,
+            l,
+            path,
+            args,
+            r,
+        },
+    )
+}
+
+/// The `name.segment` of an attribute.
+fn attr_path(
+    p: &mut Parser<'_, '_>,
+    name: &'static str,
+    segment: &'static str,
+) -> Result<Id<DottedName>, Missing> {
+    match p.cur.eat_set::<NameToken>(Ident::KINDS) {
+        Some(head) => Ok(dotted_name(p, head, Ident::KINDS, segment)),
+        None => Err(p.missing(name)),
     }
 }
 
@@ -414,6 +483,8 @@ pub(crate) enum DocPart {
     Invalid(Token![DocToken], DocProblem),
     /// `@name(args)`, read for its extent; parsed again for its node.
     Attribute(TokenRange),
+    /// `#[name(args)]`, likewise.
+    Macro(TokenRange),
 }
 
 /// Why a doc line is no directive.
@@ -451,7 +522,7 @@ impl DocPart {
         let token = match self {
             DocPart::Doc(token) => token.idx,
             DocPart::Directive(token, _) | DocPart::Invalid(token, _) => token.idx,
-            DocPart::Attribute(tokens) => return *tokens,
+            DocPart::Attribute(tokens) | DocPart::Macro(tokens) => return *tokens,
         };
         TokenRange::new(token, TokenIdx(token.0 + 1))
     }
@@ -471,6 +542,10 @@ fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
             let mark = p.cur.mark();
             skip_attribute(p);
             parts.push(DocPart::Attribute(p.cur.range_from(mark)));
+        } else if at_macro_attribute(p.cur) {
+            let mark = p.cur.mark();
+            p.probe(macro_attribute);
+            parts.push(DocPart::Macro(p.cur.range_from(mark)));
         } else {
             return parts;
         }
@@ -519,13 +594,16 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
             if let DocPart::Attribute(tokens) = part {
                 return AnyDoc::Attribute(alloc_attribute(p, tokens, owner));
             }
+            if let DocPart::Macro(tokens) = part {
+                return AnyDoc::Macro(read_again(p, tokens, macro_attribute));
+            }
             // The declaration's keyword has been read by now: each node
             // spans exactly its own line.
             let (token, end) = (part.tokens().start(), part.tokens().end());
             let text = p.cur.text_of(token).trim_end();
             let message = match owner {
                 DocOwner::Function { name } => match part {
-                    DocPart::Attribute(_) => unreachable!("returned above"),
+                    DocPart::Attribute(_) | DocPart::Macro(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -555,7 +633,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     },
                 },
                 DocOwner::Interface => match part {
-                    DocPart::Attribute(_) => unreachable!("returned above"),
+                    DocPart::Attribute(_) | DocPart::Macro(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -588,7 +666,7 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     }
                 },
                 DocOwner::Data | DocOwner::Other => match part {
-                    DocPart::Attribute(_) => unreachable!("returned above"),
+                    DocPart::Attribute(_) | DocPart::Macro(_) => unreachable!("returned above"),
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -641,15 +719,26 @@ fn alloc_attribute(
             );
         }
     }
+    read_again(p, tokens, |p| {
+        let at = p
+            .cur
+            .eat::<punct::At>()
+            .unwrap_or_else(|| unreachable!("an attribute was read at its `@`"));
+        Attribute::parse(p, at)
+    })
+}
+
+/// What `read` makes of `tokens`, which the cursor has passed.
+fn read_again<T>(
+    p: &mut Parser<'_, '_>,
+    tokens: TokenRange,
+    read: impl FnOnce(&mut Parser<'_, '_>) -> T,
+) -> T {
     let after = p.cur;
     p.cur.set_pos(after.sig_index(tokens.start()));
-    let at = p
-        .cur
-        .eat::<punct::At>()
-        .unwrap_or_else(|| unreachable!("an attribute was read at its `@`"));
-    let attribute = Attribute::parse(p, at);
+    let node = read(p);
     p.cur = after;
-    attribute
+    node
 }
 
 /// Docs that precede nothing they can document: one `Bogus` over their lines,
@@ -657,7 +746,12 @@ fn alloc_attribute(
 fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
     let tokens = TokenRange::new(docs.first()?.tokens().start(), docs.last()?.tokens().end());
     let range = p.cur.text_range(tokens);
-    let error = if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
+    let error = if docs.iter().any(|doc| matches!(doc, DocPart::Macro(_))) {
+        ParseError::InvalidSyntax {
+            message: "a `#[macro]` must directly precede the declaration it changes".to_string(),
+            range,
+        }
+    } else if docs.iter().any(|doc| matches!(doc, DocPart::Attribute(_))) {
         ParseError::InvalidSyntax {
             message:
                 "attributes must directly precede the function, class, enum, field or variant they annotate"
@@ -898,10 +992,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         Err(p.missing("return type (->)"))
     };
 
-    let throws = p
-        .cur
-        .eat::<kw::Throws>()
-        .map(|kw| ThrowsClause::parse(p, kw));
+    let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
 
     Signature {
         kw,
@@ -921,9 +1012,12 @@ fn function_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
-    inline_kw: Option<Token!["inline"]>,
-    modifier: Option<Token![FunctionModifier]>,
-    rust_crate: Option<Id<StringLit>>,
+    FunctionPrefixes {
+        macro_kw,
+        inline_kw,
+        modifier,
+        rust_crate,
+    }: FunctionPrefixes,
     kw: Token!["function"],
 ) -> Id<FunctionDef> {
     let sig = signature(p, kw);
@@ -940,6 +1034,7 @@ fn function_def(
         mark,
         FunctionDef {
             docs,
+            macro_kw,
             inline_kw,
             modifier,
             rust_crate,
@@ -962,16 +1057,13 @@ fn interface_method(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
-    inline_kw: Option<Token!["inline"]>,
-    modifier: Option<Token![FunctionModifier]>,
-    rust_crate: Option<Id<StringLit>>,
+    prefixes: FunctionPrefixes,
     kw: Token!["function"],
 ) -> AnyInterfaceMember {
-    if modifier.is_some() {
-        return AnyInterfaceMember::Method(function_def(
-            p, mark, docs, inline_kw, modifier, rust_crate, kw,
-        ));
+    if prefixes.modifier.is_some() || prefixes.macro_kw.is_some() {
+        return AnyInterfaceMember::Method(function_def(p, mark, docs, prefixes, kw));
     }
+    let inline_kw = prefixes.inline_kw;
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
@@ -980,6 +1072,7 @@ fn interface_method(
             mark,
             FunctionDef {
                 docs,
+                macro_kw: None,
                 inline_kw,
                 modifier: None,
                 rust_crate: None,
@@ -1046,19 +1139,18 @@ fn enum_def(
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
             // A top-level keyword means the closing brace is missing.
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) {
+            if at_next_item(p, at_top_level_keyword) {
                 break;
             }
             let docs = leading_docs(p);
-            if !p.cur.at_set(TOP_LEVEL_KEYWORD)
+            if !at_top_level_keyword(p.cur)
                 && let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS)
             {
                 members.push(AnyEnumMember::Variant(EnumVariant::parse(p, (docs, name))));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyEnumMember::Bogus));
                 // After trailing docs the body may be over: nothing to skip.
-                if p.cur.at_set(TOP_LEVEL_KEYWORD) || p.cur.at(TokenKind::RBrace) || p.cur.at_end()
-                {
+                if at_top_level_keyword(p.cur) || p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
                     break;
                 }
                 members.push(AnyEnumMember::Bogus(
@@ -1166,37 +1258,29 @@ fn class_def(
         };
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            if class_body_ends(p.cur) {
+            if at_next_item(p, class_body_ends) {
                 break;
             }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            let FunctionPrefixes {
-                inline_kw,
-                modifier,
-                rust_crate: method_rust_crate,
-            } = eat_function_prefixes(p);
+            let prefixes = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(AnyClassMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
-                    inline_kw,
-                    modifier,
-                    method_rust_crate,
+                    prefixes,
                     kw,
                 )));
                 continue;
             }
-            if let Some(kw) = p.cur.eat_in::<ImplementsKw>() {
+            if !at_implements_field(p.cur)
+                && let Some(kw) = p.cur.eat_in::<ImplementsKw>()
+            {
                 members.push(AnyClassMember::Implements(ImplementsBlock::parse(
                     p,
                     (docs, kw),
                 )));
-            } else if class_body_ends(p.cur) {
-                // The docs preceded the next item, not a member.
-                members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
-                break;
             } else if let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME) {
                 members.push(AnyClassMember::Field(Field::parse(p, (docs, name))));
             } else {
@@ -1297,26 +1381,14 @@ fn interface_def(
         };
         let mut members = Vec::new();
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Function) {
+            if at_next_item(p, method_body_ends) {
                 break;
             }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            let FunctionPrefixes {
-                inline_kw,
-                modifier,
-                rust_crate,
-            } = eat_function_prefixes(p);
+            let prefixes = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
-                members.push(interface_method(
-                    p,
-                    member_mark,
-                    docs,
-                    inline_kw,
-                    modifier,
-                    rust_crate,
-                    kw,
-                ));
+                members.push(interface_method(p, member_mark, docs, prefixes, kw));
                 continue;
             }
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
@@ -1329,8 +1401,7 @@ fn interface_def(
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 // After trailing docs the body may be over: nothing to skip.
-                if p.cur.at_set(TOP_LEVEL_KEYWORD) || p.cur.at(TokenKind::RBrace) || p.cur.at_end()
-                {
+                if at_top_level_keyword(p.cur) || p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
                     break;
                 }
                 members.push(AnyInterfaceMember::Bogus(
@@ -1505,32 +1576,26 @@ impl Parse for ImplementsFor {
 fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
     let mut members = Vec::new();
     while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-        if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Function) {
+        if at_next_item(p, method_body_ends) {
             break;
         }
         let member_mark = p.cur.mark();
         let before = p.cur.pos();
         let member = p.attempt(|p| {
             let docs = leading_docs(p);
-            let FunctionPrefixes {
-                inline_kw,
-                modifier,
-                rust_crate,
-            } = eat_function_prefixes(p);
+            let prefixes = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 return Ok(AnyImplMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
-                    inline_kw,
-                    modifier,
-                    rust_crate,
+                    prefixes,
                     kw,
                 )));
             }
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
                 Ok(AnyImplMember::AssocType(AssocTypeDef::parse(p, (docs, kw))))
-            } else if !p.cur.at_set(TOP_LEVEL_KEYWORD)
+            } else if !at_top_level_keyword(p.cur)
                 && let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME)
             {
                 // `name as field` links an interface field; otherwise a field.
@@ -1542,7 +1607,7 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                 })
             } else if let Some(bogus) = reject_docs(p, &docs) {
                 Ok(AnyImplMember::Bogus(bogus))
-            } else if p.cur.at_set(TOP_LEVEL_KEYWORD) {
+            } else if at_top_level_keyword(p.cur) {
                 Err(p.unexpected_error("field or method definition expected in `implements` block"))
             } else {
                 Ok(AnyImplMember::Bogus(p.bogus_one(
@@ -1853,11 +1918,7 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     let item = p.attempt(|p| {
         let docs = leading_docs(p);
         let (rust, class_rust_crate) = eat_rust_class(p);
-        let FunctionPrefixes {
-            inline_kw,
-            modifier,
-            rust_crate: fn_rust_crate,
-        } = if rust.is_none() {
+        let prefixes = if rust.is_none() {
             eat_function_prefixes(p)
         } else {
             FunctionPrefixes::default()
@@ -1879,15 +1940,7 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             let docs = alloc_docs(p, docs, DocOwner::Interface);
             Ok(AnyItem::Interface(interface_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Function>() {
-            Ok(AnyItem::Function(function_def(
-                p,
-                mark,
-                docs,
-                inline_kw,
-                modifier,
-                fn_rust_crate,
-                kw,
-            )))
+            Ok(AnyItem::Function(function_def(p, mark, docs, prefixes, kw)))
         } else {
             Ok(unattributed_item(p, docs))
         }
@@ -1944,6 +1997,21 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         }
         AnyItem::Bogus(p.bogus_since(mark, error))
     }
+}
+
+/// Whether an item that ends the body around it, as `ends` says, begins at the
+/// cursor. Its docs and attributes come first.
+fn at_next_item(p: &mut Parser<'_, '_>, ends: impl Fn(Cursor<'_>) -> bool) -> bool {
+    let start = p.cur;
+    leading_docs(p);
+    let is_next = ends(p.cur);
+    p.cur = start;
+    is_next
+}
+
+/// Whether the body of an interface or `implements` is missing its `}`.
+fn method_body_ends(cur: Cursor<'_>) -> bool {
+    at_top_level_keyword(cur) && !cur.at(TokenKind::Function)
 }
 
 /// Whether a class body is missing its `}`: a top-level keyword (other than

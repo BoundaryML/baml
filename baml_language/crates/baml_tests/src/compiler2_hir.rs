@@ -1418,8 +1418,8 @@ builtin function intrinsic_fn() -> int
         assert_eq!(
             refused.join(" "),
             "2v break catch catch_all continue defer else extends for if \
-             implement implements in is let match my-prompts requires \
-             return test testset throw throws while"
+             implement in is let match my-prompts requires \
+             return test testset throw while"
         );
     }
 

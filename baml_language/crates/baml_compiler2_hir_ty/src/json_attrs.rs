@@ -278,12 +278,8 @@ pub fn is_optional(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
 /// `@json.fallback` member, and a member the tags can't tell apart.
 pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeError> {
     match ty {
-        Ty::Union(members) => {
-            let mut flat = Vec::new();
-            members_of(db, ty, &mut Vec::new(), &mut flat);
-            fallback_union_error(db, &flat)
-                .or_else(|| members.iter().find_map(|member| union_error(db, member)))
-        }
+        Ty::Union(members) => fallback_union_error(db, &flat_members(db, ty))
+            .or_else(|| members.iter().find_map(|member| union_error(db, member))),
         Ty::List(element) => union_error(db, element),
         Ty::Map { value, .. } => union_error(db, value),
         Ty::Class(_, args) => args.iter().find_map(|arg| union_error(db, arg)),
@@ -292,6 +288,13 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
 }
 
 /// The non-alias members of `ty`, unions flattened. `json` stays one member.
+pub fn flat_members(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Vec<Ty> {
+    let mut flat = Vec::new();
+    members_of(db, ty, &mut Vec::new(), &mut flat);
+    flat
+}
+
+/// [`flat_members`], without the aliases in `unfolding`.
 fn members_of(
     db: &dyn baml_compiler2_hir::Db,
     ty: &Ty,

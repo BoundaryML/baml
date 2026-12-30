@@ -695,6 +695,7 @@ mod tests {
             dependencies: diamond().dependencies,
             rows,
             inline_mir: crate::InlineMirSection::default(),
+            quote_files: Vec::new(),
         }
     }
 

@@ -28,6 +28,7 @@ pub mod discovery;
 pub mod dispatch;
 pub mod error;
 pub mod executor;
+pub mod macros;
 pub mod mutation;
 pub mod paths;
 pub mod position_codec;
@@ -38,6 +39,7 @@ pub mod state;
 pub use discovery::{DiscoveredRoot, Discovery, LoadedRoot, NativeFs, NoFs, ProjectFs};
 pub use dispatch::{initialize_result, server_capabilities};
 pub use error::LspError;
+pub use macros::MacroExpander;
 pub use mutation::SourceMutation;
 pub use snapshot::{RequestCx, Snapshot};
 pub use state::{
