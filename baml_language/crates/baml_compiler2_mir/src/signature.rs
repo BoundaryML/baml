@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use baml_base::Name;
 use baml_compiler2_ast::TypeExpr;
 use baml_compiler2_hir::{
-    item_data::{GenericParamData, class_data, function_data, interface_data},
+    item_data::{GenericParamData, class_data, function_data, impl_block_data, interface_data},
     loc::FunctionLoc,
 };
 use baml_type::ParamTy;
@@ -251,15 +251,12 @@ fn compute_function_metadata<'db>(
     // For methods on generic classes/interfaces/impls, the enclosing generic
     // params are in scope inside the method signature. Mirror
     // `MirLowerer::enclosing_generic_params`: enclosing params come first, then
-    // function-level params. Impl-owned methods go through the uniform
-    // `impl_declared_generics` surface (the in-body-vs-free split is HIR's
-    // business, not emit's).
+    // function-level params.
     let (scoped_generic_param_names, scoped_generic_bound_refs): (Vec<Name>, Vec<BoundRef>) = {
         let (mut names, mut bounds) = match owner {
             Some(MethodOwner::Impl(impl_loc)) => {
-                let (params, store) =
-                    baml_compiler2_hir::item_data::impl_declared_generics(db, impl_loc);
-                split_declared(params, store)
+                let block = impl_block_data(db, impl_loc);
+                split_declared(&block.generics, &block.type_refs)
             }
             Some(MethodOwner::Interface(_)) => {
                 let iface = enclosing_interface.expect("interface owner resolved above");
