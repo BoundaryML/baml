@@ -602,10 +602,6 @@ pub enum TirTypeError {
         field_name: Name,
         suggestions: Vec<Name>,
     },
-    /// A map key type that does not implement `baml.Hash`.
-    InvalidMapKeyType {
-        key: Ty,
-    },
     /// Invalid operand types for a binary operator (e.g. `true + false`).
     InvalidBinaryOp {
         op: baml_compiler2_ast::BinaryOp,
@@ -1658,9 +1654,6 @@ impl TirTypeError {
                     t(class_name),
                     quoted(field_names)
                 )
-            }
-            Self::InvalidMapKeyType { key } => {
-                format!("map keys must implement `baml.Hash`; got `{}`", t(key))
             }
             Self::InvalidBinaryOp { op, lhs, rhs } => format!(
                 "operator `{op}` cannot be applied to `{}` and `{}`",

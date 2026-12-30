@@ -1885,7 +1885,7 @@ fn exported_impl_row<'db>(
 }
 
 /// The package's implementation registry as canonical, loc-free rows, each
-/// with its block. Malformed headers have no `ImplFacts` row and are skipped;
+/// with its block. Malformed headers have no row and are skipped;
 /// their source diagnostics remain owned by the declaration checker. Coherence
 /// is not judged here either: every resolved row is exported, and a blob built
 /// from an incoherent package is refused where it is mounted

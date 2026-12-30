@@ -576,23 +576,6 @@ impl<'db> LowerCtx<'db> {
         }
         None
     }
-
-    /// Type-namespace resolution, exposed for constructor and member typing.
-    pub fn resolve_type_definition(
-        &self,
-        head: PathHead,
-        segments: &[Name],
-    ) -> Option<Definition<'db>> {
-        match self.resolve_type(head, segments) {
-            Some(ResolvedTypeDefinition::Source(def)) => Some(def),
-            _ => None,
-        }
-    }
-
-    /// [`qualify_def`] under the name the user wrote.
-    pub fn qualify_definition(&self, def: Definition<'db>, short: &Name) -> DeclName {
-        qualify_def(self.db, def, short)
-    }
 }
 
 impl<'db> ResolvedTypeDefinition<'db> {

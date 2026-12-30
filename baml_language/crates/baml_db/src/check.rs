@@ -2139,7 +2139,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
         TirTypeError::ExplicitCleanupCall => DiagnosticId::ExplicitCleanupCall,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
-        TirTypeError::InvalidMapKeyType { .. } => DiagnosticId::InvalidMapKeyType,
         TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::OrderingDifferentTypes { .. }
         | TirTypeError::OrderingRequiresCompare { .. }

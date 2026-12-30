@@ -409,12 +409,6 @@ impl TypeRefBuilder {
         self.alloc(TypeRef { kind }, te.span)
     }
 
-    /// Allocate a node that has no source text (a compiler-synthesized type).
-    /// Its span is empty; diagnostics should anchor to the owning item instead.
-    pub fn alloc_synthetic(&mut self, kind: TypeRefKind) -> TypeRefId {
-        self.alloc(TypeRef { kind }, TextRange::default())
-    }
-
     pub fn finish(self) -> (TypeRefStore, TypeRefSourceMap) {
         (self.store, self.source_map)
     }
