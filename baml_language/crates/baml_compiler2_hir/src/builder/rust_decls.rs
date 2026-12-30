@@ -91,6 +91,7 @@ impl SemanticIndexBuilder<'_> {
                     is_reserved(&class.name).then_some(("class", &class.name)),
                 ),
                 ast::Item::ImplementsFor(implements) => (implements.methods.as_slice(), None),
+                ast::Item::Interface(interface) => (interface.default_methods.as_slice(), None),
                 _ => continue,
             };
             for function in functions {
