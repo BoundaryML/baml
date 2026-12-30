@@ -181,6 +181,33 @@ function generic<T>(value: T) -> map<string, T> {
     }
 }
 
+/// However many alternatives an or-pattern has, what follows it is emitted
+/// once: the arm of a `match`, its guard, and the arm of a `catch`.
+#[test]
+fn an_or_pattern_arm_is_emitted_once() {
+    let mir = checked_mir_of(
+        r#"
+function fail() -> int throws int | string { throw 1 }
+function matched(p: (int, int)) -> string {
+    match (p) {
+        (1, let n) | (let n, 1) | (let n, 2) if n > 4321 => "match arm",
+        _ => "",
+    }
+}
+function caught() -> string throws never {
+    fail().to_string() catch (e) {
+        1 | 2 | "a" => "catch arm",
+        _ => "",
+    }
+}
+"#,
+    );
+    let count = |function: &str, what: &str| function_mir(&mir, function).matches(what).count();
+    assert_eq!(count("matched", "4321"), 1, "{mir}");
+    assert_eq!(count("matched", "match arm"), 1, "{mir}");
+    assert_eq!(count("caught", "catch arm"), 1, "{mir}");
+}
+
 /// A spread copies its operand from ONE state of it: the operand is read by
 /// a single native call that takes the container's lock, never by two reads
 /// another task could change it between.
