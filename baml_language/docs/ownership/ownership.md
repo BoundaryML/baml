@@ -31,7 +31,7 @@ Six rules carry everything below.
 
 1. **One owner.** A value sits in one place: a variable, a field, or an array slot.
 2. **Many looks or one change.** While something is borrowed, either everyone may look or exactly one name may change it.
-3. **A borrow can't be kept.** It can't go into an owned value, an array, or an owned return.
+3. **A borrow can't be kept.** It can't go into an owned value, a list you can change, or an owned return.
 4. **A borrow never outlives what it borrows from.** The compiler tracks this as the borrow's **sources**.
 5. **Signatures tell the truth.** `mut`, `own` and `lends { ... }` are everything a caller needs to know.
 6. **Fields are frozen unless marked `mut`.** This holds all the way down.
@@ -302,11 +302,29 @@ borrow extras = [1, 2, 3];
 print(extras);
 ```
 
-**You want to borrow a list you build from your own values.** **Not possible.** An array owns its elements, so it would quietly take them.
+**You want to build a list from things you already have.** The word on the left decides. Under `borrow`, the list borrows each thing you name. Under `own`, it takes them. Numbers and strings are copied either way. Objects follow the same rule (1.8).
 
 ```baml
-borrow items = [item];            // error: an array owns its elements, copy `item`
-own box = [item];                 // ok: `box` owns it now
+borrow items = [item];
+print(item);                      // ok: `items` only borrowed it
+drop items;
+own box = [item];
+print(item);                      // error: `item` was given to `box`
+```
+
+**You want a borrowed list to take one of them.** Write `own` on it.
+
+```baml
+borrow lists = [own prices, sale];
+print(sale);                      // ok: only borrowed
+print(prices);                    // error: `prices` was given to the list
+```
+
+**You want to own a list of borrowed things.** **Not possible.** The list could outlive them.
+
+```baml
+borrow look = item;
+own box = [look];                 // error: `look` is borrowed, not owned
 ```
 
 ### 1.4 Lending from a function
@@ -793,7 +811,7 @@ print(prices);                    // [7]
 
 Assigning to the view itself is different. `writer = Writer { ... }` puts a new object in `writer` and leaves `prices` alone.
 
-**You want to swap a value out through a `borrow mut`.** **Not possible** in general. The name might be a view, and the piece you took out would be an owned object made of borrows. Arrays offer `remove` and `swap(i, j)`, because array elements are always owned.
+**You want to swap a value out through a `borrow mut`.** **Not possible** in general. The name might be a view, and the piece you took out would be an owned object made of borrows. Arrays offer `remove` and `swap(i, j)`, because a list you can change owns everything in it.
 
 **You want to take a view apart.** Each piece is a borrow of that part of the view.
 
@@ -811,7 +829,20 @@ borrow mut z = zip(prices, sale);
 borrow mut first = z.first;       // error: `first` is frozen
 ```
 
-**You want an array of borrows.** **Not possible.** Store indexes, or copy. This is the biggest thing Rust can do that this can't.
+**You want a list of borrows.** Build it in one go, under a plain `borrow`. Everything in it stays lent until the list ends.
+
+```baml
+borrow lists = [prices, sale];
+print(lists[0], prices);          // ok: only looks
+prices.push(1);                   // error: `prices` is lent to `lists`
+print(lists);
+```
+
+**You want to add borrows to a list as you go.** **Not possible.** The list would have to change, and `remove` could then hand out something the list only borrowed. A list you can change owns everything in it. Store indexes, or copy. This is the biggest thing Rust can do that this can't.
+
+```baml
+borrow mut lists = [prices];      // error: a list that can change owns its elements, copy `prices`
+```
 
 ### 1.9 Loops
 
@@ -875,7 +906,8 @@ while (quantity > 0) {
 | Not possible | Why | Instead |
 | --- | --- | --- |
 | Two owners of one value | nobody could say when it ends | borrow, copy, or a `Mutex` |
-| Keep a borrow in a field, array or owned value | it could outlive its source | an index, a copy, or a view |
+| Keep a borrow in an owned object or list | it could outlive its source | an index, a copy, or a view |
+| Add a borrow to a list | `remove` could hand it out as owned | an index, or a copy |
 | Change something others are looking at | they would see it move | `drop` the borrow first |
 | Change two elements of one array by index | the compiler can't tell `i` from `j` | `swap(i, j)` |
 | Take a field out of an object | it would leave a hole | `remove`, or copy |
@@ -1418,9 +1450,9 @@ own copy = table.copy();          // ok
 | lend one value twice in a call, once for change | copy one, or split the call |
 | take a field or element out by naming it | `remove`, or copy |
 | own an object made of borrows | build it under `borrow` |
-| borrow an array built from your own values | write `own`, or copy them |
+| put a borrow in a list under `borrow mut` | write `own`, or copy it |
 | fill a `mut` field from a look, under `borrow mut` | pass it as `mut` |
-| store a borrow in a field or array | store an index, or copy |
+| store a borrow in an owned object or list | store an index, or copy |
 | return a borrow | use `lend` |
 | lend something not in the clause | add it to the clause |
 | lend a changeable result from a look | borrow it as `mut` |
@@ -1465,13 +1497,13 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 117 snippets. All 69 error lines are rejected, and nothing else is. |
-| Every program of up to 4 statements, built from 64 kinds of statement | 1,348,352 tried and 339,116 accepted. None went wrong when run. |
-| Random larger programs | 25,315 accepted, about 269,000 statements. None went wrong when run. |
-| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 31,594 accepted. None went wrong. The 4,871 without locks, channels, errors or background tasks each gave one result, whatever the order. |
-| Each rule switched off in turn | For 24 of 27 rules, some accepted program then goes wrong. Two of the others are there for the reader: writing `mut` and `own` at a call, and not taking values silently into a borrowed array. The last, not copying a future, rests on the proof below. |
-| 175 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 117 compile once the error lines are taken out or fixed. Rust rejects 59 of the 69 error lines for the same reason. In 7 this design is stricter, and 3 have no Rust equivalent. |
+| Every snippet here, through a checker written from the rules | 121 snippets. All 73 error lines are rejected, and nothing else is. |
+| Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
+| Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
+| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
+| Each rule switched off in turn | For 25 of 27 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
+| 210 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 121 compile once the error lines are taken out or fixed. Rust rejects 62 of the 73 error lines for the same reason. In 8 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1487,6 +1519,7 @@ Each proof covers its own small language:
 **What isn't covered.**
 
 - The five proofs aren't joined into one, and nothing ties them to the checker or to a future compiler.
+- No proof covers lists built from borrows. That rule rests on the programs above.
 - No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
 - Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
 - A class's own `drop`, wider types, and the section on types and the host were mostly checked by hand.

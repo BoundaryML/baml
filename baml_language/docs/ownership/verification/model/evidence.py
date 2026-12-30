@@ -7,6 +7,7 @@ from fuzz import ok, bad, PP, GT
 
 # found by hand where random search is slow; each is accepted only with the rule off
 WITNESS = {
+ 'array-owns': 'borrow mut z = [xs];\nown a = z.remove(0);\nprint(xs);',
  'once': 'own f = () -> |own xs| { archive(own xs); };\nf();\nf();',
  'detached-borrow': '{ own t = [1];\nglobal_spawn { print(t); };\n}',
  'escape-block': 'borrow x = {\n  own t = [1, 2];\n  borrow y = t;\n  y\n};\nprint(x);',
@@ -46,6 +47,7 @@ drop A;|drop xs;|xs.push(1);|ys.push(1);|print(xs);|print(A);|print(B);|A.push(1
 borrow mut A = () -> |mut xs| { xs.push(1); };|borrow A = () -> { print(xs); };|A();|scope { spawn { print(xs); }; xs.push(1); }|archive(own xs);'''.replace('\n', '|').split('|')
 # '|mut xs|' was split; rebuild it
 ALPHA = [a for a in ALPHA if a and not a.startswith((' { xs', 'mut xs')) and a != 'borrow mut A = () -> '] + ['borrow mut A = () -> |mut xs| { xs.push(1); };', 'scope { spawn |mut xs| { xs.push(1); }; print(ys); }',
+    'borrow A = [xs, ys];', 'borrow A = [mut xs];', 'borrow mut A = [own xs, [2]];', 'borrow mut A = [xs];', 'borrow A = B[0];', 'own A = B.remove(0);', 'print([xs, ys]);',
     'borrow mut A = made();', 'borrow A = open(mut foo);', 'borrow A = tail(xs, ys);', 'borrow A = tail(made(), ys);', 'drop foo;']
 G = lambda: {'xs': [1, 2], 'ys': [4], 'foo': {'_': 'Foo', 'items': [{'_': 'Car', 'name': 'd'}], 'name': 'g'}}
 GG = {k: GT[k] for k in ('xs', 'ys', 'foo')}

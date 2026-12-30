@@ -32,8 +32,10 @@ class Obj:
 
 
 class Arr:
-    __slots__ = ('e', 'home')
-    def __init__(s, e): s.e, s.home = e, None
+    """`bor`: elements a list built under `borrow` only borrows; `mb`: the ones it borrows for change"""
+    __slots__ = ('e', 'home', 'bor', 'mb')
+    def __init__(s, e, bor=(), mb=()): s.e, s.home, s.bor, s.mb = e, None, bor, mb
+    own = property(lambda s: [x for x in s.e if not any(x is y for y in s.bor)])
 
 
 class Clo:
@@ -75,7 +77,7 @@ def region(slot, writing=False):
         if id(s) in out: continue
         out[id(s)] = s
         ks = kids(s.v)
-        if writing and isinstance(s.v, Obj): ks = [k for k in ks if k in s.v.own or k in s.v.mb]
+        if writing and isinstance(s.v, (Obj, Arr)): ks = [k for k in ks if k in s.v.own or k in s.v.mb]
         if writing and isinstance(s.v, Clo): ks = [b.slot for b in s.v.owned] + s.v.mb
         st += ks
     return out
@@ -177,7 +179,7 @@ class Interp:
         if slot.dead: return
         slot.dead = why
         v = slot.v
-        own = v.own if isinstance(v, Obj) else v.e if isinstance(v, Arr) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
+        own = v.own if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else ()
         for s in own: self.kill(s, why)
 
     # ---- names
@@ -237,7 +239,7 @@ class Interp:
         out, st = [], [slot]
         while st:
             s = st.pop(); out.append(s); v = s.v
-            st += list(v.own) if isinstance(v, Obj) else v.e if isinstance(v, Arr) else [b.slot for b in v.owned] if isinstance(v, Clo) else []
+            st += list(v.own) if isinstance(v, (Obj, Arr)) else [b.slot for b in v.owned] if isinstance(v, Clo) else []
         return out
 
     # ---- places -> (slot, via, frozen, mut)
@@ -302,12 +304,12 @@ class Interp:
 
     def lit(self, e, borrow, mut):
         """(object, targets, parents, what waits)"""
-        fs, own, tg, par, pk = {}, [], [], [], []
-        for n, mk, x in e.fs:
+        fs, own, tg, par, pk = {}, [], [], [], []; ls = e.k == 'array'
+        for n, mk, x in [(i, a, b) for i, (a, b) in enumerate(e.es)] if ls else e.fs:
             p = self.place(x) if borrow and mk != 'own' else None
             if p and not isinstance(p[0].v, (int, str)):
                 self.touch(p[0], mk == 'mut', p[1], x.line)
-                m = mk == 'mut' or (mut and self.cls[e.c].fields[n][0])       # what the view could really do with it
+                m = mk == 'mut' or (mut and (ls or self.cls[e.c].fields[n][0]))       # what the view could really do with it
                 fs[n] = p[0]; tg.append((p[0], mk == 'mut')); par.append(p[1])
             elif borrow and x.k in ('call', 'method'):
                 r = self.ev(x)
@@ -316,10 +318,13 @@ class Interp:
                 else:
                     if isinstance(r, Ref): self.close(r.park); r = r.slot.v
                     fs[n] = self.newslot(r, n); own.append(fs[n])
-            elif borrow and x.k == 'lit':
+            elif borrow and x.k in ('lit', 'array'):
                 o, t, pp, q = self.lit(x, True, mut); pk += q; fs[n] = self.newslot(o, n); own.append(fs[n]); tg += t; par += pp
             else: fs[n] = self.newslot(self.val(x, True), n); own.append(fs[n])
         targets = {id(t) for t, m in tg if m}
+        if ls:
+            es = list(fs.values()); bor = [s for s in es if not any(s is o for o in own)]
+            return Arr(es, bor, [s for s in bor if id(s) in targets]), tg, [q for q in par if q], pk
         return Obj(e.c, fs, tuple(own), tuple(s for s in fs.values() if s not in own and id(s) in targets)), tg, [q for q in par if q], pk
 
     def hold(self, targets, parents, name, park=()):
@@ -333,7 +338,7 @@ class Interp:
         if p:
             self.touch(p[0], mut, p[1], e.line)
             h = self.hold([(p[0], mut)], [p[1]], name); h.fz = p[2]; return p[0], h
-        if e.k == 'lit':
+        if e.k in ('lit', 'array'):
             o, tg, par, pk = self.lit(e, True, mut)
             return self.newslot(o, name), self.hold(tg, par, name, pk)
         if e.k == 'lambda':
@@ -364,7 +369,8 @@ class Interp:
             b = self.look(e.f)
             if b: return self.call_clo(b, e)
             if e.f in self.fns: return self.call(self.fns[e.f], e.args, None, e.line)
-            for m, x in e.args: self.val(x, m == 'own')
+            for h in [self.arg(m, x)[1] for m, x in e.args]:
+                if h: self.release(h)
             return None
         if k == 'method': return self.method(e)
         if k in ('field', 'index'):
@@ -446,7 +452,7 @@ class Interp:
             if any(id(b) == id(q) for q in self.env[0].values()): return Ref(p[0], need, [b.hold], [(p[0], need)])
             return Ref(p[0], b.mut or need, [b.hold], b.hold.targets if b.hold else [])
         if p: self.touch(p[0], need, p[1], e.line); return Ref(p[0], need, [p[1]] if p[1] else [])
-        if e.k == 'lit':
+        if e.k in ('lit', 'array'):
             o, tg, par, pk = self.lit(e, True, need); return Ref(self.newslot(o, 'view'), need, par, tg, pk)
         r = self.ev(e)
         return r if isinstance(r, Ref) else Ref(self.newslot(r, 'tmp'), need, [], [])
@@ -559,13 +565,18 @@ class Interp:
         self.end_env(c.body.end); self.env = saved; self.stack.pop()
         return r
 
+    def arg(self, m, x):
+        """an argument nobody declared as `own`: an object or list written here borrows what it names"""
+        if m != 'own' and x.k in ('lit', 'array'): return self.borrow(x, False, 'an argument')
+        s = Slot(self.val(x, m == 'own'), 'an argument'); return s, None
+
     def call_clo(self, b, e):
         self.alive(b.slot, e.line); c = b.slot.v
         if not isinstance(c, Clo): raise Stop
         muts = any(x.mut and not x.own for x in c.env.values())
         self.touch(b.slot, muts, b.hold, e.line, deep=False)
         fr = dict(c.env)
-        for n, (m, x) in zip(c.ps, e.args): fr[n] = B(self.newslot(self.val(x, m == 'own'), n), False, None, True)
+        for n, (m, x) in zip(c.ps, e.args): s, h = self.arg(m, x); fr[n] = B(s, False, h, True)
         for x in c.env.values():
             if x.hold is None or not x.own: x.hold = b.hold
         for x in c.owned: self.alive(x.slot, e.line)

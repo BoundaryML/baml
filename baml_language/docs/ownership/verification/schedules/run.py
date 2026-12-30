@@ -11,7 +11,7 @@ from sched import _explore, NeedCancel
 import small as sm, gen
 
 RSTART = GLOBALS + START          # random programs also use the globals
-SYNC = ('lock()', 'grab(', 'part(', 'send(', 'receive(', 'process_', 'throw', 'risky(', 'Mutex')
+SYNC = ('lock()', 'grab(', 'part(', 'send(', 'receive(', 'global_spawn', 'throw', 'risky(', 'Mutex')
 
 def judge(src, C, full=False, fails=None, limit=4000, START=START):
     """explore one accepted program with and without a cancel; count, and collect what went wrong"""

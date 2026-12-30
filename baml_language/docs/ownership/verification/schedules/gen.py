@@ -1,5 +1,5 @@
 """Larger random programs: nested scopes, tasks in tasks, futures passed around, locks, channels, loans with cleanup, errors."""
-A, I, S, MI, MS, CH, TX, F, FI = 'A', 'I', 'S', 'MI', 'MS', 'CH', 'TX', 'F', 'FI'
+A, I, S, MI, MS, CH, TX, F, FI, L = 'A', 'I', 'S', 'MI', 'MS', 'CH', 'TX', 'F', 'FI', 'L'
 START_ENV = {'xs': A, 'ys': A, 'n': I, 's': S, 'm': MI, 'k': MS, 'r': CH, 'tx': TX, 'g': S, 'gm': MI}
 
 
@@ -42,6 +42,14 @@ class Gen:
             t = r.choice(c)
             if 'None' not in t[0]: return t
 
+    def lists(g, env):
+        """a list built from things that already have an owner"""
+        r = g.r; a, a2, l, v = g.pick(env, A), g.pick(env, A), g.pick(env, L), g.fresh(); W = {'': 'look', 'mut ': 'mut', 'own ': 'own'}; w, w2 = (r.choice(['', '', '', 'mut ', 'own ']) for _ in '12')
+        c = [(f'borrow {v} = [{w}{a}, {w2}{a2}];', {a: W[w], a2: W[w2]}, {v: L}), (f'borrow {v} = [{w}{a}];', {a: W[w]}, {v: L}), (f'print([{a}, {a2}]);', {a: 'look', a2: 'look'}, {}), (f'own {v} = [{a}];', {a: 'own'}, {v: L}),
+             (f'borrow {v} = {l}[0];', {l: 'look'}, {v: A}), (f'print({l});', {l: 'look'}, {}), (f'{l}[0].push(1);', {l: 'mut'}, {}), (f'{l}.push([1]);', {l: 'mut'}, {}), (f'own {v} = {l}.remove(0);', {l: 'mut'}, {v: A}), (f'drop {l};', {l: 'own'}, {}), (f'borrow mut {v} = [own {a}, [2]];', {a: 'own'}, {v: L})]
+        c = [t for t in c if 'None' not in t[0]]
+        return r.choice(c) if c else g.simple(env)
+
     def seq(g, env, n, depth):
         env = dict(env); mine, out, uses = set(), [], {}
         for _ in range(n):
@@ -56,7 +64,7 @@ class Gen:
 
     def stmt(g, env, depth):
         r = g.r; q = r.random()
-        if depth <= 0 or q < .5: return g.simple(env)
+        if depth <= 0 or q < .5: return g.lists(env) if r.random() < .15 else g.simple(env)
         if q < .85:
             body, us = g.seq({n: t for n, t in env.items()}, r.choice((1, 1, 2, 2, 3)), depth - 1)
             det = not g.plain and r.random() < .15; cs = {}
@@ -68,7 +76,7 @@ class Gen:
             cap = '|' + ', '.join(f'{m} {p}' for p, m in cs.items()) + '| ' if cs else ''
             res, ty = r.choice((('', None), ('', None), ('[1]', F), ('2', FI)) if not g.focus else (('', None), ('[1]', F), ('[1]', F), ('2', FI)))
             uses = {p.split('.')[0] if cs.get(p.split('.')[0]) else p: cs.get(p.split('.')[0]) or m for p, m in us.items()}
-            v = g.fresh(); sp = f'{"process_" if det else ""}spawn {cap}{{ {body} {res} }};'
+            v = g.fresh(); sp = f'{"global_" if det else ""}spawn {cap}{{ {body} {res} }};'
             return (f'own {v} = {sp}', uses, {v: ty}) if ty else (sp, uses, {})
         b, us = g.seq(env, r.choice((2, 3, 3, 4)), depth - 1)
         if q < .95 or g.plain: return f'scope {{ {b} }}', us, {}

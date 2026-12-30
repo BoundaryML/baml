@@ -29,6 +29,8 @@ FIELDS = {'Foo': [('items', 'Car[]')], 'Zip': [('first', A), ('second', A), ('cu
           'Pair': [('c', 'Cursor'), ('z', 'Zip')], 'Hold': [('z', 'Zip')], 'Car': [('name', 'string')]}
 START_CODE = 'own m = Mutex.new([1]);\nown mz = Mutex.new(Cursor { items: [1], at: 0 });\nown mf = Mutex.new(Foo { items: [Car { name: "m" }], name: "m" });\n'
 
+LISTS = {'int[][]': A, 'Cursor[]': 'Cursor'}            # mostly built from borrows
+
 
 class Gen:
     def __init__(g, r): g.r, g.k, g.env = r, 0, [dict(START)]
@@ -44,6 +46,7 @@ class Gen:
             if t == ty: out.append(p)
             if d: [go(f'{p}.{f}', ft, d - 1) for f, ft in FIELDS.get(t, [])]
             if t == 'Car[]' and d: go(f'{p}[{g.r.randrange(2)}]', 'Car', d - 1)
+            if t in LISTS and d: go(f'{p}[{g.r.randrange(2)}]', LISTS[t], d - 1)
         for n, t in g.all().items(): go(n, t, 3)
         return out
 
@@ -75,6 +78,9 @@ class Gen:
              lambda: r.choice([('mlock(mz)', 'Cursor'), ('mlock(mz).items', A), (f'open(mut {g.pl("Foo")})[0]', 'Car')]),
              lambda: (f'grow(mut {a()})', A), lambda: (f'either(mut {a()}, mut {a()})', A), lambda: (f'{g.pl(A)}.copy()', A),
              lambda: (f'{g.pl("Car[]")}.remove(0)', 'Car'), lambda: ('m.lock()', A), lambda: ('mz.lock()', 'Cursor'), lambda: r.choice([('mz.lock().items', A),  ('mf.lock().get(0)', 'Car'), ('mf.lock().items', 'Car[]'), ('ident(mut mz.lock())', 'Cursor'), ('grow(mut m.lock())', A), ('Cursor { items: m.lock(), at: 0 }', 'Cursor')]), lambda: (f'Foo {{ items: {g.pl("Car[]")}, name: "w" }}', 'Foo')]
+        w = lambda: r.choice(['', '', '', 'mut ', 'own '])
+        c += 2 * [lambda: (f'[{w()}{a()}, {w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{a()}]', 'int[][]'), lambda: (f'[{w()}{g.pl("Cursor")}, Cursor {{ items: {w()}{a()}, at: 0 }}]', 'Cursor[]'),
+              lambda: (g.pl('int[][]'), 'int[][]'), lambda: (g.pl('Cursor[]'), 'Cursor[]'), lambda: (f'{g.pl("int[][]")}.{r.choice(["remove(0)", "pop()", "copy()[0]"])}', A)]
         t, ty = r.choice(c)()
         return (None, None) if t is None or 'None' in t else (t, ty)
 
@@ -88,14 +94,17 @@ class Gen:
              f'archive(own {a()});', f'eat(own {f});', f'append(mut {a()}, {a()});', f'{f}.items.push(own {g.pl("Car")});', f'{f}.items = [];',
              f'drop {r.choice(names)};', f'drop {r.choice(names)};', f'{c} = Cursor {{ items: {a()}, at: 1 }};', f'{z} = Zip {{ first: {a()}, second: [1], curr: 0 }};',
              f'{f}.items.swap(0, 1);', f'print({z}.first);', f'{z}.first.push(1);',
-             f'{a()}.for_each((q) -> {{ print(q, {a()}); }});', f'{a()}.for_each((q) -> |mut {a()}| {{ {a()}.push(1); }});']
+             f'{a()}.for_each((q) -> {{ print(q, {a()}); }});', f'{a()}.for_each((q) -> |mut {a().split('[')[0] or 'xs'}| {{ {a()}.push(1); }});']
+        l, k = g.pl('int[][]'), g.pl('Cursor[]')
+        c += [f'print({l});', f'{l}.push({r.choice(["", "own "])}{a()});', f'{l}.swap(0, 1);', f'{l} = [{a()}];', f'{l}[0] = [1];', f'print([{a()}, {a()}]);', f'{k}[0].step();', f'{k}.remove(0);',
+              f'for ({r.choice(["borrow", "borrow", "borrow mut", "own"])} p in [{a()}, {a()}]) {{ {a()}.push(1); print(p); }}', f'for (borrow p in [{a()}, {a()}]) {{ print(p); }}', f'for ({r.choice(["borrow", "borrow mut", "own"])} p in {l}) {{ print(p); }}']
         return r.choice(c)
 
     def caps(g, body):
         """a capture list that sometimes matches the body"""
         r = g.r; cs = []
         for w in set(body.replace('(', ' ').replace(';', ' ').replace(',', ' ').split()):
-            base = w.split('.push')[0].split('.step')[0].split('[')[0].split('.length')[0].split('.register')[0].split('.items.swap')[0].rstrip(')')
+            base = w.split('.push')[0].split('.step')[0].split('[')[0].split('.length')[0].split('.register')[0].split('.items.swap')[0].rstrip(')]')
             if base.split('.')[0] in g.all():
                 q = r.random()
                 if '.' in w and q < .8: cs.append('mut ' + base)
@@ -128,7 +137,7 @@ class Gen:
         if q < .60:
             b = g.simple()
             if 'None' in b or 'drop' in b: return None
-            d = 'process_' if r.random() < .15 else ''
+            d = 'global_' if r.random() < .15 else ''
             if r.random() < .5: return (f'{d}spawn {g.caps(b)} {{ {b} }};', 0, {})
             n = g.fresh(); return (f'own {n} = {d}spawn {g.caps(b)} {{ {b} }};', 0, {n: 'fut'})
         if q < .62:

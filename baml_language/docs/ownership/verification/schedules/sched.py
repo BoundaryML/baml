@@ -58,8 +58,10 @@ class Obj:
     __slots__ = ('c', 'f', 'own', 'mb', 'home')
     def __init__(s, c, f, own, mb=()): s.c, s.f, s.own, s.mb, s.home = c, f, own, mb, None
 class Arr:
-    __slots__ = ('e', 'home')
-    def __init__(s, e): s.e, s.home = e, None
+    """`bor`: elements a list built under `borrow` only borrows; `mb`: the ones it borrows for change"""
+    __slots__ = ('e', 'home', 'bor', 'mb')
+    def __init__(s, e, bor=(), mb=()): s.e, s.home, s.bor, s.mb = e, None, bor, mb
+    own = property(lambda s: [x for x in s.e if not any(x is y for y in s.bor)])
 class Clo:
     def __init__(s, ps, body, env, owned, mb): s.ps, s.body, s.env, s.owned, s.mb, s.home = ps, body, env, owned, mb, None
 class Box:                              # what every copy of a Mutex handle reaches
@@ -108,7 +110,7 @@ def region(slot, write=False):
         s = st.pop()
         if s in out: continue
         out[s] = 1; v = s.v; t = type(v)
-        if t is Arr: st += v.e
+        if t is Arr: st += (v.own + list(v.mb)) if write else v.e
         elif t is Obj: st += [k for k in v.f.values() if k in v.own or k in v.mb] if write else v.f.values()
         elif t is Clo: st += [b.slot for b in v.owned] + v.mb if write else [b.slot for _, b in v.env]
     return out
@@ -117,8 +119,7 @@ def owned_slots(slot):
     out, st = [], [slot]
     while st:
         s = st.pop(); out.append(s); v = s.v; t = type(v)
-        if t is Arr: st += v.e
-        elif t is Obj: st += v.own
+        if t is Arr or t is Obj: st += v.own
         elif t is Clo: st += [b.slot for b in v.owned]
     return out
 
@@ -452,10 +453,12 @@ class World:
             b = w.look(T, e.f)
             if b: return (yield from w.call_clo(T, b, e))
             if e.f in w.fns: return (yield from w.call(T, w.fns[e.f], e.args, None, e.line))
-            out = []
+            out, hs = [], []
             for m, x in e.args:
-                v = yield from w.val(T, x, m == 'own'); out.append(show(v))
-            yield from w.io(T, e.line); T.log.append(' '.join(out)); return None
+                s, h = yield from w.arg(T, m, x); out.append(show(s.v)); hs += [h] if h else []
+            yield from w.io(T, e.line); T.log.append(' '.join(out))
+            for h in hs: w.named(T, h); pk, h.park = h.park, []; w.unhold(T, h); yield from w.drop_ref(T, Ref(None, [], [], pk))
+            return None
         if k == 'method': return (yield from w.method(T, e))
         if k in ('field', 'index'):
             r = yield from w.ev(T, e.e)
@@ -496,8 +499,8 @@ class World:
 
     def lit(w, T, e, borrow, mut):
         """(object, targets, parents, what waits). Under `borrow`, a named field IS the place it came from"""
-        fs, own, tg, par, pk = {}, [], [], [], []
-        for n, mk, x in e.fs:
+        fs, own, tg, par, pk = {}, [], [], [], []; ls = e.k == 'array'
+        for n, mk, x in [(i, a, b) for i, (a, b) in enumerate(e.es)] if ls else e.fs:
             p = (yield from w.place(T, x)) if borrow and mk != 'own' else None
             if p and type(p[0].v) not in PRIM:
                 yield from w.touch(T, p[0], mk == 'mut', p[1], x.line, acc=False)
@@ -509,8 +512,13 @@ class World:
                 else:
                     if isinstance(r, Ref): v = r.slot.v; yield from w.drop_ref(T, r); r = v
                     fs[n] = w.slot(T, r, n); own.append(fs[n])
+            elif borrow and x.k in ('lit', 'array'):
+                o, t, pp, q = yield from w.lit(T, x, True, mut); fs[n] = w.slot(T, o, n); own.append(fs[n]); tg += t; par += pp; pk += q
             else: fs[n] = w.slot(T, (yield from w.val(T, x, True)), n); own.append(fs[n])
         ms = [t for t, m in tg if m]
+        if ls:
+            es = list(fs.values()); bor = [s for s in es if not any(s is o for o in own)]
+            return Arr(es, bor, [s for s in bor if any(s is t for t in ms)]), tg, par, pk
         return Obj(e.c, fs, own, ms), tg, par, pk
 
     def borrow(w, T, e, mut, name):
@@ -518,7 +526,7 @@ class World:
         p = yield from w.place(T, e)
         if p:
             yield from w.touch(T, p[0], mut, p[1], e.line, acc=False); h = w.hold(T, [(p[0], mut)], p[1], name); T.tmp.append(h); return p[0], h
-        if e.k == 'lit':
+        if e.k in ('lit', 'array'):
             o, tg, par, pk = yield from w.lit(T, e, True, mut); s = w.slot(T, o, name); h = w.hold(T, tg, par, name, pk)
         elif e.k == 'lambda':
             c, tg, par = yield from w.clo(T, e); s = w.slot(T, c, name); h = w.hold(T, tg, par, name); pk = []
@@ -603,7 +611,7 @@ class World:
             b = p[2]
             if b and not b.own and b.hold and b.hold.tg and not any(b is q for _, q in T.env[0]): return Ref(p[0], p[1], b.hold.tg)
             return Ref(p[0], p[1], [(p[0], need)])
-        if e.k == 'lit':
+        if e.k in ('lit', 'array'):
             o, tg, par, pk = yield from w.lit(T, e, True, need); return Ref(w.slot(T, o, 'view'), par, tg, pk)
         r = yield from w.ev(T, e)
         return r if isinstance(r, Ref) else Ref(w.slot(T, r, 'tmp'), [], [])
@@ -697,12 +705,19 @@ class World:
             yield from w.touch(T, p[0], False, p[1], e.line, deep=not shallow, acc=False); tg.append((p[0], False)); par += p[1]; env.setdefault(n, B(b.slot, False))
         return Clo([n for n, _ in getattr(e, 'ps', [])], e.b, list(env.items()), own, [t for t, m in tg if m]), tg, par
 
+    def arg(w, T, m, x):
+        """an argument nobody declared as `own`: an object or list written here borrows what it names"""
+        if m != 'own' and x.k in ('lit', 'array'): return (yield from w.borrow(T, x, False, 'an argument'))
+        v = yield from w.val(T, x, m == 'own'); s = w.slot(T, 0, 'an argument'); s.v = v; return s, None
+
     def call_clo(w, T, b, e):
         c = b.slot.v
         if type(c) is not Clo: raise Stop('call')
         yield from w.touch(T, b.slot, False, [b.hold] if b.hold else [], e.line, deep=False)
         fr = [(n, B(x.slot, x.own, b.hold if not x.own else None)) for n, x in c.env]
-        for n, (m, x) in zip(c.ps, e.args): fr.append((n, B(w.slot(T, (yield from w.val(T, x, m == 'own')), n), False)))
+        for n, (m, x) in zip(c.ps, e.args):
+            s, h = yield from w.arg(T, m, x); fr.append((n, B(s, False, h)))
+            if h: w.named(T, h)
         for x in c.owned:
             if x.slot.dead: raise Bad('dead', e.line, f'`{x.slot.name}` {x.slot.dead}')
         saved, T.env = T.env, [fr, []]

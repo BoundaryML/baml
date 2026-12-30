@@ -26,7 +26,7 @@ RULES = {
     'result-mut': 'a changeable result says `lends mut`, and comes from something changeable',
     'escape-block': 'a borrow cannot leave the block its source lives in',
     'store-borrow': 'a borrow cannot be stored',
-    'array-owns': 'an array owns its elements, also under `borrow`',
+    'array-owns': 'a list that can change owns its elements',
     'scope-holds': 'a task keeps its borrows until the scope ends',
     'task-local': 'a task cannot borrow what was made inside its scope',
     'detached-borrow': 'a background task cannot borrow',
@@ -444,8 +444,7 @@ class Checker:
                 self.unify(t, p[1], tys); self.fits(t, p[1], x.line); borrows.append((mode, n, mk, x, p))
             elif x.k == 'lambda': borrows.append((mode, n, mk, x, None))
             else:
-                if x.k == 'lit': v = self.view(x, mode == 'mut')
-                elif self.no_silent_give(x): v = Val(UNK)
+                if x.k in ('lit', 'array'): v = self.view(x, mode == 'mut')
                 else: v = self.value(x)
                 self.unify(t, v.ty, tys)
                 if mode == 'mut' and v.srcs and not v.mut: self.err(x.line, 'need-mut', 'only a look')
@@ -485,7 +484,8 @@ class Checker:
     def args_read(self, args):
         for m, x in args:
             if m == 'own': self.owned(x, 'a call', True, m)
-            elif not self.no_silent_give(x): self.value(x)
+            elif x.k in ('lit', 'array'): self.view(x, False)
+            else: self.value(x)
 
     def call_closure(self, e, v):
         self.args_read(e.args)
@@ -659,26 +659,27 @@ class Checker:
     # ---- views
     def view(self, e, mut):
         """a literal built under borrow: named non-copy places are borrowed"""
-        c = self.cls[e.c]; srcs, m, lent = [], {}, False; tmp = 'view%d' % self.uid; self.uid += 1
-        for n, mk, x in e.fs:
-            fm, ft = c.fields[n]; p = self.place(x)
+        ls = e.k == 'array'; c = None if ls else self.cls[e.c]; srcs, m, lent = [], {}, False; tmp = 'view%d' % self.uid; self.uid += 1; el = UNK
+        for n, mk, x in [('an element', a, b) for a, b in e.es] if ls else e.fs:
+            fm, ft = (False, UNK) if ls else c.fields[n]; p = self.place(x)
+            if ls and p: el = p[1]
             if p and mk == 'mut':
                 self.access(p, 'change', x.line); s = [(p[0], True)]; self.unify(ft, p[1], m)
             elif p and mk != 'own' and not is_copy(p[1]):
                 self.access(p, False, x.line)
                 if fm and mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, `{self.pname(p)}` is only a look')
                 s = [(p[0], False)]; self.unify(ft, p[1], m)
-            elif x.k == 'lit':
-                v = self.view(x, mut and fm); s = v.srcs; lent |= v.lent; self.unify(ft, v.ty, m)
+            elif x.k in ('lit', 'array'):
+                v = self.view(x, mut and (ls or fm)); s = v.srcs; el = v.ty; lent |= v.lent; self.unify(ft, v.ty, m)
             elif x.k in ('call', 'method'):
-                v = self.value(x); self.err(x.line, 'guard', 'name this first') if (v.lent or v.srcs) and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; lent |= v.lent and not is_copy(v.ty); self.unify(ft, v.ty, m)
+                v = self.value(x); self.err(x.line, 'guard', 'name this first') if (v.lent or v.srcs) and not is_copy(v.ty) else None; s = [] if is_copy(v.ty) else v.srcs; el = v.ty; lent |= v.lent and not is_copy(v.ty); self.unify(ft, v.ty, m)
                 if s and fm and mut and not v.mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, this is only a look')
-            elif self.no_silent_give(x): s = []
-            else: s = []; self.unify(ft, self.owned(x, f'`{e.c}`'), m)
+            else: s = []; el = self.owned(x, 'the list' if ls else f'`{e.c}`'); self.unify(ft, el, m)
+            if ls and mut and s: self.err(x.line, 'array-owns', f'a list that can change owns its elements' + (f', copy `{self.pname(p)}`' if p else ''))
             for path, k in s:
                 self.loans.append(Loan(path, k, tmp, 'this object')); srcs.append((path, k))
         self.loans = [l for l in self.loans if l.holder != tmp]
-        r = Val((e.c,) + tuple(m.get(t, UNK) for t in c.tparams), srcs, True); r.lent = lent
+        r = Val(('arr', el) if ls else (e.c,) + tuple(m.get(t, UNK) for t in c.tparams), srcs, True); r.lent = lent
         return r
 
     def add_loan(self, path, mut, holder, what, line):
@@ -687,23 +688,13 @@ class Checker:
                 self.err(line, 'write-lent' if mut else 'read-lent-mut', f'already lent to {l.what}')
         self.loans.append(Loan(path, mut, holder, what))
 
-    def no_silent_give(self, e):
-        """an array owns its elements, so under `borrow` a plain name in one would vanish into it"""
-        for m, x in e.es if e.k == 'array' else ():
-            p = self.place(x)
-            if p and m != 'own' and not is_copy(p[1]) and p[1][0] != 'Handle': self.err(x.line, 'array-owns', f'an array owns its elements, copy `{self.pname(p)}`')
-            elif self.no_silent_give(x): return True
-            else: continue
-            return self.on('array-owns')
-
     def borrowed(self, e, mut):
         """evaluate e under borrow / borrow mut: Val with sources"""
         p = self.place(e)
         if p:
             self.access(p, 'change' if mut else False, e.line)
             return Val(p[1], [(p[0], mut)], mut)
-        if e.k == 'lit': return self.view(e, mut)
-        if self.no_silent_give(e): return Val(UNK)
+        if e.k in ('lit', 'array'): return self.view(e, mut)
         v = self.value(e)
         if v.guard == 'part' and (v.srcs or v.lent): self.err(e.line, 'guard', 'name what this came from first')
         if mut and not v.mut: self.err(e.line, 'result-mut', 'this result is only a look')
@@ -835,6 +826,7 @@ class Checker:
         else:
             it = t[0] not in ('arr', '?')            # an iterator is stepped, so it must be changeable
             v = self.borrowed(s.e, s.mode == 'mut' or it); srcs = v.srcs
+            if not p and v.ty[0] == 'arr': et = v.ty[1]
             if v.lent: self.push(); w = self.declare('the loop', 'look', UNK); w.waits, hid = True, w.uid
             for path, m in srcs: self.add_loan(path, m, hid, 'the loop', s.line)
         for _ in range(2):
