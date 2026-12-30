@@ -1411,6 +1411,97 @@ function pins(s: {class_path}<app.Entry, First = int, Second = int>) -> int thro
     assert_eq!(errors("Box"), expected);
 }
 
+/// The type an impl gives an associated type is checked like any other type,
+/// whether the interface is declared in this package or comes from a mounted
+/// one. Each impl below makes one mistake and gets one error.
+#[test]
+fn associated_type_values_report_the_same_from_source_and_from_a_mount() {
+    let errors = |interface: &str| {
+        let mut db = ProjectDatabase::new();
+        db.workspace(std::path::Path::new("/hir-ty-associated-type-values"));
+        db.mount("app", library_blob());
+        db.file(
+            "main.baml",
+            &format!(
+                r#"
+interface Parent {{
+    type Root = string
+    function root(self) -> Self.Root throws never
+}}
+
+enum Status {{ Active Retired }}
+class Plain {{ x: int }}
+class Box<T> {{ value: T }}
+
+class Valid {{
+    implements {interface} {{
+        type Root = Box<Status>
+        function root(self) -> Self.Root throws never {{ Box<Status> {{ value: Status.Active }} }}
+    }}
+}}
+
+class Generic<T> {{
+    value: T
+    implements {interface} {{
+        type Root = T[]
+        function root(self) -> Self.Root throws never {{ [self.value] }}
+    }}
+}}
+
+class EnumArguments {{
+    implements {interface} {{
+        type Root = Status<int>
+        function root(self) -> Self.Root throws never {{ Status.Active }}
+    }}
+}}
+
+class ClassPin {{
+    implements {interface} {{
+        type Root = Plain<Item = int>
+        function root(self) -> Self.Root throws never {{ Plain {{ x: 1 }} }}
+    }}
+}}
+
+class Undeclared {{
+    implements {interface} {{
+        type Root = Missing
+        function root(self) -> Self.Root throws never {{ 0 }}
+    }}
+}}
+
+class Nested {{
+    implements {interface} {{
+        type Root = Box<int, string>[]
+        function root(self) -> Self.Root throws never {{ [] }}
+    }}
+}}
+
+class OutOfBody {{}}
+implements {interface} for OutOfBody {{
+    type Root = AlsoMissing
+    function root(self) -> Self.Root throws never {{ 0 }}
+}}
+"#
+            ),
+        );
+        collect_diagnostics(&db)
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+            .map(|diagnostic| format!("[{}] {}", diagnostic.code(), diagnostic.message))
+            .collect::<Vec<_>>()
+    };
+
+    let expected = vec![
+        "[E0001] type `Status` expects 0 type argument(s), got 1".to_string(),
+        "[E0002] unresolved type: Item".to_string(),
+        "[E0002] unresolved type: Missing".to_string(),
+        "[E0001] type `Box` expects 1 type argument(s), got 2".to_string(),
+        "[E0002] unresolved type: AlsoMissing".to_string(),
+    ];
+    assert_eq!(errors("Parent"), expected);
+    assert_eq!(errors("app.Parent"), expected);
+}
+
 #[test]
 fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     let mut library = ProjectDatabase::new();
