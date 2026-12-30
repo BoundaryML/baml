@@ -1502,6 +1502,66 @@ implements {interface} for OutOfBody {{
     assert_eq!(errors("app.Parent"), expected);
 }
 
+/// Judging a pin's bound asks which impls the pinned type has. When that is
+/// the impl whose associated type is being checked, the answer must not need
+/// itself.
+#[test]
+fn an_associated_type_value_may_pin_the_implementing_class() {
+    let errors = |interface: &str| {
+        let mut db = ProjectDatabase::new();
+        db.workspace(std::path::Path::new("/hir-ty-associated-type-self-pin"));
+        db.mount("app", library_blob());
+        db.file(
+            "main.baml",
+            &format!(
+                r#"
+interface Parent {{
+    type Root = string
+    function root(self) -> Self.Root throws never
+}}
+
+interface Needs {{ type X extends {interface} }}
+class NoParent {{}}
+
+class PinsItself {{
+    implements {interface} {{
+        type Root = Needs<X = PinsItself>?
+        function root(self) -> Self.Root throws never {{ null }}
+    }}
+}}
+
+class PinsAnother {{
+    implements {interface} {{
+        type Root = Needs<X = PinsItself>?
+        function root(self) -> Self.Root throws never {{ null }}
+    }}
+}}
+
+class PinsWrongly {{
+    implements {interface} {{
+        type Root = Needs<X = NoParent>?
+        function root(self) -> Self.Root throws never {{ null }}
+    }}
+}}
+"#
+            ),
+        );
+        collect_diagnostics(&db)
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
+            .map(|diagnostic| format!("[{}] {}", diagnostic.code(), diagnostic.message))
+            .collect::<Vec<_>>()
+    };
+
+    let local = errors("Parent");
+    assert_eq!(local.len(), 1, "{local:?}");
+    let mounted: Vec<String> = errors("app.Parent")
+        .iter()
+        .map(|error| error.replace("app.Parent", "Parent"))
+        .collect();
+    assert_eq!(mounted, local);
+}
+
 #[test]
 fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     let mut library = ProjectDatabase::new();

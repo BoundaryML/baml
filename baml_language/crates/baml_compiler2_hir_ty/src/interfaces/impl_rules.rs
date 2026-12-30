@@ -1106,16 +1106,19 @@ pub fn validate_impl_signatures<'db>(
             };
             // The written `type Name = V` values' own errors, located as
             // `impl_data` locates them for a source interface.
-            if let Some(bindings) =
-                crate::impls::mounted_associated_bindings(db, impl_loc, &interface, &for_ty)
-            {
-                diags.extend(
-                    bindings
-                        .diagnostics
-                        .into_iter()
-                        .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
-                );
-            }
+            let mut binding_errors = Vec::new();
+            crate::impls::mounted_associated_bindings(
+                db,
+                impl_loc,
+                &interface,
+                &for_ty,
+                Some(&mut binding_errors),
+            );
+            diags.extend(
+                binding_errors
+                    .into_iter()
+                    .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget)),
+            );
             if out_of_body {
                 if block.is_default {
                     if interface.name.root() != current_package {

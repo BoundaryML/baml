@@ -256,13 +256,6 @@ impl<'db> ImplHeaderResolution<'db> {
 
 owned_salsa_value!(ImplHeaderResolution);
 
-/// The associated types an impl block gives a MOUNTED interface, and the
-/// errors its written values lower with.
-pub(crate) struct MountedAssociatedBindings {
-    pub(crate) types: Vec<(Name, baml_type::Ty)>,
-    pub(crate) diagnostics: Vec<crate::diagnostics::TirTypeError>,
-}
-
 /// Lower the associated-type bindings `block` writes for `interface`, `None`
 /// when the interface is not a mounted one.
 ///
@@ -273,12 +266,17 @@ pub(crate) struct MountedAssociatedBindings {
 /// `Self`'s interface bound before lowering the next one. This is what makes
 /// `type Item = int; type Items = Self.Item[]` produce `Items = int[]`
 /// instead of retaining an unrepresentable recovery projection.
+///
+/// `diagnostics` receives the errors in the written values. Collecting them
+/// judges bounds, which reads [`impl_facts`] - possibly this very block's - so
+/// `impl_facts` itself must pass `None`.
 pub(crate) fn mounted_associated_bindings<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
     interface: &baml_type::Interface,
     for_ty: &baml_type::Ty,
-) -> Option<MountedAssociatedBindings> {
+    mut diagnostics: Option<&mut Vec<crate::diagnostics::TirTypeError>>,
+) -> Option<Vec<(Name, baml_type::Ty)>> {
     let Some(crate::package_interface::ExportedType::Interface {
         self_param,
         generic_params: interface_params,
@@ -306,7 +304,6 @@ pub(crate) fn mounted_associated_bindings<'db>(
         .collect();
     value_bindings.insert(self_param.clone(), for_ty.clone());
     let mut types: Vec<(Name, baml_type::Ty)> = Vec::new();
-    let mut diagnostics = Vec::new();
 
     for associated_type in declared_associated_types {
         let ty = if let Some(binding) = data
@@ -324,17 +321,22 @@ pub(crate) fn mounted_associated_bindings<'db>(
                     types.clone().into(),
                 )],
             );
-            let (lowered, lowering_diagnostics) =
-                crate::lower::lower_ctx_for_file(db, block.file(db))
-                    .with_frame(value_scope.clone())
-                    .with_bounds(bounds)
-                    .with_self_ty(Some(self_var.clone()))
-                    .lower_type_ref_with_diagnostics(&data.type_refs, type_ref);
-            diagnostics.extend(
-                lowering_diagnostics
-                    .iter()
-                    .map(|diag| crate::lower::lowering_diag_error(&diag.kind)),
-            );
+            let ctx = crate::lower::lower_ctx_for_file(db, block.file(db))
+                .with_frame(value_scope.clone())
+                .with_bounds(bounds)
+                .with_self_ty(Some(self_var.clone()));
+            let lowered = if let Some(diagnostics) = diagnostics.as_deref_mut() {
+                let (lowered, errors) =
+                    ctx.lower_type_ref_with_diagnostics(&data.type_refs, type_ref);
+                diagnostics.extend(
+                    errors
+                        .iter()
+                        .map(|diag| crate::lower::lowering_diag_error(&diag.kind)),
+                );
+                lowered
+            } else {
+                ctx.lower_type_ref(&data.type_refs, type_ref)
+            };
             baml_type::unify::substitute_ty(&crate::lower::reject_holes(&lowered), &value_bindings)
         } else if let Some(default) = &associated_type.default {
             crate::interfaces::realize_associated_default(
@@ -356,7 +358,7 @@ pub(crate) fn mounted_associated_bindings<'db>(
         );
         types.push((associated_type.name.clone(), ty));
     }
-    Some(MountedAssociatedBindings { types, diagnostics })
+    Some(types)
 }
 
 /// The resolution-relevant facts of one impl block, behind the header's
@@ -460,12 +462,15 @@ pub fn impl_facts<'db>(
     if !unconstrained.is_empty() {
         return ImplHeaderResolution::Poisoned { unconstrained };
     }
-    let associated_types = if let Some(lowered) =
-        mounted_associated_bindings(db, block, &interface.to_plain(), &for_ty_pattern.to_plain())
-    {
-        // Its errors are reported by `validate_impl_signatures`.
+    let associated_types = if let Some(lowered) = mounted_associated_bindings(
+        db,
+        block,
+        &interface.to_plain(),
+        &for_ty_pattern.to_plain(),
+        // `validate_impl_signatures` reports the errors.
+        None,
+    ) {
         lowered
-            .types
             .into_iter()
             .map(|(name, ty)| (name, ClosedTy::from_plain(&ty)))
             .collect()
