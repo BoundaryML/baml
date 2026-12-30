@@ -245,7 +245,7 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
                 match (s) { app.Status.Active => 1, app.Status.Retired => 2 }
             }
             function older(a: app.Version, b: app.Version) -> bool throws never { a < b }
-            function ints(b: app.Ints) -> int[] throws never { b.all() }
+            function ints(items: (app.Ints as app.Batch).Items) -> int[] throws never { items }
         ` },
         packages = packages,
     );
