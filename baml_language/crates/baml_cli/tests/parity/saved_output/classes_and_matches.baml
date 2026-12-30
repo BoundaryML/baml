@@ -117,7 +117,7 @@ function total(n: Node) -> int {
   t
 }
 
-function main() -> string {
+function classes_and_matches() -> string {
   let out = "";
   let shapes: Shape[] = [Sq { s: 2.0 }, Circ { r: 1.5, tag: null }, Circ { r: 0.5, tag: "t" }];
   for (let s in shapes) {
