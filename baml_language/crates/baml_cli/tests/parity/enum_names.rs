@@ -1,6 +1,6 @@
 //! The names enum variants go by in JSON.
 
-use crate::{Program, WASM, json, prints, refuses};
+use crate::{Program, json, prints, refuses};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -56,7 +56,6 @@ function stringify(c: Color) -> string { baml.json.stringify([c]) }
 
 function decode(s: string) -> string { declared(baml.json.decode<Color>(s)) }
 "#,
-    wasm: WASM,
     rows: &[
         // A variant goes by its rename, and not by its declared name.
         json!("echo", r#"{"c":"red"}"#, prints(r#""red""#)),

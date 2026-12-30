@@ -1,10 +1,11 @@
 //! Environment variables, standard input, URLs, times and random numbers.
 
-use crate::{Program, WASM, WASM_FULL, json, prints, throws};
+use crate::{Program, WASM, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
 function env(name: string) -> string { baml.env.get(name) ?? "unset" }
+function has_env(name: string) -> bool { baml.env.get(name) != null }
 function ask() -> string { baml.io.input(null) }
 
 function file_url(path: string) -> string { baml.url.from_file_path(path).as_str() }
@@ -15,7 +16,6 @@ function to_zone(s: string, zone: string) -> int {
     o.hours() * 60 + o.minutes()
 }
 "#,
-    wasm: WASM_FULL,
     rows: &[
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("é=1")).env(&[("PARITY_VALUE", "é=1")]),
         json!("env", r#"{"name":"PARITY_VALUE"}"#, prints("unset")),
@@ -24,10 +24,10 @@ function to_zone(s: string, zone: string) -> int {
             throws("HostUnavailable"),
             "does not read stdin under Node",
         ),
-        json!("env", r#"{"name":"TZ"}"#, prints("unset")).known(
+        json!("has_env", r#"{"name":"TZ"}"#, prints("false")).known(
             WASM,
-            prints("UTC"),
-            "makes up a time zone",
+            prints("true"),
+            "sets `TZ` to the host's time zone",
         ),
         json!(
             "file_url",

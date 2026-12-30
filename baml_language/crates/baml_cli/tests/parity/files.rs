@@ -1,6 +1,6 @@
 //! `baml.fs`. Every call runs in an empty directory of its own.
 
-use crate::{NATIVE, Program, WASM, WASM_FULL, json, prints, throws};
+use crate::{NATIVE, Program, WASM, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -40,7 +40,6 @@ function append_seek() -> string {
 }
 function hole() -> int { let f = baml.fs.open("f", "w"); f.seek_from("start", 10); f.write("x"); f.close(); baml.fs.size("f") }
 "#,
-    wasm: WASM_FULL,
     rows: &[
         json!(
             "write_read",

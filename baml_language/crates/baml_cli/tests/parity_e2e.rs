@@ -9,7 +9,7 @@
 //!
 //! A wasm program links the full codec as soon as anything in it has a custom
 //! JSON hook (`needs_full_embed_codec`), which hides bugs in the small one. The
-//! suite therefore builds each program both ways and checks which codec it got.
+//! suite therefore builds programs both ways and checks which codec it got.
 //!
 //! # Adding a row
 //!
@@ -33,12 +33,9 @@
 //! The expected outcome is the right one, which is nearly always native's. Mark
 //! `NATIVE` only for a clear native bug.
 //!
-//! The programs in `tests/parity/saved_output/` have no arguments and print a
-//! lot, so their expected output is in a file next to each.
-//!
-//! For a new program, add a file and list it in `programs!` below. Program-wide
-//! switches hide bugs too: `is` checks and `baml.reflect` make wasm link the
-//! canonical type comparison, so keep them out of programs that test equality.
+//! For a new program, add a file and list it in a batch of `batches!` below.
+//! The programs of a batch are built together, because builds take most of the
+//! time, so their function names must differ: each is a subcommand.
 //!
 //! # Running
 //!
@@ -49,6 +46,7 @@
 //!
 //! The first command leaves the wasm archives where the tests look for them;
 //! run it again after every change to the wasm runtime.
+//! Each batch is one test.
 //! `BAML_PARITY_ONLY=<function>` runs one function's rows, and
 //! `BAML_PARITY_PRINT=1` prints what every build did.
 
@@ -72,85 +70,107 @@ use std::{
 
 use native::{baml_cli_cmd, ensure_native_built};
 
-macro_rules! programs {
-    ($($name:ident),* $(,)?) => {
+/// Defines one test per batch. Every program is a file in `tests/parity/`; the
+/// programs of a batch share their builds, each in a namespace of its own.
+macro_rules! batches {
+    ($($(#[$doc:meta])* $batch:ident: $wasm:ident { $($program:ident),* $(,)? })*) => {
         mod parity {
-            $(pub(crate) mod $name;)*
+            $($(pub(crate) mod $program;)*)*
         }
+        const PROGRAMS: &[Program] = &[$($(parity::$program::PROGRAM),*),*];
         $(
+            $(#[$doc])*
             #[test]
-            fn $name() {
-                check(stringify!($name), &parity::$name::PROGRAM);
+            fn $batch() {
+                check(
+                    stringify!($batch),
+                    $wasm,
+                    &[$((stringify!($program), parity::$program::PROGRAM)),*],
+                );
             }
         )*
     };
 }
 
-programs!(
-    archives,
-    arguments,
-    enum_names,
-    files,
-    json_args,
-    json_hooks,
-    json_results,
-    process_io,
-    type_equality,
-);
+batches! {
+    /// Nothing here may make wasm link the full codec.
+    codecs: WASM { arguments, enum_names, json_args, json_results, limits }
 
-/// Programs whose `main` prints a lot, compared with saved output. Nothing
-/// crosses the JSON boundary, so one wasm build is enough: the one whose codec
-/// the program links by itself.
+    /// Alone, because `is` checks and `baml.reflect` anywhere in the build make
+    /// wasm link the canonical type comparison, which hides bugs.
+    types: WASM { type_equality }
+
+    /// Programs that link the full codec by themselves: they have custom JSON
+    /// hooks, or use library types that do, such as those of `baml.fs`.
+    host: WASM_FULL { archives, files, json_hooks, process_io }
+}
+
+/// Batches of the programs in `tests/parity/saved_output/`. Each has one
+/// function, named like its file, that prints a lot, so what it must print is in
+/// a file too.
 macro_rules! saved_output {
-    ($($name:ident: $wasm:expr),* $(,)?) => {
+    ($($(#[$doc:meta])* $batch:ident: $wasm:ident { $($program:ident),* $(,)? })*) => {
+        const SAVED_OUTPUT: &[&str] = &[$($(stringify!($program)),*),*];
         $(
+            $(#[$doc])*
             #[test]
-            fn $name() {
-                const PROGRAM: Program = Program {
-                    source: include_str!(
-                        concat!("parity/saved_output/", stringify!($name), ".baml")
-                    ),
-                    wasm: $wasm,
-                    rows: &[argv(
-                        "main",
-                        &[],
-                        Outcome::PrintsFile(include_str!(
-                            concat!("parity/saved_output/", stringify!($name), ".out")
-                        )),
-                    )],
-                };
-                check(stringify!($name), &PROGRAM);
+            fn $batch() {
+                check(
+                    stringify!($batch),
+                    $wasm,
+                    &[$((
+                        stringify!($program),
+                        Program {
+                            source: include_str!(
+                                concat!("parity/saved_output/", stringify!($program), ".baml")
+                            ),
+                            rows: const {
+                                &[argv(
+                                    stringify!($program),
+                                    &[],
+                                    Outcome::PrintsFile(include_str!(
+                                        concat!("parity/saved_output/", stringify!($program), ".out")
+                                    )),
+                                )]
+                            },
+                        },
+                    )),*],
+                );
             }
         )*
     };
 }
 
-saved_output!(
-    bigint_operators: WASM_FULL,
-    bigint_size_limit: WASM_FULL,
-    classes_and_matches: WASM_FULL,
-    collections: WASM_FULL,
-    control_flow: WASM_SMALL,
-    exceptions_and_closures: WASM_SMALL,
-    float_operators: WASM_SMALL,
-    generics_and_tuples: WASM_FULL,
-    int_operators: WASM_SMALL,
-    runtime_hooks: WASM_FULL,
-    strings: WASM_SMALL,
-    tail_call_stack_args: WASM_SMALL,
-);
+saved_output! {
+    /// Nothing here may make wasm link the full codec.
+    saved_output_small: WASM_SMALL {
+        control_flow,
+        exceptions_and_closures,
+        float_operators,
+        int_operators,
+        strings,
+        tail_call_stack_args,
+    }
+
+    /// Programs that link the full codec by themselves.
+    saved_output_full: WASM_FULL {
+        bigint_operators,
+        bigint_size_limit,
+        classes_and_matches,
+        collections,
+        generics_and_tuples,
+        runtime_hooks,
+    }
+}
 
 // ============================================================================
 // The table
 // ============================================================================
 
 /// One BAML program and the calls to make on every build of it.
+#[derive(Clone, Copy)]
 pub(crate) struct Program {
     pub(crate) source: &'static str,
-    /// The wasm builds to compare with native: [`WASM`], unless something
-    /// in it already makes wasm link the full codec ([`WASM_FULL`]): a custom
-    /// JSON hook, or a library type that has one, such as those of `baml.fs`.
-    pub(crate) wasm: &'static [Build],
     pub(crate) rows: &'static [Row],
 }
 
@@ -168,8 +188,8 @@ pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Outcome {
-    /// Exit 0 and exactly this on stdout, less the final newline that ends
-    /// every printed result.
+    /// Exit 0 and exactly this on stdout, followed by one newline.
+    /// `""` means no output at all, which is how `null` prints.
     Prints(&'static str),
     /// Exit 0 and the text of this saved file on stdout. Newlines at the end
     /// are ignored: `trailing_newline` in `json_results.rs` covers them.
@@ -307,8 +327,12 @@ impl Ran {
     fn is(&self, outcome: Outcome) -> bool {
         match outcome {
             Outcome::Prints(text) => {
-                self.exit == Some(0)
-                    && self.stdout.strip_suffix('\n').unwrap_or(&self.stdout) == text
+                let line = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!("{text}\n")
+                };
+                self.exit == Some(0) && self.stdout == line
             }
             Outcome::PrintsFile(text) => {
                 let text = text.replace("\r\n", "\n");
@@ -370,35 +394,50 @@ fn check_codec(build: Build, command: &[PathBuf]) {
     let full = ran.stderr.contains("DecodeError");
     assert!(
         ran.is(row.expected) && full == (build != Build::WasmSmall),
-        "{build:?} has the wrong JSON codec (full: {full}). A program with a custom JSON hook of \
-         its own needs `wasm: WASM_FULL`.\n{ran}"
+        "{build:?} has the wrong JSON codec (full: {full}). A program that links the \
+         full codec by itself belongs in a `WASM_FULL` batch.\n{ran}"
     );
 }
 
-/// Builds `program` and returns the command that runs it.
-fn build(dir: &Path, build: Build, program: &Program, functions: &BTreeSet<&str>) -> Vec<PathBuf> {
+/// Builds `programs` and returns the command that runs them.
+fn build(dir: &Path, build: Build, programs: &[(&str, Program)]) -> Vec<PathBuf> {
     let dir = dir.join(format!("{build:?}"));
-    std::fs::create_dir(&dir).expect("create build dir");
+    let source = dir.join("baml_src");
+    std::fs::create_dir_all(&source).expect("create project");
+    std::fs::write(dir.join("baml.toml"), "[package]\nname = \"parity\"\n")
+        .expect("write baml.toml");
     let marker = match build {
         Build::Native | Build::WasmSmall => SMALL_MARKER,
         Build::WasmFull => FULL_MARKER,
     };
-    // The file's name is the program's name in usage errors.
-    let source = dir.join("app.baml");
-    std::fs::write(&source, format!("{}{marker}", program.source)).expect("write program");
-    let out = dir.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(source.join("marker.baml"), marker).expect("write marker");
+    let mut functions = BTreeSet::from([MARKER.to_owned()]);
+    for (name, program) in programs {
+        let namespace = source.join(name);
+        std::fs::create_dir(&namespace).expect("create namespace");
+        std::fs::write(namespace.join(format!("{name}.baml")), program.source)
+            .expect("write program");
+        for row in program.rows {
+            functions.insert(format!("{name}.{}", row.function));
+        }
+    }
+    // For wasm this names no file: the CLI adds an extension for each output.
+    let out = dir.join(match build {
+        Build::Native => format!("app{}", std::env::consts::EXE_SUFFIX),
+        Build::WasmSmall | Build::WasmFull => "app".to_owned(),
+    });
 
     let mut command = baml_cli_cmd(&common::baml_cli(), &["build"]);
     command.env("CI", "true");
     if build != Build::Native {
         command.arg("--wasm");
     }
-    command.arg("--file").arg(&source);
-    for function in functions {
+    command.arg("--project-dir").arg(&dir);
+    for function in &functions {
         command.args(["-f", function]);
     }
     let built = command
-        .args(["-f", MARKER, "-o"])
+        .arg("-o")
         .arg(&out)
         .output()
         .expect("run baml build");
@@ -470,22 +509,32 @@ fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
     ))
 }
 
-fn check(name: &str, program: &Program) {
+fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
     if !wasm_ready(name) {
         return;
     }
-    ensure_native_built();
     let only = std::env::var("BAML_PARITY_ONLY").ok();
+    if let Some(only) = &only {
+        let has = |program: &Program| program.rows.iter().any(|row| row.function == only);
+        assert!(
+            PROGRAMS.iter().any(has) || SAVED_OUTPUT.contains(&only.as_str()),
+            "BAML_PARITY_ONLY={only} names no function that has rows"
+        );
+        if !programs.iter().any(|(_, program)| has(program)) {
+            eprintln!("skipping {name}: {only} is in another batch");
+            return;
+        }
+    }
+    ensure_native_built();
     let print = std::env::var_os("BAML_PARITY_PRINT").is_some();
-    let functions: BTreeSet<&str> = program.rows.iter().map(|row| row.function).collect();
     let tmp = tempfile::tempdir().expect("tempdir");
-    let (dir, functions) = (tmp.path(), &functions);
+    let dir = tmp.path();
 
-    let builds = [&[Build::Native], program.wasm].concat();
+    let builds = [&[Build::Native], wasm].concat();
     let commands = std::thread::scope(|scope| {
         let threads: Vec<_> = builds
             .iter()
-            .map(|&which| scope.spawn(move || build(dir, which, program, functions)))
+            .map(|&which| scope.spawn(move || build(dir, which, programs)))
             .collect();
         threads
             .into_iter()
@@ -493,9 +542,9 @@ fn check(name: &str, program: &Program) {
             .collect::<Vec<_>>()
     });
 
-    let calls: Vec<_> = program
-        .rows
+    let calls: Vec<_> = programs
         .iter()
+        .flat_map(|(_, program)| program.rows)
         .filter(|row| cfg!(unix) || !row.unix_only)
         .filter(|row| only.as_deref().is_none_or(|only| only == row.function))
         .flat_map(|row| builds.iter().zip(&commands).map(move |(b, c)| (row, *b, c)))

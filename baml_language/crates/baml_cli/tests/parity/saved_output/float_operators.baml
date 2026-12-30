@@ -46,7 +46,7 @@ function op10(a: float, b: float) -> string {
   `${a >= b}`
 }
 
-function main() -> string {
+function float_operators() -> string {
   let vs = vals();
   let out = "";
   for (let a in vs) { out = out + `v ${a} floor ${a.floor()} ceil ${a.ceil()} trunc ${a.trunc()} round ${a.round()} abs ${a.abs()} neg ${-a} sqrt ${a.sqrt()} nan ${a.is_nan()} fin ${a.is_finite()} json ` + (baml.json.stringify(a) catch_all (e) { _ => "E" }) + "\n"; }

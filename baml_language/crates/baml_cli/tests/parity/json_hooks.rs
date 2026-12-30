@@ -22,7 +22,6 @@ function dates() -> baml.time.PlainDate[] { [baml.time.PlainDate.parse("2024-02-
 function throw_one() -> int { throw [Shown { v: 1 }] }
 function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
 "#,
-    wasm: WASM_FULL,
     rows: &[
         json!("one", "{}", prints(r#""id-1""#)),
         json!("two", "{}", prints(r#"["id-1","id-2"]"#)),

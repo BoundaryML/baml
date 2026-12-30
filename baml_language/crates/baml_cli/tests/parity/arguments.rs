@@ -6,7 +6,6 @@ pub(crate) const PROGRAM: Program = Program {
     source: r#"
 function add(a: int, b: int = 2) -> int { a + b }
 "#,
-    wasm: WASM,
     rows: &[
         argv("add", &["--a", "1"], prints("3")),
         argv("add", &["--a=1", "--b", "-5"], prints("-4")),

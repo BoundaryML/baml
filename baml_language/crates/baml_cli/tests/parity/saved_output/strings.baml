@@ -25,7 +25,7 @@ function slices(s: string) -> string {
   out
 }
 
-function main() -> string {
+function strings() -> string {
   let ps = pieces();
   let out = "";
   for (let p in ps) {
