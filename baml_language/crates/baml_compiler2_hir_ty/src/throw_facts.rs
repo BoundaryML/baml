@@ -355,7 +355,7 @@ fn throw_fact_from_expr<'db>(
         Expr::Literal(Literal::Int(_)) => Some(Ty::Int),
         Expr::Literal(Literal::Float(_)) => Some(Ty::Float),
         Expr::Literal(Literal::Bool(_)) => Some(Ty::Bool),
-        Expr::Null => Some(Ty::Null),
+        Expr::Null(_) => Some(Ty::Null),
         Expr::Path(path) if !path.is_empty() => {
             // A thrown bare identifier naming a parameter (`throw s`) carries
             // that parameter's declared type — it is a value, not a type path.

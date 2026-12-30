@@ -1816,7 +1816,7 @@ fn void_function_return_value_error() {
       { : never
         return 42 : 42
       }
-      !! 30..32: type mismatch: expected null, got 42
+      !! 30..32: type mismatch: expected void, got 42
     }
     ");
 }

@@ -21,13 +21,10 @@ use baml_compiler2_hir::{
     contributions::Definition,
     loc::{ClassLoc, FunctionLoc},
 };
-use baml_type::{DeclName, Ty};
+use baml_type::{DeclName, Ty, interned::SpelledTy};
 use text_size::TextRange;
 
-use crate::{
-    render::{Spell, Viewpoint},
-    type_source::{BodySpans, Spellings, TypeSources},
-};
+use crate::render::{Spell, Viewpoint};
 
 /// How a value typed by a block-scoped `let type T = …` binding would leave its
 /// block (E0172); the two roads have different remedies.
@@ -195,7 +192,6 @@ pub enum UnitContext {
 
 impl UnitContext {
     /// The message, as the text before and after the type that was found.
-    /// `expected` is how the unit type expected of a block is written.
     pub fn around_found(self, expected: &str) -> (String, &'static str) {
         match self {
             Self::Block => (
@@ -203,13 +199,15 @@ impl UnitContext {
                 "; end this with `;` to discard the value",
             ),
             Self::IfWithoutElse => (
-                "an `if` without `else` evaluates to `null`, so its branch cannot produce "
-                    .to_owned(),
+                format!(
+                    "an `if` without `else` evaluates to `{expected}`, so its branch cannot produce "
+                ),
                 "; add an `else` branch, or end this with `;` to discard the value",
             ),
             Self::UsedIfWithoutElse => (
-                "an `if` without `else` evaluates to `null`, so its branch cannot produce "
-                    .to_owned(),
+                format!(
+                    "an `if` without `else` evaluates to `{expected}`, so its branch cannot produce "
+                ),
                 "; add an `else` branch",
             ),
         }
@@ -453,8 +451,8 @@ pub enum TirTypeError {
     },
     /// Type mismatch: expected vs actual.
     TypeMismatch {
-        expected: Ty,
-        got: Ty,
+        expected: SpelledTy,
+        got: SpelledTy,
     },
     /// A list pattern against a scrutinee none of whose values is a list:
     /// the pattern can never match.
@@ -604,7 +602,9 @@ pub enum TirTypeError {
     /// discards it with `;`.
     UnitExpected {
         context: UnitContext,
-        found: Ty,
+        /// The unit type, as the context spelled it.
+        expected: SpelledTy,
+        found: SpelledTy,
     },
     /// Expression is not callable (e.g. `42(1)` or `Foo(1)` where Foo is a class).
     NotCallable {
@@ -631,8 +631,8 @@ pub enum TirTypeError {
     /// slot it was checked against.
     SpreadTypeMismatch {
         container: SpreadContainer,
-        expected: Ty,
-        got: Ty,
+        expected: SpelledTy,
+        got: SpelledTy,
     },
     /// Expression is not indexable (e.g. `true[0]`).
     NotIndexable {
@@ -1707,12 +1707,6 @@ fn write_generic_function_value_diagnostic(
 impl TirTypeError {
     /// The message, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
-        self.render_spelled(vp, &Spellings::default())
-    }
-
-    /// [`Self::render`], with the types a mismatch compares written as
-    /// `spellings` has them.
-    pub fn render_spelled(&self, vp: &Viewpoint<'_>, spellings: &Spellings) -> String {
         use std::fmt::Write as _;
 
         let mut out = String::new();
@@ -1725,8 +1719,8 @@ impl TirTypeError {
                     write!(
                         f,
                         "type mismatch: expected {}, got {}",
-                        spellings.expected_or(|| expected.render_with(vp)),
-                        spellings.found_or(|| got.render_with(vp))
+                        expected.spell(vp),
+                        got.spell(vp)
                     )
                 }
                 TirTypeError::ListPatternNeverMatches { scrutinee } => {
@@ -1969,14 +1963,13 @@ impl TirTypeError {
                         "unreachable code: {unreachable_count} statement(s) after diverging statement"
                     )
                 }
-                TirTypeError::UnitExpected { context, found } => {
-                    let (before, after) =
-                        context.around_found(&spellings.expected_or(|| "null".to_owned()));
-                    write!(
-                        f,
-                        "{before}`{}`{after}",
-                        spellings.found_or(|| found.render_with(vp))
-                    )
+                TirTypeError::UnitExpected {
+                    context,
+                    expected,
+                    found,
+                } => {
+                    let (before, after) = context.around_found(&expected.spell(vp));
+                    write!(f, "{before}`{}`{after}", found.spell(vp))
                 }
                 TirTypeError::NotCallable { ty } => {
                     write!(
@@ -3586,8 +3579,6 @@ pub struct TirDiagnostic<'db> {
     pub primary: DiagnosticLocation,
     /// Related locations — secondary spans with explanatory messages.
     pub related: Vec<RelatedNote<'db>>,
-    /// Where the types a mismatch compares were written.
-    pub sources: TypeSources<'db>,
 }
 
 impl<'db> TirDiagnostic<'db> {
@@ -3659,24 +3650,12 @@ impl<'db> TirDiagnostic<'db> {
             })
             .collect();
 
-        let spellings = self.sources.spellings(
-            db,
-            BodySpans {
-                file: scope_file,
-                body: source_map,
-                type_refs: type_ref_spans,
-            },
-        );
-
         RenderedTirDiagnostic {
             error: self.error.clone(),
-            message: self
-                .error
-                .render_spelled(&Viewpoint::for_file(db, scope_file), &spellings),
+            message: self.error.render(&Viewpoint::for_file(db, scope_file)),
             range: primary_range,
             severity: self.severity,
             related,
-            spellings,
         }
     }
 }
@@ -3752,8 +3731,6 @@ pub struct RenderedTirDiagnostic {
     pub severity: DiagnosticSeverity,
     /// Resolved related spans/messages for LSP consumers.
     pub related: Vec<RenderedRelatedInformation>,
-    /// The types a mismatch compares, as the source writes them.
-    pub spellings: Spellings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

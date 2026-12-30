@@ -344,7 +344,7 @@ fn collect_default_expr_forward_references(
         Expr::Literal(_)
         | Expr::SiteToken(_)
         | Expr::ByteStringLiteral(_)
-        | Expr::Null
+        | Expr::Null(_)
         | Expr::QualifiedPath { .. }
         | Expr::Missing => {}
     }

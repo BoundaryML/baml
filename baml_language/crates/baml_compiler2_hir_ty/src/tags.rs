@@ -885,7 +885,7 @@ fn is_const_tag_expr_inner<'db, T>(
     }
 
     match &body.exprs[expr_id] {
-        Expr::Null | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Missing => true,
+        Expr::Null(_) | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Missing => true,
         Expr::Unary {
             op: UnaryOp::Neg | UnaryOp::Not,
             expr,

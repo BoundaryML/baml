@@ -1516,7 +1516,7 @@ fn source_impl_index_key<'db>(
         TypeRefKind::Float => Some(ImplForHead::Float),
         TypeRefKind::String => Some(ImplForHead::String),
         TypeRefKind::Bool => Some(ImplForHead::Bool),
-        TypeRefKind::Null => Some(ImplForHead::Null),
+        TypeRefKind::Null(_) => Some(ImplForHead::Null),
         TypeRefKind::Uint8Array => Some(ImplForHead::Uint8Array),
         TypeRefKind::Type => Some(ImplForHead::Type),
         TypeRefKind::List { .. } => Some(ImplForHead::List),

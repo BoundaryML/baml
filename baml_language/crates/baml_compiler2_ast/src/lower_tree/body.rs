@@ -16,6 +16,7 @@ use baml_syntax::{
     token::TokenKind,
     tree::{Id, List, Missing},
 };
+use baml_type::NullSpelling;
 use text_size::TextRange;
 
 use super::{View, templates, types};
@@ -287,7 +288,7 @@ fn nested_test_register_call(
     let body = match node.body {
         Ok(block) if is_set => testset_collector_body(ctx, v, block, Name::new("testset")),
         Ok(block) => lambda_body(ctx, v, block),
-        Err(_) => ctx.alloc_expr(Expr::Null, span),
+        Err(_) => ctx.alloc_expr(Expr::Null(NullSpelling::Null), span),
     };
     let (params, register) = if is_set {
         let collector_param = Param {
@@ -355,7 +356,7 @@ pub(crate) fn test_runner(
     });
     match runner {
         Some(runner) => expression(ctx, v, runner),
-        None => ctx.alloc_expr(Expr::Null, span),
+        None => ctx.alloc_expr(Expr::Null(NullSpelling::Null), span),
     }
 }
 
@@ -608,7 +609,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         }
         // `()` is the unit value, another spelling of `null`.
         AnyExpr::Tuple(id) if v.tree.list(v.node(id).elements).is_empty() => {
-            ctx.alloc_expr(Expr::Null, span)
+            ctx.alloc_expr(Expr::Null(NullSpelling::Unit), span)
         }
         AnyExpr::Tuple(id) => {
             let elements = v
@@ -901,7 +902,7 @@ fn path_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<PathExpr>) -> ExprId
         match segments[0].0.as_str() {
             "true" => return ctx.alloc_expr(Expr::Literal(Literal::Bool(true)), span),
             "false" => return ctx.alloc_expr(Expr::Literal(Literal::Bool(false)), span),
-            "null" => return ctx.alloc_expr(Expr::Null, span),
+            "null" => return ctx.alloc_expr(Expr::Null(NullSpelling::Null), span),
             _ => {}
         }
     }
@@ -971,7 +972,7 @@ fn literal_token(
         TokenKind::Float => Expr::Literal(Literal::Float(num_lit::normalize_float_literal(text))),
         TokenKind::True => Expr::Literal(Literal::Bool(true)),
         TokenKind::False => Expr::Literal(Literal::Bool(false)),
-        TokenKind::Null => Expr::Null,
+        TokenKind::Null => Expr::Null(NullSpelling::Null),
         kind => unreachable!("a literal expression token is a literal, not {kind:?}"),
     }
 }
@@ -1757,9 +1758,10 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
         }
         AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id),
         // `()` is the unit value's pattern, another spelling of `null`.
-        AnyPattern::Tuple(id) if v.tree.list(v.node(id).elements).is_empty() => {
-            ctx.alloc_pattern(Pattern::Type(TypeExprKind::Null.at(span)), span)
-        }
+        AnyPattern::Tuple(id) if v.tree.list(v.node(id).elements).is_empty() => ctx.alloc_pattern(
+            Pattern::Type(TypeExprKind::Null(NullSpelling::Unit).at(span)),
+            span,
+        ),
         AnyPattern::Tuple(id) => {
             let elements: Vec<_> = v
                 .tree

@@ -447,8 +447,6 @@ dependencies = [
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler_diagnostics",
- "baml_parser",
- "baml_syntax",
  "baml_type",
  "baml_type_runtime",
  "borsh",

@@ -21,7 +21,6 @@ use crate::{
     },
     lower::{function_generic_frame, function_signature, lower_ctx_for_file},
     render::Spell,
-    type_source::TypeSources,
 };
 
 /// Checked invocation plan shared by diagnostics and executable lowering.
@@ -108,7 +107,6 @@ fn checked_declaration<'db>(
         severity: DiagnosticSeverity::Error,
         primary: DiagnosticLocation::Span(span),
         related: Vec::new(),
-        sources: TypeSources::default(),
     };
     let target_body = baml_compiler2_hir::body::function_body(db, function);
     let baml_compiler2_hir::body::FunctionBody::Expr(target_body) = target_body.as_ref() else {
@@ -263,7 +261,7 @@ fn checked_declaration<'db>(
         context.result.type_of_expr.insert(effect, throws);
         default_effect = Some(effect);
     }
-    context.check_inferred(call, result.clone(), &expected, None);
+    context.check_inferred(call, result.clone(), &expected);
     context.result.type_of_expr.insert(call, result);
     let result = context.finish(Some(&body));
     let default_only_throws = matches!(result.type_of_expr.get(&callee), Some(baml_type::Ty::Function { throws, .. }) if **throws == baml_type::Ty::Never)

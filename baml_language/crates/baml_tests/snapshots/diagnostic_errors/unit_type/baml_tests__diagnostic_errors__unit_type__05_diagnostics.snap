@@ -562,7 +562,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[spelling.baml:61:21]
  61 │     let xs: ()[] = [1];
     ·                     ┬
-    ·                     ╰── expected `null`, found `1`
+    ·                     ╰── expected `()`, found `1`
     ╰────
 
   [type] E0001
@@ -571,7 +571,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[spelling.baml:63:21]
  63 │     let s: string = inferred;
     ·                     ────┬───
-    ·                         ╰── expected `string`, found `null`
+    ·                         ╰── expected `string`, found `()`
     ╰────
 
   [type] E0001
@@ -580,7 +580,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[spelling.baml:64:21]
  64 │     generic<()>((), 5);
     ·                     ┬
-    ·                     ╰── expected `null`, found `5`
+    ·                     ╰── expected `()`, found `5`
     ╰────
 
   [type] E0001
@@ -590,7 +590,7 @@ source: crates/baml_tests/src/generated_tests.rs
  65 │ ╭─▶     if (x is ()) {
  66 │ │           x
  67 │ ├─▶     } else {
-    · ╰──── expected `int`, found `null`
+    · ╰──── expected `int`, found `()`
     ╰────
 
   [type] E0001
@@ -600,7 +600,7 @@ source: crates/baml_tests/src/generated_tests.rs
  73 │ ╭─▶ function function_type(f: () -> ()) -> int {
  74 │ │       f
  75 │ ├─▶ }
-    · ╰──── expected `int`, found `() -> null throws callback`
+    · ╰──── expected `int`, found `() -> () throws callback`
     ╰────
 
   [type] E0001
@@ -611,7 +611,7 @@ source: crates/baml_tests/src/generated_tests.rs
  79 │ │       elsewhere(1);
  80 │ │       elsewhere(())
  81 │ ├─▶ }
-    · ╰──── expected `int`, found `null`
+    · ╰──── expected `int`, found `()`
     ╰────
 
   [type] E0001
@@ -620,7 +620,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[spelling.baml:79:15]
  79 │     elsewhere(1);
     ·               ┬
-    ·               ╰── expected `null`, found `1`
+    ·               ╰── expected `()`, found `1`
     ╰────
 
   [type] E0001

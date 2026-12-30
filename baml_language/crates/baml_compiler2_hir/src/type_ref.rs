@@ -19,6 +19,7 @@
 use std::ops::Index;
 
 use baml_base::{Literal, Name, Path};
+use baml_type::NullSpelling;
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -56,7 +57,8 @@ pub enum TypeRefKind {
     Float,
     String,
     Bool,
-    Null,
+    /// `null`, `()` or `void`.
+    Null(NullSpelling),
     Never,
     /// `Uint8Array` (binary data).
     Uint8Array,
@@ -131,6 +133,60 @@ impl TypeRefStore {
 
     pub fn iter(&self) -> impl Iterator<Item = (TypeRefId, &TypeRef)> {
         self.types.iter()
+    }
+
+    /// Whether `id` or a reference inside it is written in a spelling other
+    /// than its type's canonical one: `()`, `void` or `T?`.
+    pub fn has_alternate_spelling(&self, id: TypeRefId) -> bool {
+        let any = |ids: &[TypeRefId]| ids.iter().any(|id| self.has_alternate_spelling(*id));
+        match &self[id].kind {
+            TypeRefKind::Null(spelling) => *spelling != NullSpelling::Null,
+            TypeRefKind::Optional { .. } => true,
+            TypeRefKind::List { inner } => self.has_alternate_spelling(*inner),
+            TypeRefKind::Map { key, value } => any(&[*key, *value]),
+            TypeRefKind::Union { variants } => any(variants),
+            TypeRefKind::Tuple { elements } => any(elements),
+            TypeRefKind::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                params
+                    .iter()
+                    .any(|param| self.has_alternate_spelling(param.ty))
+                    || self.has_alternate_spelling(*ret)
+                    || throws.is_some_and(|throws| self.has_alternate_spelling(throws))
+            }
+            TypeRefKind::Path {
+                generic_args,
+                associated_type_bindings,
+                ..
+            } => {
+                any(generic_args)
+                    || associated_type_bindings
+                        .iter()
+                        .any(|binding| self.has_alternate_spelling(binding.ty))
+            }
+            TypeRefKind::AssociatedTypeProjection {
+                base, interface, ..
+            } => {
+                self.has_alternate_spelling(*base)
+                    || interface.is_some_and(|interface| self.has_alternate_spelling(interface))
+            }
+            TypeRefKind::Int
+            | TypeRefKind::Bigint
+            | TypeRefKind::Float
+            | TypeRefKind::String
+            | TypeRefKind::Bool
+            | TypeRefKind::Never
+            | TypeRefKind::Uint8Array
+            | TypeRefKind::Literal { .. }
+            | TypeRefKind::Unknown
+            | TypeRefKind::Type
+            | TypeRefKind::Error
+            | TypeRefKind::Missing
+            | TypeRefKind::Infer => false,
+        }
     }
 
     #[cfg(test)]
@@ -234,7 +290,7 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
             TypeRefKind::Float => write!(f, "float"),
             TypeRefKind::String => write!(f, "string"),
             TypeRefKind::Bool => write!(f, "bool"),
-            TypeRefKind::Null => write!(f, "null"),
+            TypeRefKind::Null(_) => write!(f, "null"),
             TypeRefKind::Never => write!(f, "never"),
             TypeRefKind::Uint8Array => write!(f, "uint8array"),
             TypeRefKind::Optional { inner } => {
@@ -409,7 +465,7 @@ impl TypeRefBuilder {
             TypeExprKind::Float => TypeRefKind::Float,
             TypeExprKind::String => TypeRefKind::String,
             TypeExprKind::Bool => TypeRefKind::Bool,
-            TypeExprKind::Null => TypeRefKind::Null,
+            TypeExprKind::Null(spelling) => TypeRefKind::Null(*spelling),
             TypeExprKind::Never => TypeRefKind::Never,
             TypeExprKind::Uint8Array => TypeRefKind::Uint8Array,
             TypeExprKind::Optional { inner, .. } => TypeRefKind::Optional {
@@ -620,7 +676,7 @@ mod tests {
             TypeExprKind::Union {
                 variants: vec![
                     prim(TypeExprKind::Int),
-                    func(vec![], prim(TypeExprKind::Null), None),
+                    func(vec![], prim(TypeExprKind::Null(NullSpelling::Null)), None),
                 ],
             }
             .at(sp),
@@ -642,7 +698,11 @@ mod tests {
                 Some(Box::new(path("MyError"))),
             ),
             // `() -> (() -> null)` — a function return parenthesizes a function.
-            func(vec![], func(vec![], prim(TypeExprKind::Null), None), None),
+            func(
+                vec![],
+                func(vec![], prim(TypeExprKind::Null(NullSpelling::Null)), None),
+                None,
+            ),
             // `T.Item` and `(T as Iterator).Item`.
             TypeExprKind::AssociatedTypeProjection {
                 base: Box::new(path("T")),

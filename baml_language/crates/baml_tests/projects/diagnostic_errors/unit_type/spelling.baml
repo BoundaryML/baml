@@ -1,5 +1,5 @@
-// A mismatch writes each type the way its source does: `()`, `void` and
-// `null` are one type, as are `int?` and `int | null`.
+// A type keeps how it was spelled: `()`, `void` and `null` are one type, as
+// are `int?` and `int | null`, and a mismatch shows each as written.
 function takes_unit(x: ()) -> () {
     x
 }
@@ -56,8 +56,8 @@ function lambda() -> int {
     0
 }
 
-// Derived, inferred and narrowed types are written nowhere: canonical.
-function no_source(x: int | ()) -> int {
+// A spelling follows the type through elements, bindings and generics.
+function carried(x: int | ()) -> int {
     let xs: ()[] = [1];
     let inferred = ();
     let s: string = inferred;
@@ -69,18 +69,18 @@ function no_source(x: int | ()) -> int {
     }
 }
 
-// A function type may leave out the `throws` a mismatch is about: canonical.
+// Spellings inside a function type, beside the `throws` its source elides.
 function function_type(f: () -> ()) -> int {
     f
 }
 
-// Written in another file, whose names need not resolve here: canonical.
+// Declared in another file.
 function other_file() -> int {
     elsewhere(1);
     elsewhere(())
 }
 
-// The interpolation's own `null` check is synthesized, not written.
+// The interpolation's own `null` check is synthesized: nothing spelled it.
 function interpolated(a: bool) -> string {
     `${ if (a) { "one" } }`
 }

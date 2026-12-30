@@ -166,7 +166,7 @@ pub(crate) mod support {
                 Literal::Float(f) => f.clone(),
                 Literal::Bool(b) => b.to_string(),
             },
-            Expr::Null => "null".into(),
+            Expr::Null(_) => "null".into(),
             Expr::SiteToken(site) => site.as_str().into(),
             Expr::Path(segments) => segments
                 .iter()
@@ -1300,7 +1300,6 @@ pub(crate) mod support {
                             range,
                             severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                             related: Vec::new(),
-                            spellings: baml_compiler2_hir_ty::type_source::Spellings::default(),
                         });
                     }
                 }
@@ -1388,7 +1387,7 @@ pub(crate) mod support {
                 baml_compiler2_ast::TypeExprKind::Float => "float".into(),
                 baml_compiler2_ast::TypeExprKind::String => "string".into(),
                 baml_compiler2_ast::TypeExprKind::Bool => "bool".into(),
-                baml_compiler2_ast::TypeExprKind::Null => "null".into(),
+                baml_compiler2_ast::TypeExprKind::Null(_) => "null".into(),
                 baml_compiler2_ast::TypeExprKind::Never => "never".into(),
                 baml_compiler2_ast::TypeExprKind::Uint8Array => "uint8array".into(),
                 baml_compiler2_ast::TypeExprKind::Optional { inner, .. } => {
@@ -1538,7 +1537,7 @@ pub(crate) mod support {
                 K::Float => "float".into(),
                 K::String => "string".into(),
                 K::Bool => "bool".into(),
-                K::Null => "null".into(),
+                K::Null(_) => "null".into(),
                 K::Never => "never".into(),
                 K::Uint8Array => "uint8array".into(),
                 K::Optional { inner } => {
@@ -1756,7 +1755,7 @@ pub(crate) mod support {
                     Literal::Float(f) => f.clone(),
                     Literal::Bool(b) => b.to_string(),
                 },
-                Expr::Null => "null".into(),
+                Expr::Null(_) => "null".into(),
                 Expr::SiteToken(site) => site.as_str().into(),
                 Expr::Path(segments) => segments
                     .iter()

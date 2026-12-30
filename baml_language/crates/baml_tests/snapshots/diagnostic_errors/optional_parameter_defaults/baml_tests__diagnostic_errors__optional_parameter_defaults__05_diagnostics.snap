@@ -98,5 +98,5 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unsupported_contexts.baml:26:23]
  26 │   let f: NamedLimit = Filtered
     ·                       ────┬───
-    ·                           ╰── expected `NamedLimit`, found `(query: string, filter?: string | null) -> int throws never`
+    ·                           ╰── expected `NamedLimit`, found `(query: string, filter?: string?) -> int throws never`
     ╰────

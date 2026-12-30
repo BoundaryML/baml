@@ -40,7 +40,7 @@ impl ExprBody {
             Expr::Literal(_)
             | Expr::SiteToken(_)
             | Expr::ByteStringLiteral(_)
-            | Expr::Null
+            | Expr::Null(_)
             | Expr::Path(_)
             | Expr::QualifiedPath { .. }
             | Expr::Lambda(_)

@@ -724,7 +724,7 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         TypeExprKind::Float => BamlType::Float,
         TypeExprKind::String => BamlType::String,
         TypeExprKind::Bool => BamlType::Bool,
-        TypeExprKind::Null => BamlType::Null,
+        TypeExprKind::Null(_) => BamlType::Null,
         TypeExprKind::Never => BamlType::Null,
 
         TypeExprKind::Uint8Array => BamlType::Uint8Array,
@@ -765,7 +765,7 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         TypeExprKind::Union { variants, .. } => {
             let non_null: Vec<_> = variants
                 .iter()
-                .filter(|v| !matches!(v.kind, TypeExprKind::Null))
+                .filter(|v| !matches!(v.kind, TypeExprKind::Null(_)))
                 .collect();
             if non_null.len() == 1 && non_null.len() < variants.len() {
                 BamlType::Optional(Box::new(type_expr_to_baml_type(non_null[0], generics)))

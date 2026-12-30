@@ -4,6 +4,7 @@
 //! Types carry no attributes (BEP-075); `@` attributes belong to declarations.
 
 use baml_base::Name;
+use baml_type::NullSpelling;
 use text_size::TextRange;
 
 use crate::{
@@ -47,13 +48,14 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                 P::Float => TypeExprKind::Float,
                 P::String => TypeExprKind::String,
                 P::Bool => TypeExprKind::Bool,
-                P::Null => TypeExprKind::Null,
+                P::Null => TypeExprKind::Null(NullSpelling::Null),
                 P::Uint8Array => TypeExprKind::Uint8Array,
             },
             AliasTarget::Never => TypeExprKind::Never,
             // `void` is the unit type's second spelling: it denotes `null` in
-            // every position, so it lowers to the very same node.
-            AliasTarget::Void => TypeExprKind::Null,
+            // every position, so it lowers to the same node, keeping only
+            // which spelling was written.
+            AliasTarget::Void => TypeExprKind::Null(NullSpelling::Void),
             AliasTarget::Unknown => TypeExprKind::Unknown,
             AliasTarget::Type => TypeExprKind::Type,
             AliasTarget::Map => {

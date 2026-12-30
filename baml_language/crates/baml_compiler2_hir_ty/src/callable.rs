@@ -421,18 +421,38 @@ pub fn instantiate_callable_signature<'db>(
     let signature = callable_signature(db, callable);
     let substitute =
         |ty: &baml_type::Ty| crate::lower::substitute_params(&Ty::from_plain(ty), instantiation);
+    // An exported row keeps types, not how its source spelled them.
+    let spelling = match callable {
+        DeclRef::Source(function) => Some(crate::lower::signature_spelling(db, function)),
+        DeclRef::External(_) => None,
+    };
     let params: Box<[InferFunctionParamTy]> = signature
         .params
         .iter()
-        .map(|param| InferFunctionParamTy {
+        .enumerate()
+        .map(|(index, param)| InferFunctionParamTy {
             name: param.name.clone(),
-            ty: substitute(&param.ty),
+            ty: spelling.map_or_else(
+                || substitute(&param.ty),
+                |spelling| {
+                    crate::lower::substitute_params(
+                        &spelling.param(index, &param.ty),
+                        instantiation,
+                    )
+                },
+            ),
             mode: param.mode,
         })
         .collect();
+    let ret = spelling.map_or_else(
+        || substitute(&signature.return_type),
+        |spelling| {
+            crate::lower::substitute_params(&spelling.ret(&signature.return_type), instantiation)
+        },
+    );
     Ty::intern(InferTy::Function {
         params,
-        ret: substitute(&signature.return_type),
+        ret,
         throws: substitute(callable_throws_of(db, callable)),
     })
 }

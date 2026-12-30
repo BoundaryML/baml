@@ -720,6 +720,10 @@ impl<N: Clone> LoweringTy<N> {
         matches!(self, LoweringTy::Union(..) | LoweringTy::Function { .. })
     }
 
+    fn is_function(&self) -> bool {
+        matches!(self, LoweringTy::Function { .. })
+    }
+
     fn needs_function_result_parens(&self) -> bool {
         matches!(self, LoweringTy::Function { .. })
     }
@@ -740,6 +744,28 @@ impl<N: Clone + HeadDisplay> LoweringTy<N> {
         } else {
             write!(f, "{self}")
         }
+    }
+}
+
+/// How source writes the unit type or its value. The three are one type; the
+/// spelling is kept for messages only ([`interned::Spelling`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum NullSpelling {
+    #[default]
+    Null,
+    /// `()`
+    Unit,
+    /// `void`; a type only.
+    Void,
+}
+
+impl fmt::Display for NullSpelling {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NullSpelling::Null => "null",
+            NullSpelling::Unit => "()",
+            NullSpelling::Void => "void",
+        })
     }
 }
 
@@ -829,6 +855,135 @@ impl Ty<TypeName> {
     }
 }
 
+/// The one structural renderer's body, over a tree whose children render
+/// themselves. The plain tree and the interned one (whose nodes may carry a
+/// spelling) expand the same arms, so a type's structure is described once.
+macro_rules! render_structure {
+    ($kind:expr, $tree:ident, $s:ident, { $($extra:tt)* }) => {
+        match $kind {
+            $tree::Class(qn, type_args) | $tree::GenericTypeAlias(qn, type_args) => {
+                let mut out = $s.qtn(qn);
+                if !type_args.is_empty() {
+                    let args: Vec<_> = type_args.iter().map(|a| a.render_with($s)).collect();
+                    out.push('<');
+                    out.push_str(&args.join(", "));
+                    out.push('>');
+                }
+                out
+            }
+            $tree::Interface(qn, type_args, associated_bindings) => {
+                let mut out = $s.qtn(qn);
+                if !type_args.is_empty() || !associated_bindings.is_empty() {
+                    let mut args: Vec<_> = type_args.iter().map(|a| a.render_with($s)).collect();
+                    args.extend(
+                        associated_bindings
+                            .iter()
+                            .map(|(name, ty)| format!("{name} = {}", ty.render_with($s))),
+                    );
+                    out.push('<');
+                    out.push_str(&args.join(", "));
+                    out.push('>');
+                }
+                out
+            }
+            $tree::Enum(qn) | $tree::TypeAlias(qn) => $s.qtn(qn),
+            $tree::EnumVariant(qn, v) => format!("{}.{v}", $s.qtn(qn)),
+            $tree::Int => $crate::PrimitiveType::Int.to_string(),
+            $tree::Bigint => $crate::PrimitiveType::Bigint.to_string(),
+            $tree::Float => $crate::PrimitiveType::Float.to_string(),
+            $tree::String => $crate::PrimitiveType::String.to_string(),
+            $tree::Bool => $crate::PrimitiveType::Bool.to_string(),
+            $tree::Null => $crate::PrimitiveType::Null.to_string(),
+            $tree::Uint8Array => $crate::PrimitiveType::Uint8Array.to_string(),
+            $tree::List(inner) => format!("{}[]", inner.render_as_postfix_base($s)),
+            $tree::Map {
+                key: k, value: v, ..
+            } => format!("map<{}, {}>", k.render_with($s), v.render_with($s)),
+            $tree::Union(members) => {
+                // A nullable type is a union and renders as `T | null`; `T?` is a
+                // spelling, which the interned tree renders before it gets here.
+                // Function members are parenthesized so a nullable callback reads
+                // as `((..) -> ..) | null`, not a function with `throws .. | null`.
+                members
+                    .iter()
+                    .map(|m| {
+                        let rendered = m.render_with($s);
+                        if m.is_function() {
+                            format!("({rendered})")
+                        } else {
+                            rendered
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            }
+            $tree::Tuple(elements) => {
+                let parts: Vec<_> = elements.iter().map(|e| e.render_with($s)).collect();
+                $crate::render_tuple(&parts)
+            }
+            $tree::Literal(lit, _freshness) => lit.to_string(),
+            $tree::Function {
+                params,
+                ret,
+                throws,
+                ..
+            } => {
+                let ps: Vec<String> = params
+                    .iter()
+                    .map(|param| {
+                        let ty = param.ty.render_with($s);
+                        match (&param.name, param.mode) {
+                            (Some(name), $crate::FunctionParamMode::Optional) => format!("{name}?: {ty}"),
+                            (Some(name), $crate::FunctionParamMode::Required) => format!("{name}: {ty}"),
+                            (None, _) => ty,
+                        }
+                    })
+                    .collect();
+                format!(
+                    "({}) -> {} throws {}",
+                    ps.join(", "),
+                    ret.render_as_function_result($s),
+                    throws.render_with($s),
+                )
+            }
+            $tree::TypeVar(param) => $s.type_var(param.name()),
+            $tree::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+                ..
+            } => {
+                format!(
+                    "({} as {}).{}",
+                    base.render_with($s),
+                    interface.to_ty().render_with($s),
+                    member
+                )
+            }
+            $tree::Never => "never".to_string(),
+            $tree::Unknown => "unknown".to_string(),
+
+            $tree::Type => "reflect.Type".to_string(),
+            // Opaque leaf types render as their fixed qualified names; these
+            // strings feed canonical dumps and must stay byte-identical.
+            $tree::Resource => "ai.Resource".to_string(),
+            $tree::PromptAst => "ai.Prompt".to_string(),
+            $tree::Error => "!error".to_string(),
+            $($extra)*
+            // Like the opaque leaves above: the WRITABLE spelling. Bare
+            // `Future` resolves nowhere — the class lives in `baml.future`.
+            $tree::Future(value, error) => {
+                format!(
+                    "baml.future.Future<{}, {}>",
+                    value.render_with($s),
+                    error.render_with($s)
+                )
+            }
+        }
+    };
+}
+pub(crate) use render_structure;
+
 impl<N: Clone> LoweringTy<N> {
     /// Render with parentheses if needed for postfix (`[]`/`?`) context.
     fn render_as_postfix_base(&self, s: &dyn TyRenderStrategy<N>) -> String {
@@ -855,127 +1010,10 @@ impl<N: Clone> LoweringTy<N> {
     /// rendering — canonical dumps, user-facing diagnostics, LSP hover —
     /// funnels through here so the structure is described in exactly one place.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        match self {
-            LoweringTy::Class(qn, type_args) | LoweringTy::GenericTypeAlias(qn, type_args) => {
-                let mut out = s.qtn(qn);
-                if !type_args.is_empty() {
-                    let args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
-                    out.push('<');
-                    out.push_str(&args.join(", "));
-                    out.push('>');
-                }
-                out
-            }
-            LoweringTy::Interface(qn, type_args, associated_bindings) => {
-                let mut out = s.qtn(qn);
-                if !type_args.is_empty() || !associated_bindings.is_empty() {
-                    let mut args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
-                    args.extend(
-                        associated_bindings
-                            .iter()
-                            .map(|(name, ty)| format!("{name} = {}", ty.render_with(s))),
-                    );
-                    out.push('<');
-                    out.push_str(&args.join(", "));
-                    out.push('>');
-                }
-                out
-            }
-            LoweringTy::Enum(qn) | LoweringTy::TypeAlias(qn) => s.qtn(qn),
-            LoweringTy::EnumVariant(qn, v) => format!("{}.{v}", s.qtn(qn)),
-            LoweringTy::Int => PrimitiveType::Int.to_string(),
-            LoweringTy::Bigint => PrimitiveType::Bigint.to_string(),
-            LoweringTy::Float => PrimitiveType::Float.to_string(),
-            LoweringTy::String => PrimitiveType::String.to_string(),
-            LoweringTy::Bool => PrimitiveType::Bool.to_string(),
-            LoweringTy::Null => PrimitiveType::Null.to_string(),
-            LoweringTy::Uint8Array => PrimitiveType::Uint8Array.to_string(),
-            LoweringTy::List(inner) => format!("{}[]", inner.render_as_postfix_base(s)),
-            LoweringTy::Map {
-                key: k, value: v, ..
-            } => format!("map<{}, {}>", k.render_with(s), v.render_with(s)),
-            LoweringTy::Union(members) => {
-                // `?` is sugar that exists only in source/lowering; after that a
-                // nullable type is a plain union and renders as `T | null`.
-                // Function members are parenthesized so a nullable callback reads
-                // as `((..) -> ..) | null`, not a function with `throws .. | null`.
-                members
-                    .iter()
-                    .map(|m| {
-                        let rendered = m.render_with(s);
-                        if matches!(m, LoweringTy::Function { .. }) {
-                            format!("({rendered})")
-                        } else {
-                            rendered
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            }
-            LoweringTy::Tuple(elements) => {
-                let parts: Vec<_> = elements.iter().map(|e| e.render_with(s)).collect();
-                render_tuple(&parts)
-            }
-            LoweringTy::Literal(lit, _freshness) => lit.to_string(),
-            LoweringTy::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                let ps: Vec<String> = params
-                    .iter()
-                    .map(|param| {
-                        let ty = param.ty.render_with(s);
-                        match (&param.name, param.mode) {
-                            (Some(name), FunctionParamMode::Optional) => format!("{name}?: {ty}"),
-                            (Some(name), FunctionParamMode::Required) => format!("{name}: {ty}"),
-                            (None, _) => ty,
-                        }
-                    })
-                    .collect();
-                format!(
-                    "({}) -> {} throws {}",
-                    ps.join(", "),
-                    ret.render_as_function_result(s),
-                    throws.render_with(s),
-                )
-            }
-            LoweringTy::TypeVar(param) => s.type_var(param.name()),
-            LoweringTy::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-                ..
-            } => {
-                format!(
-                    "({} as {}).{}",
-                    base.render_with(s),
-                    interface.to_ty().render_with(s),
-                    member
-                )
-            }
-            LoweringTy::Never => "never".to_string(),
-            LoweringTy::Unknown => "unknown".to_string(),
-
-            LoweringTy::Type => "reflect.Type".to_string(),
-            // Opaque leaf types render as their fixed qualified names; these
-            // strings feed canonical dumps and must stay byte-identical.
-            LoweringTy::Resource => "ai.Resource".to_string(),
-            LoweringTy::PromptAst => "ai.Prompt".to_string(),
-            LoweringTy::Error => "!error".to_string(),
+        render_structure!(self, LoweringTy, s, {
             // The written inference hole renders as written.
             LoweringTy::Infer => "_".to_string(),
-            // Like the opaque leaves above: the WRITABLE spelling. Bare
-            // `Future` resolves nowhere — the class lives in `baml.future`.
-            LoweringTy::Future(value, error) => {
-                format!(
-                    "baml.future.Future<{}, {}>",
-                    value.render_with(s),
-                    error.render_with(s)
-                )
-            }
-        }
+        })
     }
 }
 

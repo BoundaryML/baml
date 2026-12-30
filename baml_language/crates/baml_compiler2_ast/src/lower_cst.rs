@@ -3,6 +3,7 @@
 //! The tree readers live in `lower_tree`.
 
 use baml_base::{Name, Path, compiler_path};
+use baml_type::NullSpelling;
 use text_size::TextRange;
 
 use crate::{
@@ -168,7 +169,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     }
 
     // Block expression containing all registration calls, with a null tail
-    let null_expr = ctx.alloc_expr(Expr::Null, span);
+    let null_expr = ctx.alloc_expr(Expr::Null(NullSpelling::Null), span);
     let block_expr = ctx.alloc_expr(
         Expr::Block {
             stmts: stmt_ids,
@@ -201,7 +202,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         defaults: FunctionDefaults::empty(),
         // Unit, like the `null` tail above: a synthesized signature is a
         // complete one (a missing return type is a parse error's recovery).
-        return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
+        return_type: Some(crate::ast::TypeExprKind::Null(NullSpelling::Null).at(span)),
         throws: None,
         body: Some(FunctionBodyDef::Expr(body, source_map)),
         metadata: crate::ast::FunctionMetadata::language_internal(
@@ -358,7 +359,7 @@ fn synthesize_register_call<R: TestRegistration>(
         kind: LambdaKind::Anonymous,
         params,
         defaults: FunctionDefaults::empty(),
-        return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
+        return_type: Some(crate::ast::TypeExprKind::Null(NullSpelling::Null).at(span)),
         throws: None,
         body: Some(lambda_body),
         span,

@@ -1908,8 +1908,8 @@ fn check_head_args(
                 });
             } else if !normalized_arg_implements_bound(facts, &arg, &bound) {
                 errors.push(TirTypeError::TypeMismatch {
-                    expected: bound.to_ty(),
-                    got: actual.clone(),
+                    expected: (&bound.to_ty()).into(),
+                    got: actual.into(),
                 });
             }
         }

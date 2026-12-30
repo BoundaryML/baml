@@ -243,14 +243,14 @@ fn elaborate_callback_param_root(
         TypeExprKind::Union { variants }
             if variants
                 .iter()
-                .filter(|variant| !matches!(variant.kind, TypeExprKind::Null))
+                .filter(|variant| !matches!(variant.kind, TypeExprKind::Null(_)))
                 .count()
                 == 1 =>
         {
             let variants = variants
                 .into_iter()
                 .map(|variant| match variant.kind {
-                    TypeExprKind::Null => variant,
+                    TypeExprKind::Null(_) => variant,
                     _ => elaborate_callback_param_root(variant, omitted_throws),
                 })
                 .collect();

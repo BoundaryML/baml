@@ -15,7 +15,7 @@ function user.f(x: int | null) -> int throws never {
         return x : int
       }
   }
-  !! 56..64: type mismatch: expected int | null, got "string"
+  !! 56..64: type mismatch: expected int?, got "string"
 }
 block user.f {
 }

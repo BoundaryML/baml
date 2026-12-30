@@ -10,12 +10,9 @@ use super::{
     flow::LoopVerdicts,
     truthy::{Truthiness, truthiness},
 };
-use crate::{
-    diagnostics::{
-        DiagnosticLocation, DiagnosticSeverity, RelatedLocation, RelatedNote, TirDiagnostic,
-        TirTypeError,
-    },
-    type_source::TypeSources,
+use crate::diagnostics::{
+    DiagnosticLocation, DiagnosticSeverity, RelatedLocation, RelatedNote, TirDiagnostic,
+    TirTypeError,
 };
 
 pub(super) fn add_diagnostics<'db>(
@@ -99,7 +96,6 @@ pub(super) fn add_diagnostics<'db>(
                                 .never_ending_loop_note(stmts[index])
                                 .into_iter()
                                 .collect(),
-                            sources: TypeSources::default(),
                         });
                     }
                 }
@@ -208,7 +204,6 @@ impl<'db> Reachability<'_, 'db> {
             severity: DiagnosticSeverity::Warning,
             primary: DiagnosticLocation::Expr(condition),
             related: note.into_iter().collect(),
-            sources: TypeSources::default(),
         });
     }
 

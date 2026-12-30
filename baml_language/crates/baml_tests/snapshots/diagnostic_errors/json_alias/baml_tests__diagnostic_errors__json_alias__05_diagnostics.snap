@@ -9,5 +9,5 @@ source: crates/baml_tests/src/generated_tests.rs
  4 │ ╭─▶ function BadAssign(j: json) -> int {
  5 │ │     j
  6 │ ├─▶ }
-   · ╰──── expected `int`, found `json`
+   · ╰──── expected `int`, found `baml.json.json`
    ╰────

@@ -30,7 +30,7 @@ use baml_compiler2_hir::{
 use baml_type::{
     DeclName, Freshness, LoweringFunctionParamTy, LoweringInterface, LoweringTy, Name, ParamTy,
     compiler_aliases::{self, AliasTarget},
-    interned::{InferTy, Ty, TyVocabulary},
+    interned::{ClosedTy, InferFunctionParamTy, InferTy, SpelledTy, Ty, TyVocabulary},
 };
 use rustc_hash::FxHashMap;
 
@@ -509,7 +509,7 @@ impl<'db> LowerCtx<'db> {
             TypeRefKind::Float => LoweringTy::float(),
             TypeRefKind::String => LoweringTy::string(),
             TypeRefKind::Bool => LoweringTy::bool(),
-            TypeRefKind::Null => LoweringTy::null(),
+            TypeRefKind::Null(_) => LoweringTy::null(),
             TypeRefKind::Never => LoweringTy::never(),
             TypeRefKind::Uint8Array => LoweringTy::Uint8Array,
             TypeRefKind::Unknown => LoweringTy::Unknown,
@@ -2255,6 +2255,188 @@ pub struct SignatureParam {
     pub name: Name,
     pub ty: baml_type::Ty,
     pub has_default: bool,
+}
+
+/// `ty`, which `id` lowered to, with the spellings `id` was written with
+/// ([`baml_type::interned::Spelling`]).
+///
+/// A walk of the two trees side by side. A written node whose lowered form has
+/// another shape (an expanded alias, a reduced projection) has nothing to
+/// attach a spelling to and keeps its canonical one. The result is always the
+/// same type as `ty`.
+pub fn respell(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
+    let spelled = respell_node(store, id, ty);
+    debug_assert!(spelled == *ty, "a spelling never changes the type");
+    spelled
+}
+
+fn respell_node(store: &TypeRefStore, id: TypeRefId, ty: &Ty) -> Ty {
+    use baml_type::interned::Spelling;
+
+    let all = |ids: &[TypeRefId], tys: &[Ty]| -> Box<[Ty]> {
+        ids.iter()
+            .zip(tys)
+            .map(|(id, ty)| respell_node(store, *id, ty))
+            .collect()
+    };
+    let kind = match (&store[id].kind, ty.kind()) {
+        (TypeRefKind::Null(spelling), InferTy::Null) => return Ty::null_spelled(*spelling),
+        (TypeRefKind::Optional { inner }, InferTy::Union(members)) => {
+            // `T?` appends `null` to `T`'s members, unless `T` had one.
+            let Some((null, rest)) = members.split_last() else {
+                return ty.clone();
+            };
+            if !matches!(null.kind(), InferTy::Null) {
+                return ty.clone();
+            }
+            let mut members: Vec<Ty> = match rest {
+                [only] => vec![respell_node(store, *inner, only)],
+                several => {
+                    let inner = respell_node(store, *inner, &Ty::union(several.iter().cloned()));
+                    match inner.kind() {
+                        InferTy::Union(members) => members.to_vec(),
+                        _ => return ty.clone(),
+                    }
+                }
+            };
+            members.push(null.clone());
+            return Ty::union(members).spelled(Spelling::Optional);
+        }
+        (TypeRefKind::List { inner }, InferTy::List(element)) => {
+            InferTy::List(respell_node(store, *inner, element))
+        }
+        (TypeRefKind::Map { key, value }, InferTy::Map { key: k, value: v }) => InferTy::Map {
+            key: respell_node(store, *key, k),
+            value: respell_node(store, *value, v),
+        },
+        (TypeRefKind::Union { variants }, InferTy::Union(members))
+            if variants.len() == members.len() =>
+        {
+            InferTy::Union(all(variants, members))
+        }
+        (TypeRefKind::Tuple { elements }, InferTy::Tuple(tys)) if elements.len() == tys.len() => {
+            InferTy::Tuple(all(elements, tys))
+        }
+        (
+            TypeRefKind::Function {
+                params,
+                ret,
+                throws,
+            },
+            InferTy::Function {
+                params: param_tys,
+                ret: ret_ty,
+                throws: throws_ty,
+            },
+        ) if params.len() == param_tys.len() => InferTy::Function {
+            params: params
+                .iter()
+                .zip(param_tys)
+                .map(|(written, param)| InferFunctionParamTy {
+                    name: param.name.clone(),
+                    ty: respell_node(store, written.ty, &param.ty),
+                    mode: param.mode,
+                })
+                .collect(),
+            ret: respell_node(store, *ret, ret_ty),
+            throws: throws.map_or_else(
+                || throws_ty.clone(),
+                |throws| respell_node(store, throws, throws_ty),
+            ),
+        },
+        (TypeRefKind::Path { generic_args, .. }, InferTy::Class(name, args))
+            if generic_args.len() == args.len() =>
+        {
+            InferTy::Class(name.clone(), all(generic_args, args))
+        }
+        (TypeRefKind::Path { generic_args, .. }, InferTy::GenericTypeAlias(name, args))
+            if generic_args.len() == args.len() =>
+        {
+            InferTy::GenericTypeAlias(name.clone(), all(generic_args, args))
+        }
+        (TypeRefKind::Path { generic_args, .. }, InferTy::Interface(name, args, pins))
+            if generic_args.len() == args.len() =>
+        {
+            InferTy::Interface(name.clone(), all(generic_args, args), pins.clone())
+        }
+        (TypeRefKind::Path { generic_args, .. }, InferTy::Future(value, error)) => {
+            match &**generic_args {
+                [v, e] => InferTy::Future(
+                    respell_node(store, *v, value),
+                    respell_node(store, *e, error),
+                ),
+                _ => return ty.clone(),
+            }
+        }
+        _ => return ty.clone(),
+    };
+    let respelled = Ty::intern(kind);
+    // An alias of the same shape as its reference (`type Pair<A> = Box<int>`)
+    // pairs with arguments it did not come from.
+    if respelled == *ty {
+        respelled
+    } else {
+        ty.clone()
+    }
+}
+
+/// How a function's own signature spells its types, where that differs from the
+/// canonical spelling; `None` elsewhere, and for the receiver, which is not a
+/// written type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureSpelling {
+    params: Vec<Option<SpelledTy>>,
+    ret: Option<SpelledTy>,
+}
+
+impl SignatureSpelling {
+    /// Parameter `index`'s type as written; `ty`, its semantic type, otherwise.
+    pub fn param(&self, index: usize, ty: &baml_type::Ty) -> Ty {
+        Self::or_canonical(self.params.get(index).and_then(Option::as_ref), ty)
+    }
+
+    /// The return type as written; `ty`, the semantic type, otherwise.
+    pub fn ret(&self, ty: &baml_type::Ty) -> Ty {
+        Self::or_canonical(self.ret.as_ref(), ty)
+    }
+
+    fn or_canonical(spelled: Option<&SpelledTy>, ty: &baml_type::Ty) -> Ty {
+        let canonical = Ty::from_plain(ty);
+        match spelled {
+            Some(spelled) if *spelled.as_ty() == canonical => spelled.as_ty().clone(),
+            _ => canonical,
+        }
+    }
+}
+
+/// [`SignatureSpelling`] for `function`. A query of its own because
+/// [`function_signature`] is semantic: an edit from `void` to `()` leaves that
+/// one equal, so nothing downstream of it alone would see the new spelling.
+#[salsa::tracked(returns(ref))]
+pub fn signature_spelling<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> SignatureSpelling {
+    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
+    let ctx = std::cell::OnceCell::new();
+    let spelled = |id: TypeRefId| {
+        if !data.type_refs.has_alternate_spelling(id) {
+            return None;
+        }
+        let ctx = ctx.get_or_init(|| signature_lower_ctx(db, function));
+        let ty = Ty::from_plain(&reject_holes(&ctx.lower_type_ref(&data.type_refs, id)));
+        ClosedTy::try_from(respell(&data.type_refs, id, &ty))
+            .ok()
+            .map(SpelledTy::from)
+    };
+    SignatureSpelling {
+        params: data
+            .params
+            .iter()
+            .map(|param| spelled(param.type_ref))
+            .collect(),
+        ret: data.return_type.and_then(spelled),
+    }
 }
 
 /// Ruling 4: `_` never infers in declaration signatures. Lowering emits the

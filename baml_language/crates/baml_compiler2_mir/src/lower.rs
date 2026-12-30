@@ -6939,7 +6939,7 @@ impl LoweringContext<'_, '_> {
                 },
                 _,
             )
-            | (_, AstExpr::Literal(_) | AstExpr::Null) => None,
+            | (_, AstExpr::Literal(_) | AstExpr::Null(_)) => None,
             _ => crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest),
         };
         let from = to.as_ref().map(|_| self.expr_ty(expr_id)).transpose()?;
@@ -7196,7 +7196,7 @@ impl LoweringContext<'_, '_> {
                 self.builder.assign(dest, Rvalue::Uint8Array(bytes));
             }
 
-            AstExpr::Null => {
+            AstExpr::Null(_) => {
                 self.assign_constant(dest, Constant::Null);
             }
 
@@ -16164,7 +16164,7 @@ impl LoweringContext<'_, '_> {
                         failure,
                     )?;
                 }
-                AstTypeExprKind::Null => self.emit_null_test(scrutinee, success, failure),
+                AstTypeExprKind::Null(_) => self.emit_null_test(scrutinee, success, failure),
                 AstTypeExprKind::Path { .. }
                     if matches!(self.tir_pat_type(pat_id)?, Tir2Ty::EnumVariant(_, _)) =>
                 {

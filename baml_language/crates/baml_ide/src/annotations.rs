@@ -415,7 +415,7 @@ fn should_suppress_type(ty: &Ty) -> bool {
 
 fn initializer_makes_type_obvious(body: &ExprBody, expr: ExprId) -> bool {
     match &body.exprs[expr] {
-        Expr::Object { .. } | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Null => true,
+        Expr::Object { .. } | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Null(_) => true,
         Expr::Unary { .. } => primitive_literal_kind(body, expr).is_some(),
         // A spread's element type is its operand's, which the literal does
         // not show: the hint stays.

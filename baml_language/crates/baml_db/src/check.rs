@@ -45,9 +45,9 @@ use baml_compiler_diagnostics::{
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
 use baml_compiler2_hir_ty::{
     diagnostics::{ScopedTypeEscapeKind, TirTypeError},
-    type_source::Spellings,
+    render::{Spell as _, Viewpoint},
 };
-use baml_type::Ty;
+use baml_type::{Ty, interned::SpelledTy};
 use text_size::TextRange;
 
 use crate::ProjectDatabase;
@@ -585,7 +585,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 range,
                 severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                 related: Vec::new(),
-                spellings: Spellings::default(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
@@ -606,7 +605,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                     related: Vec::new(),
-                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -652,7 +650,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                         range,
                         severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                         related: Vec::new(),
-                        spellings: Spellings::default(),
                     };
                     diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
                 }
@@ -688,7 +685,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity,
                     related: Vec::new(),
-                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -704,7 +700,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                     related: Vec::new(),
-                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -786,7 +781,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 range,
                 severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                 related: Vec::new(),
-                spellings: Spellings::default(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
@@ -801,7 +795,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     range,
                     severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                     related: Vec::new(),
-                    spellings: Spellings::default(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
@@ -833,7 +826,6 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 range,
                 severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
                 related: Vec::new(),
-                spellings: Spellings::default(),
             };
             diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
         }
@@ -1852,8 +1844,7 @@ fn tir_rendered_to_diagnostic_for_file(
     file: SourceFile,
     rendered: baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic,
 ) -> Diagnostic {
-    let message =
-        rich_source_aware_tir_type_error_message(db, file, &rendered.error, &rendered.spellings);
+    let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
 }
@@ -1982,15 +1973,16 @@ fn rich_source_aware_tir_type_error_message(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
     error: &TirTypeError,
-    spellings: &Spellings,
 ) -> DiagnosticText {
+    let vp = Viewpoint::for_file(db, file);
     let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
+    let spelled = |ty: &SpelledTy| ty.spell(&vp);
     match error {
         TirTypeError::TypeMismatch { expected, got } => DiagnosticText::new()
             .text("expected ")
-            .type_expr(spellings.expected_or(|| ty(expected)))
+            .type_expr(spelled(expected))
             .text(", found ")
-            .type_expr(spellings.found_or(|| ty(got))),
+            .type_expr(spelled(got)),
         TirTypeError::UnresolvedName { name, suggestions } => {
             let text = DiagnosticText::new()
                 .text("unresolved name: ")
@@ -2051,12 +2043,15 @@ fn rich_source_aware_tir_type_error_message(
         TirTypeError::ListPatternNeverMatches { scrutinee } => DiagnosticText::new()
             .text("a list pattern never matches a value of type ")
             .type_expr(ty(scrutinee)),
-        TirTypeError::UnitExpected { context, found } => {
-            let (before, after) =
-                context.around_found(&spellings.expected_or(|| "null".to_owned()));
+        TirTypeError::UnitExpected {
+            context,
+            expected,
+            found,
+        } => {
+            let (before, after) = context.around_found(&spelled(expected));
             DiagnosticText::new()
                 .text(before)
-                .type_expr(spellings.found_or(|| ty(found)))
+                .type_expr(spelled(found))
                 .text(after)
         }
         _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
@@ -2071,7 +2066,12 @@ fn source_aware_tir_type_error_message(
     let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
     match error {
         TirTypeError::TypeMismatch { expected, got } => {
-            format!("type mismatch: expected {}, got {}", ty(expected), ty(got))
+            let vp = Viewpoint::for_file(db, file);
+            format!(
+                "type mismatch: expected {}, got {}",
+                expected.spell(&vp),
+                got.spell(&vp)
+            )
         }
         TirTypeError::UnresolvedMember {
             base_type: Ty::Unknown,
@@ -2505,10 +2505,7 @@ mod tests {
     use std::path::Path;
 
     use baml_compiler_diagnostics::Severity;
-    use baml_compiler2_hir_ty::{
-        diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic},
-        type_source::Spellings,
-    };
+    use baml_compiler2_hir_ty::diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic};
     use text_size::{TextRange, TextSize};
 
     use super::*;
@@ -2535,6 +2532,41 @@ mod tests {
             diagnostics.is_empty(),
             "the unparenthesized if-let function type should compile: {diagnostics:#?}"
         );
+    }
+
+    /// `void` and `()` are one type, so nothing semantic changes here. The
+    /// message still has to follow the edit, at the declaration and at a call.
+    #[test]
+    fn an_edit_to_a_types_spelling_alone_updates_the_message() {
+        use salsa::Setter as _;
+
+        let source = |unit: &str| {
+            format!(
+                "function f(x: {unit}) -> {unit} {{ return 1; }}\n\
+                 function g() -> int {{ f(2); f(null) }}"
+            )
+        };
+        let messages = |db: &ProjectDatabase, file| {
+            let diagnostics = check_file(db, file);
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message_with_primary_label().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let expected = |unit: &str| {
+            vec![
+                format!("mismatched types: expected `{unit}`, found `1`"),
+                format!("mismatched types: expected `{unit}`, found `2`"),
+                format!("mismatched types: expected `int`, found `{unit}`"),
+            ]
+        };
+
+        let (mut db, file) = single_file(&source("void"));
+        assert_eq!(messages(&db, file), expected("void"));
+        file.set_text(&mut db).to(source("()"));
+        assert_eq!(messages(&db, file), expected("()"));
+        file.set_text(&mut db).to(source("null"));
+        assert_eq!(messages(&db, file), expected("null"));
     }
 
     #[test]
@@ -2591,14 +2623,13 @@ mod tests {
     fn dummy_rendered(severity: DiagnosticSeverity) -> RenderedTirDiagnostic {
         RenderedTirDiagnostic {
             error: baml_compiler2_hir_ty::diagnostics::TirTypeError::TypeMismatch {
-                expected: baml_type::Ty::Never,
-                got: baml_type::Ty::Never,
+                expected: (&baml_type::Ty::Never).into(),
+                got: (&baml_type::Ty::Never).into(),
             },
             message: "test message".to_string(),
             range: TextRange::new(TextSize::from(0u32), TextSize::from(5u32)),
             severity,
             related: Vec::new(),
-            spellings: Spellings::default(),
         }
     }
 

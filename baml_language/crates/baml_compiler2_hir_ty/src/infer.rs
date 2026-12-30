@@ -48,7 +48,7 @@ use baml_compiler2_hir::{
 pub(crate) use baml_type::SCOPED_PARAM_BIT;
 use baml_type::{
     Freshness, Literal, Name,
-    interned::{ClosedTy, InferInterface, InferTy, Ty, TyVocabulary as _},
+    interned::{ClosedTy, InferInterface, InferTy, SpelledTy, Ty, TyVocabulary as _},
     normalize::canonical_union_interned,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -77,7 +77,6 @@ use crate::{
     },
     package_interface::ResolvedValue,
     render::Spell,
-    type_source::{TypeSource, TypeSources, is_fully_written},
 };
 
 /// Negate a numeric literal into the negative literal TYPE (ruling 2:
@@ -2195,7 +2194,6 @@ fn infer_let_body_cycle_initial<'db>(
             severity: DiagnosticSeverity::Error,
             primary: DiagnosticLocation::Expr(root),
             related: Vec::new(),
-            sources: TypeSources::default(),
         });
     }
     result
@@ -2444,13 +2442,15 @@ fn infer_body_impl<'db>(
     let (frame, param_tys, return_ty, declared) = match owner {
         BodyOwnerId::Function(function) => {
             let signature = function_signature(db, function);
-            let return_ty = crate::impls::interned_ty(&signature.ret);
+            let spelling = crate::lower::signature_spelling(db, function);
+            let return_ty = spelling.ret(&signature.ret);
             (
                 function_generic_frame(db, function),
                 signature
                     .params
                     .iter()
-                    .map(|param| crate::impls::interned_ty(&param.ty))
+                    .enumerate()
+                    .map(|(index, param)| spelling.param(index, &param.ty))
                     .collect(),
                 Some(return_ty),
                 // The owner checks its throw sites against the WRITTEN
@@ -2466,12 +2466,14 @@ fn infer_body_impl<'db>(
         // declared throws clause of their own.
         BodyOwnerId::ParameterDefaults(function) => {
             let signature = function_signature(db, function);
+            let spelling = crate::lower::signature_spelling(db, function);
             (
                 function_generic_frame(db, function),
                 signature
                     .params
                     .iter()
-                    .map(|param| crate::impls::interned_ty(&param.ty))
+                    .enumerate()
+                    .map(|(index, param)| spelling.param(index, &param.ty))
                     .collect(),
                 None,
                 None,
@@ -2546,8 +2548,7 @@ fn infer_body_impl<'db>(
                 let Some(default) = default else { continue };
                 match ctx.param_tys.get(index).cloned() {
                     Some(param_ty) if !param_ty.has_error() => {
-                        let source = Some(TypeSource::Param(function, index));
-                        ctx.check_expr_written(arena, default.expr.expr(), &param_ty, source);
+                        ctx.check_expr(arena, default.expr.expr(), &param_ty);
                     }
                     _ => {
                         ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
@@ -2637,7 +2638,6 @@ fn infer_body_impl<'db>(
                 severity: crate::diagnostics::DiagnosticSeverity::Error,
                 primary: anchor,
                 related: Vec::new(),
-                sources: TypeSources::default(),
             });
         }
         return result;
@@ -2738,13 +2738,9 @@ impl Diverges {
 /// context may CONSTRAIN (emit `Sub`) versus merely INFORM (shape container
 /// literals, branch pass-through).
 #[derive(Debug, Clone)]
-enum Expectation<'db> {
+enum Expectation {
     None,
-    /// The type, and where it was written when it is an annotation's own.
-    /// The source follows the expectation to whichever branch or tail ends up
-    /// checked against it; an expectation DERIVED from this one (an element
-    /// of the list, a field) is another type and starts without.
-    HasType(Ty, Option<TypeSource<'db>>),
+    HasType(Ty),
     /// The value is not observed: a statement expression, a loop or
     /// `defer` body. It constrains nothing,
     /// and nothing typed by a block-scoped `let type T = …` binding can leave
@@ -2756,35 +2752,22 @@ enum Expectation<'db> {
     Erroneous,
 }
 
-impl<'db> Expectation<'db> {
+impl Expectation {
     /// The `Error` sentinel is never propagated as context. Top-level only
     /// (rust-analyzer's `Expectation::has_type` discipline): a nested
     /// sentinel - e.g. the `throws Error` placeholder inside a function
     /// type until S12 - must not discard the useful structure around it.
-    fn has_type(ty: Ty) -> Self {
-        Self::written(ty, None)
-    }
-
-    /// [`Self::has_type`] for a type `source` wrote.
-    fn written(ty: Ty, source: Option<TypeSource<'db>>) -> Self {
+    fn has_type(ty: Ty) -> Expectation {
         if matches!(ty.kind(), InferTy::Error) {
             Expectation::Erroneous
         } else {
-            let source = source.filter(|_| is_fully_written(&ty));
-            Expectation::HasType(ty, source)
+            Expectation::HasType(ty)
         }
     }
 
     fn only_has_type(&self) -> Option<&Ty> {
         match self {
-            Expectation::HasType(ty, _) => Some(ty),
-            Expectation::None | Expectation::Discarded | Expectation::Erroneous => None,
-        }
-    }
-
-    fn source(&self) -> Option<TypeSource<'db>> {
-        match self {
-            Expectation::HasType(_, source) => *source,
+            Expectation::HasType(ty) => Some(ty),
             Expectation::None | Expectation::Discarded | Expectation::Erroneous => None,
         }
     }
@@ -2792,14 +2775,14 @@ impl<'db> Expectation<'db> {
     /// For if/match arms: drop the expectation when it resolves to a bare
     /// unsolved variable, so the first arm cannot over-constrain the rest -
     /// the arms JOIN at the merge point instead.
-    fn adjust_for_branches(&self, table: &mut InferenceTable) -> Self {
+    fn adjust_for_branches(&self, table: &mut InferenceTable) -> Expectation {
         match self {
-            Expectation::HasType(ty, source) => {
+            Expectation::HasType(ty) => {
                 let resolved = table.shallow_resolve(ty);
                 if matches!(resolved.kind(), InferTy::InferVar { .. }) {
                     Expectation::None
                 } else {
-                    Expectation::HasType(resolved, *source)
+                    Expectation::HasType(resolved)
                 }
             }
             Expectation::None => Expectation::None,
@@ -2846,7 +2829,7 @@ struct InferenceContext<'db> {
     type_refs: Arc<BodyTypeRefs>,
     /// The control frames the walk is inside, innermost last; the bottom
     /// frame is the body owner's. See [`frames::ControlFrame`].
-    frames: nunny::Vec<frames::ControlFrame<'db>>,
+    frames: nunny::Vec<frames::ControlFrame>,
     /// The effect-channel stack: contributions from `throw` sites and
     /// callee throws accumulate into the top. The bottom entry is the
     /// owner's channel, carrying its declared clause; lambdas and `catch`
@@ -2924,10 +2907,6 @@ struct InferenceContext<'db> {
     /// silently: it reports at the producer, naming the remedy, instead of
     /// as a bare mismatch on the whole expression.
     unit_positions: FxHashMap<ExprId, (ExprId, UnitContext)>,
-    /// Where the type each expression was last checked against was written,
-    /// with that type: a mismatch reads its source here when it reports
-    /// against the same type.
-    expected_sources: FxHashMap<ExprId, (Ty, TypeSource<'db>)>,
     /// Operands of a `...spread` in a list or map literal whose element (or
     /// key and value) types were checked against the literal's expectation.
     /// A mismatch recorded at one of them compares those contributed types,
@@ -2990,14 +2969,7 @@ impl<'db> InferenceContext<'db> {
             owner,
             param_tys,
             type_refs: baml_compiler2_hir::body_type_refs::body_type_refs(db, owner),
-            frames: nunny::Vec::of(frames::ControlFrame::owner(
-                return_ty,
-                match owner {
-                    BodyOwnerId::Function(function) => Some(TypeSource::Return(function)),
-                    _ => None,
-                },
-                owner_scope,
-            )),
+            frames: nunny::Vec::of(frames::ControlFrame::owner(return_ty, owner_scope)),
             throws_channels: vec![ThrowsChannel {
                 clause,
                 contributions: Vec::new(),
@@ -3022,7 +2994,6 @@ impl<'db> InferenceContext<'db> {
             body_root: None,
             pending_truthy_conditions: Vec::new(),
             unit_positions: FxHashMap::default(),
-            expected_sources: FxHashMap::default(),
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
@@ -3061,7 +3032,7 @@ impl<'db> InferenceContext<'db> {
             let return_ty = self.return_frame().expected.clone();
             match return_ty {
                 Some(return_ty) if !return_ty.has_error() => {
-                    self.check_expr_written(body, root, &return_ty, self.return_frame().source);
+                    self.check_expr(body, root, &return_ty);
                 }
                 Some(_) => {
                     self.infer_expr(body, root, &Expectation::Erroneous);
@@ -3117,38 +3088,20 @@ impl<'db> InferenceContext<'db> {
     /// dropped silently, so its mismatch reports at the expression that
     /// produces it and names the remedy.
     fn check_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Ty) -> Ty {
-        self.check_expr_written(body, expr, expected, None)
-    }
-
-    /// [`Self::check_expr`] against a type `source` wrote.
-    fn check_expr_written(
-        &mut self,
-        body: &ExprBody,
-        expr: ExprId,
-        expected: &Ty,
-        source: Option<TypeSource<'db>>,
-    ) -> Ty {
-        self.check_expr_fits(body, expr, expected, source).0
+        self.check_expr_fits(body, expr, expected).0
     }
 
     /// [`Self::check_expr`], also answering whether the expression fits as
     /// far as is known now.
-    fn check_expr_fits(
-        &mut self,
-        body: &ExprBody,
-        expr: ExprId,
-        expected: &Ty,
-        source: Option<TypeSource<'db>>,
-    ) -> (Ty, bool) {
-        let expectation = Expectation::written(expected.clone(), source);
-        let ty = self.infer_expr(body, expr, &expectation);
+    fn check_expr_fits(&mut self, body: &ExprBody, expr: ExprId, expected: &Ty) -> (Ty, bool) {
+        let ty = self.infer_expr_with_hint(body, expr, Some(expected));
         // Whether the unit type is what was expected is asked when the
         // mismatch reports: the expectation may not be solved yet.
         let tail = value_tail(body, expr);
         if tail != expr {
             self.unit_positions.insert(expr, (tail, UnitContext::Block));
         }
-        let fits = self.check_fits(expr, &ty, expected, expectation.source());
+        let fits = self.check_fits(expr, &ty, expected);
         (ty, fits)
     }
 
@@ -3158,11 +3111,10 @@ impl<'db> InferenceContext<'db> {
     /// join does not report the same mismatch again on the whole expression,
     /// nor one branch's mistake hide another's. A passing one keeps its
     /// ACTUAL type (literal grain survives the join).
-    fn infer_branch(&mut self, body: &ExprBody, branch: ExprId, expected: &Expectation<'db>) -> Ty {
+    fn infer_branch(&mut self, body: &ExprBody, branch: ExprId, expected: &Expectation) -> Ty {
         match expected.only_has_type() {
             Some(expected_ty) => {
-                let (actual, fits) =
-                    self.check_expr_fits(body, branch, expected_ty, expected.source());
+                let (actual, fits) = self.check_expr_fits(body, branch, expected_ty);
                 if fits { actual } else { expected_ty.clone() }
             }
             None => self.infer_expr(body, branch, expected),
@@ -3171,135 +3123,14 @@ impl<'db> InferenceContext<'db> {
 
     /// The checking half of [`Self::check_expr`]: relate an already inferred
     /// `ty` to `expected` at `expr`, recording the mismatch or the adapter.
-    fn check_inferred(
-        &mut self,
-        expr: ExprId,
-        ty: Ty,
-        expected: &Ty,
-        source: Option<TypeSource<'db>>,
-    ) -> Ty {
-        self.check_fits(expr, &ty, expected, source);
+    fn check_inferred(&mut self, expr: ExprId, ty: Ty, expected: &Ty) -> Ty {
+        self.check_fits(expr, &ty, expected);
         ty
-    }
-
-    /// The function a call to `callee` runs, when source declares it.
-    fn source_callee(&self, callee: ExprId) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
-        match self.result.callee_resolution(callee)?.callable(self.db)? {
-            DeclRef::Source(function) => Some(function),
-            DeclRef::External(_) => None,
-        }
-    }
-
-    /// The declaration of `function`'s parameter `index` as the source of
-    /// `ty`, unless the call instantiated it to another type.
-    fn param_source(
-        &self,
-        function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-        index: usize,
-        ty: &Ty,
-    ) -> Option<TypeSource<'db>> {
-        let param = function_signature(self.db, function).params.get(index)?;
-        (crate::impls::interned_ty(&param.ty) == *ty).then_some(TypeSource::Param(function, index))
-    }
-
-    /// The sources of a mismatch recorded at `expr`.
-    fn mismatch_sources(
-        &self,
-        body: Option<&ExprBody>,
-        result: &WorkingResult<'db>,
-        expr: ExprId,
-        expected: &Ty,
-        actual: &Ty,
-    ) -> TypeSources<'db> {
-        TypeSources {
-            expected: self
-                .expected_sources
-                .get(&expr)
-                .filter(|(written, _)| written == expected)
-                .map(|(_, source)| *source),
-            found: body
-                .and_then(|body| self.value_source(body, result, value_tail(body, expr), actual)),
-        }
-    }
-
-    /// Where the type `ty` of the value `expr` was written: at the literal
-    /// itself, or at the declaration of the binding or function it reads.
-    /// The declared type is compared with `ty`, so a narrowed binding or an
-    /// instantiated return type has no source.
-    fn value_source(
-        &self,
-        body: &ExprBody,
-        result: &WorkingResult<'db>,
-        expr: ExprId,
-        ty: &Ty,
-    ) -> Option<TypeSource<'db>> {
-        if !is_fully_written(ty) {
-            return None;
-        }
-        match &body.exprs[expr] {
-            Expr::Null => Some(TypeSource::UnitLiteral(expr)),
-            Expr::Call { callee, .. } => {
-                let resolution = result.callee_resolution(*callee)?;
-                let DeclRef::Source(function) = resolution.callable(self.db)? else {
-                    return None;
-                };
-                let ret = &function_signature(self.db, function).ret;
-                (crate::impls::interned_ty(ret) == *ty).then_some(TypeSource::Return(function))
-            }
-            Expr::Path(segments) if segments.len() == 1 => {
-                let Some(PathResolution::Local(binding)) =
-                    self.index.path_resolution(self.metadata_key(expr)?)
-                else {
-                    return None;
-                };
-                match binding.kind {
-                    BindingKind::Parameter(index) if Some(binding.scope) == self.owner_scope => {
-                        let (BodyOwnerId::Function(function)
-                        | BodyOwnerId::ParameterDefaults(function)) = self.owner
-                        else {
-                            return None;
-                        };
-                        self.param_source(function, index, ty)
-                    }
-                    BindingKind::Parameter(_) => None,
-                    BindingKind::Local(index) => {
-                        let bindings = self
-                            .index
-                            .scope_bindings
-                            .get(binding.scope.index() as usize)?;
-                        let bind = bindings.bindings.get(index as usize)?.bind_pattern;
-                        let Pattern::Bind {
-                            subpat: Some(annotation),
-                            ..
-                        } = body.patterns[bind]
-                        else {
-                            return None;
-                        };
-                        let id = *self.type_refs.pattern_types.get(&annotation)?;
-                        (self.annotation_cache.get(&id)?.ty == *ty)
-                            .then_some(TypeSource::Ascription(annotation))
-                    }
-                }
-            }
-            _ => None,
-        }
     }
 
     /// [`Self::check_inferred`], answering whether `ty` fits as far as is
     /// known now.
-    fn check_fits(
-        &mut self,
-        expr: ExprId,
-        ty: &Ty,
-        expected: &Ty,
-        source: Option<TypeSource<'db>>,
-    ) -> bool {
-        match source {
-            Some(source) => self
-                .expected_sources
-                .insert(expr, (expected.clone(), source)),
-            None => self.expected_sources.remove(&expr),
-        };
+    fn check_fits(&mut self, expr: ExprId, ty: &Ty, expected: &Ty) -> bool {
         let saved_anchor = self.obligation_anchor.replace(expr);
         let fits = self.sub(ty, expected);
         self.obligation_anchor = saved_anchor;
@@ -3367,16 +3198,12 @@ impl<'db> InferenceContext<'db> {
             None => {}
         }
         let frame = self.return_frame();
-        let (expected, source, floor) = (
-            frame.expected.clone(),
-            frame.source,
-            frame.scoped_bindings_floor,
-        );
+        let (expected, floor) = (frame.expected.clone(), frame.scoped_bindings_floor);
         let returned = match value {
             Some(value) => {
                 let context = expected.as_ref().filter(|expected| !expected.has_error());
                 let expectation = match (&expected, context) {
-                    (_, Some(context)) => Expectation::written(context.clone(), source),
+                    (_, Some(context)) => Expectation::has_type(context.clone()),
                     (Some(_), None) => Expectation::Erroneous,
                     (None, None) => Expectation::None,
                 };
@@ -3398,9 +3225,7 @@ impl<'db> InferenceContext<'db> {
                         self.publish_scoped_value(value, &escaped, &ty, context)
                     }
                     None => match context {
-                        Some(context) => {
-                            self.check_inferred(value, ty, context, expectation.source())
-                        }
+                        Some(context) => self.check_inferred(value, ty, context),
                         None => ty,
                     },
                 };
@@ -3516,7 +3341,7 @@ impl<'db> InferenceContext<'db> {
     fn join_units(
         &mut self,
         parts: Vec<(Ty, Vec<UnitSite>)>,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> Vec<UnitSite> {
         let mut others = Vec::new();
         let mut sites = Vec::new();
@@ -3532,7 +3357,7 @@ impl<'db> InferenceContext<'db> {
         }
         let expected = match expected {
             Expectation::None => None,
-            Expectation::HasType(expected, _) => Some(expected.clone()),
+            Expectation::HasType(expected) => Some(expected.clone()),
             // Nothing reads the join, or its context is already diagnosed.
             Expectation::Discarded | Expectation::Erroneous => return Vec::new(),
         };
@@ -3578,7 +3403,7 @@ impl<'db> InferenceContext<'db> {
         expr: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         facts: &CondFacts,
     ) -> Ty {
         let condition_diverges = self.diverges();
@@ -3639,10 +3464,10 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         expr: ExprId,
         branch: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> Ty {
         let verdict = match expected {
-            Expectation::None | Expectation::HasType(..) => {
+            Expectation::None | Expectation::HasType(_) => {
                 self.unit_verdict(expected.only_has_type())
             }
             // Nothing reads it (a statement), or its context is already
@@ -3659,7 +3484,7 @@ impl<'db> InferenceContext<'db> {
             return self.implicit_unit(expr, UnitSiteForm::IfWithoutElse, verdict);
         }
         let unit = Ty::null();
-        let ty = self.infer_expr(body, branch, &Expectation::has_type(unit.clone()));
+        let ty = self.infer_expr(body, branch, &Expectation::HasType(unit.clone()));
         // Discarding the branch's value is a remedy only where the `if`
         // itself is meant to be unit, not where its value is used.
         let context = match verdict {
@@ -3670,7 +3495,7 @@ impl<'db> InferenceContext<'db> {
         };
         self.unit_positions
             .insert(branch, (value_tail(body, branch), context));
-        if !self.check_fits(branch, &ty, &unit, None) {
+        if !self.check_fits(branch, &ty, &unit) {
             return Ty::error();
         }
         self.implicit_unit(expr, UnitSiteForm::IfWithoutElse, verdict)
@@ -3742,7 +3567,7 @@ impl<'db> InferenceContext<'db> {
         self.journals.pending_diags.push(diag);
     }
 
-    fn infer_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Expectation<'db>) -> Ty {
+    fn infer_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Expectation) -> Ty {
         let ty = match &body.exprs[expr] {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
             Expr::SiteToken(token) => match token {
@@ -3753,7 +3578,7 @@ impl<'db> InferenceContext<'db> {
                     Ty::intern(InferTy::Int)
                 }
             },
-            Expr::Null => Ty::null(),
+            Expr::Null(spelling) => Ty::null_spelled(*spelling),
             // A byte-string literal (`b"..."`) IS a `uint8array` value -
             // its own expr kind, not a `Literal` (no literal TYPE per
             // byte-string; TIR agrees).
@@ -3886,7 +3711,10 @@ impl<'db> InferenceContext<'db> {
                         );
                         self.queue_body_lowering_diagnostics(diagnostics);
                         self.check_body_type_ref_wf(target_ref, &lowered);
-                        self.reject_expr_position_holes(&lowered, expr)
+                        {
+                            let ty = self.reject_expr_position_holes(&lowered, expr);
+                            self.respell_body(target_ref, &ty)
+                        }
                     } else {
                         Ty::error()
                     };
@@ -4854,7 +4682,7 @@ impl<'db> InferenceContext<'db> {
         block: ExprId,
         tail: Option<ExprId>,
         block_ty: Ty,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> Ty {
         if self.scoped_type_bindings.len() == checkpoint {
             return block_ty;
@@ -4907,7 +4735,7 @@ impl<'db> InferenceContext<'db> {
             // erased by it either - the interior tables keep the rigid type,
             // and this fills only the discarded slot.
             Expectation::Discarded => Ty::intern(InferTy::Unknown),
-            Expectation::HasType(context, source) => {
+            Expectation::HasType(context) => {
                 let context = self.table.resolve_completely(context);
                 // Where the unit type is expected the value is not leaving
                 // at all: it is one the author did not discard, and reports
@@ -4917,7 +4745,7 @@ impl<'db> InferenceContext<'db> {
                 {
                     self.unit_positions
                         .insert(tail, (value_tail(body, tail), UnitContext::Block));
-                    self.check_fits(tail, &block_ty, &context, *source);
+                    self.check_fits(tail, &block_ty, &context);
                     return Ty::error();
                 }
                 let context = self
@@ -5336,8 +5164,7 @@ impl<'db> InferenceContext<'db> {
                 let settled = match annotation {
                     Some(annotation_ty) => {
                         if let Some(init) = initializer {
-                            let source = subpat.map(TypeSource::Ascription);
-                            self.check_expr_written(body, init, &annotation_ty, source);
+                            self.check_expr(body, init, &annotation_ty);
                         }
                         annotation_ty
                     }
@@ -5357,8 +5184,7 @@ impl<'db> InferenceContext<'db> {
             Pattern::Type(_) | Pattern::Or(_) => {
                 if let Some(annotation_ty) = self.pattern_ascription_ty(body, pattern) {
                     if let Some(init) = initializer {
-                        let source = Some(TypeSource::Ascription(pattern));
-                        self.check_expr_written(body, init, &annotation_ty, source);
+                        self.check_expr(body, init, &annotation_ty);
                     }
                     self.lower_pattern(body, pattern, &annotation_ty);
                 } else {
@@ -6466,7 +6292,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         body: &ExprBody,
         expr: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         op: baml_compiler2_ast::BinaryOp,
         lhs: ExprId,
         rhs: ExprId,
@@ -6629,7 +6455,7 @@ impl<'db> InferenceContext<'db> {
                 let inner = self.remove_null(&lhs_ty);
                 self.result.present_types.insert(expr, inner.clone());
                 let rhs_expectation = match expected.adjust_for_branches(&mut self.table) {
-                    enclosing @ Expectation::HasType(..)
+                    enclosing @ Expectation::HasType(_)
                         if self.expectation_shapes(body, rhs, &enclosing) =>
                     {
                         enclosing
@@ -7345,7 +7171,7 @@ impl<'db> InferenceContext<'db> {
         ])));
         // The ordinary checking road: a ground mismatch is recorded here, an
         // open operand is re-judged at finish once its variable solves.
-        self.check_inferred(operand, got, &expected, None);
+        self.check_inferred(operand, got, &expected);
     }
 
     /// The argument/return half of a call, shared by ordinary calls and
@@ -7507,7 +7333,6 @@ impl<'db> InferenceContext<'db> {
         let match_result = crate::call_args::match_call_args(args, &param_specs);
         let is_lambda_arg =
             |arg: &baml_compiler2_ast::CallArg| matches!(body.exprs[arg.expr], Expr::Lambda(_));
-        let source_callee = self.source_callee(callee);
         for pass in 0..2 {
             for (index, arg) in args.iter().enumerate() {
                 if (pass == 0) == is_lambda_arg(arg) {
@@ -7515,12 +7340,7 @@ impl<'db> InferenceContext<'db> {
                 }
                 match match_result.matched[index] {
                     Some(param_index) => {
-                        let expected = &params[param_index].ty;
-                        let source = source_callee.and_then(|function| {
-                            let index = param_index + usize::from(bound_receiver);
-                            self.param_source(function, index, expected)
-                        });
-                        self.check_expr_written(body, arg.expr, expected, source);
+                        self.check_expr(body, arg.expr, &params[param_index].ty);
                     }
                     None => {
                         // Extra argument: the arity diagnostic is S17's.
@@ -8329,7 +8149,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         body: &ExprBody,
         expr: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         inferred: &Ty,
     ) {
         if matches!(body.exprs[expr], Expr::GenericApply { .. }) {
@@ -8423,7 +8243,7 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         expr: ExprId,
         segments: &[baml_type::Name],
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> Ty {
         let head = self.item_head(expr, segments);
         // A type parameter or scoped `type` binding at the head shadows
@@ -9034,7 +8854,10 @@ impl<'db> InferenceContext<'db> {
                 this.lower_body_type_ref_at(type_ref, position, crate::lower::HolePolicy::Allowed);
             this.queue_body_lowering_diagnostics(diagnostics);
             this.check_body_type_ref_wf(type_ref, &ty);
-            this.reject_expr_position_holes(&ty, expr)
+            {
+                let ty = this.reject_expr_position_holes(&ty, expr);
+                this.respell_body(type_ref, &ty)
+            }
         };
         let qself = lower(self, anchors.qself, crate::lower::TypePosition::Existential);
         // The qualifier is a CONSTRAINT HEAD, not an existential: its
@@ -9461,7 +9284,10 @@ impl<'db> InferenceContext<'db> {
                         );
                         self.queue_body_lowering_diagnostics(diagnostics);
                         self.check_body_type_ref_wf(*type_ref, &lowered);
-                        self.reject_expr_position_holes(&lowered, anchor)
+                        {
+                            let ty = self.reject_expr_position_holes(&lowered, anchor);
+                            self.respell_body(*type_ref, &ty)
+                        }
                     })
                     .collect();
                 (args, true)
@@ -9956,7 +9782,10 @@ impl<'db> InferenceContext<'db> {
             if let Some((type_ref, (lowered, diagnostics))) = lowered_iter.next() {
                 self.queue_body_lowering_diagnostics(diagnostics);
                 self.check_body_type_ref_wf(type_ref, &lowered);
-                alias_args.push(self.reject_expr_position_holes(&lowered, anchor));
+                alias_args.push({
+                    let ty = self.reject_expr_position_holes(&lowered, anchor);
+                    self.respell_body(type_ref, &ty)
+                });
             } else if !written.is_empty() {
                 alias_args.push(Ty::error());
             } else {
@@ -10066,7 +9895,7 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         expr: ExprId,
         def: &baml_compiler2_ast::LambdaDef,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> Ty {
         let signature = self.type_refs.lambda_signatures.get(&expr).cloned();
         let expected_fn = expected
@@ -10168,10 +9997,6 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
-        let ret_source = signature
-            .as_ref()
-            .and_then(|sig| sig.return_type)
-            .map(TypeSource::Annotation);
         let ret_expectation =
             annotated_ret.or_else(|| expected_fn.as_ref().map(|(_, ret, _)| ret.clone()));
 
@@ -10227,16 +10052,13 @@ impl<'db> InferenceContext<'db> {
                 self.enter_frame(FrameKind::Callable {
                     returns: ReturnFrame {
                         expected: ret_expectation.clone(),
-                        source: ret_source,
                         candidates: Vec::new(),
                         scoped_bindings_floor: self.scoped_type_bindings.len(),
                     },
                     scope: lambda_scope,
                 });
                 let body_ty = match &ret_expectation {
-                    Some(ret) if !ret.has_error() => {
-                        self.check_expr_written(body, lambda_body, ret, ret_source)
-                    }
+                    Some(ret) if !ret.has_error() => self.check_expr(body, lambda_body, ret),
                     Some(_) => self.infer_expr(body, lambda_body, &Expectation::Erroneous),
                     None => self.infer_expr(body, lambda_body, &Expectation::None),
                 };
@@ -10554,7 +10376,10 @@ impl<'db> InferenceContext<'db> {
                 self.queue_body_lowering_diagnostics(diagnostics);
             }
             self.check_body_type_ref_wf(*type_ref, &lowered);
-            let ty = self.reject_expr_position_holes(&lowered, site);
+            let ty = {
+                let ty = self.reject_expr_position_holes(&lowered, site);
+                self.respell_body(*type_ref, &ty)
+            };
             slots.push(CallTypeArgPlan {
                 ty: ty.clone(),
                 emission_ty: ty.clone(),
@@ -10745,7 +10570,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         body: &ExprBody,
         object: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         type_name: &baml_base::Path,
         fields: &[ObjectExprField],
         spreads: &[baml_compiler2_ast::SpreadField],
@@ -10918,7 +10743,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         body: &ExprBody,
         object: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         type_name: &baml_base::Path,
         class: baml_compiler2_hir::loc::ClassLoc<'db>,
         pinned: Option<Vec<Ty>>,
@@ -11098,7 +10923,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         body: &ExprBody,
         object: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         class: crate::extern_loc::ExternClassLoc<'db>,
         pinned: Option<Vec<Ty>>,
         fields: &[ObjectExprField],
@@ -12014,7 +11839,7 @@ impl<'db> InferenceContext<'db> {
     /// The expectation's SHAPE for aggregate-literal adoption: nominal
     /// aliases expanded through the oracle (fuel-bounded), so the
     /// recursive `baml.json.json` union answers structurally.
-    fn expectation_shape(&mut self, expected: &Expectation<'db>) -> Option<Ty> {
+    fn expectation_shape(&mut self, expected: &Expectation) -> Option<Ty> {
         let ty = expected.only_has_type()?.clone();
         Some(self.structurally_resolve(&ty))
     }
@@ -12094,7 +11919,7 @@ impl<'db> InferenceContext<'db> {
     /// Variance), so this adoption is what makes `[1, 2, 3]` a
     /// `json[]` against the recursive `json` union; an ambiguous
     /// multi-list union adopts nothing and the literal synthesizes.
-    fn expected_list_element(&mut self, expected: &Expectation<'db>) -> Option<Ty> {
+    fn expected_list_element(&mut self, expected: &Expectation) -> Option<Ty> {
         let shape = self.expectation_shape(expected)?;
         self.unique_expected_arm(
             &shape,
@@ -12106,11 +11931,7 @@ impl<'db> InferenceContext<'db> {
         )
     }
 
-    fn expected_tuple_elements(
-        &mut self,
-        expected: &Expectation<'db>,
-        arity: usize,
-    ) -> Option<Vec<Ty>> {
+    fn expected_tuple_elements(&mut self, expected: &Expectation, arity: usize) -> Option<Vec<Ty>> {
         let shape = self.expectation_shape(expected)?;
         self.unique_expected_arm(
             &shape,
@@ -12123,7 +11944,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The MAP literal's counterpart of `expected_list_element`.
-    fn expected_map_entry(&mut self, expected: &Expectation<'db>) -> Option<(Ty, Ty)> {
+    fn expected_map_entry(&mut self, expected: &Expectation) -> Option<(Ty, Ty)> {
         let shape = self.expectation_shape(expected)?;
         self.unique_expected_arm(
             &shape,
@@ -12223,7 +12044,7 @@ impl<'db> InferenceContext<'db> {
         container: SpreadContainer,
     ) -> bool {
         self.spread_sites.insert(operand, container);
-        self.check_fits(operand, part, expected, None)
+        self.check_fits(operand, part, expected)
     }
 
     /// Whether `expected` gives `expr` a shape to build at: an aggregate
@@ -12233,7 +12054,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         body: &ExprBody,
         expr: ExprId,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> bool {
         match &body.exprs[expr] {
             Expr::Array { .. } => self.expected_list_element(expected).is_some(),
@@ -12257,7 +12078,7 @@ impl<'db> InferenceContext<'db> {
     /// only instantiation the object can take there.
     fn expected_class_args(
         &mut self,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         head: &baml_type::DeclName,
     ) -> Option<Vec<Ty>> {
         let shape = self.expectation_shape(expected)?;
@@ -12279,7 +12100,7 @@ impl<'db> InferenceContext<'db> {
     /// is already determined or the expectation names no unique arm.
     fn constructor_arg_hints(
         &mut self,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
         head: &baml_type::DeclName,
         instantiation: &[Ty],
     ) -> Option<Vec<Ty>> {
@@ -12320,7 +12141,7 @@ impl<'db> InferenceContext<'db> {
             Some(hints) => {
                 let hint = substitute_params(field_ty, hints);
                 let ty = self.infer_expr_with_hint(body, value, Some(&hint));
-                self.check_inferred(value, ty, &declared, None);
+                self.check_inferred(value, ty, &declared);
             }
             None => {
                 self.check_expr(body, value, &declared);
@@ -12668,7 +12489,8 @@ impl<'db> InferenceContext<'db> {
         // declared bounds. Hole-carrying annotations defer to `finish`
         // so their holes solve first and then every head (generic aliases,
         // classes, interfaces) has its declared bounds checked.
-        let mut instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
+        let instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
+        let mut instantiated = self.respell_body(type_ref, &instantiated);
         if lowered.contains_hole() {
             let scoped_bounds = self
                 .scoped_type_bindings
@@ -13137,6 +12959,11 @@ impl<'db> InferenceContext<'db> {
         Ty::intern(kind)
     }
 
+    /// `ty`, which the body type reference lowered to, as it was spelled there.
+    fn respell_body(&self, type_ref: BodyTypeRefId, ty: &Ty) -> Ty {
+        crate::lower::respell(&self.type_refs.store, self.type_refs.raw_id(type_ref), ty)
+    }
+
     /// [`Self::instantiate_holes`] for EXPRESSION-position type arguments
     /// (turbofish, generic-apply values, upcast targets): a written `_`
     /// there is a hard E0147 outright - TIR's rule; expression positions
@@ -13166,7 +12993,7 @@ impl<'db> InferenceContext<'db> {
         catch_expr: ExprId,
         base: ExprId,
         clause: &baml_compiler2_ast::CatchClause,
-        expected: &Expectation<'db>,
+        expected: &Expectation,
     ) -> Ty {
         // An exception can leave the base at any point (a defer there
         // included), so an arm knows nothing of what the base writes. Arms
@@ -15035,7 +14862,6 @@ impl<'db> InferenceContext<'db> {
                     severity: DiagnosticSeverity::Error,
                     primary: location,
                     related: Vec::new(),
-                    sources: TypeSources::default(),
                 });
             }
             // Expressions with a nominal does-not-implement verdict, keyed
@@ -15067,7 +14893,6 @@ impl<'db> InferenceContext<'db> {
                 if !self.direct_mismatch_holds(expected, actual) {
                     continue;
                 }
-                let sources = self.mismatch_sources(body, &result, expr, expected, actual);
                 if let InferTy::Interface(name, ..) = expected.kind()
                     && not_implemented_at.contains(&(expr, name.clone()))
                 {
@@ -15081,12 +14906,12 @@ impl<'db> InferenceContext<'db> {
                     diags.push(TirDiagnostic {
                         error: TirTypeError::UnitExpected {
                             context,
-                            found: self.materialize_ty(actual),
+                            expected: self.materialize_spelled(expected),
+                            found: self.materialize_spelled(actual),
                         },
                         severity: crate::diagnostics::DiagnosticSeverity::Error,
                         primary: DiagnosticLocation::Expr(tail),
                         related: Vec::new(),
-                        sources,
                     });
                     continue;
                 }
@@ -15097,13 +14922,12 @@ impl<'db> InferenceContext<'db> {
                     diags.push(TirDiagnostic {
                         error: TirTypeError::SpreadTypeMismatch {
                             container,
-                            expected: self.materialize_ty(expected),
-                            got: self.materialize_ty(actual),
+                            expected: self.materialize_spelled(expected),
+                            got: self.materialize_spelled(actual),
                         },
                         severity: crate::diagnostics::DiagnosticSeverity::Error,
                         primary: DiagnosticLocation::Expr(expr),
                         related: Vec::new(),
-                        sources: TypeSources::default(),
                     });
                     continue;
                 }
@@ -15133,14 +14957,14 @@ impl<'db> InferenceContext<'db> {
                                 bound,
                             },
                             None => TirTypeError::TypeMismatch {
-                                expected: self.materialize_ty(expected),
-                                got: self.materialize_ty(actual),
+                                expected: self.materialize_spelled(expected),
+                                got: self.materialize_spelled(actual),
                             },
                         }
                     }
                     _ => TirTypeError::TypeMismatch {
-                        expected: self.materialize_ty(expected),
-                        got: self.materialize_ty(actual),
+                        expected: self.materialize_spelled(expected),
+                        got: self.materialize_spelled(actual),
                     },
                 };
                 diags.push(TirDiagnostic {
@@ -15148,7 +14972,6 @@ impl<'db> InferenceContext<'db> {
                     severity: DiagnosticSeverity::Error,
                     primary: DiagnosticLocation::Expr(expr),
                     related: Vec::new(),
-                    sources,
                 });
             }
             // One implicit unit can fail both its join and its expectation;
@@ -15266,7 +15089,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::BodyTypeRef(type_ref),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15307,7 +15129,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related,
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15705,7 +15526,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15746,7 +15566,6 @@ impl<'db> InferenceContext<'db> {
                             severity: DiagnosticSeverity::Warning,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15781,7 +15600,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15823,7 +15641,6 @@ impl<'db> InferenceContext<'db> {
                                 severity: crate::diagnostics::DiagnosticSeverity::Error,
                                 primary: DiagnosticLocation::Expr(expr),
                                 related: Vec::new(),
-                                sources: TypeSources::default(),
                             });
                             continue;
                         }
@@ -15869,7 +15686,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15881,7 +15697,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15891,7 +15706,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15901,7 +15715,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15911,7 +15724,6 @@ impl<'db> InferenceContext<'db> {
                             severity: DiagnosticSeverity::Warning,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15928,7 +15740,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15938,7 +15749,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: at,
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15948,7 +15758,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(target),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15958,7 +15767,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Stmt(stmt),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15968,7 +15776,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: at,
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15982,7 +15789,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Stmt(stmt),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -15996,7 +15802,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Stmt(stmt),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16073,7 +15878,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary,
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16087,7 +15891,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16101,7 +15904,6 @@ impl<'db> InferenceContext<'db> {
                             severity: DiagnosticSeverity::Warning,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16115,7 +15917,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16128,7 +15929,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16160,7 +15960,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::ObjectFieldName(object, value),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16177,7 +15976,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(object),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16213,7 +16011,6 @@ impl<'db> InferenceContext<'db> {
                                 severity: crate::diagnostics::DiagnosticSeverity::Error,
                                 primary: DiagnosticLocation::Expr(at),
                                 related: Vec::new(),
-                                sources: TypeSources::default(),
                             });
                             continue;
                         }
@@ -16249,7 +16046,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16258,19 +16054,21 @@ impl<'db> InferenceContext<'db> {
                         expected,
                         found,
                     } => {
-                        let expected = self.plain_finalized(&expected);
-                        let got = self.plain_finalized(&found);
+                        let expected = self.finalize_ty(&expected);
+                        let got = self.finalize_ty(&found);
                         // A hole in the pattern's type, `[..let r: (_)[]]`,
                         // was filled with what the pattern has to take.
                         if expected == got {
                             continue;
                         }
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMismatch { expected, got },
+                            error: TirTypeError::TypeMismatch {
+                                expected: expected.into(),
+                                got: got.into(),
+                            },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16287,7 +16085,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16301,7 +16098,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16311,7 +16107,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16330,7 +16125,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16340,7 +16134,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16352,7 +16145,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16362,7 +16154,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::BodyTypeRef(type_ref),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16372,7 +16163,6 @@ impl<'db> InferenceContext<'db> {
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
-                            sources: TypeSources::default(),
                         });
                         continue;
                     }
@@ -16399,7 +16189,6 @@ impl<'db> InferenceContext<'db> {
                     severity,
                     primary,
                     related,
-                    sources: TypeSources::default(),
                 });
             }
             if let Some(body) = body {
@@ -16432,7 +16221,6 @@ impl<'db> InferenceContext<'db> {
                     severity: DiagnosticSeverity::Error,
                     primary: DiagnosticLocation::Expr(expr),
                     related: Vec::new(),
-                    sources: TypeSources::default(),
                 });
             }
             // The finish fixpoint may re-attempt a failing obligation
@@ -16773,6 +16561,17 @@ impl<'db> InferenceContext<'db> {
     /// tier snapshots, so the convention applies at this crate's result
     /// boundary; it folds into the shared algebra at cutover (S16).
     fn canonicalize_unions(&self, ty: &ClosedTy) -> ClosedTy {
+        let canonical = self.canonicalize_unions_inner(ty);
+        // Already canonical: keep the handle, and with it the spelling a
+        // rebuilt node would lose.
+        if canonical == *ty {
+            ty.clone()
+        } else {
+            canonical
+        }
+    }
+
+    fn canonicalize_unions_inner(&self, ty: &ClosedTy) -> ClosedTy {
         match ty.kind() {
             InferTy::Union(..) => {
                 let mut members: Vec<ClosedTy> = Vec::new();
@@ -18032,6 +17831,15 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// [`materialize_ty`](Self::materialize_ty) for a payload that prints the
+    /// type as it was spelled.
+    fn materialize_spelled(&mut self, ty: &Ty) -> SpelledTy {
+        match ClosedTy::try_from(ty) {
+            Ok(closed) => closed.into(),
+            Err(_) => (&self.materialize_ty(ty)).into(),
+        }
+    }
+
     /// [`materialize_ty`](Self::materialize_ty)'s satellite twin, for
     /// interface constraints - total field-by-field through the same edge.
     fn materialize_interface(&mut self, iface: &InferInterface) -> baml_type::Interface {
@@ -18525,12 +18333,13 @@ type A<T extends Marker> = I<T>
 ";
         let has_marker_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
             errors.iter().any(|e| {
+                let crate::diagnostics::TirTypeError::TypeMismatch { expected, got } = e else {
+                    return false;
+                };
                 matches!(
-                    e,
-                    crate::diagnostics::TirTypeError::TypeMismatch {
-                        expected: baml_type::Ty::Interface(iface, ..),
-                        got: baml_type::Ty::Int,
-                    } if iface.name().as_str() == "Marker"
+                    (expected.to_plain(), got.to_plain()),
+                    (baml_type::Ty::Interface(iface, ..), baml_type::Ty::Int)
+                        if iface.name().as_str() == "Marker"
                 )
             })
         };
@@ -18724,13 +18533,14 @@ function ok_free() -> int { take_type<ComparableList<Good>>() }
 ";
         let has_comparable_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
             errors.iter().any(|e| {
+                let crate::diagnostics::TirTypeError::TypeMismatch { expected, got } = e else {
+                    return false;
+                };
                 matches!(
-                    e,
-                    crate::diagnostics::TirTypeError::TypeMismatch {
-                        expected: baml_type::Ty::Interface(iface, ..),
-                        got: baml_type::Ty::Class(cls, ..),
-                    } if iface.name().as_str() == "Comparable"
-                        && cls.name().as_str() == "NotComparable"
+                    (expected.to_plain(), got.to_plain()),
+                    (baml_type::Ty::Interface(iface, ..), baml_type::Ty::Class(cls, ..))
+                        if iface.name().as_str() == "Comparable"
+                            && cls.name().as_str() == "NotComparable"
                 )
             })
         };

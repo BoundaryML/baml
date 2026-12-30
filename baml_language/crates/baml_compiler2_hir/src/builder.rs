@@ -1858,7 +1858,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::TypeExprKind::Float => "float".to_string(),
             ast::TypeExprKind::String => "string".to_string(),
             ast::TypeExprKind::Bool => "bool".to_string(),
-            ast::TypeExprKind::Null => "null".to_string(),
+            ast::TypeExprKind::Null(_) => "null".to_string(),
             ast::TypeExprKind::Never => "never".to_string(),
             ast::TypeExprKind::Uint8Array => "uint8array".to_string(),
             ast::TypeExprKind::Optional { inner, .. } => {
