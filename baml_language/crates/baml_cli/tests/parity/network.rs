@@ -19,7 +19,7 @@ pub(crate) const PROGRAM: Program = Program {
     source: r#"
 function peer() -> string { baml.env.get("PARITY_PEER") ?? "" }
 function send(method: string, path: string, body: string) -> string {
-    baml.http.Request.from_url(`http://${peer()}${path}`).set_method(method).set_body(body).send().text()
+    baml.http.send(baml.http.Request.from_url(`http://${peer()}${path}`).set_method(method).set_body(body)).text()
 }
 function status(path: string) -> int { baml.http.fetch(`http://${peer()}${path}`).status_code }
 function with_header(name: string, value: string) -> string {

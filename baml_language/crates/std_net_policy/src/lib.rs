@@ -8,6 +8,6 @@ mod limits;
 mod url;
 
 pub use headers::{basic_auth, check_header, check_method, header_text, is_credential_header};
-pub use json::write_json_str;
+pub use json::{JsonReader, write_json_str};
 pub use limits::{Instant, check_fits, duration_ms, duration_to_owned, timeout_from_le_bytes};
 pub use url::{InvalidUrl, Url};

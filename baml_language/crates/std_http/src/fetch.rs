@@ -8,7 +8,7 @@ use std::{
 };
 
 use baml_native_rt::host::{self, HostOp, Status};
-use std_net_policy::{Url, duration_ms, header_text, write_json_str};
+use std_net_policy::{JsonReader, Url, duration_ms, header_text, write_json_str};
 
 use crate::client::{Blob, BodyStream, Hop, HopResponse, SendError, StreamError, Transport};
 
@@ -32,7 +32,7 @@ impl Transport for HostTransport {
         match message.status {
             Status::Data => {
                 let head = decode_response_head(&message.data)
-                    .map_err(|e| failed(&format!("invalid response head: {e}")))?;
+                    .ok_or_else(|| failed("invalid response head"))?;
                 Ok(HopResponse {
                     status: head.status,
                     url: head.url,
@@ -86,26 +86,35 @@ fn encode_request(hop: &Hop<'_, std::convert::Infallible>) -> Vec<u8> {
     request
 }
 
-/// `{"status": 200, "url": "...", "headers": [[name, value], ...]}`.
-#[derive(serde::Deserialize)]
 struct ResponseHead {
     status: u16,
-    #[serde(default)]
     url: Option<String>,
-    #[serde(default)]
     headers: Vec<(String, String)>,
 }
 
-fn decode_response_head(head: &[u8]) -> Result<ResponseHead, String> {
-    let mut head: ResponseHead = serde_json::from_slice(head).map_err(|e| e.to_string())?;
-    if !(100..=999).contains(&head.status) {
-        return Err(format!("invalid `status` {}", head.status));
-    }
-    head.url = head.url.filter(|url| !url.is_empty());
-    for (_, value) in &mut head.headers {
-        *value = received_text(value);
-    }
-    Ok(head)
+/// Decodes `{"status": 200, "url": "...", "headers": [[name, value], ...]}`.
+fn decode_response_head(head: &[u8]) -> Option<ResponseHead> {
+    let mut json = JsonReader::new(std::str::from_utf8(head).ok()?);
+    let (mut status, mut url, mut headers) = (None, None, Vec::new());
+    json.each('{', '}', |json| {
+        match json.key()?.as_str() {
+            "status" => status = json.word()?.parse().ok(),
+            "url" if json.peek() == Some('"') => url = Some(json.string()?),
+            "headers" if json.peek() != Some('n') => json.each('[', ']', |json| {
+                let name = json.eat('[').then(|| json.string())??;
+                let value = json.eat(',').then(|| json.string())??;
+                headers.push((name, received_text(&value)));
+                json.eat(']').then_some(())
+            })?,
+            _ => json.skip(64)?,
+        }
+        Some(())
+    })?;
+    Some(ResponseHead {
+        status: status.filter(|status| (100..=999).contains(status))?,
+        url: url.filter(|url: &String| !url.is_empty()),
+        headers,
+    })
 }
 
 /// `fetch` shows the bytes of a header value as the characters of the same
