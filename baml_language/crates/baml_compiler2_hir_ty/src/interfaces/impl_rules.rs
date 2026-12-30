@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use baml_base::{Name, Span};
 use baml_compiler2_hir::{loc::DeclRef, package::lang_roots};
 use baml_type::{
@@ -49,7 +47,7 @@ pub struct ImplData<'db> {
 unsafe impl salsa::SalsaValue for ImplData<'_> {}
 
 /// Where in an `implements` block a diagnostic originated. Span-free
-/// (Salsa-stable); check.rs maps it to a source range via [`impl_data_source_map`].
+/// (Salsa-stable); check.rs maps it to a source range via [`impl_diagnostic_spans`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImplDiagnosticLocation {
     /// The interface-target type expr (`implement <here> for T`). Also covers
@@ -61,9 +59,8 @@ pub enum ImplDiagnosticLocation {
     /// A generic bound (`<T extends <here>>`). Bounds carry no source span, so
     /// this resolves to the whole-block span.
     Bound,
-    /// An override method in the block, by name — resolved via
-    /// [`ImplDataSourceMap::method_spans`] to the span of *every* override with
-    /// that name. Falls back to the whole block.
+    /// An override method in the block, by name: *every* override with that
+    /// name.
     Method(Name),
     /// The interface-field side of a `field as class_field` link, by
     /// interface-field name.
@@ -72,28 +69,6 @@ pub enum ImplDiagnosticLocation {
     ClassFieldLink(Name),
     /// A `type Name = …` associated-type binding in the block, by binding name.
     AssociatedBinding(Name),
-}
-
-/// Spans for an `implements` block, split out of [`ImplData`] for Salsa
-/// early-cutoff (semantic resolution must not re-run on whitespace edits).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImplDataSourceMap {
-    /// The span coherence attributes a conflict to: the interface-target span
-    /// for in-body impls, the whole-block span for out-of-body impls.
-    pub impl_span: Span,
-    /// Span of the interface-target type expr (`implement <here> for T`).
-    pub interface_target_span: Span,
-    /// Span of the for-target type expr; `None` for in-body impls.
-    pub for_target_span: Option<Span>,
-    /// Override-method name → the span of *every* override with that name.
-    pub method_spans: HashMap<Name, Vec<Span>>,
-    /// Interface-field name → the span of the interface-field side of *every*
-    /// `field as class_field` link with that name.
-    pub interface_field_link_spans: HashMap<Name, Vec<Span>>,
-    /// Class-field name → the span of the class-field side of *every* link.
-    pub class_field_link_spans: HashMap<Name, Vec<Span>>,
-    /// Associated-binding name → the name span of *every* `type Name = …` binding.
-    pub associated_binding_spans: HashMap<Name, Vec<Span>>,
 }
 
 /// Why [`impl_data`] could not produce an [`ImplData`].
@@ -516,72 +491,78 @@ fn membership_diagnostics<'db>(
     diags
 }
 
-/// Span sidecar for [`impl_data`] (early-cutoff split).
-#[salsa::tracked(returns(ref))]
-pub fn impl_data_source_map<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-) -> ImplDataSourceMap {
+/// The span coherence attributes a conflict to: the interface target of an
+/// in-body impl, the whole block of an out-of-body one.
+pub fn impl_span(
+    db: &dyn baml_compiler2_hir::Db,
+    impl_loc: baml_compiler2_hir::loc::ImplLoc<'_>,
+) -> Span {
+    use baml_compiler2_hir::item_data::{impl_block_data, impl_block_source_map};
+
+    let block = impl_block_data(db, impl_loc);
+    let spans = impl_block_source_map(db, impl_loc);
+    let range = match block.origin {
+        baml_compiler2_ast::ImplOrigin::InBody => spans.type_refs.span(block.interface_target),
+        baml_compiler2_ast::ImplOrigin::OutOfBody => spans.span,
+    };
+    Span::new(impl_loc.file(db).file_id(db), range)
+}
+
+/// The source spans `location` marks: every same-named site for a location
+/// that names one, the whole block for a place written nowhere in it.
+pub fn impl_diagnostic_spans(
+    db: &dyn baml_compiler2_hir::Db,
+    impl_loc: baml_compiler2_hir::loc::ImplLoc<'_>,
+    location: &ImplDiagnosticLocation,
+) -> Vec<Span> {
     use baml_compiler2_hir::item_data::{
         function_data, function_source_map, impl_block_data, impl_block_source_map,
     };
 
-    let file_id = impl_loc.file(db).file_id(db);
     let block = impl_block_data(db, impl_loc);
     let spans = impl_block_source_map(db, impl_loc);
-    let interface_target_range = spans.type_refs.span(block.interface_target);
-    // In-body impls attribute to the interface-target span; out-of-body to the
-    // whole block span (an in-body block's for-target is the class, written
-    // nowhere in the block).
-    let (impl_range, for_target_span) = match block.origin {
-        baml_compiler2_ast::ImplOrigin::InBody => (interface_target_range, None),
-        baml_compiler2_ast::ImplOrigin::OutOfBody => (
-            spans.span,
-            Some(Span::new(file_id, spans.type_refs.span(block.for_target))),
-        ),
+    let links = block.field_links.iter().zip(&spans.field_links);
+    let ranges: Vec<_> = match location {
+        ImplDiagnosticLocation::InterfaceTarget => {
+            vec![spans.type_refs.span(block.interface_target)]
+        }
+        // An in-body block's for-target is the class.
+        ImplDiagnosticLocation::ForTarget
+            if block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody =>
+        {
+            vec![spans.type_refs.span(block.for_target)]
+        }
+        ImplDiagnosticLocation::ForTarget | ImplDiagnosticLocation::Bound => Vec::new(),
+        ImplDiagnosticLocation::Method(name) => block
+            .methods
+            .iter()
+            .filter(|&&method| function_data(db, method).name == *name)
+            .map(|&method| function_source_map(db, method).span)
+            .collect(),
+        ImplDiagnosticLocation::InterfaceFieldLink(name) => links
+            .filter(|(link, _)| link.interface_field == *name)
+            .map(|(_, spans)| spans.interface_field_span)
+            .collect(),
+        ImplDiagnosticLocation::ClassFieldLink(name) => links
+            .filter(|(link, _)| link.class_field == *name)
+            .map(|(_, spans)| spans.class_field_span)
+            .collect(),
+        ImplDiagnosticLocation::AssociatedBinding(name) => block
+            .associated_type_bindings
+            .iter()
+            .zip(&spans.associated_type_bindings)
+            .filter(|(binding, _)| binding.name == *name)
+            .map(|(_, spans)| spans.name_span)
+            .collect(),
     };
-    // Group all override spans by name so a same-named duplicate marks every occurrence.
-    let mut method_spans: HashMap<Name, Vec<Span>> = HashMap::new();
-    for &func_loc in &block.methods {
-        method_spans
-            .entry(function_data(db, func_loc).name.clone())
-            .or_default()
-            .push(Span::new(file_id, function_source_map(db, func_loc).span));
+    if ranges.is_empty() {
+        return vec![impl_span(db, impl_loc)];
     }
-    // Group each field link's endpoint spans by name.
-    let mut interface_field_link_spans: HashMap<Name, Vec<Span>> = HashMap::new();
-    let mut class_field_link_spans: HashMap<Name, Vec<Span>> = HashMap::new();
-    for (link, link_spans) in block.field_links.iter().zip(&spans.field_links) {
-        interface_field_link_spans
-            .entry(link.interface_field.clone())
-            .or_default()
-            .push(Span::new(file_id, link_spans.interface_field_span));
-        class_field_link_spans
-            .entry(link.class_field.clone())
-            .or_default()
-            .push(Span::new(file_id, link_spans.class_field_span));
-    }
-    // Group each `type Name = …` binding's name span by name.
-    let mut associated_binding_spans: HashMap<Name, Vec<Span>> = HashMap::new();
-    for (binding, binding_spans) in block
-        .associated_type_bindings
-        .iter()
-        .zip(&spans.associated_type_bindings)
-    {
-        associated_binding_spans
-            .entry(binding.name.clone())
-            .or_default()
-            .push(Span::new(file_id, binding_spans.name_span));
-    }
-    ImplDataSourceMap {
-        impl_span: Span::new(file_id, impl_range),
-        interface_target_span: Span::new(file_id, interface_target_range),
-        for_target_span,
-        method_spans,
-        interface_field_link_spans,
-        class_field_link_spans,
-        associated_binding_spans,
-    }
+    let file_id = impl_loc.file(db).file_id(db);
+    ranges
+        .into_iter()
+        .map(|range| Span::new(file_id, range))
+        .collect()
 }
 
 /// E0139, RFC-2451's "covered" rule (BEP-044): an out-of-body impl of a foreign
@@ -795,7 +776,7 @@ pub fn validate_impl_signatures<'db>(
         &ctx,
         &interface,
         for_ty,
-        crate::impls::direct_requires(db, &target, &crate::impls::interned_ty(for_ty))
+        crate::impls::direct_requires(db, &target, &crate::impls::interned_ty(for_ty), &|_| true)
             .iter()
             .filter_map(|required| baml_type::Interface::try_from(required).ok()),
     ));

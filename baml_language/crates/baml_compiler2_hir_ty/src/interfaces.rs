@@ -209,15 +209,13 @@ pub(crate) fn carried_bound_satisfies(
 }
 
 /// The associated types of one realization of an interface, in declaration
-/// order: what `written` gives for a member, else, under `fill_defaults`, the
-/// member's default with `self_ty` for `Self`. Each member is resolved
+/// order: what `written` gives for a member, else the member's default with `self_ty` for `Self`. Each member is resolved
 /// against the ones before it, so `type Items = Self.Item[]` reads the `Item`
 /// already found. Both closures take the members resolved so far.
 fn resolve_associated_members(
     decls: &crate::layout::InterfaceAssocDecls,
     interface: &DeclName,
     interface_args: &[Ty],
-    fill_defaults: bool,
     self_ty: impl Fn(&[(Name, Ty)]) -> Ty,
     mut written: impl FnMut(&Name, &[(Name, Ty)]) -> Option<Ty>,
 ) -> Vec<(Name, Ty)> {
@@ -227,14 +225,14 @@ fn resolve_associated_members(
         let self_ty = self_ty(&resolved);
         let ty = match (written(name, &resolved), default) {
             (Some(ty), _) => ty,
-            (None, Some(default)) if fill_defaults => realize_associated_default(
+            (None, Some(default)) => realize_associated_default(
                 default,
                 &decls.params,
                 interface_args,
                 &decls.self_param,
                 &self_ty,
             ),
-            (None, _) => continue,
+            (None, None) => continue,
         };
         let ty = collapse_self_assoc_projections(
             &ty,
@@ -275,7 +273,6 @@ pub(crate) fn lower_impl_associated_bindings<'db>(
         decls,
         interface_name,
         interface_args,
-        true,
         |_| for_ty.clone(),
         |name, resolved| {
             let type_ref = block
@@ -328,7 +325,6 @@ fn complete_associated_types(
         &decls,
         &name,
         &generics,
-        true,
         |resolved| Ty::Interface(name.clone(), generics.clone(), resolved.into()),
         |member, _| {
             let (_, ty) = written.iter().find(|(name, _)| name == member)?;
@@ -346,15 +342,14 @@ fn complete_associated_types(
 /// realized for `subject`, a type known to implement `root` with the pins
 /// `root` writes.
 ///
-/// An existential root denotes one complete instantiation, so
-/// `fill_defaults` completes each interface. A rigid subject (a bound's type
+/// An existential subject denotes one complete instantiation, so each
+/// interface is completed with its defaults. A rigid subject (a bound's type
 /// parameter) leaves the omitted members out: the implementor may override a
 /// default.
 fn realized_requires_closure(
     db: &dyn baml_compiler2_hir::Db,
     root: &baml_type::Interface,
     subject: &Ty,
-    fill_defaults: bool,
     target: &dyn Fn(&DeclName) -> bool,
 ) -> Vec<baml_type::Interface> {
     let mut closure: Vec<baml_type::Interface> = Vec::new();
@@ -373,7 +368,7 @@ fn realized_requires_closure(
                 )
             })
         });
-        let interface = if fill_defaults {
+        let interface = if matches!(subject, Ty::Interface(..)) {
             complete_associated_types(db, interface)
         } else {
             interface
@@ -510,19 +505,15 @@ pub fn interface_requires_cycle<'db>(
             .name
             .clone()
     };
-    let required_locs =
-        |loc: baml_compiler2_hir::loc::InterfaceLoc<'db>| -> Vec<baml_compiler2_hir::loc::InterfaceLoc<'db>> {
-            let iface = baml_compiler2_hir::item_data::interface_data(db, loc);
-            let pkg = baml_compiler2_hir::file_package::file_package(db, loc.file(db));
-            let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
-            iface
-                .requires
-                .iter()
-                .filter_map(|&p| {
-                    resolve_ref_to_interface(db, &iface.type_refs, p, pkg_items, &pkg.namespace_path)
-                })
-                .collect()
-        };
+    let required_locs = |loc| {
+        crate::layout::interface_requires_heads(db, DeclRef::Source(loc))
+            .into_iter()
+            .filter_map(|head| match crate::layout::interface_ref_of(db, head)? {
+                DeclRef::Source(interface) => Some(interface),
+                DeclRef::External(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
     let root_name = iface_name(root);
     // Frontier item: (interface to expand, the name chain from `root` to it).
     let mut frontier: Vec<(baml_compiler2_hir::loc::InterfaceLoc<'db>, Vec<Name>)> =
@@ -898,7 +889,7 @@ pub fn determine_member_interface_with_facts(
 /// Lower `base.member` or `(base as explicit).member` to its canonical
 /// projection, determining the declaring interface. `scope_bounds` is the
 /// enclosing scope's PLAIN param env (a type variable base resolves through
-/// it); `pkg` scopes equivalence and alias expansion.
+/// it).
 ///
 /// The [`MemberNamespace::Type`] half of [`determine_member_interface`]: the
 /// determination is shared, and only the product - a canonical projection
@@ -1000,9 +991,7 @@ fn determine_interface<'db>(
             let undeclared = AssocContainer::Interface(root.name.clone());
             let mut roots = vec![root];
             append_default_roots(db, viewer, &mut roots);
-            resolve_via_roots(
-                db, facts, roots, explicit, member, undeclared, &base, true, ns,
-            )
+            resolve_via_roots(db, facts, roots, explicit, member, undeclared, &base, ns)
         }
         Ty::TypeVar(param) => {
             use baml_type::normalize::TypeContext as _;
@@ -1012,21 +1001,7 @@ fn determine_interface<'db>(
                 |bound| AssocContainer::Interface(bound.name.clone()),
             );
             append_default_roots(db, viewer, &mut bounds);
-            if bounds.is_empty() {
-                match explicit {
-                    Some(qualifier) => Determination::SubjectDoesNotImplementQualifier {
-                        subject: base.clone(),
-                        qualifier,
-                    },
-                    None => Determination::Undeclared {
-                        container: AssocContainer::TypeVar(param.name().clone()),
-                    },
-                }
-            } else {
-                resolve_via_roots(
-                    db, facts, bounds, explicit, member, undeclared, &base, false, ns,
-                )
-            }
+            resolve_via_roots(db, facts, bounds, explicit, member, undeclared, &base, ns)
         }
         Ty::Class(..)
         | Ty::Enum(..)
@@ -1079,9 +1054,7 @@ fn determine_interface<'db>(
             );
             let mut roots = root.into_iter().collect();
             append_default_roots(db, viewer, &mut roots);
-            resolve_via_roots(
-                db, facts, roots, explicit, member, container, &base, false, ns,
-            )
+            resolve_via_roots(db, facts, roots, explicit, member, container, &base, ns)
         }
         Ty::Error => Determination::Poisoned,
         Ty::Never => match explicit {
@@ -1117,33 +1090,12 @@ fn resolve_via_roots<'db>(
     member: &Name,
     undeclared: crate::diagnostics::AssocContainer,
     subject: &Ty,
-    // An existential root denotes one complete instantiation, so its
-    // closure view fills defaulted members; a RIGID root (a bound, a
-    // chained projection's declared bound) leaves them unpinned - the
-    // implementor may override.
-    fill_defaults: bool,
     ns: MemberNamespace,
 ) -> Determination {
     match explicit {
-        None => resolve_through_roots(
-            db,
-            facts,
-            roots,
-            member,
-            undeclared,
-            subject,
-            fill_defaults,
-            ns,
-        ),
+        None => resolve_through_roots(db, facts, roots, member, undeclared, subject, ns),
         Some(qualifier) => {
-            match realize_qualifier_through_roots(
-                db,
-                facts,
-                &roots,
-                &qualifier,
-                subject,
-                fill_defaults,
-            ) {
+            match realize_qualifier_through_roots(db, facts, &roots, &qualifier, subject) {
                 Some(realized) => Determination::Determined(realized),
                 None if crate::impls::has_unconditional_default(
                     db,
@@ -1171,14 +1123,11 @@ fn realize_qualifier_through_roots(
     roots: &[baml_type::Interface],
     qualifier: &baml_type::Interface,
     subject: &Ty,
-    fill_defaults: bool,
 ) -> Option<baml_type::Interface> {
     let proof = roots
         .iter()
         .flat_map(|root| {
-            realized_requires_closure(db, root, subject, fill_defaults, &|head| {
-                *head == qualifier.name
-            })
+            realized_requires_closure(db, root, subject, &|head| *head == qualifier.name)
         })
         .find(|candidate| carried_bound_satisfies(facts, candidate, qualifier))?;
     Some(baml_type::Interface {
@@ -1192,7 +1141,6 @@ fn realize_qualifier_through_roots(
 /// shadows its own closure (the stdlib's `Iterator requires
 /// Iterable<Item = Self.Item>` pinning idiom depends on it); declarers
 /// dedupe by realized identity across the pool.
-#[allow(clippy::too_many_arguments)]
 fn resolve_through_roots(
     db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
@@ -1200,7 +1148,6 @@ fn resolve_through_roots(
     member: &Name,
     undeclared: crate::diagnostics::AssocContainer,
     subject: &Ty,
-    fill_defaults: bool,
     ns: MemberNamespace,
 ) -> Determination {
     let mut declarers: Vec<baml_type::Interface> = Vec::new();
@@ -1215,7 +1162,7 @@ fn resolve_through_roots(
             push(&mut declarers, root);
             continue;
         }
-        for interface in realized_requires_closure(db, &root, subject, fill_defaults, &declares) {
+        for interface in realized_requires_closure(db, &root, subject, &declares) {
             if declares(&interface.name) {
                 push(&mut declarers, interface);
             }
@@ -1236,9 +1183,12 @@ fn choose_declarer(
     undeclared: crate::diagnostics::AssocContainer,
     subject: &Ty,
 ) -> Determination {
-    crate::impls::demote_concrete_type_member(facts.lang(), member, &mut declarers, |declarer| {
-        &declarer.name
-    });
+    let concrete = |declarer: &baml_type::Interface| {
+        crate::impls::is_concrete_type_member(facts.lang(), &declarer.name, member)
+    };
+    if !declarers.iter().all(concrete) {
+        declarers.retain(|declarer| !concrete(declarer));
+    }
     if declarers.len() > 1 {
         let subject = crate::impls::interned_ty(subject);
         // Pins are facts about the subject, not part of what is declared.

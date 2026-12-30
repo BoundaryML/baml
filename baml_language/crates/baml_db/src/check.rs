@@ -1031,7 +1031,6 @@ dependency's `{partner}`)"
     // `(TirTypeError, ImplDiagnosticLocation)` pairs anchored via the same source
     // map; a `Method` / field-link / binding location may mark several sites.
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
-        let sm = baml_compiler2_hir_ty::interfaces::impl_data_source_map(db, impl_loc);
         // `impl_data` owns an impl's structural diagnostics whether or not it
         // fully resolves: an unresolved interface target still carries the
         // diagnostics it lowered (the bad target, the for-target, the bounds). A
@@ -1044,7 +1043,8 @@ dependency's `{partner}`)"
         };
         let signatures = baml_compiler2_hir_ty::interfaces::validate_impl_signatures(db, impl_loc);
         for (error, loc) in structural.into_iter().flatten().chain(signatures) {
-            for span in impl_diagnostic_spans(loc, sm) {
+            for span in baml_compiler2_hir_ty::interfaces::impl_diagnostic_spans(db, impl_loc, loc)
+            {
                 diagnostics.push(
                     Diagnostic::error(tir_type_error_to_diagnostic_id(error), error.render(&vp))
                         .with_primary_span(span)
@@ -1106,37 +1106,6 @@ dependency's `{partner}`)"
     }
 
     diagnostics
-}
-
-/// Resolve an [`ImplDiagnosticLocation`] to the source span(s) it marks, via an
-/// impl block's [`ImplDataSourceMap`]. The name-keyed locations (`Method`,
-/// field links, associated bindings) can mark several same-named sites; an empty
-/// or missing entry falls back to the whole-block span.
-fn impl_diagnostic_spans(
-    loc: &baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation,
-    sm: &baml_compiler2_hir_ty::interfaces::ImplDataSourceMap,
-) -> Vec<Span> {
-    use baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation;
-
-    let named = |spans: Option<&Vec<Span>>| -> Vec<Span> {
-        spans
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or_else(|| vec![sm.impl_span])
-    };
-    match loc {
-        ImplDiagnosticLocation::InterfaceTarget => vec![sm.interface_target_span],
-        ImplDiagnosticLocation::ForTarget => vec![sm.for_target_span.unwrap_or(sm.impl_span)],
-        ImplDiagnosticLocation::Bound => vec![sm.impl_span],
-        ImplDiagnosticLocation::Method(name) => named(sm.method_spans.get(name)),
-        ImplDiagnosticLocation::InterfaceFieldLink(name) => {
-            named(sm.interface_field_link_spans.get(name))
-        }
-        ImplDiagnosticLocation::ClassFieldLink(name) => named(sm.class_field_link_spans.get(name)),
-        ImplDiagnosticLocation::AssociatedBinding(name) => {
-            named(sm.associated_binding_spans.get(name))
-        }
-    }
 }
 
 fn validate_associated_type_bindings_in_items(

@@ -117,7 +117,13 @@ pub fn operator_output<'db>(
     // Binding-else-default through the shared `leaf_def` read, so an
     // operator interface with a defaulted `Output` resolves like any
     // other associated member.
-    resolved_pin(db, &resolved, lhs, &Name::new("Output"))
+    resolved_pin(
+        db,
+        resolved.facts,
+        &resolved.bindings,
+        lhs,
+        &Name::new("Output"),
+    )
 }
 
 /// Whether `ty` is compared by an `Equals` it declares, not by the language's

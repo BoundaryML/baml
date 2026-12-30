@@ -1436,7 +1436,7 @@ fn exported_function<'db>(
         .map(|param| {
             exported_function_param(
                 param.name.clone(),
-                crate::impls::reduce_ground_projections_plain(db, &param.ty, 8),
+                crate::impls::reduce_ground_projections_plain(db, &param.ty),
                 param.has_default,
             )
         })
@@ -1475,7 +1475,7 @@ fn exported_function<'db>(
         name: name.clone(),
         docstring: func_data.docstring.clone(),
         params,
-        return_type: crate::impls::reduce_ground_projections_plain(db, &sig.ret, 8),
+        return_type: crate::impls::reduce_ground_projections_plain(db, &sig.ret),
         callable_throws,
         generic_param_bounds: plain_bounds(&own_generic_params, &all_bounds),
         generic_params: own_generic_params,

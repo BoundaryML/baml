@@ -38,7 +38,6 @@ pub struct Facts<'db> {
     /// Canonicalization asks for the same recursive alias and enum facts many
     /// times inside one body. Cache the owned plain rows at the oracle boundary
     /// instead of repeatedly materializing them from interned compiler data.
-    alias_defs: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Ty>>>,
     generic_alias_templates: GenericAliasTemplateCache,
     enum_variants: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Vec<Name>>>>,
 }
@@ -75,7 +74,6 @@ impl<'db> Facts<'db> {
             db,
             written: None,
             bounds,
-            alias_defs: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             generic_alias_templates: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             enum_variants: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
         }
@@ -146,12 +144,6 @@ pub fn definition_of<'db>(
     }
     baml_compiler2_hir::package::package_items(db, name.root())
         .lookup_type(name.namespace(), name.name())
-}
-
-/// Resolves an alias without retaining the result in a memo. One-shot
-/// fact-poor contexts use this directly; repeated scans use a cached context.
-pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
-    Some(layout::alias_value(db, layout::alias_ref_of(db, name)?))
 }
 
 /// Resolves a generic type alias's `(generic_params, body)` without caching.
@@ -292,14 +284,10 @@ impl TypeContext for Facts<'_> {
     }
 
     fn alias_def(&self, name: &DeclName) -> Option<Ty> {
-        if let Some(cached) = self.alias_defs.borrow().get(name) {
-            return cached.clone();
-        }
-        let resolved = uncached_alias_def(self.db, name);
-        self.alias_defs
-            .borrow_mut()
-            .insert(name.clone(), resolved.clone());
-        resolved
+        Some(layout::alias_value(
+            self.db,
+            layout::alias_ref_of(self.db, name)?,
+        ))
     }
 
     fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, Ty)> {
@@ -381,15 +369,7 @@ impl TypeContext for Facts<'_> {
                     );
                     baml_type::normalize::normalize(&collapsed, self)
                 };
-                Interface {
-                    name: bound.name,
-                    generics: bound.generics.iter().map(collapse).collect(),
-                    associated_types: bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), collapse(ty)))
-                        .collect(),
-                }
+                bound.map_tys(collapse)
             })
             .into_iter()
             .collect()
@@ -411,7 +391,7 @@ impl TypeContext for Facts<'_> {
         interface: &Interface,
         member: &Name,
         // Single-step: the canonical `from_ty` walk decrements its own
-        // fuel across the reduction chain (the TIR-side precedent).
+        // fuel across the reduction chain.
         _fuel: u32,
     ) -> ProjectionStep {
         if let Some((_, pin)) = interface
@@ -490,7 +470,13 @@ impl TypeContext for Facts<'_> {
         }
         step(
             crate::impls::resolve_impl(self.db, &base_interned, &target).and_then(|resolved| {
-                crate::impls::resolved_pin(self.db, &resolved, &base_interned, member)
+                crate::impls::resolved_pin(
+                    self.db,
+                    resolved.facts,
+                    &resolved.bindings,
+                    &base_interned,
+                    member,
+                )
             }),
         )
     }
