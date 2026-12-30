@@ -28,16 +28,18 @@ use std::{
 
 use baml_native_rt::host;
 use bex2_abi::{
-    ExportTable, ExportedFunc, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
-    PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE,
-    PD_PACK_DISPATCH_ADDR, PD_SITE_BASE, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR,
-    PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION, PROGRAM_DESCRIPTOR_VERSION,
-    PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS, PackDispatch, PackTarget,
-    ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
+    ExportTable, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR,
+    PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE, PD_PACK_DISPATCH_ADDR, PD_SITE_BASE,
+    PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION,
+    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS,
+    PackDispatch, ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
 };
-use bex2_runtime::embed::{
-    self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind, JsonVal,
-    ProgramDesc, StaticMetadataDesc, parse_json, parse_json_bytes, write_escaped_str,
+use bex2_runtime::{
+    cli_args::{self, CliTarget},
+    embed::{
+        self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind,
+        JsonVal, ProgramDesc, StaticMetadataDesc, parse_json, parse_json_bytes, write_escaped_str,
+    },
 };
 use bex2_scheduler::{DriverStatus, StacklessConfig};
 use bex2_tokio_compat as _;
@@ -712,11 +714,6 @@ enum Packed {
     Done(CallOutcome),
 }
 
-unsafe fn raw_str<'a>(ptr: *const u8, len: u64) -> &'a str {
-    // SAFETY: the tables hold valid ranges.
-    std::str::from_utf8(unsafe { bytes(ptr, len as usize) }).unwrap_or("")
-}
-
 fn usage_error(message: String) -> Packed {
     Packed::Done(CallOutcome::Failed(Failure {
         kind: FailureKind::Arguments,
@@ -738,98 +735,33 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
             &*(table as *const ExportTable),
         )
     };
-    let targets: &[PackTarget] = if dispatch.target_count == 0 {
-        &[]
-    } else {
-        unsafe {
-            std::slice::from_raw_parts(dispatch.targets_ptr.get(), dispatch.target_count as usize)
-        }
+    let help = |text: String| {
+        Packed::Done(CallOutcome::Returned {
+            json: "null".into(),
+            display: Some(text),
+        })
     };
-    let funcs: &[ExportedFunc] = if table.func_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(table.funcs_ptr.get(), table.func_count as usize) }
-    };
-    let usage = || {
-        let mut u = format!("Usage: {prog} <subcommand> [OPTIONS]\n\nSubcommands:\n");
-        for t in targets {
-            let sub = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
-            let doc = funcs
-                .get(t.func_index as usize)
-                .map_or("", |f| unsafe { raw_str(f.doc_ptr.get(), f.doc_len) });
-            if doc.is_empty() {
-                let _ = writeln!(u, "  {sub}");
-            } else {
-                let _ = writeln!(u, "  {sub:<20} {doc}");
+    match unsafe { cli_args::resolve_target(dispatch, table, prog, argv) } {
+        CliTarget::Call {
+            func,
+            subcommand,
+            args,
+        } => {
+            if unsafe { cli_args::requests_help(func, args) } {
+                return help(unsafe { cli_args::func_usage(prog, subcommand, func) });
+            }
+            Packed::Call {
+                // SAFETY: export table strings are static UTF-8.
+                function: std::str::from_utf8(unsafe {
+                    bytes(func.name_ptr.get(), func.name_len as usize)
+                })
+                .unwrap_or("")
+                .to_owned(),
+                rest: args.to_vec(),
             }
         }
-        let _ = write!(
-            u,
-            "\nRun `{prog} <subcommand> --help` for parameter details."
-        );
-        u
-    };
-    let dispatch_target = |func: &ExportedFunc, sub: Option<&str>, rest: &[String]| -> Packed {
-        let function = unsafe { raw_str(func.name_ptr.get(), func.name_len) }.to_owned();
-        if func.param_count == 0 {
-            // Parameterless targets own their entire raw argv via `baml.sys.argv()`.
-            return Packed::Call {
-                function,
-                rest: Vec::new(),
-            };
-        }
-        if unsafe { embed::cli_requests_help(func, rest) } {
-            let help = unsafe { embed::format_func_usage(prog, sub, func) };
-            return Packed::Done(CallOutcome::Returned {
-                json: "null".into(),
-                display: Some(help),
-            });
-        }
-        Packed::Call {
-            function,
-            rest: rest.to_vec(),
-        }
-    };
-    match dispatch.mode {
-        PACK_MODE_SINGLE => {
-            let Some(t) = targets.first() else {
-                return usage_error(format!("`{prog}` has no configured entry target"));
-            };
-            match funcs.get(t.func_index as usize) {
-                Some(func) => dispatch_target(func, None, argv),
-                None => usage_error(format!("invalid entry function index {}", t.func_index)),
-            }
-        }
-        PACK_MODE_SUBCOMMANDS => {
-            let Some(sub) = argv.first() else {
-                return Packed::Done(CallOutcome::Returned {
-                    json: "null".into(),
-                    display: Some(usage()),
-                });
-            };
-            if sub == "--help" || sub == "-h" {
-                return Packed::Done(CallOutcome::Returned {
-                    json: "null".into(),
-                    display: Some(usage()),
-                });
-            }
-            let matched = targets.iter().find(|t| {
-                let name = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
-                name == sub
-            });
-            let Some(t) = matched else {
-                return usage_error(format!("unknown subcommand `{sub}`\n{}", usage()));
-            };
-            let sub_name = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
-            match funcs.get(t.func_index as usize) {
-                Some(func) => dispatch_target(func, Some(sub_name), &argv[1..]),
-                None => usage_error(format!("invalid function index {}", t.func_index)),
-            }
-        }
-        PACK_MODE_LIBRARY => usage_error(format!(
-            "`{prog}` was built as a library (no CLI entrypoint)"
-        )),
-        other => usage_error(format!("unsupported pack dispatch mode `{other}`")),
+        CliTarget::Help(text) => help(text),
+        CliTarget::Error(message) => usage_error(message),
     }
 }
 

@@ -892,6 +892,8 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       } else {
         if (outcome.kind !== "exit") {
           if (outcome.message) {
+            // A native executable starts its usage errors with `error: ` too.
+            if (outcome.kind === "arguments") process.stderr.write("error: ");
             process.stderr.write(outcome.message);
             if (!outcome.message.endsWith("\n")) process.stderr.write("\n");
           }

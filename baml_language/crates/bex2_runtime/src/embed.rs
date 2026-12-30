@@ -36,7 +36,7 @@ use bex2_abi::{
 };
 use bex2_heap::{MonotonicClockFn, SiteTableError, StackMaps};
 use bex2_heap_types::{
-    ArrayObject, InstanceObject, ObjectLayout, TypeHead, TypeObject, Value, usize_from_u64,
+    ArrayObject, InstanceObject, ObjectLayout, TypeObject, Value, usize_from_u64,
 };
 use bex2_scheduler::{
     DriverStatus, RootTaskId, RootTaskOutcome, Scheduler, StacklessConfig, monotonic_now_ns,
@@ -45,6 +45,7 @@ use bex2_scheduler::{
 
 pub use crate::embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str};
 use crate::{
+    cli_args::{CliScan, CliStep, CliValue, json_step_type, param_name, plan_value, scan_args},
     embed_json::{decode_value_lean, encode_value_json_lean, format_value_display_lean},
     native_abi::baml_rt_init_static_metadata,
     ops::{HookKind, instance_class_ref, lookup_class_hook, raw_str, read_str},
@@ -390,10 +391,32 @@ enum JobPoll {
     Waiting,
 }
 
+/// A decoding attempt that is finished or may call BAML hooks.
+enum Started {
+    Value(Result<Value, String>),
+    Job(Job),
+}
+
+/// Where one argument's value comes from.
+enum ArgInput {
+    /// Not given: the parameter's default applies.
+    Omitted,
+    /// Not given, and the parameter has no default.
+    Missing,
+    /// A JSON value.
+    Node(JsonVal),
+    /// The text of a command-line flag; `step` is the step of `plan` to run.
+    Flag {
+        raw: String,
+        plan: CliValue<'static>,
+        step: usize,
+    },
+}
+
 enum Phase {
     /// Parsing argument `next` of the call; `args` holds the parsed values.
     ParseArgs {
-        node_args: Vec<Option<JsonVal>>,
+        args: Vec<ArgInput>,
         next: usize,
         job: Option<Job>,
     },
@@ -710,7 +733,10 @@ impl Embedding {
             func,
             args_pin,
             phase: Phase::ParseArgs {
-                node_args,
+                args: node_args
+                    .into_iter()
+                    .map(|node| node.map_or(ArgInput::Omitted, ArgInput::Node))
+                    .collect(),
                 next: 0,
                 job: None,
             },
@@ -727,7 +753,7 @@ impl Embedding {
             .ok_or_else(|| EmbedError::UnknownFunction(name.to_owned()))?;
         // SAFETY: `func` points into the static export table.
         let params = unsafe { func_params(&*func) };
-        let node_args = cli_nodes(params, argv).map_err(EmbedError::BadArguments)?;
+        let args = cli_inputs(params, argv).map_err(EmbedError::BadArguments)?;
         let args_pin = self
             .scheduler
             .pin_values(vec![Value::OMITTED; params.len()]);
@@ -735,7 +761,7 @@ impl Embedding {
             func,
             args_pin,
             phase: Phase::ParseArgs {
-                node_args,
+                args,
                 next: 0,
                 job: None,
             },
@@ -850,17 +876,15 @@ impl Embedding {
                         call.phase = Phase::Finished(outcome);
                         break;
                     }
-                    Phase::ParseArgs {
-                        node_args,
-                        next,
-                        job,
-                    } => match self.step_parse_args(&call, node_args, next, job) {
-                        Ok(phase) => phase,
-                        Err(phase) => {
-                            call.phase = phase;
-                            break;
+                    Phase::ParseArgs { args, next, job } => {
+                        match self.step_parse_args(&call, args, next, job) {
+                            Ok(phase) => phase,
+                            Err(phase) => {
+                                call.phase = phase;
+                                break;
+                            }
                         }
-                    },
+                    }
                     Phase::Running(root) => match self.scheduler.take_root_outcome(root) {
                         None => {
                             call.phase = Phase::Running(root);
@@ -909,7 +933,7 @@ impl Embedding {
     fn step_parse_args(
         &mut self,
         call: &Call,
-        node_args: Vec<Option<JsonVal>>,
+        mut args: Vec<ArgInput>,
         mut next: usize,
         mut job: Option<Job>,
     ) -> Result<Phase, Phase> {
@@ -919,92 +943,68 @@ impl Embedding {
             return Ok(Phase::Finished(CallOutcome::Failed(err.clone())));
         }
         if self.init_task.is_some() {
-            return Err(Phase::ParseArgs {
-                node_args,
-                next,
-                job,
-            });
+            return Err(Phase::ParseArgs { args, next, job });
         }
         // SAFETY: points into the static export table.
         let func = unsafe { &*call.func };
         let params = unsafe { func_params(func) };
-        let full = full_codec();
-        if next != usize::MAX {
-            while next < params.len() {
-                let value = if let Some(j) = job.as_mut() {
-                    match self.poll_job(j) {
-                        JobPoll::Waiting => {
-                            return Err(Phase::ParseArgs {
-                                node_args,
-                                next,
-                                job,
-                            });
-                        }
-                        JobPoll::Done(v) => v,
-                    }
-                } else if let Some(node) = &node_args[next] {
-                    let ty = params[next].ty.get();
-                    if let Some(scalar) = try_decode_scalar(self.worker(), node, ty) {
-                        scalar
-                    } else if let Some(codec) = full {
-                        let node = node.clone();
-                        let mut j = self.start_job(|w, step| unsafe {
-                            (codec.start_parse)(w, &node, ty, step)
-                        });
-                        match self.poll_job(&mut j) {
-                            JobPoll::Waiting => {
-                                return Err(Phase::ParseArgs {
-                                    node_args,
-                                    next,
-                                    job: Some(j),
-                                });
-                            }
-                            JobPoll::Done(v) => v,
-                        }
-                    } else {
-                        let ty_ref = if ty.is_null() {
-                            &RealizedTy::Unknown
-                        } else {
-                            // SAFETY: export table types are static.
-                            unsafe { &(*ty).ty }
-                        };
-                        match decode_value_lean(self.worker(), node, ty_ref, 0) {
-                            Ok(v) => v,
-                            Err(msg) => {
-                                let pname = unsafe {
-                                    raw_str(
-                                        params[next].name_ptr.get(),
-                                        usize_from_u64(params[next].name_len),
-                                    )
-                                };
-                                return Ok(Phase::Finished(CallOutcome::Failed(Failure::new(
-                                    FailureKind::Arguments,
-                                    format!("invalid value for parameter `{pname}`: {msg}"),
-                                ))));
-                            }
+        while next < params.len() {
+            let ty = params[next].ty.get();
+            let decoded = if let Some(j) = job.as_mut() {
+                match self.poll_job(j) {
+                    JobPoll::Waiting => return Err(Phase::ParseArgs { args, next, job }),
+                    JobPoll::Done(v) => {
+                        job = None;
+                        match self.worker().take_exception() {
+                            Some((exc, _)) => Err(self.render_value_now(exc)),
+                            None => Ok(v),
                         }
                     }
-                } else {
-                    Value::OMITTED
-                };
-                job = None;
-                if let Some((exc, ctx)) = self.worker().take_exception() {
-                    let pname = unsafe {
-                        raw_str(
-                            params[next].name_ptr.get(),
-                            usize_from_u64(params[next].name_len),
-                        )
-                    };
-                    let _ = ctx;
-                    let msg = self.render_value_now(exc);
-                    return Ok(Phase::Finished(CallOutcome::Failed(Failure::new(
-                        FailureKind::Arguments,
-                        format!("invalid value for parameter `{pname}`: {msg}"),
-                    ))));
                 }
-                self.scheduler.set_pinned_value(call.args_pin, next, value);
-                next += 1;
-            }
+            } else {
+                let started = match &args[next] {
+                    ArgInput::Omitted => Started::Value(Ok(Value::OMITTED)),
+                    ArgInput::Missing => Started::Value(Err(String::new())),
+                    ArgInput::Node(node) => self.start_decode(node, ty),
+                    ArgInput::Flag { raw, plan, step } => {
+                        self.start_flag_step(raw, plan, *step, ty)
+                    }
+                };
+                match started {
+                    Started::Value(decoded) => decoded,
+                    Started::Job(j) => {
+                        job = Some(j);
+                        continue;
+                    }
+                }
+            };
+            let msg = match decoded {
+                Ok(value) => {
+                    self.scheduler.set_pinned_value(call.args_pin, next, value);
+                    next += 1;
+                    continue;
+                }
+                Err(msg) => msg,
+            };
+            let name = param_name(&params[next]);
+            let message = match &mut args[next] {
+                ArgInput::Flag { plan, step, .. } if *step + 1 < plan.steps.len() => {
+                    *step += 1;
+                    continue;
+                }
+                ArgInput::Flag { plan, .. } => {
+                    let msg = plan.error.take().unwrap_or(msg);
+                    format!("invalid value for `--{name}`: {msg}")
+                }
+                ArgInput::Missing => format!("missing required parameter `--{name}`"),
+                ArgInput::Omitted | ArgInput::Node(_) => {
+                    format!("invalid value for parameter `{name}`: {msg}")
+                }
+            };
+            return Ok(Phase::Finished(CallOutcome::Failed(Failure::new(
+                FailureKind::Arguments,
+                message,
+            ))));
         }
         let args = self.scheduler.pinned_values(call.args_pin);
         // SAFETY: the export table's trampoline is a `TrampolineFn`.
@@ -1013,6 +1013,50 @@ impl Embedding {
                 .spawn_root_task(func.trampoline.get(), args, Vec::new())
         };
         Ok(Phase::Running(root))
+    }
+
+    /// Runs one step of a flag's plan (none if the text cannot be read at all).
+    fn start_flag_step(
+        &mut self,
+        raw: &str,
+        plan: &CliValue<'static>,
+        step: usize,
+        ty: *const TypeObject,
+    ) -> Started {
+        match plan.steps.get(step) {
+            None => Started::Value(Err(String::new())),
+            Some(CliStep::Json(json_ty)) => match parse_json(raw) {
+                Ok(node) => {
+                    // SAFETY: the plan was made for `ty`.
+                    let ty = unsafe { json_step_type(self.worker(), json_ty, ty) };
+                    self.start_decode(&node, ty)
+                }
+                Err(e) => Started::Value(Err(format!("invalid JSON: {e}"))),
+            },
+            Some(step) => Started::Value(
+                step.value(self.worker(), raw)
+                    .expect("only JSON steps need a decoder"),
+            ),
+        }
+    }
+
+    /// Decodes a JSON value as `ty`.
+    fn start_decode(&mut self, node: &JsonVal, ty: *const TypeObject) -> Started {
+        if let Some(scalar) = try_decode_scalar(self.worker(), node, ty) {
+            return Started::Value(Ok(scalar));
+        }
+        if let Some(codec) = full_codec() {
+            return Started::Job(
+                self.start_job(|w, step| unsafe { (codec.start_parse)(w, node, ty, step) }),
+            );
+        }
+        let ty = if ty.is_null() {
+            &RealizedTy::Unknown
+        } else {
+            // SAFETY: parameter types are static and planned types are interned.
+            unsafe { &(*ty).ty }
+        };
+        Started::Value(decode_value_lean(self.worker(), node, ty, 0))
     }
 
     fn start_render_result(&mut self, value: Value) -> Phase {
@@ -1358,304 +1402,42 @@ fn try_decode_scalar(
     }
 }
 
-fn param_name(p: &ExportedParam) -> &'static str {
-    // SAFETY: export table strings are static UTF-8.
-    unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) }
-}
-
-/// `ty` is `bool` or `bool | null`.
-fn is_bool_like(ty: &RealizedTy<TypeHead>) -> bool {
-    match ty {
-        RealizedTy::Bool => true,
-        RealizedTy::Union(members) => {
-            let non_null: Vec<_> = members.iter().filter(|m| !m.is_null()).collect();
-            non_null.len() == 1 && is_bool_like(non_null[0])
-        }
-        _ => false,
-    }
-}
-
-/// Converts one command-line value to a JSON node for parameter type `ty`.
-fn cli_value_node(raw: &str, ty: *const TypeObject) -> Result<JsonVal, String> {
-    if ty.is_null() {
-        return Ok(JsonVal::String(raw.to_owned()));
-    }
-    // SAFETY: export table types are static.
-    let ty = unsafe { &(*ty).ty };
-    let json_or_string = || parse_json(raw).unwrap_or_else(|_| JsonVal::String(raw.to_owned()));
-    match ty {
-        RealizedTy::String | RealizedTy::Literal(..) | RealizedTy::Enum(_) => {
-            Ok(JsonVal::String(raw.to_owned()))
-        }
-        RealizedTy::Null if raw == "null" => Ok(JsonVal::Null),
-        RealizedTy::Null => Err(format!("expected `null`, got `{raw}`")),
-        RealizedTy::Bool => match raw {
-            "true" | "1" => Ok(JsonVal::Bool(true)),
-            "false" | "0" => Ok(JsonVal::Bool(false)),
-            _ => Err(format!("expected `true` or `false`, got `{raw}`")),
-        },
-        RealizedTy::Int => raw
-            .parse::<i64>()
-            .map(JsonVal::Int)
-            .map_err(|e| format!("expected integer: {e}")),
-        RealizedTy::Float => {
-            let f = raw
-                .parse::<f64>()
-                .map_err(|e| format!("expected float: {e}"))?;
-            if f.is_finite() {
-                Ok(JsonVal::Float(f))
-            } else {
-                Ok(JsonVal::String(raw.to_owned()))
-            }
-        }
-        RealizedTy::Union(members) if raw == "null" && members.iter().any(RealizedTy::is_null) => {
-            Ok(JsonVal::Null)
-        }
-        _ => Ok(json_or_string()),
-    }
-}
-
-/// Returns `true` if `argv` requests `--help` / `-h` for a parameterized target
-/// (matching native `cli_entry::parse_cli_arguments` semantics).
-///
-/// Parameterless targets own their entire argv via `baml.sys.argv()`, so this
-/// returns `false` when `func.param_count == 0`.
-///
-/// # Safety
-/// `func` must point to valid static export-table descriptors.
-pub unsafe fn cli_requests_help(func: &ExportedFunc, argv: &[String]) -> bool {
-    if func.param_count == 0 || func.params_ptr.is_null() {
-        return false;
-    }
-    let param_count = usize::try_from(func.param_count).unwrap_or(0);
-    let params = unsafe { std::slice::from_raw_parts(func.params_ptr.get(), param_count) };
-    let index = |name: &str| params.iter().position(|p| param_name(p) == name);
-    let mut i = 0;
-    while i < argv.len() {
-        let arg = &argv[i];
-        if arg == "--help" || arg == "-h" {
-            return true;
-        }
-        if arg == "--json-args" {
-            if argv.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if arg.starts_with("--json-args=") {
-            i += 1;
-            continue;
-        }
-        if let Some(body) = arg.strip_prefix("--") {
-            if body.contains('=') {
-                i += 1;
-                continue;
-            }
-            if let Some(idx) = index(body) {
-                let bool_like = !params[idx].ty.get().is_null()
-                    && is_bool_like(unsafe { &(*params[idx].ty.get()).ty });
-                let next = argv.get(i + 1);
-                if bool_like && next.is_none_or(|n| n.starts_with("--")) {
-                    i += 1;
-                } else if next.is_some_and(|n| !n.starts_with("--")) {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// Formats per-target CLI usage text matching native `cli_entry::print_func_usage`.
-///
-/// # Safety
-/// `func` must point to valid static export-table descriptors.
-pub unsafe fn format_func_usage(
-    prog_name: &str,
-    subcommand: Option<&str>,
-    func: &ExportedFunc,
-) -> String {
-    use std::fmt::Write as _;
-
-    let name_len = usize::try_from(func.name_len).unwrap_or(0);
-    let fname = unsafe {
-        std::str::from_utf8(std::slice::from_raw_parts(func.name_ptr.get(), name_len)).unwrap_or("")
+/// Scans packed-executable style arguments into one input per parameter.
+fn cli_inputs(params: &'static [ExportedParam], argv: &[String]) -> Result<Vec<ArgInput>, String> {
+    let (flags, json_args) = match scan_args(params, argv)? {
+        // Only a packed entry point knows the program's name to print help.
+        CliScan::Help => return Err("unknown argument `--help`".into()),
+        CliScan::Args { flags, json_args } => (flags, json_args),
     };
-    let doc = if func.doc_len == 0 || func.doc_ptr.is_null() {
-        ""
-    } else {
-        let doc_len = usize::try_from(func.doc_len).unwrap_or(0);
-        unsafe {
-            std::str::from_utf8(std::slice::from_raw_parts(func.doc_ptr.get(), doc_len))
-                .unwrap_or("")
-        }
-    };
-    let mut out = String::new();
-    if let Some(sub) = subcommand {
-        let _ = writeln!(
-            out,
-            "Usage: {prog_name} {sub} [OPTIONS]  (function: {fname})"
-        );
-    } else {
-        let _ = writeln!(out, "Usage: {prog_name} [OPTIONS]  (function: {fname})");
-    }
-    if !doc.is_empty() {
-        let _ = writeln!(out, "\n{doc}");
-    }
-    let params = if func.param_count == 0 || func.params_ptr.is_null() {
-        &[]
-    } else {
-        let param_count = usize::try_from(func.param_count).unwrap_or(0);
-        unsafe { std::slice::from_raw_parts(func.params_ptr.get(), param_count) }
-    };
-    if !params.is_empty() {
-        let _ = writeln!(out, "\nOptions:");
-        for p in params {
-            let pname = param_name(p);
-            let ty_desc = if p.ty.get().is_null() {
-                "any"
-            } else {
-                match unsafe { &(*p.ty.get()).ty } {
-                    RealizedTy::Null => "null",
-                    RealizedTy::Bool => "bool",
-                    RealizedTy::Int => "int",
-                    RealizedTy::Float => "float",
-                    RealizedTy::String => "string",
-                    RealizedTy::Uint8Array => "uint8array",
-                    RealizedTy::Bigint => "bigint",
-                    RealizedTy::Class(..) => "json-object",
-                    RealizedTy::Enum(..) | RealizedTy::EnumVariant(..) => "enum",
-                    RealizedTy::Interface(..) => "interface",
-                    RealizedTy::List(..) => "json-array",
-                    RealizedTy::Map { .. } => "json-map",
-                    RealizedTy::Tuple(..) => "json-tuple",
-                    RealizedTy::Union(members) => {
-                        if members.len() == 2 && members.iter().any(RealizedTy::is_null) {
-                            "optional"
-                        } else {
-                            "union"
-                        }
-                    }
-                    RealizedTy::Literal(..) => "literal",
-                    RealizedTy::Function { .. } => "function",
-                    RealizedTy::Future(..) => "future",
-                    RealizedTy::Unknown
-                    | RealizedTy::Resource
-                    | RealizedTy::PromptAst
-                    | RealizedTy::TypeAlias(..) => "json",
-                    RealizedTy::Never => "never",
-                    RealizedTy::Type => "type",
-                }
-            };
-            let opt = if p.has_default != 0 {
-                " [default]"
-            } else {
-                " (required)"
-            };
-            let _ = writeln!(out, "  --{pname} <{ty_desc}>{opt}");
-        }
-    }
-    let _ = write!(
-        out,
-        "\n  --json-args <JSON>  Pass all parameters as a JSON object\n  -h, --help          Show this help message"
-    );
-    out
-}
-
-/// Parses packed-executable style arguments into one JSON node per
-/// parameter (`None` for a defaulted parameter that was not given).
-fn cli_nodes(params: &[ExportedParam], argv: &[String]) -> Result<Vec<Option<JsonVal>>, String> {
-    let index = |name: &str| params.iter().position(|p| param_name(p) == name);
-    let mut flags: Vec<Option<String>> = vec![None; params.len()];
-    let mut json_args: Option<String> = None;
-    let mut i = 0;
-    while i < argv.len() {
-        let arg = &argv[i];
-        if arg == "--json-args" || arg.starts_with("--json-args=") {
-            if json_args.is_some() {
-                return Err("duplicate `--json-args` option".into());
-            }
-            if let Some(rest) = arg.strip_prefix("--json-args=") {
-                json_args = Some(rest.to_owned());
-                i += 1;
-            } else {
-                match argv.get(i + 1) {
-                    Some(v) if !v.starts_with("--") => json_args = Some(v.clone()),
-                    _ => return Err("missing JSON payload after `--json-args`".into()),
-                }
-                i += 2;
-            }
-            continue;
-        }
-        let Some(body) = arg.strip_prefix("--") else {
-            return Err(format!("unexpected positional argument `{arg}`"));
+    let mut nodes: Vec<Option<JsonVal>> = vec![None; params.len()];
+    if let Some(raw) = json_args {
+        let parsed = parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
+        let JsonVal::Object(entries) = parsed else {
+            return Err("`--json-args` must be a JSON object".into());
         };
-        let (name, value, step) = if let Some((n, v)) = body.split_once('=') {
-            (n, v.to_owned(), 1)
-        } else {
-            let Some(idx) = index(body) else {
-                return Err(format!("unknown argument `--{body}`"));
-            };
-            // SAFETY: export table types are static.
-            let bool_like = !params[idx].ty.get().is_null()
-                && is_bool_like(unsafe { &(*params[idx].ty.get()).ty });
-            match argv.get(i + 1) {
-                next if bool_like && next.is_none_or(|n| n.starts_with("--")) => {
-                    (body, "true".to_owned(), 1)
-                }
-                Some(v) if !v.starts_with("--") => (body, v.clone(), 2),
-                _ => return Err(format!("missing value for `--{body}`")),
-            }
-        };
-        let Some(idx) = index(name) else {
-            return Err(format!("unknown argument `--{name}`"));
-        };
-        if flags[idx].replace(value).is_some() {
-            return Err(format!("duplicate argument `--{name}`"));
-        }
-        i += step;
-    }
-    let json_obj = match json_args {
-        Some(raw) => {
-            let parsed =
-                parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
-            let JsonVal::Object(entries) = parsed else {
-                return Err("`--json-args` must be a JSON object".into());
-            };
-            if let Some((k, _)) = entries.iter().find(|(k, _)| index(k).is_none()) {
+        for (k, v) in entries {
+            let Some(idx) = params.iter().position(|p| param_name(p) == k) else {
                 return Err(format!("unknown parameter `{k}` in `--json-args`"));
-            }
-            Some(entries)
+            };
+            nodes[idx] = Some(v);
         }
-        None => None,
-    };
-    let mut nodes = Vec::with_capacity(params.len());
-    for (p, flag) in params.iter().zip(flags) {
-        let name = param_name(p);
-        let node = if let Some(raw) = flag {
-            Some(
-                cli_value_node(&raw, p.ty.get())
-                    .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
-            )
-        } else if let Some((_, node)) = json_obj
-            .as_ref()
-            .and_then(|entries| entries.iter().rev().find(|(k, _)| k == name))
-        {
-            Some(node.clone())
-        } else if p.has_default != 0 {
-            None
-        } else {
-            return Err(format!("missing required parameter `--{name}`"));
-        };
-        nodes.push(node);
     }
-    Ok(nodes)
+    Ok(params
+        .iter()
+        .zip(flags)
+        .zip(nodes)
+        .map(|((p, flag), node)| match (flag, node) {
+            (Some(raw), _) => ArgInput::Flag {
+                // SAFETY: export table types are static.
+                plan: unsafe { plan_value(&raw, p.ty.get()) },
+                raw,
+                step: 0,
+            },
+            (None, Some(node)) => ArgInput::Node(node),
+            (None, None) if p.has_default != 0 => ArgInput::Omitted,
+            (None, None) => ArgInput::Missing,
+        })
+        .collect())
 }
 
 fn unprintable() -> String {
