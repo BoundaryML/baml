@@ -162,7 +162,6 @@ pub(crate) enum Build {
 }
 
 pub(crate) const NATIVE: &[Build] = &[Build::Native];
-pub(crate) const NATIVE_AND_WASM_FULL: &[Build] = &[Build::Native, Build::WasmFull];
 pub(crate) const WASM_SMALL: &[Build] = &[Build::WasmSmall];
 pub(crate) const WASM_FULL: &[Build] = &[Build::WasmFull];
 pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
