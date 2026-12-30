@@ -279,6 +279,7 @@ approved_suffixes = [
     "process",
     "fs",
     "net",
+    "net_policy",
     "http",
     "ws",
     "json",

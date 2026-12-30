@@ -18,11 +18,13 @@ workspace = true
 [dependencies]
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
+std_net_policy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 base64 = { workspace = true }
 http = { workspace = true }
-serde_json = { workspace = true }
 url = { workspace = true }
 bex2_async_io = { workspace = true, features = [ "tls", "hyper", "proxy" ] }
 bytes = { workspace = true }

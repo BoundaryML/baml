@@ -442,6 +442,11 @@ pub fn sleep(delay: Duration) -> Sleep {
 pub type WsSocket = u32;
 
 /// Starts opening a WebSocket. Returns `None` if the host has no WebSocket client.
+///
+/// `request` is JSON: `url`, `headers`, `timeout_ms`, and `max_message_bytes`,
+/// over which the host should drop a message instead of handing it over: it
+/// closes the connection and completes [`ws_recv`] with the byte 4 and the
+/// message's size (`u32` LE).
 pub fn ws_open(request: &[u8]) -> Option<HostOp> {
     let op = HostOp::register(imp::ws_cancel);
     if imp::ws_open(op.id(), request) {
@@ -464,9 +469,18 @@ pub fn ws_send(socket: WsSocket, binary: bool, data: &[u8]) -> bool {
     imp::ws_send(socket, binary, data)
 }
 
-/// Starts the closing handshake of `socket` with `code` and `reason`.
-pub fn ws_close(socket: WsSocket, code: u16, reason: &str) {
-    imp::ws_close(socket, code, reason);
+/// Starts the closing handshake of `socket` with `code` and `reason`. Returns
+/// false, leaving the socket open, if the host cannot send that code.
+pub fn ws_close(socket: WsSocket, code: u16, reason: &str) -> bool {
+    imp::ws_close(socket, code, reason)
+}
+
+/// Normalizes `input` with the host's WHATWG `URL`, relative to `base` if given.
+/// `None` if it is not a URL. Native code has the `url` crate, which would add
+/// 230 KiB to a wasm program.
+#[cfg(target_family = "wasm")]
+pub fn url_parse(input: &str, base: Option<&str>) -> Option<String> {
+    imp::url_parse(input, base.unwrap_or_default())
 }
 
 /// Releases `socket` when the program drops it.
@@ -692,7 +706,16 @@ mod imp {
         #[link_name = "ws_send"]
         fn host_ws_send(socket: u32, kind: u32, ptr: *const u8, len: usize) -> i32;
         #[link_name = "ws_close"]
-        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize);
+        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize) -> i32;
+        #[link_name = "url_parse"]
+        fn host_url_parse(
+            ptr: *const u8,
+            len: usize,
+            base_ptr: *const u8,
+            base_len: usize,
+            out_ptr: *mut u8,
+            out_cap: usize,
+        ) -> i32;
         #[link_name = "ws_release"]
         fn host_ws_release(socket: u32);
         #[link_name = "fs_op"]
@@ -762,8 +785,30 @@ mod imp {
         unsafe { host_ws_send(socket, kind, data.as_ptr(), data.len()) == 0 }
     }
 
-    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
-        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) }
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) -> bool {
+        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) == 0 }
+    }
+
+    pub(super) fn url_parse(input: &str, base: &str) -> Option<String> {
+        let mut out: Vec<u8> = vec![0; input.len() + base.len() + 64];
+        loop {
+            let len = unsafe {
+                host_url_parse(
+                    input.as_ptr(),
+                    input.len(),
+                    base.as_ptr(),
+                    base.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            let len = usize::try_from(len).ok()?;
+            let fits = len <= out.len();
+            out.resize(len, 0);
+            if fits {
+                return String::from_utf8(out).ok();
+            }
+        }
     }
 
     pub(super) fn ws_release(socket: u32) {
@@ -890,8 +935,10 @@ mod imp {
             false
         }
 
-        fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+        /// Returns false, leaving the socket open, if it cannot send `code`.
+        fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
             let _ = (socket, code, reason);
+            true
         }
 
         fn ws_release(&self, socket: u32) {
@@ -1277,8 +1324,8 @@ mod imp {
         ws_host(socket).ws_send(socket, binary, data)
     }
 
-    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
-        ws_host(socket).ws_close(socket, code, reason);
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) -> bool {
+        ws_host(socket).ws_close(socket, code, reason)
     }
 
     pub(super) fn ws_release(socket: u32) {

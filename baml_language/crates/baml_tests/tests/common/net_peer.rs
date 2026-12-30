@@ -26,7 +26,11 @@ impl NetPeer {
     }
 }
 
-/// `/big/N` over HTTP is a body of N bytes, and over WebSocket one message.
+/// Over HTTP:
+/// - `/big/N`: a body of N bytes
+/// - `/loop/N`: N redirects, then `/echo`
+/// - `/header`: `x-text` holds UTF-8
+/// - anything else: the request's method, path and body
 fn serve(mut stream: TcpStream) {
     let mut peeked = [0; 512];
     let Ok(n) = stream.peek(&mut peeked) else {
@@ -46,23 +50,59 @@ fn serve(mut stream: TcpStream) {
             _ => return,
         }
     }
-    let size = path
-        .strip_prefix("/big/")
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0);
+    let number = |prefix| {
+        path.strip_prefix(prefix)
+            .and_then(|n| n.parse::<usize>().ok())
+    };
+    let mut status = "200 OK";
+    let mut header = String::new();
+    let mut body = Vec::new();
+    if let Some(size) = number("/big/") {
+        body = vec![b'x'; size];
+    } else if let Some(left) = number("/loop/") {
+        status = "302 Found";
+        header = match left {
+            0 | 1 => "location: /echo\r\n".to_string(),
+            _ => format!("location: /loop/{}\r\n", left - 1),
+        };
+    } else if path == "/header" {
+        header = "x-text: héllo ✓\r\n".to_string();
+    } else {
+        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        let sent = head
+            .split("content-length: ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next()?.parse().ok())
+            .unwrap_or(0);
+        let mut received = vec![0; sent];
+        if stream.read_exact(&mut received).is_err() {
+            return;
+        }
+        let method = line.split(' ').next().unwrap_or_default();
+        body = format!("{method} {path} ").into_bytes();
+        body.extend(received);
+    }
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\ncontent-length: {}\r\n{header}connection: close\r\n\r\n",
+        body.len()
     );
-    let _ = stream.write_all(&vec![b'x'; size]);
+    let _ = stream.write_all(&body);
 }
 
+/// Over WebSocket, `/ws/big/N` sends one message of N bytes, `/ws/length`
+/// answers a text with its length in bytes, and `/ws/refuse` answers 404.
 fn serve_websocket(stream: TcpStream, path: &str) {
-    #[allow(clippy::result_large_err, clippy::unnecessary_wraps)]
+    #[allow(clippy::result_large_err)]
     fn accept(
-        _: &server::Request,
+        request: &server::Request,
         response: server::Response,
     ) -> Result<server::Response, server::ErrorResponse> {
+        if request.uri().path() == "/ws/refuse" {
+            let mut refusal = server::ErrorResponse::new(None);
+            *refusal.status_mut() = tungstenite::http::StatusCode::NOT_FOUND;
+            return Err(refusal);
+        }
         Ok(response)
     }
     let Ok(mut socket) = tungstenite::accept_hdr(stream, accept) else {
@@ -73,5 +113,9 @@ fn serve_websocket(stream: TcpStream, path: &str) {
     {
         return;
     }
-    while socket.read().is_ok() {}
+    while let Ok(message) = socket.read() {
+        if path == "/ws/length" && message.is_text() {
+            let _ = socket.send(Message::text(message.len().to_string()));
+        }
+    }
 }

@@ -11,6 +11,7 @@ use std::{
 use baml_native_rt::host::{self, Host, OpId, Status};
 
 use super::*;
+use crate::{check_close_args, sendable_close_code};
 
 /// Records every `ws_*` call; tests complete operations by hand.
 #[derive(Default)]
@@ -24,6 +25,8 @@ struct FakeHost {
     not_open: Mutex<Vec<u32>>,
     closes: Mutex<Vec<(u32, u16, String)>>,
     releases: Mutex<Vec<u32>>,
+    /// Refuses the close codes a standard `WebSocket` refuses.
+    only_app_close_codes: bool,
 }
 
 impl Host for FakeHost {
@@ -55,11 +58,15 @@ impl Host for FakeHost {
         true
     }
 
-    fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+    fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
+        if self.only_app_close_codes && code != 1000 && code < 3000 {
+            return false;
+        }
         self.closes
             .lock()
             .unwrap()
             .push((socket, code, reason.to_string()));
+        true
     }
 
     fn ws_release(&self, socket: u32) {
@@ -146,8 +153,19 @@ fn ready<F: Future>(fut: F) -> F::Output {
     }
 }
 
+struct Opened {
+    inner: Socket,
+}
+
+impl Opened {
+    /// `baml.ws.WebSocket.close`.
+    fn close(&self, code: i64, reason: &str) -> Result<(), String> {
+        self.inner.close(check_close_args(code, reason)?, reason)
+    }
+}
+
 /// Opens a socket through the fake host and returns it with its handle.
-fn open(fake: &FakeHost, handle: u32) -> ws::WebSocket {
+fn open(fake: &FakeHost, handle: u32) -> Opened {
     let mut fut = pin!(connect(
         "ws://example.test/chat".to_string(),
         Vec::new(),
@@ -157,7 +175,7 @@ fn open(fake: &FakeHost, handle: u32) -> ws::WebSocket {
     let (op, _) = fake.last_open();
     deliver(op, Status::End, &handle.to_le_bytes());
     match poll_once(fut.as_mut()) {
-        Poll::Ready(Ok(ws)) => ws,
+        Poll::Ready(Ok(inner)) => Opened { inner },
         Poll::Ready(Err(e)) => panic!("connect failed: {e:?}"),
         Poll::Pending => panic!("connect is pending"),
     }
@@ -454,13 +472,13 @@ fn close_during_a_pending_next() {
     let ws = open(&fake, 4);
     let mut next = Box::pin(ws.inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
-    ws.inner.close(1000, "bye").unwrap();
+    ws.close(1000, "bye").unwrap();
     assert_eq!(
         *fake.closes.lock().unwrap(),
         vec![(4, 1000, "bye".to_string())]
     );
     // A second close does nothing.
-    ws.inner.close(4000, "again").unwrap();
+    ws.close(4000, "again").unwrap();
     assert_eq!(fake.closes.lock().unwrap().len(), 1);
     // Sends fail once close was called, without reaching the host.
     assert_eq!(
@@ -491,7 +509,7 @@ fn peer_close_codes_pass_through() {
     deliver(fake.last_recv(), Status::End, &close_bytes(1005, true, ""));
     assert_eq!(ready(next), Ok(close_ev(1005, "")));
     // After the peer closed, close does nothing and send fails.
-    ws.inner.close(1000, "").unwrap();
+    ws.close(1000, "").unwrap();
     assert!(fake.closes.lock().unwrap().is_empty());
     assert!(ws.inner.send(true, b"x").is_err());
 }
@@ -620,6 +638,8 @@ fn a_message_over_the_limit_ends_the_connection_with_an_error() {
         assert_eq!(ready(ws.inner.next()), Ok(close_ev(1006, "")));
         assert!(ws.inner.send(false, b"x").is_err());
     }
+    // Or the host would go on receiving.
+    assert_eq!(fake.closes.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -663,23 +683,37 @@ fn close_arguments_are_validated_like_native() {
         i64::MAX,
     ] {
         assert_eq!(
-            ws.inner.close(code, ""),
+            ws.close(code, ""),
             Err(format!("{code} is not a valid WebSocket close code")),
         );
     }
     assert_eq!(
-        ws.inner.close(1000, &"x".repeat(124)),
+        ws.close(1000, &"x".repeat(124)),
         Err("WebSocket close reason is 124 bytes; a close frame carries at most 123".to_string())
     );
     // 123 bytes of multi-byte text is fine; 124 bytes is not, whatever the
     // character count.
     assert_eq!(
-        ws.inner.close(1000, &"é".repeat(62)),
+        ws.close(1000, &"é".repeat(62)),
         Err("WebSocket close reason is 124 bytes; a close frame carries at most 123".to_string())
     );
     assert!(fake.closes.lock().unwrap().is_empty());
-    ws.inner.close(1011, &"x".repeat(123)).unwrap();
+    ws.close(1011, &"x".repeat(123)).unwrap();
     assert_eq!(fake.closes.lock().unwrap()[0].1, 1011);
+}
+
+#[test]
+fn a_close_code_the_host_cannot_send_is_an_error_and_leaves_the_socket_open() {
+    let fake = install_host(FakeHost {
+        only_app_close_codes: true,
+        ..FakeHost::default()
+    });
+    let ws = open(&fake, 1);
+    let refused = ws.close(1011, "").unwrap_err();
+    assert!(refused.contains("cannot send close code 1011"), "{refused}");
+    ws.inner.send(false, b"still open").unwrap();
+    ws.close(3001, "").unwrap();
+    assert_eq!(fake.closes.lock().unwrap()[0].1, 3001);
 }
 
 /// The accepted codes are exactly those tungstenite (the native client)
@@ -694,17 +728,6 @@ fn sendable_close_codes_match_tungstenite() {
             "code {code}"
         );
     }
-}
-
-#[test]
-fn base64_matches_the_standard_alphabet() {
-    assert_eq!(base64(b""), "");
-    assert_eq!(base64(b"f"), "Zg==");
-    assert_eq!(base64(b"fo"), "Zm8=");
-    assert_eq!(base64(b"foo"), "Zm9v");
-    assert_eq!(base64(b"foob"), "Zm9vYg==");
-    assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
-    assert_eq!(percent_decode("a%41%zz%4"), b"aA%zz%4");
 }
 
 #[test]

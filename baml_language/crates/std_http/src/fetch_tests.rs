@@ -14,7 +14,8 @@ use std::{
 
 use baml_native_rt::host::{self, Host, OpId, Status};
 
-use super::*;
+use super::{decode_response_head, test_client::*};
+use crate::sse::{SseEvent, SseParser, encode_sse_batch};
 
 /// Records requests and aborts; tests complete operations by hand.
 #[derive(Default)]
@@ -46,7 +47,7 @@ impl std::ops::Deref for InstalledHost {
 }
 
 fn install() -> InstalledHost {
-    let guard = super::FAKE_HOST_TEST_LOCK
+    let guard = FAKE_HOST_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fake = Arc::new(FakeHost::default());
@@ -90,7 +91,7 @@ fn ready<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn get(url: &str) -> impl Future<Output = Result<CompletedHttpResponse, HttpRequestError>> {
+fn get(url: &str) -> impl Future<Output = Result<ClientResponse, HttpRequestError>> {
     execute_http_request(Method::GET, url.to_string(), Vec::new(), None, None, None)
 }
 
@@ -112,7 +113,7 @@ fn request_encoding_and_response_head() {
         serde_json::json!({
             "method": "POST",
             "url": "https://example.test/api?q=1",
-            "headers": [["X-Key", "v"]],
+            "headers": [["X-Key", "v"], ["accept", "*/*"]],
             "timeout_ms": 1500,
             "connect_timeout_ms": 1,
         })
@@ -165,6 +166,38 @@ fn request_encoding_and_response_head() {
     );
     assert!(fake.aborted.lock().unwrap().is_empty());
     assert_eq!(host::live_op_count(), 0);
+}
+
+/// The host says the response is `example.test`'s, although `a.test` was asked.
+#[test]
+fn credentials_do_not_follow_a_redirect_the_host_made() {
+    let fake = install();
+    let mut fut = pin!(execute_http_request(
+        Method::GET,
+        "https://a.test/".to_string(),
+        vec![("X-Api-Key".to_string(), "s".to_string())],
+        None,
+        None,
+        None,
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let (op, json, _) = fake.last();
+    assert_eq!(json["headers"][0][0], "X-Api-Key");
+    send(op, Status::Data, &head(302, &[("location", "/next")]));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let (op, json, _) = fake.last();
+    assert_eq!(json["url"], "https://example.test/next");
+    assert_eq!(
+        json["headers"],
+        serde_json::json!([["referer", "https://example.test/final"], ["accept", "*/*"]])
+    );
+
+    // A redirect that names no place is an answer.
+    send(op, Status::Data, &head(302, &[("location", "")]));
+    let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
+        panic!("expected the response head");
+    };
+    assert_eq!(resp.status_code, 302);
 }
 
 #[test]
@@ -362,7 +395,7 @@ fn sse_parser_follows_the_event_stream_rules() {
     );
 }
 
-fn open_stream(fake: &FakeHost) -> (OpId, Arc<Mutex<SseInner>>) {
+fn open_stream(fake: &FakeHost) -> (OpId, SseReader) {
     let mut fut = pin!(open_sse(
         Method::POST,
         "https://example.test/stream".to_string(),
@@ -381,14 +414,7 @@ fn open_stream(fake: &FakeHost) -> (OpId, Arc<Mutex<SseInner>>) {
     let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
         panic!("expected the stream to open");
     };
-    let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
-    (
-        op,
-        Arc::new(Mutex::new(SseInner::new(
-            resp.body,
-            content_type.as_deref(),
-        ))),
-    )
+    (op, SseReader::new(resp.body, &resp.headers))
 }
 
 #[test]
@@ -396,7 +422,7 @@ fn sse_stream_delivers_batches_incrementally() {
     let fake = install();
     let (op, inner) = open_stream(&fake);
 
-    let mut next = Box::pin(next_sse_batch(&inner));
+    let mut next = Box::pin(inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
     send(op, Status::Data, b"data: one\n\ndata: tw");
     let Poll::Ready(Ok(Some(batch))) = poll_once(next.as_mut()) else {
@@ -408,7 +434,7 @@ fn sse_stream_delivers_batches_incrementally() {
     // Two events in one chunk arrive as one batch.
     send(op, Status::Data, b"o\n\ndata: three\n\n");
     assert_eq!(
-        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        ready(inner.next()).unwrap().unwrap(),
         r#"[{"event":"message","data":"two","id":null},{"event":"message","data":"three","id":null}]"#
     );
 
@@ -416,11 +442,11 @@ fn sse_stream_delivers_batches_incrementally() {
     send(op, Status::Data, b"data: last");
     send(op, Status::End, b"");
     assert_eq!(
-        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        ready(inner.next()).unwrap().unwrap(),
         r#"[{"event":"message","data":"last","id":null}]"#
     );
-    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
-    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert_eq!(ready(inner.next()).unwrap(), None);
+    assert_eq!(ready(inner.next()).unwrap(), None);
     assert!(fake.aborted.lock().unwrap().is_empty());
 }
 
@@ -431,16 +457,16 @@ fn sse_stream_errors_after_delivering_received_events() {
     send(op, Status::Data, b"data: ok\n\n");
     send(op, Status::Error, b"connection lost");
     assert_eq!(
-        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        ready(inner.next()).unwrap().unwrap(),
         r#"[{"event":"message","data":"ok","id":null}]"#
     );
     assert_eq!(
-        ready(next_sse_batch(&inner)).err(),
+        ready(inner.next()).err(),
         Some(HttpRequestError::Io(
-            "Failed to read HTTP response body: connection lost".to_string()
+            "Failed to read SSE stream: connection lost".to_string()
         ))
     );
-    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert_eq!(ready(inner.next()).unwrap(), None);
 }
 
 #[test]
@@ -448,9 +474,9 @@ fn sse_close_aborts_the_request() {
     let fake = install();
     let (op, inner) = open_stream(&fake);
     send(op, Status::Data, b"data: unread\n\n");
-    inner.lock().unwrap().close();
+    inner.close();
     assert_eq!(*fake.aborted.lock().unwrap(), [op]);
-    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert_eq!(ready(inner.next()).unwrap(), None);
     assert!(!host::complete(
         op,
         Status::Data as u32,
@@ -485,15 +511,12 @@ fn sse_non_success_status_is_an_io_error_with_the_body() {
 
 #[test]
 fn buffered_sse_body_is_parsed_at_once() {
-    let inner = Arc::new(Mutex::new(SseInner::new(
-        BodyState::Buffered(b"data: a\n\ndata: b".to_vec()),
-        None,
-    )));
+    let inner = SseReader::new(BodyState::Buffered(b"data: a\n\ndata: b".to_vec()), &[]);
     assert_eq!(
-        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        ready(inner.next()).unwrap().unwrap(),
         r#"[{"event":"message","data":"a","id":null},{"event":"message","data":"b","id":null}]"#
     );
-    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert_eq!(ready(inner.next()).unwrap(), None);
 }
 
 #[test]
@@ -639,11 +662,7 @@ fn fetch_sse_decodes_chunked_aws_eventstream_and_rejects_truncated_eof() {
     let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
         panic!("expected the stream to open");
     };
-    let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
-    let inner = Arc::new(Mutex::new(SseInner::new(
-        resp.body,
-        content_type.as_deref(),
-    )));
+    let inner = SseReader::new(resp.body, &resp.headers);
 
     let f1 = crate::sse::encode_test_eventstream_frame(
         &[
@@ -661,7 +680,7 @@ fn fetch_sse_decodes_chunked_aws_eventstream_and_rejects_truncated_eof() {
     );
 
     // Split frame 1 across two host Data chunks.
-    let mut next = Box::pin(next_sse_batch(&inner));
+    let mut next = Box::pin(inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
     send(op, Status::Data, &f1[..9]);
     assert!(poll_once(next.as_mut()).is_pending());
@@ -682,25 +701,28 @@ fn fetch_sse_decodes_chunked_aws_eventstream_and_rejects_truncated_eof() {
     send(op, Status::End, b"");
     // Valid preceding frame is delivered first.
     assert_eq!(
-        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        ready(inner.next()).unwrap().unwrap(),
         r#"[{"event":"exception:throttlingException","data":"{\"message\":\"slow down\"}","id":null}]"#
     );
     // Then the truncation error surfaces cleanly.
-    let err = ready(next_sse_batch(&inner)).unwrap_err();
+    let err = ready(inner.next()).unwrap_err();
     assert!(
         matches!(err, HttpRequestError::Io(ref msg) if msg.contains("ended inside a frame")),
         "expected truncated stream error, got {err:?}"
     );
-    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert_eq!(ready(inner.next()).unwrap(), None);
 
     // Buffered EventStream body also decodes when Content-Type matches.
-    let buffered = Arc::new(Mutex::new(SseInner::new(
+    let buffered = SseReader::new(
         BodyState::Buffered(f1),
-        Some(crate::sse::AWS_EVENTSTREAM_CONTENT_TYPE),
-    )));
+        &[(
+            "content-type".to_string(),
+            crate::sse::AWS_EVENTSTREAM_CONTENT_TYPE.to_string(),
+        )],
+    );
     assert_eq!(
-        ready(next_sse_batch(&buffered)).unwrap().unwrap(),
+        ready(buffered.next()).unwrap().unwrap(),
         r#"[{"event":"contentBlockDelta","data":"{\"delta\":{\"text\":\"hi\"}}","id":null}]"#
     );
-    assert_eq!(ready(next_sse_batch(&buffered)).unwrap(), None);
+    assert_eq!(ready(buffered.next()).unwrap(), None);
 }

@@ -1,4 +1,9 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
+// Some enums have one variant less there, and `LiveBody` is `HostBody`.
+#![cfg_attr(
+    target_family = "wasm",
+    allow(clippy::match_wildcard_for_single_variants, clippy::useless_conversion)
+)]
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -22,108 +27,30 @@ mod test_backing {
     impl ::baml_native_rt::RustClassBacking for crate::http::_TlsKeys {
         type Marker = crate::bindings::http::_TlsKeys::Instance;
     }
-
-    #[cfg(not(target_family = "wasm"))]
-    mod fetch_backing {
-        use crate::{bindings::http, fetch::http as fetch};
-
-        impl ::baml_native_rt::RustClassBacking for fetch::_ResponseBody {
-            type Marker = http::_ResponseBody::Instance;
-        }
-        impl ::baml_native_rt::RustClassBacking for fetch::_SseState {
-            type Marker = http::_SseState::Instance;
-        }
-        impl ::baml_native_rt::RustClassBacking for fetch::_ServerState {
-            type Marker = http::_ServerState::Instance;
-        }
-        impl ::baml_native_rt::RustClassBacking for fetch::_TlsKeys {
-            type Marker = http::_TlsKeys::Instance;
-        }
-    }
 }
 
-// The exported natives use hyper on native targets (and delegate to `fetch`
-// when `SysopPolicy::HostDelegated` is active) and the host's fetch on wasm.
+mod client;
+mod natives;
+pub use natives::{Natives, http};
+
+// Sends requests through the host: on wasm, and where
+// `SysopPolicy::HostDelegated` is set.
+mod fetch;
+// Hyper, on native targets.
 #[cfg(not(target_family = "wasm"))]
 mod native;
-#[cfg(not(target_family = "wasm"))]
-pub use native::{Natives, http};
-
-#[cfg_attr(not(target_family = "wasm"), allow(unreachable_pub, dead_code))]
-mod fetch;
-use std::time::Duration;
-
-use baml_native_rt::BigInt;
 #[cfg(target_family = "wasm")]
-pub use fetch::{Natives, http};
+mod no_server;
 
-use crate::bindings::time::Duration as BamlDuration;
+#[cfg(target_family = "wasm")]
+pub(crate) use fetch::HostBody as LiveBody;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use native::LiveBody;
 
-/// Converts signed little-endian two's-complement nanosecond bytes into an
-/// optional timeout duration. Non-positive values mean "no timeout" (`None`).
-pub(crate) fn optional_timeout_from_le_bytes(bytes: &[u8]) -> Option<Duration> {
-    let &last = bytes.last()?;
-    if (last & 0x80) != 0 {
-        return None;
-    }
-    if bytes.len() > 8 && bytes[8..].iter().any(|&b| b != 0) {
-        return Some(Duration::from_nanos(u64::MAX));
-    }
-    let mut buf = [0u8; 8];
-    let copy_len = bytes.len().min(8);
-    buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
-    let val = u64::from_le_bytes(buf);
-    (val > 0).then(|| Duration::from_nanos(val))
-}
-
-pub(crate) fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
-    let mut bytes = dur.as_nanos().to_le_bytes().to_vec();
-    if (bytes[15] & 0x80) != 0 {
-        bytes.push(0);
-    }
-    BamlDuration::Owned {
-        _nanoseconds: BigInt(bytes),
-    }
-}
-
-/// Lower-cases header names and joins repeated headers with `", "`.
-pub(crate) fn collect_response_headers<'a>(
-    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Vec<(String, String)> {
-    let mut grouped: Vec<(String, String)> = Vec::new();
-    for (name, value) in headers {
-        let key = name.to_lowercase();
-        let val = value.to_string();
-        if let Some(existing) = grouped.iter_mut().find(|(k, _)| k == &key) {
-            existing.1.push_str(", ");
-            existing.1.push_str(&val);
-        } else {
-            grouped.push((key, val));
-        }
-    }
-    grouped
-}
-
-/// A body, or a batch of events, about to be returned to the program: an error
-/// if the heap cannot hold it (see [`baml_native_rt::host::payload_fits`]).
-pub(crate) fn check_fits(len: usize) -> Result<(), String> {
-    if baml_native_rt::host::payload_fits(len) {
-        return Ok(());
-    }
-    Err(format!(
-        "Failed to read HTTP response body: its {len} bytes do not fit in the heap; raise the \
-         `maxHeapBytes` option"
-    ))
-}
-
-/// Errors and limits the native and host-fetch backends share, so both raise
-/// the same message for the same mistake.
+/// Errors and limits of requests.
 pub(crate) mod messages {
     /// Reading a response body a second time.
     pub(crate) const BODY_CONSUMED: &str = "Response body has already been consumed";
-
-    /// A request whose method is empty.
-    pub(crate) const NO_METHOD: &str = "Invalid HTTP method '': the request has no method set";
 
     /// How much of a non-2xx body `send_sse` quotes in its error.
     pub(crate) const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
