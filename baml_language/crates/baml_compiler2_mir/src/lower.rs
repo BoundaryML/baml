@@ -6007,7 +6007,7 @@ impl LoweringContext<'_, '_> {
 
 // ─── Literal helper ───────────────────────────────────────────────────────────
 
-impl<'db> LoweringContext<'_, 'db> {
+impl LoweringContext<'_, '_> {
     /// The value a path rooted at the BEP-044 `default` receiver keyword reads
     /// its member off: the enclosing method's `self`. `None` for any other
     /// root: one that does not spell the keyword, that a local of that name
@@ -6254,11 +6254,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         };
 
         let last = segments.len() - 1;
-        for seg_idx in 1..last {
+        for (seg_idx, segment) in segments.iter().enumerate().take(last).skip(1) {
             (current_place, current_ty) = self.read_path_member(
                 expr_id,
                 seg_idx,
-                &segments[seg_idx],
+                segment,
                 (current_place, current_ty),
                 None,
             )?;
@@ -11837,11 +11837,11 @@ impl LoweringContext<'_, '_> {
                 // The prefix of the target is read; only its last member is
                 // written, in the object the prefix holds now.
                 let last = segments.len() - 1;
-                for seg_idx in 1..last {
+                for (seg_idx, segment) in segments.iter().enumerate().take(last).skip(1) {
                     (current_place, current_ty) = self.read_path_member(
                         expr_id,
                         seg_idx,
-                        &segments[seg_idx],
+                        segment,
                         (current_place, current_ty),
                         None,
                     )?;

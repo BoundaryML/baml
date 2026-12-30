@@ -440,7 +440,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
                 func.arity
             ),
             MirFunctionKind::Bytecode(_) => return ControlFlow::Continue(()),
-            _ => "is not MirFunctionKind::Bytecode".to_owned(),
+            MirFunctionKind::Builtin { .. } => "is not MirFunctionKind::Bytecode".to_owned(),
         };
         self.fail(|context| BcuValidationError::InlineBody { context, problem })
     }
