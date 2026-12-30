@@ -320,7 +320,8 @@ pub fn package_global_init_plan<'db>(
     let mut cycles = Vec::new();
     while let Some(first) = ready.pop_first() {
         if members[first].len() > 1 || edges[first].contains(&first) {
-            cycles.push(describe_cycle(db, globals[first]));
+            let cycle: FxHashSet<_> = members[first].iter().map(|&at| globals[at]).collect();
+            cycles.push(describe_cycle(db, globals[first], &cycle));
         }
         order.extend(members[first].iter().map(|&member| globals[member]));
         for &dependent in &needed_by[first] {
@@ -396,6 +397,7 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 fn describe_cycle<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     global: LetLoc<'db>,
+    component: &FxHashSet<LetLoc<'db>>,
 ) -> GlobalCycle<'db> {
     // Breadth-first over dependency hops, remembering the first hop to each
     // global, until one closes the cycle.
@@ -405,7 +407,9 @@ fn describe_cycle<'db>(
         let from = queue
             .pop_front()
             .unwrap_or_else(|| unreachable!("a cyclic component reaches its first member"));
-        for dep in global_init_deps(db, from) {
+        let deps = global_init_deps(db, from).iter();
+        // What is outside of the component leads to no way back.
+        for dep in deps.filter(|dep| component.contains(&dep.global)) {
             hop_to.entry(dep.global).or_insert_with(|| {
                 queue.push_back(dep.global);
                 (from, dep)
