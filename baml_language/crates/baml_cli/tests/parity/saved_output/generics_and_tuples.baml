@@ -55,7 +55,7 @@ function classify<T>(x: T) -> string {
   }
 }
 
-function main() -> string {
+function generics_and_tuples() -> string {
   let out = "";
   let q = make(1, "two", 3.0, [4]);
   let r = rotate(rotate(q));

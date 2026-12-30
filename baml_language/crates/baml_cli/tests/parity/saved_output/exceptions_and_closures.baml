@@ -91,7 +91,7 @@ function nested_lambdas(n: int) -> int {
   total
 }
 
-function main() -> string {
+function exceptions_and_closures() -> string {
   let r = R1 { base: 7 };
   let big = R1 { base: 200 };
   let out = "";
