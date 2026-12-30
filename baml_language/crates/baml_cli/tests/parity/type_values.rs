@@ -38,6 +38,6 @@ function names() -> string { `${reflect.Type.of<string | int>()}, ${reflect.Type
         argv("hash_number", &[], prints("-8613074145708461765")),
         argv("bigint_hash_number", &[], prints("1940518864407010442")),
         // A type prints as it was written.
-        argv("names", &[], prints("string | int, A")),
+        argv("names", &[], prints("string | int, type_values.A")),
     ],
 };
