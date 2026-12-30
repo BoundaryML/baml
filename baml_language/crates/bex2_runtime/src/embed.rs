@@ -44,17 +44,16 @@ use bex2_scheduler::{
 };
 
 use crate::{
-    embed_json::{encode_value_json_lean, format_value_display_lean},
+    display::format_value_without_hooks,
     json::JsonReadOpts,
     json_decode::{decode_node, ty_at},
+    json_encode::{encode_text, throw_json_serialization_error},
     native_abi::baml_rt_init_static_metadata,
     ops::{HookKind, instance_class_ref, lookup_class_hook, raw_str, read_str},
     output::{OutputWriterFn, set_output_writer},
+    value_walk::HookLookup,
 };
-pub use crate::{
-    json::JsonNode,
-    json_text::{parse_json, write_escaped_str},
-};
+pub use crate::{json::JsonNode, json_encode::write_escaped_str, json_text::parse_json};
 
 // ============================================================================
 // Optional full resumable codec (linked only when custom hooks are present)
@@ -1040,17 +1039,23 @@ impl Embedding {
             let job = self.start_job(|w, step| unsafe { (codec.start_stringify)(w, value, step) });
             return Phase::RenderingResult { job, display };
         }
-        let mut json = String::new();
-        match unsafe { encode_value_json_lean(self.worker(), value, &mut json) } {
-            Ok(()) => {
+        let reason = match encode_text(self.worker(), value, HookLookup::class_only()) {
+            Ok(Some(json)) => {
                 let display = Some(display.unwrap_or_else(|| json.clone()));
-                Phase::Finished(CallOutcome::Returned { json, display })
+                return Phase::Finished(CallOutcome::Returned { json, display });
             }
-            Err(msg) => Phase::Finished(CallOutcome::Failed(Failure::new(
-                FailureKind::Render,
-                format!("failed to format return value: {msg}"),
-            ))),
-        }
+            Ok(None) => "this program was linked without support for custom to_json".to_owned(),
+            Err(err) => {
+                let worker = self.worker();
+                throw_json_serialization_error(worker, &err);
+                let thrown = worker.take_exception();
+                thrown.map_or(err.message, |(exc, _)| self.render_value_now(exc))
+            }
+        };
+        Phase::Finished(CallOutcome::Failed(Failure::new(
+            FailureKind::Render,
+            format!("failed to format return value: {reason}"),
+        )))
     }
 
     fn finish_render_result(&mut self, rendered: Value, display: Option<String>) -> CallOutcome {
@@ -1216,7 +1221,7 @@ impl Embedding {
     fn render_value_now(&mut self, value: Value) -> String {
         let worker = self.worker();
         // SAFETY: `value` is a live value.
-        unsafe { format_value_display_lean(worker, value) }
+        unsafe { format_value_without_hooks(worker, value) }
     }
 
     // ------------------------------------------------------------------

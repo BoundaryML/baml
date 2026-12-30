@@ -6,7 +6,7 @@
 //! `baml.json.ParseError` has always said. It links nothing but `core` number
 //! parsing, so small wasm32 programs can afford it.
 
-use std::{borrow::Cow, collections::BinaryHeap, fmt::Write as _};
+use std::{borrow::Cow, collections::BinaryHeap};
 
 use crate::json::JsonNode;
 
@@ -529,84 +529,6 @@ pub(crate) fn decimal_limbs(text: &str) -> Option<Vec<u64>> {
         limbs.pop();
     }
     Some(limbs)
-}
-
-/// Appends a JSON-escaped string (including surrounding quotes) to `out`.
-pub fn write_escaped_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-/// Formats canonical little-endian two's-complement `u64` limbs as base-10 text.
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
-    const BASE: u128 = 1_000_000_000;
-    if limbs.is_empty() || (limbs.len() == 1 && limbs[0] == 0) {
-        out.push('0');
-        return;
-    }
-    let neg = (*limbs.last().unwrap() & (1u64 << 63)) != 0;
-    let mut mag: Vec<u64> = if neg {
-        let mut v = Vec::with_capacity(limbs.len());
-        let mut carry = 1u128;
-        for &l in limbs {
-            let s = u128::from(!l) + carry;
-            v.push(s as u64);
-            carry = s >> 64;
-        }
-        if carry != 0 {
-            v.push(carry as u64);
-        }
-        v
-    } else {
-        limbs.to_vec()
-    };
-    while mag.last() == Some(&0) {
-        mag.pop();
-    }
-    if mag.is_empty() {
-        out.push('0');
-        return;
-    }
-    let mut chunks = Vec::new();
-    while !mag.is_empty() {
-        let mut rem = 0u128;
-        for limb in mag.iter_mut().rev() {
-            let cur = (rem << 64) | u128::from(*limb);
-            *limb = (cur / BASE) as u64;
-            rem = cur % BASE;
-        }
-        chunks.push(rem as u32);
-        while mag.last() == Some(&0) {
-            mag.pop();
-        }
-    }
-    if neg {
-        out.push('-');
-    }
-    let Some((&first, rest)) = chunks.split_last() else {
-        out.push('0');
-        return;
-    };
-    let _ = write!(out, "{first}");
-    for &c in rest.iter().rev() {
-        let _ = write!(out, "{c:09}");
-    }
 }
 
 #[cfg(test)]

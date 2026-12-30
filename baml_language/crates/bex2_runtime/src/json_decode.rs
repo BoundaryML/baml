@@ -28,7 +28,8 @@ use crate::{
         JsonNode, JsonReadOpts, MAX_NESTING_MSG, enum_variant_json_key, field_json_key,
         json_alias_head, object_to_baml_json, realized_ty_to_type_ptr, write_json_key,
     },
-    json_text::{Num, Scanner, decimal_limbs, write_twos_comp_decimal},
+    json_encode::write_twos_comp_decimal,
+    json_text::{Num, Scanner, decimal_limbs},
     ops::{MAX_RECURSION_DEPTH, array_push, map_set_decoded, substitute_template_ty},
 };
 
