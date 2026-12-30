@@ -5257,9 +5257,17 @@ impl<'db> InferenceContext<'db> {
         // store through them instead of falling to the dynamic
         // string-keyed store - and the place's type is the value's
         // expectation (TIR checks the assigned value against the field
-        // type the same way).
-        let place_ty = (binding.is_none() && op.is_none())
-            .then(|| self.infer_expr(body, target, &Expectation::None));
+        // type the same way). A `?.` chain skips the store when it is null, so
+        // the value is checked against the place inside it: the chain's own
+        // `| null` is not something the field holds.
+        let place_ty = (binding.is_none() && op.is_none()).then(|| {
+            let target_ty = self.infer_expr(body, target, &Expectation::None);
+            self.result
+                .type_of_expr
+                .get(&place)
+                .cloned()
+                .unwrap_or(target_ty)
+        });
         let assigned = match op {
             None => match (&declared, &place_ty) {
                 (Some(declared), _) if !declared.has_error() => {
