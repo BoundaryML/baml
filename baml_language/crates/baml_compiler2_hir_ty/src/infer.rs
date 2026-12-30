@@ -1796,23 +1796,6 @@ fn first_scoped_param(
     found
 }
 
-/// [`substitute_params`] over every type an interface constraint carries.
-fn substitute_interface_params(interface: &InferInterface, args: &[Ty]) -> InferInterface {
-    InferInterface::new(
-        interface.name.clone(),
-        interface
-            .generics
-            .iter()
-            .map(|ty| substitute_params(ty, args))
-            .collect(),
-        interface
-            .associated_types
-            .iter()
-            .map(|(name, ty)| (name.clone(), substitute_params(ty, args)))
-            .collect(),
-    )
-}
-
 /// An instance-accessed METHOD as a value is receiver-BOUND: the access
 /// consumes the `self` slot (`greeter.handle` is `(req) -> Response` -
 /// the runtime hands out a bound closure). Static/UFCS spellings
