@@ -2,7 +2,9 @@
 //! `UnionArg<'a>`, ref-mode projections (`Ref(T)`), and mixed-mode argument
 //! builders for `backend = "native"`.
 
-use baml_sdkgen_types::{Class, ClassCrossing, ClassProperty, Enum, Name, Ty, TypeAlias};
+use baml_sdkgen_types::{
+    Class, ClassCrossing, ClassProperty, Enum, Interface, Name, Ty, TypeAlias,
+};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
@@ -26,6 +28,38 @@ pub(crate) fn has_class_ref(name: &Name, analysis: &Analysis) -> bool {
     matches!(analysis.crossing(name), Some(ClassCrossing::Fields))
         && analysis.native.class_params(name).is_empty()
         && analysis.is_emitted(name)
+}
+
+/// Returns `true` when `name` is a generic `ClassCrossing::Fields` class that
+/// receives a codec-carrying Bridge3 `<Name>Ref<T, ...>` handle struct.
+pub(crate) fn has_generic_class_ref(name: &Name, analysis: &Analysis) -> bool {
+    if native::is_host_callable(name)
+        || analysis.crossing(name) == Some(ClassCrossing::HostValue)
+        || native_opaque(name, analysis)
+    {
+        return false;
+    }
+    matches!(analysis.crossing(name), Some(ClassCrossing::Fields))
+        && !analysis.native.class_params(name).is_empty()
+        && analysis.is_emitted(name)
+}
+
+/// Returns the leaf module segments for a non-generic interface ref `name`.
+pub(crate) fn interface_ref_leaf(name: &Name) -> Vec<String> {
+    baml_sdkgen_types::namespace_segments(name)
+}
+
+/// Returns the Rust path to `<Interface>Ref` for a non-generic interface `name`.
+pub(crate) fn interface_ref_path(name: &Name, analysis: &Analysis) -> TokenStream {
+    let leaf = interface_ref_leaf(name);
+    let ref_name = avoid_leaf_type_collision(&leaf, format!("{}Ref", name.name()), analysis);
+    let ref_ident = idents::ident(&ref_name);
+    if leaf.is_empty() {
+        quote! { crate::#ref_ident }
+    } else {
+        let segs = leaf.iter().map(|s| idents::ident(s));
+        quote! { crate::#(#segs)::*::#ref_ident }
+    }
 }
 
 fn avoid_leaf_type_collision(
@@ -220,9 +254,21 @@ pub(crate) fn ref_ty(ty: &Ty, ctx: &TyCtx<'_>) -> Result<TokenStream, Unsupporte
                 Ok(translate_ty::type_path(name, analysis))
             } else if args.is_empty() && has_class_ref(name, analysis) {
                 Ok(class_ref_path(name, analysis))
+            } else if !args.is_empty() && has_generic_class_ref(name, analysis) {
+                let p = class_ref_path(name, analysis);
+                let r_args: Vec<TokenStream> = args
+                    .iter()
+                    .map(|a| ref_ty(a, ctx))
+                    .collect::<Result<_, _>>()?;
+                Ok(quote! { #p<#(#r_args),*> })
             } else {
                 translate_ty::translate(ty, ctx)
             }
+        }
+        Ty::Interface(name, args, _)
+            if args.is_empty() && analysis.interface_refs.contains_key(name) =>
+        {
+            Ok(interface_ref_path(name, analysis))
         }
         Ty::List(inner) => {
             let elem = ref_ty(inner, ctx)?;
@@ -396,6 +442,26 @@ pub(crate) fn mixed_param(
                 decl: quote! { #param: impl ::std::convert::Into<#arg_path<#lt>> },
                 needs_lt: true,
                 convert: quote! { let #param: #arg_path<#lt> = ::std::convert::Into::into(#param); },
+                encode_mixed: quote! { crate::baml_bridge::EncodeMixed::encode_mixed(&#param, __w); },
+                encode_arg: quote! { crate::baml_bridge::EncodeMixed::encode_arg(&#param, __w); },
+            })
+        }
+        Ty::Class(name, args) if !args.is_empty() && has_generic_class_ref(name, analysis) => {
+            Ok(MixedParam {
+                decl: quote! { #param: impl crate::baml_bridge::EncodeMixed },
+                needs_lt: false,
+                convert: TokenStream::new(),
+                encode_mixed: quote! { crate::baml_bridge::EncodeMixed::encode_mixed(&#param, __w); },
+                encode_arg: quote! { crate::baml_bridge::EncodeMixed::encode_arg(&#param, __w); },
+            })
+        }
+        Ty::Interface(name, args, _)
+            if args.is_empty() && analysis.interface_refs.contains_key(name) =>
+        {
+            Ok(MixedParam {
+                decl: quote! { #param: impl crate::baml_bridge::EncodeMixed },
+                needs_lt: false,
+                convert: TokenStream::new(),
                 encode_mixed: quote! { crate::baml_bridge::EncodeMixed::encode_mixed(&#param, __w); },
                 encode_arg: quote! { crate::baml_bridge::EncodeMixed::encode_arg(&#param, __w); },
             })
@@ -595,6 +661,12 @@ pub(crate) fn encode_native_mixed(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>)
         Ty::Class(name, args) if args.is_empty() && has_class_ref(name, analysis) => {
             quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
         }
+        Ty::Class(name, args) if !args.is_empty() && has_generic_class_ref(name, analysis) => {
+            quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
+        }
+        Ty::TypeVar(_) => {
+            quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
+        }
         Ty::Class(name, _) if native_opaque(name, analysis) => {
             quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
         }
@@ -712,6 +784,12 @@ fn encode_native_mixed_direct(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> 
         Ty::Class(name, args) if args.is_empty() && has_class_ref(name, analysis) => {
             quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
         }
+        Ty::Class(name, args) if !args.is_empty() && has_generic_class_ref(name, analysis) => {
+            quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
+        }
+        Ty::TypeVar(_) => {
+            quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); }
+        }
         _ => encode_native_mixed(ty, place, ctx),
     }
 }
@@ -727,6 +805,9 @@ pub(crate) fn emit_class_ref(
     ref_method_tokens: &[TokenStream],
 ) -> TokenStream {
     let analysis = field_ctx.analysis;
+    if has_generic_class_ref(name, analysis) {
+        return emit_generic_class_ref(name, class, properties, field_ctx);
+    }
     if !has_class_ref(name, analysis) {
         return TokenStream::new();
     }
@@ -1033,6 +1114,41 @@ pub(crate) fn emit_class_ref(
         impl ::std::fmt::Debug for #ref_ident {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 ::std::fmt::Debug::fmt(&self.0, f)
+            }
+        }
+
+        impl crate::baml_bridge::BamlTypeDesc for #ref_ident {
+            fn baml_type_desc(
+                linked: &::std::sync::Arc<crate::baml_bridge::Linked>,
+            ) -> ::std::result::Result<::std::string::String, crate::baml_bridge::Error> {
+                let id = linked.type_id(#sdk_type_idx).ok_or_else(|| {
+                    crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(
+                        ::std::format!("library does not list `{}`", #qualified)
+                    ))
+                })?;
+                ::std::result::Result::Ok(::std::format!("{{\"kind\":\"class\",\"id\":{id}}}"))
+            }
+        }
+
+        impl crate::baml_bridge::BamlTypeDesc for #class_ident {
+            fn baml_type_desc(
+                linked: &::std::sync::Arc<crate::baml_bridge::Linked>,
+            ) -> ::std::result::Result<::std::string::String, crate::baml_bridge::Error> {
+                <#ref_ident as crate::baml_bridge::BamlTypeDesc>::baml_type_desc(linked)
+            }
+        }
+
+        impl crate::baml_bridge::FromObjectHandle for #ref_ident {
+            fn from_object_handle_checked(
+                handle: &crate::baml_bridge::ObjectHandle,
+            ) -> ::std::result::Result<::std::option::Option<Self>, crate::baml_bridge::Error> {
+                let Some(want) = handle.linked().type_id(#sdk_type_idx) else {
+                    return ::std::result::Result::Ok(::std::option::Option::None);
+                };
+                if handle.type_id()? != ::std::option::Option::Some(want) {
+                    return ::std::result::Result::Ok(::std::option::Option::None);
+                }
+                ::std::result::Result::Ok(::std::option::Option::Some(Self(handle.retain()?)))
             }
         }
 
@@ -1939,4 +2055,722 @@ pub(crate) fn emit_type_alias_ref(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_
         };
     }
     TokenStream::new()
+}
+
+fn ty_has_type_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::TypeVar(_) => true,
+        Ty::List(inner) => ty_has_type_var(inner),
+        Ty::Map { key, value } => ty_has_type_var(key) || ty_has_type_var(value),
+        Ty::Tuple(items) | Ty::Union(items) => items.iter().any(ty_has_type_var),
+        Ty::Class(_, args) | Ty::Interface(_, args, _) => args.iter().any(ty_has_type_var),
+        Ty::Future(v, e) => ty_has_type_var(v) || ty_has_type_var(e),
+        _ => false,
+    }
+}
+
+/// Decodes a field of a generic class from `baml_lib_snapshot` bytes, where
+/// positions typed by a class type parameter are self-describing (`encode::dynamic`)
+/// while concrete field positions are typed (`encode::typed`).
+fn decode_generic_snapshot_ty(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
+    match resolve(ty, ctx.analysis) {
+        Ty::TypeVar(v) => {
+            let ident = idents::ident(v.as_str());
+            quote! { <#ident as crate::baml_bridge::SnapshotType>::decode_snapshot_dynamic(__r)? }
+        }
+        Ty::List(inner) if ty_has_type_var(inner) => {
+            let elem = decode_generic_snapshot_ty(inner, ctx);
+            quote! {{
+                let __n = __r.count()?;
+                let mut __items = ::std::vec::Vec::with_capacity(__r.capacity(__n));
+                for _ in 0..__n { __items.push(#elem); }
+                __items
+            }}
+        }
+        Ty::Map { value, .. } if ty_has_type_var(value) => {
+            let val = decode_generic_snapshot_ty(value, ctx);
+            quote! {{
+                let __n = __r.count()?;
+                let mut __map = crate::baml_bridge::Map::with_capacity(__r.capacity(__n));
+                for _ in 0..__n {
+                    let __key = __r.string()?;
+                    let __value = #val;
+                    __map.insert(__key, __value);
+                }
+                __map
+            }}
+        }
+        Ty::Tuple(items) if items.iter().any(ty_has_type_var) => {
+            let parts = items.iter().map(|t| decode_generic_snapshot_ty(t, ctx));
+            quote! { (#(#parts,)*) }
+        }
+        Ty::Union(items) if items.iter().any(ty_has_type_var) => {
+            let (arms, had_null) = crate::unions::strip_null(items);
+            if had_null && arms.len() == 1 {
+                let inner = decode_generic_snapshot_ty(&arms[0], ctx);
+                quote! {
+                    if __r.bool()? {
+                        ::std::option::Option::Some(#inner)
+                    } else {
+                        ::std::option::Option::None
+                    }
+                }
+            } else {
+                crate::native::decode(ty, ctx)
+            }
+        }
+        _ => crate::native::decode(ty, ctx),
+    }
+}
+
+/// Emits a codec-carrying invariant generic handle struct (`pub struct BoxRef<T>`)
+/// backed by `baml_lib_alloc_typed`, `baml_lib_field_get`, and `baml_lib_field_set`.
+fn emit_generic_class_ref(
+    name: &Name,
+    class: &Class,
+    properties: &[ClassProperty],
+    field_ctx: &TyCtx<'_>,
+) -> TokenStream {
+    let analysis = field_ctx.analysis;
+    let class_name = analysis.names.type_name(name);
+    let class_ident = idents::ident(class_name);
+    let ref_ident = idents::ident(&class_ref_name(name, analysis));
+    let qualified = library_name(name);
+    let sdk_type_idx = analysis.native.type_index_of(name);
+    let g_params = analysis.native.class_params(name);
+    let g_idents: Vec<proc_macro2::Ident> = g_params.iter().map(|p| idents::ident(p)).collect();
+
+    // Ensure every field translates cleanly in ref mode before emitting.
+    for prop in properties {
+        if ref_ty(&prop.ty, field_ctx).is_err() {
+            return TokenStream::new();
+        }
+    }
+
+    let mut used_methods: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for m in class.static_methods.iter().chain(&class.instance_methods) {
+        let cid = crate::names::CallableId::Method {
+            class: name.clone(),
+            method: m.name.clone(),
+        };
+        used_methods.insert(
+            analysis
+                .names
+                .binding(&cid, crate::names::Binding::Direct)
+                .to_string(),
+        );
+        used_methods.insert(
+            analysis
+                .names
+                .binding(&cid, crate::names::Binding::DirectWithOptions)
+                .to_string(),
+        );
+    }
+    let ctor_ident = idents::ident(analysis.names.constructor(name));
+    used_methods.insert(analysis.names.constructor(name).to_string());
+    let mut alloc_unique = |base: &str| -> proc_macro2::Ident {
+        let mut candidate = base.to_string();
+        while used_methods.contains(&candidate) {
+            candidate.push('_');
+        }
+        used_methods.insert(candidate.clone());
+        idents::ident(&candidate)
+    };
+    let from_value_ident = alloc_unique("from_value");
+    let snapshot_ident = alloc_unique("snapshot");
+    let downgrade_ident = alloc_unique("downgrade");
+    let repr_ident = alloc_unique("repr");
+
+    let mut new_params = Vec::new();
+    let mut new_needs_lt = false;
+    let mut new_converts = Vec::new();
+    let mut new_encodes = Vec::new();
+    let mut getters_setters = Vec::new();
+    let mut value_mixed_fields = Vec::new();
+    let mut snap_field_decodes = Vec::new();
+
+    for (field_idx, prop) in properties.iter().enumerate() {
+        let field_idx_u32 = u32::try_from(field_idx).unwrap_or(u32::MAX);
+        let field_str = analysis.names.field(name, &prop.name);
+        let field_ident = idents::ident(field_str);
+        let param_ident = idents::ident(&format!(
+            "__arg_{field_idx}_{}",
+            field_str.trim_start_matches("r#")
+        ));
+
+        value_mixed_fields.push(encode_struct_field_mixed(
+            name,
+            prop,
+            &field_ident,
+            field_ctx,
+        ));
+        let snap_boxed = translate_ty::translate(&prop.ty, field_ctx)
+            .map(|ty| ty.to_string().starts_with(":: std :: boxed :: Box <"))
+            .unwrap_or(false);
+        let snap_val = decode_generic_snapshot_ty(&prop.ty, field_ctx);
+        if snap_boxed {
+            snap_field_decodes.push(quote! { #field_ident: ::std::boxed::Box::new(#snap_val) });
+        } else {
+            snap_field_decodes.push(quote! { #field_ident: #snap_val });
+        }
+
+        let is_type_var_field = matches!(resolve(&prop.ty, analysis), Ty::TypeVar(_));
+        if is_type_var_field {
+            new_params.push(quote! { #param_ident: impl crate::baml_bridge::EncodeMixed });
+            new_encodes.push(
+                quote! { crate::baml_bridge::EncodeMixed::encode_mixed(&#param_ident, __w); },
+            );
+        } else if let Ok(mp) = mixed_param(&param_ident, &prop.ty, field_ctx) {
+            new_needs_lt |= mp.needs_lt;
+            new_params.push(mp.decl);
+            new_converts.push(mp.convert);
+            new_encodes.push(mp.encode_mixed);
+        } else {
+            new_params.push(quote! { #param_ident: impl crate::baml_bridge::EncodeMixed });
+            new_encodes.push(
+                quote! { crate::baml_bridge::EncodeMixed::encode_mixed(&#param_ident, __w); },
+            );
+        }
+
+        if let Ok(field_ref_ty) = ref_ty(&prop.ty, field_ctx) {
+            let getter_ident = alloc_unique(field_str);
+            let decode_expr = decode_ref_dynamic_expr(&prop.ty, field_ctx);
+            let where_clause = quote! { where #(#g_idents: crate::baml_bridge::DecodeRef),* };
+            getters_setters.push(quote! {
+                pub fn #getter_ident(&self) -> ::std::result::Result<#field_ref_ty, crate::baml_bridge::Error>
+                #where_clause
+                {
+                    let __type_id = self.0.linked().type_id(#sdk_type_idx).ok_or_else(|| {
+                        crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(
+                            ::std::format!("library does not list `{}`", #qualified)
+                        ))
+                    })?;
+                    let __bytes = self.0.field_get_bytes(__type_id, #field_idx_u32)?;
+                    let mut __r = crate::baml_bridge::Reader::new(&__bytes, self.0.linked());
+                    let __val = #decode_expr?;
+                    __r.finish()?;
+                    ::std::result::Result::Ok(__val)
+                }
+            });
+        }
+
+        let raw_stem = field_str.trim_start_matches("r#");
+        let setter_ident = alloc_unique(&format!("set_{raw_stem}"));
+        let val_ident = format_ident!("value");
+        if is_type_var_field {
+            getters_setters.push(quote! {
+                pub fn #setter_ident(
+                    &self,
+                    value: impl crate::baml_bridge::EncodeMixed,
+                ) -> ::std::result::Result<(), crate::baml_bridge::Error> {
+                    let __type_id = self.0.linked().type_id(#sdk_type_idx).ok_or_else(|| {
+                        crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(
+                            ::std::format!("library does not list `{}`", #qualified)
+                        ))
+                    })?;
+                    self.0.field_set(__type_id, #field_idx_u32, |__w| {
+                        crate::baml_bridge::EncodeMixed::encode_mixed(&value, __w);
+                    })?;
+                    ::std::result::Result::Ok(())
+                }
+            });
+        } else if let Ok(mp) = mixed_param(&val_ident, &prop.ty, field_ctx) {
+            let decl = mp.decl;
+            let lt_decl = if mp.needs_lt {
+                quote! { <'__baml_a> }
+            } else {
+                TokenStream::new()
+            };
+            let conv = mp.convert;
+            let enc = mp.encode_mixed;
+            getters_setters.push(quote! {
+                pub fn #setter_ident #lt_decl (&self, #decl) -> ::std::result::Result<(), crate::baml_bridge::Error> {
+                    #conv
+                    let __type_id = self.0.linked().type_id(#sdk_type_idx).ok_or_else(|| {
+                        crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(
+                            ::std::format!("library does not list `{}`", #qualified)
+                        ))
+                    })?;
+                    self.0.field_set(__type_id, #field_idx_u32, |__w| {
+                        #enc
+                    })?;
+                    ::std::result::Result::Ok(())
+                }
+            });
+        }
+    }
+
+    let new_lt_decl = if new_needs_lt {
+        quote! { <'__baml_a> }
+    } else {
+        TokenStream::new()
+    };
+    let arg_desc_exprs: Vec<TokenStream> = g_idents
+        .iter()
+        .map(|g| quote! { <#g as crate::baml_bridge::BamlTypeDesc>::baml_type_desc(__linked)? })
+        .collect();
+
+    let phantom_ty = if g_idents.len() == 1 {
+        let g0 = &g_idents[0];
+        quote! { ::core::marker::PhantomData<fn(#g0) -> #g0> }
+    } else {
+        quote! { ::core::marker::PhantomData<fn(#(#g_idents),*) -> (#(#g_idents),*)> }
+    };
+
+    quote! {
+        /// Live invariant generic handle to a BAML generic class instance on `bex2_heap`.
+        pub struct #ref_ident<#(#g_idents),*>(
+            crate::baml_bridge::ObjectHandle,
+            #phantom_ty,
+        );
+
+        impl<#(#g_idents),*> ::std::clone::Clone for #ref_ident<#(#g_idents),*> {
+            fn clone(&self) -> Self {
+                Self(::std::clone::Clone::clone(&self.0), ::core::marker::PhantomData)
+            }
+        }
+
+        impl<#(#g_idents),*> ::core::cmp::PartialEq for #ref_ident<#(#g_idents),*> {
+            fn eq(&self, other: &Self) -> ::core::primitive::bool {
+                self.0 == other.0
+            }
+        }
+
+        impl<#(#g_idents),*> ::core::cmp::Eq for #ref_ident<#(#g_idents),*> {}
+
+        impl<#(#g_idents),*> ::core::hash::Hash for #ref_ident<#(#g_idents),*> {
+            fn hash<__H: ::core::hash::Hasher>(&self, state: &mut __H) {
+                ::core::hash::Hash::hash(&self.0, state);
+            }
+        }
+
+        impl<#(#g_idents),*> ::std::fmt::Debug for #ref_ident<#(#g_idents),*> {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Debug::fmt(&self.0, f)
+            }
+        }
+
+        impl<#(#g_idents),*> #ref_ident<#(#g_idents),*> {
+            /// Allocates a new live generic instance on `bex2_heap` via `baml_lib_alloc_typed`.
+            pub fn #ctor_ident #new_lt_decl (#(#new_params),*) -> ::std::result::Result<Self, crate::baml_bridge::Error>
+            where
+                #(#g_idents: crate::baml_bridge::BamlTypeDesc),*
+            {
+                #(#new_converts)*
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                let __linked = __lib.linked();
+                let __type_json = <Self as crate::baml_bridge::BamlTypeDesc>::baml_type_desc(__linked)?;
+                let __handle = crate::baml_bridge::ObjectHandle::alloc_typed(__linked, &__type_json, |__w| {
+                    #(#new_encodes)*
+                })?;
+                ::std::result::Result::Ok(Self(__handle, ::core::marker::PhantomData))
+            }
+
+            /// Allocates a live generic instance from a Rust value snapshot via `baml_lib_alloc_typed`.
+            pub fn #from_value_ident(
+                value: &#class_ident<#(<#g_idents as crate::baml_bridge::SnapshotType>::Value),*>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::Error>
+            where
+                #(#g_idents: crate::baml_bridge::BamlTypeDesc + crate::baml_bridge::SnapshotType,
+                  <#g_idents as crate::baml_bridge::SnapshotType>::Value: crate::baml_bridge::BamlValue + crate::baml_bridge::EncodeMixed),*
+            {
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                let __linked = __lib.linked();
+                let __type_json = <Self as crate::baml_bridge::BamlTypeDesc>::baml_type_desc(__linked)?;
+                let __handle = crate::baml_bridge::ObjectHandle::alloc_typed(__linked, &__type_json, |__w| {
+                    value.__baml_encode_fields_mixed(__w);
+                })?;
+                ::std::result::Result::Ok(Self(__handle, ::core::marker::PhantomData))
+            }
+
+            /// Captures an eager Rust value snapshot of this live generic instance.
+            #[allow(unused_variables)]
+            pub fn #snapshot_ident(
+                &self,
+            ) -> ::std::result::Result<#class_ident<#(<#g_idents as crate::baml_bridge::SnapshotType>::Value),*>, crate::baml_bridge::Error>
+            where
+                #(#g_idents: crate::baml_bridge::SnapshotType,
+                  <#g_idents as crate::baml_bridge::SnapshotType>::Value: crate::baml_bridge::BamlValue + crate::baml_bridge::codec::Decode),*
+            {
+                let __bytes = self.0.snapshot_bytes()?;
+                let mut __r_val = crate::baml_bridge::Reader::new(&__bytes, self.0.linked());
+                let __r = &mut __r_val;
+                if __r.u8()? != crate::baml_bridge::tag::INSTANCE {
+                    return ::std::result::Result::Err(crate::baml_bridge::Error::Decode(
+                        crate::baml_bridge::DecodeError::WrongType {
+                            expected: #qualified,
+                            got: "another tag",
+                        },
+                    ));
+                }
+                let __id = __r.u32()?;
+                if !__r.is_type(__id, #sdk_type_idx)? {
+                    return ::std::result::Result::Err(crate::baml_bridge::Error::Decode(
+                        crate::baml_bridge::DecodeError::FqnMismatch {
+                            expected: #qualified,
+                            got: __r.type_name(__id).unwrap_or("?").to_string(),
+                        },
+                    ));
+                }
+                let __out = #class_ident { #(#snap_field_decodes,)* };
+                __r.finish()?;
+                ::std::result::Result::Ok(__out)
+            }
+
+            pub fn #downgrade_ident(&self) -> ::std::result::Result<crate::baml_bridge::WeakRef<Self>, crate::baml_bridge::HandleError> {
+                <Self as crate::baml_bridge::RefObject>::downgrade(self)
+            }
+
+            pub fn #repr_ident(&self) -> ::std::result::Result<::std::string::String, crate::baml_bridge::HandleError> {
+                self.0.repr()
+            }
+
+            #(#getters_setters)*
+        }
+
+        impl<#(#g_idents: crate::baml_bridge::BamlTypeDesc),*> crate::baml_bridge::BamlTypeDesc for #ref_ident<#(#g_idents),*> {
+            fn baml_type_desc(
+                __linked: &::std::sync::Arc<crate::baml_bridge::Linked>,
+            ) -> ::std::result::Result<::std::string::String, crate::baml_bridge::Error> {
+                let __id = __linked.type_id(#sdk_type_idx).ok_or_else(|| {
+                    crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(
+                        ::std::format!("library does not list `{}`", #qualified)
+                    ))
+                })?;
+                let __args: ::std::vec::Vec<::std::string::String> = ::std::vec![#(#arg_desc_exprs),*];
+                ::std::result::Result::Ok(::std::format!(
+                    "{{\"kind\":\"class\",\"id\":{__id},\"args\":[{}]}}",
+                    __args.join(",")
+                ))
+            }
+        }
+
+        impl<#(#g_idents),*> crate::baml_bridge::RefObject for #ref_ident<#(#g_idents),*> {
+            fn object_handle(&self) -> &crate::baml_bridge::ObjectHandle {
+                &self.0
+            }
+            fn from_object_handle(
+                handle: crate::baml_bridge::ObjectHandle,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                ::std::result::Result::Ok(Self(handle, ::core::marker::PhantomData))
+            }
+            fn expected_handle_kind() -> ::core::primitive::u8 {
+                crate::baml_bridge::handle_kind::INSTANCE
+            }
+            fn expected_type_name() -> ::std::option::Option<&'static ::core::primitive::str> {
+                ::std::option::Option::Some(#qualified)
+            }
+        }
+
+        impl<#(#g_idents),*> crate::baml_bridge::DecodeRef for #ref_ident<#(#g_idents),*> {
+            fn decode_ref(
+                r: &mut crate::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                let handle = r.handle()?;
+                ::std::result::Result::Ok(Self(
+                    crate::baml_bridge::ObjectHandle::from_parts(handle, r.linked_arc()),
+                    ::core::marker::PhantomData,
+                ))
+            }
+
+            fn decode_ref_dynamic(
+                r: &mut crate::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                let handle = crate::baml_bridge::handles::read_ref_instance_dynamic(
+                    r,
+                    #sdk_type_idx,
+                    #qualified,
+                )?;
+                ::std::result::Result::Ok(Self(handle, ::core::marker::PhantomData))
+            }
+        }
+
+        impl<#(#g_idents),*> crate::baml_bridge::EncodeMixed for #ref_ident<#(#g_idents),*> {
+            fn encode_mixed(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                w.value_handle(self.0.handle());
+            }
+            fn encode_arg(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                w.arg_handle(self.0.handle());
+            }
+        }
+
+        impl<#(#g_idents),*> crate::baml_bridge::EncodeMixed for &#ref_ident<#(#g_idents),*> {
+            fn encode_mixed(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                w.value_handle(self.0.handle());
+            }
+            fn encode_arg(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                w.arg_handle(self.0.handle());
+            }
+        }
+
+        impl<#(#g_idents: crate::baml_bridge::BamlValue + crate::baml_bridge::EncodeMixed),*> #class_ident<#(#g_idents),*> {
+            #[doc(hidden)]
+            pub fn __baml_encode_fields_mixed(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                #(#value_mixed_fields)*
+            }
+        }
+
+        impl<#(#g_idents: crate::baml_bridge::BamlValue + crate::baml_bridge::EncodeMixed),*> crate::baml_bridge::EncodeMixed for #class_ident<#(#g_idents),*> {
+            fn encode_mixed(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                __w.value_inline();
+                self.__baml_encode_fields_mixed(__w);
+            }
+        }
+
+        impl<#(#g_idents: crate::baml_bridge::BamlValue + crate::baml_bridge::EncodeMixed),*> crate::baml_bridge::EncodeMixed for &#class_ident<#(#g_idents),*> {
+            fn encode_mixed(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                __w.value_inline();
+                self.__baml_encode_fields_mixed(__w);
+            }
+        }
+    }
+}
+
+/// Emits a Bridge3 `<Interface>Ref` live handle struct for a non-generic BAML
+/// interface, with dynamic name-based field getters/setters (`baml_lib_field_{get,set}_by_name`),
+/// dynamic interface method dispatch, and `downcast::<ConcreteRef>()`.
+pub(crate) fn emit_interface_ref(name: &Name, iface: &Interface, ctx: &TyCtx<'_>) -> TokenStream {
+    let analysis = ctx.analysis;
+    let leaf = interface_ref_leaf(name);
+    let ref_name = avoid_leaf_type_collision(&leaf, format!("{}Ref", name.name()), analysis);
+    let ref_ident = idents::ident(&ref_name);
+    let qualified = library_name(name);
+
+    let mut used_methods: std::collections::HashSet<String> =
+        ["downcast", "downgrade", "repr", "object_handle"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    let mut alloc_unique = |base: &str| -> proc_macro2::Ident {
+        let mut candidate = base.to_string();
+        while used_methods.contains(&candidate) {
+            candidate.push('_');
+        }
+        used_methods.insert(candidate.clone());
+        idents::ident(&candidate)
+    };
+
+    let mut members = Vec::new();
+
+    for prop in &iface.fields {
+        let wire = prop.name.as_str();
+        if let Ok(field_ref_ty) = ref_ty(&prop.ty, ctx) {
+            let getter_ident = alloc_unique(wire);
+            let decode_expr = decode_ref_dynamic_expr(&prop.ty, ctx);
+            members.push(quote! {
+                pub fn #getter_ident(&self) -> ::std::result::Result<#field_ref_ty, crate::baml_bridge::Error> {
+                    let __bytes = self.0.field_get_by_name_bytes(#wire)?;
+                    let mut __r = crate::baml_bridge::Reader::new(&__bytes, self.0.linked());
+                    let __val = #decode_expr?;
+                    __r.finish()?;
+                    ::std::result::Result::Ok(__val)
+                }
+            });
+        }
+        let val_ident = format_ident!("value");
+        if let Ok(mp) = mixed_param(&val_ident, &prop.ty, ctx) {
+            let setter_ident = alloc_unique(&format!("set_{wire}"));
+            let decl = mp.decl;
+            let lt_decl = if mp.needs_lt {
+                quote! { <'__baml_a> }
+            } else {
+                TokenStream::new()
+            };
+            let conv = mp.convert;
+            let enc = mp.encode_mixed;
+            members.push(quote! {
+                pub fn #setter_ident #lt_decl (&self, #decl) -> ::std::result::Result<(), crate::baml_bridge::Error> {
+                    #conv
+                    self.0.field_set_by_name(#wire, |__w| {
+                        #enc
+                    })?;
+                    ::std::result::Result::Ok(())
+                }
+            });
+        }
+    }
+
+    for m in &iface.methods {
+        if !m.is_instance || !m.function.generic_params.is_empty() {
+            continue;
+        }
+        let Ok(ret_rty) = ref_ty(&m.function.return_type, ctx) else {
+            continue;
+        };
+        let wire_method = m.function.name.as_str();
+        let method_ident = alloc_unique(wire_method);
+        let mut param_decls = Vec::new();
+        let mut param_convs = Vec::new();
+        let mut param_encs = Vec::new();
+        let mut needs_lt = false;
+        let mut ok = true;
+        for (idx, arg) in m.function.arguments.iter().enumerate() {
+            let pid = idents::ident(&format!("__arg_{idx}_{}", arg.name.as_str()));
+            if let Ok(mp) = mixed_param(&pid, &arg.ty, ctx) {
+                needs_lt |= mp.needs_lt;
+                param_decls.push(mp.decl);
+                param_convs.push(mp.convert);
+                param_encs.push(mp.encode_arg);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let lt_decl = if needs_lt {
+            quote! { <'__baml_a> }
+        } else {
+            TokenStream::new()
+        };
+        match analysis.client_mode {
+            crate::ClientMode::Sync => {
+                members.push(quote! {
+                    pub fn #method_ident #lt_decl (&self #(, #param_decls)*) -> ::std::result::Result<#ret_rty, crate::baml_bridge::Error> {
+                        #(#param_convs)*
+                        self.0.call_iface_method_sync::<#ret_rty>(#qualified, #wire_method, |__w| {
+                            #(#param_encs)*
+                        })
+                    }
+                });
+            }
+            crate::ClientMode::Async => {
+                members.push(quote! {
+                    pub async fn #method_ident #lt_decl (&self #(, #param_decls)*) -> ::std::result::Result<#ret_rty, crate::baml_bridge::Error> {
+                        #(#param_convs)*
+                        self.0.call_iface_method_async::<#ret_rty>(#qualified, #wire_method, |__w| {
+                            #(#param_encs)*
+                        }).await
+                    }
+                });
+            }
+        }
+    }
+
+    quote! {
+        /// Live Bridge3 handle to any BAML instance implementing interface `#qualified`.
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct #ref_ident(crate::baml_bridge::ObjectHandle);
+
+        impl #ref_ident {
+            /// Downcasts this interface handle to a concrete `*Ref` handle if the
+            /// underlying runtime instance is of type `T`.
+            pub fn downcast<T: crate::baml_bridge::FromObjectHandle>(
+                &self,
+            ) -> ::std::result::Result<::std::option::Option<T>, crate::baml_bridge::Error> {
+                T::from_object_handle_checked(&self.0)
+            }
+
+            pub fn downgrade(&self) -> ::std::result::Result<crate::baml_bridge::WeakRef<Self>, crate::baml_bridge::HandleError> {
+                <Self as crate::baml_bridge::RefObject>::downgrade(self)
+            }
+
+            pub fn repr(&self) -> ::std::result::Result<::std::string::String, crate::baml_bridge::HandleError> {
+                self.0.repr()
+            }
+
+            #(#members)*
+        }
+
+        impl ::std::fmt::Debug for #ref_ident {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Debug::fmt(&self.0, f)
+            }
+        }
+
+        impl crate::baml_bridge::RefObject for #ref_ident {
+            fn object_handle(&self) -> &crate::baml_bridge::ObjectHandle {
+                &self.0
+            }
+            fn from_object_handle(
+                handle: crate::baml_bridge::ObjectHandle,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                ::std::result::Result::Ok(Self(handle))
+            }
+            fn expected_handle_kind() -> ::core::primitive::u8 {
+                crate::baml_bridge::handle_kind::INSTANCE
+            }
+            fn expected_type_name() -> ::std::option::Option<&'static ::core::primitive::str> {
+                ::std::option::Option::Some(#qualified)
+            }
+        }
+
+        impl crate::baml_bridge::DecodeRef for #ref_ident {
+            fn decode_ref(
+                r: &mut crate::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                <Self as crate::baml_bridge::DecodeRef>::decode_ref_dynamic(r)
+            }
+
+            fn decode_ref_dynamic(
+                r: &mut crate::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                let (handle, _tid) = crate::baml_bridge::handles::read_ref_handle_dynamic(
+                    r,
+                    crate::baml_bridge::handle_kind::INSTANCE,
+                )?;
+                ::std::result::Result::Ok(Self(handle))
+            }
+        }
+
+        impl crate::baml_bridge::EncodeMixed for #ref_ident {
+            fn encode_mixed(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                let tid = self.0.type_id().ok().flatten().unwrap_or(u32::MAX);
+                crate::baml_bridge::handles::write_ref_handle_dynamic(
+                    &self.0,
+                    crate::baml_bridge::handle_kind::INSTANCE,
+                    tid,
+                    w,
+                );
+            }
+            fn encode_arg(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                w.arg_handle(self.0.handle());
+            }
+        }
+
+        impl crate::baml_bridge::EncodeMixed for &#ref_ident {
+            fn encode_mixed(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                crate::baml_bridge::EncodeMixed::encode_mixed(*self, w);
+            }
+            fn encode_arg(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                w.arg_handle(self.0.handle());
+            }
+        }
+
+        impl crate::baml_bridge::codec::Encode for #ref_ident {
+            fn encode(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                crate::baml_bridge::EncodeMixed::encode_mixed(self, w);
+            }
+        }
+
+        impl crate::baml_bridge::codec::Decode for #ref_ident {
+            fn decode(
+                r: &mut crate::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                <Self as crate::baml_bridge::DecodeRef>::decode_ref(r)
+            }
+        }
+
+        impl crate::baml_bridge::codec::EncodeDynamic for #ref_ident {
+            fn encode_dynamic(&self, w: &mut crate::baml_bridge::Writer<'_>) {
+                crate::baml_bridge::EncodeMixed::encode_mixed(self, w);
+            }
+        }
+
+        impl crate::baml_bridge::codec::FromDynamic for #ref_ident {
+            fn from_dynamic(
+                r: &mut crate::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<::std::option::Option<Self>, crate::baml_bridge::DecodeError> {
+                let __pos = r.position();
+                match <Self as crate::baml_bridge::DecodeRef>::decode_ref_dynamic(r) {
+                    ::std::result::Result::Ok(v) => ::std::result::Result::Ok(::std::option::Option::Some(v)),
+                    ::std::result::Result::Err(_) => {
+                        r.seek(__pos);
+                        ::std::result::Result::Ok(::std::option::Option::None)
+                    }
+                }
+            }
+        }
+    }
 }

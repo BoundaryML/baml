@@ -30,8 +30,8 @@ type Manifest struct {
 	// to the running executable.
 	DefaultLibraryDir string
 	Functions         []FuncSpec
-	Types          []TypeSpec
-	Sites          []SiteSpec
+	Types             []TypeSpec
+	Sites             []SiteSpec
 	// NewError builds the Go error for a thrown or panicking BAML value
 	// (kind is "error" or "panic"), so it is the same error the package's
 	// other back end returns. payload is the value as the library sent it
@@ -108,19 +108,20 @@ type SiteSpec struct {
 type Program struct {
 	m Manifest
 
-	mu       sync.Mutex
-	loaded   bool
-	path     string
-	cfg      Config
-	lib      *Library
-	err      error
-	funcs    []funcSlot
-	typeIDs  []uint32 // type index → library type id
-	sites    []site
+	mu             sync.Mutex
+	loaded         bool
+	path           string
+	cfg            Config
+	lib            *Library
+	err            error
+	funcs          []funcSlot
+	typeIDs        []uint32 // type index → library type id
+	sites          []site
 	decoders       map[uint32]func(*Reader, int) any // library type id → decoder of a generated type
 	encoders       map[uint32]int                    // library type id → type index
 	refDecoders    map[uint32]func(*Handle) any      // library type id → Bridge3 *FooRef constructor
 	thrownWrappers map[uint32]func(error, any) error // library type id → *baml_go.ThrownError[*FooRef] wrapper
+	ifaceMethods   map[ifaceMethodKey]funcSlot       // (ifaceQN, classTID, method) → exported impl method slot
 
 	pendingDecoders    map[int]func(*Reader, int) any // type index → decoder, until load
 	pendingRefDecoders map[int]refDecoderEntry
@@ -132,6 +133,12 @@ type Program struct {
 type refDecoderEntry struct {
 	decode     func(*Handle) any
 	wrapThrown func(error, any) error
+}
+
+type ifaceMethodKey struct {
+	ifaceQN  string
+	classTID uint32
+	method   string
 }
 
 type funcSlot struct {
@@ -363,6 +370,29 @@ func (p *Program) load(path string) error {
 			if entry.wrapThrown != nil {
 				p.thrownWrappers[tid] = entry.wrapThrown
 			}
+		}
+	}
+	p.ifaceMethods = map[ifaceMethodKey]funcSlot{}
+	for i := range d.Functions {
+		f := &d.Functions[i]
+		if f.Interface == nil || f.Class == nil || f.Method == "" {
+			continue
+		}
+		ifaceQN := f.Interface.QualifiedName
+		if ifaceQN == "" && f.Interface.ID != nil && int(*f.Interface.ID) < len(d.Types) {
+			ifaceQN = d.Types[*f.Interface.ID].QualifiedName
+		}
+		if ifaceQN == "" {
+			continue
+		}
+		p.ifaceMethods[ifaceMethodKey{
+			ifaceQN:  ifaceQN,
+			classTID: *f.Class,
+			method:   f.Method,
+		}] = funcSlot{
+			id:      f.ID,
+			mayWait: f.MayWait,
+			discard: p.discardFor(targetExport, uint64(f.ID)),
 		}
 	}
 	return nil
@@ -744,6 +774,48 @@ func (p *Program) BeginValueRef(ctx context.Context, h *Handle, timeout time.Dur
 	c.returnHandle = true
 	return c, nil
 }
+
+// BeginIfaceMethodRef starts a Bridge3 Ref-mode dynamic interface method call
+// on live instance handle h by looking up (ifaceQN, runtime_type_id(h), method).
+// It pre-writes `self` as ArgHandle; the caller encodes any remaining arguments.
+func (p *Program) BeginIfaceMethodRef(ctx context.Context, h *Handle, ifaceQN, method string, timeout time.Duration, cancel ...any) (*Call, error) {
+	if ctx == nil {
+		return nil, errors.New("BAML call: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if h == nil {
+		return nil, staleError(ifaceQN + "." + method)
+	}
+	if !p.ready() {
+		if err := p.ensure(); err != nil {
+			return nil, err
+		}
+	}
+	tid, err := p.lib.HandleTypeID(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	slot, ok := p.ifaceMethods[ifaceMethodKey{ifaceQN: ifaceQN, classTID: tid, method: method}]
+	if !ok {
+		return nil, fmt.Errorf("interface method %s.%s not exported for runtime type id %d", ifaceQN, method, tid)
+	}
+	c := p.newCall(ctx, timeout)
+	c.kind, c.target, c.mayWait = targetExport, uint64(slot.id), slot.mayWait
+	c.discard = slot.discard
+	c.returnHandle = true
+	if err := c.cancelTokens(cancel); err != nil {
+		c.Abort()
+		return nil, err
+	}
+	w := c.Writer()
+	w.Arg("self")
+	w.ArgMode(ArgHandle)
+	w.Handle(h)
+	return c, nil
+}
+
 // cancelTokens writes the options block of a call cancelled by tokens (its
 // arguments follow it).
 func (c *Call) cancelTokens(cancel []any) error {

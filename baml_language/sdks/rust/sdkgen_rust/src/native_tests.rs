@@ -1274,6 +1274,7 @@ fn interface_methods_and_hidden_bindings_avoid_collisions() {
         name: animal.clone(),
         self_param: baml_base::Name::new("Self"),
         requires: Vec::new(),
+        fields: Vec::new(),
         generic_params: Vec::new(),
         associated_types: Vec::new(),
         methods: vec![

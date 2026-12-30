@@ -1005,6 +1005,80 @@ pub unsafe extern "C" fn baml_lib_field_set(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_field_get_by_name(
+    handle: u64,
+    name: *const u8,
+    name_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+    out_take_id: *mut u64,
+) -> i32 {
+    handle_ops::clear_last_error();
+    unsafe { zero_staged(out_len, out_take_id) };
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_len.is_null() || out_take_id.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(name_bytes) = (unsafe { input(name, name_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        let Ok(field_name) = std::str::from_utf8(name_bytes) else {
+            return handle_ops::set_last_error(
+                BAML_LIB_ERR_INVALID_ARGUMENT,
+                "invalid_argument",
+                "field name is not valid UTF-8",
+            );
+        };
+        if unsafe { output(out, out_cap) }.is_none() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        match handle_ops::field_get_by_name(&lib, handle, field_name) {
+            Ok(payload) => unsafe {
+                write_staged(&lib, payload, out, out_cap, out_len, out_take_id)
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_field_set_by_name(
+    handle: u64,
+    name: *const u8,
+    name_len: usize,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    handle_ops::clear_last_error();
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        let Some(name_bytes) = (unsafe { input(name, name_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        let Ok(field_name) = std::str::from_utf8(name_bytes) else {
+            return handle_ops::set_last_error(
+                BAML_LIB_ERR_INVALID_ARGUMENT,
+                "invalid_argument",
+                "field name is not valid UTF-8",
+            );
+        };
+        let Some(data) = (unsafe { input(bytes, len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::field_set_by_name(&lib, handle, field_name, data) {
+            Ok(()) => BAML_LIB_OK,
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_lib_list_len(handle: u64, out_len: *mut u64) -> i32 {
     handle_ops::clear_last_error();
     if !out_len.is_null() {

@@ -441,6 +441,7 @@ impl Scope<'_, '_, '_> {
             generic_params,
             requires,
             associated_types,
+            fields,
             required_methods,
             default_methods,
             ..
@@ -477,6 +478,10 @@ impl Scope<'_, '_, '_> {
                     name: self.key(&req.name),
                     args: req.generics.iter().map(|ty| self.convert(ty)).collect(),
                 })
+                .collect(),
+            fields: fields
+                .iter()
+                .map(|(fname, fty, fattrs)| self.property(fname, fty, fattrs))
                 .collect(),
             methods: required_methods
                 .iter()

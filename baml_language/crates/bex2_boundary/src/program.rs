@@ -383,7 +383,7 @@ pub enum TypeKind {
     Class { fields: Vec<Field> },
     Opaque,
     Enum { variants: Vec<String> },
-    Interface,
+    Interface { fields: Vec<Field> },
     HostValue,
 }
 
@@ -475,6 +475,19 @@ impl Program {
                     (
                         (c.package.clone(), c.namespace.clone(), c.name.clone()),
                         c.fields.clone(),
+                    )
+                })
+                .collect(),
+            interface_fields: manifest
+                .interfaces
+                .iter()
+                .map(|i| {
+                    (
+                        (i.package.clone(), i.namespace.clone(), i.name.clone()),
+                        i.fields
+                            .iter()
+                            .map(|f| (f.name.clone(), f.ty.clone()))
+                            .collect(),
                     )
                 })
                 .collect(),
@@ -1077,7 +1090,7 @@ impl Program {
         match &def.kind {
             TypeKind::Opaque => Ty::Opaque(id),
             TypeKind::HostValue => Ty::HostValue,
-            TypeKind::Interface => Ty::Interface(id),
+            TypeKind::Interface { .. } => Ty::Interface(id),
             TypeKind::Enum { .. } => match variant {
                 Some(v) => Ty::EnumVariant(id, v as u32),
                 None => Ty::Enum(id),
@@ -1324,6 +1337,8 @@ struct Builder {
     root_package: Option<String>,
     /// Field templates of generic classes, by (package, namespace, name).
     generic_fields: HashMap<(String, String, String), Vec<Json>>,
+    /// Declared fields of interfaces from the manifest, by (package, namespace, name).
+    interface_fields: HashMap<(String, String, String), Vec<(String, Json)>>,
     types: Vec<TypeDef>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
@@ -1334,6 +1349,8 @@ struct Builder {
     /// Classes listed but whose fields are not read yet (fields can name
     /// classes that are listed later, and themselves).
     pending: Vec<(TypeId, ThinPtr<ClassObject>)>,
+    /// Interfaces listed whose manifest field types are not resolved yet.
+    pending_ifaces: Vec<(TypeId, ThinPtr<InterfaceObject>)>,
     /// Recursive alias bodies from the manifest, by (package, namespace, name).
     alias_templates: HashMap<(String, String, String), Json>,
     /// The aliases met, in `Ty::Alias` index order.
@@ -1815,12 +1832,13 @@ impl Builder {
         self.types.push(TypeDef {
             name,
             qualified_name,
-            kind: TypeKind::Interface,
+            kind: TypeKind::Interface { fields: Vec::new() },
             type_params: u32::from(*i.type_args()),
             runtime: RuntimeType::Interface(iface),
         });
         self.by_iface.insert(key, id);
         self.interfaces.insert(id, iface);
+        self.pending_ifaces.push((id, iface));
         Ty::Interface(id)
     }
 
@@ -1863,6 +1881,35 @@ impl Builder {
         }
         // Done: a later call (aliases met afterwards) reads only new ones.
         self.pending.clear();
+        let mut next_iface = 0;
+        while next_iface < self.pending_ifaces.len() {
+            let (id, iface) = self.pending_ifaces[next_iface];
+            next_iface += 1;
+            let i = unsafe { iface.as_ref() };
+            let key = (
+                unsafe { i.package().as_ref() }.claimed_name.to_string(),
+                i.namespace_path()
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                i.name().to_string(),
+            );
+            if let Some(raw_fields) = self.interface_fields.get(&key).cloned() {
+                let fields = raw_fields
+                    .into_iter()
+                    .map(|(fname, fty)| Field {
+                        name: fname,
+                        ty: self.template_json(&fty),
+                    })
+                    .collect();
+                self.types[id as usize].kind = TypeKind::Interface { fields };
+            }
+        }
+        self.pending_ifaces.clear();
+        // Interface fields might reference classes discovered just now.
+        if !self.pending.is_empty() {
+            self.finish_pending();
+        }
     }
 }
 

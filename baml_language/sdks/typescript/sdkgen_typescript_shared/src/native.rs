@@ -868,6 +868,8 @@ const ROOT_ERRORS: &[&str] = &[
     // Bridge3 live handle surface.
     "abiInfo",
     "BamlRef",
+    "InterfaceRef",
+    "bamlType",
     "BamlWeakRef",
     "ListRef",
     "MapRef",
@@ -1029,7 +1031,12 @@ fn native_body(
 }
 
 /// Renders `_baml_codecs.ts`.
-pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBody>) -> String {
+pub(crate) fn render_codecs(
+    ctx: &NativeCtx,
+    bodies: &BTreeMap<LeafPath, LeafBody>,
+    pool: &SymbolPool,
+    interface_tokens: &std::collections::BTreeSet<Name>,
+) -> String {
     let plan = &ctx.plan;
     let mut classes: HashMap<&Name, (&LeafPath, &TypeScriptClass)> = HashMap::new();
     let mut enums: HashMap<&Name, (&LeafPath, &TypeScriptEnum)> = HashMap::new();
@@ -1046,12 +1053,26 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             }
         }
     }
-    // One namespace import per leaf that holds a class or enum.
-    let mut modules: BTreeMap<&LeafPath, String> = BTreeMap::new();
-    let mut leaves: Vec<&LeafPath> = classes
+    // One namespace import per leaf that holds a class, enum, or emitted interface ref.
+    let mut iface_leaves: Vec<(Name, LeafPath, String)> = Vec::new();
+    for name in interface_tokens {
+        if let Some(baml_sdkgen_types::Symbol::Interface(iface)) = pool.get(name)
+            && iface.generic_params.is_empty()
+            && iface.associated_types.is_empty()
+        {
+            iface_leaves.push((
+                name.clone(),
+                crate::routing::route(name),
+                format!("{}Ref", name.name()),
+            ));
+        }
+    }
+    let mut modules: BTreeMap<LeafPath, String> = BTreeMap::new();
+    let mut leaves: Vec<LeafPath> = classes
         .values()
-        .map(|(l, _)| *l)
-        .chain(enums.values().map(|(l, _)| *l))
+        .map(|(l, _)| (*l).clone())
+        .chain(enums.values().map(|(l, _)| (*l).clone()))
+        .chain(iface_leaves.iter().map(|(_, l, _)| l.clone()))
         .collect();
     leaves.sort();
     leaves.dedup();
@@ -1162,12 +1183,12 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    // Bridge3 *Ref companion classes for all concrete non-generic `Fields` classes.
+    // Bridge3 *Ref companion classes for all `Fields` classes (concrete & generic)
+    // and non-generic interfaces.
     let mut ref_classes: Vec<(String, String)> = classes
         .iter()
         .filter(|(_, (_, c))| {
-            c.generic_params.is_empty()
-                && c.crossing == baml_sdkgen_types::ClassCrossing::Fields
+            c.crossing == baml_sdkgen_types::ClassCrossing::Fields
                 && !matches!(
                     c.source.to_string().as_str(),
                     "baml.media.Image"
@@ -1189,6 +1210,12 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             )
         })
         .collect();
+    for (name, leaf, ref_name) in &iface_leaves {
+        ref_classes.push((
+            describe_name(name),
+            format!("{}[{}]", module_of(leaf), ts_string(ref_name)),
+        ));
+    }
     ref_classes.sort();
     out.push_str("const REF_CLASSES: Record<string, () => any> = {\n");
     for (d, getter) in &ref_classes {
@@ -3316,6 +3343,7 @@ mod tests {
                 }],
                 self_param: BaseName::new("Self"),
                 requires: vec![],
+                fields: vec![],
                 methods: vec![],
                 implementations: vec![
                     Implementation {

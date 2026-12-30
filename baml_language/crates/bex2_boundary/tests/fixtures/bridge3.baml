@@ -156,3 +156,43 @@ function force_gc() -> null {
   baml.sys.collect_garbage();
   null
 }
+
+interface Named {
+  name: string
+
+  function label(self) -> string throws never
+}
+
+class NamedPerson {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+}
+
+class NamedCompany {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+function as_named_person(p: NamedPerson) -> Named {
+  p
+}
+
+function as_named_company(c: NamedCompany) -> Named {
+  c
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}

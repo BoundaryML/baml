@@ -37,17 +37,17 @@ pub use error::{
 };
 pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
 pub use handles::{
-    BigIntArg, BigIntRef, BytesArg, BytesRef, DecodeMapKey, DecodeRef, EncodeMixed, FnRef,
-    FutureAwait, FutureRef, IntoListArg, IntoMapArg, ListRef, MapKeyInput, MapRef, MaybeArg,
-    ObjectHandle, RefObject, ScalarArg, SnapshotType, StringArg, StringRef, TupleRef, WeakHandle,
-    WeakRef, handle_kind,
+    BamlTypeDesc, BigIntArg, BigIntRef, BytesArg, BytesRef, DecodeMapKey, DecodeRef, EncodeMixed,
+    FnRef, FromObjectHandle, FutureAwait, FutureRef, IntoListArg, IntoMapArg, ListRef, MapKeyInput,
+    MapRef, MaybeArg, ObjectHandle, RefObject, ScalarArg, SnapshotType, StringArg, StringRef,
+    TupleRef, WeakHandle, WeakRef, handle_kind,
 };
 pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
 pub use indexmap::IndexMap;
 #[doc(hidden)]
 pub use json::{decode_json, encode_json};
-pub use library::{AbiInfo, FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
+pub use library::{AbiInfo, FunctionDecl, Library, LibrarySlot, Linked, Program, TypeDecl};
 pub use num_bigint::BigInt;
 pub use serde_json;
 pub use sysops::{

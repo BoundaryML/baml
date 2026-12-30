@@ -1861,6 +1861,9 @@ export class State {
   });
   readonly refClassByTid = new Map<number, any>();
   readonly refClassByQn = new Map<string, any>();
+  readonly ifaceRefByTid = new Map<number, any>();
+  readonly ifaceRefByQn = new Map<string, any>();
+  readonly ifaceMethods = new Map<string, any>();
   readonly funcParamTypes: any[][] = [];
   readonly funcRefDecoders: (((r: Reader) => unknown) | null)[] = [];
   readonly interfaceDigest: string;
@@ -2116,13 +2119,16 @@ export class State {
         this.why[i] = STALE + why;
       }
     }
-    // Bind Bridge3 *Ref classes and per-function ref decoders & param types.
+    // Bind Bridge3 *Ref classes (classes and interfaces) and per-function ref decoders & param types.
     this.refClassByTid.clear();
     this.refClassByQn.clear();
+    this.ifaceRefByTid.clear();
+    this.ifaceRefByQn.clear();
+    this.ifaceMethods.clear();
     const refMap: Record<string, () => any> = (c as any).REF_CLASSES ?? {};
     for (const [qn, getRef] of Object.entries(refMap)) {
       const t = byName.get(qn);
-      if (t !== undefined && t.kind === "class") {
+      if (t !== undefined && (t.kind === "class" || t.kind === "interface")) {
         let refCls: any;
         try {
           refCls = getRef();
@@ -2131,13 +2137,34 @@ export class State {
         }
         if (typeof refCls === "function") {
           const tid = t.id;
-          this.refClassByTid.set(tid, refCls);
-          this.refClassByQn.set(qn, refCls);
-          refCls.$bamlTypeId = tid;
-          refCls.$bamlFieldsDesc = t.fields ?? [];
-          const fmap = new Map<string, number>();
-          (t.fields ?? []).forEach((fd: any, idx: number) => fmap.set(fd.name, idx));
-          refCls.$bamlFieldIndex = fmap;
+          if (t.kind === "class") {
+            this.refClassByTid.set(tid, refCls);
+            this.refClassByQn.set(qn, refCls);
+            refCls.$bamlTypeId = tid;
+            refCls.$bamlFieldsDesc = t.fields ?? [];
+            const fmap = new Map<string, number>();
+            (t.fields ?? []).forEach((fd: any, idx: number) => fmap.set(fd.name, idx));
+            refCls.$bamlFieldIndex = fmap;
+          } else {
+            this.ifaceRefByTid.set(tid, refCls);
+            this.ifaceRefByQn.set(qn, refCls);
+            refCls.$bamlIfaceTypeId = tid;
+            const fmap = new Map<string, any>();
+            for (const fd of t.fields ?? []) fmap.set(fd.name, fd.type);
+            refCls.$bamlIfaceFields = fmap;
+          }
+        }
+      }
+    }
+    for (const f of this.describe.functions ?? []) {
+      const ifaceD = f.interface;
+      const clsTid = f.class;
+      const mname = f.method;
+      if (ifaceD !== null && ifaceD !== undefined && typeof ifaceD === "object" && typeof clsTid === "number" && typeof mname === "string") {
+        const itid = ifaceD.id;
+        if (typeof itid === "number" && itid < this.describe.types.length) {
+          const iqn = this.describe.types[itid].qualified_name;
+          this.ifaceMethods.set(`${iqn}\0${clsTid}\0${mname}`, f);
         }
       }
     }
@@ -2410,10 +2437,28 @@ export class State {
   wrapRefHandle(hid: bigint, kind: number, tid: number, t?: any): unknown {
     if (t !== null && t !== undefined && t.kind === "optional") t = t.of;
     if (t !== null && t !== undefined && t.kind === "union") t = this.narrowUnionMember(t, kind, tid);
+    if (t !== null && t !== undefined && t.kind === "interface") {
+      const ifaceCls = this.ifaceRefByTid.get(t.id);
+      if (ifaceCls !== undefined) {
+        return this.internProxy(
+          hid,
+          `interface:${t.id}`,
+          (st, h, tk) => new ifaceCls(REF_HANDLE_TOKEN, st, h, tk, kind, tid, t),
+        );
+      }
+    }
     if (kind === HANDLE_KIND_INSTANCE) {
       const refCls = this.refClassByTid.get(tid);
       if (refCls !== undefined) {
-        return this.internProxy(hid, `instance:${tid}`, (st, h, tk) => new refCls(REF_HANDLE_TOKEN, st, h, tk));
+        const proxy = this.internProxy(
+          hid,
+          `instance:${tid}`,
+          (st, h, tk) => new refCls(REF_HANDLE_TOKEN, st, h, tk, kind, tid, t),
+        ) as BamlRef;
+        if (t !== null && t !== undefined && Array.isArray(t.args) && (!proxy._descTy || !Array.isArray(proxy._descTy.args))) {
+          (proxy as any)._descTy = t;
+        }
+        return proxy;
       }
       if (tid !== 0xffffffff && tid < this.describe.types.length) {
         const td = this.describe.types[tid];
@@ -2549,6 +2594,7 @@ export class State {
       case "string":
       case "bigint":
       case "tuple":
+      case "interface":
         return true;
       case "class":
         return this.describe.types[t.id]?.kind === "class";
@@ -2560,6 +2606,8 @@ export class State {
   matchesRefType(t: any, v: unknown): boolean {
     if (!(v instanceof BamlRef)) return false;
     switch (t.kind) {
+      case "interface":
+        return true;
       case "class":
         return v._kind === HANDLE_KIND_INSTANCE && v._typeId === t.id;
       case "list":
@@ -2758,7 +2806,7 @@ export class State {
           throw new ArgError(`expected ${td.qualified_name}, got ${describeValue(v)}`);
         }
         w.u8(VALUE_INLINE);
-        this.encodeClassFieldsMixed(td, v, w);
+        this.encodeClassFieldsMixed(td, v, w, t.args);
         return;
       }
       case "future":
@@ -2855,15 +2903,16 @@ export class State {
     }
   }
 
-  encodeClassFieldsMixed(td: any, v: any, w: Writer): void {
+  encodeClassFieldsMixed(td: any, v: any, w: Writer, typeArgs?: any[]): void {
     const fields = td.fields ?? [];
     for (const fd of fields) {
+      const fdesc = typeArgs && typeArgs.length > 0 ? substDescTy(fd.type, typeArgs) : fd.type;
       const val = own(v, fd.name);
-      if (val === undefined && fd.type.kind !== "optional" && fd.type.kind !== "null") {
+      if (val === undefined && fdesc.kind !== "optional" && fdesc.kind !== "null") {
         throw new ArgError(`${td.qualified_name} requires field \`${fd.name}\``);
       }
       try {
-        this.encodeMixed(fd.type, val === undefined ? null : val, w);
+        this.encodeMixed(fdesc, val === undefined ? null : val, w);
       } catch (e) {
         atField(e, fd.name);
         throw e;
@@ -4865,6 +4914,87 @@ function withHandleOpFrame<T>(st: State, encodeFn: (w: Writer) => void, callFn: 
   }
 }
 
+function substDescTy(t: any, typeArgs?: any[]): any {
+  if (!typeArgs || typeArgs.length === 0 || t === null || t === undefined || typeof t !== "object") return t;
+  if (t.kind === "erased" && typeof t.type_param === "number") {
+    return typeArgs[t.type_param] ?? t;
+  }
+  if (t.kind === "list" || t.kind === "optional") {
+    return { ...t, of: substDescTy(t.of, typeArgs) };
+  }
+  if (t.kind === "map") {
+    return { ...t, key: substDescTy(t.key, typeArgs), value: substDescTy(t.value, typeArgs) };
+  }
+  if (t.kind === "tuple" && Array.isArray(t.items)) {
+    return { ...t, items: t.items.map((x: any) => substDescTy(x, typeArgs)) };
+  }
+  if (t.kind === "union" && Array.isArray(t.members)) {
+    return { ...t, members: t.members.map((x: any) => substDescTy(x, typeArgs)) };
+  }
+  if (t.kind === "class" && Array.isArray(t.args)) {
+    return { ...t, args: t.args.map((x: any) => substDescTy(x, typeArgs)) };
+  }
+  return t;
+}
+
+export type BamlTypeDesc =
+  | { kind: "int" | "float" | "bool" | "string" | "bytes" | "bigint" | "null" }
+  | { kind: "class_ref"; refCls: typeof BamlRef; args?: readonly BamlTypeDesc[] }
+  | { kind: "list" | "optional"; of: BamlTypeDesc }
+  | { kind: "map"; key: BamlTypeDesc; value: BamlTypeDesc }
+  | { kind: "tuple"; items: readonly BamlTypeDesc[] }
+  | { kind: "raw"; desc: any };
+
+export const bamlType = {
+  int: (): BamlTypeDesc => ({ kind: "int" }),
+  float: (): BamlTypeDesc => ({ kind: "float" }),
+  bool: (): BamlTypeDesc => ({ kind: "bool" }),
+  string: (): BamlTypeDesc => ({ kind: "string" }),
+  bytes: (): BamlTypeDesc => ({ kind: "bytes" }),
+  bigint: (): BamlTypeDesc => ({ kind: "bigint" }),
+  null: (): BamlTypeDesc => ({ kind: "null" }),
+  of: (refCls: typeof BamlRef, args?: readonly BamlTypeDesc[]): BamlTypeDesc => ({ kind: "class_ref", refCls, args }),
+  list: (of: BamlTypeDesc): BamlTypeDesc => ({ kind: "list", of }),
+  map: (key: BamlTypeDesc, value: BamlTypeDesc): BamlTypeDesc => ({ kind: "map", key, value }),
+  optional: (of: BamlTypeDesc): BamlTypeDesc => ({ kind: "optional", of }),
+  tuple: (...items: BamlTypeDesc[]): BamlTypeDesc => ({ kind: "tuple", items }),
+};
+
+function resolveTypeDesc(st: State, td: BamlTypeDesc): any {
+  switch (td.kind) {
+    case "int":
+    case "float":
+    case "bool":
+    case "string":
+    case "bytes":
+    case "bigint":
+    case "null":
+      return { kind: td.kind };
+    case "class_ref": {
+      const tid = td.refCls.$bamlTypeId;
+      if (tid === null) {
+        throw new NativeUnavailableError(`\`${td.refCls.name}\` is not bound in this native library`);
+      }
+      const out: any = { kind: "class", id: tid };
+      if (td.args && td.args.length > 0) {
+        out.args = td.args.map((a) => resolveTypeDesc(st, a));
+      }
+      return out;
+    }
+    case "list":
+    case "optional":
+      return { kind: td.kind, of: resolveTypeDesc(st, td.of) };
+    case "map":
+      return { kind: "map", key: resolveTypeDesc(st, td.key), value: resolveTypeDesc(st, td.value) };
+    case "tuple":
+      return { kind: "tuple", items: td.items.map((x) => resolveTypeDesc(st, x)) };
+    case "raw":
+      return td.desc;
+  }
+}
+
+export const REF_ALLOC_TYPED_TOKEN = Symbol("baml.ref.alloc_typed");
+
 export class BamlRef {
   static $bamlQn = "";
   static $bamlTypeId: number | null = null;
@@ -4881,6 +5011,42 @@ export class BamlRef {
   _released = false;
 
   constructor(token: unknown, a?: any, b?: any, c?: any, d?: any, e?: any, f?: any) {
+    if (token === REF_ALLOC_TYPED_TOKEN) {
+      const cls: typeof BamlRef = a;
+      const typeArgs: readonly BamlTypeDesc[] = b ?? [];
+      const init: Record<string, unknown> = c ?? {};
+      const st = state ?? ensure();
+      const tid = cls.$bamlTypeId;
+      if (tid === null) {
+        throw new NativeUnavailableError(`\`${cls.name}\` is not bound in this native library`);
+      }
+      const td = st.describe.types[tid];
+      const resolvedArgs = typeArgs.map((arg) => resolveTypeDesc(st, arg));
+      const descTy = { kind: "class", id: tid, args: resolvedArgs };
+      const typeJson = Buffer.from(JSON.stringify(descTy), "utf8");
+      const outHandle = Buffer.alloc(8);
+      withHandleOpFrame(
+        st,
+        (w) => st.encodeClassFieldsMixed(td, init, w, resolvedArgs),
+        (bytes) => {
+          const rc = st.lib.allocTyped!(typeJson, typeJson.length, bytes, bytes.length, outHandle);
+          if (rc !== OK) st.raiseRc(rc);
+        },
+      );
+      const hid = readU64(outHandle, 0);
+      const typeKey = `instance:${tid}`;
+      this._st = st;
+      this._hid = hid;
+      this._typeKey = typeKey;
+      this._kind = HANDLE_KIND_INSTANCE;
+      this._typeId = tid;
+      this._descTy = descTy;
+      const ref = new HandleRef(hid, st);
+      this._ref = ref;
+      st.refFinalizer.register(this, ref, ref);
+      st.intern.set(`${hid}:${typeKey}`, new WeakRef(this));
+      return;
+    }
     if (token === REF_ALLOC_TOKEN) {
       const cls: typeof BamlRef = a;
       const init: Record<string, unknown> = b ?? {};
@@ -5009,7 +5175,8 @@ export class BamlRef {
     const cls = this.constructor as typeof BamlRef;
     const tid = cls.$bamlTypeId!;
     const idx = cls.$bamlFieldIndex.get(fieldName)!;
-    const fdesc = cls.$bamlFieldsDesc[idx].type;
+    const rawDesc = cls.$bamlFieldsDesc[idx].type;
+    const fdesc = this._descTy?.args ? substDescTy(rawDesc, this._descTy.args) : rawDesc;
     const fn = this._st.lib.fieldGet!;
     const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, tid, idx, out, cap, outLen, outTake), hid);
     return this._st.decodeAtRef(fdesc, new Reader(bytes));
@@ -5020,7 +5187,8 @@ export class BamlRef {
     const cls = this.constructor as typeof BamlRef;
     const tid = cls.$bamlTypeId!;
     const idx = cls.$bamlFieldIndex.get(fieldName)!;
-    const fdesc = cls.$bamlFieldsDesc[idx].type;
+    const rawDesc = cls.$bamlFieldsDesc[idx].type;
+    const fdesc = this._descTy?.args ? substDescTy(rawDesc, this._descTy.args) : rawDesc;
     const fn = this._st.lib.fieldSet!;
     withHandleOpFrame(
       this._st,
@@ -5050,6 +5218,120 @@ export class BamlRef {
     );
     const hid = readU64(outHandle, 0);
     return st.internProxy(hid, `instance:${tid}`, (s, h, tk) => new this(REF_HANDLE_TOKEN, s, h, tk));
+  }
+}
+
+export class InterfaceRef extends BamlRef {
+  static $bamlIfaceTypeId: number | null = null;
+  static $bamlIfaceFields = new Map<string, any>();
+
+  private _concreteTypeId(): number {
+    if (this._typeId !== null && this._typeId !== 0xffffffff) return this._typeId;
+    const hid = this._requireLive();
+    const out = Buffer.alloc(4);
+    const rc = this._st.lib.handleTypeId!(hid, out);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    const tid = out.readUInt32LE(0);
+    (this as any)._typeId = tid;
+    return tid;
+  }
+
+  asConcrete(): BamlRef {
+    const hid = this._requireLive();
+    const tid = this._concreteTypeId();
+    const rc = this._st.lib.handleRetain!(hid);
+    if (rc !== OK) this._st.raiseRc(rc, hid);
+    return this._st.wrapRefHandle(hid, this._kind, tid) as BamlRef;
+  }
+
+  private _fieldDescForName(fieldName: string): any {
+    const cls = this.constructor as typeof InterfaceRef;
+    const fromIface = cls.$bamlIfaceFields.get(fieldName);
+    if (fromIface !== undefined) return fromIface;
+    const tid = this._concreteTypeId();
+    const td = this._st.describe.types[tid];
+    for (const fd of td?.fields ?? []) {
+      if (fd.name === fieldName) return fd.type;
+    }
+    return undefined;
+  }
+
+  _fieldGetByName(fieldName: string): any {
+    const hid = this._requireLive();
+    const nb = Buffer.from(fieldName, "utf8");
+    const fn = this._st.lib.fieldGetByName!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, nb, nb.length, out, cap, outLen, outTake), hid);
+    const fdesc = this._fieldDescForName(fieldName);
+    return this._st.decodeAtRef(fdesc, new Reader(bytes));
+  }
+
+  _fieldSetByName(fieldName: string, value: unknown): void {
+    const hid = this._requireLive();
+    const fdesc = this._fieldDescForName(fieldName);
+    if (fdesc === undefined) {
+      throw new FieldNotFoundError(`field \`${fieldName}\` not found on ${this.constructor.name}`);
+    }
+    const nb = Buffer.from(fieldName, "utf8");
+    const fn = this._st.lib.fieldSetByName!;
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeMixed(fdesc, value, w),
+      (bytes) => {
+        const rc = fn(hid, nb, nb.length, bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+
+  _callIfaceMethod(methodName: string, args: unknown[], isAsync: boolean): any {
+    const hid = this._requireLive();
+    const tid = this._concreteTypeId();
+    const cls = this.constructor as typeof InterfaceRef;
+    const f = this._st.ifaceMethods.get(`${cls.$bamlQn}\0${tid}\0${methodName}`);
+    if (f === undefined) {
+      const clsQn = this._st.describe.types[tid]?.qualified_name ?? String(tid);
+      throw new NativeUnavailableError(`interface method \`${cls.$bamlQn}.${methodName}\` not exported for \`${clsQn}\``);
+    }
+    const fid: number = f.id;
+    const fqn: string = f.qualified_name;
+    const params: any[] = f.params ?? [];
+    const allArgs = [this, ...args];
+    const w = new Writer();
+    beginArgs();
+    let frame: ArgFrame;
+    try {
+      for (let i = 0; i < params.length; i++) {
+        const p = params[i];
+        const val = allArgs[i];
+        if (i === 0) {
+          w.u8(ARG_HANDLE);
+          w.u64(this._live("self"));
+        } else if (val instanceof BamlRef && this._st.isHandleBearingDesc(p.type) && this._st.matchesRefType(p.type, val)) {
+          w.u8(ARG_HANDLE);
+          w.u64(val._live(p.name));
+        } else {
+          w.u8(ARG_MIXED);
+          this._st.encodeMixed(p.type, val, w);
+        }
+      }
+      frame = takeArgs();
+    } catch (e) {
+      this._st.abortFrame(takeArgs());
+      throw e;
+    }
+    const raw = w.bytes();
+    const dec = (r: Reader) => this._st.decodeTypedRef(f.returns, r);
+    const throwsT = this._st.throwsByFid.get(fid);
+    if (isAsync) {
+      return this._st.runAsync(TARGET_EXPORT | TARGET_RETURN_HANDLE, fid, raw, frame, null, fqn, dec, throwsT);
+    }
+    const r = this._st.runSync(TARGET_EXPORT | TARGET_RETURN_HANDLE, fid, raw, frame, null, fqn, throwsT);
+    this._st.decoding++;
+    try {
+      return dec(r);
+    } finally {
+      this._st.decoding--;
+    }
   }
 }
 

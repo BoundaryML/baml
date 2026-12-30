@@ -138,10 +138,30 @@ pub(crate) fn translate_ref_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
         ),
         Ty::Tuple(_) => "_TupleRef".to_string(),
         Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ref_ty(ok, ctx)),
-        Ty::Class(name, args)
-            if args.is_empty() && ctx.names.as_deref().is_some_and(|n| n.has_class_ref(name)) =>
+        Ty::Class(name, args) if ctx.names.as_deref().is_some_and(|n| n.has_class_ref(name)) => {
+            let bare = translate_ty(&Ty::Class(name.clone(), Box::new([])), ctx);
+            if args.is_empty() {
+                format!("{bare}Ref")
+            } else {
+                let inner = args
+                    .iter()
+                    .map(|a| translate_ref_ty(a, ctx))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{bare}Ref[{inner}]")
+            }
+        }
+        Ty::Interface(name, args, _)
+            if args.is_empty()
+                && ctx
+                    .names
+                    .as_deref()
+                    .is_some_and(|n| n.has_interface_ref(name)) =>
         {
-            format!("{}Ref", translate_ty(ty, ctx))
+            format!(
+                "{}Ref",
+                translate_ty(&Ty::Class(name.clone(), Box::new([])), ctx)
+            )
         }
         Ty::TypeAlias(name) => {
             if let Some(target) = ctx.names.as_deref().and_then(|n| n.type_alias_target(name)) {
@@ -189,11 +209,19 @@ pub(crate) fn translate_mixed_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
         ),
         Ty::Tuple(_) => format!("{} | _TupleRef", translate_ty(ty, ctx)),
         Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ref_ty(ok, ctx)),
-        Ty::Class(name, args)
-            if args.is_empty() && ctx.names.as_deref().is_some_and(|n| n.has_class_ref(name)) =>
-        {
+        Ty::Class(name, args) if ctx.names.as_deref().is_some_and(|n| n.has_class_ref(name)) => {
             let plain = translate_ty(ty, ctx);
-            format!("{plain} | {plain}Ref")
+            let rty = translate_ref_ty(ty, ctx);
+            format!("{plain} | {rty}")
+        }
+        Ty::Interface(name, args, _)
+            if args.is_empty()
+                && ctx
+                    .names
+                    .as_deref()
+                    .is_some_and(|n| n.has_interface_ref(name)) =>
+        {
+            format!("{} | typing.Any", translate_ref_ty(ty, ctx))
         }
         Ty::TypeAlias(name) => {
             if let Some(target) = ctx.names.as_deref().and_then(|n| n.type_alias_target(name)) {

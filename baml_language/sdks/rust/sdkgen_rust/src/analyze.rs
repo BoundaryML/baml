@@ -69,6 +69,8 @@ pub(crate) struct Analysis {
     pub(crate) hidden_methods: HashSet<(Name, String)>,
     /// Per interface, its implementations' trait methods: native only.
     pub(crate) interface_traits: BTreeMap<Name, Vec<crate::projections::TraitImpl>>,
+    /// Non-generic interfaces exposed as Bridge3 `<Name>Ref` handle structs: native only.
+    pub(crate) interface_refs: BTreeMap<Name, baml_sdkgen_types::Interface>,
     /// The native back end's function and type tables, filled while
     /// emitting (empty for the bridge back end).
     pub(crate) native: crate::native::Tables,
@@ -692,6 +694,7 @@ pub(crate) fn analyze_for(
             impl_library_names: HashMap::new(),
             hidden_methods: HashSet::new(),
             interface_traits: BTreeMap::new(),
+            interface_refs: BTreeMap::new(),
             native: crate::native::Tables::default(),
         },
         warnings,

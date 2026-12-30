@@ -512,9 +512,12 @@ pub(crate) fn render_index_ts_with(
     if native.is_some() {
         let b3_syms = [
             ("BamlRef", "_BamlRef", false),
+            ("InterfaceRef", "_InterfaceRef", false),
             ("BamlWeakRef", "_BamlWeakRef", true),
+            ("BamlTypeDesc", "_BamlTypeDesc", true),
             ("REF_HANDLE_TOKEN", "_REF_HANDLE_TOKEN", false),
             ("REF_ALLOC_TOKEN", "_REF_ALLOC_TOKEN", false),
+            ("REF_ALLOC_TYPED_TOKEN", "_REF_ALLOC_TYPED_TOKEN", false),
             ("ListRef", "_ListRef", true),
             ("MapRef", "_MapRef", true),
             ("BytesRef", "_BytesRef", true),
@@ -907,9 +910,8 @@ fn render_class_ts(
 
     out.push_str("}\n");
 
-    // Bridge3 companion `FooRef` handle class for every concrete non-generic `Fields` class.
+    // Bridge3 companion `FooRef` handle class for every `Fields` class (concrete and generic).
     if native.is_some()
-        && !is_generic
         && c.crossing == baml_sdkgen_types::ClassCrossing::Fields
         && runtime_owned_reexport_name(c).is_none()
     {
@@ -926,7 +928,12 @@ fn render_class_ref_ts(
 ) {
     let ref_name = format!("{}Ref", c.name);
     let qn = baml_sdkgen_types::describe_name(&c.source);
-    let _ = writeln!(out, "\nexport class {ref_name} extends _BamlRef {{");
+    let is_generic = !c.generic_params.is_empty();
+    let generics = generic_decl(&c.generic_params);
+    let _ = writeln!(
+        out,
+        "\nexport class {ref_name}{generics} extends _BamlRef {{"
+    );
     let _ = writeln!(
         out,
         "  static override $bamlQn = {};",
@@ -942,42 +949,90 @@ fn render_class_ref_ts(
         state.merge(&r);
         mixed_props.push((p.name.as_str(), p.name.as_str(), p.nullable, m, r));
     }
-    if mixed_props.is_empty() {
-        out.push_str("  constructor(init?: {});\n");
-    } else {
-        out.push_str("  constructor(init: {\n");
-        for (name, _, nullable, m, _) in &mixed_props {
-            let marker = if *nullable { "?" } else { "" };
-            let _ = writeln!(out, "    {name}{marker}: {};", m.expr);
+    if is_generic {
+        if mixed_props.is_empty() {
+            out.push_str("  constructor(typeArgs: readonly _BamlTypeDesc[], init?: {});\n");
+        } else {
+            out.push_str("  constructor(typeArgs: readonly _BamlTypeDesc[], init: {\n");
+            for (name, _, nullable, m, _) in &mixed_props {
+                let marker = if *nullable { "?" } else { "" };
+                let _ = writeln!(out, "    {name}{marker}: {} | any;", m.expr);
+            }
+            out.push_str("  });\n");
         }
-        out.push_str("  });\n");
-    }
-    out.push_str("  /** @internal */\n");
-    out.push_str(
-        "  constructor(token: typeof _REF_HANDLE_TOKEN, st: any, hid: bigint, typeKey: string);\n",
-    );
-    out.push_str("  constructor(initOrToken?: any, st?: any, hid?: bigint, typeKey?: string) {\n");
-    out.push_str("    if (initOrToken === _REF_HANDLE_TOKEN) {\n");
-    out.push_str("      super(_REF_HANDLE_TOKEN, st, hid, typeKey);\n");
-    out.push_str("    } else {\n");
-    out.push_str("      super(_REF_ALLOC_TOKEN, new.target, initOrToken ?? {});\n");
-    out.push_str("    }\n");
-    out.push_str("  }\n");
+        out.push_str("  /** @internal */\n");
+        out.push_str(
+            "  constructor(token: typeof _REF_HANDLE_TOKEN, st: any, hid: bigint, typeKey: string, kind?: number, tid?: number | null, descTy?: any);\n",
+        );
+        out.push_str(
+            "  constructor(arg0?: any, arg1?: any, arg2?: any, arg3?: any, arg4?: any, arg5?: any, arg6?: any) {\n",
+        );
+        out.push_str("    if (arg0 === _REF_HANDLE_TOKEN) {\n");
+        out.push_str("      super(_REF_HANDLE_TOKEN, arg1, arg2, arg3, arg4, arg5, arg6);\n");
+        out.push_str("    } else {\n");
+        out.push_str("      super(_REF_ALLOC_TYPED_TOKEN, new.target, arg0 ?? [], arg1 ?? {});\n");
+        out.push_str("    }\n");
+        out.push_str("  }\n");
 
-    let _ = writeln!(
-        out,
-        "  static fromValue(value: {}): {ref_name} {{\n    return new {ref_name}(value as any);\n  }}",
-        c.name
-    );
-    let _ = writeln!(
-        out,
-        "  override snapshot(): {} {{\n    return super.snapshot() as {};\n  }}",
-        c.name, c.name
-    );
-    let _ = writeln!(
-        out,
-        "  override downgrade(): _BamlWeakRef<{ref_name}> {{\n    return super.downgrade() as _BamlWeakRef<{ref_name}>;\n  }}"
-    );
+        let any_args = vec!["any"; c.generic_params.len()].join(", ");
+        let _ = writeln!(
+            out,
+            "  static create{generics}(typeArgs: readonly _BamlTypeDesc[], init: {{ [key: string]: any }}): {ref_name}{generics} {{\n    return new {ref_name}{generics}(typeArgs, init as any);\n  }}"
+        );
+        let _ = writeln!(
+            out,
+            "  static fromValue{generics}(typeArgs: readonly _BamlTypeDesc[], value: {}<{any_args}>): {ref_name}{generics} {{\n    return new {ref_name}{generics}(typeArgs, value as any);\n  }}",
+            c.name
+        );
+        let _ = writeln!(
+            out,
+            "  override snapshot(): {}<{any_args}> {{\n    return super.snapshot() as {}<{any_args}>;\n  }}",
+            c.name, c.name
+        );
+        let _ = writeln!(
+            out,
+            "  override downgrade(): _BamlWeakRef<{ref_name}{generics}> {{\n    return super.downgrade() as _BamlWeakRef<{ref_name}{generics}>;\n  }}"
+        );
+    } else {
+        if mixed_props.is_empty() {
+            out.push_str("  constructor(init?: {});\n");
+        } else {
+            out.push_str("  constructor(init: {\n");
+            for (name, _, nullable, m, _) in &mixed_props {
+                let marker = if *nullable { "?" } else { "" };
+                let _ = writeln!(out, "    {name}{marker}: {};", m.expr);
+            }
+            out.push_str("  });\n");
+        }
+        out.push_str("  /** @internal */\n");
+        out.push_str(
+            "  constructor(token: typeof _REF_HANDLE_TOKEN, st: any, hid: bigint, typeKey: string, kind?: number, tid?: number | null, descTy?: any);\n",
+        );
+        out.push_str(
+            "  constructor(initOrToken?: any, st?: any, hid?: bigint, typeKey?: string, kind?: number, tid?: number | null, descTy?: any) {\n",
+        );
+        out.push_str("    if (initOrToken === _REF_HANDLE_TOKEN) {\n");
+        out.push_str("      super(_REF_HANDLE_TOKEN, st, hid, typeKey, kind, tid, descTy);\n");
+        out.push_str("    } else {\n");
+        out.push_str("      super(_REF_ALLOC_TOKEN, new.target, initOrToken ?? {});\n");
+        out.push_str("    }\n");
+        out.push_str("  }\n");
+
+        let _ = writeln!(
+            out,
+            "  static fromValue(value: {}): {ref_name} {{\n    return new {ref_name}(value as any);\n  }}",
+            c.name
+        );
+        let _ = writeln!(
+            out,
+            "  override snapshot(): {} {{\n    return super.snapshot() as {};\n  }}",
+            c.name, c.name
+        );
+        let _ = writeln!(
+            out,
+            "  override downgrade(): _BamlWeakRef<{ref_name}> {{\n    return super.downgrade() as _BamlWeakRef<{ref_name}>;\n  }}"
+        );
+    }
 
     let occupied: BTreeSet<&str> = c
         .static_methods
@@ -992,6 +1047,7 @@ fn render_class_ref_ts(
             "equals",
             "toString",
             "fromValue",
+            "create",
         ])
         .collect();
     for (name, wire, _, m, r) in &mixed_props {
@@ -999,6 +1055,11 @@ fn render_class_ref_ts(
             continue;
         }
         let wire_lit = crate::ts_string(wire);
+        let setter_ty = if is_generic {
+            format!("{} | any", m.expr)
+        } else {
+            m.expr.clone()
+        };
         let _ = writeln!(
             out,
             "  get {name}(): {} {{\n    return this._fieldGet({wire_lit}) as {};\n  }}",
@@ -1006,8 +1067,7 @@ fn render_class_ref_ts(
         );
         let _ = writeln!(
             out,
-            "  set {name}(value: {}) {{\n    this._fieldSet({wire_lit}, value);\n  }}",
-            m.expr
+            "  set {name}(value: {setter_ty}) {{\n    this._fieldSet({wire_lit}, value);\n  }}"
         );
     }
 

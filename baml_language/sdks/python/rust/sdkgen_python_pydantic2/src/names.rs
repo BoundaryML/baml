@@ -100,8 +100,10 @@ pub(crate) struct PythonNames {
     renames: Vec<IdentifierRename>,
     /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
-    /// Concrete non-generic `Fields` classes that receive a Bridge3 `*Ref` companion class.
+    /// `Fields` classes (concrete and generic) that receive a Bridge3 `*Ref` companion class.
     class_ref_names: HashSet<Name>,
+    /// Non-generic interfaces that receive a Bridge3 `*Ref` handle class on the native back end.
+    interface_ref_names: HashSet<Name>,
     /// Non-recursive type alias definitions (`name -> resolves_to`), used by Bridge3 ref/mixed stubs.
     type_aliases: HashMap<Name, Ty>,
     /// The native back end: its generated code also binds the names in
@@ -220,7 +222,6 @@ impl PythonNames {
                 .filter_map(|(name, symbol)| match symbol {
                     Symbol::Class(class)
                         if class.crossing == ClassCrossing::Fields
-                            && class.generic_params.is_empty()
                             && !matches!(
                                 name.to_string().as_str(),
                                 "baml.media.Image"
@@ -230,6 +231,17 @@ impl PythonNames {
                                     | "ai.stream.Stream"
                                     | "ai.FunctionSpec"
                             ) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            interface_ref_names: pool
+                .iter()
+                .filter_map(|(name, symbol)| match symbol {
+                    Symbol::Interface(iface)
+                        if iface.generic_params.is_empty() && iface.associated_types.is_empty() =>
                     {
                         Some(name.clone())
                     }
@@ -259,9 +271,28 @@ impl PythonNames {
         self.class_crossings.get(name).copied()
     }
 
-    /// Whether `name` is a concrete non-generic `Fields` class with a Bridge3 `*Ref` companion.
+    /// Whether `name` is a `Fields` class (concrete or generic) with a Bridge3 `*Ref` companion.
     pub(crate) fn has_class_ref(&self, name: &Name) -> bool {
         self.class_ref_names.contains(name)
+    }
+
+    /// Whether `name` is a non-generic interface with a Bridge3 `*Ref` handle class.
+    pub(crate) fn has_interface_ref(&self, name: &Name) -> bool {
+        self.interface_ref_names.contains(name)
+    }
+
+    pub(crate) fn set_interface_ref_names(&mut self, pool: &SymbolPool) {
+        self.interface_ref_names = pool
+            .iter()
+            .filter_map(|(name, symbol)| match symbol {
+                Symbol::Interface(iface)
+                    if iface.generic_params.is_empty() && iface.associated_types.is_empty() =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect();
     }
 
     /// Non-recursive type alias target, if `name` is one.

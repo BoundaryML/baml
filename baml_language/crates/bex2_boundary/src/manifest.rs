@@ -90,6 +90,22 @@ pub struct GenericClass {
     pub fields: Vec<Json>,
 }
 
+/// An interface's declared fields (the run-time `InterfaceObject` only stores
+/// `field_count`).
+#[derive(Clone, Debug, Default)]
+pub struct InterfaceFieldDef {
+    pub name: String,
+    pub ty: Json,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct InterfaceDef {
+    pub package: String,
+    pub namespace: String,
+    pub name: String,
+    pub fields: Vec<InterfaceFieldDef>,
+}
+
 /// A recursive type alias: its body over itself (`{"k": "alias"}` at the
 /// self-references).
 #[derive(Clone, Debug, Default)]
@@ -114,6 +130,7 @@ pub struct Manifest {
     pub functions: Vec<FunctionFacts>,
     pub not_exported: Vec<NotExported>,
     pub generic_classes: Vec<GenericClass>,
+    pub interfaces: Vec<InterfaceDef>,
     pub aliases: Vec<AliasDef>,
     /// The standard-library coverage count of this build (for reports).
     pub coverage: Option<Json>,
@@ -223,6 +240,32 @@ impl Manifest {
                     .collect()
             })
             .unwrap_or_default();
+        let interfaces = j
+            .get("interfaces")
+            .and_then(Json::as_array)
+            .map(|ifaces| {
+                ifaces
+                    .iter()
+                    .map(|c| InterfaceDef {
+                        package: str_of(c, "p").unwrap_or_default(),
+                        namespace: str_of(c, "ns").unwrap_or_default(),
+                        name: str_of(c, "n").unwrap_or_default(),
+                        fields: c
+                            .get("fields")
+                            .and_then(Json::as_array)
+                            .map(|fs| {
+                                fs.iter()
+                                    .map(|f| InterfaceFieldDef {
+                                        name: str_of(f, "name").unwrap_or_default(),
+                                        ty: f.get("type").cloned().unwrap_or(Json::Null),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let aliases = j
             .get("aliases")
             .and_then(Json::as_array)
@@ -239,6 +282,7 @@ impl Manifest {
             .unwrap_or_default();
         Ok(Self {
             generic_classes,
+            interfaces,
             aliases,
             root_package: str_of(&j, "root_package"),
             functions,

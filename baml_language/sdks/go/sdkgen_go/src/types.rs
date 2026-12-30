@@ -76,6 +76,8 @@ pub(crate) enum GoTy {
     Future {
         value: Box<Self>,
     },
+    /// A non-generic BAML interface (live Bridge3 handle `*NamedRef` / `NamedInput`).
+    Interface(Name),
     TypedUnion(GoUnionKey),
     Tuple(GoTupleKey),
     /// Renders as `any`, but deliberately retains every canonical candidate.
@@ -653,6 +655,13 @@ impl<'a> GoTypeProjection<'a> {
                         value: Box::new(inner),
                     }
                 }
+            }
+            Ty::Interface(name, args, associated)
+                if args.is_empty()
+                    && associated.is_empty()
+                    && matches!(self.pool.get(name), Some(Symbol::Interface(_))) =>
+            {
+                GoTy::Interface(name.clone())
             }
             _ => GoTy::Unsupported,
         }

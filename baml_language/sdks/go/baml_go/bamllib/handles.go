@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	baml_go "github.com/boundaryml/baml-go"
@@ -1445,4 +1446,203 @@ func (r *Reader) ReadRefBigInt() *BigIntRef {
 // VerifyFormat checks a non-zero error message when a generated wrapper gets an unexpected type.
 func UnexpectedRefType(expected string, got any) error {
 	return fmt.Errorf("expected %s, got %T", expected, got)
+}
+
+// ---------------------------------------------------------------- Generics & Interfaces (PR #2)
+
+// ElemOps supplies runtime type-descriptor and ref/input/snapshot codecs for
+// generic class handle type arguments (e.g. *BoxRef[Ref, In, Snap]).
+type ElemOps[Ref, In, Snap any] struct {
+	DecodeRef  func(r *Reader, d int) Ref
+	EncodeIn   func(w *Writer, v In, d int)
+	EncodeSnap func(w *Writer, v Snap, d int)
+	DecodeSnap func(r *Reader, d int) Snap
+	TypeDesc   func(prog *Program) (string, error)
+}
+
+// IntOps returns ElemOps for BAML `int`.
+func IntOps() ElemOps[int64, int64, int64] {
+	return ElemOps[int64, int64, int64]{
+		DecodeRef:  func(r *Reader, _ int) int64 { return r.SDInt() },
+		EncodeIn:   func(w *Writer, v int64, _ int) { w.I64(v) },
+		EncodeSnap: func(w *Writer, v int64, _ int) { w.I64(v) },
+		DecodeSnap: func(r *Reader, _ int) int64 { return r.SDInt() },
+		TypeDesc:   func(_ *Program) (string, error) { return `{"kind":"int"}`, nil },
+	}
+}
+
+// FloatOps returns ElemOps for BAML `float`.
+func FloatOps() ElemOps[float64, float64, float64] {
+	return ElemOps[float64, float64, float64]{
+		DecodeRef:  func(r *Reader, _ int) float64 { return r.SDFloat() },
+		EncodeIn:   func(w *Writer, v float64, _ int) { w.F64(v) },
+		EncodeSnap: func(w *Writer, v float64, _ int) { w.F64(v) },
+		DecodeSnap: func(r *Reader, _ int) float64 { return r.SDFloat() },
+		TypeDesc:   func(_ *Program) (string, error) { return `{"kind":"float"}`, nil },
+	}
+}
+
+// BoolOps returns ElemOps for BAML `bool`.
+func BoolOps() ElemOps[bool, bool, bool] {
+	return ElemOps[bool, bool, bool]{
+		DecodeRef:  func(r *Reader, _ int) bool { return r.SDBool() },
+		EncodeIn:   func(w *Writer, v bool, _ int) { w.Bool(v) },
+		EncodeSnap: func(w *Writer, v bool, _ int) { w.Bool(v) },
+		DecodeSnap: func(r *Reader, _ int) bool { return r.SDBool() },
+		TypeDesc:   func(_ *Program) (string, error) { return `{"kind":"bool"}`, nil },
+	}
+}
+
+// StringOps returns ElemOps for BAML `string`.
+func StringOps() ElemOps[*StringRef, StringInput, string] {
+	return ElemOps[*StringRef, StringInput, string]{
+		DecodeRef: func(r *Reader, _ int) *StringRef { return r.ReadRefString() },
+		EncodeIn: func(w *Writer, v StringInput, _ int) {
+			if v == nil {
+				w.Failf("nil StringInput")
+				return
+			}
+			v.EncodeStringMixed(w)
+		},
+		EncodeSnap: func(w *Writer, v string, _ int) {
+			w.MixedInline()
+			w.String(v)
+		},
+		DecodeSnap: func(r *Reader, _ int) string { return r.SDString() },
+		TypeDesc:   func(_ *Program) (string, error) { return `{"kind":"string"}`, nil },
+	}
+}
+
+// BytesOps returns ElemOps for BAML `uint8array`.
+func BytesOps() ElemOps[*BytesRef, BytesInput, []byte] {
+	return ElemOps[*BytesRef, BytesInput, []byte]{
+		DecodeRef: func(r *Reader, _ int) *BytesRef { return r.ReadRefBytes() },
+		EncodeIn: func(w *Writer, v BytesInput, _ int) {
+			if v == nil {
+				w.Failf("nil BytesInput")
+				return
+			}
+			v.EncodeBytesMixed(w)
+		},
+		EncodeSnap: func(w *Writer, v []byte, _ int) {
+			w.MixedInline()
+			w.Bytes(v)
+		},
+		DecodeSnap: func(r *Reader, _ int) []byte { return r.SDBytes() },
+		TypeDesc:   func(_ *Program) (string, error) { return `{"kind":"bytes"}`, nil },
+	}
+}
+
+// BigIntOps returns ElemOps for BAML `bigint`.
+func BigIntOps() ElemOps[*BigIntRef, BigIntInput, *big.Int] {
+	return ElemOps[*BigIntRef, BigIntInput, *big.Int]{
+		DecodeRef: func(r *Reader, _ int) *BigIntRef { return r.ReadRefBigInt() },
+		EncodeIn: func(w *Writer, v BigIntInput, _ int) {
+			if v == nil {
+				w.Failf("nil BigIntInput")
+				return
+			}
+			v.EncodeBigIntMixed(w)
+		},
+		EncodeSnap: func(w *Writer, v *big.Int, _ int) {
+			w.MixedInline()
+			w.Bigint(v)
+		},
+		DecodeSnap: func(r *Reader, _ int) *big.Int { return r.SDBigint() },
+		TypeDesc:   func(_ *Program) (string, error) { return `{"kind":"bigint"}`, nil },
+	}
+}
+
+// ClassTypeDesc returns the JSON type descriptor for a non-generic class slot.
+func ClassTypeDesc(prog *Program, slot int) (string, error) {
+	if err := prog.Ensure(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`{"kind":"class","id":%d}`, prog.TypeID(slot)), nil
+}
+
+// GenericClassTypeDesc returns the JSON type descriptor for an instantiated
+// generic class slot with argDescs.
+func GenericClassTypeDesc(prog *Program, slot int, argDescs []string) (string, error) {
+	if err := prog.Ensure(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`{"kind":"class","id":%d,"args":[%s]}`, prog.TypeID(slot), strings.Join(argDescs, ",")), nil
+}
+
+// AllocTypedClass allocates a live generic class instance described by typeJSON
+// using inline mixed field bytes written by writeFields.
+func AllocTypedClass(ctx context.Context, prog *Program, typeJSON string, writeFields func(w *Writer)) (*Handle, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	w := &Writer{lib: prog.lib, prog: prog}
+	writeFields(w)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, err
+	}
+	h, err := prog.lib.AllocTyped(ctx, []byte(typeJSON), w.B)
+	if err != nil {
+		w.rollback()
+		return nil, err
+	}
+	w.commit()
+	w.unpinAll()
+	return h, nil
+}
+
+// ReadNamedField reads a field by name dynamically on h (`baml_lib_field_get_by_name`).
+func ReadNamedField[T any](ctx context.Context, prog *Program, h *Handle, fieldName string, decode func(*Reader, int) T) (T, error) {
+	var zero T
+	if prog == nil || h == nil {
+		return zero, staleError("field_get_by_name")
+	}
+	raw, err := prog.lib.FieldGetByName(ctx, h, fieldName)
+	if err != nil {
+		return zero, err
+	}
+	r := NewReader(raw, prog)
+	out := decode(r, 0)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+// WriteNamedField writes a field by name dynamically on h (`baml_lib_field_set_by_name`).
+func WriteNamedField(ctx context.Context, prog *Program, h *Handle, fieldName string, encode func(*Writer)) error {
+	if prog == nil || h == nil {
+		return staleError("field_set_by_name")
+	}
+	w := &Writer{lib: prog.lib, prog: prog}
+	encode(w)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return err
+	}
+	if err := prog.lib.FieldSetByName(ctx, h, fieldName, w.B); err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+// DowncastHandle checks whether h's runtime class type id matches slot.
+func DowncastHandle(ctx context.Context, prog *Program, h *Handle, slot int) (*Handle, bool, error) {
+	if prog == nil || h == nil {
+		return nil, false, staleError("handle_type_id")
+	}
+	tid, err := prog.lib.HandleTypeID(ctx, h)
+	if err != nil {
+		return nil, false, err
+	}
+	if tid != prog.TypeID(slot) {
+		return nil, false, nil
+	}
+	return h, true, nil
 }

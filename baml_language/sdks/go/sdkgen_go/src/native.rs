@@ -238,6 +238,7 @@ pub(crate) fn supported(
         // type, as a whole one (bex2_boundary README, "Handles").
         GoTy::Function(_) => supported_whole(ty, pool, projection, visiting),
         GoTy::Future { value } => supported(value, pool, projection, visiting),
+        GoTy::Interface(_) => Ok(()),
         // Its values cross through the codec of the type argument.
         GoTy::TypeVar(_) => Ok(()),
         GoTy::Unsupported => Err("the type has no Go representation".to_string()),
@@ -388,6 +389,7 @@ fn member_key(ty: &GoTy) -> String {
             format!("fn({params})->{ret}")
         }
         GoTy::Future { .. } => "future".to_string(),
+        GoTy::Interface(_) => "unknown".to_string(),
         _ => "unsupported".to_string(),
     }
 }
@@ -990,6 +992,7 @@ impl<'a> NativeRenderer<'a> {
             }
             GoTy::Function(_) => "Function".to_string(),
             GoTy::Future { value } => format!("FutureOf{}", self.ty_name(value, owner)),
+            GoTy::Interface(name) => name.name().to_string(),
             other => {
                 let go = self.go_type(other, owner);
                 unqualified(&go)
@@ -1235,6 +1238,7 @@ impl<'a> NativeRenderer<'a> {
                 }
             }
             GoTy::Future { value } => self.reach(value, visited, out),
+            GoTy::Interface(_) => {}
             _ => {}
         }
     }
@@ -2429,9 +2433,9 @@ impl<'a> NativeRenderer<'a> {
                 let owner_fn = self.opaque_owner_fn();
                 line(format!("\u{1}w.Handle({owner_fn}({value}.BAMLInput()))"))
             }
-            GoTy::Future { .. } => {
+            GoTy::Future { .. } | GoTy::Interface(_) => {
                 format!(
-                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.Handle(_h.Handle())\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.Handle(_h)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML FutureRef handle\")\n{tabs}}}\n"
+                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.Handle(_h.Handle())\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.Handle(_h)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML handle\")\n{tabs}}}\n"
                 )
             }
             // A class's function-typed field holds a `baml_go.ReturnedFunction`:
@@ -3427,7 +3431,7 @@ impl<'a> NativeRenderer<'a> {
                     "\tif \u{1}r.Tag({LIB}.TagInstance) != {LIB}.TagInstance || !\u{1}r.TypeID({slot}) {{\n\t\treturn v\n\t}}\n\treturn {decoder}(\u{1}r)\n}}\n"
                 );
             }
-            GoTy::Future { .. } => {
+            GoTy::Future { .. } | GoTy::Interface(_) => {
                 let _ = writeln!(out, "\treturn \u{1}r.Any(d)\n}}\n");
             }
             GoTy::Optional(inner) => {
@@ -3662,9 +3666,9 @@ impl<'a> NativeRenderer<'a> {
                     "{tabs}\u{1}w.U8({LIB}.TagInstance)\n{tabs}\u{1}w.U32({NATIVE}.Program.TypeID({slot}))\n{tabs}\u{1}w.Handle({owner_fn}({value}.BAMLInput()))\n"
                 )
             }
-            GoTy::Future { .. } => {
+            GoTy::Future { .. } | GoTy::Interface(_) => {
                 format!(
-                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.RefHandle(_h.Handle(), {LIB}.HandleKindFuture, ^uint32(0))\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.RefHandle(_h, {LIB}.HandleKindFuture, ^uint32(0))\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML FutureRef handle\")\n{tabs}}}\n"
+                    "{tabs}if _h, _ok := ({value}).(interface{{ Handle() *{LIB}.Handle }}); _ok && _h != nil {{\n{tabs}\t\u{1}w.RefHandle(_h.Handle(), {LIB}.HandleKindInstance, ^uint32(0))\n{tabs}}} else if _h, _ok := ({value}).(*{LIB}.Handle); _ok && _h != nil {{\n{tabs}\t\u{1}w.RefHandle(_h, {LIB}.HandleKindInstance, ^uint32(0))\n{tabs}}} else {{\n{tabs}\t\u{1}w.Failf(\"expected a BAML handle\")\n{tabs}}}\n"
                 )
             }
             GoTy::Optional(inner) => {
@@ -3829,7 +3833,7 @@ impl<'a> NativeRenderer<'a> {
                 let decoder = self.opaque_decoder(ty, owner);
                 format!("{decoder}(\u{1}r)")
             }
-            GoTy::Future { .. } => "any(\u{1}r.Handle())".to_string(),
+            GoTy::Future { .. } | GoTy::Interface(_) => "any(\u{1}r.Handle())".to_string(),
             GoTy::Function(key) => self.closure_expr(key, owner, place),
             GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
                 let (_, decode) = self.enum_codec(name);
@@ -5354,13 +5358,14 @@ mod tests {
             native_functions.contains("[T any](f func(context.Context, T) T) bamllib.HostFn"),
             "{native_functions}"
         );
-        // Not generic, but its result is an instance of a generic class.
+        // Not generic, but its result is a live Bridge3 generic class handle (*BoxRef[int64, int64, int64]).
         assert!(
             native_functions.contains("func IntBox("),
             "{native_functions}"
         );
         assert!(
-            native_functions.contains("bamllib.Decode[Box[int64]](r, 0)"),
+            native_functions.contains("(*BoxRef[int64, int64, int64], error)")
+                && native_functions.contains("BAMLWrapBoxRef(r.Handle(), bamllib.IntOps())"),
             "{native_functions}"
         );
         // The generic class composes its argument's codec.
@@ -6158,6 +6163,7 @@ mod tests {
                 name: iface_name,
                 self_param: BaseName::new("Self"),
                 requires: vec![],
+                fields: vec![],
                 generic_params: vec![],
                 associated_types: vec![],
                 methods: vec![baml_sdkgen_types::InterfaceMethod {
@@ -6188,6 +6194,7 @@ mod tests {
                     name: local_iface,
                     self_param: BaseName::new("Self"),
                     requires: vec![],
+                    fields: vec![],
                     generic_params: vec![],
                     associated_types: vec![],
                     methods: vec![],

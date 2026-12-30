@@ -1109,4 +1109,179 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     assert_eq!(async_tid, team_tid);
     assert_eq!(release(&s, async_team_h), OK);
     assert_eq!(stats_handles(&s), 0, "all handles cleaned up cleanly!");
+
+    // ------------------------------------------------------------------------
+    // 9. Interface fields in describe + baml_lib_field_{get,set}_by_name
+    // ------------------------------------------------------------------------
+    let named_desc = s.describe["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Named" && t["kind"] == "interface")
+        .expect("Named interface in describe");
+    let named_fields = named_desc["fields"]
+        .as_array()
+        .expect("Named interface must expose fields in describe");
+    assert_eq!(named_fields.len(), 1);
+    assert_eq!(named_fields[0]["name"], "name");
+    assert_eq!(named_fields[0]["type"]["kind"], "string");
+
+    let field_get_by_name: Symbol<
+        '_,
+        unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_field_get_by_name").unwrap() };
+    let field_set_by_name: Symbol<
+        '_,
+        unsafe extern "C" fn(u64, *const u8, usize, *const u8, usize) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_field_set_by_name").unwrap() };
+
+    let person_tid = type_id(&s.describe, "NamedPerson");
+    let company_tid = type_id(&s.describe, "NamedCompany");
+    let mut person_init = vec![VALUE_INLINE];
+    put_str(&mut person_init, "Alice");
+    person_init.extend_from_slice(&30i64.to_le_bytes());
+    let mut person_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                person_tid,
+                person_init.as_ptr(),
+                person_init.len(),
+                &raw mut person_h,
+            )
+        },
+        OK
+    );
+    let mut company_init = Vec::new();
+    company_init.extend_from_slice(&7i64.to_le_bytes());
+    company_init.push(VALUE_INLINE);
+    put_str(&mut company_init, "Acme");
+    let mut company_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                company_tid,
+                company_init.as_ptr(),
+                company_init.len(),
+                &raw mut company_h,
+            )
+        },
+        OK
+    );
+
+    // Round-trip both through interface-returning functions.
+    let mut p_arg = vec![ARG_HANDLE];
+    p_arg.extend_from_slice(&person_h.to_le_bytes());
+    let (res, p_named_bytes) = call_ref_sync(&s, fn_id(&s.describe, "as_named_person"), &p_arg);
+    assert_eq!(res.status, common::RETURNED);
+    let (p_named_h, p_named_kind, p_named_tid) = read_ref_handle(&p_named_bytes);
+    assert_eq!(p_named_kind, KIND_INSTANCE);
+    assert_eq!(p_named_tid, person_tid);
+    assert_eq!(
+        p_named_h, person_h,
+        "interface handle aliases concrete handle"
+    );
+
+    let mut c_arg = vec![ARG_HANDLE];
+    c_arg.extend_from_slice(&company_h.to_le_bytes());
+    let (res, c_named_bytes) = call_ref_sync(&s, fn_id(&s.describe, "as_named_company"), &c_arg);
+    assert_eq!(res.status, common::RETURNED);
+    let (c_named_h, c_named_kind, c_named_tid) = read_ref_handle(&c_named_bytes);
+    assert_eq!(c_named_kind, KIND_INSTANCE);
+    assert_eq!(c_named_tid, company_tid);
+    assert_eq!(c_named_h, company_h);
+
+    // Read & mutate `name` by name on both (slot 0 on NamedPerson, slot 1 on NamedCompany)!
+    let read_str_handle = |h: u64| -> String {
+        let mut sbuf = vec![0u8; 256];
+        let mut slen = 0usize;
+        let mut tid = 0u64;
+        assert_eq!(
+            unsafe {
+                str_read(
+                    h,
+                    sbuf.as_mut_ptr(),
+                    sbuf.len(),
+                    &raw mut slen,
+                    &raw mut tid,
+                )
+            },
+            OK
+        );
+        String::from_utf8(sbuf[..slen].to_vec()).unwrap()
+    };
+    for (h, expected_before, updated, expected_label) in [
+        (p_named_h, "Alice", "Alicia", "person:Alicia"),
+        (c_named_h, "Acme", "Boundary", "company:Boundary"),
+    ] {
+        let mut out_len = 0usize;
+        let mut take_id = 0u64;
+        let fname = b"name";
+        assert_eq!(
+            unsafe {
+                field_get_by_name(
+                    h,
+                    fname.as_ptr(),
+                    fname.len(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut out_len,
+                    &raw mut take_id,
+                )
+            },
+            OK
+        );
+        let (str_h, str_kind, _) = read_ref_handle(&buf[..out_len]);
+        assert_eq!(str_kind, KIND_STRING);
+        assert_eq!(read_str_handle(str_h), expected_before);
+        assert_eq!(release(&s, str_h), OK);
+
+        let mut new_val = vec![VALUE_INLINE];
+        put_str(&mut new_val, updated);
+        assert_eq!(
+            unsafe {
+                field_set_by_name(
+                    h,
+                    fname.as_ptr(),
+                    fname.len(),
+                    new_val.as_ptr(),
+                    new_val.len(),
+                )
+            },
+            OK
+        );
+
+        let mut read_arg = vec![ARG_HANDLE];
+        read_arg.extend_from_slice(&h.to_le_bytes());
+        let (res, lbl_bytes) = call_ref_sync(&s, fn_id(&s.describe, "read_named_label"), &read_arg);
+        assert_eq!(res.status, common::RETURNED);
+        let lbl_h = read_u64(&lbl_bytes);
+        assert_eq!(read_str_handle(lbl_h), expected_label);
+        assert_eq!(release(&s, lbl_h), OK);
+    }
+
+    // Missing field returns ERR_FIELD_NOT_FOUND (-10).
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    let missing = b"nonexistent";
+    assert_eq!(
+        unsafe {
+            field_get_by_name(
+                p_named_h,
+                missing.as_ptr(),
+                missing.len(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        -10
+    );
+
+    assert_eq!(release(&s, p_named_h), OK);
+    assert_eq!(release(&s, person_h), OK);
+    assert_eq!(release(&s, c_named_h), OK);
+    assert_eq!(release(&s, company_h), OK);
+    assert_eq!(stats_handles(&s), 0, "all handles cleaned up cleanly!");
 }
