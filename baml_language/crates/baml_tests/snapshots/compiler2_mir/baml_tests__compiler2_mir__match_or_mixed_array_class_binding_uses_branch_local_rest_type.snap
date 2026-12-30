@@ -19,13 +19,14 @@ fn user.f(v: user.NumberBag | int[][]) -> int {
     let _13: int[]
     let _14: int[]
     let _15: int
-    let _16: int[] // field
-    let _17: int[]
-    let _18: int
+    let _16: reflect.Type
+    let _17: int[] // field
+    let _18: int[]
+    let _19: int
 
     bb0: {
         _2 = is_type(copy _1, user.NumberBag);
-        branch copy _2 -> [bb8, bb1];
+        branch copy _2 -> [bb7, bb1];
     }
 
     bb1: {
@@ -42,7 +43,7 @@ fn user.f(v: user.NumberBag | int[][]) -> int {
 
     bb3: {
         _0 = const 0_i64;
-        return;
+        goto -> bb9;
     }
 
     bb4: {
@@ -53,33 +54,33 @@ fn user.f(v: user.NumberBag | int[][]) -> int {
 
     bb5: {
         _15 = len(_13);
-        goto -> bb6;
+        _16 = load_type(int);
+        _14 = call const fn baml.Array.slice<copy _16>(copy _13, const 0_i64, copy _15) -> [bb6];
     }
 
-    bb6 [inlined baml.Array.slice]: {
-        _14 = heap.array_slice(copy _13, const 0_i64, copy _15);
-        goto -> bb7;
-    }
-
-    bb7: {
-        _16 = copy _14;
-        _17 = copy _16;
-        _18 = const 0_i64;
-        _0 = copy _17[_18];
-        return;
-    }
-
-    bb8: {
-        _3 = narrow copy _1; // user.NumberBag | int[][] -> user.NumberBag
-        _4 = copy _3.0;
+    bb6: {
+        _17 = copy _14;
+        _18 = copy _17;
+        _19 = const 0_i64;
+        _0 = copy _18[_19];
         goto -> bb9;
     }
 
-    bb9: {
+    bb7: {
+        _3 = narrow copy _1; // user.NumberBag | int[][] -> user.NumberBag
+        _4 = copy _3.0;
+        goto -> bb8;
+    }
+
+    bb8: {
         _5 = copy _4;
         _6 = copy _5;
         _7 = const 0_i64;
         _0 = copy _6[_7];
+        goto -> bb9;
+    }
+
+    bb9: {
         return;
     }
 }

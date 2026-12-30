@@ -869,7 +869,7 @@ pub fn compile_unit(input: &UnitInput) -> Result<UnitOutput, Vec<UnitDiagnostic>
         .export_interface()
         .encode_artifact()
         .map_err(|err| failed("cannot encode the interface", &err))?;
-    let bcu = baml_compiler2_mir::lower_package_local(&unit.db, unit.root, OptLevel::Zero)
+    let bcu = baml_compiler2_mir::lower_package(&unit.db, unit.root, OptLevel::Zero)
         .as_deref()
         .map_err(|err| failed("MIR lowering failed", err))?
         .encode_artifact()

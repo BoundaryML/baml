@@ -72,8 +72,8 @@ pub(super) enum LocalFuncSpec<'db> {
     },
 }
 
-/// Snapshot of a [`ModuleInterner`]'s table lengths before lowering or
-/// inlining a single function on a parallel worker.
+/// Snapshot of a [`ModuleInterner`]'s table lengths before lowering a single
+/// function on a parallel worker.
 ///
 /// Every ID strictly below its corresponding checkpoint length is shared
 /// 1-to-1 with the main interner and needs no remapping.
@@ -98,7 +98,7 @@ pub(super) enum ExtraFile {
 }
 
 /// `'static + Send` record of the new dependencies, foreign files, and imports
-/// interned while a parallel worker lowered or inlined one function, in exact
+/// interned while a parallel worker lowered one function, in exact
 /// first-encounter order.
 #[derive(Default)]
 pub(super) struct ImportDelta {
@@ -214,8 +214,8 @@ pub struct ModuleInterner<'db> {
     pub(super) root: SourceRoot,
     pub(super) deps: DependencyTable,
 
-    // Source files (package files first, plus any foreign files reached by O2
-    // cross-package inlining spans).
+    // Source files (package files first, plus any foreign files reached by the
+    // spans of expanded `inline` functions).
     pub(super) files: Vec<String>,
     pub(super) file_line_starts: Vec<Vec<u32>>,
     pub(super) foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
@@ -271,7 +271,7 @@ impl<'db> ModuleInterner<'db> {
         let lowering = RuntimeLowering::of(db, root);
 
         // 1. Files: own package's files first; also index visible packages'
-        //    files so O2 cross-package inlining spans can be interned cleanly.
+        //    files so spans of expanded `inline` functions can be interned.
         let mut files = Vec::with_capacity(root_files.len());
         let mut file_line_starts = Vec::with_capacity(root_files.len());
         let mut file_sources = Vec::with_capacity(root_files.len());
@@ -589,7 +589,7 @@ impl<'db> ModuleInterner<'db> {
 
     /// Reconstruct a [`ModuleInterner`] seeded with every local and imported
     /// symbol of an existing [`BcuModule`], preserving all existing IDs 1-to-1
-    /// so post-pass transformations (such as O2 inlining or standalone
+    /// so post-pass transformations (such as a standalone
     /// `resolve_dispatches`) can append new imports without shifting existing IDs.
     pub fn from_module(
         db: &'db dyn crate::Db,
@@ -946,11 +946,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Look up the local [`FuncId`] of a declared function in this package.
-    pub fn local_func_id(&self, loc: FunctionLoc<'db>) -> Option<FuncId> {
-        self.local_func_by_loc.get(&loc).copied()
-    }
-
     /// Intern a [`SourceFile`] into [`BcuFileId`].
     pub(crate) fn intern_file(&mut self, file: SourceFile) -> BcuFileId {
         let fid = file.file_id(self.db);
@@ -1137,36 +1132,6 @@ impl<'db> ModuleInterner<'db> {
             FuncKey::GlobalInit(global_id),
             ResolvedFunc::GlobalInit(DeclRef::Source(binding)),
         )
-    }
-
-    /// Intern any [`ResolvedFunc`] into [`FuncId`].
-    pub(crate) fn intern_resolved_func(&mut self, target: ResolvedFunc<'db>) -> FuncId {
-        match target {
-            ResolvedFunc::Function(func_ref) => self.intern_func(func_ref),
-            ResolvedFunc::GlobalInit(DeclRef::Source(binding)) => self.intern_global_init(binding),
-            ResolvedFunc::GlobalInit(global_ref @ DeclRef::External(_)) => {
-                let global_id = self.intern_global(global_ref);
-                self.intern_imported_func_key(
-                    FuncKey::GlobalInit(global_id),
-                    ResolvedFunc::GlobalInit(global_ref),
-                )
-            }
-            ResolvedFunc::PackageInit(root) => {
-                assert_eq!(root, self.root, "cannot reference a foreign $init");
-                self.init_func.expect("package has $init")
-            }
-            ResolvedFunc::TestInit(root) => {
-                unreachable!(
-                    "unexpected TestInit reference for {}",
-                    baml_compiler2_hir::package::package_label(self.db, root)
-                )
-            }
-            ResolvedFunc::TagThunk { .. }
-            | ResolvedFunc::FunctionTagThunk { .. }
-            | ResolvedFunc::OpaqueImport => {
-                unreachable!("tag thunks and opaque imports are referenced by FuncId directly")
-            }
-        }
     }
 
     fn intern_imported_func_key(&mut self, key: FuncKey, target: ResolvedFunc<'db>) -> FuncId {

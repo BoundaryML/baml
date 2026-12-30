@@ -495,7 +495,7 @@ fn program_packages<'db, A>(
         .iter()
         .map(|&package| {
             let meta = export_interface_ref(db, package);
-            let module = baml_compiler2_mir::lower_package_local(db, package, OptLevel::Zero)
+            let module = baml_compiler2_mir::lower_package(db, package, OptLevel::Zero)
                 .as_deref()
                 .map_err(|err| {
                     CompileProgramError::Emit(package_lowering_error(db, package, err))

@@ -297,10 +297,10 @@ fn first_differing_line(expected: &str, found: &str) -> Option<String> {
 }
 
 /// Asserts that `varied` builds the artifacts the baseline does, unoptimized
-/// and with the inlining that reads its dependencies' code.
+/// and optimized.
 fn assert_same_artifacts(what: &str, varied: Load) {
     let mut failures = Vec::new();
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    for opt in [OptLevel::Zero, OptLevel::One] {
         let baseline = artifacts(BASELINE, opt);
         let varied = artifacts(varied, opt);
         if baseline.bmeta != varied.bmeta {

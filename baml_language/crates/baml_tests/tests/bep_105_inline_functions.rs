@@ -907,10 +907,10 @@ inline function wrap(x: int) -> (int, int) throws never { (_secret(x), __LINE__)
             "function main() -> (int, int) throws never { privlib.wrap(41) }\n",
         )
         .expect("main");
-    let bcu = baml_compiler2_mir::lower_package(&dst_db, app, OptLevel::Two)
+    let bcu = baml_compiler2_mir::lower_package(&dst_db, app, OptLevel::One)
         .as_ref()
-        .expect("O2 lowering against mounted private helper must succeed without panicking");
-    bcu.validate(false).expect("O2 BCU validates cleanly");
+        .expect("O1 lowering against mounted private helper must succeed without panicking");
+    bcu.validate(false).expect("O1 BCU validates cleanly");
 }
 
 #[test]
@@ -938,7 +938,7 @@ function greet() -> void throws never {
     )
     .expect("file");
 
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    for opt in [OptLevel::Zero, OptLevel::One] {
         let bcu = baml_compiler2_mir::lower_package(&db, root, opt)
             .as_ref()
             .expect("lowering succeeds");

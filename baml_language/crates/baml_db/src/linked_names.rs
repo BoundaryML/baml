@@ -59,7 +59,7 @@ impl<'a, 'db> LinkedNames<'a, 'db> {
         let packages = roots
             .iter()
             .map(|&package| {
-                let unit = baml_compiler2_mir::lower_package_local(db, package, OptLevel::Zero)
+                let unit = baml_compiler2_mir::lower_package(db, package, OptLevel::Zero)
                     .as_deref()
                     .unwrap_or_else(|error| panic!("the program was linked from it: {error}"));
                 BcuResolver::new(db, package, unit)

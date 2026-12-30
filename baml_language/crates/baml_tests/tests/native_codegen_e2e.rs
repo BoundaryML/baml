@@ -10,7 +10,7 @@ use std::{
 use baml_base::LangPackage;
 use baml_compiler2_hir::package::lang_roots;
 use baml_compiler2_hir_ty::package_interface::export_interface;
-use baml_compiler2_mir::{OptLevel, lower_package_local};
+use baml_compiler2_mir::{OptLevel, lower_package};
 use baml_db::ProjectDatabase;
 use baml_rust_workspace::std_crates;
 use baml_tests::engine::TestDbExt;
@@ -30,12 +30,12 @@ fn std_crates_match_baml_stdlib_bcu() {
         .get(LangPackage::Reflect)
         .expect("embedded `reflect` stdlib root");
 
-    let bcu = lower_package_local(&db, baml_root, OptLevel::Zero)
+    let bcu = lower_package(&db, baml_root, OptLevel::Zero)
         .as_ref()
-        .expect("lower_package_local(baml) succeeds");
-    let sap_bcu = lower_package_local(&db, sap_root, OptLevel::Zero)
+        .expect("lower_package(baml) succeeds");
+    let sap_bcu = lower_package(&db, sap_root, OptLevel::Zero)
         .as_ref()
-        .expect("lower_package_local(sap) succeeds");
+        .expect("lower_package(sap) succeeds");
     let generated = std_crates::generate(bcu, sap_bcu, &export_interface(&db, reflect_root));
 
     let expected_crates: BTreeSet<String> = [

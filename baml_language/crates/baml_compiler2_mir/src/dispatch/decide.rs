@@ -65,8 +65,9 @@ pub(crate) struct Arm<'db> {
 ///   the rest; reading the frame's bounds to prove it is not done here, so
 ///   such a member stays. A `default implements` fallback is never taken for a type
 ///   with type variables. Each of these stays dispatched in the generic body
-///   and becomes direct in every inlined copy where `T` is known, since the
-///   inliner substitutes `T` and this decision runs again last.
+///   and becomes direct in every expanded copy of an `inline` function where
+///   `T` is known, since expansion substitutes `T` and this decision runs
+///   last. The linker decides the copies its inliner makes.
 /// - `Stays` when `receiver` stands for an open set of types: an interface
 ///   value, a type parameter, a projection, `unknown`; a type with type
 ///   variables that no unbounded explicit impl matches (above). Also, without
@@ -375,40 +376,6 @@ pub(crate) fn decide_type_keyed<'db>(
         },
         None => Decision::Stays,
     }
-}
-
-/// [`decide_type_keyed`] for the class a value was found to be, at a call
-/// that control may never reach: a test the call sits behind may rule the
-/// class out (a `Fish` copied into `if (v is Walks) { v.walk() }`), and the
-/// class then need not implement the interface. The call stays as it is
-/// there.
-pub(crate) fn decide_found_class<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    params: &[ParamTy],
-    class: &TyTemplate,
-    iface: &TyTemplateInterface,
-    method: &str,
-) -> Decision<'db> {
-    let implemented = || {
-        let class = frame_ty(lookup, class, params)?;
-        let iface_name = lookup.resolve_type_def(iface.name)?;
-        let iface_args = iface
-            .generics
-            .iter()
-            .map(|arg| frame_ty(lookup, arg, params))
-            .collect::<Option<Vec<_>>>()?;
-        resolve_interface_method(
-            lookup.db(),
-            &class,
-            &iface_name,
-            &iface_args,
-            &Name::new(method),
-        )
-    };
-    if implemented().is_none() {
-        return Decision::Stays;
-    }
-    decide_type_keyed(lookup, params, class, iface, method)
 }
 
 fn decide_through<'db>(

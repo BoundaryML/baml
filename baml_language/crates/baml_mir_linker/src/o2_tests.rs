@@ -500,6 +500,56 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
     assert_eq!(count_branches(b_refused), 2);
 }
 
+/// A body the inliner changed goes through the whole cleanup again, and a
+/// copied callee has been through it once already.
+#[test]
+fn cleaning_up_a_cleaned_up_body_adds_nothing() {
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
+    // `i = 0; while (i < n) { i = i + 1 }; i`
+    let locals = vec![
+        tmp(RuntimeTy::Int),
+        named("n", RuntimeTy::Int),
+        named("i", RuntimeTy::Int),
+        tmp(RuntimeTy::Bool),
+    ];
+    let counting_loop = body(
+        locals,
+        vec![
+            block(0, vec![assign(2, Rvalue::Use(int(0)))], goto(1)),
+            block(
+                1,
+                vec![assign(3, bin(BinOp::Lt, copy(2), copy(1)))],
+                branch(3, 2, 3),
+            ),
+            block(
+                2,
+                vec![assign(2, bin(BinOp::Add, copy(2), int(1)))],
+                goto(1),
+            ),
+            block(3, vec![assign(0, Rvalue::Use(copy(2)))], Terminator::Return),
+        ],
+    );
+    push_free_fns(&mut module, [("count", 1, counting_loop)]);
+    let module = module.finish().unwrap();
+
+    let mut program = link_and_optimize(&meta, &module, OptLevel::Two);
+    // Blocks may still be joined: rotation leaves some in a line. The loop is
+    // not rotated again, and no code is added.
+    let size = |program: &crate::LinkedMirProgram| {
+        let body = func_body(program, 0);
+        let statements: usize = body.blocks.iter().map(|b| b.statements.len()).sum();
+        (count_branches(body), statements, body.locals.len())
+    };
+    let once = size(&program);
+    assert_eq!(once.0, 2, "the loop is rotated");
+    optimize(&mut program, OptLevel::Two);
+    assert_eq!(size(&program), once);
+    let twice = format!("{:?}", func_body(&program, 0));
+    optimize(&mut program, OptLevel::Two);
+    assert_eq!(twice, format!("{:?}", func_body(&program, 0)));
+}
+
 // ============================================================================
 // 4. `scalar_replace`: nested, generic, escaping, and cleanup finalizer guards
 // ============================================================================

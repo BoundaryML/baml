@@ -11,7 +11,7 @@ use baml_bcu::BcuModule;
 use baml_db::{
     OptLevel, ProjectDatabase, SourceRoot,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
-    baml_compiler2_mir::lower_package_local,
+    baml_compiler2_mir::lower_package,
     discover_rust_files, outside_suffix,
     project_resolution::project_source_root,
 };
@@ -149,7 +149,7 @@ pub(crate) fn sync(
     if !may_have_rust && !has_manifest {
         return Ok(None);
     }
-    let bcu: Arc<BcuModule> = lower_package_local(db, root, OptLevel::Zero)
+    let bcu: Arc<BcuModule> = lower_package(db, root, OptLevel::Zero)
         .as_ref()
         .map_err(|error| anyhow!("cannot compile `{}`: {error}", dir.display()))?
         .clone();

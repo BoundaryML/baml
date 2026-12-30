@@ -2006,7 +2006,7 @@ mod tests {
         use baml_bcu::mir::{MirFunction, MirFunctionKind};
 
         use crate::{
-            InlineCallee, OptLevel, bcu::tests::BridgeTestDb, lower_package_local,
+            InlineCallee, OptLevel, bcu::tests::BridgeTestDb, lower_package,
             pretty::display_function,
         };
 
@@ -2076,7 +2076,7 @@ mod tests {
         let workspace = db.add_package(SourceRootKind::Workspace, None, vec![]);
         let _ = db.add_file(workspace, "roundtrip.baml", source);
 
-        let module = lower_package_local(&db, workspace, OptLevel::Zero)
+        let module = lower_package(&db, workspace, OptLevel::Zero)
             .as_ref()
             .expect("lower package");
         let resolver = crate::BcuResolver::new(&db, workspace, module).expect("resolver");

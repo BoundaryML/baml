@@ -16,18 +16,15 @@
 //! Optimization runs the rewrite last on every body it produces, at every
 //! level (`optimize::optimize_function` for functions and lambdas,
 //! `optimize::optimize_function_body` for global initializers), after every
-//! pass that can sharpen a dispatch operand's type. The inliner also runs it
-//! on each block it scans, so a dispatch its copies make decidable becomes a
-//! direct call that can itself be inlined.
+//! pass that can sharpen a dispatch operand's type.
 
 mod decide;
 mod rewrite;
 
 pub(crate) use decide::{
-    Decision, decide, decide_dispatch, decide_found_class, decide_type_keyed,
-    default_impl_fallback, frame_params, operand_ty, place_ty,
+    Decision, decide, decide_dispatch, decide_type_keyed, default_impl_fallback, frame_params,
+    operand_ty, place_ty,
 };
 pub(crate) use rewrite::{
-    Frame, arguments_for_callee, direct_call, never_continuation, resolve_block,
-    resolve_dispatches, returns_never,
+    Frame, arguments_for_callee, never_continuation, resolve_dispatches, returns_never,
 };
