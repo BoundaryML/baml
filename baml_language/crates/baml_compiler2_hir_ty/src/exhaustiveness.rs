@@ -220,7 +220,7 @@ impl Ctor {
             // failed resolution at its own site — such a ctor covers like the
             // old qtn-only identity did, so coverage does not stack a
             // non-exhaustive error on top of the resolution error.
-            (Class(a, aa), Class(b, ba)) => a == b && !class_args_definitely_distinct(aa, ba),
+            (Class(a, aa), Class(b, ba)) => a == b && !class_args_definitely_distinct(cx, aa, ba),
             (Interface(a), Interface(b)) => ty_ctor_identity(a) == ty_ctor_identity(b),
             (Slice(a), Slice(b)) => slice_covers(a, b),
             (UnionMember(a), UnionMember(b)) => ty_ctor_identity(a) == ty_ctor_identity(b),
@@ -233,17 +233,18 @@ impl Ctor {
 }
 
 /// Whether two `Ctor::Class` arg lists are *provably* distinct instantiations:
-/// same arity, no error-recovery arg on either side, and some position's
-/// identities differ. Anything undecidable (arity mismatch, recovery arg —
+/// same arity, no error-recovery arg on either side, and some position holds
+/// two types that are not provably the same (`true | false` is `bool`). Anything undecidable (arity mismatch, recovery arg —
 /// both mean the pattern already failed resolution and carries its own
 /// diagnostic) is treated as not-distinct, so `covers` stays lenient there.
-fn class_args_definitely_distinct(a: &[Ty], b: &[Ty]) -> bool {
+fn class_args_definitely_distinct(cx: &dyn PatCtx, a: &[Ty], b: &[Ty]) -> bool {
     a.len() == b.len()
         && !class_args_have_recovery(a)
         && !class_args_have_recovery(b)
-        && a.iter()
-            .zip(b.iter())
-            .any(|(x, y)| ty_ctor_identity(x) != ty_ctor_identity(y))
+        && a.iter().zip(b.iter()).any(|(x, y)| {
+            ty_ctor_identity(x) != ty_ctor_identity(y)
+                && !(cx.is_subtype(x, y) && cx.is_subtype(y, x))
+        })
 }
 
 /// Whether any of a `Ctor::Class`'s type args carries the error sentinel
