@@ -1,22 +1,20 @@
 //! Member access on typed receivers.
 
-use baml_compiler2_hir::item_data::{
-    MethodOwner, function_data, function_has_body, interface_data, method_interface_target,
-    method_owner,
-};
+use baml_compiler2_hir::item_data::{function_data, function_has_body, interface_data};
 
 use super::{
     DeclRef, Definition, ExprId, FunctionRef, InferInterface, InferTy, InferenceContext,
     MemberResolution, MethodCallee, Name, PendingDiag, Receiver, Spell, Suppress, TirDiagnostic,
     TirTypeError, Ty, bind_receiver, callable_display_name, callable_owner_type,
-    callable_signature, callable_takes_self, extern_class_row, instantiate_callable_signature,
+    callable_signature, callable_takes_self, instantiate_callable_signature,
     is_cleanup_method_resolution, rendered_plain, substitute_params,
 };
 use crate::{
+    layout,
     lower::TypePosition,
     method_resolution::{
-        InterfaceMember, MemberLookup, class_named, instantiate_member_signature, interface_named,
-        lookup_member, member_on_interface,
+        InterfaceMember, MemberLookup, instantiate_member_signature, lookup_member,
+        member_on_interface,
     },
 };
 
@@ -67,21 +65,10 @@ impl<'db> InferenceContext<'db> {
         let InferTy::Class(name, args) = receiver.kind() else {
             return None;
         };
-        let class = class_named(self.db, &self.facts, name)?;
-        let field_ty = match class {
-            DeclRef::Source(class) => crate::lower::resolve_class_fields(self.db, class)
-                .iter()
-                .find(|(field, _)| field == member)
-                .map(|(_, ty)| crate::impls::interned_ty(ty)),
-            DeclRef::External(class) => extern_class_row(self.db, class)
-                .body
-                .fields()
-                .iter()
-                .find(|(field, ..)| field == member)
-                .map(|(_, ty, _)| Ty::from_plain(ty)),
-        }?;
+        let class = layout::class_ref_of(self.db, name)?;
+        let field_ty = layout::class_field_ty(self.db, class, member)?;
         Some((
-            substitute_params(&field_ty, args),
+            substitute_params(&Ty::from_plain(&field_ty), args),
             MemberResolution::Field {
                 class,
                 field: member.clone(),
@@ -321,13 +308,14 @@ impl<'db> InferenceContext<'db> {
                 TypePosition::Existential
             };
             let name = callable_display_name(self.db, method);
-            instantiation.extend(self.instantiation_args_at(
+            instantiation.extend(self.instantiation_args_at_offset(
                 call,
+                0,
                 own_params,
                 Some(name),
                 position,
             ));
-            self.write_call_type_args(call, &instantiation, own_offset);
+            self.write_call_type_args(call, &instantiation, own_offset, 0);
         } else {
             // An own generic nothing solves is reported as the unspecialized
             // value (`GenericFunctionValueNotSpecialized`, which names the
@@ -336,7 +324,7 @@ impl<'db> InferenceContext<'db> {
                 instantiation.push(self.fresh_generic_arg(param));
             }
             if !own_params.is_empty() && !self.suppressed(Suppress::MemberProbe) {
-                self.write_call_type_args(at, &instantiation, own_offset);
+                self.write_call_type_args(at, &instantiation, own_offset, 0);
             }
         }
         self.register_callable_instantiation(method, &instantiation, call.unwrap_or(at));
@@ -374,7 +362,7 @@ impl<'db> InferenceContext<'db> {
                     }
                 )
             {
-                self.write_call_type_args(call, &member.frame, member.frame.len());
+                self.write_call_type_args(call, &member.frame, member.frame.len(), 0);
             }
             return member.ty;
         }
@@ -436,7 +424,7 @@ impl<'db> InferenceContext<'db> {
     /// written in. `None` for an inherent method.
     fn declaring_interface_of_method(&self, method: FunctionRef<'db>) -> Option<Name> {
         let owner = callable_owner_type(self.db, method)?;
-        interface_named(self.db, &self.facts, &owner).map(|_| owner.name().clone())
+        layout::interface_ref_of(self.db, &owner).map(|_| owner.name().clone())
     }
 
     /// `default.member` inside an `implements` block: the target interface's
@@ -449,19 +437,9 @@ impl<'db> InferenceContext<'db> {
         if !callable_takes_self(self.db, DeclRef::Source(function)) {
             return None;
         }
-        let written = method_interface_target(self.db, function).as_ref()?;
-        let target_ty = self.lower.lower_type_ref_at(
-            &written.type_refs,
-            written.target,
-            TypePosition::ConstraintHead,
-        );
-        let target = InferInterface::of_ty(&crate::impls::interned_ty(
-            &crate::lower::reject_holes(&target_ty),
-        ))?;
-        let Some(MethodOwner::Impl(block)) = method_owner(self.db, function) else {
-            return None;
-        };
-        let self_ty = crate::impls::interned_ty(&crate::lower::impl_self_ty(self.db, block));
+        let target =
+            InferInterface::from_constraint(&crate::lower::owner_impl_target(self.db, function)?);
+        let self_ty = crate::impls::interned_ty(&crate::lower::owner_self_ty(self.db, function)?);
         // BUG: only a SOURCE interface's default is reachable here. An impl
         // of a MOUNTED interface cannot delegate to that interface's default
         // body (`default.m()` reports E0003, unresolved name), although the
@@ -479,7 +457,7 @@ impl<'db> InferenceContext<'db> {
         if !provided {
             return None;
         }
-        member_on_interface(self.db, &self.facts, &target, &self_ty, member)
+        member_on_interface(self.db, &target, &self_ty, member)
     }
 
     /// If `name` is a FIELD declared by an interface this class

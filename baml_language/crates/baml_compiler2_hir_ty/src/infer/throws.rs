@@ -349,9 +349,9 @@ impl InferenceContext<'_> {
         missing.dedup();
         self.report_error(
             at,
-            TirTypeError::NonExhaustiveCatchAll {
+            TirTypeError::NonExhaustive {
                 keyword: kind.keyword(),
-                caught_type: caught,
+                scrutinee_type: caught,
                 missing_cases: missing,
             },
         );
@@ -555,45 +555,18 @@ impl InferenceContext<'_> {
         &mut self,
         segments: &[baml_compiler2_ast::TemplateSegment],
     ) {
-        use baml_compiler2_ast::TemplateSegment;
-        for segment in segments {
-            match segment {
-                TemplateSegment::Interp(expr) => {
-                    let Some(ty) = self.result.type_of_expr.get(expr).cloned() else {
-                        continue;
-                    };
-                    let Some(resolved) = self.settled(&ty) else {
-                        continue;
-                    };
-                    // An alias of a nullable type is nullable.
-                    if includes_null(&self.matrix_scrut(&resolved)) {
-                        self.report(PendingDiag::InterpolatedMaybeNull {
-                            expr: *expr,
-                            ty: resolved,
-                        });
-                    } else if self.holds_role_marker(&resolved, ROLE_MARKER_FUEL) {
-                        self.report(PendingDiag::InterpolatedRoleMarker {
-                            expr: *expr,
-                            ty: resolved,
-                        });
-                    }
-                }
-                TemplateSegment::For { body, .. } | TemplateSegment::CStyleFor { body, .. } => {
-                    self.check_template_interps_strict(body);
-                }
-                TemplateSegment::If {
-                    branches,
-                    else_body,
-                } => {
-                    for branch in branches {
-                        self.check_template_interps_strict(&branch.body);
-                    }
-                    if let Some(else_body) = else_body {
-                        self.check_template_interps_strict(else_body);
-                    }
-                }
-                // Text, and an interpolation with no value to refuse.
-                TemplateSegment::Text(_) | TemplateSegment::Effect { .. } => {}
+        for expr in baml_compiler2_ast::traverse::interpolated(segments) {
+            let Some(ty) = self.result.type_of_expr.get(&expr).cloned() else {
+                continue;
+            };
+            let Some(ty) = self.settled(&ty) else {
+                continue;
+            };
+            // An alias of a nullable type is nullable.
+            if includes_null(&self.matrix_scrut(&ty)) {
+                self.report(PendingDiag::InterpolatedMaybeNull { expr, ty });
+            } else if self.holds_role_marker(&ty, ROLE_MARKER_FUEL) {
+                self.report(PendingDiag::InterpolatedRoleMarker { expr, ty });
             }
         }
     }

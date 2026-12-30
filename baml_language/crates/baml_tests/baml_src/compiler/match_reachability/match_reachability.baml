@@ -258,3 +258,22 @@ test "arms run in order when the literal comes first" {
     assert.equal(literal_first("b"), "string");
     assert.equal(literal_first(1.0), "other");
 }
+
+test "arms that split a class or a list need no wildcard" {
+    let source = `
+        class Pair { a: bool, b: bool }
+        function f(p: Pair) -> int {
+            match (p) { Pair { a: true } => 1, Pair { a: false } => 2 }
+        }
+        function g(ps: Pair[]) -> int {
+            match (ps) { [] => 0, [Pair { a: true }] => 1, [Pair { a: false }] => 2, [_, _, ..] => 3 }
+        }
+        function h(x: never) -> int { match (x) {} }
+    `;
+    root.compiler.AssertCompiles({ "main.baml": source });
+}
+
+test "two spellings of one float are one case" {
+    let source = "function f(x: float) -> int { match (x) { 1.0 => 1, 1.00 => 2, _ => 3 } }";
+    assert.equal(unreachable_arms(source), 1);
+}

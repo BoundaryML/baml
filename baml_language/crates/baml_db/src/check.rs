@@ -36,14 +36,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use baml_base::{FileId, Name, SourceFile, Span};
+use baml_base::{FileId, SourceFile, Span};
 use baml_compiler_diagnostics::{
     Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText, Severity,
     runtime_type, typed_parse_error_diagnostic,
 };
 use baml_compiler2_ast::LoweringDiagnostic;
-use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
-use baml_compiler2_hir_ty::diagnostics::{ScopedTypeEscapeKind, TirTypeError};
+use baml_compiler2_hir::{
+    file_semantic_index,
+    scope::{FileScopeId, ScopeKind},
+};
+use baml_compiler2_hir_ty::diagnostics::{
+    DiagnosticSeverity, RenderedTirDiagnostic, ScopedTypeEscapeKind, TirTypeError,
+};
 use baml_type::Ty;
 use text_size::TextRange;
 
@@ -560,7 +565,9 @@ fn say_that_it_is_made(diagnostic: &mut Diagnostic) {
 fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
     let file_id = file.file_id(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
+    let error_at = |range: TextRange, error: TirTypeError| {
+        spanned_diagnostic(db, file, range, error, DiagnosticSeverity::Error)
+    };
 
     // ── 1. Parse errors ───────────────────────────────────────────────────────
     //
@@ -599,10 +606,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
 
     // ── 3. TIR2 scope diagnostics ─────────────────────────────────────────────
     //
-    // `render_scope_diagnostics` calls `infer_scope_types(db, scope_id)` (Salsa-
-    // cached per scope) and resolves the arena IDs in each diagnostic to source
-    // `TextRange` values via the function body's `AstSourceMap`.
-    //
     // Suppress type-inference diagnostics for any scope whose body failed to
     // parse. When a function or lambda body contains a syntax error, parser
     // error recovery produces a malformed AST that then yields cascading,
@@ -617,6 +620,16 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     // never taint a scope, so unrelated type errors elsewhere in the file are
     // unaffected.
     let tainted = parse_error_tainted_scopes(index, &parse_errors);
+    let scope_tainted = |scope: FileScopeId, include_descendants: bool| {
+        let idx = scope.index() as usize;
+        index.scopes.get(idx).is_some_and(|scope| {
+            let descendants = &scope.descendants;
+            tainted.contains(&idx)
+                || (include_descendants
+                    && (descendants.start.index()..descendants.end.index())
+                        .any(|i| tainted.contains(&(i as usize))))
+        })
+    };
     // Body-owner granularity (hir_ty infers whole bodies, lambdas in the
     // owner's arena): an owner is suppressed when ITS scope or any
     // descendant scope is parse-tainted - the same cascades the per-scope
@@ -644,20 +657,9 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
-                Some(scope) => {
-                    let idx = scope.file_scope_id(db).index() as usize;
-                    idx < index.scopes.len()
-                        && if owner.is_tags() {
-                            // Tags live on the declaration header/fields,
-                            // not inside descendant method bodies.
-                            tainted.contains(&idx)
-                        } else {
-                            let descendants = &index.scopes[idx].descendants;
-                            tainted.contains(&idx)
-                                || (descendants.start.index()..descendants.end.index())
-                                    .any(|i| tainted.contains(&(i as usize)))
-                        }
-                }
+                // Tags live on the declaration header/fields, not inside
+                // descendant method bodies.
+                Some(scope) => scope_tainted(scope.file_scope_id(db), !owner.is_tags()),
                 None if matches!(owner, BodyOwnerId::ParameterDefaults(_)) => false,
                 None => continue,
             };
@@ -688,25 +690,17 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
         }
-        // SIGNATURE-side diagnostics: unresolved references (E0002) and
-        // non-interface bounds (E0145), re-lowered with the sink - plus the
         // BEP-105: `inline function` validation (E0200 invalid target, E0201
         // recursion cycles, E0202 call-site-sensitive bare value captures).
         for (error, range) in
             baml_compiler2_hir_ty::inline_analysis::file_inline_diagnostics(db, file)
         {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
-                error,
-                range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+            diagnostics.push(error_at(range, error));
         }
 
-        // declaration-structural parameter-default rules (required-after-
-        // default ordering, `self` defaults, forward references).
+        // Parameter-default rules (required-after-default ordering, `self`
+        // defaults, forward references), then signature errors: unresolved
+        // references (E0002) and non-interface bounds (E0145).
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
             for (range, error) in
                 baml_compiler2_hir_ty::defaults::parameter_default_diagnostics(db, func_loc)
@@ -715,14 +709,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                         baml_compiler2_hir_ty::lower::signature_lowering_diagnostics(db, func_loc),
                     )
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
-                    error,
-                    range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                diagnostics.push(error_at(range, error));
             }
             for diagnostic in
                 baml_compiler2_hir_ty::infer::trace_hooks::declaration_diagnostics(db, func_loc)
@@ -742,67 +729,33 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         // other expression, and reporting what THAT reaches is noise on top of
         // the syntax error the user actually needs to see.
         for &let_loc in baml_compiler2_hir::item_data::file_lets(db, file) {
-            let tainted_decl = baml_compiler2_hir::body::body_scope(
-                db,
-                baml_compiler2_hir::body::BodyOwnerId::Let(let_loc),
-            )
-            .is_some_and(|scope| {
-                let idx = scope.file_scope_id(db).index() as usize;
-                idx < index.scopes.len() && {
-                    let descendants = &index.scopes[idx].descendants;
-                    tainted.contains(&idx)
-                        || (descendants.start.index()..descendants.end.index())
-                            .any(|i| tainted.contains(&(i as usize)))
-                }
-            });
             // The written `: T` is a declaration-level type, checked like a
             // type alias body: unresolved names, argument counts, bounds.
-            let annotation = baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc);
-            if tainted_decl {
-                for (range, error) in annotation {
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
-                        error,
-                        range,
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
-                }
+            for (range, error) in
+                baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc)
+            {
+                diagnostics.push(error_at(range, error));
+            }
+            if baml_compiler2_hir::body::body_scope(db, BodyOwnerId::Let(let_loc))
+                .is_some_and(|scope| scope_tainted(scope.file_scope_id(db), true))
+            {
                 continue;
             }
-            // A throw nothing catches (E0183) and initialization cycles (E0181).
-            let throws = baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
-                .into_iter()
-                .map(|(range, error)| {
-                    (
-                        range,
-                        error,
-                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                    )
-                });
-            for (range, error, severity) in annotation
-                .into_iter()
-                .chain(baml_compiler2_hir_ty::globals::let_init_cycle_diagnostics(
-                    db, let_loc,
-                ))
-                .map(|(range, error)| {
-                    (
-                        range,
-                        error,
-                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    )
-                })
-                .chain(throws)
+            for (range, error) in
+                baml_compiler2_hir_ty::globals::let_init_cycle_diagnostics(db, let_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
-                    error,
+                diagnostics.push(error_at(range, error));
+            }
+            for (range, error) in
+                baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
+            {
+                diagnostics.push(spanned_diagnostic(
+                    db,
+                    file,
                     range,
-                    severity,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    error,
+                    DiagnosticSeverity::Warning,
+                ));
             }
         }
         // CLASS generic-bound diagnostics.
@@ -810,14 +763,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
             for (range, error) in
                 baml_compiler2_hir_ty::lower::class_lowering_diagnostics(db, class_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
-                    error,
-                    range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                diagnostics.push(error_at(range, error));
             }
         }
         // `@json` ATTRIBUTE errors: a declaration's own, and each union its
@@ -899,14 +845,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
             }
         }
         for (range, error) in errors {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
-                error,
-                range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+            diagnostics.push(error_at(range, error));
         }
         diagnostics.extend(crate::macro_signature::errors(db, file));
         // INTERFACE requires-clause diagnostics.
@@ -914,14 +853,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
             for (range, error) in
                 baml_compiler2_hir_ty::lower::interface_lowering_diagnostics(db, iface_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
-                    error,
-                    range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                diagnostics.push(error_at(range, error));
             }
         }
     }
@@ -945,38 +877,22 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 .cloned()
                 .chain(untagged.map(|error| (declaration_span, error)))
         {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
-                error,
-                range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+            diagnostics.push(error_at(range, error));
         }
     }
 
-    let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
-    let pkg_id = pkg_info.root;
-    // This validation needs only the package's symbols. A full resolution
-    // context also derives and clones every dependency interface, needlessly
-    // serializing otherwise independent file checks on those shared queries.
-    let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
     // Reuse the memoized CST → AST lowering instead of re-lowering here.
-    let ast_items = &baml_compiler2_hir::file_ast(db, file).items;
-    diagnostics.extend(validate_associated_type_bindings_in_items(
-        db,
-        file_id,
-        ast_items,
-        pkg_items,
-        &pkg_info.namespace_path,
-    ));
+    for item in &baml_compiler2_hir::file_ast(db, file).items {
+        if let baml_compiler2_ast::Item::Interface(iface) = item {
+            validate_associated_type_declaration_names(file_id, iface, &mut diagnostics);
+        }
+    }
 
     // Backtick templates are parsed and type-checked by the compiler.
 
     // ── 7. Interface impl + coherence diagnostics (BEP-044) ──────────────────
     //
-    // tir2 owns all of these; check.rs is only the surfacing host. See
+    // hir_ty owns all of these; check.rs is only the surfacing host. See
     // `check_interfaces` for the three families it surfaces (structural impl
     // diagnostics, coherence overlap, and impl signature/type conformance).
     diagnostics.extend(check_interfaces(db, file, file_id));
@@ -1028,9 +944,9 @@ fn parse_error_tainted_scopes(
     tainted
 }
 
-/// Surface tir2's interface `implements` diagnostics for a single file.
+/// Surface hir_ty's interface `implements` diagnostics for a single file.
 ///
-/// check.rs owns none of the validation here — tir2 computes it and this
+/// check.rs owns none of the validation here — hir_ty computes it and this
 /// function only maps each span-free diagnostic origin onto a source range.
 /// Three complementary families are surfaced (this is the *only* place any of
 /// them reaches the LSP):
@@ -1236,90 +1152,6 @@ dependency's `{partner}`)"
     diagnostics
 }
 
-fn validate_associated_type_bindings_in_items(
-    db: &dyn baml_compiler2_hir::Db,
-    file_id: FileId,
-    items: &[baml_compiler2_ast::Item],
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-    namespace_path: &[Name],
-) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-
-    for item in items {
-        match item {
-            baml_compiler2_ast::Item::Function(function) => {
-                let empty_bounds = GenericBoundExprMap::new();
-                validate_associated_type_bindings_in_function(
-                    db,
-                    file_id,
-                    function,
-                    &empty_bounds,
-                    pkg_items,
-                    namespace_path,
-                    &mut diagnostics,
-                );
-            }
-            baml_compiler2_ast::Item::Class(class) => {
-                let outer_bounds = generic_bound_expr_map(&class.generic_params);
-                for method in &class.methods {
-                    validate_associated_type_bindings_in_function(
-                        db,
-                        file_id,
-                        method,
-                        &outer_bounds,
-                        pkg_items,
-                        namespace_path,
-                        &mut diagnostics,
-                    );
-                }
-            }
-            baml_compiler2_ast::Item::Interface(iface) => {
-                validate_associated_type_declaration_names(file_id, iface, &mut diagnostics);
-                let iface_bounds = generic_bound_expr_map(&iface.generic_params);
-                for method in &iface.required_methods {
-                    validate_associated_type_bindings_in_method_sig(
-                        db,
-                        file_id,
-                        method,
-                        &iface_bounds,
-                        pkg_items,
-                        namespace_path,
-                        &mut diagnostics,
-                    );
-                }
-                for method in &iface.default_methods {
-                    validate_associated_type_bindings_in_function(
-                        db,
-                        file_id,
-                        method,
-                        &iface_bounds,
-                        pkg_items,
-                        namespace_path,
-                        &mut diagnostics,
-                    );
-                }
-            }
-            baml_compiler2_ast::Item::ImplementsFor(imp) => {
-                let impl_bounds = generic_bound_expr_map(&imp.generic_params);
-                for method in &imp.methods {
-                    validate_associated_type_bindings_in_function(
-                        db,
-                        file_id,
-                        method,
-                        &impl_bounds,
-                        pkg_items,
-                        namespace_path,
-                        &mut diagnostics,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-
-    diagnostics
-}
-
 fn validate_associated_type_declaration_names(
     file_id: FileId,
     iface: &baml_compiler2_ast::InterfaceDef,
@@ -1349,394 +1181,6 @@ fn validate_associated_type_declaration_names(
     }
 }
 
-/// Each in-scope type variable's declared bound *conjunction* — `T extends A & B`
-/// maps `T` to `[A, B]`, so a `T.member` projection is resolved against all of
-/// them (and reports ambiguity when more than one supplies `member`).
-type GenericBoundExprMap = std::collections::HashMap<Name, Vec<baml_compiler2_ast::TypeExpr>>;
-
-fn generic_bound_expr_map(params: &[baml_compiler2_ast::GenericParam]) -> GenericBoundExprMap {
-    params
-        .iter()
-        .filter(|param| !param.bounds.is_empty())
-        .map(|param| (param.name.clone(), param.bounds.clone()))
-        .collect()
-}
-
-fn extend_generic_bound_expr_map(
-    outer: &GenericBoundExprMap,
-    params: &[baml_compiler2_ast::GenericParam],
-) -> GenericBoundExprMap {
-    let mut merged = outer.clone();
-    merged.extend(generic_bound_expr_map(params));
-    merged
-}
-
-fn validate_associated_type_bindings_in_function(
-    db: &dyn baml_compiler2_hir::Db,
-    file_id: FileId,
-    function: &baml_compiler2_ast::FunctionDef,
-    outer_generic_bounds: &GenericBoundExprMap,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-    namespace_path: &[Name],
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    let generic_bounds =
-        extend_generic_bound_expr_map(outer_generic_bounds, &function.generic_params);
-    for param in &function.params {
-        if let Some(te) = &param.type_expr {
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                te,
-                te.span,
-                pkg_items,
-                namespace_path,
-                &generic_bounds,
-                diagnostics,
-            );
-        }
-    }
-    if let Some(ret) = &function.return_type {
-        validate_ambiguous_typevar_associated_projection_in_type_expr(
-            db,
-            file_id,
-            ret,
-            ret.span,
-            pkg_items,
-            namespace_path,
-            &generic_bounds,
-            diagnostics,
-        );
-    }
-    if let Some(throws) = &function.throws {
-        validate_ambiguous_typevar_associated_projection_in_type_expr(
-            db,
-            file_id,
-            throws,
-            throws.span,
-            pkg_items,
-            namespace_path,
-            &generic_bounds,
-            diagnostics,
-        );
-    }
-}
-
-fn validate_associated_type_bindings_in_method_sig(
-    db: &dyn baml_compiler2_hir::Db,
-    file_id: FileId,
-    method: &baml_compiler2_ast::MethodSigDef,
-    outer_generic_bounds: &GenericBoundExprMap,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-    namespace_path: &[Name],
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    let generic_bounds =
-        extend_generic_bound_expr_map(outer_generic_bounds, &method.generic_params);
-    for param in &method.params {
-        if let Some(te) = &param.type_expr {
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                te,
-                te.span,
-                pkg_items,
-                namespace_path,
-                &generic_bounds,
-                diagnostics,
-            );
-        }
-    }
-    if let Some(ret) = &method.return_type {
-        validate_ambiguous_typevar_associated_projection_in_type_expr(
-            db,
-            file_id,
-            ret,
-            ret.span,
-            pkg_items,
-            namespace_path,
-            &generic_bounds,
-            diagnostics,
-        );
-    }
-    if let Some(throws) = &method.throws {
-        validate_ambiguous_typevar_associated_projection_in_type_expr(
-            db,
-            file_id,
-            throws,
-            throws.span,
-            pkg_items,
-            namespace_path,
-            &generic_bounds,
-            diagnostics,
-        );
-    }
-}
-
-#[expect(clippy::too_many_arguments)]
-fn validate_ambiguous_typevar_associated_projection_in_type_expr(
-    db: &dyn baml_compiler2_hir::Db,
-    file_id: FileId,
-    expr: &baml_compiler2_ast::TypeExpr,
-    span: TextRange,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-    namespace_path: &[Name],
-    generic_bounds: &GenericBoundExprMap,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    use baml_compiler2_ast::TypeExprKind;
-
-    match &expr.kind {
-        TypeExprKind::Path {
-            path,
-            generic_args,
-            associated_type_bindings,
-            ..
-        } => {
-            if path.len() == 2 && generic_args.is_empty() && associated_type_bindings.is_empty() {
-                let base = &path[0];
-                let member = &path[1];
-                if let Some(bounds) = generic_bounds.get(base) {
-                    // The legacy structural renderer below is loc-based. A
-                    // mounted bound has no InterfaceLoc; hir_ty's ordinary
-                    // projection lowering owns its loc-free requires walk and
-                    // diagnostics, so do not manufacture an "unknown" here.
-                    let has_mounted_bound = bounds.iter().any(|bound| {
-                        let TypeExprKind::Path { path, .. } = &bound.kind else {
-                            return false;
-                        };
-                        match baml_compiler2_hir::package::path_head(
-                            db,
-                            pkg_items.root,
-                            namespace_path,
-                            path,
-                        ) {
-                            baml_compiler2_hir::package::PathHead::Package(root)
-                            | baml_compiler2_hir::package::PathHead::Lang(root) => {
-                                baml_compiler2_hir_ty::package_interface::mounted_interface(
-                                    db, root,
-                                )
-                                .is_some()
-                            }
-                            baml_compiler2_hir::package::PathHead::Plain => false,
-                        }
-                    });
-                    if has_mounted_bound {
-                        return;
-                    }
-                    // `T extends A & B` — the member may come from any conjunct,
-                    // so the declarers are collected across the whole conjunction:
-                    // none means unknown, two or more is ambiguous. The compiler
-                    // owns that walk (and its cross-conjunct deduplication, without
-                    // which two bounds reaching the same declarer through `requires`
-                    // would look like an ambiguity); this only renders the result.
-                    let roots = bounds.iter().filter_map(|bound| {
-                        baml_compiler2_hir_ty::interfaces::resolve_path_to_interface(
-                            db,
-                            bound,
-                            pkg_items,
-                            namespace_path,
-                        )
-                    });
-                    let sources: Vec<String> =
-                        baml_compiler2_hir_ty::interfaces::interfaces_declaring_associated_type(
-                            db, roots, member,
-                        )
-                        .into_iter()
-                        .map(|qtn| {
-                            baml_compiler2_hir_ty::render::Viewpoint::for_namespace(
-                                db,
-                                pkg_items.root,
-                                std::borrow::Cow::Borrowed(namespace_path),
-                            )
-                            .path(&qtn)
-                        })
-                        .collect();
-                    if sources.is_empty() {
-                        let rendered = bounds
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(" & ");
-                        diagnostics.push(
-                            Diagnostic::error(
-                                DiagnosticId::UnknownType,
-                                format!(
-                                    "unknown associated type `{member}` for bound `{rendered}`"
-                                ),
-                            )
-                            .with_primary_span(Span {
-                                file_id,
-                                range: span,
-                            })
-                            .with_phase(DiagnosticPhase::Type),
-                        );
-                    } else if sources.len() >= 2 {
-                        let alternatives = sources
-                            .iter()
-                            .map(|interface| format!("({base} as {interface}).{member}"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        diagnostics.push(
-                            Diagnostic::error(
-                                DiagnosticId::TypeMismatch,
-                                format!(
-                                    "ambiguous associated type projection `{base}.{member}`; disambiguate with one of: {alternatives}"
-                                ),
-                            )
-                            .with_primary_span(Span {
-                                file_id,
-                                range: span,
-                            })
-                            .with_phase(DiagnosticPhase::Type),
-                        );
-                    }
-                }
-            }
-            for arg in generic_args {
-                validate_ambiguous_typevar_associated_projection_in_type_expr(
-                    db,
-                    file_id,
-                    arg,
-                    span,
-                    pkg_items,
-                    namespace_path,
-                    generic_bounds,
-                    diagnostics,
-                );
-            }
-            for binding in associated_type_bindings {
-                validate_ambiguous_typevar_associated_projection_in_type_expr(
-                    db,
-                    file_id,
-                    &binding.ty,
-                    span,
-                    pkg_items,
-                    namespace_path,
-                    generic_bounds,
-                    diagnostics,
-                );
-            }
-        }
-        TypeExprKind::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                base,
-                span,
-                pkg_items,
-                namespace_path,
-                generic_bounds,
-                diagnostics,
-            );
-            if let Some(interface) = interface {
-                validate_ambiguous_typevar_associated_projection_in_type_expr(
-                    db,
-                    file_id,
-                    interface,
-                    span,
-                    pkg_items,
-                    namespace_path,
-                    generic_bounds,
-                    diagnostics,
-                );
-            }
-        }
-        TypeExprKind::Optional { inner, .. } | TypeExprKind::List { inner, .. } => {
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                inner,
-                span,
-                pkg_items,
-                namespace_path,
-                generic_bounds,
-                diagnostics,
-            );
-        }
-        TypeExprKind::Map { key, value, .. } => {
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                key,
-                span,
-                pkg_items,
-                namespace_path,
-                generic_bounds,
-                diagnostics,
-            );
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                value,
-                span,
-                pkg_items,
-                namespace_path,
-                generic_bounds,
-                diagnostics,
-            );
-        }
-        TypeExprKind::Union { variants, .. } => {
-            for variant in variants {
-                validate_ambiguous_typevar_associated_projection_in_type_expr(
-                    db,
-                    file_id,
-                    variant,
-                    span,
-                    pkg_items,
-                    namespace_path,
-                    generic_bounds,
-                    diagnostics,
-                );
-            }
-        }
-        TypeExprKind::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for param in params {
-                validate_ambiguous_typevar_associated_projection_in_type_expr(
-                    db,
-                    file_id,
-                    &param.ty,
-                    span,
-                    pkg_items,
-                    namespace_path,
-                    generic_bounds,
-                    diagnostics,
-                );
-            }
-            validate_ambiguous_typevar_associated_projection_in_type_expr(
-                db,
-                file_id,
-                ret,
-                span,
-                pkg_items,
-                namespace_path,
-                generic_bounds,
-                diagnostics,
-            );
-            if let Some(throws) = throws {
-                validate_ambiguous_typevar_associated_projection_in_type_expr(
-                    db,
-                    file_id,
-                    throws,
-                    span,
-                    pkg_items,
-                    namespace_path,
-                    generic_bounds,
-                    diagnostics,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Convert a `RenderedTirDiagnostic` to the shared `Diagnostic` type.
 ///
 /// `RenderedTirDiagnostic` has already resolved arena IDs to `TextRange`.
@@ -1745,7 +1189,7 @@ fn validate_ambiguous_typevar_associated_projection_in_type_expr(
 #[cfg(test)]
 fn tir_rendered_to_diagnostic(
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
-    rendered: baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic,
+    rendered: RenderedTirDiagnostic,
     file_id: FileId,
 ) -> Diagnostic {
     let message = DiagnosticText::from(rendered.message.clone());
@@ -1754,7 +1198,7 @@ fn tir_rendered_to_diagnostic(
 
 fn tir_rendered_to_diagnostic_with_message(
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
-    rendered: baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic,
+    rendered: RenderedTirDiagnostic,
     file_id: FileId,
     message: DiagnosticText,
 ) -> Diagnostic {
@@ -1769,10 +1213,7 @@ fn tir_rendered_to_diagnostic_with_message(
         file_id,
         range: rendered.range,
     };
-    let warning = matches!(
-        rendered.severity,
-        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning
-    );
+    let warning = matches!(rendered.severity, DiagnosticSeverity::Warning);
     let mut diag = new_tir_diagnostic(vp, &rendered.error, message, span, warning);
     let diag = if let Some(member) = &unknown_member_access_member {
         diag.annotations.clear();
@@ -1814,11 +1255,30 @@ fn tir_rendered_to_diagnostic_with_message(
 fn tir_rendered_to_diagnostic_for_file(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
-    rendered: baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic,
+    rendered: RenderedTirDiagnostic,
 ) -> Diagnostic {
     let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
+}
+
+/// The diagnostic for `error` at `range` of `file`.
+fn spanned_diagnostic(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    range: TextRange,
+    error: TirTypeError,
+    severity: DiagnosticSeverity,
+) -> Diagnostic {
+    let rendered = RenderedTirDiagnostic {
+        error,
+        // The conversion words `error` itself.
+        message: String::new(),
+        range,
+        severity,
+        related: Vec::new(),
+    };
+    tir_rendered_to_diagnostic_for_file(db, file, rendered)
 }
 
 fn new_tir_diagnostic(
@@ -1997,35 +1457,15 @@ fn source_aware_tir_type_error_message(
 ) -> String {
     let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
     match error {
-        TirTypeError::NonExhaustiveMatch {
+        TirTypeError::NonExhaustive {
+            keyword,
             scrutinee_type,
             missing_cases,
-        } => {
-            if missing_cases.is_empty() {
-                format!("non-exhaustive match on type {}", ty(scrutinee_type))
-            } else {
-                format!(
-                    "non-exhaustive match on type {}; missing: {}",
-                    ty(scrutinee_type),
-                    missing_cases.join(", ")
-                )
-            }
-        }
-        TirTypeError::NonExhaustiveCatchAll {
-            keyword,
-            caught_type,
-            missing_cases,
-        } => {
-            if missing_cases.is_empty() {
-                format!("non-exhaustive {keyword} on type {}", ty(caught_type))
-            } else {
-                format!(
-                    "non-exhaustive {keyword} on type {}; missing: {}",
-                    ty(caught_type),
-                    missing_cases.join(", ")
-                )
-            }
-        }
+        } => format!(
+            "non-exhaustive {keyword} on type {}; missing: {}",
+            ty(scrutinee_type),
+            missing_cases.join(", ")
+        ),
         TirTypeError::OrPatternBindingTypeMismatch {
             name,
             first_type,
@@ -2134,9 +1574,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::AssociatedTypeBindingTooLarge { .. } => {
             DiagnosticId::UnresolvableAssociatedTypeBinding
         }
-        TirTypeError::NonExhaustiveMatch { .. } | TirTypeError::NonExhaustiveCatchAll { .. } => {
-            DiagnosticId::NonExhaustiveMatch
-        }
+        TirTypeError::NonExhaustive { .. } => DiagnosticId::NonExhaustiveMatch,
         TirTypeError::UnreachableArm => DiagnosticId::UnreachableArm,
         TirTypeError::OrPatternBindingTypeMismatch { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::GenericClassDestructureRequiresTypeArgs { .. } => DiagnosticId::TypeMismatch,
@@ -2227,7 +1665,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
         TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
-        // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
+        // Interface impl conformance (BEP-044, E0113–E0139): hir_ty owns these and
         // check.rs surfaces them via `check_interfaces`.
         TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,
         TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
@@ -2319,8 +1757,8 @@ impl<'db> ProjectDiagnostics<'db> {
 mod tests {
     use std::path::Path;
 
+    use baml_base::Name;
     use baml_compiler_diagnostics::Severity;
-    use baml_compiler2_hir_ty::diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic};
     use text_size::{TextRange, TextSize};
 
     use super::*;

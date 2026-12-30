@@ -275,10 +275,10 @@ impl TypeContext for Facts<'_> {
     /// closure - several DISAGREEING candidates are an ambiguity and stay
     /// Opaque, never pick-first), then the base's own reference (an
     /// existential's pin or its interface's default), then impl candidates
-    /// (the registry; binding-else-default inside `resolved_pin`). An
-    /// unpinned member of a written reference realizes its declared
-    /// DEFAULT - the spec's fill-at-reference rule, deliberately broader
-    /// than rustc (documented at `realized_assoc_default`).
+    /// (the registry, through `resolved_pin`). An unpinned member of a
+    /// written reference realizes its declared DEFAULT - the spec's
+    /// fill-at-reference rule, deliberately broader than rustc (documented
+    /// at `realized_assoc_default`).
     fn project(
         &self,
         base: &Ty,
@@ -378,9 +378,8 @@ impl TypeContext for Facts<'_> {
             );
         }
         step(
-            crate::impls::resolve_impl(self.db, &base_interned, &target).and_then(|resolved| {
-                crate::impls::resolved_pin(self.db, &resolved, &base_interned, member)
-            }),
+            crate::impls::resolve_impl(self.db, &base_interned, &target)
+                .and_then(|resolved| crate::impls::resolved_pin(self.db, &resolved, member)),
         )
     }
 }

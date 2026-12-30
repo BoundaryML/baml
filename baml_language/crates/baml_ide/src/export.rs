@@ -1188,8 +1188,10 @@ fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExpo
         .map(|&loc| function_export(db, viewer, loc, false, Some(imp)))
         .collect();
     let overridden: Vec<String> = methods.iter().map(|m| m.name.clone()).collect();
-    for &default_loc in &item_data::interface_data(db, implemented).default_methods {
-        if !overridden.contains(&function_name(db, default_loc).to_string()) {
+    for &default_loc in &item_data::interface_data(db, implemented).methods {
+        if item_data::function_has_body(db, default_loc)
+            && !overridden.contains(&function_name(db, default_loc).to_string())
+        {
             methods.push(function_export(db, viewer, default_loc, true, Some(imp)));
         }
     }
@@ -1305,8 +1307,9 @@ fn export_item<'db>(
         Definition::Interface(iface) => {
             let data = item_data::interface_data(db, iface);
             let mut defaults: Vec<FunctionExport> = data
-                .default_methods
+                .methods
                 .iter()
+                .filter(|&&method| item_data::function_has_body(db, method))
                 .map(|&loc| function_export(db, viewer, loc, false, None))
                 .collect();
             defaults.sort_by(|a, b| a.name.cmp(&b.name));

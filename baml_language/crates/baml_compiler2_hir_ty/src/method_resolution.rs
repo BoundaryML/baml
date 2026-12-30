@@ -17,7 +17,7 @@ use baml_compiler2_hir::{
     loc::{DeclRef, FunctionLoc},
 };
 use baml_type::{
-    DeclName, Name, ParamTy,
+    Name, ParamTy,
     interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
     normalize::TypeContext as _,
 };
@@ -31,18 +31,18 @@ use crate::{
     diagnostics::SelfCallPosition,
     extern_loc::{
         ClassRef, EnumRef, FunctionRef, InterfaceRef, extern_class_method, extern_class_row,
-        extern_function_row, extern_interface_method, extern_interface_row, mounted_class_loc,
-        mounted_interface_loc,
+        extern_function_row, extern_interface_method, extern_interface_row,
     },
     facts::Facts,
     impls::{
         AliasOnlyFacts, ResolvedImpl, applicable_default_interface_roots, default_root_applies,
         direct_requires_closure, eq_admitted, expand_alias_head, has_unconditional_default,
-        head_matches, impl_bounds_hold, impls_for_type, interface_requires, interned_ty,
-        is_concrete_type_member, realized_assoc_bound, reduce_closed_projections,
+        head_matches, impl_bounds_hold, impls_for_type, interned_ty, is_concrete_type_member,
+        realized_assoc_bound, reduce_closed_projections, retain_unshadowed,
         visible_default_interface_candidates,
     },
     infer::{MemberResolution, MethodCallee, Receiver},
+    layout,
 };
 
 /// The class that declares `receiver`'s inherent members, and the generic
@@ -65,22 +65,10 @@ pub(crate) fn receiver_class<'db>(
             (definition.decl_name(facts.lang())?, args)
         }
     };
-    Some((class_named(db, facts, &name)?, args))
+    Some((layout::class_ref_of(db, &name)?, args))
 }
 
 // ── Declarations, wherever they live ────────────────────────────────────────
-
-pub(crate) fn class_named<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
-    name: &DeclName,
-) -> Option<ClassRef<'db>> {
-    match facts.definition_of(name) {
-        Some(Definition::Class(class)) => Some(DeclRef::Source(class)),
-        Some(_) => None,
-        None => mounted_class_loc(db, name).map(DeclRef::External),
-    }
-}
 
 fn method_named<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -137,18 +125,6 @@ fn class_members<'db>(
     }
 }
 
-pub(crate) fn interface_named<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
-    name: &DeclName,
-) -> Option<InterfaceRef<'db>> {
-    match facts.definition_of(name) {
-        Some(Definition::Interface(interface)) => Some(DeclRef::Source(interface)),
-        Some(_) => None,
-        None => mounted_interface_loc(db, name).map(DeclRef::External),
-    }
-}
-
 pub(crate) fn interface_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -161,27 +137,6 @@ pub(crate) fn interface_method<'db>(
         DeclRef::External(interface) => {
             extern_interface_method(db, interface.head(db), name).map(DeclRef::External)
         }
-    }
-}
-
-/// The names of an interface's own fields, in declared order: the index space
-/// every implementation is baked against, which the flattened `requires`
-/// closure numbers differently.
-fn interface_fields<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceRef<'db>,
-) -> Vec<&'db Name> {
-    match interface {
-        DeclRef::Source(interface) => interface_data(db, interface)
-            .fields
-            .iter()
-            .map(|field| &field.name)
-            .collect(),
-        DeclRef::External(interface) => extern_interface_row(db, interface)
-            .fields
-            .iter()
-            .map(|(name, ..)| name)
-            .collect(),
     }
 }
 
@@ -208,37 +163,6 @@ fn interface_methods<'db>(
                         .unwrap_or_else(|| unreachable!("a method row of the interface mints"))
                 })
                 .collect()
-        }
-    }
-}
-
-fn interface_arity(db: &dyn baml_compiler2_hir::Db, interface: InterfaceRef<'_>) -> usize {
-    match interface {
-        DeclRef::Source(interface) => interface_data(db, interface).generic_params.len(),
-        DeclRef::External(interface) => extern_interface_row(db, interface).generic_params.len(),
-    }
-}
-
-/// The declared type of the field at `index` in an interface's own field
-/// list, over the interface frame (`Self`, then its generics).
-fn declared_interface_field_ty(
-    db: &dyn baml_compiler2_hir::Db,
-    interface: InterfaceRef<'_>,
-    index: usize,
-) -> Ty {
-    match interface {
-        DeclRef::Source(interface) => {
-            let data = interface_data(db, interface);
-            let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
-                .with_frame(crate::lower::interface_frame(db, interface))
-                .with_bounds(crate::lower::interface_scope_bounds(db, interface));
-            interned_ty(&crate::lower::reject_holes(
-                &ctx.lower_type_ref(&data.type_refs, data.fields[index].type_ref),
-            ))
-        }
-        DeclRef::External(interface) => {
-            let (_, field_ty, _) = &extern_interface_row(db, interface).fields[index];
-            Ty::from_plain(field_ty)
         }
     }
 }
@@ -276,14 +200,6 @@ fn bound_roots(
         ),
         _ => None,
     }
-}
-
-fn without_pins(interface: &InferInterface) -> InferInterface {
-    InferInterface::new(
-        interface.name.clone(),
-        interface.generics.clone(),
-        Box::new([]),
-    )
 }
 
 /// `roots`, each followed by its `requires` closure, keeping those `wanted`,
@@ -468,17 +384,8 @@ fn interface_item<'db>(
     interface: InterfaceRef<'db>,
     name: &Name,
 ) -> Option<InterfaceItem<'db>> {
-    let field = match interface {
-        DeclRef::Source(interface) => interface_data(db, interface)
-            .fields
-            .iter()
-            .position(|field| field.name == *name),
-        DeclRef::External(interface) => extern_interface_row(db, interface)
-            .fields
-            .iter()
-            .position(|(field, ..)| field == name),
-    };
-    field
+    layout::declared_field_names(db, interface)
+        .position(|field| field == name)
         .map(InterfaceItem::Field)
         .or_else(|| interface_method(db, interface, name).map(InterfaceItem::Method))
 }
@@ -525,7 +432,7 @@ fn declarers<'db>(
         if is_concrete_type_member(facts.lang(), &interface.name, name) {
             return None;
         }
-        let interface = interface_named(db, facts, &interface.name)?;
+        let interface = layout::interface_ref_of(db, &interface.name)?;
         Some((interface, interface_item(db, interface, name)?))
     };
     let declares = |interface: &InferInterface| declaration(interface).is_some();
@@ -584,22 +491,7 @@ fn pick<'db>(
     mut found: Vec<Declarer<'db>>,
 ) -> Result<Declarer<'db>, MemberLookup<'db>> {
     if found.len() > 1 {
-        let shadowed: Vec<bool> = found
-            .iter()
-            .map(|target| {
-                found.iter().any(|other| {
-                    other.realized.name != target.realized.name
-                        && interface_requires(
-                            db,
-                            &other.realized,
-                            &without_pins(&target.realized),
-                            receiver,
-                        )
-                })
-            })
-            .collect();
-        let mut shadowed = shadowed.into_iter();
-        found.retain(|_| !shadowed.next().unwrap_or(false));
+        retain_unshadowed(db, &mut found, receiver, |found| found.realized.clone());
     }
     match found.len() {
         0 => Err(MemberLookup::NotFound),
@@ -813,10 +705,11 @@ fn interface_member<'db>(
             arms: None,
         });
     }
-    let frame = interface_instantiation(receiver, &realized, interface_arity(db, interface))?;
+    let frame =
+        interface_instantiation(receiver, &realized, layout::interface_arity(db, interface))?;
     let ty = match item {
         InterfaceItem::Field(index) => crate::lower::substitute_params(
-            &declared_interface_field_ty(db, interface, index),
+            &interned_ty(&layout::interface_field_ty(db, interface, index)?),
             &frame,
         ),
         InterfaceItem::Method(method) => instantiate_callable_signature(db, method, &frame),
@@ -871,12 +764,11 @@ fn virtual_member<'db>(
 /// The member `target` DIRECTLY declares, instantiated for `receiver`.
 pub(crate) fn member_on_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
     target: &InferInterface,
     receiver: &Ty,
     name: &Name,
 ) -> Option<InterfaceMember<'db>> {
-    let interface = interface_named(db, facts, &target.name)?;
+    let interface = layout::interface_ref_of(db, &target.name)?;
     let declarer = Declarer {
         realized: target.clone(),
         interface,
@@ -980,7 +872,8 @@ fn lookup_union_member<'db>(
         item,
         ..
     } = declarer;
-    let Some(frame) = interface_instantiation(union_ty, &realized, interface_arity(db, interface))
+    let Some(frame) =
+        interface_instantiation(union_ty, &realized, layout::interface_arity(db, interface))
     else {
         return MemberLookup::NotFound;
     };
@@ -993,8 +886,9 @@ fn lookup_union_member<'db>(
     };
     let ty = match item {
         InterfaceItem::Field(index) => {
-            let declared = declared_interface_field_ty(db, interface, index);
-            let per_arm = instantiate_per_arm(facts, &declared, &frame, arms);
+            let declared = layout::interface_field_ty(db, interface, index)
+                .unwrap_or_else(|| unreachable!("the index names a declared field"));
+            let per_arm = instantiate_per_arm(facts, &interned_ty(&declared), &frame, arms);
             match agreed(facts, &per_arm) {
                 Some(ty) => ty,
                 None => return conflict(per_arm),
@@ -1210,11 +1104,11 @@ impl<'db> Members<'db> {
     /// the methods an `existential` value cannot dispatch and
     /// `baml.Concrete`'s static `type`.
     fn value_interface(&mut self, facts: &Facts<'db>, target: &InferInterface, existential: bool) {
-        let Some(interface) = interface_named(self.db, facts, &target.name) else {
+        let Some(interface) = layout::interface_ref_of(self.db, &target.name) else {
             return;
         };
         let source = || MemberSource::Interface(target.clone());
-        for (index, name) in interface_fields(self.db, interface).into_iter().enumerate() {
+        for (index, name) in layout::declared_field_names(self.db, interface).enumerate() {
             let decl = MemberDecl::InterfaceField { interface, index };
             self.push(name, false, source(), decl);
         }
@@ -1252,7 +1146,7 @@ impl<'db> Members<'db> {
             &Ty::from_plain(self_ty),
         ));
         for target in interfaces {
-            if let Some(interface) = interface_named(self.db, &facts, &target.name) {
+            if let Some(interface) = layout::interface_ref_of(self.db, &target.name) {
                 for method in interface_methods(self.db, interface) {
                     self.method(method, MemberSource::Interface(target.clone()));
                 }

@@ -165,8 +165,34 @@ test "ambiguous_typevar_projection_across_required_interfaces_errors" {
                 }
             `,
         },
-        "ambiguous associated type projection",
+        "ambiguous associated type `Item`",
     )
+}
+
+test "ambiguous_typevar_projection_across_a_bound_and_a_required_interface_errors" {
+    root.compiler.AssertHasMessage(
+        {
+            "ambiguous_typevar_projection_across_a_bound_and_a_required_interface_errors.baml": `
+                interface A { type Item }
+                interface C { type Item }
+                interface B requires C {}
+
+                function bad<T extends A & B>(x: T.Item) -> int { 1 }
+            `,
+        },
+        "ambiguous associated type `Item`",
+    )
+}
+
+test "typevar_projection_reaching_one_interface_twice_compiles" {
+    root.compiler.AssertCompiles({
+        "typevar_projection_reaching_one_interface_twice_compiles.baml": `
+            interface A { type Item }
+            interface B requires A {}
+
+            function ok<T extends A & B>(x: T.Item) -> int { 1 }
+        `,
+    })
 }
 
 test "selected_projection_rejects_mismatched_associated_type_binding" {

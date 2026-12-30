@@ -270,7 +270,10 @@ impl InferenceContext<'_> {
     /// class to `unknown` from a vacuous bound while real evidence is still
     /// en route (`reduce`'s `?E2` carries only the declared `throws unknown`
     /// check until the lambda's `never` lands).
-    fn split_bounds(&mut self, bounds: &unify::VarBounds) -> (unify::VarBounds, unify::VarBounds) {
+    pub(super) fn split_bounds(
+        &mut self,
+        bounds: &unify::VarBounds,
+    ) -> (unify::VarBounds, unify::VarBounds) {
         let mut split = |bounds: &[unify::Bound]| -> (Vec<unify::Bound>, Vec<unify::Bound>) {
             bounds
                 .iter()
@@ -295,7 +298,7 @@ impl InferenceContext<'_> {
     /// The meet of a class's ground upper bounds: the MINIMUM one, when it
     /// exists (BAML has no intersections, so incomparable uppers have no
     /// representable meet).
-    fn minimum_upper(&self, uppers: &[Ty]) -> Option<Ty> {
+    pub(super) fn minimum_upper(&self, uppers: &[Ty]) -> Option<Ty> {
         uppers
             .iter()
             .find(|candidate| self.fits_uppers(candidate, uppers))
@@ -709,7 +712,7 @@ impl InferenceContext<'_> {
     }
 }
 
-fn bound_tys(bounds: &[unify::Bound]) -> Vec<Ty> {
+pub(super) fn bound_tys(bounds: &[unify::Bound]) -> Vec<Ty> {
     bounds.iter().map(|bound| bound.ty.clone()).collect()
 }
 

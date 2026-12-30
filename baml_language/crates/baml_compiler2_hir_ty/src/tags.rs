@@ -30,7 +30,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use text_size::TextRange;
 
 use crate::{
-    call_args::{CallArgIssue, CallParamSpec, MatchedCallArgs, match_call_args},
+    call_args::{CallParamSpec, MatchedCallArgs, match_call_args},
     diagnostics::TirTypeError,
     extern_loc::FunctionRef,
     impls::{ResolvedImpl, resolve_impl},
@@ -594,27 +594,7 @@ impl<'a, 'db> TagChecker<'a, 'db> {
         let matched = arity_issues.is_empty() && form_issues.is_empty();
 
         for issue in arity_issues.into_iter().chain(form_issues) {
-            let (arg, error) = match issue {
-                CallArgIssue::ArgCountMismatch { expected, got } => {
-                    (None, TirTypeError::ArgumentCountMismatch { expected, got })
-                }
-                CallArgIssue::MissingNamedArg { name } => {
-                    (None, TirTypeError::MissingRequiredArgument { name })
-                }
-                CallArgIssue::DuplicateNamedArg { expr, name, .. } => {
-                    (Some(expr), TirTypeError::DuplicateNamedArgument { name })
-                }
-                CallArgIssue::PositionalAfterNamed { expr, .. } => {
-                    (Some(expr), TirTypeError::PositionalArgumentAfterNamed)
-                }
-                CallArgIssue::PositionalDefaultedArg { expr, name, .. } => (
-                    Some(expr),
-                    TirTypeError::DefaultedParamPassedPositionally { name },
-                ),
-                CallArgIssue::UnknownNamedArg { expr, name, .. } => {
-                    (Some(expr), TirTypeError::UnknownNamedArgument { name })
-                }
-            };
+            let (arg, error) = issue.into_error();
             let span = arg.map_or(tag.span, |arg| self.arg_span(tag, arg));
             self.diagnostics.push((span, error));
         }

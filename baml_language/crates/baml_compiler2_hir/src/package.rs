@@ -129,9 +129,8 @@ pub fn visible_packages(db: &dyn crate::Db, viewer: SourceRoot) -> Vec<SourceRoo
 }
 
 /// [`visible_packages`] without `root` itself.
-#[salsa::tracked(returns(ref))]
-pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceRoot> {
-    visible_packages(db, root)[1..].to_vec()
+pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> &[SourceRoot] {
+    &visible_packages(db, root)[1..]
 }
 
 /// The roots emitted into `root`'s program — `root` and its dependency
@@ -267,6 +266,23 @@ pub fn path_package(db: &dyn crate::Db, own: SourceRoot, first: &Name) -> Option
         .map(|&(_, target)| target)
 }
 
+/// The package `first` names as a qualifier written in the namespace
+/// `namespace` of `own`; `None` when an item of that namespace claims it.
+pub(crate) fn qualifier_package(
+    db: &dyn crate::Db,
+    own: SourceRoot,
+    namespace: &[Name],
+    first: &Name,
+) -> Option<SourceRoot> {
+    // `root` before any item: nothing may be named `root` (E0176), so a
+    // refused item of that name cannot take every `root.X` of its namespace
+    // down with it.
+    if first != ROOT_SEGMENT && namespace_declares(db, own, namespace, first) {
+        return None;
+    }
+    path_package(db, own, first)
+}
+
 /// The [`PathHead`] of `segments`, written in the namespace `namespace` of
 /// `own`, once no binding has claimed the first segment. An item of that
 /// namespace claims it next ([`crate::namespace::namespace_declares`]); only
@@ -282,13 +298,8 @@ pub fn path_head(
     segments: &[Name],
 ) -> PathHead {
     match segments {
-        // `root` before any item: nothing may be named `root` (E0176), so a
-        // refused item of that name cannot take every `root.X` of its
-        // namespace down with it.
-        [first, _, ..]
-            if first == ROOT_SEGMENT || !namespace_declares(db, own, namespace, first) =>
-        {
-            path_package(db, own, first).map_or(PathHead::Plain, PathHead::Package)
+        [first, _, ..] => {
+            qualifier_package(db, own, namespace, first).map_or(PathHead::Plain, PathHead::Package)
         }
         _ => PathHead::Plain,
     }

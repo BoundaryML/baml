@@ -107,17 +107,19 @@ pub struct ScopeName<'db> {
     pub kind: ScopeNameKind<'db>,
 }
 
-/// What an enumerated name is. The first two mirror [`ResolvedName`]
+/// What an enumerated name is. `Local` and `Item` mirror [`ResolvedName`]
 /// exactly — an enumerated name resolves to what [`resolve_name_at`] would
-/// return for it. `Package` has no `ResolvedName` counterpart because a bare
-/// package name is not a value: it can only ROOT a qualified path, which
-/// [`resolve_path_at`] handles.
+/// return for it. The other two have no `ResolvedName` counterpart because
+/// neither is a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeNameKind<'db> {
     Local {
         definition_site: Option<DefinitionSite>,
     },
     Item(Definition<'db>),
+    /// A generic parameter declared by an enclosing item (`T`).
+    GenericParam,
+    /// A dependency package name, which can only root a qualified path.
     Package,
 }
 
@@ -151,23 +153,6 @@ pub fn names_in_scope_at(
         .collect()
 }
 
-/// One TYPE name that resolves at a position.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypeScopeName<'db> {
-    pub name: Name,
-    pub kind: TypeScopeNameKind<'db>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TypeScopeNameKind<'db> {
-    /// A type declaration in the file's own namespace.
-    Item(Definition<'db>),
-    /// A generic parameter declared by an enclosing item (`T`).
-    GenericParam,
-    /// A dependency package name, rooting a qualified type path.
-    Package,
-}
-
 /// Every bare name that resolves AS A TYPE at `at_offset`.
 ///
 /// The enumeration counterpart of the type resolver (`lower::resolve_type`):
@@ -179,10 +164,10 @@ pub fn type_names_in_scope_at(
     db: &dyn crate::Db,
     file: SourceFile,
     at_offset: TextSize,
-) -> Vec<TypeScopeName<'_>> {
+) -> Vec<ScopeName<'_>> {
     use crate::item_data::{
         ScopeOwner, class_data, function_data, impl_block_data, impl_enclosing_class,
-        interface_data, scope_owner, type_alias_data,
+        interface_data, type_alias_data,
     };
 
     let index = crate::file_semantic_index(db, file);
@@ -192,7 +177,7 @@ pub fn type_names_in_scope_at(
     let generics = index
         .ancestor_scopes(scope_id)
         .into_iter()
-        .filter_map(|scope| scope_owner(db, index.scope_ids[scope.index() as usize]))
+        .filter_map(|scope| index.scopes[scope.index() as usize].owner)
         .flat_map(|owner| {
             let own = match owner {
                 ScopeOwner::Function(function) => &function_data(db, function).generic_params[..],
@@ -210,15 +195,15 @@ pub fn type_names_in_scope_at(
             let class = class.map_or(&[][..], |class| &class_data(db, class).generic_params);
             own.iter().chain(class)
         })
-        .map(|param| (&param.name, TypeScopeNameKind::GenericParam));
+        .map(|param| (&param.name, ScopeNameKind::GenericParam));
     let items = own_namespace(db, file)
         .into_iter()
         .flat_map(|namespace| &namespace.types)
-        .map(|(name, def)| (name, TypeScopeNameKind::Item(*def)));
+        .map(|(name, def)| (name, ScopeNameKind::Item(*def)));
     let dependencies = file.source_root(db).dependencies(db).iter();
-    let packages = dependencies.map(|dependency| (&dependency.name, TypeScopeNameKind::Package));
+    let packages = dependencies.map(|dependency| (&dependency.name, ScopeNameKind::Package));
     unshadowed(generics.chain(items).chain(packages))
-        .map(|(name, kind)| TypeScopeName { name, kind })
+        .map(|(name, kind)| ScopeName { name, kind })
         .collect()
 }
 
@@ -226,10 +211,7 @@ pub fn type_names_in_scope_at(
 /// package. `segments` is what stands before a `.` — a whole path's prefix,
 /// or the `baml` of a `baml.` the cursor sits after — so its first segment is
 /// read as a package head however many segments follow here: the dot is the
-/// follower. The reading is the checker's
-/// ([`path_head`](crate::package::path_head)): an item of the file's own
-/// namespace spelled like a package claims the head, `root` is this package,
-/// anything else is an edge of it. `None` when no package is named.
+/// follower. `None` when no package is named.
 fn accessible_path_package<'db, 'a>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -237,13 +219,8 @@ fn accessible_path_package<'db, 'a>(
 ) -> Option<(SourceRoot, &'db PackageItems<'db>, &'a [Name])> {
     let own = file.source_root(db);
     let (first, rest) = segments.split_first()?;
-    if first.as_str() != crate::package::ROOT_SEGMENT {
-        let namespace = crate::file_package::file_package(db, file).namespace_path;
-        if crate::namespace::namespace_declares(db, own, &namespace, first) {
-            return None;
-        }
-    }
-    let package = crate::package::path_package(db, own, first)?;
+    let namespace = crate::file_package::file_package(db, file).namespace_path;
+    let package = crate::package::qualifier_package(db, own, &namespace, first)?;
     Some((package, crate::package::package_items(db, package), rest))
 }
 
@@ -258,10 +235,9 @@ pub fn resolve_path_at<'db>(
     file: SourceFile,
     at_offset: TextSize,
     segments: &[Name],
-    scope_name: Option<&Name>,
 ) -> ResolvedName<'db> {
     if let [name] = segments {
-        return resolve_name_at_in_scope(db, file, at_offset, name, scope_name);
+        return resolve_name_at(db, file, at_offset, name);
     }
     let qualified = || {
         let (_, items, rest) = accessible_path_package(db, file, segments)?;
@@ -376,7 +352,7 @@ pub fn resolve_enum_variant(
     let Some((variant, prefix)) = segments.split_last() else {
         return false;
     };
-    let def = resolve_path_at(db, file, at_offset, prefix, None).definition();
+    let def = resolve_path_at(db, file, at_offset, prefix).definition();
     let Some(Definition::Enum(enum_loc)) = def else {
         return false;
     };
@@ -395,7 +371,7 @@ pub fn resolve_field(
     type_segments: &[Name],
     field: &Name,
 ) -> bool {
-    match resolve_path_at(db, file, at_offset, type_segments, None).definition() {
+    match resolve_path_at(db, file, at_offset, type_segments).definition() {
         Some(Definition::Class(loc)) => crate::item_data::class_data(db, loc)
             .fields
             .iter()

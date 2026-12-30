@@ -274,6 +274,7 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
         Ty::List(element) => union_error(db, element),
         Ty::Map { value, .. } => union_error(db, value),
         Ty::Class(_, args) => args.iter().find_map(|arg| union_error(db, arg)),
+        Ty::Tuple(slots) => slots.iter().find_map(|slot| union_error(db, slot)),
         _ => None,
     }
 }

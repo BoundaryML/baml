@@ -745,17 +745,12 @@ pub enum TirTypeError {
     AliasCycle {
         name: Name,
     },
-    /// `match` is missing arms for one or more values.
-    NonExhaustiveMatch {
-        scrutinee_type: Ty,
-        missing_cases: Vec<String>,
-    },
-    /// A `catch_all` / `catch_all_panics` clause is missing arms for one or
-    /// more caught throw types (or, for `catch_all_panics`, panics).
-    NonExhaustiveCatchAll {
-        /// The clause keyword: `catch_all` or `catch_all_panics`.
+    /// A `match` is missing arms for one or more values, or a `catch_all` /
+    /// `catch_all_panics` clause for one or more caught throw types.
+    NonExhaustive {
+        /// `match`, `catch_all` or `catch_all_panics`.
         keyword: &'static str,
-        caught_type: Ty,
+        scrutinee_type: Ty,
         missing_cases: Vec<String>,
     },
     /// A `match`/`catch` arm can never execute because previous arms are exhaustive.
@@ -1815,21 +1810,13 @@ impl TirTypeError {
                 format!("{before}`{}`{after}", t(expected))
             }
             Self::AliasCycle { name } => format!("recursive type alias cycle: {name}"),
-            Self::NonExhaustiveMatch {
+            Self::NonExhaustive {
+                keyword,
                 scrutinee_type,
                 missing_cases,
             } => format!(
-                "non-exhaustive match on `{}`; missing: {}",
-                t(scrutinee_type),
-                missing_cases.join(", ")
-            ),
-            Self::NonExhaustiveCatchAll {
-                keyword,
-                caught_type,
-                missing_cases,
-            } => format!(
                 "non-exhaustive {keyword} on `{}`; missing: {}",
-                t(caught_type),
+                t(scrutinee_type),
                 missing_cases.join(", ")
             ),
             Self::UnreachableArm => "unreachable arm".to_string(),

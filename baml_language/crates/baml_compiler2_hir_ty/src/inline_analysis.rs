@@ -20,8 +20,7 @@ use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{
         MethodOwner, class_data, file_classes, file_enums, file_functions, file_lets,
-        file_tagged_functions, function_data, function_source_map, function_trace_hook,
-        method_owner,
+        file_tagged_functions, function_data, function_source_map, method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -69,7 +68,7 @@ pub fn inline_target_violation<'db>(
         }
         FunctionBody::Expr(_) | FunctionBody::Missing => {}
     }
-    if function_trace_hook(db, function).is_some() {
+    if data.trace_hook.is_some() {
         return Some("`inline` is not allowed on trace-hooked functions");
     }
     if data.trust_me_bro.is_some()

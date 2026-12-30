@@ -27,40 +27,13 @@ impl InferenceContext<'_> {
     ///
     /// A lambda literal can use that signature even when the other union arms
     /// are non-callable values (`string | Callback`, for example). Multiple
-    /// function arms remain ambiguous and provide no context. The traversal is
-    /// fuel-bounded because recursive aliases are valid types but cannot offer
-    /// a finite unique callback shape.
+    /// function arms remain ambiguous and provide no context.
     pub(super) fn callback_root_fn(&self, ty: &Ty) -> Option<Ty> {
-        fn collect(
-            this: &InferenceContext<'_>,
-            ty: &Ty,
-            callback: &mut Option<Ty>,
-            fuel: u8,
-        ) -> bool {
-            if fuel == 0 {
-                return false;
-            }
-            let expanded = this.expand_alias_ty(ty);
-            match expanded.kind() {
-                InferTy::Function { .. } => {
-                    if callback.is_some() {
-                        return false;
-                    }
-                    *callback = Some(expanded);
-                    true
-                }
-                InferTy::Union(members) => members
-                    .iter()
-                    .all(|member| collect(this, member, callback, fuel - 1)),
-                InferTy::TypeAlias(..) => false,
-                _ => true,
-            }
-        }
-
-        let mut callback = None;
-        collect(self, ty, &mut callback, 16)
-            .then_some(callback)
-            .flatten()
+        self.unique_expected_arm(
+            ty,
+            |arm| matches!(arm.kind(), InferTy::Function { .. }).then(|| arm.clone()),
+            |_, _| false,
+        )
     }
 
     /// The one arm of an expected type that `pick` accepts: the expected type

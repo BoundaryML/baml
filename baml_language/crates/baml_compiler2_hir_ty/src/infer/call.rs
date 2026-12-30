@@ -1,12 +1,12 @@
 //! Calls: callee resolution and argument checking.
 
 use super::{
-    DeclRef, Definition, Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, Literal,
+    DeclRef, Expectation, Expr, ExprBody, ExprId, InferTy, InferenceContext, Literal,
     MemberResolution, Name, OwnArgs, ParamBinding, PathBase, PathHead, PendingDiag, Receiver,
-    ResolvedPathSegment, ResolvedValue, Suppress, TirTypeError, Ty, callable_display_name,
-    callable_signature, callable_throws_of, callable_user_generic_params, extern_function_row,
-    external_target_path, generic_function_value_shape, initializer_binding_name,
-    instantiate_callable_signature, signature_mentions_param, syntactic_union,
+    ResolvedPathSegment, Suppress, TirTypeError, Ty, callable_display_name, callable_signature,
+    callable_throws_of, callable_user_generic_params, extern_function_row, external_target_path,
+    generic_function_value_shape, initializer_binding_name, instantiate_callable_signature,
+    signature_mentions_param, syntactic_union,
 };
 use crate::{
     call_args::{CallArgIssue, CallParamSpec, match_call_args},
@@ -366,27 +366,9 @@ impl InferenceContext<'_> {
     /// at the call.
     fn report_call_arg_issues(&mut self, call: ExprId, issues: Vec<CallArgIssue>) {
         for issue in issues {
-            let (at, error) = match issue {
-                CallArgIssue::ArgCountMismatch { expected, got } => {
-                    (call, TirTypeError::ArgumentCountMismatch { expected, got })
-                }
-                CallArgIssue::MissingNamedArg { name } => {
-                    (call, TirTypeError::MissingRequiredArgument { name })
-                }
-                CallArgIssue::DuplicateNamedArg { expr, name } => {
-                    (expr, TirTypeError::DuplicateNamedArgument { name })
-                }
-                CallArgIssue::PositionalAfterNamed { expr } => {
-                    (expr, TirTypeError::PositionalArgumentAfterNamed)
-                }
-                CallArgIssue::PositionalDefaultedArg { expr, name } => (
-                    expr,
-                    TirTypeError::DefaultedParamPassedPositionally { name },
-                ),
-                CallArgIssue::UnknownNamedArg { name, .. } => {
-                    (call, TirTypeError::UnknownNamedArgument { name })
-                }
-            };
+            let at_call = matches!(issue, CallArgIssue::UnknownNamedArg { .. });
+            let (arg, error) = issue.into_error();
+            let at = arg.filter(|_| !at_call).unwrap_or(call);
             self.report_error(at, error);
         }
     }
@@ -408,7 +390,7 @@ impl InferenceContext<'_> {
             // `(Box as Sized).pick(a, b)`: `self` stays the written first
             // argument, the UFCS shape.
             Expr::QualifiedPath { member, .. } => {
-                let own = OwnArgs::Call(call);
+                let own = OwnArgs::Call(call, 0);
                 Some((self.qualified_path_value(callee, member, own), false))
             }
             Expr::Path(segments) => self.path_callee(call, callee, segments),
@@ -466,7 +448,7 @@ impl InferenceContext<'_> {
         callee: ExprId,
         segments: &[Name],
     ) -> Option<(Ty, bool)> {
-        let own = OwnArgs::Call(call);
+        let own = OwnArgs::Call(call, 0);
         let local = self.path_resolves_locally(callee);
         if local && segments.len() == 1 {
             return None;
@@ -507,14 +489,7 @@ impl InferenceContext<'_> {
             } else {
                 head
             };
-            let function = match self.lower.resolve_value(head, segments) {
-                Some(ResolvedValue::Source(Definition::Function(function))) => {
-                    Some(DeclRef::Source(function))
-                }
-                Some(ResolvedValue::External(function)) => Some(DeclRef::External(function)),
-                _ => None,
-            };
-            if let Some(func) = function {
+            if let Some(func) = self.resolved_function(head, segments) {
                 let instantiation = self.instantiate_named(func, Vec::new(), call, Some(call));
                 self.write_member_resolution(callee, MemberResolution::Free { func });
                 let fn_ty = instantiate_callable_signature(self.db, func, &instantiation);

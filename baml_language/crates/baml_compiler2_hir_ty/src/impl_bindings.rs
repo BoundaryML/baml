@@ -508,9 +508,7 @@ impl<'db> Follower<'_, 'db> {
             DeclRef::Source(block) => self
                 .bound_in(block, member)?
                 .map(|ty| ty.substitute_bindings(&resolved.bindings)),
-            DeclRef::External(_) => {
-                crate::impls::resolved_pin(self.db, &resolved, &projection.base, member)
-            }
+            DeclRef::External(_) => crate::impls::resolved_pin(self.db, &resolved, member),
         };
         Ok(value.map(|value| (value, (resolved.block, member.clone()))))
     }

@@ -6,9 +6,8 @@ use text_size::TextRange;
 
 use crate::type_ref::{TypeRefBuilder, TypeRefId};
 
-/// A generic parameter on a function, class, interface, interface method
-/// signature, or out-of-body `implements` block, paired with its set of
-/// `&`-separated bounds.
+/// A generic parameter on a function, class, interface, or out-of-body
+/// `implements` block, paired with its set of `&`-separated bounds.
 ///
 /// The bound set is a **conjunction**: an argument for this parameter must
 /// satisfy every entry. Pairing the name with its bounds makes a length

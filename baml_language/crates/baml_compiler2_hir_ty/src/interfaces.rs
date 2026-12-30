@@ -93,18 +93,11 @@ pub fn package_resolved_aliases(
     db: &dyn baml_compiler2_hir::Db,
     package: baml_base::SourceRoot,
 ) -> HashMap<DeclName, Ty> {
-    let mut aliases = HashMap::new();
     let dependencies = baml_compiler2_hir::package::package_dependency_closure(db, package);
-    for &package in std::iter::once(&package).chain(dependencies) {
-        for alias in crate::layout::package_aliases(db, package) {
-            if crate::layout::alias_generic_params(db, alias).is_empty() {
-                aliases
-                    .entry(crate::layout::alias_head(db, alias))
-                    .or_insert_with(|| crate::layout::alias_value(db, alias));
-            }
-        }
-    }
-    aliases
+    std::iter::once(&package)
+        .chain(dependencies)
+        .flat_map(|&package| crate::lower::own_alias_values(db, package))
+        .collect()
 }
 
 /// [`package_resolved_aliases`] with every body folded toward the union
@@ -485,20 +478,6 @@ pub fn realize_associated_default(
     baml_type::unify::substitute_ty(default, &bindings)
 }
 
-/// The interface a written path names as a constraint head, when it is one
-/// declared in source.
-pub fn resolve_path_to_interface<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    target: &baml_compiler2_ast::TypeExpr,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    current_ns: &[Name],
-) -> Option<InterfaceLoc<'db>> {
-    let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
-    let target = builder.lower(target);
-    let (store, _spans) = builder.finish();
-    resolve_ref_to_interface(db, &store, target, pkg_items, current_ns)
-}
-
 /// The interface a written reference NAMES, whichever lane declares it —
 /// the head alone, through the aliases it goes by. Its arguments are not
 /// looked at: what they mean can depend on this very answer.
@@ -555,21 +534,6 @@ pub fn resolve_ref_to_interface_name(
     None
 }
 
-/// [`resolve_ref_to_interface_name`], for an interface declared in source.
-pub fn resolve_ref_to_interface<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    store: &baml_compiler2_hir::type_ref::TypeRefStore,
-    target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    current_ns: &[Name],
-) -> Option<InterfaceLoc<'db>> {
-    let name = resolve_ref_to_interface_name(db, store, target, pkg_items, current_ns)?;
-    match crate::layout::interface_ref_of(db, &name)? {
-        DeclRef::Source(interface) => Some(interface),
-        DeclRef::External(_) => None,
-    }
-}
-
 /// If `root`'s transitive `requires` graph cycles back to `root`, return the name chain
 /// `[root, …, root]` witnessing it; else `None`. The user-facing detector (E0118) for the
 /// cycle that [`crate::layout::interface_requires_closure`] skips silently.
@@ -613,40 +577,6 @@ pub fn interface_requires_cycle<'db>(
         }
     }
     None
-}
-
-/// The interfaces that declare the associated type `T.member` can mean, for a
-/// `T` bounded by `roots`: every declarer among the roots and what they
-/// require, except one that another declarer requires (`Iterator requires
-/// Iterable<Item = Self.Item>` makes `T.Item` the `Iterator`'s).
-///
-/// Order is stable: roots in the order given, each root's closure in BFS order.
-pub fn interfaces_declaring_associated_type<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    roots: impl IntoIterator<Item = baml_compiler2_hir::loc::InterfaceLoc<'db>>,
-    member: &Name,
-) -> Vec<DeclName> {
-    let closure_of = |interface| crate::layout::interface_requires_closure(db, interface);
-    let mut declarers = Vec::new();
-    for root in roots {
-        for interface in closure_of(baml_compiler2_hir::loc::DeclRef::Source(root)) {
-            let name = crate::layout::interface_head(db, interface);
-            if !declarers.iter().any(|(known, _)| *known == interface)
-                && interface_declares_member(db, &name, member, MemberNamespace::Type)
-            {
-                declarers.push((interface, name));
-            }
-        }
-    }
-    declarers
-        .iter()
-        .filter(|(interface, _)| {
-            !declarers
-                .iter()
-                .any(|(other, _)| other != interface && closure_of(*other).contains(interface))
-        })
-        .map(|(_, name)| name.clone())
-        .collect()
 }
 
 // ── Written-type well-formedness: generic-argument bounds ──────────────────
@@ -1379,23 +1309,12 @@ fn choose_declarer(
     }
     if declarers.len() > 1 {
         let subject = crate::impls::interned_ty(subject);
-        // Pins are facts about the subject, not part of what is declared.
-        let heads: Vec<baml_type::interned::InferInterface> = declarers
-            .iter()
-            .map(|declarer| {
-                baml_type::interned::InferInterface::from_constraint(&baml_type::Interface {
-                    associated_types: Box::new([]),
-                    ..declarer.clone()
-                })
-            })
-            .collect();
-        let mut shadowed = heads.iter().map(|head| {
-            heads.iter().any(|other| {
-                other.name != head.name
-                    && crate::impls::interface_requires(db, other, head, &subject)
-            })
-        });
-        declarers.retain(|_| !shadowed.next().expect("one head per declarer"));
+        crate::impls::retain_unshadowed(
+            db,
+            &mut declarers,
+            &subject,
+            baml_type::interned::InferInterface::from_constraint,
+        );
     }
     match declarers.len() {
         0 => Determination::Undeclared {
@@ -1482,7 +1401,7 @@ fn concrete_realized_interface(
         MemberNamespace::Type => return Some(qualifier.clone()),
         MemberNamespace::Value => {}
     }
-    let view = resolved.implemented_view(db, &interned);
+    let view = resolved.implemented_view(db);
     let view = baml_type::Interface::try_from(&view)
         .unwrap_or_else(|_| unreachable!("realized view of a closed base is closed"));
     Some(baml_type::Interface {
@@ -1514,22 +1433,11 @@ pub fn interface_base_without_member_pin(
     base_ty: &Ty,
     member: &Name,
 ) -> Option<DeclName> {
-    use baml_type::normalize::TypeContext as _;
     let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
-    let mut seen: FxHashSet<DeclName> = FxHashSet::default();
-    let mut current = base_ty.clone();
-    loop {
-        match current {
-            Ty::Interface(qtn, _, pins) => {
-                return (!pins.iter().any(|(name, _)| name == member)).then_some(qtn);
-            }
-            Ty::TypeAlias(qtn) => {
-                if !seen.insert(qtn.clone()) {
-                    return None;
-                }
-                current = facts.alias_def(&qtn)?;
-            }
-            _ => return None,
+    match facts.unfold_alias(base_ty.clone()) {
+        Ty::Interface(qtn, _, pins) => {
+            (!pins.iter().any(|(name, _)| name == member)).then_some(qtn)
         }
+        _ => None,
     }
 }

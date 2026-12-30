@@ -957,12 +957,7 @@ impl InferenceContext<'_> {
             Some(PathBase::Variant { .. }) => return,
             Some(PathBase::Local) | None => {}
         }
-        let resolves_to_local = matches!(
-            self.metadata_key(target)
-                .and_then(|key| self.index.path_resolution(key)),
-            Some(baml_compiler2_hir::semantic_index::PathResolution::Local(_))
-        );
-        if resolves_to_local
+        if self.path_resolves_locally(target)
             || self
                 .result
                 .type_of_expr

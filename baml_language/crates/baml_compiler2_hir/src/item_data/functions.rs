@@ -6,10 +6,7 @@ use text_size::TextRange;
 use crate::{
     item_data::{
         ScopeOwner,
-        common::{
-            AssociatedTypeBindingData, FunctionParamData, GenericParamData, lower_generic_params,
-            lower_params, lower_type_bindings,
-        },
+        common::{FunctionParamData, GenericParamData, lower_generic_params, lower_params},
     },
     loc::{ClassLoc, FunctionLoc, ImplLoc, InterfaceLoc},
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
@@ -79,6 +76,8 @@ pub struct FunctionData {
     /// when omitted. `None` for bare `rust function` (default crate) and
     /// non-rust functions.
     pub rust_crate: Option<Name>,
+    /// The path of the function's `/// baml:$trace=path.to.hook` directive.
+    pub trace_hook: Option<Vec<Name>>,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -96,6 +95,8 @@ pub struct FunctionSourceMap {
     /// One span per parameter's name token, which is what a rename replaces and
     /// go-to-definition lands on.
     pub param_name_spans: Vec<TextRange>,
+    /// Span of the directive in [`FunctionData::trace_hook`].
+    pub trace_hook_span: Option<TextRange>,
 }
 
 /// Generic parameters of the type enclosing `function`: a class method's
@@ -177,6 +178,7 @@ fn lower<'db>(
             directives: data.directives,
             trust_me_bro: data.trust_me_bro,
             rust_crate,
+            trace_hook: data.trace_hook.as_ref().map(|hook| hook.path.clone()),
         },
         FunctionSourceMap {
             span: data.span,
@@ -184,6 +186,7 @@ fn lower<'db>(
             type_refs: spans,
             param_spans: data.params.iter().map(|param| param.span).collect(),
             param_name_spans: data.params.iter().map(|param| param.name_span).collect(),
+            trace_hook_span: data.trace_hook.as_ref().map(|hook| hook.span),
         },
     )
 }
@@ -424,59 +427,4 @@ pub fn is_required_interface_method<'db>(
 ) -> bool {
     !function_has_body(db, function)
         && matches!(method_owner(db, function), Some(MethodOwner::Interface(_)))
-}
-
-/// The interface target a method was declared under, when it sits inside an
-/// `implements I { … }` block — plus the associated-type bindings from that
-/// block's header. `None` for class-level methods and for interface default
-/// methods.
-///
-/// The target stays an unresolved `TypeRef`, resolved to an `InterfaceLoc`
-/// lazily, so HIR construction stays independent of name resolution.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MethodInterfaceTarget {
-    pub type_refs: TypeRefStore,
-    pub target: TypeRefId,
-    pub associated_type_bindings: Vec<AssociatedTypeBindingData>,
-}
-
-/// See [`MethodInterfaceTarget`]. Span-free.
-#[salsa::tracked(returns(ref))]
-pub fn method_interface_target<'db>(
-    db: &'db dyn crate::Db,
-    method: FunctionLoc<'db>,
-) -> Option<MethodInterfaceTarget> {
-    let Some(MethodOwner::Impl(block)) = method_owner(db, method) else {
-        return None;
-    };
-    let block = block.def(db);
-    let mut type_refs = TypeRefBuilder::new();
-    let target = type_refs.lower(&block.interface_target);
-    let associated_type_bindings =
-        lower_type_bindings(&block.associated_type_bindings, &mut type_refs);
-    Some(MethodInterfaceTarget {
-        type_refs: type_refs.finish().0,
-        target,
-        associated_type_bindings,
-    })
-}
-
-/// Span-free declaration hook reference. Editing its position doesn't change
-/// its meaning; the directive's source span is queried separately.
-#[salsa::tracked(returns(ref))]
-pub fn function_trace_hook<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<Vec<Name>> {
-    let hook = function.def(db).trace_hook.as_ref()?;
-    Some(hook.path.clone())
-}
-
-#[salsa::tracked]
-pub fn function_trace_hook_span<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> Option<TextRange> {
-    let hook = function.def(db).trace_hook.as_ref()?;
-    Some(hook.span)
 }

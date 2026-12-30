@@ -1,6 +1,6 @@
 //! Value paths: locals, items, statics and qualified references.
 
-use super::*;
+use super::{pat::DeclaredType, *};
 use crate::interfaces::Determination;
 
 impl<'db> InferenceContext<'db> {
@@ -23,13 +23,7 @@ impl<'db> InferenceContext<'db> {
         // head is read as a plain name and no package lane answers.
         let lexical_head = self.scoped_type_param_heads(head, segments);
         let head = if lexical_head { PathHead::Plain } else { head };
-        let function = match self.lower.resolve_value(head, segments) {
-            Some(ResolvedValue::Source(Definition::Function(function))) => {
-                Some(DeclRef::Source(function))
-            }
-            Some(ResolvedValue::External(function)) => Some(DeclRef::External(function)),
-            Some(ResolvedValue::Source(_) | ResolvedValue::ExternalLet(_)) | None => None,
-        };
+        let function = self.resolved_function(head, segments);
         // The AST cannot split `b.v` into base and member before name
         // resolution, so the segments after the root are member accesses.
         // The semantic index cannot register a tagged template's parameters
@@ -213,7 +207,7 @@ impl<'db> InferenceContext<'db> {
             // instantiation inference settles rides with the value, and its
             // bounds are judged where the value is taken, as a call's are at
             // the call.
-            self.write_call_type_args(expr, &instantiation, 0);
+            self.write_call_type_args(expr, &instantiation, 0, 0);
             self.register_callable_instantiation(callable, &instantiation, expr);
         }
         self.write_member_resolution(expr, MemberResolution::Free { func: callable });
@@ -305,11 +299,11 @@ impl<'db> InferenceContext<'db> {
     ) {
         match own.call_with_skip() {
             Some((call, skip)) => {
-                self.write_call_type_args_with_skip(call, instantiation, own_offset, skip);
+                self.write_call_type_args(call, instantiation, own_offset, skip);
             }
             None if instantiation.is_empty() => {}
             None => {
-                self.write_call_type_args(anchor, instantiation, 0);
+                self.write_call_type_args(anchor, instantiation, 0, 0);
             }
         }
     }
@@ -625,27 +619,15 @@ impl<'db> InferenceContext<'db> {
         anchor: ExprId,
         record_at: ExprId,
     ) -> Option<Ty> {
-        use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
-
         if self.scoped_type_param_heads(head, prefix) {
             return None;
         }
         let resolved = self.lower.resolve_type(head, prefix)?;
-        let declared = match &resolved {
-            ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
-                Some(DeclRef::Source(*interface))
+        let ((interface, written), consumed) = match self.declared_type(&resolved) {
+            Some(DeclaredType::Interface(interface)) => {
+                ((interface, WrittenQualifier::default()), 0)
             }
-            ResolvedTypeDefinition::Source(_) => None,
-            ResolvedTypeDefinition::Exported(exported) => match exported {
-                ExportedType::Interface { qtn, .. } => {
-                    crate::extern_loc::mounted_interface_loc(self.db, qtn).map(DeclRef::External)
-                }
-                _ => None,
-            },
-        };
-        let ((interface, written), consumed) = match declared {
-            Some(interface) => ((interface, WrittenQualifier::default()), 0),
-            None => {
+            _ => {
                 let alias = self.resolved_type_alias_info(&resolved)?;
                 self.instantiate_qualifier_alias(&alias, prefix, own, anchor, |this, target| {
                     let InferTy::Interface(name, generics, associated_types) = target.kind() else {
@@ -913,7 +895,7 @@ impl<'db> InferenceContext<'db> {
         member: &baml_type::Name,
         record_at: ExprId,
     ) -> Option<Ty> {
-        let own = OwnArgs::Call(call);
+        let own = OwnArgs::Call(call, 0);
         self.interface_static_value(head, prefix, member, own, call, record_at)
             .or_else(|| self.class_static_value(head, prefix, member, own, call, record_at))
             .or_else(|| {
@@ -988,24 +970,29 @@ impl<'db> InferenceContext<'db> {
         Some((class, Some(args), 0))
     }
 
+    /// The function an item path names, if it names one.
+    pub(super) fn resolved_function(
+        &self,
+        head: PathHead,
+        segments: &[Name],
+    ) -> Option<FunctionRef<'db>> {
+        match self.lower.resolve_value(head, segments)? {
+            ResolvedValue::Source(Definition::Function(function)) => {
+                Some(DeclRef::Source(function))
+            }
+            ResolvedValue::External(function) => Some(DeclRef::External(function)),
+            ResolvedValue::Source(_) | ResolvedValue::ExternalLet(_) => None,
+        }
+    }
+
     /// The class `def` declares, if it is one.
     pub(super) fn declared_class(
         &self,
         def: &crate::lower::ResolvedTypeDefinition<'db>,
     ) -> Option<ClassRef<'db>> {
-        use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
-
-        match def {
-            ResolvedTypeDefinition::Source(Definition::Class(class)) => {
-                Some(DeclRef::Source(*class))
-            }
-            ResolvedTypeDefinition::Source(_) => None,
-            ResolvedTypeDefinition::Exported(exported) => match exported {
-                ExportedType::Class { qtn, .. } => {
-                    mounted_class_loc(self.db, qtn).map(DeclRef::External)
-                }
-                _ => None,
-            },
+        match self.declared_type(def)? {
+            DeclaredType::Class(class) => Some(class),
+            _ => None,
         }
     }
 

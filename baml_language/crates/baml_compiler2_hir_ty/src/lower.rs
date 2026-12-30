@@ -28,8 +28,7 @@ use baml_compiler2_hir::{
         MethodOwner, class_data, class_source_map, elaborated_function_data,
         elaborated_function_source_map, enum_data, function_data, function_source_map,
         impl_block_data, impl_enclosing_class, interface_data, interface_source_map, let_data,
-        let_source_map, method_interface_target, method_owner, type_alias_data,
-        type_alias_source_map,
+        let_source_map, method_owner, type_alias_data, type_alias_source_map,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     package::{PathHead, is_served_from_interface, lang_roots, package_items},
@@ -46,9 +45,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     alias::{AliasPlace, AliasStanding},
     diagnostics::{ShadowedParamOwner, TirTypeError},
-    extern_loc::mounted_interface_loc,
-    layout::{InterfaceAssocDecls, interface_assoc_decls},
-    package_interface::{ExportedType, ResolvedValue, mounted_type_row},
+    layout::{
+        InterfaceAssocDecls, interface_arity, interface_assoc_decls, interface_assoc_names,
+        interface_ref_of,
+    },
+    package_interface::{ExportedType, ResolvedValue},
 };
 
 /// Each generic parameter's declared interface bounds, as a conjunction.
@@ -1035,7 +1036,8 @@ impl Lowering<'_, '_> {
 
     /// The interface the scope itself says `base.member` projects through,
     /// without asking the impls: for a type variable, the UNIQUE bound in its
-    /// conjunction whose interface declares `member`; for an existential,
+    /// conjunction whose interface declares `member`, unless another bound
+    /// requires a different interface that does; for an existential,
     /// itself; for the concrete `Self` of an implements block, the block's
     /// WRITTEN interface target. `None` leaves it to
     /// [`Self::determine_projection`].
@@ -1073,14 +1075,18 @@ impl Lowering<'_, '_> {
                 Some(at_arguments(&own.interface))
             }
             LoweringTy::TypeVar(param) => {
-                let mut declaring = self
-                    .env
-                    .bounds
-                    .get(param)?
-                    .iter()
-                    .filter(|bound| declares(&bound.name));
+                let bounds = self.env.bounds.get(param)?;
+                let mut declaring = bounds.iter().filter(|bound| declares(&bound.name));
                 let only = declaring.next()?;
-                declaring.next().is_none().then(|| at_arguments(only))
+                let contested = declaring.next().is_some()
+                    || bounds
+                        .iter()
+                        .filter(|bound| bound.name != only.name)
+                        .filter_map(|bound| interface_ref_of(db, &bound.name))
+                        .flat_map(|bound| crate::layout::interface_requires_closure(db, bound))
+                        .map(|required| crate::layout::interface_head(db, required))
+                        .any(|required| required != only.name && declares(&required));
+                (!contested).then(|| at_arguments(only))
             }
             LoweringTy::Interface(name, args, pins) => declares(name)
                 .then(|| LoweringInterface::new(name.clone(), args.clone(), pins.clone())),
@@ -1995,19 +2001,25 @@ fn function_scope<'db>(
 ) -> FunctionScope {
     let frame = function_generic_frame(db, function);
     let owner_frame = owner_frame(db, function);
-    let (owner_bounds, self_ty) = match method_owner(db, function) {
+    let (owner_bounds, self_ty, impl_target) = match method_owner(db, function) {
         Some(MethodOwner::Class(class)) => (
             class_generic_bounds(db, class),
             Some(class_self_ty(db, class)),
+            None,
         ),
-        Some(MethodOwner::Interface(interface)) => (interface_scope_bounds(db, interface), None),
-        Some(MethodOwner::Impl(block)) => (
-            impl_generic_bounds(db, block),
-            Some(impl_self_ty(db, block)),
-        ),
-        None => (ParamBounds::default(), None),
+        Some(MethodOwner::Interface(interface)) => {
+            (interface_scope_bounds(db, interface), None, None)
+        }
+        Some(MethodOwner::Impl(block)) => {
+            let head = crate::impls::lower_impl_head(db, block);
+            (
+                impl_generic_bounds(db, block),
+                Some(head.for_ty),
+                head.interface,
+            )
+        }
+        None => (ParamBounds::default(), None, None),
     };
-    let impl_target = lower_impl_target(db, function, &owner_frame, &owner_bounds);
     let data = function_data(db, function);
     let bounds = generic_bounds_fixpoint(
         lower_ctx_for_file(db, function.file(db))
@@ -2048,72 +2060,15 @@ pub fn owner_self_ty<'db>(
     function_scope(db, function).self_ty.clone()
 }
 
-/// The realized interface target of an implements-block (or free-impl)
-/// method: the written reference plus its written `type Member = ...`
-/// bindings as pins - the qualifier `Self.Member` projects through in
-/// this scope. `None` for plain methods and interface-owned bodies
-/// (there `Self` is the frame's slot 0 and bounds qualify).
+/// The interface target written on the implements block (or free impl) that
+/// owns a method - the qualifier `Self.Member` projects through in this
+/// scope. `None` for plain methods and interface-owned bodies (there `Self`
+/// is the frame's slot 0 and bounds qualify).
 pub fn owner_impl_target<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> Option<baml_type::Interface> {
     function_scope(db, function).impl_target.clone()
-}
-
-fn lower_impl_target<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: FunctionLoc<'db>,
-    frame: &[ParamTy],
-    bounds: &ParamBounds,
-) -> Option<baml_type::Interface> {
-    let target = method_interface_target(db, function).as_ref()?;
-    // The impl's bounds ride along: a written `type Member = T.Item`
-    // binding must find `Item`'s declaring interface through `T`'s bound.
-    let ctx = lower_ctx_for_file(db, function.file(db))
-        .with_frame(frame.to_vec())
-        .with_bounds(bounds.clone());
-    let interface = reject_holes(&ctx.lower_type_ref_at(
-        &target.type_refs,
-        target.target,
-        TypePosition::ConstraintHead,
-    ))
-    .as_interface()?;
-    // The bindings of a mounted interface's impl are lowered in sequence by
-    // the fact extractor: re-lowering `type Items = Self.Item[]` on its own
-    // here would forget the earlier `Item` pin.
-    if mounted_type_row(db, &interface.name).is_some()
-        && let Some(MethodOwner::Impl(block)) = method_owner(db, function)
-        && let Some(facts) = crate::impls::impl_facts(db, block).for_display()
-    {
-        let bindings = crate::impls::associated_types(db, DeclRef::Source(block)).iter();
-        let bindings = bindings.map(|(name, ty)| (name.clone(), ty.to_plain()));
-        return Some(with_bindings(
-            facts.interface.to_plain(),
-            bindings.collect(),
-        ));
-    }
-    let bindings = target
-        .associated_type_bindings
-        .iter()
-        .filter_map(|binding| {
-            let ty = ctx.lower_type_ref(&target.type_refs, binding.type_ref?);
-            Some((binding.name.clone(), reject_holes(&ty)))
-        });
-    Some(with_bindings(interface, bindings.collect()))
-}
-
-/// `interface` with a block's `type Member = …` bindings as pins, over any
-/// pin of the same name its reference wrote.
-fn with_bindings(
-    interface: baml_type::Interface,
-    mut bindings: Vec<(Name, baml_type::Ty)>,
-) -> baml_type::Interface {
-    for pin in &interface.associated_types {
-        if bindings.iter().all(|(name, _)| *name != pin.0) {
-            bindings.push(pin.clone());
-        }
-    }
-    baml_type::Interface::new(interface.name, interface.generics, bindings.into())
 }
 
 /// The type an impl block is FOR — what `Self` denotes inside it: the lowered
@@ -2516,28 +2471,11 @@ pub fn interface_assoc_bound<'db>(
 /// An interface's own arity and its associated types' names, whichever lane
 /// its package is served from.
 fn interface_shape(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> Option<(usize, Vec<Name>)> {
-    if let Some(Definition::Interface(interface)) = crate::facts::definition_of(db, qtn) {
-        let data = interface_data(db, interface);
-        let assocs = data.associated_types.iter();
-        return Some((
-            data.generic_params.len(),
-            assocs.map(|assoc| assoc.name.clone()).collect(),
-        ));
-    }
-    match mounted_type_row(db, qtn)? {
-        ExportedType::Interface {
-            generic_params,
-            associated_types,
-            ..
-        } => Some((
-            generic_params.len(),
-            associated_types
-                .iter()
-                .map(|assoc| assoc.name.clone())
-                .collect(),
-        )),
-        _ => None,
-    }
+    let interface = interface_ref_of(db, qtn)?;
+    Some((
+        interface_arity(db, interface),
+        interface_assoc_names(db, interface),
+    ))
 }
 
 /// The generic frame and associated types of the interface `qtn` names,
@@ -2546,11 +2484,7 @@ pub(crate) fn interface_assoc_meta(
     db: &dyn baml_compiler2_hir::Db,
     qtn: &DeclName,
 ) -> Option<InterfaceAssocDecls> {
-    let interface = match crate::facts::definition_of(db, qtn) {
-        Some(Definition::Interface(interface)) => DeclRef::Source(interface),
-        _ => DeclRef::External(mounted_interface_loc(db, qtn)?),
-    };
-    Some(interface_assoc_decls(db, interface))
+    interface_ref_of(db, qtn).map(|interface| interface_assoc_decls(db, interface))
 }
 
 /// The written pins that name a declared associated type, each once; the
@@ -3144,7 +3078,7 @@ pub fn type_alias_lowering_diagnostics<'db>(
     let data = type_alias_data(db, alias);
     let source_map = type_alias_source_map(db, alias);
     let frame = type_alias_generic_frame(db, alias);
-    let head = type_alias_qualified_name(db, alias);
+    let head = crate::layout::alias_head(db, DeclRef::Source(alias));
     let ctx = lower_ctx_for_file(db, alias.file(db))
         .with_frame(frame.clone())
         .with_bounds(type_alias_generic_bounds(db, alias));
@@ -3207,7 +3141,7 @@ pub fn type_alias_lowering_diagnostics<'db>(
 
 /// The aliases `root` declares that take no parameters, each with the type a
 /// reference to it stands for.
-fn own_alias_values(
+pub(crate) fn own_alias_values(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
 ) -> HashMap<DeclName, baml_type::Ty> {
@@ -3267,17 +3201,6 @@ pub fn package_class_cycles(
 }
 
 // -- Aliases ------------------------------------------------------------------
-
-fn type_alias_qualified_name<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    alias: TypeAliasLoc<'db>,
-) -> DeclName {
-    qualify_def(
-        db,
-        Definition::TypeAlias(alias),
-        &type_alias_data(db, alias).name,
-    )
-}
 
 /// What the alias `name` is written as, with projections on concrete types
 /// left in place ([`ConcreteProjections::Keep`]), for following a binding
@@ -3351,7 +3274,7 @@ fn type_alias_value_position<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
 ) -> TypePosition {
-    let head = type_alias_qualified_name(db, alias);
+    let head = crate::layout::alias_head(db, DeclRef::Source(alias));
     match crate::alias::alias_standing(db, &head, AliasPlace::Value) {
         AliasStanding::Recursive => TypePosition::Existential,
         AliasStanding::Acyclic | AliasStanding::RecursiveHead | AliasStanding::Rejected => {
@@ -3379,7 +3302,7 @@ fn lower_type_alias_rhs<'db>(
     concrete_projections: ConcreteProjections,
     position: TypePosition,
 ) -> baml_type::Ty {
-    let head = type_alias_qualified_name(db, alias);
+    let head = crate::layout::alias_head(db, DeclRef::Source(alias));
     if crate::alias::alias_standing(db, &head, AliasPlace::Head) == AliasStanding::Rejected {
         return baml_type::Ty::error();
     }

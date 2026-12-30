@@ -209,7 +209,6 @@ fn find_local_usages(
         results: Vec::new(),
     };
     collector.collect(
-        func_scope,
         expr_body.root_expr,
         expr_body,
         ExprMetadataScope::Body(func_scope),
@@ -225,7 +224,6 @@ fn find_local_usages(
     let defaults = baml_compiler2_hir::signature::function_parameter_defaults(db, func);
     for default in defaults.params.iter().flatten() {
         collector.collect(
-            func_scope,
             Some(default.expr()),
             &defaults.defaults.exprs,
             ExprMetadataScope::ParameterDefault(func_scope),
@@ -278,7 +276,7 @@ struct LocalUsageCollector<'index, 'db> {
 }
 
 impl LocalUsageCollector<'_, '_> {
-    /// Walk the expressions belonging to `owner_scope`, recursing into
+    /// Walk the expressions keyed under `metadata_scope`, recursing into
     /// lambda bodies under *their* scope.
     ///
     /// Structural rather than a flat arena scan: lambda bodies share this
@@ -287,7 +285,6 @@ impl LocalUsageCollector<'_, '_> {
     /// silently find nothing.
     fn collect(
         &mut self,
-        owner_scope: FileScopeId,
         root: Option<baml_compiler2_ast::ExprId>,
         expr_body: &ExprBody,
         metadata_scope: ExprMetadataScope,
@@ -321,9 +318,8 @@ impl LocalUsageCollector<'_, '_> {
                     }
                 }
                 Expr::Lambda(func_def) => {
-                    let span = source_map.expr_span(expr_id);
-                    let Some(lambda_scope) = self.index.lambda_scope_for_within(owner_scope, span)
-                    else {
+                    let key = ExprMetadataKey::new(metadata_scope, expr_id);
+                    let Some(lambda_scope) = self.index.lambda_scope(key) else {
                         continue;
                     };
 
@@ -333,7 +329,6 @@ impl LocalUsageCollector<'_, '_> {
                             continue;
                         };
                         self.collect(
-                            lambda_scope,
                             Some(default.expr()),
                             &func_def.defaults.exprs,
                             ExprMetadataScope::ParameterDefault(lambda_scope),
@@ -342,7 +337,6 @@ impl LocalUsageCollector<'_, '_> {
                     }
 
                     self.collect(
-                        lambda_scope,
                         func_def.body,
                         expr_body,
                         ExprMetadataScope::Body(lambda_scope),
@@ -384,7 +378,6 @@ fn find_member_usages(
             // an item's tag arguments. The recorded item↔scope link: a scope
             // opened for no such item is skipped.
             let Some(owner) = crate::resolve::scope_body_owner(
-                db,
                 sf_index,
                 baml_compiler2_hir::scope::FileScopeId::new(
                     u32::try_from(scope_idx).expect("a file's scope count fits u32"),

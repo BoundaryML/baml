@@ -58,14 +58,6 @@ from_loc! {
     Impl(ImplLoc),
 }
 
-/// The item `scope` was opened for, or `None` for structural and expression
-/// scopes (Project/Package/Namespace/File, Block/Lambda/MatchArm/…).
-#[salsa::tracked(returns(clone))]
-pub fn scope_owner<'db>(db: &'db dyn Db, scope: ScopeId<'db>) -> Option<ScopeOwner<'db>> {
-    let index = crate::file_semantic_index(db, scope.file(db));
-    index.scopes[scope.file_scope_id(db).index() as usize].owner
-}
-
 /// The scope opened for `item`: a function's body, a class's or interface's
 /// members, an enum's variants, a `let`'s initializer. `None` for a required
 /// interface method, which has no body, and for the tags of an untagged

@@ -98,21 +98,7 @@ impl<'db, T> MethodCallee<'db, T> {
             MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => Some(*func),
             MethodCallee::Virtual {
                 interface, method, ..
-            } => match interface {
-                DeclRef::Source(interface) => {
-                    baml_compiler2_hir::item_data::interface_data(db, *interface)
-                        .methods
-                        .iter()
-                        .copied()
-                        .find(|&func| {
-                            baml_compiler2_hir::item_data::function_data(db, func).name == *method
-                        })
-                        .map(DeclRef::Source)
-                }
-                DeclRef::External(interface) => {
-                    extern_interface_method(db, interface.head(db), method).map(DeclRef::External)
-                }
-            },
+            } => crate::method_resolution::interface_method(db, *interface, method),
         }
     }
 }

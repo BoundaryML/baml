@@ -1148,7 +1148,7 @@ pub(crate) mod support {
                 // The authoritative scope→item link (replaces the fragile
                 // `func.span == scope.range` join, which collided on companion spans).
                 if let Some(baml_compiler2_hir::item_data::ScopeOwner::Function(func_loc)) =
-                    baml_compiler2_hir::item_data::scope_owner(db, scope_id)
+                    scope.owner
                 {
                     let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
                     func_body_opt = Some(baml_compiler2_hir::body::function_body(db, func_loc));

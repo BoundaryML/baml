@@ -41,19 +41,21 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use baml_base::{Name, SourceFile, SourceRoot};
-use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, TemplateSegment, TemplateTag};
+use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, TemplateTag};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
     item_data::{self, MethodOwner, file_lets, let_data},
     loc::{DeclRef, FunctionLoc, LetLoc},
 };
-use baml_type::interned::{InferTy, Ty};
+use baml_type::interned::{InferInterface, InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     diagnostics::TirTypeError,
     impls::{AliasOnlyFacts, expand_alias_head, resolve_impl, try_interned_ty},
     infer::{InferenceResult, MemberResolution, MethodCallee, infer_body},
+    layout,
+    lower::substitute_params,
     ops,
 };
 
@@ -165,27 +167,6 @@ fn syntax_callees<'db>(
     body: &ExprBody,
     inference: &InferenceResult<'db>,
 ) -> Vec<(ExprId, FunctionLoc<'db>)> {
-    fn interpolated(segments: &[TemplateSegment], out: &mut Vec<ExprId>) {
-        for segment in segments {
-            match segment {
-                TemplateSegment::Interp(expr) => out.push(*expr),
-                TemplateSegment::For { body, .. } | TemplateSegment::CStyleFor { body, .. } => {
-                    interpolated(body, out);
-                }
-                TemplateSegment::If {
-                    branches,
-                    else_body,
-                } => {
-                    for branch in branches {
-                        interpolated(&branch.body, out);
-                    }
-                    interpolated(else_body.as_deref().unwrap_or_default(), out);
-                }
-                TemplateSegment::Text(_) | TemplateSegment::Effect { .. } => {}
-            }
-        }
-    }
-
     // Each receiver, the interface it is used through, and the operand that
     // fills the interface's parameter.
     let mut uses: Vec<(ExprId, &[&str], &str, Option<ExprId>)> = Vec::new();
@@ -212,10 +193,8 @@ fn syntax_callees<'db>(
                 tag: TemplateTag::Default { .. },
                 segments,
             } => {
-                let mut values = Vec::new();
-                interpolated(segments, &mut values);
                 uses.extend(
-                    values
+                    baml_compiler2_ast::traverse::interpolated(segments)
                         .into_iter()
                         .map(|value| (value, &[][..], "ToString", None)),
                 );
@@ -239,20 +218,29 @@ fn syntax_callees<'db>(
     }
 
     let facts = AliasOnlyFacts::new(db);
-    let operands = |expr: ExprId, elements: bool| {
+    let operands = |expr: ExprId, structural: Option<&(InferInterface, Name)>| {
         let mut types = Vec::new();
         if let Some(ty) = inference.type_of_expr.get(&expr).and_then(try_interned_ty) {
-            collect_operands(&facts, &ty, elements, &mut types);
+            collect_operands(db, &facts, &ty, structural, &mut types);
         }
         types
     };
     let mut callees = Vec::new();
     for (receiver, namespace, interface, argument) in uses {
-        // Comparing or printing a tuple, list or map does so to what it holds.
-        let elements = matches!(interface, "Equals" | "Compare" | "ToString");
-        let receivers = operands(receiver, elements);
+        // Comparing or printing a value does so to what it holds.
+        let structural = match interface {
+            "Equals" => Some("eq"),
+            "Compare" => Some("cmp"),
+            "ToString" => Some("to_string"),
+            _ => None,
+        }
+        .and_then(|method| {
+            let goal = ops::lang_interface_goal(db, namespace, interface, None)?;
+            Some((goal, Name::new(method)))
+        });
+        let receivers = operands(receiver, structural.as_ref());
         let arguments = match argument {
-            Some(argument) => operands(argument, false).into_iter().map(Some).collect(),
+            Some(argument) => operands(argument, None).into_iter().map(Some).collect(),
             None => vec![None],
         };
         for argument in &arguments {
@@ -276,8 +264,15 @@ fn syntax_callees<'db>(
 
 /// The types a value of type `ty` can have where an operator picks its
 /// implementation: `ty`, or each member of the union it names, and with
-/// `elements` those of what a tuple, list or map holds.
-fn collect_operands(facts: &AliasOnlyFacts<'_>, ty: &Ty, elements: bool, types: &mut Vec<Ty>) {
+/// `structural`, an interface and its method, those of what a tuple, list or map
+/// holds, and of the fields of a class with no such method of its own.
+fn collect_operands(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &AliasOnlyFacts<'_>,
+    ty: &Ty,
+    structural: Option<&(InferInterface, Name)>,
+    types: &mut Vec<Ty>,
+) {
     /// Ends the walk of an alias that names a larger type at every step.
     const MAX_OPERANDS: usize = 256;
     let ty = expand_alias_head(ty, facts).widen_literal();
@@ -285,21 +280,27 @@ fn collect_operands(facts: &AliasOnlyFacts<'_>, ty: &Ty, elements: bool, types: 
         return;
     }
     types.push(ty.clone());
-    match ty.kind() {
-        InferTy::Union(members) => {
-            for member in members {
-                collect_operands(facts, member, elements, types);
-            }
+    let mut collect = |ty: &Ty| collect_operands(db, facts, ty, structural, types);
+    match (ty.kind(), structural) {
+        (InferTy::Union(members), _) => members.iter().for_each(collect),
+        (InferTy::Tuple(held), Some(_)) => held.iter().for_each(collect),
+        (InferTy::List(held), Some(_)) => collect(held),
+        (InferTy::Map { key, value }, Some(_)) => {
+            collect(key);
+            collect(value);
         }
-        InferTy::Tuple(held) if elements => {
-            for held in held {
-                collect_operands(facts, held, elements, types);
+        (InferTy::Class(name, args), Some((interface, method)))
+            if resolve_impl(db, &ty, interface)
+                .is_none_or(|own| own.provided_method(db, method).is_none()) =>
+        {
+            let fields = layout::class_ref_of(db, name)
+                .map(|class| layout::class_fields(db, class))
+                .unwrap_or_default();
+            for (_, field) in fields {
+                if let Some(field) = try_interned_ty(&field) {
+                    collect(&substitute_params(&field, args));
+                }
             }
-        }
-        InferTy::List(held) if elements => collect_operands(facts, held, elements, types),
-        InferTy::Map { key, value } if elements => {
-            collect_operands(facts, key, elements, types);
-            collect_operands(facts, value, elements, types);
         }
         _ => {}
     }

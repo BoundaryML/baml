@@ -21,7 +21,6 @@ use baml_compiler2_hir::{
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
 
-use super::resolve_ref_to_interface_name;
 use crate::{extern_loc::InterfaceRef, layout};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,17 +38,9 @@ pub fn cyclic_self_references<'db>(
     interface: InterfaceLoc<'db>,
 ) -> CyclicSelfReferences {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
-    let package_items = baml_compiler2_hir::package::package_items(db, package.root);
     let resolve = |target: TypeRefId| {
-        let name = resolve_ref_to_interface_name(
-            db,
-            &data.type_refs,
-            target,
-            package_items,
-            &package.namespace_path,
-        )?;
-        layout::interface_ref_of(db, &name)
+        let head = layout::written_interface_head(db, interface.file(db), &data.type_refs, target)?;
+        layout::interface_ref_of(db, &head)
     };
     let declared = |name: &Name| {
         data.associated_types

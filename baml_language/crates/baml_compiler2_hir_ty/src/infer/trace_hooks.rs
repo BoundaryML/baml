@@ -88,10 +88,12 @@ fn checked_declaration<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> Result<Option<TraceHookPlan<'db>>, Vec<TirDiagnostic<'db>>> {
-    let Some(path) = item_data::function_trace_hook(db, function) else {
+    let Some(path) = &item_data::function_data(db, function).trace_hook else {
         return Ok(None);
     };
-    let span = item_data::function_trace_hook_span(db, function).expect("hook source span");
+    let span = item_data::function_source_map(db, function)
+        .trace_hook_span
+        .expect("hook source span");
     let hook_name = path.iter().map(Name::as_str).collect::<Vec<_>>().join(".");
     let viewpoint = Viewpoint::for_file(db, function.file(db));
     let target_name = target_display_name(db, function, &viewpoint);

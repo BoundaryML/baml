@@ -98,11 +98,9 @@ pub fn callable_throws<'db>(
         // The body run's finalize unions any named members with the
         // inferred set.
         DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => {
-            let body = &crate::infer::infer_body(db, BodyOwnerId::Function(function)).throws;
-            match crate::infer::parameter_defaults_throws(db, function) {
-                Some(defaults) => crate::infer::plain_union(vec![body.clone(), defaults.clone()]),
-                None => body.clone(),
-            }
+            crate::infer::infer_body(db, BodyOwnerId::Function(function))
+                .throws
+                .clone()
         }
     })
 }

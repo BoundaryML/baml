@@ -32,7 +32,7 @@ use baml_bcu::mir::passes::{
     },
 };
 use baml_compiler2_hir::{
-    item_data::{function_data, function_trace_hook},
+    item_data::function_data,
     loc::{DeclRef, FunctionLoc},
 };
 use baml_type::normalize::TypeContext;
@@ -956,7 +956,7 @@ fn callee_cost<'db>(
 /// its declared hook, a trace passed through it, or a model call's usage.
 /// Such a function keeps its own frame and its own calls.
 pub(crate) fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
-    function_trace_hook(db, function).is_some() || keeps_frame_for_trace(db, function)
+    function_data(db, function).trace_hook.is_some() || keeps_frame_for_trace(db, function)
 }
 
 /// Whether tracing needs `function`'s own frame whatever its declared hook.

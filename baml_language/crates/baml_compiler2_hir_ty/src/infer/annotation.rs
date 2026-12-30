@@ -58,8 +58,7 @@ impl InferenceContext<'_> {
         lowered: &baml_type::LoweringTy,
         reported: &[crate::lower::LoweringDiag],
     ) -> Vec<TirTypeError> {
-        let env = self.wf_env(self.active_scoped_bounds());
-        crate::lower::unreported_bound_errors(self.db, &env, lowered, reported)
+        crate::lower::unreported_bound_errors(self.db, self.facts.bounds(), lowered, reported)
     }
 
     pub(super) fn queue_body_lowering_diagnostics(
@@ -135,7 +134,6 @@ impl InferenceContext<'_> {
             self.deferred_annotation_wf.push(DeferredAnnotationWf {
                 type_ref,
                 ty: completed.clone(),
-                scoped_bounds: self.active_scoped_bounds(),
                 reported: diagnostics,
             });
             completed
@@ -153,38 +151,6 @@ impl InferenceContext<'_> {
         };
         self.annotation_cache.insert(type_ref, cached);
         instantiated
-    }
-
-    /// The declared bounds of every bounded `let type` binding in scope here.
-    fn active_scoped_bounds(&self) -> Vec<(baml_type::ParamTy, Vec<baml_type::Interface>)> {
-        self.scoped_type_bindings
-            .iter()
-            .filter(|binding| !binding.bounds.is_empty())
-            .map(|binding| (binding.parameter.clone(), binding.bounds.clone()))
-            .collect()
-    }
-
-    /// The parameter bounds a written type is judged under: the enclosing
-    /// function's, plus `scoped_bounds` from the `let type` bindings that were
-    /// in scope where it was written.
-    fn wf_env(
-        &self,
-        scoped_bounds: Vec<(baml_type::ParamTy, Vec<baml_type::Interface>)>,
-    ) -> std::borrow::Cow<'_, FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>> {
-        let owner_env = self
-            .wf_scope_env
-            .get_or_init(|| match self.owner_function() {
-                Some(function) => crate::lower::function_generic_bounds(self.db, function)
-                    .into_iter()
-                    .collect(),
-                None => FxHashMap::default(),
-            });
-        if scoped_bounds.is_empty() {
-            return std::borrow::Cow::Borrowed(owner_env);
-        }
-        let mut env = owner_env.clone();
-        env.extend(scoped_bounds);
-        std::borrow::Cow::Owned(env)
     }
 
     /// `ty`, an annotation written with a `_` in it, with the defaulted
@@ -236,13 +202,11 @@ impl InferenceContext<'_> {
         for DeferredAnnotationWf {
             type_ref,
             ty,
-            scoped_bounds,
             reported,
         } in std::mem::take(&mut self.deferred_annotation_wf)
         {
             let written = unsolved_as_holes(&self.table.resolve_completely(&ty));
-            let env = self.wf_env(scoped_bounds);
-            let errors = crate::lower::unreported_bound_errors(self.db, &env, &written, &reported);
+            let errors = self.body_bound_errors(&written, &reported);
             for error in errors {
                 self.report_error(type_ref, error);
             }

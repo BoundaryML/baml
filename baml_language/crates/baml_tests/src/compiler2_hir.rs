@@ -12,11 +12,11 @@ mod tests {
     use baml_base::Name;
     use baml_compiler2_hir::{
         file_semantic_index,
-        item_data::elaborated_function_data,
+        item_data::{elaborated_function_data, function_data},
         loc::FunctionLoc,
         namespace::NamespaceId,
         package::package_items,
-        signature::{function_parameter_defaults, function_signature},
+        signature::function_parameter_defaults,
     };
     use baml_db::ProjectDatabase;
     use salsa::Setter;
@@ -1512,7 +1512,7 @@ builtin function intrinsic_fn() -> int
         );
 
         let loc = find_function_loc(&db, file, "f");
-        let sig_before = function_signature(&db, loc);
+        let sig_before = function_data(&db, loc).clone();
         assert!(!sig_before.params[0].has_default);
         assert!(sig_before.params[1].has_default);
 
@@ -1535,8 +1535,8 @@ builtin function intrinsic_fn() -> int
         );
 
         let loc = find_function_loc(&db, file, "f");
-        let sig_after = function_signature(&db, loc);
-        assert_eq!(sig_before, sig_after);
+        let sig_after = function_data(&db, loc);
+        assert_eq!(&sig_before, sig_after);
 
         let defaults_after = function_parameter_defaults(&db, loc);
         let default_after = defaults_after

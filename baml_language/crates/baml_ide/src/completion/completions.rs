@@ -9,10 +9,7 @@
 use baml_base::{Name, SourceFile};
 use baml_compiler2_hir::{
     contributions::DefinitionKind,
-    resolve::{
-        NamespaceMember, NamespaceMemberKind, ScopeName, ScopeNameKind, TypeScopeName,
-        TypeScopeNameKind,
-    },
+    resolve::{NamespaceMember, NamespaceMemberKind, ScopeName, ScopeNameKind},
 };
 use baml_compiler2_hir_ty::method_resolution::{MemberCandidate, MemberDecl, MemberSource};
 use text_size::TextRange;
@@ -156,60 +153,33 @@ impl<'db> Completions<'db> {
         self.push(declared_in, item);
     }
 
-    /// A bare name in scope: a local, an own-package item, or a dependency
-    /// package's name.
+    /// A bare name in scope: a local, an own-package item, a generic
+    /// parameter, or a dependency package's name.
     pub(super) fn add_scope_name(&mut self, entry: &ScopeName<'_>) {
         let (kind, is_local, is_own_package) = match &entry.kind {
             ScopeNameKind::Local { .. } => (CompletionKind::Local, true, false),
             ScopeNameKind::Item(def) => (definition_kind(def.kind()), false, true),
+            // A generic parameter is the type-side analogue of a local:
+            // the reader (or the item they are inside) just declared it.
+            ScopeNameKind::GenericParam => (CompletionKind::TypeParam, true, false),
             ScopeNameKind::Package => (CompletionKind::Package, false, false),
         };
         let (detail, documentation) = match &entry.kind {
             ScopeNameKind::Item(def) => render::definition(self.db, self.file, def),
             // A local's type is the inferred one, which hover already
             // renders; the list stays quiet rather than restating a guess.
-            ScopeNameKind::Local { .. } | ScopeNameKind::Package => (None, None),
+            ScopeNameKind::Local { .. } | ScopeNameKind::GenericParam | ScopeNameKind::Package => {
+                (None, None)
+            }
         };
         // A bare name reaches the file's own namespace and nothing else, so
-        // an item here is the reader's by construction; a local is theirs by
-        // definition, and a package NAME is the only spelling that reaches
+        // an item here is the reader's by construction; a local or a generic
+        // parameter is theirs by definition, and a package NAME is the only spelling that reaches
         // the package at all.
         let item = Completion {
             label: entry.name.as_str().to_string(),
             source_range: self.source_range,
             insert: insert_for_name(&entry.name, kind == CompletionKind::Function),
-            kind,
-            detail,
-            documentation,
-            relevance: CompletionRelevance {
-                is_local,
-                is_own_package,
-                ..CompletionRelevance::default()
-            },
-        };
-        self.push(None, item);
-    }
-
-    /// A bare name that resolves as a TYPE: an own-namespace type, a
-    /// generic parameter, or a package rooting a qualified type path.
-    pub(super) fn add_type_scope_name(&mut self, entry: &TypeScopeName<'_>) {
-        let (kind, is_local, is_own_package) = match &entry.kind {
-            TypeScopeNameKind::Item(def) => (definition_kind(def.kind()), false, true),
-            // A generic parameter is the type-side analogue of a local:
-            // the reader (or the item they are inside) just declared it.
-            TypeScopeNameKind::GenericParam => (CompletionKind::TypeParam, true, false),
-            TypeScopeNameKind::Package => (CompletionKind::Package, false, false),
-        };
-        let (detail, documentation) = match &entry.kind {
-            TypeScopeNameKind::Item(def) => render::definition(self.db, self.file, def),
-            TypeScopeNameKind::GenericParam | TypeScopeNameKind::Package => (None, None),
-        };
-        // Own-namespace types, the reader's own generic parameters, and
-        // package names — the same three the expression side offers.
-        let item = Completion {
-            label: entry.name.as_str().to_string(),
-            source_range: self.source_range,
-            insert: CompletionInsert::Plain(entry.name.as_str().to_string()),
             kind,
             detail,
             documentation,

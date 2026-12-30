@@ -1102,25 +1102,6 @@ fn generic_type_parameter_info_at(
             continue;
         }
         let data = item_data::interface_data(db, *iface_loc);
-        for (method_idx, method) in data.required_methods.iter().enumerate() {
-            let Some(method_source_map) = source_map.required_method_spans.get(method_idx) else {
-                continue;
-            };
-            if !range_contains(method_source_map.span, offset) {
-                continue;
-            }
-            if let Some(declared) = method
-                .generic_params
-                .iter()
-                .find(|param| &param.name == name)
-            {
-                candidates.push((
-                    method_source_map.span.len(),
-                    format!("method {}.{}", data.name.as_str(), method.name.as_str()),
-                    render::render_generic_bounds(declared, &data.type_refs),
-                ));
-            }
-        }
         if let Some(declared) = data.generic_params.iter().find(|param| &param.name == name) {
             candidates.push((
                 source_map.span.len(),

@@ -20,7 +20,7 @@ use super::{
     obligations::InterfaceInstantiation,
 };
 use crate::{
-    diagnostics::{TirDiagnostic, TirTypeError},
+    diagnostics::TirTypeError,
     exhaustiveness::{Ctor, DPat, PatCtx, SliceShape, check_match},
     extern_loc::{
         AliasRef, ClassRef, EnumRef, InterfaceRef, mounted_alias_loc, mounted_class_loc,
@@ -31,9 +31,9 @@ use crate::{
     package_interface::ExportedType,
 };
 
-/// The type a destructure's path names, declared in source or by a package
-/// served from its interface.
-enum PatternHead<'db> {
+/// The type a path names, declared in source or by a package served from its
+/// interface.
+pub(super) enum DeclaredType<'db> {
     Class(ClassRef<'db>),
     Interface(InterfaceRef<'db>),
     Alias(AliasRef<'db>),
@@ -140,11 +140,18 @@ impl<'db> InferenceContext<'db> {
         // The scrutinee minus what earlier unguarded arms took by type: what
         // a later catch-all arm binds.
         let mut residual = scrut.clone();
-        let pending_before = self.journals.pending_diags.len();
         for &arm_id in arms {
             let arm = &body.match_arms[arm_id];
+            // An arm whose pattern has an error matches something other than
+            // what was meant, so which arms it leaves unreachable says
+            // nothing. Only a malformed pattern reports `Final`: one that is
+            // well formed but matches nothing reports against the scrutinee.
+            let reported = self.journals.pending_diags.len();
             let outcome = self.lower_pattern_reaching(body, arm.pattern, &scrut, &residual);
-            any_pattern_error |= outcome.matched_ty.has_error();
+            any_pattern_error |= outcome.matched_ty.has_error()
+                || self.journals.pending_diags[reported..]
+                    .iter()
+                    .any(|pending| matches!(pending, PendingDiag::Final(_)));
             if let Some((binding, held)) = &scrut_local {
                 let narrowed = self.narrow_meet(held, &outcome.matched_ty);
                 self.flow.insert(*binding, narrowed);
@@ -214,19 +221,6 @@ impl<'db> InferenceContext<'db> {
         let Some(report) = report else {
             return Ty::error();
         };
-        // An arm whose pattern has an error matches something other than what
-        // was meant, so which arms it leaves unreachable says nothing.
-        any_pattern_error |= self.journals.pending_diags[pending_before..]
-            .iter()
-            .any(|pending| {
-                matches!(
-                    pending,
-                    PendingDiag::Final(TirDiagnostic {
-                        error: TirTypeError::UnknownClassPatternField { .. },
-                        ..
-                    })
-                )
-            });
         if !any_pattern_error {
             for &arm in &report.unreachable {
                 self.report_error(unguarded_bodies[arm], TirTypeError::UnreachableArm);
@@ -422,7 +416,7 @@ impl<'db> InferenceContext<'db> {
         match &body.patterns[pat] {
             Pattern::Bind { subpat, .. } => self.pattern_informative_ty(body, (*subpat)?),
             Pattern::Class { class: path, .. } => {
-                let Some(PatternHead::Class(class)) = self.pattern_head(path) else {
+                let Some(DeclaredType::Class(class)) = self.pattern_head(path) else {
                     return None;
                 };
                 let name = layout::class_head(self.db, class);
@@ -752,35 +746,42 @@ impl<'db> InferenceContext<'db> {
 
     /// What a destructure's path names. A type parameter or scoped `type`
     /// binding at its head shadows every item, so it names none.
-    fn pattern_head(&self, path: &[Name]) -> Option<PatternHead<'db>> {
+    fn pattern_head(&self, path: &[Name]) -> Option<DeclaredType<'db>> {
         let head = self.lower.path_head(path);
         if self.scoped_type_param_heads(head, path) {
             return None;
         }
-        Some(match self.lower.resolve_type(head, path)? {
+        self.declared_type(&self.lower.resolve_type(head, path)?)
+    }
+
+    pub(super) fn declared_type(
+        &self,
+        definition: &ResolvedTypeDefinition<'db>,
+    ) -> Option<DeclaredType<'db>> {
+        Some(match *definition {
             ResolvedTypeDefinition::Source(definition) => match definition {
-                Definition::Class(class) => PatternHead::Class(DeclRef::Source(class)),
+                Definition::Class(class) => DeclaredType::Class(DeclRef::Source(class)),
                 Definition::Interface(interface) => {
-                    PatternHead::Interface(DeclRef::Source(interface))
+                    DeclaredType::Interface(DeclRef::Source(interface))
                 }
-                Definition::TypeAlias(alias) => PatternHead::Alias(DeclRef::Source(alias)),
-                Definition::Enum(enm) => PatternHead::Enum(DeclRef::Source(enm)),
+                Definition::TypeAlias(alias) => DeclaredType::Alias(DeclRef::Source(alias)),
+                Definition::Enum(enm) => DeclaredType::Enum(DeclRef::Source(enm)),
                 Definition::Function(_) | Definition::Let(_) => {
                     unreachable!("a type path names a type")
                 }
             },
             ResolvedTypeDefinition::Exported(exported) => match exported {
                 ExportedType::Class { qtn, .. } => {
-                    PatternHead::Class(DeclRef::External(mounted_class_loc(self.db, qtn)?))
+                    DeclaredType::Class(DeclRef::External(mounted_class_loc(self.db, qtn)?))
                 }
                 ExportedType::Interface { qtn, .. } => {
-                    PatternHead::Interface(DeclRef::External(mounted_interface_loc(self.db, qtn)?))
+                    DeclaredType::Interface(DeclRef::External(mounted_interface_loc(self.db, qtn)?))
                 }
                 ExportedType::TypeAlias { qtn, .. } => {
-                    PatternHead::Alias(DeclRef::External(mounted_alias_loc(self.db, qtn)?))
+                    DeclaredType::Alias(DeclRef::External(mounted_alias_loc(self.db, qtn)?))
                 }
                 ExportedType::Enum { qtn, .. } => {
-                    PatternHead::Enum(DeclRef::External(mounted_enum_loc(self.db, qtn)?))
+                    DeclaredType::Enum(DeclRef::External(mounted_enum_loc(self.db, qtn)?))
                 }
             },
         })
@@ -914,23 +915,23 @@ impl<'db> InferenceContext<'db> {
             return None;
         };
         Some(match definition {
-            PatternHead::Class(class) => {
+            DeclaredType::Class(class) => {
                 let name = layout::class_head(self.db, class);
                 let args = self.class_pattern_args(pat, class, &name, scrut);
                 let head = crate::lower::class_ty(self.lang(), name.clone(), args);
                 (name, head)
             }
-            PatternHead::Interface(interface) => {
+            DeclaredType::Interface(interface) => {
                 let name = layout::interface_head(self.db, interface);
                 let head = self.interface_pattern_head(pat, interface, &name, scrut);
                 (name, head)
             }
-            PatternHead::Alias(alias) => {
+            DeclaredType::Alias(alias) => {
                 let name = layout::alias_head(self.db, alias);
                 let head = self.aliased_head(pat, alias, &name)?;
                 (name, head)
             }
-            PatternHead::Enum(enm) => {
+            DeclaredType::Enum(enm) => {
                 let name = layout::enum_head(self.db, enm);
                 (name.clone(), Ty::intern(InferTy::Enum(name)))
             }
@@ -1474,23 +1475,25 @@ impl<'db> InferenceContext<'db> {
     /// lowering.
     fn class_head_fits(&self, path: &[Name], ty: &Ty) -> bool {
         let tested = match self.pattern_head(path) {
-            Some(PatternHead::Class(class)) => {
+            Some(DeclaredType::Class(class)) => {
                 let name = layout::class_head(self.db, class);
                 let params = layout::class_generic_params(self.db, class);
                 crate::lower::class_ty(self.lang(), name, vec![Ty::error(); params.len()])
             }
-            Some(PatternHead::Alias(alias)) => {
+            Some(DeclaredType::Alias(alias)) => {
                 let value = layout::alias_value(self.db, alias);
                 self.expand_alias_ty(&Ty::from_plain(&value))
             }
-            Some(PatternHead::Interface(interface)) => {
+            Some(DeclaredType::Interface(interface)) => {
                 let name = layout::interface_head(self.db, interface);
                 return matches!(ty.kind(), InferTy::Interface(..))
                     || crate::impls::interface_default_impl(self.db, &name).is_some()
                     || crate::impls::is_compare_interface(self.db, &name)
-                    || !crate::impls::impl_candidates(self.db, ty, &name, None).is_empty();
+                    || crate::impls::impl_candidates(self.db, [ty], &name, None)
+                        .next()
+                        .is_some();
             }
-            Some(PatternHead::Enum(_)) | None => return true,
+            Some(DeclaredType::Enum(_)) | None => return true,
         };
         match (tested.kind(), ty.kind()) {
             (InferTy::Class(tested, _), InferTy::Class(name, _)) => tested == name,
@@ -1625,14 +1628,8 @@ impl PatCtx for InferenceContext<'_> {
             InferTy::Interface(name, args, pins) => {
                 let target = InferInterface::new(name.clone(), args.clone(), pins.clone());
                 let field_ty = |field: &Name| {
-                    crate::method_resolution::member_on_interface(
-                        self.db,
-                        &self.facts,
-                        &target,
-                        ty,
-                        field,
-                    )
-                    .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
+                    crate::method_resolution::member_on_interface(self.db, &target, ty, field)
+                        .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
                 };
                 self.interface_field_names(name)
                     .into_iter()

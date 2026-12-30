@@ -1989,16 +1989,7 @@ fn member_docstring(
             method_docstring(&item_data::class_data(db, loc).methods)
         }
         (DefinitionKind::Method, Definition::Interface(loc)) => {
-            let interface = item_data::interface_data(db, loc);
-            method_docstring(&interface.methods)
-                .or_else(|| method_docstring(&interface.default_methods))
-                .or_else(|| {
-                    interface
-                        .required_methods
-                        .iter()
-                        .find(|method| method.name.as_str() == name)
-                        .and_then(|method| method.docstring.clone())
-                })
+            method_docstring(&item_data::interface_data(db, loc).methods)
         }
         _ => None,
     }
@@ -2029,13 +2020,11 @@ fn find_dependencies(
 
     match def {
         baml_compiler2_hir::contributions::Definition::Function(func_loc) => {
-            let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
+            let function = baml_compiler2_hir::item_data::function_data(db, func_loc);
             // Collect type names from params and return type.
-            for param in &sig.params {
-                collect_type_expr_deps(db, file, &param.ty, &mut deps, &mut seen);
-            }
-            if let Some(ret) = &sig.return_type {
-                collect_type_expr_deps(db, file, ret, &mut deps, &mut seen);
+            let params = function.params.iter().filter_map(|param| param.type_ref);
+            for id in params.chain(function.return_type) {
+                collect_type_ref_deps(db, file, &function.type_refs, id, &mut deps, &mut seen);
             }
         }
         baml_compiler2_hir::contributions::Definition::Class(class_loc) => {
@@ -2086,68 +2075,9 @@ fn find_dependencies(
     deps
 }
 
-/// Walk a `TypeExpr` and collect user-defined type names as `DepRefs`.
-fn collect_type_expr_deps(
-    db: &dyn baml_db::LocatedDb,
-    file: SourceFile,
-    te: &baml_compiler2_ast::TypeExpr,
-    deps: &mut Vec<DepRef>,
-    seen: &mut std::collections::HashSet<String>,
-) {
-    use baml_compiler2_ast::TypeExprKind;
-    match &te.kind {
-        TypeExprKind::Path {
-            path, generic_args, ..
-        } => {
-            if let Some(last) = path.last() {
-                let name_str = last.as_str().to_string();
-                if seen.insert(name_str.clone()) {
-                    // Try to resolve this name to find its definition.
-                    if let Some(dep) = resolve_dep(db, file, &name_str) {
-                        deps.push(dep);
-                    }
-                }
-            }
-            for ga in generic_args {
-                collect_type_expr_deps(db, file, ga, deps, seen);
-            }
-        }
-        TypeExprKind::Optional { inner, .. } | TypeExprKind::List { inner, .. } => {
-            collect_type_expr_deps(db, file, inner, deps, seen);
-        }
-        TypeExprKind::Map { key, value, .. } => {
-            collect_type_expr_deps(db, file, key, deps, seen);
-            collect_type_expr_deps(db, file, value, deps, seen);
-        }
-        TypeExprKind::Union { variants, .. } => {
-            for v in variants {
-                collect_type_expr_deps(db, file, v, deps, seen);
-            }
-        }
-        TypeExprKind::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for p in params {
-                collect_type_expr_deps(db, file, &p.ty, deps, seen);
-            }
-            collect_type_expr_deps(db, file, ret, deps, seen);
-            if let Some(throws) = throws {
-                collect_type_expr_deps(db, file, throws, deps, seen);
-            }
-        }
-        // Primitives and literals have no user-defined deps.
-        _ => {}
-    }
-}
-
-/// Span-free twin of [`collect_type_expr_deps`], walking a `TypeRefStore` arena
-/// (the firewall's item-data type-reference representation) instead of a spanned
-/// `ast::TypeExpr`. Behavior is identical: only the last path segment is treated
-/// as a candidate dependency name; associated-type projections and primitives
-/// contribute none.
+/// Walk a type reference and collect user-defined type names as `DepRefs`.
+/// Only the last path segment is treated as a candidate dependency name;
+/// associated-type projections and primitives contribute none.
 fn collect_type_ref_deps(
     db: &dyn baml_db::LocatedDb,
     file: SourceFile,
@@ -2200,7 +2130,7 @@ fn collect_type_ref_deps(
             }
         }
         // Primitives, literals, and associated-type projections have no
-        // user-defined deps (matching `collect_type_expr_deps`).
+        // user-defined deps.
         _ => {}
     }
 }

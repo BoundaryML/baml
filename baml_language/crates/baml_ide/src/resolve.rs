@@ -204,7 +204,7 @@ fn qualified_item_at<'db>(
     if chain.len() < 2 {
         return None;
     }
-    match baml_compiler2_hir::resolve::resolve_path_at(db, file, offset, &chain, None) {
+    match baml_compiler2_hir::resolve::resolve_path_at(db, file, offset, &chain) {
         ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
             Some(SymbolTarget::Item(DeclRef::Source(def)))
         }
@@ -281,7 +281,7 @@ fn member_position_at(
         let Some(owner_scope) = enclosing_body_scope(index, scope_id) else {
             continue;
         };
-        let Some(func_loc) = scope_body_owner(db, index, owner_scope) else {
+        let Some(func_loc) = scope_body_owner(index, owner_scope) else {
             continue;
         };
         if seen.contains(&func_loc) {
@@ -389,7 +389,6 @@ fn member_position_at(
                         file,
                         offset,
                         &segments[..=idx],
-                        None,
                     ) {
                         ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
                             Some(SymbolTarget::Item(DeclRef::Source(def)))
@@ -443,7 +442,7 @@ pub fn receiver_at_dot<'db>(
         let Some(owner_scope) = enclosing_body_scope(index, scope_id) else {
             continue;
         };
-        let Some(func_loc) = scope_body_owner(db, index, owner_scope) else {
+        let Some(func_loc) = scope_body_owner(index, owner_scope) else {
             continue;
         };
         if seen.contains(&func_loc) {
@@ -528,7 +527,7 @@ fn visit_bodies_at<'db>(
         let Some(owner_scope) = enclosing_body_scope(index, scope_id) else {
             continue;
         };
-        let Some(owner) = scope_body_owner(db, index, owner_scope) else {
+        let Some(owner) = scope_body_owner(index, owner_scope) else {
             continue;
         };
         if seen.contains(&owner) {
@@ -816,7 +815,7 @@ fn body_at<'db>(
     &'db baml_compiler2_hir_ty::infer::InferenceResult<'db>,
 )> {
     let owner_scope = enclosing_body_scope(index, scope_id)?;
-    let owner = scope_body_owner(db, index, owner_scope)?;
+    let owner = scope_body_owner(index, owner_scope)?;
     if seen.contains(&owner) {
         return None;
     }
@@ -837,7 +836,7 @@ fn local_at<'db>(
 ) -> Option<SymbolTarget<'db>> {
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     for scope_id in scope_candidates_at(db, file, index, offset) {
-        if let Some(target) = local_in_scope(db, index, scope_id, offset, name) {
+        if let Some(target) = local_in_scope(index, scope_id, offset, name) {
             return Some(target);
         }
     }
@@ -846,7 +845,6 @@ fn local_at<'db>(
 
 /// [`local_at`] against one candidate scope.
 fn local_in_scope<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
     index: &FileSemanticIndex<'db>,
     scope_id: FileScopeId,
     offset: TextSize,
@@ -875,7 +873,7 @@ fn local_in_scope<'db>(
     let binding = declaration.or_else(|| index.visible_binding_at(scope_id, offset, name))?;
 
     let owner_scope = enclosing_body_scope(index, scope_id)?;
-    let owner = scope_body_owner(db, index, owner_scope)?;
+    let owner = scope_body_owner(index, owner_scope)?;
     // A tag argument is a constant: the only local it can spell belongs to a
     // lambda the checker rejects.
     if owner.is_tags() {
@@ -941,12 +939,11 @@ pub(crate) fn enclosing_body_scope(
 /// a function, a global variable, or the arguments of an item's `@` tags. The
 /// recorded item↔scope link, not a span match.
 pub(crate) fn scope_body_owner<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
     index: &FileSemanticIndex<'db>,
     owner_scope: FileScopeId,
 ) -> Option<baml_compiler2_hir::body::BodyOwnerId<'db>> {
     use baml_compiler2_hir::body::BodyOwnerId;
-    match item_data::scope_owner(db, index.scope_ids[owner_scope.index() as usize])? {
+    match index.scopes[owner_scope.index() as usize].owner? {
         item_data::ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
         item_data::ScopeOwner::Let(binding) => Some(BodyOwnerId::Let(binding)),
         item_data::ScopeOwner::FunctionTags(function) => Some(BodyOwnerId::FunctionTags(function)),
@@ -988,7 +985,7 @@ fn member_at<'db>(
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(offset, None);
     let owner_scope = enclosing_body_scope(index, scope_id)?;
-    let owner = scope_body_owner(db, index, owner_scope)?;
+    let owner = scope_body_owner(index, owner_scope)?;
 
     let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
     let body = baml_compiler2_hir::body::body(db, owner);
@@ -1259,8 +1256,8 @@ fn operator_target_at(
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(offset, None);
     let func_scope = enclosing_function_scope(index, scope_id)?;
-    let func_owner = index.scope_ids[func_scope.index() as usize];
-    let item_data::ScopeOwner::Function(func_loc) = item_data::scope_owner(db, func_owner)? else {
+    let owner = index.scopes[func_scope.index() as usize].owner?;
+    let item_data::ScopeOwner::Function(func_loc) = owner else {
         return None;
     };
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
@@ -1329,7 +1326,10 @@ fn operator_target_at(
     }
 
     let (_, dispatch, lhs, rhs) = claim?;
-    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, func_owner)?;
+    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(
+        db,
+        index.scope_ids[func_scope.index() as usize],
+    )?;
     if dispatch == ops::INDEX_DISPATCH
         && tuple_slots(db, inference.type_of_expr.get(&lhs)?).is_some()
     {

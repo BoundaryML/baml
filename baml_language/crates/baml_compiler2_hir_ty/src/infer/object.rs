@@ -39,7 +39,7 @@ impl<'db> InferenceContext<'db> {
             self.check_type_arg_count(object, class_name.name(), generic_params.len());
             self.instantiation_args(object, &generic_params, None)
         });
-        self.register_constructed_class_bounds(class, &instantiation, object);
+        self.register_class_bounds(class, &instantiation, object);
 
         let field_types = class_fields(db, class);
         let declared = |name: &Name| {
@@ -204,33 +204,6 @@ impl<'db> InferenceContext<'db> {
         };
         self.report_error(expr, refusal);
         None
-    }
-
-    /// One Implements obligation per declared bound of the constructed class's
-    /// generic frame.
-    fn register_constructed_class_bounds(
-        &mut self,
-        class: ClassRef<'db>,
-        instantiation: &[Ty],
-        at: ExprId,
-    ) {
-        let row = match class {
-            DeclRef::Source(class) => {
-                return self.register_class_bounds(class, instantiation, at);
-            }
-            DeclRef::External(class) => extern_class_row(self.db, class),
-        };
-        for (arg, bounds) in instantiation.iter().zip(row.generic_param_bounds) {
-            for bound in bounds {
-                let bound = InferInterface::from_constraint(bound);
-                self.register_obligation(obligations::Obligation::implements(
-                    arg.clone(),
-                    substitute_interface_params(&bound, instantiation),
-                    at,
-                    obligations::GoalPurpose::Bound,
-                ));
-            }
-        }
     }
 
     /// Reports the fields an object without a spread leaves out: each omitted

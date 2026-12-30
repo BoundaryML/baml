@@ -91,7 +91,7 @@ use crate::{
     },
     extern_loc::{
         ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_row,
-        extern_function_row, extern_interface_method, mounted_class_loc,
+        extern_function_row, mounted_class_loc,
     },
     facts::Facts,
     infer::unify::InferenceTable,
@@ -107,10 +107,9 @@ use crate::{
 /// value position.
 #[derive(Clone, Copy)]
 enum OwnArgs {
-    Call(ExprId),
-    /// A call whose first `usize` explicit type arguments were already
-    /// consumed by a generic class-alias qualifier (e.g. `Box<int>.new(1)`).
-    CallSkip(ExprId, usize),
+    /// A call, whose first `usize` explicit type arguments a generic
+    /// class-alias qualifier has consumed (e.g. `Box<int>.new(1)`).
+    Call(ExprId, usize),
     Fresh,
 }
 
@@ -119,15 +118,14 @@ impl OwnArgs {
     /// `consumed` written type arguments.
     fn with_consumed(self, consumed: usize) -> OwnArgs {
         match self {
-            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => OwnArgs::CallSkip(call, consumed),
+            OwnArgs::Call(call, _) => OwnArgs::Call(call, consumed),
             OwnArgs::Fresh => OwnArgs::Fresh,
         }
     }
 
     fn call_with_skip(self) -> Option<(ExprId, usize)> {
         match self {
-            OwnArgs::Call(call) => Some((call, 0)),
-            OwnArgs::CallSkip(call, skip) => Some((call, skip)),
+            OwnArgs::Call(call, skip) => Some((call, skip)),
             OwnArgs::Fresh => None,
         }
     }
@@ -138,7 +136,6 @@ impl OwnArgs {
 struct DeferredAnnotationWf {
     type_ref: BodyTypeRefId,
     ty: Ty,
-    scoped_bounds: Vec<(baml_type::ParamTy, Vec<baml_type::Interface>)>,
     /// What lowering the annotation reported, so the deferred check does not
     /// report it again (`crate::lower::unreported_bound_errors`).
     reported: Vec<crate::lower::LoweringDiag>,
@@ -596,18 +593,6 @@ fn infer_parameter_defaults<'db>(
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
 }
 
-/// What `function`'s parameter defaults throw, when it has any.
-pub(crate) fn parameter_defaults_throws<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Option<&'db baml_type::Ty> {
-    baml_compiler2_hir::signature::function_parameter_defaults(db, function)
-        .params
-        .iter()
-        .any(Option::is_some)
-        .then(|| &infer_parameter_defaults(db, function).throws)
-}
-
 /// A class's typed-tag arguments, inferred as a body of their own.
 #[salsa::tracked(returns(ref))]
 fn infer_class_tags<'db>(
@@ -871,6 +856,18 @@ fn infer_body_impl<'db>(
         }
     };
     let mut ctx = InferenceContext::new(db, owner, lower, param_tys, return_ty, clause);
+    // A parameter default runs in the callee, so what it throws the function
+    // throws. Its own run has already judged it against the clause.
+    if let BodyOwnerId::Function(function) = owner
+        && let Some(root) = expr_body.and_then(|body| body.root_expr)
+        && baml_compiler2_hir::signature::function_parameter_defaults(db, function)
+            .params
+            .iter()
+            .any(Option::is_some)
+    {
+        let throws = Ty::from_plain(&infer_parameter_defaults(db, function).throws);
+        ctx.throws_channels[0].contributions.push((root, throws));
+    }
     let roots: Vec<(ExprId, Option<Ty>)> = match owner {
         BodyOwnerId::Function(function)
             if baml_compiler2_hir::item_data::function_data(db, function)
@@ -951,12 +948,8 @@ fn body_self_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Option<baml_type::Ty> {
-    use baml_compiler2_hir::item_data::{MethodOwner, method_interface_target, method_owner};
+    use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
     if let Some(MethodOwner::Class(_)) = method_owner(db, function) {
-        debug_assert!(
-            method_interface_target(db, function).is_none(),
-            "interface targets are recorded on impl-block methods, which are Impl-owned",
-        );
         return None;
     }
     crate::lower::owner_self_ty(db, function)
@@ -1219,7 +1212,7 @@ struct InferenceContext<'db> {
     silent_probe_depth: u32,
     /// Hole-carrying body annotations whose generic-argument bounds could not
     /// be judged at lowering time: re-checked at `finish` once inference solves
-    /// their holes, with the lexical `let type` bounds active at the site.
+    /// their holes.
     deferred_annotation_wf: Vec<DeferredAnnotationWf>,
     /// Per-body memoization of ground canonical forms. Inference-bearing types
     /// bypass it because their meaning changes as the table solves variables.
@@ -1280,9 +1273,6 @@ struct InferenceContext<'db> {
     /// overlap oracle's alias map enumerates its package plus the
     /// dependency closure).
     owner_file: baml_base::SourceFile,
-    /// The enclosing scope's PLAIN bound env for the written-type
-    /// well-formedness judgment on body annotations, built on first use.
-    wf_scope_env: std::cell::OnceCell<FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>>,
     /// A binding's runtime operand can be reached by more than one inference
     /// road (for example the claim and body passes over a catch arm). Its
     /// expression effects and diagnostics must still be inferred once.
@@ -1351,7 +1341,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            wf_scope_env: std::cell::OnceCell::new(),
             validated_runtime_operands: FxHashSet::default(),
             result: WorkingResult::default(),
         }
@@ -1678,7 +1667,7 @@ fn external_target_path(
 }
 
 /// The union of finalized (plain) members, flat and without repeats.
-pub(crate) fn plain_union(members: impl IntoIterator<Item = baml_type::Ty>) -> baml_type::Ty {
+fn plain_union(members: impl IntoIterator<Item = baml_type::Ty>) -> baml_type::Ty {
     baml_type::flat_union(
         members,
         |ty| match ty {

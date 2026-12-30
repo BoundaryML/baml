@@ -186,10 +186,10 @@ pub fn source_mounted_impl_conflict(
     source: &ImplHeader,
     mounted: &crate::package_interface::ExportedImpl,
 ) -> Overlap {
-    let mounted = crate::impls::exported_impl_facts(mounted);
     if source.interface.name != mounted.interface.name {
         return Overlap::No;
     }
+    let mounted = crate::impls::exported_impl_facts(mounted);
     impls_overlap(db, source_package, source, &mounted)
 }
 

@@ -592,12 +592,26 @@ impl<'db> InferenceContext<'db> {
         } else {
             // A (closed) union finds none: no impl subject is a union.
             let head = crate::impls::ImplForHead::of(goal);
-            let candidates =
-                crate::impls::impl_candidates(self.db, goal, &interface.name, head.as_ref());
-            self.confirm_unique(&candidates, |this, &(block, facts)| {
-                this.confirm_impl(goal, interface, block, facts)
-            })
-            .map(|((_, facts), instantiation)| Some((*facts, instantiation)))
+            let (db, viewer, name) = (self.db, self.viewer(), &interface.name);
+            let mut confirm_one = |candidates: Vec<(
+                crate::extern_loc::ImplRef<'db>,
+                &'db crate::impls::ImplHeader,
+            )>| {
+                self.confirm_unique(&candidates, |this, &(block, facts)| {
+                    this.confirm_impl(goal, interface, block, facts)
+                })
+                .map(|((_, facts), instantiation)| Some((*facts, instantiation)))
+            };
+            let near = crate::impls::impl_candidates(db, [goal], name, head.as_ref());
+            match confirm_one(near.collect()) {
+                // The package may be one that only an argument still to be
+                // inferred names. A goal the nearer packages answer does not
+                // become ambiguous by what the others hold.
+                Err(Unselected::NoCandidate) => confirm_one(
+                    crate::impls::visible_impls(db, viewer, Some(name), head.as_ref()).collect(),
+                ),
+                selected => selected,
+            }
         };
         if !matches!(selected, Err(Unselected::NoCandidate)) {
             return selected;
@@ -876,9 +890,9 @@ impl<'db> InferenceContext<'db> {
     /// CONFIRMATION (rustc's shape): instantiate the impl header with FRESH
     /// inference variables for its params and unify the goal against it - the
     /// for-target, each interface arg, then every requested pin against the
-    /// impl's binding-else-default. Returns the param instantiation on
-    /// success; any failed unification (or a pin the impl can neither bind
-    /// nor default) rejects the candidate, and the caller's probe discards
+    /// impl's associated type. Returns the param instantiation on
+    /// success; any failed unification (or a pin the impl neither binds
+    /// nor defaults) rejects the candidate, and the caller's probe discards
     /// the partial bindings.
     fn confirm_impl(
         &mut self,
@@ -904,15 +918,9 @@ impl<'db> InferenceContext<'db> {
             self.table.unify(&requested, &pattern).ok()?;
         }
         for (name, requested) in &interface.associated_types {
-            let supplied = crate::impls::associated_type(self.db, block, name)
-                .map(|ty| ty.as_ty().substitute_bindings(&instantiation))
-                .or_else(|| {
-                    let implemented = facts
-                        .interface
-                        .as_reference()
-                        .substitute_bindings(&instantiation);
-                    crate::impls::realized_assoc_default(self.db, &implemented, goal, name)
-                })?;
+            let supplied = crate::impls::associated_type(self.db, block, name)?
+                .as_ty()
+                .substitute_bindings(&instantiation);
             if !self.unify_normalized(requested, &supplied) {
                 return None;
             }
@@ -973,7 +981,7 @@ impl<'db> InferenceContext<'db> {
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
         let head = crate::impls::ImplForHead::of(receiver);
         let mut candidates: Vec<_> =
-            crate::impls::visible_impls(self.db, self.viewer(), head.as_ref())
+            crate::impls::visible_impls(self.db, self.viewer(), None, head.as_ref())
                 .filter(|(_, facts)| {
                     crate::impls::provides_concrete_members(lang, &facts.interface.name)
                         && !crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
@@ -985,26 +993,12 @@ impl<'db> InferenceContext<'db> {
             self.rollback_probe(probe);
             applies
         });
-        // An interface shadows the members of those it requires.
-        let shadowed = |interface: &InferInterface| {
-            candidates.iter().any(|(_, facts)| {
-                facts.interface.name != interface.name
-                    && crate::impls::interface_requires(
-                        self.db,
-                        facts.interface.as_reference(),
-                        interface,
-                        receiver,
-                    )
-            })
-        };
-        let visible: Vec<_> = candidates
-            .iter()
-            .filter(|(_, facts)| !shadowed(facts.interface.as_reference()))
-            .copied()
-            .collect();
+        crate::impls::retain_unshadowed(self.db, &mut candidates, receiver, |(_, facts)| {
+            facts.interface.as_reference().clone()
+        });
         // A default colliding with the confirmed impl undoes it.
         let probe = self.probe();
-        let explicit = self.confirm_unique(&visible, |this, &(block, facts)| {
+        let explicit = self.confirm_unique(&candidates, |this, &(block, facts)| {
             this.probe_candidate(receiver, name, block, facts)
         });
         // Check directly visible `default implements` interfaces alongside
@@ -1032,11 +1026,7 @@ impl<'db> InferenceContext<'db> {
                 })
                 .filter_map(|interface| {
                     crate::method_resolution::member_on_interface(
-                        self.db,
-                        &self.facts,
-                        &interface,
-                        receiver,
-                        name,
+                        self.db, &interface, receiver, name,
                     )
                     .map(|member| (interface, member))
                 })
@@ -1121,13 +1111,8 @@ impl<'db> InferenceContext<'db> {
                 .collect(),
             pins.into_boxed_slice(),
         );
-        let member = crate::method_resolution::member_on_interface(
-            self.db,
-            &self.facts,
-            &implemented,
-            receiver,
-            name,
-        )?;
+        let member =
+            crate::method_resolution::member_on_interface(self.db, &implemented, receiver, name)?;
         Some((member, instantiation))
     }
 
@@ -1185,17 +1170,8 @@ fn carried_types(interface: &InferInterface) -> impl Iterator<Item = &Ty> {
 /// carries an unsolved `InferVar`. Candidate selection defers such goals so
 /// the projection's base solves before confirming cross-parameter bounds.
 fn ty_has_open_projection(ty: &Ty) -> bool {
-    if !ty.has_projection() || !ty.has_infer() {
-        return false;
-    }
-    if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
-        return true;
-    }
-    let mut found = false;
-    baml_type::interned::for_each_child(ty.kind(), |child| {
-        if !found && ty_has_open_projection(child) {
-            found = true;
-        }
-    });
-    found
+    ty.has_projection()
+        && ty.has_infer()
+        && (matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. })
+            || super::any_child(ty, ty_has_open_projection))
 }

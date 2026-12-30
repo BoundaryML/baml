@@ -318,7 +318,7 @@ fn index_path_tail(
         }
         // 4. Package/type-rooted: resolve the prefix so a namespace prefix stays
         //    a namespace while a type segment is classified as one.
-        let resolved = resolve_path_at(db, file, span.start(), &segments[0..=k], None);
+        let resolved = resolve_path_at(db, file, span.start(), &segments[0..=k]);
         match classify::classify_resolved(&resolved) {
             Some(class) => record(index, span, class),
             // A namespace ONLY if the prefix actually resolves as one — never

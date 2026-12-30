@@ -198,10 +198,8 @@ pub struct FileSemanticIndex<'db> {
     /// arena-safe expression key for binary-search lookup.
     pub path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
 
-    /// Lambda expression -> the `Lambda` scope it opened, sorted by the
-    /// arena-safe expression key - the SPAN-FREE join (the
-    /// `lambda_scope_for*` span matches tie consumers to source maps;
-    /// type inference must not depend on spans).
+    /// Lambda or tagged-template expression -> the `Lambda` scope it opened,
+    /// sorted by the arena-safe expression key.
     pub lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 }
 
@@ -213,26 +211,6 @@ pub struct FileSemanticIndex<'db> {
 unsafe impl salsa::SalsaValue for FileSemanticIndex<'_> {}
 
 impl FileSemanticIndex<'_> {
-    /// Find the `Lambda` scope whose range exactly matches `span`.
-    pub fn lambda_scope_for(&self, span: TextRange) -> Option<FileScopeId> {
-        self.lambda_scope_for_within(FileScopeId::ROOT, span)
-    }
-
-    /// Find a `Lambda` scope with `span` among the descendants of `owner_scope`.
-    pub fn lambda_scope_for_within(
-        &self,
-        owner_scope: FileScopeId,
-        span: TextRange,
-    ) -> Option<FileScopeId> {
-        let descendants = &self.scopes.get(owner_scope.index() as usize)?.descendants;
-        (descendants.start.index()..descendants.end.index())
-            .map(FileScopeId::new)
-            .find(|id| {
-                let scope = &self.scopes[id.index() as usize];
-                scope.kind == ScopeKind::Lambda && scope.range == span
-            })
-    }
-
     /// Find the innermost scope containing `offset`, its end included.
     ///
     /// When `name` is `Some` and a scope of that name contains `offset`, only
@@ -263,7 +241,7 @@ impl FileSemanticIndex<'_> {
         lookup(&self.expr_scopes, key)
     }
 
-    /// The `Lambda` scope a lambda expression opened (span-free).
+    /// The `Lambda` scope a lambda or tagged-template expression opened.
     pub fn lambda_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
         lookup(&self.lambda_scopes, key)
     }

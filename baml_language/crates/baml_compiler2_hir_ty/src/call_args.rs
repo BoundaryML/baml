@@ -9,6 +9,8 @@ use baml_base::Name;
 use baml_compiler2_ast::{CallArg, ExprId};
 use baml_type::FunctionParamMode;
 
+use crate::diagnostics::TirTypeError;
+
 /// Minimal callee parameter description needed to match written call arguments.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallParamSpec<'a> {
@@ -33,6 +35,33 @@ pub(crate) enum CallArgIssue {
     PositionalDefaultedArg { expr: ExprId, name: Name },
     /// A named argument did not match any parameter name on the callee.
     UnknownNamedArg { expr: ExprId, name: Name },
+}
+
+impl CallArgIssue {
+    /// The error to report, and the argument it is about when it is about one.
+    pub(crate) fn into_error(self) -> (Option<ExprId>, TirTypeError) {
+        match self {
+            Self::ArgCountMismatch { expected, got } => {
+                (None, TirTypeError::ArgumentCountMismatch { expected, got })
+            }
+            Self::MissingNamedArg { name } => {
+                (None, TirTypeError::MissingRequiredArgument { name })
+            }
+            Self::DuplicateNamedArg { expr, name } => {
+                (Some(expr), TirTypeError::DuplicateNamedArgument { name })
+            }
+            Self::PositionalAfterNamed { expr } => {
+                (Some(expr), TirTypeError::PositionalArgumentAfterNamed)
+            }
+            Self::PositionalDefaultedArg { expr, name } => (
+                Some(expr),
+                TirTypeError::DefaultedParamPassedPositionally { name },
+            ),
+            Self::UnknownNamedArg { expr, name } => {
+                (Some(expr), TirTypeError::UnknownNamedArgument { name })
+            }
+        }
+    }
 }
 
 /// Result of matching a slice of written [`CallArg`]s against callee parameters.

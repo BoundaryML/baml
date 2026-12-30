@@ -22,34 +22,24 @@ impl<'db> InferenceContext<'db> {
     /// two writers keyed by the same call id - type args at the
     /// instantiation site, bindings in `check_call_args` - the r-a shape
     /// of separate tables written where each decision is made, co-located
-    /// in one struct.
+    /// in one struct. A type alias qualifier has consumed the call's first
+    /// `skip` written arguments.
     pub(super) fn write_call_type_args(
         &mut self,
         call: ExprId,
         type_args: &[Ty],
         own_offset: usize,
-    ) -> Vec<Ty> {
-        self.write_call_type_args_with_skip(call, type_args, own_offset, 0)
-    }
-
-    pub(super) fn write_call_type_args_with_skip(
-        &mut self,
-        call: ExprId,
-        type_args: &[Ty],
-        own_offset: usize,
         skip: usize,
-    ) -> Vec<Ty> {
+    ) {
         let explicit = self
             .type_refs
             .expr_type_args
             .get(&call)
             .is_some_and(|args| args.len() > skip);
-        let type_args = type_args.to_vec();
         let plan = self.result.call_plans.entry(call).or_default();
-        plan.type_args.clone_from(&type_args);
+        plan.type_args = type_args.to_vec();
         plan.own_offset = own_offset;
         plan.explicit = explicit;
-        type_args
     }
 
     /// Walks the MEMBER segments of a value-rooted path (everything after
@@ -367,35 +357,18 @@ impl<'db> InferenceContext<'db> {
         if self.table.unsolved_policy(var) != Some(unify::VarPolicy::Value) {
             return false;
         }
-        let ground = |this: &mut Self, bounds: &[unify::Bound]| -> Option<Vec<Ty>> {
-            bounds
-                .iter()
-                .map(|bound| this.table.resolve_completely(&bound.ty))
-                .map(|ty| (!ty.has_infer() && !ty.has_error()).then_some(ty))
-                .collect()
-        };
-        let Some(lowers) = ground(self, &bounds.lowers) else {
+        let (ground, open) = self.split_bounds(bounds);
+        if open.iter().next().is_some() || ground.iter().any(|bound| bound.ty.has_error()) {
             return false;
-        };
-        let Some(uppers) = ground(self, &bounds.uppers) else {
-            return false;
-        };
-        let uppers: Vec<Ty> = uppers
-            .into_iter()
-            .filter(|upper| !matches!(upper.kind(), InferTy::Unknown))
-            .collect();
+        }
+        let (lowers, uppers) = (
+            super::solve::bound_tys(&ground.lowers),
+            super::solve::bound_tys(&ground.uppers),
+        );
         if lowers.len() < 2 || uppers.is_empty() || self.lowers_join(&lowers, &[]).is_some() {
             return false;
         }
-        let Some(minimum) = uppers
-            .iter()
-            .find(|candidate| {
-                uppers
-                    .iter()
-                    .all(|upper| self.cached_subtype(candidate, upper))
-            })
-            .cloned()
-        else {
+        let Some(minimum) = self.minimum_upper(&uppers) else {
             return false;
         };
         if !lowers
@@ -790,12 +763,6 @@ impl<'db> InferenceContext<'db> {
             && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {
-            let mut contributions = std::mem::take(&mut self.throws_channels[0].contributions);
-            if let Some(function) = self.owner_function()
-                && let Some(defaults) = parameter_defaults_throws(self.db, function)
-            {
-                contributions.push((root, Ty::from_plain(defaults)));
-            }
             self.throws_contracts.push(ThrowsContract {
                 declared,
                 aliases: self
@@ -803,7 +770,7 @@ impl<'db> InferenceContext<'db> {
                     .map_or_else(Default::default, |function| {
                         crate::lower::declared_throws_aliases(self.db, function).clone()
                     }),
-                contributions,
+                contributions: std::mem::take(&mut self.throws_channels[0].contributions),
                 at: root,
             });
         }
@@ -950,7 +917,8 @@ impl<'db> InferenceContext<'db> {
                 missing,
             } => TirDiagnostic::error(
                 expr,
-                TirTypeError::NonExhaustiveMatch {
+                TirTypeError::NonExhaustive {
+                    keyword: "match",
                     scrutinee_type: self.plain_finalized(&scrutinee),
                     missing_cases: missing,
                 },

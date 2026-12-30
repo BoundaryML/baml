@@ -610,20 +610,33 @@ fn editing_a_function_body_preserves_its_signature_data() {
     assert_eq!(before.params.len(), 2);
 }
 
-/// A downstream consumer that reads spans out of the memoized signature, the
+/// A downstream consumer that reads spans out of the memoized source map, the
 /// way a signature-lowering pass anchors its diagnostics.
 #[salsa::tracked(returns(clone))]
 fn signature_param_type_spans<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Vec<text_size::TextRange> {
-    baml_compiler2_hir::signature::function_signature(db, function).params[0]
-        .ty
-        .spans()
+    use baml_compiler2_hir::{
+        item_data::{function_data, function_source_map},
+        type_ref::TypeRefKind,
+    };
+
+    let data = function_data(db, function);
+    let source_map = function_source_map(db, function);
+    let mut spans = Vec::new();
+    let mut pending = vec![data.params[0].type_ref.expect("written type")];
+    while let Some(id) = pending.pop() {
+        spans.push(source_map.type_refs.span(id));
+        if let TypeRefKind::Map { key, value } = &data.type_refs[id].kind {
+            pending.extend([*value, *key]);
+        }
+    }
+    spans
 }
 
-/// A signature's written types carry the nested spans that diagnostics anchor
-/// on. An edit that only moves them must not let the signature cut off, or a
+/// A signature's source map carries the nested spans that diagnostics anchor
+/// on. An edit that only moves them must not let the source map cut off, or a
 /// consumer reading those spans is never re-run and keeps the old positions.
 #[test]
 fn moving_a_function_refreshes_its_signature_type_spans() {
@@ -746,7 +759,7 @@ fn function_scope_survives_a_whitespace_edit() {
     );
 }
 
-/// `scope_owner` is the inverse and must round-trip.
+/// `Scope::owner` is the inverse and must round-trip.
 #[test]
 fn scope_owner_round_trips() {
     let mut test_db = IncrementalTestDb::new();
@@ -760,7 +773,9 @@ fn scope_owner_round_trips() {
     let scope = baml_compiler2_hir::item_data::function_scope(db, loc).expect("scope");
 
     assert_eq!(
-        baml_compiler2_hir::item_data::scope_owner(db, scope),
+        baml_compiler2_hir::file_semantic_index(db, file).scopes
+            [scope.file_scope_id(db).index() as usize]
+            .owner,
         Some(baml_compiler2_hir::item_data::ScopeOwner::Function(loc)),
     );
 }

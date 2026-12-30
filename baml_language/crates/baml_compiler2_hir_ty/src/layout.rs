@@ -146,7 +146,7 @@ pub fn interface_head<'db>(
 }
 
 /// The interface a constraint written in `file` names.
-fn written_interface_head(
+pub(crate) fn written_interface_head(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
     type_refs: &TypeRefStore,
@@ -654,7 +654,7 @@ fn declared_method_names<'db>(
 /// The names of the interface's own fields in declaration order. Names only:
 /// a source interface answers from its item data, so a caller does not
 /// depend on the fields' types ([`interface_field_ty`] lowers them).
-fn declared_field_names<'db>(
+pub(crate) fn declared_field_names<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
 ) -> impl Iterator<Item = &'db Name> {
@@ -674,22 +674,34 @@ fn declared_field_names<'db>(
     }
 }
 
+/// The names of the associated types `interface`'s own declaration has.
+fn declared_assoc_names<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> impl Iterator<Item = &'db Name> {
+    match interface {
+        DeclRef::Source(interface) => Lane::Source(
+            item_data::interface_data(db, interface)
+                .associated_types
+                .iter()
+                .map(|assoc| &assoc.name),
+        ),
+        DeclRef::External(interface) => Lane::Served(
+            extern_interface_row(db, interface)
+                .associated_types
+                .iter()
+                .map(|assoc| &assoc.name),
+        ),
+    }
+}
+
 /// Whether `interface`'s own declaration has an associated type `member`.
 pub fn interface_has_assoc<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
     member: &Name,
 ) -> bool {
-    match interface {
-        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
-            .associated_types
-            .iter()
-            .any(|assoc| assoc.name == *member),
-        DeclRef::External(interface) => extern_interface_row(db, interface)
-            .associated_types
-            .iter()
-            .any(|assoc| assoc.name == *member),
-    }
+    declared_assoc_names(db, interface).any(|name| name == member)
 }
 
 /// The associated types `interface`'s own declaration has.
@@ -697,18 +709,7 @@ pub(crate) fn interface_assoc_names<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
 ) -> Vec<Name> {
-    match interface {
-        DeclRef::Source(interface) => baml_compiler2_hir::item_data::interface_data(db, interface)
-            .associated_types
-            .iter()
-            .map(|assoc| assoc.name.clone())
-            .collect(),
-        DeclRef::External(interface) => extern_interface_row(db, interface)
-            .associated_types
-            .iter()
-            .map(|assoc| assoc.name.clone())
-            .collect(),
-    }
+    declared_assoc_names(db, interface).cloned().collect()
 }
 
 /// The default `interface` declares for its associated type `member`, over the

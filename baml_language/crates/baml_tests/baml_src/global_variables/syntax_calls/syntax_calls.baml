@@ -85,6 +85,36 @@ class Tag {
     }
 }
 
+// Have neither method of their own, so both go field by field.
+class Wrap<T> {
+    held: T,
+}
+
+class Adopts {
+    held: Tag,
+
+    implements baml.ToString {}
+}
+
+// Printed by its own method alone, so what `Quiet` reads is no cycle.
+class Shown {
+    quiet: Quiet,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            "shown"
+        }
+    }
+}
+
+class Quiet {
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            SHOWN_TEXT
+        }
+    }
+}
+
 // `x == null` calls no method, so this one reading `ABSENT` is no cycle.
 class Unasked {
     implements baml.ops.Equals {
@@ -185,6 +215,10 @@ const TUPLE_COMPARED: bool = (Money { n: 1 }, 1) > (Money { n: 5 }, 1);
 const TUPLE_EQUAL: bool = (Tag {}, 1) == (Tag {}, 1);
 const LIST_EQUAL: bool = [Tag {}] == [Tag {}];
 const LIST_TEXT: string = `${[Tag {}]}`;
+const FIELD_EQUAL: bool = Wrap { held: Tag {} } == Wrap { held: Tag {} };
+const FIELD_TEXT: string = `${Wrap { held: Tag {} }}`;
+const ADOPTED_TEXT: string = `${Adopts { held: Tag {} }}`;
+const SHOWN_TEXT: string = `${Shown { quiet: Quiet {} }}`;
 const ABSENT: bool = is_absent(null);
 const CALLED: int = (() -> int { Money { n: 3 } + Money { n: 4 } })();
 
@@ -211,6 +245,10 @@ testset "globals read by methods that syntax calls" {
         assert.is_true(TUPLE_EQUAL);
         assert.is_true(LIST_EQUAL);
         assert.equal(LIST_TEXT, "[MONEY]");
+        assert.is_true(FIELD_EQUAL);
+        assert.equal(FIELD_TEXT, "Wrap { held: MONEY }");
+        assert.equal(ADOPTED_TEXT, "Adopts { held: MONEY }");
+        assert.equal(SHOWN_TEXT, "shown");
         assert.is_true(ABSENT);
         assert.equal(CALLED, 107)
     }

@@ -7,7 +7,7 @@
 use baml_compiler2_ast::{AstSourceMap, Expr, ExprBody, ExprId};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    item_data::{ScopeOwner, scope_owner},
+    item_data::ScopeOwner,
     scope::{ScopeId, ScopeKind},
 };
 
@@ -42,7 +42,7 @@ pub fn owner_for_scope<'db>(
                 ScopeKind::Function | ScopeKind::Let
             )
         })?;
-    match scope_owner(db, index.scope_ids[owner_scope.index() as usize])? {
+    match index.scopes[owner_scope.index() as usize].owner? {
         ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
         ScopeOwner::Let(let_binding) => Some(BodyOwnerId::Let(let_binding)),
         _ => None,

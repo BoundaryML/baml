@@ -61,12 +61,21 @@ impl<'db> InferenceContext<'db> {
     /// ADT well-formedness obligations.
     pub(super) fn register_class_bounds(
         &mut self,
-        class: baml_compiler2_hir::loc::ClassLoc<'db>,
+        class: super::ClassRef<'db>,
         instantiation: &[Ty],
         at: ExprId,
     ) {
-        let bounds = crate::lower::class_generic_bounds(self.db, class);
-        self.register_param_bounds(&bounds, instantiation, at);
+        match class {
+            super::DeclRef::Source(class) => {
+                let bounds = crate::lower::class_generic_bounds(self.db, class);
+                self.register_param_bounds(&bounds, instantiation, at);
+            }
+            super::DeclRef::External(class) => {
+                let row = super::extern_class_row(self.db, class);
+                let frame = row.generic_params.iter().zip(row.generic_param_bounds);
+                self.register_frame_bounds(frame, 0, instantiation, at, None);
+            }
+        }
     }
 
     /// The bounds of a frame whose every parameter is the user's own type
@@ -119,31 +128,21 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// [`Self::instantiation_args_at`] at the ordinary type position.
+    /// [`Self::instantiation_args_at_offset`] at the ordinary type position,
+    /// with every written argument the item's own.
     pub(super) fn instantiation_args(
         &mut self,
         site: ExprId,
         generic_params: &[baml_type::ParamTy],
         callee: Option<&baml_type::Name>,
     ) -> Vec<Ty> {
-        self.instantiation_args_at(
+        self.instantiation_args_at_offset(
             site,
+            0,
             generic_params,
             callee,
             crate::lower::TypePosition::Existential,
         )
-    }
-
-    /// [`Self::instantiation_args_at_offset`] with every written argument the
-    /// item's own.
-    pub(super) fn instantiation_args_at(
-        &mut self,
-        site: ExprId,
-        generic_params: &[baml_type::ParamTy],
-        callee: Option<&baml_type::Name>,
-        position: crate::lower::TypePosition,
-    ) -> Vec<Ty> {
-        self.instantiation_args_at_offset(site, 0, generic_params, callee, position)
     }
 
     /// The instantiation vector for a generic item at a use site: the type
@@ -300,7 +299,7 @@ impl<'db> InferenceContext<'db> {
 
     /// [`Self::fresh_generic_arg`] for a slot the program must determine:
     /// the variable is registered with its site, and one still unsolved at
-    /// finalize reports E0002 there (`take_unresolved_infer_diagnostics`).
+    /// finalize reports E0002 there (`report_unsolved_origins`).
     /// A synthetic effect param is never required - unconstrained, it
     /// defaults to `never` before the judgement runs.
     pub(super) fn fresh_required_arg(&mut self, param: &baml_type::ParamTy, site: ExprId) -> Ty {
