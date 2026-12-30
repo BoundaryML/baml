@@ -31,15 +31,17 @@ pub struct AsyncBaml<'s> {
 }
 
 thread_local! {
-    /// Whether a closure of [`AsyncBaml::access`] runs on this thread.
+    /// Whether a closure of [`AsyncBaml::access`] or
+    /// [`AsyncCx::with_gc`](crate::AsyncCx::with_gc) runs on this thread.
     static IN_ACCESS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The worker that polls the current async function.
 ///
-/// Refuses to be used in an `access` closure, which can only happen if the
-/// closure runs another function's future. The closure may hold a `Ref`, and
-/// the collector would be allowed to run when that future is done.
+/// Refuses to be used in an `access` or `with_gc` closure, which can only happen if the
+/// closure runs another future. The closure may hold a borrow of BAML's
+/// memory, and the collector would be allowed to run during that future and
+/// after it.
 pub(crate) fn polling_worker() -> *mut BamlCtx {
     let ctx = current_poll_ctx();
     assert!(
@@ -48,15 +50,15 @@ pub(crate) fn polling_worker() -> *mut BamlCtx {
     );
     assert!(
         !IN_ACCESS.get(),
-        "an async BAML operation cannot run inside `baml.access`"
+        "an async BAML operation cannot run inside `baml.access` or `with_gc`"
     );
     ctx
 }
 
-struct InAccess;
+pub(crate) struct InAccess;
 
 impl InAccess {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         IN_ACCESS.set(true);
         Self
     }

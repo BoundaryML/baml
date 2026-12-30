@@ -27,8 +27,8 @@ mod values;
 
 use std::{ffi::c_void, marker::PhantomData};
 
-pub(crate) use asynch::polling_worker;
 pub use asynch::{Access, AsyncBaml};
+pub(crate) use asynch::{InAccess, polling_worker};
 pub use baml::{Baml, Handle, RefMut, Type};
 pub use errors::{
     AllocFailure, AnyError, AssertionFailed, CallError, Cancelled, DivisionByZero, Exit,
