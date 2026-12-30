@@ -130,7 +130,7 @@ fn read(question: &Question, id: usize) -> Result<Tree, String> {
         }
     };
     // A queue: `a + b + ...` is nested as deep as it is long.
-    let mut todo = vec![Part {
+    let mut todo = vec![Child {
         kind: root.kind().name(),
         part: None,
         range: end_cut(tree, root),
@@ -139,7 +139,7 @@ fn read(question: &Question, id: usize) -> Result<Tree, String> {
     let mut parents = vec![0];
     let mut next = 0;
     while next < todo.len() {
-        let Part {
+        let Child {
             kind,
             part,
             range,
@@ -153,7 +153,7 @@ fn read(question: &Question, id: usize) -> Result<Tree, String> {
             add_text(&mut out, next, range);
         } else {
             let mut at = range.start;
-            let text = |range| Part {
+            let text = |range| Child {
                 kind: "Text",
                 part: None,
                 range,
@@ -242,7 +242,7 @@ fn part_name(node: NodeKind, field: &'static str) -> &'static str {
 }
 
 #[derive(Clone)]
-struct Part {
+struct Child {
     kind: &'static str,
     part: Option<&'static str>,
     range: Range<usize>,
@@ -258,7 +258,7 @@ struct Parts<'t> {
     end: usize,
     /// The end of what was visited last.
     done: usize,
-    out: Vec<Part>,
+    out: Vec<Child>,
 }
 
 impl<'t> Parts<'t> {
@@ -288,7 +288,7 @@ impl<'t> Parts<'t> {
         node: Option<AnyNodeId>,
     ) {
         self.done = range.end;
-        self.out.push(Part {
+        self.out.push(Child {
             kind,
             part: Some(part),
             range,
@@ -336,7 +336,7 @@ impl Visitor for Parts<'_> {
             // `>>` is two tokens.
             match self.out.last_mut() {
                 Some(last) if last.part == Some("op") && field == "op" => {
-                    last.range.end = range.end
+                    last.range.end = range.end;
                 }
                 _ => self.add("Token", part, range, None),
             }

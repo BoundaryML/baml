@@ -45,7 +45,7 @@ use baml_syntax::{
 };
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
-use text_size::TextRange;
+use text_size::{TextRange, TextSize};
 
 pub use crate::run::{Build, Built};
 use crate::{
@@ -179,7 +179,7 @@ impl Expander<'_> {
     }
 
     fn expand_package(&mut self, db: &mut ProjectDatabase, root: SourceRoot) {
-        let files: Vec<SourceFile> = root.files(db).to_vec();
+        let files: Vec<SourceFile> = root.files(db).clone();
         for depth in 0.. {
             let mut uses = Vec::new();
             for file in &files {
@@ -516,7 +516,10 @@ impl Expander<'_> {
                 } else if let Some(range) = u32::try_from(piece.at)
                     .ok()
                     .and_then(|at| at.checked_add(u32::try_from(piece.text.len()).ok()?))
-                    .map(|end| TextRange::new((end - piece.text.len() as u32).into(), end.into()))
+                    .map(|end| {
+                        let end = TextSize::from(end);
+                        TextRange::new(end - TextSize::of(piece.text.as_str()), end)
+                    })
                     .filter(|range| {
                         let range = std::ops::Range::<usize>::from(*range);
                         text.text().get(range) == Some(&piece.text)
@@ -578,8 +581,8 @@ impl Expander<'_> {
             loop {
                 let mut calls: Vec<Call> = (uses.iter())
                     .flat_map(|one| std::iter::once(&one.call).chain(&one.later))
+                    .filter(|call| !failures.contains_key(*call))
                     .cloned()
-                    .filter(|call| !failures.contains_key(call))
                     .collect();
                 calls.sort();
                 calls.dedup();
