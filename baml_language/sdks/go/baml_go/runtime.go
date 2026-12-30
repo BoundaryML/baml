@@ -262,6 +262,11 @@ type BamlError struct {
 
 func (failure *BamlError) Error() string { return renderBamlError(failure) }
 
+// SetTrace attaches rendered BAML stack-trace lines to a native BamlError.
+func (failure *BamlError) SetTrace(trace []string) {
+	failure.Trace = append([]string(nil), trace...)
+}
+
 type Diagnostic struct {
 	Code    string
 	Message string

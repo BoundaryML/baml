@@ -1,4 +1,4 @@
-# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false
+# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false, reportPossiblyUnboundVariable=false, reportFunctionMemberAccess=false
 # Untyped by design (tables bound when the library loads); the rules above
 # would only flag that, under the SDK tests' pyright settings.
 """Runtime of a BAML SDK generated with `backend = "native"`.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64 as _base64
 import contextvars
 import ctypes
 import enum
@@ -30,6 +31,7 @@ import json
 import logging
 import os
 import queue
+import re
 import select
 import signal
 import struct
@@ -37,6 +39,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 import typing
 import weakref
 from collections.abc import Mapping
@@ -223,20 +226,239 @@ class BamlFunctionSpec(_Placeholder):
     pass
 
 
-class BamlImage(_Placeholder):
-    pass
+def _media_mime_for(source: str, fallback: str) -> str:
+    path = source
+    if "://" in source:
+        q = path.find("?")
+        if q >= 0:
+            path = path[:q]
+        f = path.find("#")
+        if f >= 0:
+            path = path[:f]
+    dot = path.rfind(".")
+    ext = path[dot + 1 :] if dot >= 0 else ""
+    if "/" in ext or "\\" in ext:
+        return fallback
+    audio = fallback.startswith("audio/")
+    ext = ext.lower()
+    if ext in ("jpg", "jpeg"):
+        return "image/jpeg"
+    if ext == "png":
+        return "image/png"
+    if ext == "webp":
+        return "image/webp"
+    if ext == "gif":
+        return "image/gif"
+    if ext == "svg":
+        return "image/svg+xml"
+    if ext == "wav":
+        return "audio/wav"
+    if ext == "mp3":
+        return "audio/mpeg"
+    if ext == "flac":
+        return "audio/flac"
+    if ext == "ogg":
+        return "audio/ogg"
+    if ext == "webm":
+        return "audio/webm" if audio else "video/webm"
+    if ext == "mov":
+        return "video/quicktime"
+    if ext == "mp4":
+        return "audio/mp4" if audio else "video/mp4"
+    if ext == "avi":
+        return "video/x-msvideo"
+    if ext == "mkv":
+        return "audio/x-matroska" if audio else "video/x-matroska"
+    if ext == "pdf":
+        return "application/pdf"
+    return fallback
 
 
-class BamlAudio(_Placeholder):
-    pass
+def _media_file_name(path: str) -> str | None:
+    trimmed = path
+    while len(trimmed) > 1 and trimmed.endswith(("/", "\\")):
+        trimmed = trimmed[:-1]
+    base = os.path.basename(trimmed)
+    if base in ("", "/", ".."):
+        return None
+    return base
 
 
-class BamlPdf(_Placeholder):
-    pass
+def _media_io_error(message: str) -> BamlError:
+    import importlib
+
+    pkg = __name__.rpartition(".")[0]
+    try:
+        io_cls = getattr(importlib.import_module(f"{pkg}.baml.errors"), "Io")
+        return BamlError(io_cls(message=message))
+    except Exception:
+        return BamlError(message)
 
 
-class BamlVideo(_Placeholder):
-    pass
+class _BamlMedia:
+    _default_mime: str = "application/octet-stream"
+    _default_url_mime: str | None = None
+    _url: str | None
+    _bytes: bytes | None
+    _base64: str | None
+    _mime_type: str | None
+    _name: str | None
+
+    def __init__(self, *args, **kwargs):
+        raise TypeError(
+            f"{type(self).__name__} cannot be constructed directly; use from_url, from_base64, from_bytes, or from_file"
+        )
+
+    @classmethod
+    def _make(
+        cls,
+        *,
+        url: str | None = None,
+        raw_bytes: bytes | None = None,
+        b64: str | None = None,
+        mime_type: str | None = None,
+        name: str | None = None,
+    ):
+        obj = object.__new__(cls)
+        obj._url = url
+        obj._bytes = raw_bytes
+        obj._base64 = b64
+        obj._mime_type = mime_type
+        obj._name = name
+        return obj
+
+    @classmethod
+    def from_url(cls, url: str, mime_type: str | None = None):
+        return cls._make(
+            url=url,
+            mime_type=mime_type if mime_type is not None else cls._default_url_mime,
+        )
+
+    @classmethod
+    def from_base64(cls, base64: str, mime_type: str | None = None):
+        return cls._make(b64=base64, mime_type=mime_type)
+
+    @classmethod
+    def from_bytes(cls, data: bytes, mime_type: str | None = None):
+        return cls._make(raw_bytes=bytes(data), mime_type=mime_type)
+
+    @classmethod
+    def from_file(cls, path: str, mime_type: str | None = None):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            raise _media_io_error(str(exc)) from exc
+        base = _media_file_name(path)
+        inferred = (
+            mime_type
+            if mime_type is not None
+            else _media_mime_for(base or "", cls._default_mime)
+        )
+        return cls._make(raw_bytes=raw, mime_type=inferred, name=base)
+
+    @classmethod
+    def from_file_content(
+        cls, path: str, base64: str, mime_type: str | None = None
+    ):
+        base = _media_file_name(path)
+        inferred = (
+            mime_type
+            if mime_type is not None
+            else _media_mime_for(base or "", cls._default_mime)
+        )
+        return cls._make(b64=base64, mime_type=inferred, name=base)
+
+    def url(self) -> str | None:
+        return self._url
+
+    def mime_type(self) -> str | None:
+        return self._mime_type
+
+    def name(self) -> str | None:
+        return self._name
+
+    def effective_mime_type(self) -> str:
+        if self._mime_type is not None:
+            return self._mime_type
+        return _media_mime_for(self._url or self._name or "", self._default_mime)
+
+    def bytes(self) -> bytes:
+        if self._bytes is not None:
+            return bytes(self._bytes)
+        if self._base64 is not None:
+            return _base64.b64decode(self._base64)
+        raise ValueError("media holds no local bytes or base64 content")
+
+    def base64(self) -> str:
+        if self._base64 is not None:
+            return self._base64
+        if self._bytes is not None:
+            return _base64.b64encode(self._bytes).decode("ascii")
+        raise ValueError("media holds no local bytes or base64 content")
+
+    def is_url(self) -> bool:
+        return self._url is not None
+
+    def is_base64(self) -> bool:
+        return self._url is None and (self._base64 is not None or self._bytes is not None)
+
+    def as_url(self) -> str | None:
+        return self._url
+
+    def as_base64(self) -> tuple[str, str | None] | None:
+        if self._url is not None:
+            return None
+        if self._base64 is not None:
+            return (self._base64, self._mime_type)
+        if self._bytes is not None:
+            return (_base64.b64encode(self._bytes).decode("ascii"), self._mime_type)
+        return None
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+        if self._mime_type != other._mime_type:
+            return False
+        if self._url is not None or other._url is not None:
+            return self._url == other._url
+        try:
+            return self.bytes() == other.bytes()
+        except Exception:
+            return self._base64 == other._base64
+
+    def __repr__(self) -> str:
+        if self._url is not None:
+            return f"{type(self).__name__}(url={self._url!r}, mime_type={self._mime_type!r})"
+        return f"{type(self).__name__}(mime_type={self._mime_type!r}, name={self._name!r})"
+
+
+class BamlImage(_BamlMedia):
+    _default_mime = "image/png"
+
+
+class BamlAudio(_BamlMedia):
+    _default_mime = "audio/mpeg"
+
+
+class BamlPdf(_BamlMedia):
+    _default_mime = "application/pdf"
+    _default_url_mime = "application/pdf"
+
+
+class BamlVideo(_BamlMedia):
+    _default_mime = "video/mp4"
+
+
+class _BamlTuple(tuple):
+    """A tuple decoded from BAML that retains its carried slot types."""
+
+    _baml_carried_type: bytes
+
+    def __new__(cls, items, carried_type: bytes):
+        obj = super().__new__(cls, items)
+        obj._baml_carried_type = carried_type
+        return obj
 
 
 class Type(_Placeholder):
@@ -1333,7 +1555,7 @@ class _GenericBinding(staticmethod):
         return lambda *a, **k: self._call.call(self._pre(a), k, types)
 
 
-def define_function(fqn, mode="sync", *args, **kwargs):
+def define_function(fqn, mode="sync", *args, **kwargs) -> typing.Any:
     """The binding of a generated function. One of three:
 
     - a generic function or method (`type_params` or `class_type_params`):
@@ -1689,6 +1911,14 @@ def e_any(v, w):
                 raise ArgError(f"a map key must be a str, got {type(k).__name__} {k!r}")
             e_any(k, w)
             e_any(x, w)
+    elif isinstance(v, _BamlTuple):
+        ct = v._baml_carried_type
+        w.append(19)
+        w += _U32p(len(ct))
+        w += ct
+        w += _U32p(len(v))
+        for x in v:
+            e_any(x, w)
     elif isinstance(v, tuple):
         w.append(9)
         w += _U32p(len(v))
@@ -1746,6 +1976,17 @@ def d_any(b, p):
             x, p = d_any(b, p)
             out.append(x)
         return tuple(out), p
+    if tag == 19:
+        ct, p = d_bytes(b, p)
+        n = _U32u(b, p)[0]
+        p += 4
+        out = []
+        for _ in range(n):
+            x, p = d_any(b, p)
+            out.append(x)
+        return _BamlTuple(out, ct), p
+    if tag == 20:
+        return _OMITTED, p
     if tag == 5:
         return d_bytes(b, p)
     if tag == 6:
@@ -1987,6 +2228,9 @@ def release(v):
 # ----------------------------------------------------------------------------
 
 
+_OMITTED = object()
+
+
 class FnSpec:
     """A function type the library checks every value against: its
     parameter names (Python spellings; None for an unnamed one), how a
@@ -1994,9 +2238,9 @@ class FnSpec:
     and how a function value's arguments are written (a count, then each
     argument self-describing)."""
 
-    __slots__ = ("names", "ret", "throws", "args", "key", "sites")
+    __slots__ = ("names", "ret", "throws", "args", "key", "sites", "optional", "param_specs")
 
-    def __init__(self, names, ret, throws, args, key, sites=None):
+    def __init__(self, names, ret, throws, args, key, sites=None, optional=(), param_specs=None):
         self.names = names
         self.ret = ret
         # A writer, None when the type declares no `throws` (any value is
@@ -2011,6 +2255,8 @@ class FnSpec:
         # sorts them: two function types that differ only in member order
         # share a key).
         self.sites = sites
+        self.optional = optional
+        self.param_specs = param_specs
         if sites is not None:
             _FN_SPECS.append(self)
 
@@ -2281,6 +2527,26 @@ def enc_fn(v, w, spec):
     st.host_fns[hid] = _HostFn(v, spec)
     _plist("ids").append(hid)
     w.append(1)
+    w += _U64p(hid)
+
+
+def enc_fn_sd(v, w, spec):
+    """A function-typed value in a self-describing position (host callback
+    result or argument to a BAML function value): tag 12 + handle + kind 0
+    for a BAML closure, or tag 15 + host fn id for a Python callable."""
+    if type(v) is NativeClosure:
+        w.append(12)
+        w += _U64p(v._ref.live("this BAML closure"))
+        w.append(0)
+        return
+    if isinstance(v, type) or not callable(v):
+        bad_value("a callable", v)
+    st = _state or ensure()
+    with _host_lock:
+        hid = next(_host_ids)
+    st.host_fns[hid] = _HostFn(v, spec)
+    _plist("ids").append(hid)
+    w.append(15)
     w += _U64p(hid)
 
 
@@ -2749,8 +3015,9 @@ class _State:
                 funcs[f["name"]] = f
         # Each function type in full, from the first of its own sites the
         # library exports (see FnSpec.sites).
-        self.fn_types, self.fn_results = {}, {}
+        self.fn_types, self.fn_results, self.fn_specs_by_key = {}, {}, {}
         for spec in _FN_SPECS:
+            self.fn_specs_by_key.setdefault(spec.key, spec)
             for name, pos in spec.sites:
                 f = funcs.get(name)
                 if f is None:
@@ -2770,10 +3037,16 @@ class _State:
 
             def scan(node):
                 if isinstance(node, dict):
-                    if node.get("kind") == "function" and isinstance(node.get("signature"), dict):
-                        full = {"kind": "function", **node["signature"]}
-                        for spec in unbound.pop(self.ckey(full), ()):
-                            self.fn_types[spec] = full
+                    if node.get("kind") == "function":
+                        if isinstance(node.get("signature"), dict):
+                            full = {"kind": "function", **node["signature"]}
+                        elif "params" in node:
+                            full = node
+                        else:
+                            full = None
+                        if full is not None:
+                            for spec in unbound.pop(self.ckey(full), ()):
+                                self.fn_types[spec] = full
                     for v in node.values():
                         if unbound:
                             scan(v)
@@ -3014,7 +3287,7 @@ class _State:
             fields[f["name"]], p = self.decode_typed(f["type"], b, p)
         return self.instance_by_name(t["qualified_name"], fields), p
 
-    def decode_at(self, t, b, p):
+    def decode_at(self, t, b, p, spec_hint=None):
         """Reads a self-describing value at a position declared `t` (a
         describe type, None when not known). At a union position the library
         writes tag 16: a member index into the flat member list `describe`
@@ -3022,6 +3295,8 @@ class _State:
         list under `string[] | int[]` says which member it is). Other tags
         are read as `d_any` reads them, following `t` into lists, maps and
         tuples, whose items may be union positions too."""
+        if b[p] == 20:
+            return _OMITTED, p + 1
         if t is None:
             return d_any(b, p)
         tag = b[p]
@@ -3061,6 +3336,26 @@ class _State:
                 x, p = self.decode_at(items[j] if j < len(items) else None, b, p)
                 out.append(x)
             return tuple(out), p
+        if tag == 19 and k == "tuple":
+            ct, p = d_bytes(b, p + 1)
+            n = _U32u(b, p)[0]
+            items = t.get("items", ())
+            p += 4
+            out = []
+            for j in range(n):
+                x, p = self.decode_at(items[j] if j < len(items) else None, b, p)
+                out.append(x)
+            return _BamlTuple(out, ct), p
+        if tag == 12 and k == "function":
+            hid = _U64u(b, p + 1)[0]
+            hkind = b[p + 9]
+            if hkind == 0:
+                spec = spec_hint
+                if spec is None:
+                    full = {"kind": "function", **t["signature"]} if isinstance(t.get("signature"), dict) else t
+                    spec = self.fn_specs_by_key.get(self.ckey(full))
+                if spec is not None:
+                    return closure(spec, hid), p + 10
         return d_any(b, p)
 
     def decode_typed(self, t, b, p):
@@ -3120,6 +3415,12 @@ class _State:
             return self.decode_typed(t["members"][i], b, p + 4)
         if k == "host_value":
             return host_value_of(_U64u(b, p + 1)[0]), p + 9
+        if k == "function":
+            hid = _U64u(b, p)[0]
+            full = {"kind": "function", **t["signature"]} if isinstance(t.get("signature"), dict) else t
+            spec = self.fn_specs_by_key.get(self.ckey(full))
+            if spec is not None:
+                return closure(spec, hid), p + 8
         return d_any(b, p)
 
     def instance_by_name(self, qn, fields):
@@ -3520,11 +3821,16 @@ class _State:
             # Decoded once (a handle in it is owned by one object). A Python
             # exception a callback raised (a host error), which BAML code
             # passed on: the caller gets the same object back, as today.
-            value = self.decode_at(getattr(dec, "throws", None), data, 0)[0]
+            value, p = self.decode_at(getattr(dec, "throws", None), data, 0)
+            trace = _decode_trace(data, p)
             exc = _host_exception(value)
             if exc is not None:
                 raise exc
-            raise BamlError(value, class_name=_class_name(value))
+            err = BamlError(value, baml_trace=trace, class_name=_class_name(value))
+            tb = _baml_tb(trace)
+            if tb is not None:
+                raise err.with_traceback(tb)
+            raise err
         timeout = opts.timeout if opts is not None else None
         raise_status(status, data, fqn, asynchronous=asynchronous, timeout_ms=timeout)
 
@@ -3692,11 +3998,13 @@ class _State:
         its parameter in the callback's function type."""
         ft = self.fn_types.get(spec)
         params = ft["params"] if ft is not None else ()
+        pspecs = spec.param_specs() if callable(spec.param_specs) else ()
         n = _U32u(data, 0)[0]
         p = 4
         args = []
         for j in range(n):
-            x, p = self.decode_at(params[j] if j < len(params) else None, data, p)
+            hint = pspecs[j] if j < len(pspecs) else None
+            x, p = self.decode_at(params[j] if j < len(params) else None, data, p, spec_hint=hint)
             args.append(x)
         return args
 
@@ -3823,7 +4131,7 @@ class _State:
                 if call is not None:
                     self._close(call.seq)
                     call.seq = None
-            v = h.fn(*args)
+            v = _call_host_fn(h, args)
             if asyncio.iscoroutine(v):
                 v = _run_coroutine_elsewhere(
                     v,
@@ -3971,7 +4279,7 @@ class _State:
             out = None
             try:
                 try:
-                    v = h.fn(*args)
+                    v = _call_host_fn(h, args)
                     if asyncio.iscoroutine(v):
                         v = await v
                 except asyncio.CancelledError as e:
@@ -5015,28 +5323,99 @@ def _check_timeout(timeout_ms):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
 
 
+_TRACE_LINE_RE = re.compile(r'^File "(?P<file>[^"]*)", line (?P<line>\d+), in (?P<func>.+)$')
+
+
+def _decode_trace(data, p):
+    """Reads an optional trailing stack-trace block appended after a thrown
+    or panicked value (`u32` count, then length-prefixed UTF-8 trace lines)."""
+    if p + 4 > len(data):
+        return []
+    try:
+        n = _U32u(data, p)[0]
+        p += 4
+        out = []
+        for _ in range(n):
+            s, p = d_str(data, p)
+            out.append(s)
+        return out
+    except Exception:  # noqa: BLE001 - malformed trailer ignored
+        return []
+
+
+def _baml_tb(trace):
+    """Synthesizes a Python traceback chain for BAML stack frames so
+    `traceback.format_exception` renders `.baml` source locations inline."""
+    tb = None
+    for entry in reversed(trace):
+        m = _TRACE_LINE_RE.match(entry)
+        if m is None:
+            continue
+        filename = m.group("file")
+        lineno = max(int(m.group("line")), 1)
+        func = m.group("func")
+        code = compile("raise RuntimeError()", filename, "exec").replace(
+            co_name=func, co_firstlineno=lineno
+        )
+        try:
+            exec(code, {})
+        except RuntimeError as err:
+            frame_tb = err.__traceback__.tb_next if err.__traceback__ is not None else None
+            if frame_tb is not None:
+                tb = types.TracebackType(tb, frame_tb.tb_frame, frame_tb.tb_lasti, lineno)
+    return tb
+
+
+def _call_host_fn(h, args):
+    """Invokes a host callback, forwarding optional parameters by keyword and
+    omitting any argument whose BAML caller left it unset (`_OMITTED`)."""
+    opt = h.spec.optional
+    if not opt or not any(opt):
+        return h.fn(*args)
+    pos = []
+    kw = {}
+    names = h.spec.names or ()
+    for i, v in enumerate(args):
+        if i < len(opt) and opt[i]:
+            if v is not _OMITTED:
+                name = names[i] if i < len(names) and names[i] is not None else f"arg{i}"
+                kw[name] = v
+        else:
+            pos.append(v)
+    return h.fn(*pos, **kw)
+
+
 def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=None):
     """Turns a finished call's status into the exception today's SDK raises.
     A thrown value is read against the function's declared throws type
     (`fid`), so a union member it names (tag 16) is read."""
     if status == THREW:
         t = _state.throws_by_fid.get(fid) if _state is not None and fid is not None else None
-        value, _ = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
-        raise BamlError(value, class_name=_class_name(value))
+        value, p = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
+        trace = _decode_trace(data, p)
+        err = BamlError(value, baml_trace=trace, class_name=_class_name(value))
+        tb = _baml_tb(trace)
+        if tb is not None:
+            raise err.with_traceback(tb)
+        raise err
     if status == PANICKED:
-        value, _ = d_any(data, 0)
+        value, p = d_any(data, 0)
+        trace = _decode_trace(data, p)
         cname = _class_name(value)
         # A cancellation a nested call let through (a callback that did not
         # catch it) is the Cancelled panic: raised as a cancellation, as today.
         cls = BamlCancelledError if cname == _CANCELLED else BamlPanic
-        panic = cls(value, class_name=cname)
-        # The bytes it came in: a callback it passes through sends them back
-        # unchanged (a PANIC reply), so the caller sees the same panic.
-        _mark_panic(panic, bytes(data))
+        panic = cls(value, baml_trace=trace, class_name=cname)
+        # The bytes it came in (value only, without any trailing trace): a
+        # callback it passes through sends them back unchanged (a PANIC reply).
+        _mark_panic(panic, bytes(data[:p]))
         if cls is BamlCancelledError and asynchronous:
             err = asyncio.CancelledError(str(panic))
             err.reason = panic
             raise err
+        tb = _baml_tb(trace)
+        if tb is not None:
+            raise panic.with_traceback(tb)
         raise panic
     if status in (CANCELLED, TIMED_OUT):
         cls = BamlCancelledError if status == CANCELLED else BamlTimeoutError

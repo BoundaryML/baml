@@ -26,8 +26,8 @@ use bex2_heap_types::{
     AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
     CellObject, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject,
     FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr,
-    TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData, RustPayloadKind, SharedStr,
+    ThinArc, ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
 use rustc_hash::FxHashMap;
 
@@ -225,7 +225,7 @@ pub struct Runtime {
     stack_overflow_init_lock: Mutex<()>,
     synthetic_well_known_lock: Mutex<()>,
     anonymous_rust_class: ThinPtr<ClassObject>,
-    synthetic_closure_fns: Mutex<HashMap<(u32, u32), ThinPtr<RawFunctionObject>>>,
+    synthetic_closure_fns: Mutex<HashMap<SyntheticClosureKey, ThinPtr<RawFunctionObject>>>,
     /// Optional per-runtime CLI `argv` override configured by embedders or
     /// `cli_entry`; falls back to `std::env::args()` when `None`.
     argv: RwLock<Option<Vec<String>>>,
@@ -233,6 +233,8 @@ pub struct Runtime {
     /// remain unique across slab recycling and scheduler replacement.
     next_task_id: AtomicU64,
 }
+
+type SyntheticClosureKey = (u32, u32, Vec<Option<String>>);
 
 #[inline]
 fn load_class_ptr(slot: &AtomicPtr<u8>) -> Option<ThinPtr<ClassObject>> {
@@ -410,13 +412,29 @@ impl Runtime {
         type_arg_count: u32,
         capture_count: u32,
     ) -> ThinPtr<RawFunctionObject> {
+        self.synthetic_closure_fn_with_params(type_arg_count, capture_count, &[])
+    }
+
+    /// Returns a cached arena-resident [`RawFunctionObject`] describing a synthetic
+    /// closure with `type_arg_count` type arguments, `capture_count` cell captures,
+    /// and optional/positional `param_layout` (`None` = positional, `Some(name)` = kwarg).
+    pub fn synthetic_closure_fn_with_params(
+        &self,
+        type_arg_count: u32,
+        capture_count: u32,
+        param_layout: &[Option<String>],
+    ) -> ThinPtr<RawFunctionObject> {
+        let key = (type_arg_count, capture_count, param_layout.to_vec());
         let mut guard = self.synthetic_closure_fns.lock().unwrap();
-        if let Some(&existing) = guard.get(&(type_arg_count, capture_count)) {
+        if let Some(&existing) = guard.get(&key) {
             return existing;
         }
         let mut sizer = PackageArenaSizer::new();
         sizer.alloc_value::<PackageObject>();
         sizer.alloc_slice::<RawFunctionTypeParam>(type_arg_count as usize);
+        if !param_layout.is_empty() {
+            sizer.alloc_slice::<RawFunctionValueParam>(param_layout.len());
+        }
         sizer.alloc_value::<RawFunctionObject>();
         let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
@@ -442,6 +460,22 @@ impl Runtime {
             name: SharedStr::from("T"),
             bounds: ArenaList::empty(),
         }));
+        let value_args = if param_layout.is_empty() {
+            ArenaList::empty()
+        } else {
+            builder.write_slice(param_layout.iter().enumerate().map(|(i, opt)| match opt {
+                Some(name) => RawFunctionValueParam {
+                    name: SharedStr::from(name.as_str()),
+                    is_kwarg: true,
+                    ty: TyTemplate::Unknown,
+                },
+                None => RawFunctionValueParam {
+                    name: SharedStr::from(format!("arg{i}").as_str()),
+                    is_kwarg: false,
+                    ty: TyTemplate::Unknown,
+                },
+            }))
+        };
         let entry = unsafe { EntryPoint::from_ptr(NonNull::dangling()) };
         let func = builder.write_object(RawFunctionObject::new(
             CalleeLayout::EMPTY,
@@ -451,7 +485,7 @@ impl Runtime {
             None,
             None,
             type_args,
-            ArenaList::empty(),
+            value_args,
             None,
             ArenaList::empty(),
             capture_count,
@@ -460,7 +494,7 @@ impl Runtime {
         ));
         let arena = builder.finish();
         unsafe { self.heap.register_owned_arena(arena, None) };
-        guard.insert((type_arg_count, capture_count), func);
+        guard.insert(key, func);
         func
     }
 

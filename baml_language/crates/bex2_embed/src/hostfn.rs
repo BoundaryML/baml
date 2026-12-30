@@ -18,7 +18,7 @@ use bex2_heap_types::{ClosureObject, ObjectLayout, Value};
 use bex2_runtime::native_abi::baml_native_rt_async_start;
 use bex2_scheduler::{
     BexTask, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, RustAsyncStartOutcome,
-    Scheduler, SchedulerWakeGate, alloc_rust_async_closure,
+    Scheduler, SchedulerWakeGate, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
 };
 
 use crate::heap::Worker;
@@ -74,6 +74,17 @@ pub type AsyncStartFn = unsafe extern "C" fn(
 /// `captures` (readable inside `start` via [`closure_capture`]).
 pub fn alloc_async_closure(w: &mut Worker<'_>, start: AsyncStartFn, captures: &[Value]) -> Value {
     alloc_rust_async_closure(w.raw_mut(), start, captures)
+}
+
+/// Allocates a `ClosureObject` backed by a two-phase [`AsyncStartFn`] with
+/// explicit `param_layout` (`None` = positional, `Some(name)` = optional kwarg).
+pub fn alloc_async_closure_with_params(
+    w: &mut Worker<'_>,
+    start: AsyncStartFn,
+    captures: &[Value],
+    param_layout: &[Option<String>],
+) -> Value {
+    alloc_rust_async_closure_with_params(w.raw_mut(), start, captures, param_layout)
 }
 
 /// Reads user capture `index` (0-based, after the internal entry slot) of a

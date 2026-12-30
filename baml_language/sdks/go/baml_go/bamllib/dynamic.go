@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	baml_go "github.com/boundaryml/baml-go"
 )
 
 // RefusedError is a call the library did not run (bad arguments, too many
@@ -40,6 +42,8 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		// generated for those types.
 		r := Reader{B: data, prog: p, generic: true, declared: throws}
 		className, message, value := r.thrown(kind)
+		valueEnd := r.P
+		trace := r.readTrace()
 		if err := r.Done(); err != nil {
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
 		}
@@ -50,7 +54,13 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 			if status == StatusThrew {
 				held.throws = throws
 			}
-			return p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
+			err := p.m.NewError(kind, className, message, value, append([]byte(nil), data[:valueEnd]...), held)
+			if len(trace) > 0 {
+				if setter, ok := err.(interface{ SetTrace([]string) }); ok {
+					setter.SetTrace(trace)
+				}
+			}
+			return err
 		}
 		return fmt.Errorf("BAML %s: %s: %s", kind, className, message)
 	case StatusExited:
@@ -144,6 +154,21 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 	return className, message, value
 }
 
+func (r *Reader) readTrace() []string {
+	if r.err != nil || r.P+4 > len(r.B) {
+		return nil
+	}
+	n := int(r.U32())
+	if r.err != nil || n == 0 {
+		return nil
+	}
+	out := make([]string, 0, n)
+	for i := 0; i < n && r.err == nil; i++ {
+		out = append(out, r.String())
+	}
+	return out
+}
+
 // declaredMember is the member a tag 16 at the reader's position names
 // under the declared type (nil when it cannot be told).
 func (r *Reader) declaredMember() *TypeNode {
@@ -201,13 +226,25 @@ func (r *Reader) Any(depth int) any {
 		return r.Bytes()
 	case TagBigint:
 		return r.Bigint()
-	case TagList, TagTuple:
+	case TagList:
 		n := r.Len()
 		out := make([]any, n)
 		for i := range out {
 			out[i] = r.Any(depth + 1)
 		}
 		return out
+	case TagTuple:
+		return r.readTupleBody(nil, depth)
+	case TagTypedTuple:
+		carried := r.Bytes()
+		var node *TypeNode
+		if len(carried) > 0 {
+			var parsed TypeNode
+			if err := json.Unmarshal(carried, &parsed); err == nil {
+				node = &parsed
+			}
+		}
+		return r.readTupleBody(node, depth)
 	case TagMap:
 		n := r.Len()
 		strs := make(map[string]any, n)
@@ -281,6 +318,8 @@ func (r *Reader) Any(depth int) any {
 		return h
 	case TagHostValue:
 		return r.hostValueToken()
+	case TagType:
+		return r.ReflectedType()
 	default:
 		r.Failf("unknown self-describing tag %d", tag)
 		return nil
@@ -292,6 +331,112 @@ func isHashable(v any) bool {
 		return true
 	}
 	return reflect.TypeOf(v).Comparable()
+}
+
+func (r *Reader) readTupleBody(node *TypeNode, depth int) any {
+	mark := r.Mark()
+	if node != nil && node.Kind == "tuple" && r.prog != nil {
+		key := node.canonicalKey(r.prog)
+		if dec, ok := r.prog.tupleDecoderByKey(key); ok {
+			v := dec(r, depth)
+			if r.err == nil {
+				return v
+			}
+			r.Reset(mark)
+		}
+	}
+	n := r.Len()
+	if r.err != nil {
+		return nil
+	}
+	if (node == nil || node.Kind != "tuple") && r.prog != nil {
+		if decoders := r.prog.exactTupleDecoders(n); len(decoders) > 0 {
+			for _, dec := range decoders {
+				r.Reset(mark)
+				v := dec(r, depth)
+				if r.err == nil {
+					return v
+				}
+			}
+			r.Reset(mark)
+			n = r.Len()
+		}
+	}
+	out := make([]any, n)
+	for i := range out {
+		var item *TypeNode
+		if node != nil && node.Kind == "tuple" && i < len(node.Items) {
+			item = node.Items[i]
+		}
+		out[i] = r.AnyAt(item, depth+1)
+	}
+	return collapseHomogeneousTuple(node, out)
+}
+
+func collapseHomogeneousTuple(node *TypeNode, items []any) any {
+	if len(items) == 0 {
+		return items
+	}
+	if node != nil && node.Kind == "tuple" && len(node.Items) == len(items) {
+		first := node.Items[0]
+		if first == nil {
+			return items
+		}
+		for _, s := range node.Items[1:] {
+			if s == nil || s.Kind != first.Kind {
+				return items
+			}
+		}
+		switch first.Kind {
+		case "bool", "int", "float", "string":
+		default:
+			return items
+		}
+	}
+	switch items[0].(type) {
+	case bool:
+		out := make([]bool, len(items))
+		for i, v := range items {
+			b, ok := v.(bool)
+			if !ok {
+				return items
+			}
+			out[i] = b
+		}
+		return out
+	case int64:
+		out := make([]int64, len(items))
+		for i, v := range items {
+			n, ok := v.(int64)
+			if !ok {
+				return items
+			}
+			out[i] = n
+		}
+		return out
+	case float64:
+		out := make([]float64, len(items))
+		for i, v := range items {
+			f, ok := v.(float64)
+			if !ok {
+				return items
+			}
+			out[i] = f
+		}
+		return out
+	case string:
+		out := make([]string, len(items))
+		for i, v := range items {
+			s, ok := v.(string)
+			if !ok {
+				return items
+			}
+			out[i] = s
+		}
+		return out
+	default:
+		return items
+	}
 }
 
 // instance reads the typed fields of an instance of library type id.
@@ -367,16 +512,18 @@ func (r *Reader) AnyAt(n *TypeNode, depth int) any {
 		return out
 	case tag == TagTuple && core.Kind == "tuple":
 		r.U8()
-		n := r.Len()
-		out := make([]any, n)
-		for i := range out {
-			var item *TypeNode
-			if i < len(core.Items) {
-				item = core.Items[i]
+		return r.readTupleBody(core, depth)
+	case tag == TagTypedTuple:
+		r.U8()
+		carried := r.Bytes()
+		node := core
+		if len(carried) > 0 {
+			var parsed TypeNode
+			if err := json.Unmarshal(carried, &parsed); err == nil {
+				node = &parsed
 			}
-			out[i] = r.AnyAt(item, depth+1)
 		}
-		return out
+		return r.readTupleBody(node, depth)
 	case tag == TagMap && core.Kind == "map":
 		r.U8()
 		count := r.Len()
@@ -439,6 +586,8 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 		return r.Bytes()
 	case "bigint":
 		return r.Bigint()
+	case "type":
+		return r.ReflectedType()
 	case "null":
 		return nil
 	case "literal":
@@ -610,6 +759,9 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 	case big.Int:
 		w.U8(TagBigint)
 		w.Bigint(&x)
+	case baml_go.BAMLType:
+		w.U8(TagType)
+		w.ReflectedType(x)
 	case []any:
 		if len(x) > 0 {
 			key := visitKey{typ: reflect.TypeOf(x), ptr: reflect.ValueOf(x).Pointer()}
@@ -677,6 +829,19 @@ func (w *Writer) JSON(p *Program, v any, depth int) {
 	w.writeJSON(p, reflect.ValueOf(v), nil, "$", depth)
 }
 
+// JSONOrRegistered writes v with its registered generated encoder when p has
+// one (for `json | T` dynamic unions such as `json | baml.media.Image`), and
+// otherwise validates and writes v as JSON.
+func (w *Writer) JSONOrRegistered(p *Program, v any, depth int) {
+	if p != nil && v != nil {
+		if enc, ok := p.encoderFor(v); ok {
+			enc(w, v, depth)
+			return
+		}
+	}
+	w.JSON(p, v, depth)
+}
+
 func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool, path string, depth int) {
 	if w.err != nil {
 		return
@@ -710,6 +875,15 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 		case big.Int:
 			w.U8(TagBigint)
 			w.Bigint(&x)
+			return
+		case baml_go.InputMarshaler:
+			w.Failf("encode baml.json.json at %s: generated BAML values are not JSON", path)
+			return
+		case baml_go.DynamicClass:
+			w.Failf("encode baml.json.json at %s: BAML classes are not JSON", path)
+			return
+		case baml_go.DynamicEnum:
+			w.Failf("encode baml.json.json at %s: BAML enums are not JSON", path)
 			return
 		}
 	}
@@ -747,8 +921,7 @@ func (w *Writer) writeJSON(p *Program, v reflect.Value, active map[visitKey]bool
 		w.F64(f)
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
-			w.U8(TagBytes)
-			w.Bytes(v.Bytes())
+			w.Failf("encode baml.json.json at %s: byte slices are not JSON", path)
 			return
 		}
 		if v.Len() > 0 {

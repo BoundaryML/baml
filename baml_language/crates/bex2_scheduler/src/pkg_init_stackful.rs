@@ -1416,6 +1416,18 @@ pub fn alloc_rust_async_closure(
     target: RustAsyncStartFn,
     captures: &[Value],
 ) -> Value {
+    alloc_rust_async_closure_with_params(worker, target, captures, &[])
+}
+
+/// Allocates a `ClosureObject` backed by a two-phase [`RustAsyncStartFn`] with
+/// explicit `param_layout` (`None` = positional, `Some(name)` = optional kwarg)
+/// so indirect `CallValue` dispatch maps named/omitted arguments accurately.
+pub fn alloc_rust_async_closure_with_params(
+    worker: &mut OSWorker,
+    target: RustAsyncStartFn,
+    captures: &[Value],
+    param_layout: &[Option<String>],
+) -> Value {
     let mut all_caps = Vec::with_capacity(1 + captures.len());
     all_caps.push(Value::int(target as usize as i64));
     all_caps.extend_from_slice(captures);
@@ -1426,8 +1438,19 @@ pub fn alloc_rust_async_closure(
                 .expect("non-null async trampoline fn ptr"),
         )
     };
+    let func = if param_layout.is_empty() {
+        None
+    } else {
+        let cap_len = u32::try_from(all_caps.len()).expect("closure captures > u32");
+        Some(
+            worker
+                .ext
+                .runtime
+                .synthetic_closure_fn_with_params(0, cap_len, param_layout),
+        )
+    };
     // SAFETY: `all_caps` contains valid `Value`s rooted in the newly allocated closure.
-    unsafe { worker.alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &all_caps) }
+    unsafe { worker.alloc_closure_from_values(entry, func, CalleeLayout::EMPTY, &[], &all_caps) }
 }
 
 /// Naked two-phase trampoline for [`alloc_rust_async_closure`].

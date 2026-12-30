@@ -2,7 +2,10 @@ package baml_go
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -32,9 +35,188 @@ type mediaHandle struct {
 	handleType cffi.BamlHandleType
 }
 
+type mediaData struct {
+	url      *string
+	rawBytes []byte
+	base64   *string
+	mimeType *string
+	name     *string
+}
+
 type mediaValue struct {
 	handle *mediaHandle
+	data   *mediaData
 	kind   mediaKind
+}
+
+func cloneStringPtr(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	v := *s
+	return &v
+}
+
+func mediaDefaultMime(kind mediaKind) string {
+	switch kind {
+	case mediaKindImage:
+		return "image/png"
+	case mediaKindAudio:
+		return "audio/mpeg"
+	case mediaKindVideo:
+		return "video/mp4"
+	case mediaKindPDF:
+		return "application/pdf"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func mediaMimeFor(source string, fallback string) string {
+	p := source
+	if strings.Contains(source, "://") {
+		if q := strings.IndexByte(p, '?'); q >= 0 {
+			p = p[:q]
+		}
+		if f := strings.IndexByte(p, '#'); f >= 0 {
+			p = p[:f]
+		}
+	}
+	ext := ""
+	if dot := strings.LastIndexByte(p, '.'); dot >= 0 {
+		ext = p[dot+1:]
+	}
+	if strings.ContainsAny(ext, `/\`) {
+		return fallback
+	}
+	audio := strings.HasPrefix(fallback, "audio/")
+	switch strings.ToLower(ext) {
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	case "png":
+		return "image/png"
+	case "webp":
+		return "image/webp"
+	case "gif":
+		return "image/gif"
+	case "svg":
+		return "image/svg+xml"
+	case "wav":
+		return "audio/wav"
+	case "mp3":
+		return "audio/mpeg"
+	case "flac":
+		return "audio/flac"
+	case "ogg":
+		return "audio/ogg"
+	case "webm":
+		if audio {
+			return "audio/webm"
+		}
+		return "video/webm"
+	case "mov":
+		return "video/quicktime"
+	case "mp4":
+		if audio {
+			return "audio/mp4"
+		}
+		return "video/mp4"
+	case "avi":
+		return "video/x-msvideo"
+	case "mkv":
+		if audio {
+			return "audio/x-matroska"
+		}
+		return "video/x-matroska"
+	case "pdf":
+		return "application/pdf"
+	default:
+		return fallback
+	}
+}
+
+func mediaFileName(filePath string) *string {
+	trimmed := filePath
+	for len(trimmed) > 1 && (strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, `\`)) {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	base := filepath.Base(trimmed)
+	if base == "" || base == "/" || base == ".." || base == "." {
+		return nil
+	}
+	return &base
+}
+
+func newNativeMediaFromUrl(kind mediaKind, value string, mimeType *string) (mediaValue, error) {
+	if strings.IndexByte(value, 0) >= 0 {
+		return mediaValue{}, fmt.Errorf("%s: value contains a NUL byte", mediaFromURL)
+	}
+	if mimeType != nil && strings.IndexByte(*mimeType, 0) >= 0 {
+		return mediaValue{}, fmt.Errorf("%s: MIME type contains a NUL byte", mediaFromURL)
+	}
+	mime := cloneStringPtr(mimeType)
+	if mime == nil && kind == mediaKindPDF {
+		def := "application/pdf"
+		mime = &def
+	}
+	u := value
+	return mediaValue{
+		data: &mediaData{url: &u, mimeType: mime},
+		kind: kind,
+	}, nil
+}
+
+func newNativeMediaFromBase64(kind mediaKind, value string, mimeType *string) (mediaValue, error) {
+	if strings.IndexByte(value, 0) >= 0 {
+		return mediaValue{}, fmt.Errorf("%s: value contains a NUL byte", mediaFromBase64)
+	}
+	if mimeType != nil && strings.IndexByte(*mimeType, 0) >= 0 {
+		return mediaValue{}, fmt.Errorf("%s: MIME type contains a NUL byte", mediaFromBase64)
+	}
+	b := value
+	return mediaValue{
+		data: &mediaData{base64: &b, mimeType: cloneStringPtr(mimeType)},
+		kind: kind,
+	}, nil
+}
+
+func newNativeMediaFromFile(kind mediaKind, filePath string, mimeType *string) (mediaValue, error) {
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return mediaValue{}, err
+	}
+	base := mediaFileName(filePath)
+	mime := cloneStringPtr(mimeType)
+	if mime == nil {
+		src := ""
+		if base != nil {
+			src = *base
+		}
+		inferred := mediaMimeFor(src, mediaDefaultMime(kind))
+		mime = &inferred
+	}
+	return mediaValue{
+		data: &mediaData{rawBytes: raw, mimeType: mime, name: base},
+		kind: kind,
+	}, nil
+}
+
+func newNativeMediaFromFileContent(kind mediaKind, filePath string, b64 string, mimeType *string) (mediaValue, error) {
+	base := mediaFileName(filePath)
+	mime := cloneStringPtr(mimeType)
+	if mime == nil {
+		src := ""
+		if base != nil {
+			src = *base
+		}
+		inferred := mediaMimeFor(src, mediaDefaultMime(kind))
+		mime = &inferred
+	}
+	b := b64
+	return mediaValue{
+		data: &mediaData{base64: &b, mimeType: mime, name: base},
+		kind: kind,
+	}, nil
 }
 
 var (
@@ -334,6 +516,12 @@ func finalizeMediaHandle(handle *mediaHandle) {
 }
 
 func (media mediaValue) validate(kind mediaKind) error {
+	if media.data != nil {
+		if media.kind != kind {
+			return fmt.Errorf("BAML media kind does not match its Go type")
+		}
+		return nil
+	}
 	if media.handle == nil || media.handle.key == 0 {
 		return fmt.Errorf("uninitialized BAML media value")
 	}
@@ -341,6 +529,34 @@ func (media mediaValue) validate(kind mediaKind) error {
 		return fmt.Errorf("BAML media kind does not match its Go type")
 	}
 	return nil
+}
+
+func (media mediaValue) nativeFields(kind mediaKind) (url *string, rawBytes []byte, b64 *string, mimeType *string, name *string, err error) {
+	if err := media.validate(kind); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	if media.data != nil {
+		return cloneStringPtr(media.data.url), append([]byte(nil), media.data.rawBytes...), cloneStringPtr(media.data.base64), cloneStringPtr(media.data.mimeType), cloneStringPtr(media.data.name), nil
+	}
+	url, err = media.access(kind, mediaURL)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	mimeType, err = media.access(kind, mediaMIMEType)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	name, err = media.access(kind, mediaName)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	if url == nil {
+		b64, err = media.access(kind, mediaBase64)
+		if err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+	}
+	return url, nil, b64, mimeType, name, nil
 }
 
 func (media mediaValue) input(kind mediaKind) Input {
@@ -393,6 +609,27 @@ func (media mediaValue) access(kind mediaKind, operation mediaAccessor) (*string
 	if err := media.validate(kind); err != nil {
 		return nil, err
 	}
+	if media.data != nil {
+		switch operation {
+		case mediaURL:
+			return cloneStringPtr(media.data.url), nil
+		case mediaMIMEType:
+			return cloneStringPtr(media.data.mimeType), nil
+		case mediaName:
+			return cloneStringPtr(media.data.name), nil
+		case mediaBase64:
+			if media.data.base64 != nil {
+				return cloneStringPtr(media.data.base64), nil
+			}
+			if media.data.rawBytes != nil {
+				encoded := base64.StdEncoding.EncodeToString(media.data.rawBytes)
+				return &encoded, nil
+			}
+			return nil, nil
+		default:
+			return nil, fmt.Errorf("unknown media accessor %s", operation)
+		}
+	}
 	value, err := nativeMediaAccess(operation, media.handle.key, media.handle.handleType)
 	runtime.KeepAlive(media.handle)
 	return value, err
@@ -421,88 +658,116 @@ func newPdf(operation mediaConstructor, value string, mimeType *string) (Pdf, er
 }
 
 func NewImageFromUrl(value string, mimeType *string) (Image, error) {
-	return newImage(mediaFromURL, value, mimeType)
+	media, err := newNativeMediaFromUrl(mediaKindImage, value, mimeType)
+	return Image{media: media}, err
 }
 
-// NewImageFromFile always fails and reads no file: see errNoEngine.
+// NewImageFromFile reads the file now: the value holds its content and its
+// base name, never its path.
 func NewImageFromFile(value string, mimeType *string) (Image, error) {
-	result, err := mediaFromFile(mediaKindImage, value, mimeType)
-	if err != nil {
-		return Image{}, err
-	}
-	return result.Image()
+	media, err := newNativeMediaFromFile(mediaKindImage, value, mimeType)
+	return Image{media: media}, err
 }
 
 // NewImageFromFileContent always fails: see errNoEngine.
 func NewImageFromFileContent(file string, base64 string, mimeType *string) (Image, error) {
-	media, err := constructFileContentMedia(mediaKindImage, file, base64, mimeType)
+	media, err := newNativeMediaFromFileContent(mediaKindImage, file, base64, mimeType)
 	return Image{media: media}, err
 }
 func NewImageFromBase64(value string, mimeType *string) (Image, error) {
-	return newImage(mediaFromBase64, value, mimeType)
+	media, err := newNativeMediaFromBase64(mediaKindImage, value, mimeType)
+	return Image{media: media}, err
 }
 func NewAudioFromUrl(value string, mimeType *string) (Audio, error) {
-	return newAudio(mediaFromURL, value, mimeType)
+	media, err := newNativeMediaFromUrl(mediaKindAudio, value, mimeType)
+	return Audio{media: media}, err
 }
 
-// NewAudioFromFile always fails and reads no file: see errNoEngine.
+// NewAudioFromFile reads the file now: the value holds its content and its
+// base name, never its path.
 func NewAudioFromFile(value string, mimeType *string) (Audio, error) {
-	result, err := mediaFromFile(mediaKindAudio, value, mimeType)
-	if err != nil {
-		return Audio{}, err
-	}
-	return result.Audio()
+	media, err := newNativeMediaFromFile(mediaKindAudio, value, mimeType)
+	return Audio{media: media}, err
 }
 
 // NewAudioFromFileContent always fails: see errNoEngine.
 func NewAudioFromFileContent(file string, base64 string, mimeType *string) (Audio, error) {
-	media, err := constructFileContentMedia(mediaKindAudio, file, base64, mimeType)
+	media, err := newNativeMediaFromFileContent(mediaKindAudio, file, base64, mimeType)
 	return Audio{media: media}, err
 }
 func NewAudioFromBase64(value string, mimeType *string) (Audio, error) {
-	return newAudio(mediaFromBase64, value, mimeType)
+	media, err := newNativeMediaFromBase64(mediaKindAudio, value, mimeType)
+	return Audio{media: media}, err
 }
 func NewVideoFromUrl(value string, mimeType *string) (Video, error) {
-	return newVideo(mediaFromURL, value, mimeType)
+	media, err := newNativeMediaFromUrl(mediaKindVideo, value, mimeType)
+	return Video{media: media}, err
 }
 
-// NewVideoFromFile always fails and reads no file: see errNoEngine.
+// NewVideoFromFile reads the file now: the value holds its content and its
+// base name, never its path.
 func NewVideoFromFile(value string, mimeType *string) (Video, error) {
-	result, err := mediaFromFile(mediaKindVideo, value, mimeType)
-	if err != nil {
-		return Video{}, err
-	}
-	return result.Video()
+	media, err := newNativeMediaFromFile(mediaKindVideo, value, mimeType)
+	return Video{media: media}, err
 }
 
 // NewVideoFromFileContent always fails: see errNoEngine.
 func NewVideoFromFileContent(file string, base64 string, mimeType *string) (Video, error) {
-	media, err := constructFileContentMedia(mediaKindVideo, file, base64, mimeType)
+	media, err := newNativeMediaFromFileContent(mediaKindVideo, file, base64, mimeType)
 	return Video{media: media}, err
 }
 func NewVideoFromBase64(value string, mimeType *string) (Video, error) {
-	return newVideo(mediaFromBase64, value, mimeType)
+	media, err := newNativeMediaFromBase64(mediaKindVideo, value, mimeType)
+	return Video{media: media}, err
 }
 func NewPdfFromUrl(value string, mimeType *string) (Pdf, error) {
-	return newPdf(mediaFromURL, value, mimeType)
+	media, err := newNativeMediaFromUrl(mediaKindPDF, value, mimeType)
+	return Pdf{media: media}, err
 }
 
-// NewPdfFromFile always fails and reads no file: see errNoEngine.
+// NewPdfFromFile reads the file now: the value holds its content and its
+// base name, never its path.
 func NewPdfFromFile(value string, mimeType *string) (Pdf, error) {
-	result, err := mediaFromFile(mediaKindPDF, value, mimeType)
-	if err != nil {
-		return Pdf{}, err
-	}
-	return result.Pdf()
+	media, err := newNativeMediaFromFile(mediaKindPDF, value, mimeType)
+	return Pdf{media: media}, err
 }
 
 // NewPdfFromFileContent always fails: see errNoEngine.
 func NewPdfFromFileContent(file string, base64 string, mimeType *string) (Pdf, error) {
-	media, err := constructFileContentMedia(mediaKindPDF, file, base64, mimeType)
+	media, err := newNativeMediaFromFileContent(mediaKindPDF, file, base64, mimeType)
 	return Pdf{media: media}, err
 }
 func NewPdfFromBase64(value string, mimeType *string) (Pdf, error) {
-	return newPdf(mediaFromBase64, value, mimeType)
+	media, err := newNativeMediaFromBase64(mediaKindPDF, value, mimeType)
+	return Pdf{media: media}, err
+}
+
+// NativeFields returns the five wire fields of a media value for generated
+// native codecs.
+func (value Image) NativeFields() (*string, []byte, *string, *string, *string, error) {
+	return value.media.nativeFields(mediaKindImage)
+}
+func (value Audio) NativeFields() (*string, []byte, *string, *string, *string, error) {
+	return value.media.nativeFields(mediaKindAudio)
+}
+func (value Video) NativeFields() (*string, []byte, *string, *string, *string, error) {
+	return value.media.nativeFields(mediaKindVideo)
+}
+func (value Pdf) NativeFields() (*string, []byte, *string, *string, *string, error) {
+	return value.media.nativeFields(mediaKindPDF)
+}
+
+func NewImageFromNativeFields(url *string, rawBytes []byte, b64 *string, mimeType *string, name *string) Image {
+	return Image{media: mediaValue{data: &mediaData{url: url, rawBytes: rawBytes, base64: b64, mimeType: mimeType, name: name}, kind: mediaKindImage}}
+}
+func NewAudioFromNativeFields(url *string, rawBytes []byte, b64 *string, mimeType *string, name *string) Audio {
+	return Audio{media: mediaValue{data: &mediaData{url: url, rawBytes: rawBytes, base64: b64, mimeType: mimeType, name: name}, kind: mediaKindAudio}}
+}
+func NewVideoFromNativeFields(url *string, rawBytes []byte, b64 *string, mimeType *string, name *string) Video {
+	return Video{media: mediaValue{data: &mediaData{url: url, rawBytes: rawBytes, base64: b64, mimeType: mimeType, name: name}, kind: mediaKindVideo}}
+}
+func NewPdfFromNativeFields(url *string, rawBytes []byte, b64 *string, mimeType *string, name *string) Pdf {
+	return Pdf{media: mediaValue{data: &mediaData{url: url, rawBytes: rawBytes, base64: b64, mimeType: mimeType, name: name}, kind: mediaKindPDF}}
 }
 
 func ImageInput(value Image) Input { return value.media.input(mediaKindImage) }

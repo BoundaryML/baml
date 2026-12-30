@@ -30,6 +30,9 @@
 #
 # ===========================================================================
 
+# Ignore crates that don't follow the namespace convention
+# - sdk_test_*: SDK test crates
+ignore_crates = ["sdk_test_*"]
 # Global dependency rules (apply to ALL crate namespaces)
 [[dependency_rules]]
 pattern = "anyhow"

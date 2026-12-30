@@ -1106,7 +1106,11 @@ pub struct BootSlots<'a> {
 /// stack after a concurrent root call finishes or is cancelled before start.
 pub enum RootCallEnd {
     Returned(Value),
-    Threw { value: Value, cancelled: bool },
+    Threw {
+        value: Value,
+        context: Value,
+        cancelled: bool,
+    },
     NotStarted,
     CancelledBeforeStart,
 }
