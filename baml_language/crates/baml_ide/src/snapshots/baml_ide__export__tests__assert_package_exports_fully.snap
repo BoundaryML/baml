@@ -3,7 +3,7 @@ source: crates/baml_ide/src/export.rs
 expression: "serde_json::to_string_pretty(&export).unwrap()"
 ---
 {
-  "format_version": 1,
+  "format_version": 2,
   "package": "assert",
   "items": [
     {

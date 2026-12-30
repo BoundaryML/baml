@@ -69,7 +69,9 @@ use text_size::TextRange;
 
 /// Bumped on every breaking change to this schema. Consumers should check it
 /// before reading anything else.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// 2: a method's `source` can be absent ([`FunctionExport::source`]).
+pub const FORMAT_VERSION: u32 = 2;
 
 type Db = dyn baml_db::LocatedDb;
 
