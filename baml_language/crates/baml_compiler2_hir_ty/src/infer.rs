@@ -960,6 +960,9 @@ fn infer_body_impl<'db>(
             ctx.register_property_shorthands(arena);
             for (index, default) in defaults.params.iter().enumerate() {
                 let Some(default) = default else { continue };
+                // A default runs only when its argument is omitted: what it
+                // does to the flow is not known to have happened in the next.
+                let skip = ctx.skip_point();
                 match ctx.param_tys.get(index).cloned() {
                     Some(param_ty) if !param_ty.has_error() => {
                         ctx.check_expr(arena, default.expr.expr(), &param_ty);
@@ -968,6 +971,9 @@ fn infer_body_impl<'db>(
                         ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
                     }
                 }
+                // No binding is narrowed where the first default starts, so
+                // there is no refinement a write in this one could end.
+                ctx.rejoin_skipped(skip, &FxHashSet::default());
             }
             ctx.check_tag_values(arena);
             ctx.backfill_untyped_patterns(arena);
