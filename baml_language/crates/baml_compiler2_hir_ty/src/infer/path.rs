@@ -1213,19 +1213,15 @@ impl<'db> InferenceContext<'db> {
     /// The type of the tagged-template body parameter a path starts at, if its
     /// first segment names one and the path is read in scope at all — a path
     /// the compiler wrote into a language package (`PathHead::Lang`) is not.
-    fn template_param_head_ty(&self, head: PathHead, segments: &[baml_type::Name]) -> Option<Ty> {
+    pub(super) fn template_param_head_ty(
+        &self,
+        head: PathHead,
+        segments: &[baml_type::Name],
+    ) -> Option<Ty> {
         match head {
             PathHead::Lang(_) => None,
             PathHead::Package(_) | PathHead::Plain => self.template_param_ty(segments.first()?),
         }
-    }
-
-    pub(super) fn template_param_heads(
-        &self,
-        head: PathHead,
-        segments: &[baml_type::Name],
-    ) -> bool {
-        self.template_param_head_ty(head, segments).is_some()
     }
 
     /// Whether a path goes on from a name that is also a top-level `let` of
