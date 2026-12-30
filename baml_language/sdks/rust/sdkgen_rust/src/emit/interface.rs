@@ -3,9 +3,9 @@
 //! SDK has.
 //!
 //! ```text
-//! pub trait Source { type Item: ::baml_bridge::BamlValue; }
+//! pub trait Source { type Item: crate::baml_bridge::BamlValue; }
 //! impl Source for crate::TextSource { type Item = ::std::string::String; }
-//! impl<V: ::baml_bridge::BamlValue> Source for crate::Boxed<V> { type Item = V; }
+//! impl<V: crate::baml_bridge::BamlValue> Source for crate::Boxed<V> { type Item = V; }
 //! ```
 
 use baml_sdkgen_types::{Function, Interface, Name, SkipWarning, Symbol, Ty};
@@ -42,9 +42,9 @@ pub(crate) fn emit(
         let ident = idents::ident(assoc.name.as_str());
         // Natively the trait's methods return `Send` futures holding them.
         if native {
-            quote! { type #ident: ::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
+            quote! { type #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
         } else {
-            quote! { type #ident: ::baml_bridge::BamlValue; }
+            quote! { type #ident: crate::baml_bridge::BamlValue; }
         }
     });
     let impls: Vec<_> = interface
@@ -115,9 +115,9 @@ pub(crate) fn emit(
                 let decls = params.iter().map(|p| {
                     let ident = idents::ident(p);
                     if analysis.backend == crate::Backend::Native {
-                        quote! { #ident: ::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync }
+                        quote! { #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync }
                     } else {
-                        quote! { #ident: ::baml_bridge::BamlValue }
+                        quote! { #ident: crate::baml_bridge::BamlValue }
                     }
                 });
                 quote! { <#(#decls),*> }
@@ -144,7 +144,7 @@ pub(crate) fn emit(
     let trait_generics = if trait_params.is_empty() {
         TokenStream::new()
     } else {
-        quote! { <#(#trait_params: ::baml_bridge::BamlValue),*> }
+        quote! { <#(#trait_params: crate::baml_bridge::BamlValue),*> }
     };
     // The interface's methods, with its own signatures: `Self` the
     // implementor, its parameters the trait's.
@@ -207,14 +207,14 @@ pub(crate) fn emit(
                 #[doc = #method_doc]
                 fn #method_ident(#receiver #(#params),*) -> impl ::std::future::Future<Output = #result> + ::std::marker::Send {
                     let _ = (#(#args,)*);
-                    ::std::future::ready(::std::result::Result::Err(::baml_bridge::Error::Sdk(::baml_bridge::SdkError::new(#unavailable))))
+                    ::std::future::ready(::std::result::Result::Err(crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(#unavailable))))
                 }
             },
             crate::ClientMode::Sync => quote! {
                 #[doc = #method_doc]
                 fn #method_ident(#receiver #(#params),*) -> #result {
                     let _ = (#(#args,)*);
-                    ::std::result::Result::Err(::baml_bridge::Error::Sdk(::baml_bridge::SdkError::new(#unavailable)))
+                    ::std::result::Result::Err(crate::baml_bridge::Error::Sdk(crate::baml_bridge::SdkError::new(#unavailable)))
                 }
             },
         };
@@ -344,7 +344,7 @@ fn signature(
         },
         params,
         args,
-        result: quote! { ::std::result::Result<#ret, ::baml_bridge::Error<#throws>> },
+        result: quote! { ::std::result::Result<#ret, crate::baml_bridge::Error<#throws>> },
     }))
 }
 

@@ -4663,6 +4663,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_base",
  "baml_sdkgen_types",
+ "baml_version",
  "pretty_assertions",
  "prettyplease",
  "proc-macro2",

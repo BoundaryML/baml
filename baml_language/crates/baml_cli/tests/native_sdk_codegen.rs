@@ -712,23 +712,10 @@ fn generate_native(name: &str, sources: &[(&str, &str)]) -> (PathBuf, String) {
     let krate = dir.join("sdk").join("baml_sdk");
     let manifest = krate.join("Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    let runtime = workspace_root().join("sdks/rust/bridge_native");
-    let patched = text
-        .lines()
-        .map(|line| {
-            if line.starts_with("baml_bridge = { package = \"baml_native\"") {
-                format!(
-                    "baml_bridge = {{ package = \"baml_native\", path = \"{}\" }}",
-                    runtime.display()
-                )
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_ne!(text, patched, "no baml_native dependency in:\n{text}");
-    fs::write(&manifest, patched).unwrap();
+    assert!(
+        !text.contains("baml_native") && !text.contains("baml_bridge"),
+        "generated native SDK must not depend on an external BAML runtime crate:\n{text}"
+    );
     fs::copy(
         workspace_root().join("Cargo.lock"),
         krate.join("Cargo.lock"),

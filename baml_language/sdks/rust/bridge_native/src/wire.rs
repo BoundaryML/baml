@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use num_bigint::{BigInt, Sign};
 
-use crate::{
+use super::{
     error::{DecodeError, EncodeError},
     function::Handle,
     host::Sent,
@@ -255,7 +255,7 @@ pub struct Writer<'a> {
     depth: usize,
     /// Library image and generation cached for any host values or callbacks
     /// registered while writing these bytes.
-    generation: Option<crate::host::Generation>,
+    generation: Option<super::host::Generation>,
 }
 
 /// Rolls back any host value tokens, host functions, or pins registered in this
@@ -288,7 +288,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Which library image and generation these bytes are being written for.
-    pub(crate) fn generation(&mut self) -> crate::host::Generation {
+    pub(crate) fn generation(&mut self) -> super::host::Generation {
         *self
             .generation
             .get_or_insert_with(|| self.linked.generation())
@@ -402,7 +402,7 @@ impl<'a> Writer<'a> {
 
     /// A host function: kind 1 and the id of the closure, registered for
     /// these bytes.
-    pub fn host_fn<Args, Ret, Marker, C: crate::host::HostCallback<Args, Ret, Marker>>(
+    pub fn host_fn<Args, Ret, Marker, C: super::host::HostCallback<Args, Ret, Marker>>(
         &mut self,
         callback: C,
     ) {
@@ -410,12 +410,12 @@ impl<'a> Writer<'a> {
     }
 
     /// A function value sent back (kind 0 and its handle).
-    pub fn function<A, R, E>(&mut self, function: &crate::BamlFunction<A, R, E>) {
+    pub fn function<A, R, E>(&mut self, function: &super::BamlFunction<A, R, E>) {
         function.encode(self);
     }
 
     /// A `baml.host.Value` (tag 17 and its token).
-    pub fn host_value(&mut self, value: &crate::HostValue) {
+    pub fn host_value(&mut self, value: &super::HostValue) {
         value.send(self);
     }
 
@@ -544,7 +544,7 @@ pub struct Reader<'a> {
     linked: &'a Arc<Linked>,
     /// The declared type of the value being read, where generated code
     /// cannot know the library's member order (a thrown value).
-    declared: Option<&'a crate::value::DescribedTy>,
+    declared: Option<&'a super::value::DescribedTy>,
     /// Handles already read from these bytes by another reader (a thrown
     /// value is read twice): one owner per encoded handle occurrence
     /// (keyed by wire byte offset and handle id), shared between passes.
@@ -588,7 +588,7 @@ impl<'a> Reader<'a> {
         self
     }
 
-    pub(crate) fn with_declared(mut self, ty: Option<&'a crate::value::DescribedTy>) -> Self {
+    pub(crate) fn with_declared(mut self, ty: Option<&'a super::value::DescribedTy>) -> Self {
         self.declared = ty;
         self
     }
@@ -613,14 +613,14 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         let mut reached = Vec::new();
-        crate::check::mentions(member, &mut reached);
+        super::check::mentions(member, &mut reached);
         if let Some(reason) = self.linked.reached_type_error(reached) {
             return Err(DecodeError::TypeMismatch { reason });
         }
         Ok(arms.iter().enumerate().find_map(|(k, shapes)| {
             shapes.iter().enumerate().find_map(|(j, shape)| {
-                let ty = crate::check::parse_ty(shape)?;
-                crate::check::same(member, &ty, self.linked)
+                let ty = super::check::parse_ty(shape)?;
+                super::check::same(member, &ty, self.linked)
                     .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
             })
         }))
@@ -634,18 +634,18 @@ impl<'a> Reader<'a> {
         &mut self,
         index: u32,
         path: &str,
-    ) -> Result<Option<crate::Value>, DecodeError> {
+    ) -> Result<Option<super::Value>, DecodeError> {
         let Some(member) = self.member_at(index, path) else {
             return Ok(None);
         };
-        crate::value::decode_typed(self, member).map(Some)
+        super::value::decode_typed(self, member).map(Some)
     }
 
     /// The declared union member `index` at `path` (see [`member_arm`]).
     ///
     /// [`member_arm`]: Self::member_arm
-    fn member_at(&self, index: u32, path: &str) -> Option<&'a crate::value::DescribedTy> {
-        use crate::value::DescribedTy as D;
+    fn member_at(&self, index: u32, path: &str) -> Option<&'a super::value::DescribedTy> {
+        use super::value::DescribedTy as D;
         fn strip(ty: &D) -> &D {
             match ty {
                 D::Optional(inner) => inner.as_ref(),
@@ -767,8 +767,8 @@ impl<'a> Reader<'a> {
     }
 
     /// A `baml.host.Value` (tag 17 and its token).
-    pub fn host_value(&mut self) -> Result<crate::HostValue, DecodeError> {
-        <crate::HostValue as crate::codec::Decode>::decode(self)
+    pub fn host_value(&mut self) -> Result<super::HostValue, DecodeError> {
+        <super::HostValue as super::codec::Decode>::decode(self)
     }
 
     /// The qualified name of the library's type `id`.
