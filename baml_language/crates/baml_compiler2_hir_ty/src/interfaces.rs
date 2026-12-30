@@ -1200,7 +1200,12 @@ pub fn lower_projection(
             diagnostics.push(TirTypeError::AmbiguousAssociatedTypeProjection {
                 base,
                 member,
-                candidates: candidates.into_iter().map(|iface| iface.name).collect(),
+                candidates: candidates
+                    .into_iter()
+                    .map(|interface| {
+                        Ty::Interface(interface.name, interface.generics, Box::new([]))
+                    })
+                    .collect(),
             });
             Ty::Error
         }

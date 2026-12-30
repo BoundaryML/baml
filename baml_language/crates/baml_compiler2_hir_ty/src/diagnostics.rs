@@ -726,7 +726,8 @@ pub enum TirTypeError {
     AmbiguousAssociatedTypeProjection {
         base: Ty,
         member: Name,
-        candidates: Vec<DeclName>,
+        /// The interfaces that declare it, at their type arguments.
+        candidates: Vec<Ty>,
     },
     /// Wrong number of arguments in a function call.
     ArgumentCountMismatch {
@@ -2183,7 +2184,7 @@ impl TirTypeError {
                     write!(
                         f,
                         "ambiguous associated type `{member}`: declared by multiple interfaces \
-                     ({names}); disambiguate with one of: {spellings}"
+                     ({names}); qualify the projection with one of: {spellings}"
                     )
                 }
                 TirTypeError::UnresolvedType { name, suggestions } => {

@@ -413,10 +413,22 @@ fn an_ambiguous_projection_says_so_and_how_to_resolve_it() {
     };
     for phrase in [
         "ambiguous associated type `Item`",
-        "disambiguate with one of: `(S as app.Iter).Item`, `(S as app.Reader).Item`",
+        "qualify the projection with one of: `(S as app.Iter).Item`, `(S as app.Reader).Item`",
     ] {
         assert!(message.contains(phrase), "{message}");
     }
+    // Two instantiations of one interface are told apart by their arguments.
+    let shapes = assert_same(
+        "interface Of<T> { type Out }",
+        "function bad<S extends app.Of<int> & app.Of<string>>(s: S, x: S.Out) -> int throws never { 1 }",
+    );
+    let messages = &shapes.source.diagnostics;
+    assert!(
+        messages.iter().any(
+            |message| message.contains("`(S as app.Of<int>).Out`, `(S as app.Of<string>).Out`")
+        ),
+        "{messages:#?}"
+    );
 }
 
 #[test]
