@@ -63,7 +63,7 @@ impl<'db> InferenceContext<'db> {
         };
         let class = class_named(self.db, &self.facts, name)?;
         let field_ty = match class {
-            DeclRef::Source(class) => crate::lower::class_field_types(self.db, class)
+            DeclRef::Source(class) => crate::lower::resolve_class_fields(self.db, class)
                 .iter()
                 .find(|(field, _)| field == member)
                 .map(|(_, ty)| crate::impls::interned_ty(ty)),

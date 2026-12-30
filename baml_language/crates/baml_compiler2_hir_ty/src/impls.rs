@@ -912,9 +912,7 @@ pub(crate) fn realized_assoc_default(
         ));
     }
     let (interface, data) = assoc_realization_env(db, target)?;
-    let lowered = crate::lower::interface_assoc_default(db, interface, member.clone())
-        .0
-        .as_ref()?;
+    let lowered = crate::lower::interface_assoc_default(db, interface, member.clone()).as_ref()?;
     let instantiation = crate::method_resolution::interface_instantiation(
         self_ty,
         target,
@@ -1001,9 +999,7 @@ pub(crate) fn realized_assoc_bound(
         return Some(crate::lower::substitute_params(&bound_ty, &instantiation));
     }
     let (interface, data) = assoc_realization_env(db, target)?;
-    let lowered = crate::lower::interface_assoc_bound(db, interface, member.clone())
-        .0
-        .as_ref()?;
+    let lowered = crate::lower::interface_assoc_bound(db, interface, member.clone()).as_ref()?;
     let instantiation = crate::method_resolution::interface_instantiation(
         self_ty,
         target,
@@ -1475,10 +1471,10 @@ fn source_impl_index_key<'db>(
                         Some(ResolvedTypeDefinition::Source(Definition::Interface(loc))) => {
                             Some(crate::lower::interface_qualified_name(db, loc))
                         }
-                        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
-                            ExportedType::Interface { qtn, .. } => Some(qtn),
-                            _ => None,
-                        },
+                        Some(ResolvedTypeDefinition::Exported(ExportedType::Interface {
+                            qtn,
+                            ..
+                        })) => Some(qtn.clone()),
                         _ => None,
                     }
                 }
@@ -1521,16 +1517,15 @@ fn source_impl_index_key<'db>(
                         Some(ResolvedTypeDefinition::Source(def @ Definition::Enum(_))) => {
                             Some(ImplForHead::Enum(crate::lower::qualify_def(db, def, short)))
                         }
-                        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
+                        Some(ResolvedTypeDefinition::Exported(exported)) => match exported {
                             ExportedType::Class { qtn, .. } => {
-                                if baml_type::compiler_aliases::by_definition(lang, &qtn).is_some()
-                                {
+                                if baml_type::compiler_aliases::by_definition(lang, qtn).is_some() {
                                     None
                                 } else {
-                                    Some(ImplForHead::Class(qtn))
+                                    Some(ImplForHead::Class(qtn.clone()))
                                 }
                             }
-                            ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn)),
+                            ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn.clone())),
                             _ => None,
                         },
                         _ => None,

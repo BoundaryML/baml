@@ -379,7 +379,9 @@ impl<'db> InferenceContext<'db> {
             let (lowered, diagnostics) = self.lower_body_type_ref_at(
                 type_ref,
                 crate::lower::TypePosition::ConstraintHead,
-                crate::lower::HolePolicy::Forbidden(crate::lower::NoInferReason::TypeBinding),
+                // The statement checks the bound at run time, from the
+                // written type alone.
+                crate::lower::HolePolicy::Forbidden,
             );
             self.queue_body_lowering_diagnostics(diagnostics);
             let diagnosed = lowered.contains_error();

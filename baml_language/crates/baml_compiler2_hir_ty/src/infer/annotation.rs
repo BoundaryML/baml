@@ -63,7 +63,7 @@ impl<'db> InferenceContext<'db> {
             .extend(diagnostics.into_iter().map(|diagnostic| {
                 PendingDiag::Final(TirDiagnostic::error(
                     self.type_refs.diagnostic_id(diagnostic.type_ref),
-                    crate::lower::lowering_diag_error(&diagnostic.kind),
+                    diagnostic.error,
                 ))
             }));
     }
@@ -364,16 +364,12 @@ impl<'db> InferenceContext<'db> {
         type_ref: baml_compiler2_hir::body_type_refs::BodyTypeRefId,
     ) -> Option<Ty> {
         let meta = crate::lower::interface_assoc_meta(self.db, &iface_qtn)?;
-        if !validate_written_pins && meta.associated_types.is_empty() {
+        if !validate_written_pins && meta.members.is_empty() {
             return None;
         }
         let mut errors = Vec::new();
         let mut pins = if validate_written_pins {
-            let declared: Vec<Name> = meta
-                .associated_types
-                .iter()
-                .map(|(n, _)| n.clone())
-                .collect();
+            let declared: Vec<Name> = meta.members.iter().map(|(n, _)| n.clone()).collect();
             let validated =
                 crate::lower::validate_interface_pins(&iface_qtn, &declared, raw_pins, &mut errors);
             if !validated.is_empty() {
@@ -406,7 +402,7 @@ impl<'db> InferenceContext<'db> {
         };
         crate::lower::complete_existential_pins(
             &iface_qtn,
-            &meta.associated_types,
+            &meta.members,
             &mut pins,
             Ty::error,
             |default, so_far| {
@@ -416,7 +412,7 @@ impl<'db> InferenceContext<'db> {
                     so_far.to_vec().into(),
                 ));
                 let mut bindings: FxHashMap<baml_type::ParamTy, Ty> = meta
-                    .generic_params
+                    .params
                     .iter()
                     .cloned()
                     .zip(iface_args.iter().cloned())
