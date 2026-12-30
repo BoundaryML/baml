@@ -3307,12 +3307,24 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// The local holding the method's `self` parameter, while lowering the
     /// method's own frame.
-    // BUG: inside a nested lambda `self` is a capture rather than a local, and
-    // capture analysis does not count a `default.<member>` root as a use of
-    // `self`, so `default.<method>` there - called or as a value - is an
-    // internal error.
     fn self_local(&self) -> Option<Local> {
         self.binding_locals.get(&self.self_binding?).copied()
+    }
+
+    /// The place holding the method's `self`, in its own frame or in a
+    /// lambda that captures it.
+    fn self_place(&self) -> Option<Place> {
+        self.binding_place(self.self_binding?)
+    }
+
+    /// The place holding the value of `binding`: a local, or the value behind
+    /// a cell for a captured binding or a capture.
+    fn binding_place(&self, binding: BindingId) -> Option<Place> {
+        if let Some(&local) = self.binding_locals.get(&binding) {
+            return Some(self.value_place(local));
+        }
+        let capture = *self.capture_indices.as_ref()?.get(&binding)?;
+        Some(Place::Deref(CellId::Capture(capture)))
     }
 
     /// [`Self::binding_is_captured`] for the binding `name` introduces in
@@ -3767,15 +3779,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// or a capture.
     fn place_for_path(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
         let binding_id = self.binding_id_for_path(expr_id, name)?;
-        if let Some(&local) = self.binding_locals.get(&binding_id) {
-            return Some(self.value_place(local));
-        }
-        if let Some(capture) = self
-            .capture_indices
-            .as_ref()
-            .and_then(|captures| captures.get(&binding_id).copied())
-        {
-            return Some(Place::Deref(CellId::Capture(capture)));
+        if let Some(place) = self.binding_place(binding_id) {
+            return Some(place);
         }
         if self.tagged_body_param_bindings.get(name) == Some(&binding_id) {
             let capture = self.ensure_transitive_capture(binding_id);
@@ -7818,7 +7823,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 && let Some((default_loc, frame_tys)) =
                     self.default_delegation(expr_id, &segments[1])?
             {
-                let Some(self_local) = self.self_local() else {
+                let Some(receiver) = self.self_place() else {
                     return Err(self.internal_error(
                         "`default.<method>` as a value outside a method with `self`",
                         expr_id,
@@ -7844,7 +7849,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     dest,
                     Rvalue::MakeBoundMethod {
                         func: default_func_id,
-                        receiver: Operand::Copy(self.value_place(self_local)),
+                        receiver: Operand::Copy(receiver),
                         frame: crate::BoundFrame::Explicit(bcu_templates),
                     },
                 );
@@ -7971,7 +7976,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let ty = self.local_decl_ty(root_local);
             Ok(Some((Place::Local(root_local), ty)))
         } else if self.is_default_receiver_root(expr_id, segments)
-            && let Some(self_local) = self.self_local()
+            && let Some(place) = self.self_place()
         {
             // BEP-044 wf3 #4: `default.<field>` denotes the enclosing `self`
             // viewed at the declaring interface. TIR typed the root as
@@ -7979,10 +7984,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             // interface-prefix routing resolve the field view (same path as
             // `self.upcast<I>().field`). Without this the `default` root is
             // not a local -> null -> `string + null` VM crash.
-            let place = self.value_place(self_local);
-            let ty = self
-                .path_base_ty(expr_id)
-                .unwrap_or_else(|| self.local_decl_ty(self_local));
+            let ty = self.path_base_ty(expr_id).ok_or_else(|| {
+                self.internal_error("the checker recorded no type for `default`", expr_id)
+            })?;
             Ok(Some((place, ty)))
         } else {
             Ok(None)
@@ -9755,7 +9759,7 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             let default_id = self.interner.intern_func(DeclRef::Source(default_loc));
             let callee_op = Operand::Constant(Constant::Function(default_id));
-            let Some(self_local) = self.self_local() else {
+            let Some(receiver) = self.self_place() else {
                 return Err(self.internal_error(
                     "`default.<method>(..)` outside a method with `self`",
                     expr_id,
@@ -9767,7 +9771,7 @@ impl<'db> LoweringContext<'_, 'db> {
             let mut all_args = self.emit_frame_type_arg_ops(&frame_tys);
             all_args.extend(self.lower_call_type_args(expr_id, None));
             let ntypeargs = all_args.len();
-            all_args.push(Operand::Copy(self.value_place(self_local)));
+            all_args.push(Operand::Copy(receiver));
             all_args.extend(self.lower_call_arg_operands(expr_id, args)?);
             let argument_layout = self.call_argument_layout(expr_id, all_args.len() - ntypeargs)?;
             let target = self.builder.create_block();

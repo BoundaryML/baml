@@ -595,12 +595,11 @@ impl InferenceContext<'_> {
         crate::impls::first_failing_bound(&self.facts, actual, &InferInterface::of_ty(expected)?)
     }
 
-    /// The pattern-reachability oracle over this scope (TIR's
-    /// `pattern_overlap_verdict`, its inputs rebuilt from the hir world):
-    /// can `pat` and `member` share a value under some realization of the
-    /// in-scope rigid params? `Yes`/`Unknown` = possible, `No` = provably
-    /// dead. Trust a `No` only when both inputs pass
-    /// `baml_type::unify::all_typevars_within` for this scope's frame.
+    /// The pattern-reachability oracle over this scope: can `pat` and
+    /// `member` share a value under some realization of the in-scope rigid
+    /// params? `Yes`/`Unknown` = possible, `No` = provably dead. Trust a
+    /// `No` only when both inputs pass `baml_type::unify::all_typevars_within`
+    /// for this scope's frame.
     pub(super) fn pattern_overlap_verdict(
         &self,
         pat: &baml_type::Ty,

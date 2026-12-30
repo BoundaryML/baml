@@ -69,11 +69,25 @@ impl<'db> InferenceContext<'db> {
         }
         // `default.m` as a VALUE: the delegation target as a bound
         // method value (same scoped-receiver rule as the callee road).
-        if let [root, member] = segments
+        if let [root, member, rest @ ..] = segments
             && root.as_str() == "default"
-            && let Some(interface_member) = self.default_member(member)
+            && let Some(found) = self.default_member(member)
         {
-            return self.interface_member_value(interface_member, expr);
+            // A field is read through `self` seen as the interface.
+            if let MemberResolution::InterfaceVirtualField { view, .. } = &found.resolution {
+                let base_ty = view.clone();
+                let (ty, members) = self.walk_path_members(expr, found.ty.clone(), rest);
+                let field = ResolvedPathSegment {
+                    ty: found.ty,
+                    resolution: Some(found.resolution),
+                };
+                let members = std::iter::once(field).chain(members).collect();
+                self.write_resolved_path(expr, PathBase::Local, base_ty, members);
+                return ty;
+            }
+            if rest.is_empty() {
+                return self.interface_member_value(found, expr);
+            }
         }
         // Every reading of a type variable's members has declined above
         // (a static through its bound, `T.from_json`): the path names a

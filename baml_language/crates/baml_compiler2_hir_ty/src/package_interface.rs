@@ -1433,7 +1433,11 @@ fn exported_function<'db>(
     let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
     let sig = crate::lower::function_signature(db, func_loc);
     let own = crate::callable::function_signature_ty(db, func_loc);
-    let reduce = |ty: &Ty| crate::impls::reduce_ground_projections_plain(db, ty);
+    let all_bounds = crate::lower::function_generic_bounds(db, func_loc);
+    // `T.Item` under `T extends Source<Item = string>` is `string`: a reader
+    // that knows no bounds, like an SDK generator, gets the type it is.
+    let facts = crate::facts::Facts::judging(db, all_bounds.clone());
+    let reduce = |ty: &Ty| crate::impls::reduce_projections_plain(&facts, ty);
     let params = own
         .params
         .iter()
@@ -1448,11 +1452,10 @@ fn exported_function<'db>(
         // Total: an interface contract is written or REJECTED to the
         // error sentinel (already diagnosed as E0170) - never inferred,
         // so no body run and no Unknown stand-in.
-        sig.throws.clone()
+        reduce(&sig.throws)
     } else {
-        crate::callable::callable_throws(db, func_loc).0
+        reduce(&crate::callable::callable_throws(db, func_loc).0)
     };
-    let all_bounds = crate::lower::function_generic_bounds(db, func_loc);
     let inline = (func_data.is_inline
         && crate::inline_analysis::inline_target_violation(db, func_loc).is_none())
     .then(|| baml_bcu::ExportedInline {
@@ -1610,7 +1613,6 @@ fn lower_interface_export<'db>(
     let ctx = crate::lower::lower_ctx_for_file(db, interface_loc.file(db))
         .with_frame(frame)
         .with_bounds(bounds.clone());
-    // An associated type's bound is a constraint head.
     let constraint = |id| {
         crate::lower::reject_holes(&ctx.lower_type_ref_at(
             &data.type_refs,

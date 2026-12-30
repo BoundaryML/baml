@@ -360,6 +360,9 @@ impl<'db> InferenceContext<'db> {
             .generic_params
             .is_empty()
         {
+            if let Some(call) = call {
+                self.instantiation_args(call, &[], Some(callable_display_name(self.db, method)));
+            }
             // The plan of a call carries a statically resolved callee's whole
             // frame, generics of its own or not.
             if let Some(call) = call

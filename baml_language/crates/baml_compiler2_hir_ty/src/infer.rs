@@ -540,10 +540,25 @@ fn infer_let_body_cycle_initial<'db>(
     result
 }
 
+fn infer_function_body_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    cycle: &salsa::Cycle<'_>,
+    last: &InferenceResult<'db>,
+    mut result: InferenceResult<'db>,
+    _function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> InferenceResult<'db> {
+    result.throws = crate::callable::settle_throws(cycle, &last.throws, result.throws);
+    result
+}
+
 /// A function body's inference: the crate's central query. Its inputs carry
 /// no spans, so an edit that only moves the body leaves the result unchanged
 /// and its readers do not rerun.
-#[salsa::tracked(returns(ref), cycle_initial = infer_function_body_cycle_initial)]
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = infer_function_body_cycle_initial,
+    cycle_fn = infer_function_body_settle
+)]
 fn infer_function_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,

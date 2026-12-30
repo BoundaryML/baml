@@ -1,6 +1,6 @@
 //! Interfaces (BEP-044): what a written path names, the associated types and
 //! fields a declaration gives, the declared bounds a written type must meet, and
-//! which interface a projection's member belongs to. [`impl_rules`] checks the
+//! which interface a projection's member belongs to. `impl_rules` checks the
 //! `implements` blocks; [`crate::impls`] selects among them.
 
 mod impl_rules;
@@ -29,17 +29,6 @@ pub(crate) fn lower_reporting(
     let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(store, id, position);
     diags.extend(diagnostics.into_iter().map(|diag| diag.error));
     crate::lower::reject_holes(&lowered)
-}
-
-/// The context a type written in an interface's own declaration lowers in: the
-/// interface's frame, `Self` included, under its declared bounds.
-fn interface_decl_ctx<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-) -> crate::lower::LowerCtx<'db> {
-    crate::lower::lower_ctx_for_file(db, interface.file(db))
-        .with_frame(crate::lower::interface_frame(db, interface))
-        .with_bounds(crate::lower::interface_scope_bounds(db, interface))
 }
 
 /// Collapse `Self.X` projections through the pins resolved so far: a sibling
@@ -422,7 +411,8 @@ pub fn interface_associated_type_default<'db>(
     let assoc = iface.associated_types.iter().find(|a| a.name == name)?;
     let default = assoc.default?;
 
-    let lowered = interface_decl_ctx(db, iface_loc).lower_type_ref(&iface.type_refs, default);
+    let lowered =
+        crate::lower::interface_lower_ctx(db, iface_loc).lower_type_ref(&iface.type_refs, default);
     Some(reject_defined_by_itself(
         &crate::lower::reject_holes(&lowered),
         &Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
@@ -482,7 +472,7 @@ pub fn resolve_interface_fields<'db>(
     interface: InterfaceLoc<'db>,
 ) -> Vec<(Name, Ty)> {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let ctx = interface_decl_ctx(db, interface);
+    let ctx = crate::lower::interface_lower_ctx(db, interface);
     data.fields
         .iter()
         .map(|field| {
@@ -782,13 +772,11 @@ impl<'db> GenericBoundWalk<'db> {
                 self.visit_all([&**ret, &**throws]);
             }
             LoweringTy::Future(value, error) => self.visit_all([&**value, &**error]),
-            LoweringTy::TypeAlias(name) => {
-                if self.open_aliases.insert(name.clone()) {
-                    if let Some(expanded) = self.facts.alias_def(name) {
-                        self.visit(expanded.as_lowering_ty());
-                    }
-                    self.open_aliases.remove(name);
+            LoweringTy::TypeAlias(name) if self.open_aliases.insert(name.clone()) => {
+                if let Some(expanded) = self.facts.alias_def(name) {
+                    self.visit(expanded.as_lowering_ty());
                 }
+                self.open_aliases.remove(name);
             }
             _ => {}
         }

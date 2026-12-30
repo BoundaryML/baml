@@ -970,7 +970,7 @@ fn source_required_heads<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: baml_compiler2_hir::loc::InterfaceLoc<'db>,
 ) -> Vec<Option<DeclName>> {
-    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+    let data = item_data::interface_data(db, interface);
     data.requires
         .iter()
         .map(|&target| written_interface_head(db, interface.file(db), &data.type_refs, target))
@@ -1001,9 +1001,7 @@ fn source_required<'db>(
     position: usize,
 ) -> Option<Interface> {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let ctx = crate::lower::lower_ctx_for_file(db, interface.file(db))
-        .with_frame(crate::lower::interface_frame(db, interface))
-        .with_bounds(crate::lower::interface_scope_bounds(db, interface));
+    let ctx = crate::lower::interface_lower_ctx(db, interface);
     crate::lower::reject_holes(&ctx.lower_type_ref_at(
         &data.type_refs,
         data.requires[position],
@@ -1027,6 +1025,8 @@ fn source_required_unknown<'db>(
     ))
 }
 
+// salsa's signature.
+#[allow(clippy::ref_option)]
 fn source_required_settle<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     _cycle: &salsa::Cycle<'_>,

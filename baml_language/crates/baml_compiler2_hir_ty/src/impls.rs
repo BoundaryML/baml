@@ -100,7 +100,7 @@ pub struct ImplHeader {
     /// bound an interface reference).
     pub generic_params: Vec<(ParamTy, Vec<ClosedInterface>)>,
     /// What the block binds; an omitted member takes the interface's default
-    /// ([`resolved_pin`]).
+    /// (`resolved_pin`).
     pub associated_types: Vec<(Name, ClosedTy)>,
 }
 
@@ -1717,14 +1717,15 @@ fn expand_alias_head_checked(
     loop {
         let denoted = match head.kind() {
             InferTy::TypeAlias(name) => aliases.alias_def(name).map(|body| Ty::from_plain(&body)),
-            InferTy::GenericTypeAlias(name, args) => aliases
-                .generic_alias_template(name)
-                .filter(|(params, _)| params.len() == args.len())
-                .map(|(params, body)| {
+            InferTy::GenericTypeAlias(name, args) => {
+                // An alias on a cycle has no template (E0068).
+                let (params, body) = aliases.generic_alias_template(name).ok_or(Exhausted)?;
+                (params.len() == args.len()).then(|| {
                     let bindings: FxHashMap<ParamTy, Ty> =
                         params.into_iter().zip(args.iter().cloned()).collect();
                     Ty::from_plain(&body).substitute_bindings(&bindings)
-                }),
+                })
+            }
             _ => None,
         };
         let Some(denoted) = denoted else {
@@ -2042,15 +2043,13 @@ pub(crate) fn first_failing_bound(
     None
 }
 
-/// [`reduce_ground_projections`]'s PLAIN entry for the export layer:
-/// plain (closed) input interns on the way in, and the reduced ground
-/// result exits through the closed boundary.
-pub(crate) fn reduce_ground_projections_plain(
-    db: &dyn baml_compiler2_hir::Db,
+/// `ty` with the projections `facts` decide reduced.
+pub(crate) fn reduce_projections_plain(
+    facts: &crate::facts::Facts<'_>,
     ty: &baml_type::Ty,
 ) -> baml_type::Ty {
-    ClosedTy::try_from(&reduce_ground_projections(db, &interned_ty(ty)))
-        .unwrap_or_else(|_| unreachable!("ground reduction of a closed type is closed"))
+    ClosedTy::try_from(&reduce_closed_projections(facts, &interned_ty(ty), 8))
+        .unwrap_or_else(|_| unreachable!("reduction of a closed type is closed"))
         .to_plain()
 }
 
@@ -2480,7 +2479,7 @@ pub(crate) fn impl_bounds_hold<'db>(
     scope: &crate::facts::Facts<'db>,
     resolved: &ResolvedImpl<'db>,
 ) -> bool {
-    !resolved.bindings.values().any(|ty| ty.has_typevar())
+    !resolved.bindings.values().any(Ty::has_typevar)
         || bounds_hold(
             db,
             RigidBounds::Judge(scope),
@@ -2678,6 +2677,7 @@ mod tests {
 
     /// `T`'s binding when `pattern` matches `target` (`None` inside when `T`
     /// stays unbound), or `None` when it does not match.
+    #[allow(clippy::option_option)]
     fn matched(
         aliases: &AliasEnv,
         pattern: &baml_type::Ty,

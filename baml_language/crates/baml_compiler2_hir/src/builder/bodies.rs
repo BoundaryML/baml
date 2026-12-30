@@ -416,8 +416,17 @@ impl BodyWalker<'_, '_> {
             let binding = builder
                 .index
                 .visible_binding_at(builder.current_scope_id(), at, root);
-            if let (Some(binding), Some(lambda)) = (binding, self.lambda) {
-                builder.record_capture(lambda, root, binding);
+            // An unshadowed `default` is the method's `self`.
+            let (name, read) = if binding.is_none() && *root == ast::DEFAULT_RECEIVER_KEYWORD {
+                let receiver = Name::new_static("self");
+                let scope = builder.current_scope_id();
+                let read = builder.index.visible_binding_at(scope, at, &receiver);
+                (receiver, read)
+            } else {
+                (root.clone(), binding)
+            };
+            if let (Some(read), Some(lambda)) = (read, self.lambda) {
+                builder.record_capture(lambda, &name, read);
             }
             binding
         } else {

@@ -206,7 +206,7 @@ fn bounded_substitute_into(
     Some(substituted)
 }
 
-fn node_count(ty: &Ty) -> usize {
+pub(crate) fn node_count(ty: &Ty) -> usize {
     let mut count = 1;
     ty.visit_children(&mut |child| count += node_count(child));
     count

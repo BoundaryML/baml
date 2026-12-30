@@ -234,11 +234,14 @@ impl<'db> InferenceContext<'db> {
         }
         if !report.missing.is_empty() {
             let viewpoint = self.viewpoint();
-            let missing = report
+            let mut missing: Vec<String> = report
                 .missing
                 .iter()
                 .map(|witness| witness.render(self, &viewpoint))
                 .collect();
+            if missing.len() == crate::exhaustiveness::MAX_MISSING {
+                missing.push("...".to_string());
+            }
             self.report(PendingDiag::NonExhaustiveMatch {
                 expr: match_expr,
                 scrutinee: scrut,
@@ -1639,7 +1642,7 @@ impl PatCtx for InferenceContext<'_> {
         let resolved = crate::impls::resolve_impl(self.db, class, &goal)?;
         // An interface with fields is implemented in the class body, so in
         // source.
-        let baml_compiler2_hir::loc::DeclRef::Source(block) = resolved.block else {
+        let DeclRef::Source(block) = resolved.block else {
             return None;
         };
         let links = &baml_compiler2_hir::item_data::impl_block_data(self.db, block).field_links;

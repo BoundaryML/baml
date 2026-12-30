@@ -2045,7 +2045,11 @@ fn signature_lower_ctx<'db>(
 
 /// The signature firewall: a body edit that leaves the signature unchanged
 /// cuts off every caller's re-inference.
-#[salsa::tracked(returns(ref), cycle_initial = function_signature_cycle_initial)]
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial = function_signature_cycle_initial,
+    cycle_fn = function_signature_settle
+)]
 pub fn function_signature<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -2067,6 +2071,17 @@ fn function_signature_cycle_initial<'db>(
     function: FunctionLoc<'db>,
 ) -> FunctionSignature {
     lower_function_signature(db, function, baml_type::Ty::never)
+}
+
+fn function_signature_settle<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    cycle: &salsa::Cycle<'_>,
+    last: &FunctionSignature,
+    mut signature: FunctionSignature,
+    _function: FunctionLoc<'db>,
+) -> FunctionSignature {
+    signature.throws = crate::callable::settle_throws(cycle, &last.throws, signature.throws);
+    signature
 }
 
 /// Lowers a signature; an open `throws` clause (a `_` member, or none
@@ -2232,21 +2247,15 @@ pub fn let_declared_type<'db>(
     ))
 }
 
-/// The DEFAULT of associated type `member` on `interface` (`type member =
-/// ...`), lowered ONCE in the interface frame with `Self` symbolic (frame
-/// slot 0); a site realizes it by substituting `interface_instantiation`.
-/// `None` when `member` is undeclared or has no default.
-#[salsa::tracked(returns(ref))]
-// A salsa query key must be owned; the by-value `Name` is the contract.
-#[allow(clippy::needless_pass_by_value)]
-pub fn interface_assoc_default<'db>(
+/// What a type written in an interface's own declaration lowers against: the
+/// interface's frame, whose slot 0 is `Self`, and its declared bounds.
+pub(crate) fn interface_lower_ctx<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceLoc<'db>,
-    member: Name,
-) -> Option<baml_type::Ty> {
-    lower_assoc_type_ref(db, interface, &member, TypePosition::Existential, |assoc| {
-        assoc.default
-    })
+) -> LowerCtx<'db> {
+    lower_ctx_for_file(db, interface.file(db))
+        .with_frame(interface_frame(db, interface))
+        .with_bounds(interface_scope_bounds(db, interface))
 }
 
 /// The declared BOUND of associated type `member` on `interface` (`type
@@ -2261,45 +2270,19 @@ pub fn interface_assoc_bound<'db>(
     interface: InterfaceLoc<'db>,
     member: Name,
 ) -> Option<baml_type::Ty> {
-    lower_assoc_type_ref(
-        db,
-        interface,
-        &member,
-        TypePosition::ConstraintHead,
-        |assoc| assoc.bound,
-    )
-}
-
-/// What an interface's member declarations lower against: its frame, whose
-/// slot 0 is `Self`, and its bounds.
-fn interface_lower_ctx<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-) -> LowerCtx<'db> {
-    lower_ctx_for_file(db, interface.file(db))
-        .with_frame(interface_frame(db, interface))
-        .with_bounds(interface_scope_bounds(db, interface))
-}
-
-fn lower_assoc_type_ref<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    interface: InterfaceLoc<'db>,
-    member: &Name,
-    position: TypePosition,
-    select: impl Fn(&AssociatedTypeData) -> Option<TypeRefId>,
-) -> Option<baml_type::Ty> {
     let data = interface_data(db, interface);
-    let assoc = data
+    let bound = data
         .associated_types
         .iter()
-        .find(|assoc| assoc.name == *member)?;
-    let type_ref = select(assoc)?;
-    let ctx = interface_lower_ctx(db, interface);
-    Some(reject_holes(&ctx.lower_type_ref_at(
-        &data.type_refs,
-        type_ref,
-        position,
-    )))
+        .find(|assoc| assoc.name == member)?
+        .bound?;
+    Some(reject_holes(
+        &interface_lower_ctx(db, interface).lower_type_ref_at(
+            &data.type_refs,
+            bound,
+            TypePosition::ConstraintHead,
+        ),
+    ))
 }
 
 // -- Associated-type pins -----------------------------------------------------
@@ -2768,10 +2751,6 @@ pub fn interface_lowering_diagnostics<'db>(
     for field in &data.fields {
         check.annotation(field.type_ref);
     }
-    // Required-method signatures judge through their RESOLVED forms (the
-    // one declaration-site lowering, method-own generics in scope) - a
-    // re-lowering here would miss the method's own frame and false-fire
-    // E0002 on its type parameters.
     for &method in &data.methods {
         if !baml_compiler2_hir::item_data::is_required_interface_method(db, method) {
             continue;
