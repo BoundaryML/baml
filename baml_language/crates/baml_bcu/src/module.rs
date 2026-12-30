@@ -1,8 +1,6 @@
 //! `.bcu` wire schema: [`BcuModule`], local declaration metadata, [`FuncKey`],
 //! and artifact envelope helpers.
 
-use std::fmt;
-
 use baml_base::{Name, RustPayloadKind};
 use baml_type::{
     ClassCrossing, MediaKind, WireName,
@@ -516,25 +514,5 @@ impl BcuModule {
             .iter()
             .any(|ty| matches!(&ty.decl, LocalTypeDecl::Class(class) if class.rust.is_some()));
         has_function || has_class
-    }
-}
-
-impl BcuModuleTables {
-    /// Render a deterministic, sigil-free, human-readable text view of this
-    /// `.bcu` artifact using plain BAML syntax and MIR bodies.
-    pub fn format_text(&self) -> String {
-        crate::module_text::format_bcu_module(self)
-    }
-}
-
-impl fmt::Display for BcuModuleTables {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::module_text::fmt_bcu_module(self, f)
-    }
-}
-
-impl fmt::Display for BcuModule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }

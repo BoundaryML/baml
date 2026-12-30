@@ -1,6 +1,7 @@
 //! Round-trip, parity, and regression tests for `BcuModule` lowering & resolution.
 
 use std::{
+    ops::ControlFlow,
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -258,33 +259,6 @@ fn lexically_normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Strip quoted string literals (`"..."`) so we inspect only `.bcu`
-/// structural syntax for forbidden sigils (`@`, `::`, `#`), while not
-/// false-positiving on real BAML/stdlib string constants (e.g. `"foo@bar"`).
-fn strip_string_literals(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            out.push('"');
-            let mut escaped = false;
-            for sc in chars.by_ref() {
-                if escaped {
-                    escaped = false;
-                } else if sc == '\\' {
-                    escaped = true;
-                } else if sc == '"' {
-                    out.push('"');
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn check_fn_spans(func: &bcu_mir::MirFunction, check: &dyn Fn(Option<BcuSpan>, &str)) {
     check(func.span, "fn");
     for scope in &func.inline_scopes {
@@ -314,7 +288,6 @@ fn verify_bcu_module(
     root: SourceRoot,
     pkg_label: &str,
     module: &BcuModule,
-    strict_no_sigils_anywhere: bool,
 ) {
     // 1. Structural validation (package mode: no DepSlot::SELF imports).
     module
@@ -338,28 +311,7 @@ fn verify_bcu_module(
         "[{pkg_label}] payload digest mismatch"
     );
 
-    // 3. Deterministic, sigil-free text printer.
-    let text = module.format_text();
-    assert!(!text.is_empty(), "[{pkg_label}] empty format_text");
-    let check_text = if strict_no_sigils_anywhere {
-        text.clone()
-    } else {
-        strip_string_literals(&text)
-    };
-    assert!(
-        !check_text.contains('@'),
-        "[{pkg_label}] forbidden '@' sigil in .bcu syntax:\n{text}"
-    );
-    assert!(
-        !check_text.contains("::"),
-        "[{pkg_label}] forbidden '::' sigil in .bcu syntax:\n{text}"
-    );
-    assert!(
-        !check_text.contains('#'),
-        "[{pkg_label}] forbidden '#' sigil in .bcu syntax:\n{text}"
-    );
-
-    // 4. BcuResolver resolves every DepSlot, file, TypeDefId, GlobalId, and FuncId.
+    // 3. BcuResolver resolves every DepSlot, file, TypeDefId, GlobalId, and FuncId.
     let resolver = BcuResolver::new(db, root, module)
         .unwrap_or_else(|e| panic!("[{pkg_label}] BcuResolver::new failed: {e}"));
 
@@ -465,7 +417,7 @@ fn verify_bcu_module(
         }
     }
 
-    // 5. ImplRule methods agree with LocalFunc keys.
+    // 4. ImplRule methods agree with LocalFunc keys.
     for rule in &module.impl_rules {
         let expected_key = rule.key();
         for (method_name, func_id) in &rule.methods {
@@ -485,7 +437,7 @@ fn verify_bcu_module(
         }
     }
 
-    // 6. Every BcuSpan across globals and functions resolves cleanly back to a `baml_base::Span`.
+    // 5. Every BcuSpan across globals and functions resolves cleanly back to a `baml_base::Span`.
     let check_span = |opt_span: Option<BcuSpan>, what: &str| {
         if let Some(span) = opt_span {
             assert!(
@@ -501,7 +453,7 @@ fn verify_bcu_module(
         check_fn_spans(&lf.body, &check_span);
     }
 
-    // 7. `$init` calls every global initializer via `Constant::GlobalInitializer`.
+    // 6. `$init` calls every global initializer via `Constant::GlobalInitializer`.
     if let Some(init_id) = module.init_func {
         let init_func = module.funcs.get_local(init_id).expect("init_func is local");
         let bcu_mir::MirFunctionKind::Bytecode(body) = &init_func.body.kind else {
@@ -590,7 +542,7 @@ fn round_trip_all_stdlib_packages_o0() {
         let module = lower_package(&db, *root, OptLevel::Zero)
             .as_ref()
             .unwrap_or_else(|e| panic!("lowering stdlib `{name}` failed: {e}"));
-        verify_bcu_module(&db, *root, &format!("stdlib:{name}@O0"), module, false);
+        verify_bcu_module(&db, *root, &format!("stdlib:{name}@O0"), module);
     }
 }
 
@@ -755,18 +707,11 @@ test "smoke_test" {
             let module = lower_package(&db, root, opt)
                 .as_ref()
                 .unwrap_or_else(|e| panic!("lowering `{label}` at {opt:?} failed: {e}"));
-            // `app` contains a `test` block whose CST lowering emits a site
-            // string literal like `"logic#0"` into `register_test_at` even at
-            // O0, and at O2 `register_test_at` also inlines `"::"`. Strip
-            // quoted string literals for `app` and O2 so we still enforce zero
-            // sigils in `.bcu` structural syntax everywhere.
-            let strict_even_inside_strings = opt == OptLevel::Zero && label != "app";
             verify_bcu_module(
                 &db,
                 root,
                 &format!("{label}@{opt:?}"),
                 module,
-                strict_even_inside_strings,
             );
 
             if label == "app" {
@@ -1169,7 +1114,6 @@ function fn_{n}(a: int, b: int) -> int {{
             app,
             &format!("determinism:serial_local@{opt:?}"),
             &serial_local,
-            false,
         );
         let serial_digest = serial_local.payload_digest();
 
@@ -1197,7 +1141,7 @@ function fn_{n}(a: int, b: int) -> int {{
                 !Arc::ptr_eq(&local_arc, &serial_o2),
                 "fixture must perform O2 inlining"
             );
-            verify_bcu_module(&db, app, "determinism:serial_o2", &serial_o2, false);
+            verify_bcu_module(&db, app, "determinism:serial_o2", &serial_o2);
             let serial_o2_digest = serial_o2.payload_digest();
 
             for run in 0..3 {
@@ -1329,8 +1273,8 @@ function local_helper(x: int) -> int {
         o0_before.funcs.local_len() >= 20,
         "fixture must exceed parallel threshold"
     );
-    assert!(code_mentions(&o0_before, "111"));
-    assert!(code_mentions(&o2_before, "111"));
+    assert!(code_mentions(&o0_before, 111));
+    assert!(code_mentions(&o2_before, 111));
 
     // 1. Body-only edit in `app/main.baml` (signatures and `interface_digest(app)` unchanged):
     //    both O0 and O2 `lower_package` must invalidate and reflect `222`.
@@ -1353,10 +1297,10 @@ function local_helper(x: int) -> int {
         o2_after_app_edit.payload_digest(),
         o2_before.payload_digest()
     );
-    assert!(code_mentions(&o0_after_app_edit, "222"));
-    assert!(!code_mentions(&o0_after_app_edit, "111"));
-    assert!(code_mentions(&o2_after_app_edit, "222"));
-    assert!(!code_mentions(&o2_after_app_edit, "111"));
+    assert!(code_mentions(&o0_after_app_edit, 222));
+    assert!(!code_mentions(&o0_after_app_edit, 111));
+    assert!(code_mentions(&o2_after_app_edit, 222));
+    assert!(!code_mentions(&o2_after_app_edit, 111));
 
     // 2. Body-only edit in `app/helper.baml` (signature unchanged, body inlined at O2):
     //    O2 `lower_package` must invalidate and inline `777` into callers.
@@ -1375,7 +1319,7 @@ function local_helper(x: int) -> int {
         o2_after_helper_edit.payload_digest(),
         o2_after_app_edit.payload_digest()
     );
-    assert!(code_mentions(&o2_after_helper_edit, "777"));
+    assert!(code_mentions(&o2_after_helper_edit, 777));
 
     // 3. `self_name` change on transitive dep `core` (read by `Viewpoint::display_package`
     //    when rendering the inferred `core.CoreItem` parameter of `target`'s lambda):
@@ -1599,13 +1543,22 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     assert!(resolved_files[1..].contains(&Some(lib2_file)));
 }
 
-/// Whether `module`'s text mentions `needle` after its header and dependency
-/// table, whose digests are hex and may spell any number.
-fn code_mentions(module: &BcuModule, needle: &str) -> bool {
-    let text = module.format_text();
-    let (head, code) = text.split_once("\n  }\n").expect("a dependency table");
-    assert!(head.contains("\n  deps {\n"), "{head}");
-    code.contains(needle)
+/// Whether the code of `module` holds the `int` constant `value`.
+fn code_mentions(module: &BcuModule, value: i64) -> bool {
+    struct FindInt(i64);
+    impl<'m> bcu_mir::MirVisitor<'m, ()> for FindInt {
+        fn visit_constant(&mut self, constant: &'m bcu_mir::Constant) -> ControlFlow<()> {
+            if matches!(constant, bcu_mir::Constant::Int(found) if *found == self.0) {
+                return ControlFlow::Break(());
+            }
+            self.super_constant(constant)
+        }
+    }
+    module
+        .funcs
+        .locals()
+        .iter()
+        .any(|func| bcu_mir::MirVisitor::visit_local_func(&mut FindInt(value), func).is_break())
 }
 
 #[test]

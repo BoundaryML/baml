@@ -3,10 +3,7 @@
 //! Every type here is pure data with deterministic Borsh serialization and no
 //! dependency on Salsa or compiler internals.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
@@ -640,20 +637,6 @@ impl InlineMirSection {
 }
 
 artifact_methods!(BcuMeta, PackageInterface, ".bmeta");
-
-impl BcuMeta {
-    /// Render a deterministic, sigil-free, human-readable text view of this
-    /// `.bmeta` artifact using plain BAML syntax.
-    pub fn format_text(&self) -> String {
-        crate::text::format_bcu_meta(self)
-    }
-}
-
-impl fmt::Display for BcuMeta {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::text::fmt_bcu_meta(self, f)
-    }
-}
 
 /// Fully-resolved typed interface for a package.
 /// Consumers never touch dependency `ItemTree` or raw `TypeExpr`.

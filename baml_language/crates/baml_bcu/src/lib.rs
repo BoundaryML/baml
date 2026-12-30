@@ -5,8 +5,8 @@
 //! This crate owns the serialized representations of BAML package artifacts —
 //! both `.bmeta` ([`BcuMeta`] and [`PackageInterface`]) and `.bcu`
 //! ([`BcuModule`] and [`mir`]) — along with canonical artifact envelope
-//! encoding/decoding, payload digests, structural validation, and deterministic
-//! sigil-free human-readable text printers.
+//! encoding/decoding, payload digests, structural validation, and the MIR text printer
+//! ([`mir::text`]).
 
 /// `encode_artifact`, `decode_artifact` and `payload_digest` for a payload
 /// type stored as the [`baml_artifact::ArtifactKind`] `$kind`.
@@ -45,10 +45,13 @@ pub mod mangle;
 pub mod meta;
 pub mod mir;
 pub mod module;
-pub mod module_text;
 pub mod rust_abi;
-pub mod text;
 pub mod validate;
+
+#[cfg(test)]
+mod meta_tests;
+#[cfg(test)]
+mod module_tests;
 
 pub use ids::{
     BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, Id, SymbolTable, TableEntry,

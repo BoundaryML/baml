@@ -1527,28 +1527,6 @@ impl BinOp {
         })
     }
 
-    /// Lowercase mnemonic for the operator alone (used when no typed instruction exists).
-    pub const fn mnemonic(self) -> &'static str {
-        match self {
-            BinOp::Add => "add",
-            BinOp::Sub => "sub",
-            BinOp::Mul => "mul",
-            BinOp::Div => "div",
-            BinOp::Mod => "rem",
-            BinOp::Eq => "eq",
-            BinOp::Ne => "ne",
-            BinOp::Lt => "lt",
-            BinOp::Le => "le",
-            BinOp::Gt => "gt",
-            BinOp::Ge => "ge",
-            BinOp::BitAnd => "and",
-            BinOp::BitOr => "or",
-            BinOp::BitXor => "xor",
-            BinOp::Shl => "shl",
-            BinOp::Shr => "shr",
-        }
-    }
-
     /// The type of the instruction's result on operands of `kind`.
     pub fn result_ty(self, kind: OperandKind) -> RuntimeTy {
         if self.is_comparison() {
