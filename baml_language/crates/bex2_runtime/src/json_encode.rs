@@ -227,13 +227,22 @@ fn write_float(f: f64, mut put: impl FnMut(&str)) {
     // rounding the exact value to that many digits gives. Floats are closer
     // together just below a power of two, so there the result may be another
     // float.
-    let digits = text.as_str().bytes().take_while(|&b| b != b'e');
+    let (digits, exponent) = text.as_str().split_once('e').unwrap_or_default();
     let (count, last) = digits
+        .bytes()
         .filter(u8::is_ascii_digit)
-        .fold((0, 0), |(n, _), b| (n + 1, b));
-    if count >= 16 && last % 2 == 1 {
+        .fold((0_u32, 0), |(n, _), b| (n + 1, b));
+    // A float with this many bits after the point has as many decimals. If two
+    // decimals are equally close, they have one less.
+    let bits = f.to_bits();
+    let mantissa = bits << 12 >> 12 | 1 << 52;
+    let decimals = 1075 - (bits << 1 >> 53).cast_signed() - i64::from(mantissa.trailing_zeros());
+    let tie_decimals = exponent
+        .parse()
+        .map_or(0, |exp: i64| i64::from(count) - exp);
+    if count >= 16 && last % 2 == 1 && (decimals <= 0 || decimals == tie_decimals) {
         let mut even = Ascii::new();
-        let _ = write!(even, "{f:.*e}", count - 1);
+        let _ = write!(even, "{f:.*e}", count as usize - 1);
         if f.to_bits() << 12 != 0 || even.as_str().parse() == Ok(f) {
             text = even;
         }
@@ -1322,8 +1331,8 @@ fn least_text(w: &mut OSWorker, val: Value, hooks: HookLookup, opts: JsonWriteOp
                         sizes.insert(addr, 0);
                         roots.truncate(w, top);
                         roots.push(w, val);
-                        open.push((top, 2));
-                        unsafe { push_children(w, &roots, top, hooks, opts) };
+                        let leaves = unsafe { push_children(w, &roots, top, hooks, opts) };
+                        open.push((top, 2 + 2 * leaves));
                         continue;
                     }
                 }
@@ -1340,7 +1349,8 @@ fn least_text(w: &mut OSWorker, val: Value, hooks: HookLookup, opts: JsonWriteOp
     if finished { done.saturating_sub(1) } else { 0 }
 }
 
-/// Roots what [`least_text`] counts of the container at `root`.
+/// Roots what [`least_text`] counts of the container at `root`. Returns how
+/// many list items it left out because they are no objects.
 ///
 /// # Safety
 /// The root must be a live `Array`, `Tuple`, `Map` or `Instance`.
@@ -1350,7 +1360,8 @@ unsafe fn push_children(
     root: usize,
     hooks: HookLookup,
     opts: JsonWriteOpts,
-) {
+) -> usize {
+    let mut leaves = 0;
     let val = roots.get(w, root);
     match unsafe { value_layout(val) } {
         Some(ObjectLayout::Map) => {
@@ -1365,7 +1376,7 @@ unsafe fn push_children(
                     .iter()
                     .any(|f| f.attrs.json_flatten || f.attrs.json_fallback)
             {
-                return;
+                return 0;
             }
             for (i, field) in fields.iter().enumerate() {
                 let child = unsafe { instance_field(val, cls, i) };
@@ -1382,11 +1393,16 @@ unsafe fn push_children(
             };
             let mut i = 0;
             while let Some(child) = unsafe { element(roots.get(w, root), i) } {
-                roots.push(w, child);
+                if child.is_object() {
+                    roots.push(w, child);
+                } else {
+                    leaves += 1;
+                }
                 i += 1;
             }
         }
     }
+    leaves
 }
 
 /// Roots the field values of the instance at `root` and works out its members,
