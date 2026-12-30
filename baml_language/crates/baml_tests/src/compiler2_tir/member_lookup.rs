@@ -136,3 +136,20 @@ function g(x: 1 | 2) -> 1 | 2 throws never { x.bump() }
         &["E0001 mismatched types: expected `1 | 2`, found `int`"],
     );
 }
+
+/// Arms that pin an associated type differently share no view.
+#[test]
+fn union_arms_with_conflicting_pins() {
+    assert_rejected(
+        r#"
+interface Source { type Item  function item(self) -> Self.Item throws never }
+function f(x: Source<Item = int> | Source<Item = string>) -> int | string throws never {
+    x.item()
+}
+"#,
+        &[
+            "E0007 type `Source<Item = int> | Source<Item = string>` has no member `item`: its \
+             members implement no common interface that declares `item`",
+        ],
+    );
+}

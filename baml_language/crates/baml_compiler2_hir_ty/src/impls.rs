@@ -3226,7 +3226,7 @@ pub(crate) fn requires_heads(
 pub(crate) fn head_matches(
     have: &InferInterface,
     want: &InferInterface,
-    eq: &AliasOnlyFacts<'_>,
+    eq: &impl TypeContext,
 ) -> bool {
     have.name == want.name
         && have.generics.len() == want.generics.len()
@@ -3234,7 +3234,7 @@ pub(crate) fn head_matches(
             .generics
             .iter()
             .zip(&want.generics)
-            .all(|(a, b)| eq_admitted(a, b, eq))
+            .all(|(a, b)| a == b || eq_admitted(a, b, eq))
 }
 
 /// Whether `have` SATISFIES `want`: the shared head relation, plus the

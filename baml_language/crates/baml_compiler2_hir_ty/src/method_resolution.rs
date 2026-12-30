@@ -279,10 +279,21 @@ fn bound_roots(
     }
 }
 
-/// `roots`, each followed by its `requires` closure, keeping those `wanted`.
+fn without_pins(interface: &InferInterface) -> InferInterface {
+    InferInterface::new(
+        interface.name.clone(),
+        interface.generics.clone(),
+        Box::new([]),
+    )
+}
+
+/// `roots`, each followed by its `requires` closure, keeping those `wanted`,
+/// each interface once: an implementation determines its associated types, so
+/// a reference that pins them and one that does not name the same interface.
 /// The closure of a root that `hides` it is not walked.
 fn with_required(
     db: &dyn baml_compiler2_hir::Db,
+    facts: &Facts<'_>,
     receiver: &Ty,
     roots: impl IntoIterator<Item = InferInterface>,
     wanted: impl Fn(&InferInterface) -> bool,
@@ -296,8 +307,16 @@ fn with_required(
             direct_requires_closure(db, &root, receiver, REQUIRES_CLOSURE_FUEL)
         };
         for interface in std::iter::once(root).chain(required) {
-            if wanted(&interface) && !reached.contains(&interface) {
-                reached.push(interface);
+            if !wanted(&interface) {
+                continue;
+            }
+            match reached
+                .iter_mut()
+                .find(|seen| head_matches(seen, &interface, facts))
+            {
+                Some(seen) if seen.associated_types.is_empty() => *seen = interface,
+                Some(_) => {}
+                None => reached.push(interface),
             }
         }
     }
@@ -326,7 +345,7 @@ fn reached_interfaces<'db>(
                 db, viewer, facts, receiver,
             ));
         }
-        return with_required(db, receiver, roots, wanted, hides)
+        return with_required(db, facts, receiver, roots, wanted, hides)
             .into_iter()
             .map(|interface| (interface, None))
             .collect();
@@ -588,7 +607,7 @@ fn declarers<'db>(
         (InferTy::Interface(..), Declaring::Nearest) => {
             if found.is_empty() {
                 let defaults = applicable_default_interface_roots(db, viewer, facts, receiver);
-                found = with_required(db, receiver, defaults, declares, hides)
+                found = with_required(db, facts, receiver, defaults, declares, hides)
                     .into_iter()
                     .map(|interface| (interface, None))
                     .collect();
@@ -638,7 +657,7 @@ fn pick<'db>(
                         && interface_requires(
                             db,
                             &other.realized,
-                            &target.realized,
+                            &without_pins(&target.realized),
                             receiver,
                             REQUIRES_CLOSURE_FUEL,
                         )
@@ -1004,7 +1023,15 @@ fn lookup_union_member<'db>(
             break;
         }
         let theirs = declarers_of(arm);
-        shared.retain(|ours| theirs.iter().any(|their| their.realized == ours.realized));
+        shared.retain_mut(|ours| {
+            let shared_view = theirs
+                .iter()
+                .find_map(|their| shared_view(facts, &ours.realized, &their.realized));
+            shared_view.is_some_and(|view| {
+                ours.realized = view;
+                true
+            })
+        });
     }
     let declarer = match pick(db, union_ty, shared) {
         Ok(declarer) => declarer,
@@ -1060,6 +1087,32 @@ fn lookup_union_member<'db>(
         ty,
         frame,
         Some(arms.to_vec()),
+    ))
+}
+
+/// The view of one interface that two arms share: the pins both name, which
+/// must agree. `None` for different interfaces or conflicting pins.
+fn shared_view(
+    facts: &Facts<'_>,
+    a: &InferInterface,
+    b: &InferInterface,
+) -> Option<InferInterface> {
+    if !head_matches(a, b, facts) {
+        return None;
+    }
+    let mut pins = Vec::new();
+    for (name, ours) in &a.associated_types {
+        if let Some((_, theirs)) = b.associated_types.iter().find(|(pin, _)| pin == name) {
+            if ours != theirs && !eq_admitted(ours, theirs, facts) {
+                return None;
+            }
+            pins.push((name.clone(), ours.clone()));
+        }
+    }
+    Some(InferInterface::new(
+        a.name.clone(),
+        a.generics.clone(),
+        pins.into(),
     ))
 }
 
