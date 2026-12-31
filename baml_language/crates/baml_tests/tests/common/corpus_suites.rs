@@ -44,6 +44,7 @@ macro_rules! for_each_corpus_suite {
                 suite = "type_kinds",
                 files = [
                     "type_kinds/type_kinds.baml",
+                    "type_kinds/function_types_to_baml.baml",
                     "type_kinds/union_view_members.baml",
                 ],
                 // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.

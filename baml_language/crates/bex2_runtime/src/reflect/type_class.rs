@@ -571,8 +571,13 @@ fn render_ty_source(ty: &RealizedTy<TypeHead>) -> String {
                     format!("{rendered}?")
                 }
             } else {
-                let mut rendered: Vec<String> =
-                    non_null.into_iter().map(render_ty_source).collect();
+                let mut rendered: Vec<String> = non_null
+                    .into_iter()
+                    .map(|member| match member {
+                        RealizedTy::Function { .. } => format!("({})", render_ty_source(member)),
+                        _ => render_ty_source(member),
+                    })
+                    .collect();
                 if has_null {
                     rendered.push("null".to_owned());
                 }
@@ -581,7 +586,10 @@ fn render_ty_source(ty: &RealizedTy<TypeHead>) -> String {
         }
         RealizedTy::List(element) => {
             let rendered = render_ty_source(element);
-            if matches!(element.as_ref(), RealizedTy::Union(..)) {
+            if matches!(
+                element.as_ref(),
+                RealizedTy::Union(..) | RealizedTy::Function { .. }
+            ) {
                 format!("({rendered})[]")
             } else {
                 format!("{rendered}[]")
