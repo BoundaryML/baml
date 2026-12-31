@@ -1455,7 +1455,6 @@ dependencies = [
  "borsh",
  "btel-core",
  "btel_settings",
- "rustc-hash",
  "uuid",
 ]
 

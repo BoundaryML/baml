@@ -10,8 +10,8 @@
 //!
 //! - **Tune first:** chunk/batch sizes and file size/flush duration. These are
 //!   practical experiments; measure throughput, memory and visibility latency.
-//! - **Measure first:** cache sizes, growth/shrink policy, spin counts, shards and
-//!   ID ranges. Changes can regress other workloads; use realistic traces.
+//! - **Measure first:** cache sizes, growth/shrink policy, spin counts and ID
+//!   ranges. Changes can regress other workloads; use realistic traces.
 //! - **Sensitive:** clock tolerances and bounded transport capacity.
 //!   Preserve their stated contracts when tuning.
 //! - **Fixed/derived:** encoding bounds, layouts, supported thread/cache topology,
@@ -48,11 +48,9 @@
 //!    windows, allocation churn, visibility latency and resident memory. Cache
 //!    flushing and file sealing have separate deadlines despite equal defaults.
 //! 4. **Contention and stalls:** the chunk lanes, [`snapshot::capture_budget_bytes`],
-//!    the [`overage`] wait curves, [`transport::IDLE_PROBES`], and
-//!    [`identity::SHARD_COUNT`]. Quotas matter when producers run out of storage;
-//!    idle probes trade wake latency for idle CPU. Function shards only affect
-//!    registration/lookup/GC, not existing call-path hits. Profile those paths
-//!    before increasing memory or spinning longer.
+//!    the [`overage`] wait curves, and [`transport::IDLE_PROBES`]. Quotas matter when
+//!    producers run out of storage; idle probes trade wake latency for idle CPU.
+//!    Profile those paths before increasing memory or spinning longer.
 //!
 //! # Important settings that are not general speed knobs
 //!
