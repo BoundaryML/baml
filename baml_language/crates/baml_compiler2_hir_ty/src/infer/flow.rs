@@ -35,16 +35,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Diverges, Expectation, InferenceContext, truthy::member_truthiness};
 use crate::{diagnostics::LoopHeaderSlot, exhaustiveness::type_values};
 
-/// The narrowing overlay: a binding's flow type where a fact about it is in
-/// force. A binding with no entry has its declared type.
 pub(super) type Flow = FxHashMap<BindingId, Ty>;
 
-/// One enclosing loop while its header, body and update slot are typed: the
-/// flows at the `break`s and `continue`s that bind to it, all written in
-/// its body.
 #[derive(Default)]
 pub(super) struct LoopFrame {
-    /// The flow at each `break`: an exit edge of the loop.
     pub breaks: Vec<Flow>,
     /// The flow at each `continue`: an edge into a C-style loop's update
     /// slot, and an exit edge of a `for let`, whose header may end the
@@ -64,7 +58,6 @@ pub(super) struct LoopFrame {
     defer_floor: usize,
 }
 
-/// The edge a `break` or `continue` takes.
 #[derive(Clone, Copy)]
 pub(super) enum LoopEdge {
     Break,
@@ -80,14 +73,8 @@ impl LoopEdge {
     }
 }
 
-/// The verdicts about a body's loops and jumps that the reachability pass
-/// reads from inference instead of re-deriving from syntax.
 #[derive(Default)]
 pub(super) struct LoopVerdicts {
-    /// The `while` and `while let` statements with no exit edge: a header
-    /// that never misses (a statically true condition, a header that always
-    /// returns or `continue`s) and no live `break` that binds to the loop.
-    /// The code after one is unreachable.
     pub diverging_loops: FxHashSet<StmtId>,
     /// The `break`/`continue` statements that were rejected (E0141, E0187,
     /// E0188). A rejected jump still ends the flow as written, but the code
@@ -95,15 +82,11 @@ pub(super) struct LoopVerdicts {
     pub rejected_jumps: FxHashSet<StmtId>,
 }
 
-/// The state where an operand that may be skipped begins - the right
-/// operand of `&&`/`||`, a `??` fallback, the links of a `?.` chain after
-/// the first `?.` - for [`InferenceContext::rejoin_skipped`] to resume.
 pub(super) struct SkipPoint {
     flow: Flow,
     diverges: Diverges,
 }
 
-/// A condition's narrowing consequences for each polarity.
 #[derive(Default)]
 pub(super) struct CondFacts {
     pub when_true: Flow,
@@ -234,20 +217,16 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// The narrowable binding `expr` reads, with the type it holds here.
     fn narrowable_value(&mut self, body: &ExprBody, expr: ExprId) -> Option<(BindingId, Ty)> {
         let binding = self.narrowable_binding(body, expr)?;
         Some((binding, self.held_ty(binding)))
     }
 
-    /// The type a binding holds here, solved as far as it is known.
     pub(super) fn held_ty(&mut self, binding: BindingId) -> Ty {
         let ty = self.binding_flow_ty(binding);
         self.table.resolve_completely(&ty)
     }
 
-    /// The facts of an `==` that tests a narrowable `x` for a single value
-    /// `S`: those of `x is S`. None about an `x` the other operand assigns.
     fn equality_facts(
         &mut self,
         body: &ExprBody,
@@ -283,8 +262,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// What `x is value` answers for every `x` of type `scrut`, if it is the
-    /// same for each.
     pub(super) fn decided_test(&mut self, scrut: &Ty, value: &Ty) -> Option<bool> {
         let none = |ty: &Ty| matches!(ty.kind(), InferTy::Never);
         if none(scrut) {
@@ -296,10 +273,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// What a test proves that passes for exactly the values of `matched`
-    /// among those of `scrut`: `binding` holds their meet when it passes and,
-    /// when a failure rules out all of `matched` (`exhaustive`), the rest of
-    /// `scrut` when it fails.
     pub(super) fn type_test_facts(
         &mut self,
         binding: BindingId,
@@ -315,8 +288,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// Conjunction of fact maps: both hold, so entries merge and a shared
-    /// binding takes their meet.
     fn all_facts(&mut self, mut left: Flow, right: Flow) -> Flow {
         for (binding, ty) in right {
             let both = match left.get(&binding) {
@@ -327,16 +298,6 @@ impl InferenceContext<'_> {
         }
         left
     }
-
-    // -- The narrowing algebra ------------------------------------------------
-    //
-    // Every narrowing keeps or drops the VALUES of a type one member at a
-    // time: a union's members, with `bool` and an enum each split into its
-    // values (`true | false`, its variants), which a test can tell apart.
-    // A member every value of which survives stays as written (identity and
-    // literal freshness included), so a narrowing that removes nothing is
-    // its input; one that removes everything is `never`. Aliases are
-    // expanded first, so a test sees through them.
 
     /// The distinct members of `ty` as a union, through the aliases that spell it.
     pub(super) fn union_members(&self, ty: &Ty) -> Vec<Ty> {
@@ -380,8 +341,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// `ty` with each of its values replaced by what `refine` keeps of it
-    /// (`None`: nothing).
     pub(super) fn refine_values(
         &mut self,
         ty: &Ty,
@@ -409,7 +368,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// The values of `scrut` not provably inside `matched`.
     pub(super) fn narrow_minus(&mut self, scrut: &Ty, matched: &Ty) -> Ty {
         self.refine_values(scrut, |this, value| {
             (!this.provable_subtype(value, matched)).then(|| value.clone())
@@ -460,7 +418,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// The un-narrowed type a binding declares.
     pub(super) fn binding_declared_ty(&self, binding: BindingId) -> Ty {
         use baml_compiler2_hir::semantic_index::BindingKind;
         match binding.kind {
@@ -484,14 +441,11 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// Applies one polarity's facts onto the flow overlay.
     pub(super) fn apply_facts(&mut self, facts: &FxHashMap<BindingId, Ty>) {
         self.flow
             .extend(facts.iter().map(|(binding, ty)| (*binding, ty.clone())));
     }
 
-    /// The state at the point from which an operand may be skipped; the
-    /// operand is typed from here and [`Self::rejoin_skipped`] resumes here.
     pub(super) fn skip_point(&self) -> SkipPoint {
         SkipPoint {
             flow: self.flow.clone(),
@@ -547,22 +501,16 @@ impl InferenceContext<'_> {
             .collect()
     }
 
-    /// [`Self::merge_flows`] over paths that may all have diverged: `None`
-    /// when nothing reaches the point, which is then unreachable.
     pub(super) fn merge_reaching(&mut self, mut flows: Vec<Flow>) -> Option<Flow> {
         let first = flows.pop()?;
         Some(self.merge_flows(first, flows))
     }
 
-    /// Ends a branch: puts `restore` back as the flow and returns the
-    /// branch's own, if the branch completes.
     pub(super) fn end_branch(&mut self, restore: Flow) -> Option<Flow> {
         let flow = std::mem::replace(&mut self.flow, restore);
         (self.diverges() == Diverges::Maybe).then_some(flow)
     }
 
-    /// Goes on from where the paths of `flows` meet: with their merge or,
-    /// where none reaches it, as dead code. Returns whether one did.
     pub(super) fn continue_from(&mut self, flows: Vec<Flow>) -> bool {
         match self.merge_reaching(flows) {
             Some(flow) => {
@@ -577,7 +525,6 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// Opens the frame of a loop whose header is about to be typed.
     pub(super) fn enter_loop(&mut self) {
         let defer_floor = self.block_defer_writes.len();
         self.control_frame_mut().loops.push(LoopFrame {
@@ -586,8 +533,6 @@ impl InferenceContext<'_> {
         });
     }
 
-    /// Records a rejected `break`/`continue` against the loop it would have
-    /// bound to: the innermost loop open in any frame, if there is one.
     pub(super) fn mark_rejected_jump(&mut self) {
         if let Some(frame) = self
             .frames
@@ -607,14 +552,10 @@ impl InferenceContext<'_> {
             .unwrap_or_else(|| unreachable!("the caller is inside a loop"))
     }
 
-    /// Marks which header slot of the innermost loop is being typed, or
-    /// that its body is.
     pub(super) fn set_loop_header(&mut self, slot: Option<LoopHeaderSlot>) {
         self.innermost_loop_mut().header = slot;
     }
 
-    /// The header slot of the innermost loop being typed, where a
-    /// `break`/`continue` has no place.
     pub(super) fn loop_header(&self) -> Option<LoopHeaderSlot> {
         self.control_frame()
             .loops
@@ -622,7 +563,6 @@ impl InferenceContext<'_> {
             .and_then(|frame| frame.header)
     }
 
-    /// Closes the innermost loop's frame and hands back its edges.
     pub(super) fn leave_loop(&mut self) -> LoopFrame {
         self.control_frame_mut()
             .loops
@@ -630,7 +570,6 @@ impl InferenceContext<'_> {
             .unwrap_or_else(|| unreachable!("`leave_loop` pairs with `enter_loop`"))
     }
 
-    /// Takes the innermost loop's `continue` edges, for its update slot.
     pub(super) fn take_continues(&mut self) -> Vec<Flow> {
         std::mem::take(&mut self.innermost_loop_mut().continues)
     }
@@ -660,16 +599,10 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// Every narrowable binding the subtree assigns: the havoc set of a
-    /// construct that may not run, may run again or runs at another time -
-    /// a skipped operand, a match arm, a `catch`, a `defer`, a `for let`
-    /// body.
     pub(super) fn assigned_bindings(&self, body: &ExprBody, root: ExprId) -> FxHashSet<BindingId> {
         self.assigned_bindings_in(body, [BodyNode::Expr(root)])
     }
 
-    /// [`Self::assigned_bindings`] over several roots - a loop's havoc set,
-    /// which spans its condition, body and update slot.
     pub(super) fn assigned_bindings_in(
         &self,
         body: &ExprBody,

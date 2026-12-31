@@ -8,7 +8,6 @@
 use std::collections::BTreeSet;
 
 use baml_base::{Name, SourceFile};
-// ── Data types (re-exported from `baml_bcu`) ───────────────────────────────
 pub use baml_bcu::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEnumVariantAttrs,
     ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedType, ExportedValue,
@@ -82,9 +81,6 @@ pub fn exported_type_row<'db>(
     }
 }
 
-/// The free function `root` exports at `namespace.item`, by the identity of
-/// its defining row: `root`'s own, or the package a re-export names,
-/// followed to the end of the chain.
 pub fn exported_function_head(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
@@ -154,9 +150,6 @@ pub fn defining_head(db: &dyn baml_compiler2_hir::Db, head: DeclName) -> DeclNam
     head
 }
 
-/// Every declaration `root` re-exports, by its defining identity, to the
-/// path `root` exports it under — what a viewpoint reaching `root` by an
-/// edge spells that declaration by. Empty for a package with no re-exports.
 #[salsa::tracked(returns(ref))]
 pub fn reexport_paths(
     db: &dyn baml_compiler2_hir::Db,
@@ -175,15 +168,13 @@ pub fn reexport_paths(
     paths
 }
 
-/// Why [`import_interface`] refused a wire interface: it is not a faithful
-/// export of the root it is being mounted as. Every spelling is canonical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
-    /// The blob's dependency table does not bind against the database's
-    /// packages.
     Bind(baml_type::wire::BindError),
-    /// A row's head names a slot the blob's dependency table does not have.
-    SlotOutOfRange { slot: u32, name: Name },
+    SlotOutOfRange {
+        slot: u32,
+        name: Name,
+    },
     /// A row claims an identity other than the key it is exported under
     /// (a type row's `qtn`, a function row's `name`), so a consumer
     /// minting from the key and one reading the row would disagree about
@@ -193,48 +184,47 @@ pub enum ImportError {
         key: String,
         claimed: String,
     },
-    /// Two rows of one family share a key, so the key names no single row.
-    DuplicateRow { kind: &'static str, key: String },
-    /// A row's per-parameter bound lists do not pair with its parameters.
+    DuplicateRow {
+        kind: &'static str,
+        key: String,
+    },
     UnpairedBounds {
         kind: &'static str,
         key: String,
         params: usize,
         bound_lists: usize,
     },
-    /// An interface row frames `Self` as something other than slot 0 named
-    /// `Self` — the one convention every reader of a frame assumes (the
-    /// one-`Self` test, the projection tier, the owner frame).
-    InterfaceSelfParam { interface: String, claimed: String },
-    /// Two impl rows have one identity — the degenerate overlap coherence
-    /// rejects at the source compile, so the blob is not the export of a
-    /// checked package; served, the identity would name no single row.
-    DuplicateImpl { identity: String },
-    /// An impl row's header pins associated types. A header names the
-    /// interface and its arguments only (E0001 at the source compile); the
-    /// row's bindings are its `associated_types`, and the identity is built
-    /// from a header that carries none.
-    ImplHeaderPins { interface: String },
-    /// An impl row implements a name that is not an interface: its own
-    /// package exports no such interface (the blob contradicts itself), or a
-    /// package this world can see exports it as something else.
-    UnexportedImplInterface { interface: String },
-    /// An impl row provides a method its interface does not declare (E0115
-    /// at the source compile): the row's dispatch slot would name a member
-    /// the interface does not have.
-    UndeclaredImplMethod { interface: String, method: String },
-    /// An impl row omits a method its interface requires (E0113 at the
-    /// source compile): dispatch through the row would reach nothing.
-    MissingImplMethod { interface: String, method: String },
-    /// A name is exported both as a row and as a re-export, so it names no
-    /// single declaration.
-    RowAndReExport { key: String },
-    /// A re-export names a declaration of the package itself: a name that
-    /// resolves to itself.
-    SelfReExport { key: String },
-    /// A re-export names a declaration its defining package does not export
-    /// as that kind.
-    DanglingReExport { key: String, of: String },
+    InterfaceSelfParam {
+        interface: String,
+        claimed: String,
+    },
+    DuplicateImpl {
+        identity: String,
+    },
+    ImplHeaderPins {
+        interface: String,
+    },
+    UnexportedImplInterface {
+        interface: String,
+    },
+    UndeclaredImplMethod {
+        interface: String,
+        method: String,
+    },
+    MissingImplMethod {
+        interface: String,
+        method: String,
+    },
+    RowAndReExport {
+        key: String,
+    },
+    SelfReExport {
+        key: String,
+    },
+    DanglingReExport {
+        key: String,
+        of: String,
+    },
 }
 
 impl std::fmt::Display for ImportError {
@@ -351,7 +341,6 @@ pub fn import_interface(
     Ok(interface)
 }
 
-/// A database's packages, as a dependency table is bound against them.
 pub struct Roots<'db>(pub &'db dyn baml_compiler2_hir::Db);
 
 impl baml_type::wire::PackageGraph for Roots<'_> {
@@ -375,9 +364,6 @@ impl baml_type::wire::PackageGraph for Roots<'_> {
     }
 }
 
-/// A dependency table as an artifact of this database stores it
-/// ([`DependencyTable::locators`]): each package by its interface digest,
-/// with the edges its packages pass on.
 pub fn dependencies_of(db: &dyn baml_compiler2_hir::Db, table: &DependencyTable) -> Dependencies {
     table.locators(
         db,
@@ -422,13 +408,11 @@ impl baml_type::wire::PackageGraph for Edges<'_> {
     }
 }
 
-/// The edges of a table of `root`'s, with every slot as the package it binds.
 pub fn edges_of_table(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
     table: &Dependencies,
 ) -> Vec<baml_compiler2_hir::package::PassedOn> {
-    // A table this database built, or took with a root, leads along its edges.
     let bound = baml_type::wire::bind(&Edges(Roots(db)), root, table);
     debug_assert!(bound.is_ok(), "a table of this database's binds: {bound:?}");
     let Ok(bound) = &bound else {
@@ -974,8 +958,6 @@ fn export(
         inline_mir,
         quote_files,
     }
-    // Slots were issued as the rows were walked. Their final order is the
-    // table's own.
     .in_deterministic_form()
 }
 
@@ -1084,7 +1066,6 @@ pub fn interface_digest(db: &dyn baml_compiler2_hir::Db, root: baml_base::Source
         if root.kind(db) == baml_base::SourceRootKind::Stdlib {
             return sha2::Sha256::digest(bytes).into();
         }
-        // The database validated the envelope when it added the root.
         return baml_artifact::payload_digest(baml_artifact::ArtifactKind::PackageInterface, bytes)
             .unwrap_or_else(|error| {
                 unreachable!("a served root's interface is a valid artifact: {error}")
@@ -1118,7 +1099,6 @@ pub fn rust_interface_digest(
             if driver != Some(file) && !is_for_tests(db, contribution.definition) {
                 continue;
             }
-            // The order of what is left is a part of the digest.
             if let Some(functions) = interface.functions.get_mut(&namespace) {
                 functions.shift_remove(name);
             }
@@ -1129,8 +1109,6 @@ pub fn rust_interface_digest(
     }
     interface.functions.retain(|_, names| !names.is_empty());
     interface.values.retain(|_, names| !names.is_empty());
-    // They are in the order of the first file of each namespace, and that file
-    // can have only tests.
     interface.types.sort_unstable_keys();
     interface.functions.sort_unstable_keys();
     interface.values.sort_unstable_keys();
@@ -1156,7 +1134,6 @@ fn is_for_tests(db: &dyn baml_compiler2_hir::Db, definition: Definition<'_>) -> 
     }
 }
 
-/// The serialized compiler interface of a mounted (source-less) package.
 pub fn mounted_interface(
     db: &dyn baml_compiler2_hir::Db,
     package: baml_base::SourceRoot,
@@ -1199,7 +1176,6 @@ pub fn mounted_macros(
     )
 }
 
-/// A mounted package's structural type row, addressed without source locs.
 pub fn mounted_type_row<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     qtn: &DeclName,
@@ -1291,11 +1267,6 @@ fn exported_function<'db>(
     }
 }
 
-// ── Per-item lowering helpers ──────────────────────────────────────────────
-//
-// Shared by the per-file fragments folded into `package_interface`.
-
-/// Lower a class definition into its `ExportedType::Class`.
 fn lower_class_export<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class_loc: ClassLoc<'db>,
@@ -1303,9 +1274,6 @@ fn lower_class_export<'db>(
     let class_data = baml_compiler2_hir::item_data::class_data(db, class_loc);
     let class_frame = crate::lower::class_generic_frame(db, class_loc);
 
-    // The checker's own resolution of the fields (in the class's frame and
-    // bounds), so an exported row carries exactly the types the package
-    // checked against.
     let fields = crate::json_attrs::tagged_fields(db, class_loc, &[])
         .into_iter()
         .zip(&class_data.fields)
@@ -1353,7 +1321,6 @@ fn lower_class_export<'db>(
     }
 }
 
-/// Lower an enum definition into its `ExportedType::Enum`.
 fn lower_enum_export<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     enum_loc: EnumLoc<'db>,
@@ -1376,7 +1343,6 @@ fn lower_enum_export<'db>(
     }
 }
 
-/// Lower a type-alias definition into its `ExportedType::TypeAlias`.
 fn lower_alias_export<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     ta_loc: TypeAliasLoc<'db>,
@@ -1402,8 +1368,6 @@ fn lower_alias_export<'db>(
     }
 }
 
-/// Lower an interface at its declaration scope. Every row is span-free and
-/// remains symbolic over `Self` and the interface's declared parameters.
 fn lower_interface_export<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface_loc: InterfaceLoc<'db>,
@@ -1455,8 +1419,6 @@ fn lower_interface_export<'db>(
         .iter()
         .zip(&data.fields)
         .map(|((field, ty), field_data)| {
-            // An interface field carries no attributes; only its docstring
-            // travels.
             let exported = ExportedFieldAttrs {
                 docstring: field_data.docstring.clone(),
                 ..Default::default()
@@ -1491,8 +1453,6 @@ fn lower_interface_export<'db>(
         default_impl: None,
     }
 }
-
-// ── file_interface_fragment Salsa query ────────────────────────────────────
 
 #[salsa::tracked(returns(ref))]
 pub fn file_interface_fragment(
@@ -1545,8 +1505,6 @@ pub fn file_interface_fragment(
         values,
     }
 }
-
-// ── package_interface Salsa query ──────────────────────────────────────────
 
 #[salsa::tracked(returns(ref))]
 pub fn package_interface(
@@ -1659,11 +1617,6 @@ fn exported_impl_pairs(
     rows
 }
 
-/// Fold each file's `file_interface_fragment` into the whole-package interface.
-///
-/// Winner selection is driven by the resolved `pkg_items.namespaces` (the
-/// deterministic `contribs[0]` pick); per-item *lowering* lives in
-/// `file_interface_fragment`.
 fn fold_package_interface(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
@@ -1698,8 +1651,6 @@ fn fold_package_interface(
         }
     }
 
-    // Attach each valid `default implements<T> I for T` to its owning
-    // `ExportedType::Interface` (BEP-104).
     for (iface_qtn, default_ref) in &crate::impls::package_default_impls(db, pkg_id).0 {
         if let crate::impls::DefaultImplRef::Source(block) = default_ref
             && let Some(row) = exported_impl_row(db, *block)
@@ -1725,8 +1676,6 @@ fn fold_package_interface(
 
 // ── Throw facts (the runtime's per-function throw metadata) ────────────────
 
-/// Decompose a throws surface into its leaf facts (union members flattened,
-/// `never` dropped - the empty set IS `never`).
 pub fn flatten_ty_to_facts(ty: &Ty) -> BTreeSet<Ty> {
     let mut out = BTreeSet::new();
     collect_leaf_types(ty, &mut out);

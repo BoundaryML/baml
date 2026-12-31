@@ -18,8 +18,6 @@ use crate::{
     scope::{FileScopeId, Scope, ScopeId, ScopeKind},
 };
 
-// Expression identity and path resolution
-
 /// Namespace for arena-local expression IDs.
 ///
 /// A function or lambda body and its parameter-default expressions use
@@ -55,37 +53,21 @@ impl ExprMetadataKey {
 /// `file_semantic_index` through `package_items`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathResolution {
-    /// A binding or parameter in scope; every later segment is a member of
-    /// its value.
     Local(BindingId),
-    /// Not a binding: an item path starting at `head`.
     Item(PathHead),
 }
 
-// ── DefinitionSite ───────────────────────────────────────────────────────────
-
-/// Where a local variable was defined (for go-to-definition).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DefinitionSite {
-    /// Defined in a let statement.
     Statement(StmtId),
-    /// Defined as a function parameter (with its index).
     Parameter(usize),
-    /// Defined by a pattern binding (match arm, if-let, etc.).
     PatternBinding(PatId),
-    /// The error (and optional stack-trace) binding of a `catch (e) { … }`
-    /// clause. Like a function parameter — a value bound by the clause and
-    /// scoped to its body — so it is highlighted as a parameter.
     CatchBinding(PatId),
 }
 
-// ── BindingId ────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BindingKind {
-    /// A local binding row in `scope_bindings[scope].bindings`.
     Local(u32),
-    /// A parameter index in `scope_bindings[scope].params`.
     Parameter(usize),
 }
 
@@ -113,8 +95,6 @@ impl BindingId {
     }
 }
 
-// ── ScopeBindings ────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalBinding {
     pub name: Name,
@@ -132,10 +112,8 @@ pub struct LocalBinding {
     pub visible_from: TextSize,
 }
 
-/// Per-scope local bindings — what names are introduced in this scope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeBindings {
-    /// Let-bindings in this scope, in source order.
     pub bindings: Vec<LocalBinding>,
     /// Parameter names in order (for Function/Lambda scopes).
     pub params: Vec<Name>,
@@ -143,8 +121,6 @@ pub struct ScopeBindings {
     /// The binding tells apart declarations that shadow each other. In order
     /// of first reference.
     pub captures: Vec<(Name, BindingId)>,
-    /// Bindings in this scope that are captured by a descendant lambda.
-    /// Used by MIR lowering to decide which locals need cell wrapping.
     pub captured_bindings: HashSet<BindingId>,
 }
 
@@ -154,8 +130,6 @@ fn lookup<T: Copy>(table: &[(ExprMetadataKey, T)], key: ExprMetadataKey) -> Opti
     at.ok().map(|at| table[at].1)
 }
 
-// ── FileSemanticIndex ────────────────────────────────────────────────────────
-
 /// Per-file semantic index.
 ///
 /// Built by `SemanticIndexBuilder`, stored as a Salsa tracked query result
@@ -163,7 +137,6 @@ fn lookup<T: Copy>(table: &[(ExprMetadataKey, T)], key: ExprMetadataKey) -> Opti
 /// reads it directly.
 #[derive(Default)]
 pub struct FileSemanticIndex<'db> {
-    /// Scope tree — arena of `Scope` nodes indexed by `FileScopeId`.
     pub scopes: Vec<Scope<'db>>,
 
     /// Expression to owning lexical scope mapping.
@@ -175,19 +148,14 @@ pub struct FileSemanticIndex<'db> {
     /// Sorted by arena-safe expression key for binary search.
     pub expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 
-    /// Per-scope local bindings, indexed by `FileScopeId`.
-    /// Parallel to `scopes` — `scope_bindings[i]` holds bindings for `scopes[i]`.
     pub scope_bindings: Vec<ScopeBindings>,
 
-    /// Pre-interned `ScopeId<'db>` for each `FileScopeId`.
-    /// Avoids repeated Salsa interning at query time.
     pub scope_ids: Vec<ScopeId<'db>>,
 
     /// The file's items, and the scope each one opened. Everything outside
     /// this crate uses the [`crate::item_data`] firewall queries instead.
     pub(crate) item_tree: ItemTree<'db>,
 
-    /// Names this file contributes to its package namespace.
     pub symbol_contributions: FileSymbolContributions<'db>,
 
     /// What indexing found wrong. Errors of lowering the file to an AST are
@@ -202,8 +170,6 @@ pub struct FileSemanticIndex<'db> {
     /// sorted by the arena-safe expression key.
     pub lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 }
-
-// ── Salsa retention safety ────────────────────────────────────────────────
 
 // SAFETY: This type owns its data. Its database lifetime only appears
 // in Salsa identities; it contains no references into query storage.
@@ -236,7 +202,6 @@ impl FileSemanticIndex<'_> {
         innermost(within, None).unwrap_or(FileScopeId::ROOT)
     }
 
-    /// Look up which lexical scope owns an expression.
     pub fn expression_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
         lookup(&self.expr_scopes, key)
     }
