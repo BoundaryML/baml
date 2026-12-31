@@ -224,7 +224,7 @@ test "equivalent type tests report their missing cases once" {
             }
         `,
     };
-    root.compiler.AssertHasMessage(files, "Tagged { value: Int, flag: false }");
+    root.compiler.AssertHasMessage(files, "Tagged { value: int, flag: false }");
     root.compiler.AssertLacksMessage(files, "Count");
 }
 
@@ -257,4 +257,17 @@ test "arms run in order when the literal comes first" {
     assert.equal(literal_first("a"), "a");
     assert.equal(literal_first("b"), "string");
     assert.equal(literal_first(1.0), "other");
+}
+
+test "arms that split a class or a list need no wildcard" {
+    let source = `
+        class Pair { a: bool, b: bool }
+        function f(p: Pair) -> int {
+            match (p) { Pair { a: true } => 1, Pair { a: false } => 2 }
+        }
+        function g(ps: Pair[]) -> int {
+            match (ps) { [] => 0, [Pair { a: true }] => 1, [Pair { a: false }] => 2, [_, _, ..] => 3 }
+        }
+    `;
+    root.compiler.AssertCompiles({ "main.baml": source });
 }

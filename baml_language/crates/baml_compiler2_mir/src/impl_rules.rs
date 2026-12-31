@@ -5,22 +5,21 @@ use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{
-        AssociatedTypeBindingData, InterfaceFieldLinkData, class_data, function_data,
-        impl_block_data, impl_enclosing_class,
+        InterfaceFieldLinkData, class_data, function_data, impl_block_data, impl_enclosing_class,
     },
     loc::{DeclRef, ImplLoc},
     package::{located_head, owns_no_slot},
-    type_ref::{TypeRefId, TypeRefStore},
 };
-use baml_compiler2_hir_ty::{extern_loc::InterfaceRef, layout};
-use baml_type::{DeclName, ParamTy, PathName, Ty, TypeName};
+use baml_compiler2_hir_ty::{
+    extern_loc::InterfaceRef,
+    impls::{associated_types, impl_facts},
+    layout,
+};
+use baml_type::{DeclName, ParamTy, PathName, TypeName, interned::ClosedInterface};
 
 use crate::{ImplRule, ModuleInterner, RuntimeInterfaceBound, RuntimeLowering, tir2_to_template};
 
-/// Generic-parameter bound sets, keyed by the declared parameter.
-type ImplBoundsMap = rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>;
-
-/// A lowered interface type split into its head plus its args / associated
+/// An interface reference split into its head plus its args / associated
 /// bindings as `DeclName`-headed templates (generic params → `TypeArgRef`).
 struct IfaceParts {
     head: DeclName,
@@ -29,25 +28,23 @@ struct IfaceParts {
     assoc: Vec<(Name, baml_type::TyTemplate<DeclName>)>,
 }
 
-/// `None` when `iface_ty` is not an interface type.
 fn split_interface(
-    iface_ty: &Ty,
+    interface: &ClosedInterface,
     resolved: &RuntimeLowering<'_>,
     generics: &[ParamTy],
-) -> Option<IfaceParts> {
-    let Ty::Interface(head, args, assoc) = iface_ty else {
-        return None;
-    };
-    let template = |t: &Ty| tir2_to_template(t, resolved, generics);
-    Some(IfaceParts {
-        head: head.clone(),
-        wire: resolved.wire(head),
-        args: args.iter().map(template).collect(),
-        assoc: assoc
+) -> IfaceParts {
+    let interface = interface.to_plain();
+    let template = |t: &baml_type::Ty| tir2_to_template(t, resolved, generics);
+    IfaceParts {
+        wire: resolved.wire(&interface.name),
+        args: interface.generics.iter().map(template).collect(),
+        assoc: interface
+            .associated_types
             .iter()
             .map(|(name, t)| (name.clone(), template(t)))
             .collect(),
-    })
+        head: interface.name,
+    }
 }
 
 /// A bound located from the block's package: the form its conjunction is
@@ -100,50 +97,44 @@ pub(crate) fn build_impl_rule<'db>(
     let body_root = file_package(db, impl_loc.file(db)).root;
     let resolved = RuntimeLowering::of(db, body_root);
     let block = impl_block_data(db, impl_loc);
-    let store = &block.type_refs;
-    let impl_params = baml_compiler2_hir_ty::lower::impl_frame(db, impl_loc);
-    let impl_bounds = baml_compiler2_hir_ty::lower::impl_generic_bounds(db, impl_loc);
-    let iface_ty = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, impl_loc.file(db))
-        .with_frame(impl_params.clone())
-        .with_bounds(impl_bounds.clone())
-        .lower_type_ref_at(
-            store,
-            block.interface_target,
-            baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-        );
-    let iface_ty = baml_compiler2_hir_ty::lower::reject_holes(&iface_ty);
-    let target = split_interface(&iface_ty, &resolved, &impl_params)?;
+    let header = impl_facts(db, impl_loc).resolved()?;
+    let impl_params: Vec<ParamTy> = header
+        .generic_params
+        .iter()
+        .map(|(param, _)| param.clone())
+        .collect();
+    let target = split_interface(&header.interface, &resolved, &impl_params);
     let interface_ref = layout::interface_ref_of(db, &target.head).unwrap_or_else(|| {
         unreachable!(
             "the lowered target `{}` names an interface no lane declares",
             target.wire
         )
     });
-    let for_ty = baml_compiler2_hir_ty::lower::impl_self_ty(db, impl_loc);
-    let for_ty_pattern_decl = tir2_to_template(&for_ty, &resolved, &impl_params);
+    let for_ty_pattern_decl =
+        tir2_to_template(&header.for_ty_pattern.to_plain(), &resolved, &impl_params);
     let (declared_generics, _) =
         baml_compiler2_hir::item_data::impl_declared_generics(db, impl_loc);
     let declared_bound_count: usize = declared_generics.iter().map(|g| g.bounds.len()).sum();
-    let lowered_bound_count: usize = impl_params
+    let lowered_bound_count: usize = header
+        .generic_params
         .iter()
-        .map(|param| impl_bounds.get(param).map_or(0, Vec::len))
+        .map(|(_, bounds)| bounds.len())
         .sum();
     if lowered_bound_count != declared_bound_count {
         return None;
     }
-    let generic_param_bounds: Vec<Vec<RuntimeInterfaceBound>> = impl_params
+    let generic_param_bounds: Vec<Vec<RuntimeInterfaceBound>> = header
+        .generic_params
         .iter()
-        .map(|param| {
-            let mut decl_bounds: Vec<IfaceParts> = impl_bounds
-                .get(param)
-                .into_iter()
-                .flatten()
-                .map(|bound| split_interface(&bound.to_ty(), &resolved, &impl_params))
-                .collect::<Option<_>>()?;
+        .map(|(_, bounds)| {
+            let mut decl_bounds: Vec<IfaceParts> = bounds
+                .iter()
+                .map(|bound| split_interface(bound, &resolved, &impl_params))
+                .collect();
             decl_bounds.sort_by_cached_key(|parts| {
                 bound_sort_key_decl(db, body_root, &parts.head, &parts.args, &parts.assoc)
             });
-            let bounds = decl_bounds
+            decl_bounds
                 .into_iter()
                 .map(|parts| RuntimeInterfaceBound {
                     interface: interner.intern_type_def(&parts.head),
@@ -158,32 +149,9 @@ pub(crate) fn build_impl_rule<'db>(
                         .map(|(n, t)| (n.clone(), interner.intern_template(t)))
                         .collect(),
                 })
-                .collect();
-            Some(bounds)
+                .collect()
         })
-        .collect::<Option<_>>()?;
-    let mut interface_assoc_decl = target.assoc;
-    interface_assoc_decl.extend(block_associated_bindings(
-        db,
-        impl_loc,
-        &block.type_refs,
-        &block.associated_type_bindings,
-        &impl_params,
-        &impl_bounds,
-        &resolved,
-    ));
-    let Ty::Interface(_, iface_arg_tys, _) = &iface_ty else {
-        unreachable!("split_interface matched an interface")
-    };
-    complete_interface_assoc(
-        db,
-        interface_ref,
-        &mut interface_assoc_decl,
-        iface_arg_tys,
-        &for_ty,
-        &impl_params,
-        &resolved,
-    );
+        .collect();
     let field_links = field_links(
         db,
         impl_loc,
@@ -199,9 +167,12 @@ pub(crate) fn build_impl_rule<'db>(
         .iter()
         .map(|arg| interner.intern_template(arg))
         .collect();
-    let interface_assoc = interface_assoc_decl
+    let interface_assoc = associated_types(db, DeclRef::Source(impl_loc))
         .iter()
-        .map(|(name, ty)| (name.clone(), interner.intern_template(ty)))
+        .map(|(name, ty)| {
+            let ty = tir2_to_template(&ty.to_plain(), &resolved, &impl_params);
+            (name.clone(), interner.intern_template(&ty))
+        })
         .collect();
     let methods = block
         .methods
@@ -226,71 +197,6 @@ pub(crate) fn build_impl_rule<'db>(
         methods,
         field_links,
     })
-}
-
-fn block_associated_bindings<'db>(
-    db: &'db dyn crate::Db,
-    impl_loc: ImplLoc<'db>,
-    store: &TypeRefStore,
-    bindings: &[AssociatedTypeBindingData],
-    generics: &[ParamTy],
-    bounds: &ImplBoundsMap,
-    resolved: &RuntimeLowering<'_>,
-) -> Vec<(Name, baml_type::TyTemplate<DeclName>)> {
-    let resolved_types =
-        &baml_compiler2_hir_ty::impl_bindings::impl_associated_types(db, impl_loc).types;
-    let lower = |id: TypeRefId| -> Ty {
-        baml_compiler2_hir_ty::lower::reject_holes(
-            &baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, impl_loc.file(db))
-                .with_frame(generics.to_vec())
-                .with_bounds(bounds.clone())
-                .lower_type_ref(store, id),
-        )
-    };
-    bindings
-        .iter()
-        .filter_map(|binding| {
-            let ty = resolved_types
-                .iter()
-                .find(|(name, _)| *name == binding.name)
-                .map(|(_, ty)| ty.to_plain())
-                .or_else(|| binding.type_ref.map(lower))?;
-            Some((
-                binding.name.clone(),
-                tir2_to_template(&ty, resolved, generics),
-            ))
-        })
-        .collect()
-}
-
-fn complete_interface_assoc<'db>(
-    db: &'db dyn crate::Db,
-    interface: InterfaceRef<'db>,
-    interface_assoc: &mut Vec<(Name, baml_type::TyTemplate<DeclName>)>,
-    iface_arg_tys: &[Ty],
-    for_ty: &Ty,
-    generics: &[ParamTy],
-    resolved: &RuntimeLowering<'_>,
-) {
-    let decls = layout::interface_assoc_decls(db, interface);
-    for (name, default) in &decls.members {
-        if interface_assoc.iter().any(|(bound, _)| bound == name) {
-            continue;
-        }
-        let Some(default) = default else {
-            continue;
-        };
-        let mut bindings: rustc_hash::FxHashMap<ParamTy, Ty> = rustc_hash::FxHashMap::default();
-        bindings.insert(decls.self_param.clone(), for_ty.clone());
-        for (param, arg) in decls.params.iter().zip(iface_arg_tys) {
-            bindings.insert(param.clone(), arg.clone());
-        }
-        let completed = baml_type::unify::substitute_ty(default, &bindings);
-        interface_assoc.push((
-            name.clone(),
-            tir2_to_template(&completed, resolved, generics),
-        ));
-    }
 }
 
 fn field_links<'db>(

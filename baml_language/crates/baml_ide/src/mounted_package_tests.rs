@@ -730,7 +730,7 @@ fn completion_on_a_precompiled_stdlib_type_offers_its_members() {
 /// interface's package is source or precompiled. Only the inherited method's
 /// `source` differs: a precompiled package has none.
 #[test]
-fn an_implementation_export_lists_defaults_inherited_from_a_mounted_interface() {
+fn an_implementation_export_lists_the_defaults_it_inherits_across_packages() {
     let library = r#"
 interface Named {
     function name(self) -> string throws never

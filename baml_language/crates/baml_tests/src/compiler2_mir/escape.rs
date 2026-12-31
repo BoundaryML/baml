@@ -1235,8 +1235,8 @@ fn callers_pass_what_they_prove_about_each_argument() {
 fn builtin_effects_match_native_signatures() {
     use baml_bcu::mir::HeapEscapeReturn;
     use baml_compiler2_hir::{
+        item_data::function_data,
         package::{lang_roots, package_functions},
-        signature::function_signature,
     };
 
     let db = make_db();
@@ -1247,8 +1247,7 @@ fn builtin_effects_match_native_signatures() {
         std::collections::HashMap::new();
     for &loc in package_functions(&db, baml_root) {
         let key = baml_compiler2_mir::native_key_for(&db, loc);
-        let sig = function_signature(&db, loc);
-        stdlib_arities.insert(key, sig.params.len());
+        stdlib_arities.insert(key, function_data(&db, loc).params.len());
     }
 
     for (path, effect) in escape::effects() {

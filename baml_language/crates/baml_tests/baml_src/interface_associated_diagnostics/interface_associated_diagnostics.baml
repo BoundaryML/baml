@@ -165,8 +165,34 @@ test "ambiguous_typevar_projection_across_required_interfaces_errors" {
                 }
             `,
         },
-        "qualify the projection with one of: `(S as Iterator).Item`, `(S as Reader).Item`",
+        "ambiguous associated type `Item`",
     )
+}
+
+test "ambiguous_typevar_projection_across_a_bound_and_a_required_interface_errors" {
+    root.compiler.AssertHasMessage(
+        {
+            "ambiguous_typevar_projection_across_a_bound_and_a_required_interface_errors.baml": `
+                interface A { type Item }
+                interface C { type Item }
+                interface B requires C {}
+
+                function bad<T extends A & B>(x: T.Item) -> int { 1 }
+            `,
+        },
+        "ambiguous associated type `Item`",
+    )
+}
+
+test "typevar_projection_reaching_one_interface_twice_compiles" {
+    root.compiler.AssertCompiles({
+        "typevar_projection_reaching_one_interface_twice_compiles.baml": `
+            interface A { type Item }
+            interface B requires A {}
+
+            function ok<T extends A & B>(x: T.Item) -> int { 1 }
+        `,
+    })
 }
 
 test "selected_projection_rejects_mismatched_associated_type_binding" {
@@ -1569,4 +1595,53 @@ test "own_generic_bound_after_associated_type_still_rejects_at_call" {
         }
     }
     assert.equal(found, true)
+}
+
+test "requires_argument_with_two_declarers_is_ambiguous" {
+    root.compiler.AssertHasMessage(
+        {
+            "requires_argument_with_two_declarers_is_ambiguous.baml": `
+                interface Holds<T> {
+                    type Item
+                    function held(self) -> T throws never
+                }
+                interface Both requires Holds<Self.Item>, Holds<int> {}
+            `,
+        },
+        "ambiguous associated type `Item`",
+    )
+}
+
+test "requires_argument_naming_itself_is_error" {
+    root.compiler.AssertHasMessage(
+        {
+            "requires_argument_naming_itself_is_error.baml": `
+                interface Holds<T> {
+                    type Item
+                    function held(self) -> T throws never
+                }
+                interface Loop requires Holds<Self.Item> {}
+            `,
+        },
+        "unknown associated type `Item` for interface `Loop`",
+    )
+}
+
+test "associated_type_reads_another_of_its_own_impl" {
+    root.compiler.AssertCompiles({
+        "associated_type_reads_another_of_its_own_impl.baml": `
+            interface Source {
+                type Item
+                type Items
+            }
+            class A {
+                implements Source {
+                    type Item = int
+                    type Items = (A as Source).Item[]
+                }
+            }
+            function f<T extends Source<Items = int[]>>(x: T) -> int { 1 }
+            function g() -> int { f(A {}) }
+        `,
+    })
 }

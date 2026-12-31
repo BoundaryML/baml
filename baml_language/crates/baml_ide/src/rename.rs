@@ -45,7 +45,7 @@ use baml_compiler2_hir::{
     item_data::{self, MethodOwner},
     loc::{ClassLoc, DeclRef, ImplLoc, InterfaceLoc},
     package::path_package,
-    resolve::{TypeScopeNameKind, type_names_in_scope_at},
+    resolve::{ScopeNameKind, type_names_in_scope_at},
     scope::FileScopeId,
     semantic_index::{BindingKind, ExprMetadataKey, ExprMetadataScope, PathResolution},
     signature::function_parameter_defaults,
@@ -578,7 +578,7 @@ fn check_type_name(
         if is_head
             && type_names_in_scope_at(db, span.file, start)
                 .iter()
-                .any(|it| it.name == new_name && it.kind == TypeScopeNameKind::GenericParam)
+                .any(|it| it.name == new_name && it.kind == ScopeNameKind::GenericParam)
         {
             return Err(captured(db, name, new_name, span.file, span.range));
         }
@@ -1015,8 +1015,7 @@ fn class_impls<'db>(
 }
 
 /// The interface an `implements` block implements, or `None` when its
-/// header does not resolve to one written in source (a served one cannot be
-/// renamed from here).
+/// header does not resolve to one declared in source.
 fn block_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,

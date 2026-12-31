@@ -379,7 +379,7 @@ function concrete(b: app.Box) -> string throws never { b.item().label() }",
 }
 
 #[test]
-fn an_accepted_call_of_a_method_without_self_compiles() {
+fn a_method_without_self_is_not_called_on_a_partly_known_value() {
     let library = &format!(
         "{BAG}
 interface Label {{ function label(self) -> string throws never }}
@@ -389,11 +389,12 @@ implement<T extends Label> Make for Bag<T> {{ function make() -> int throws neve
 interface Give {{ function give(n: int) -> int throws never }}
 implement Give for Bag<int> {{ function give(n: int) -> int throws never {{ n }} }}"
     );
-    accepts(
+    rejects(
         library,
         "
 function path() -> int throws never { let b = app.empty(); let n = b.make() + b.give(4); b.items.push(1); n }
 function member() -> int throws never { let b = app.empty(); let n = [b][0].make() + [b][0].give(4); b.items.push(1); n }",
+        &["E0001", "E0001", "E0001", "E0001"],
     );
 }
 
@@ -407,8 +408,9 @@ fn a_default_call_writes_to_any_destination() {
         "
 class Out { n: int }
 class A { implements app.F {
-  function make() -> int throws never { let x: int = 0; let run = () -> int { x = default.make(); x }; run() }
+  function make() -> int throws never { 9 }
   function use(self) -> int throws never {
+    let x: int = 0; let run = () -> int { x = default.use(); x }; run();
     let y: int = 0; let get = () -> int { y }; y = default.use();
     let out = Out { n: 0 }; out.n = default.use(); get() + out.n } } }",
     );

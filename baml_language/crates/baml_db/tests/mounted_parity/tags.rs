@@ -304,12 +304,12 @@ fn a_trace_hook_answers_for_its_default_arguments() {
 class Oops { why: string }
 function boom() -> int throws Oops { throw Oops { why: "" } }
 function fine() -> int throws never { 1 }
-function throwing(n: int = boom()) -> trace.Options? throws never { null }
+function throwing(n: int = boom()) -> trace.Options? throws Oops { null }
 function quiet(n: int = fine()) -> trace.Options? throws never { null }
 function caught(n: int = boom() catch (e) { _ => 0 }) -> trace.Options? throws never { null }
 function body_throws() -> trace.Options? throws Oops { throw Oops { why: "" } }
-function takes(x: int, settings: trace.Settings, n: int = boom()) -> trace.Options? throws never { null }
-class H { function hook(n: int = boom()) -> trace.Options? throws never { null } }
+function takes(x: int, settings: trace.Settings, n: int = boom()) -> trace.Options? throws Oops { null }
+class H { function hook(n: int = boom()) -> trace.Options? throws Oops { null } }
 "#;
     accepts(
         library,
@@ -320,7 +320,7 @@ function a(x: int) -> int throws never { x }
 function b(x: int) -> int throws never { x }
 "#,
     );
-    let default = "omitted default expressions may throw `app.Oops`";
+    let default = "The hook may throw `app.Oops`";
     refuses(
         library,
         &[

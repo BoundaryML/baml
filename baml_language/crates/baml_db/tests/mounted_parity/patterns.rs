@@ -1,7 +1,7 @@
 //! Destructure patterns and constructors whose class or interface is declared
 //! by another package.
 
-use super::{accepts, compile, rejects, shapes};
+use super::{accepts, rejects, shapes};
 
 const LIBRARY: &str = r#"
 class P { name: string, age: int }
@@ -158,9 +158,9 @@ function r(x: unknown) -> int { match (x) { app.Nope { value } => 1, app.t1 { va
 function s(x: app.Pair<int, string>) -> int { match (x) { app.Pair<int, string> { b: app.Box<string> { value: 3 } } => 1, _ => 2 } }
 "#,
         &[
-            "E0062", "E0062", "E0063", "E0062", "E0062", "E0001", "E0007", "E0062", "E0111",
-            "E0001", "E0096", "E0001", "E0002", "E0002", "E0002", "E0063", "E0001", "E0002",
-            "E0002", "E0001",
+            "E0062", "E0062", "E0063", "E0062", "E0062", "E0001", "E0007", "E0062", "E0001",
+            "E0001", "E0111", "E0001", "E0096", "E0001", "E0002", "E0002", "E0002", "E0063",
+            "E0001", "E0001", "E0002", "E0002", "E0001",
         ],
     );
 }
@@ -260,27 +260,25 @@ function d(x: unknown) -> int { match (x) { app.Duo<int> { a, b } => a, _ => 2 }
 function e(x: unknown) -> int { match (x) { app.It<int, int, Item = string> { item } => 1, _ => 2 } }
 function f(x: unknown) -> int { match (x) { Local<int, int> { value } => value, _ => 2 } }
 "#,
-        // `b`'s head reads as `app.Src<int>`, so its fallback is unreachable.
-        &[
-            "E0001", "E0001", "E0063", "E0001", "E0001", "E0001", "E0001",
-        ],
+        &["E0001", "E0001", "E0001", "E0001", "E0001", "E0001"],
     );
 }
 
-/// An enum or alias at a destructure's head has no meaning, and the program
-/// compiles nowhere. The checker says so only for a served declaration.
+/// A destructure's head may be an alias of a class, which is read as the class.
+/// An enum has no fields.
 #[test]
-fn an_enum_or_alias_head_does_not_compile() {
-    for head in ["Color", "PA", "BoxInt"] {
-        let consumer = format!(
-            "function main(x: app.P) -> int {{ match (x) {{ app.{head} {{ name }} => 1, _ => 2 }} }}"
-        );
-        let shapes = shapes(LIBRARY, &consumer);
-        assert_eq!(shapes.source.errors, [""; 0], "{consumer}");
-        assert_eq!(shapes.mounted.errors, ["E0002"], "{consumer}");
-        assert_eq!(shapes.runtime, shapes.mounted, "{consumer}");
-        assert!(compile(LIBRARY, &consumer).is_err(), "{consumer}");
-    }
+fn an_enum_or_alias_head_is_read_alike() {
+    rejects(
+        LIBRARY,
+        "function main(x: app.P) -> int { match (x) { app.Color { name } => 1, _ => 2 } }",
+        &["E0007", "E0001"],
+    );
+    accepts(
+        LIBRARY,
+        "
+function a(x: app.P) -> string { match (x) { app.PA { name } => name } }
+function b(x: app.Box<int>) -> int { match (x) { app.BoxInt { value } => value } }",
+    );
 }
 
 /// Two interface fields linked to one class field both constrain it.

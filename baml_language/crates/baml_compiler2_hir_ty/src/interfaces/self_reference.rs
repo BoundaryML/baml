@@ -21,8 +21,7 @@ use baml_compiler2_hir::{
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
 
-use super::{MemberNamespace, interface_declares_member, resolve_ref_to_interface_name};
-use crate::extern_loc::InterfaceRef;
+use crate::{extern_loc::InterfaceRef, layout};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CyclicSelfReferences {
@@ -39,17 +38,9 @@ pub fn cyclic_self_references<'db>(
     interface: InterfaceLoc<'db>,
 ) -> CyclicSelfReferences {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
-    let package_items = baml_compiler2_hir::package::package_items(db, package.root);
     let resolve = |target: TypeRefId| {
-        resolve_ref_to_interface_name(
-            db,
-            &data.type_refs,
-            target,
-            package_items,
-            &package.namespace_path,
-        )
-        .and_then(|head| crate::layout::interface_ref_of(db, &head))
+        let head = layout::written_interface_head(db, interface.file(db), &data.type_refs, target)?;
+        layout::interface_ref_of(db, &head)
     };
     let declared = |name: &Name| {
         data.associated_types
@@ -79,15 +70,15 @@ pub fn cyclic_self_references<'db>(
         .map(|(name, uses)| (name, uses.intersection(&with_default).cloned().collect()))
         .collect();
 
-    // What `Self.X` stands for depends on every `requires` target that leads
-    // to a declaration of `X`, all its bindings included. So the cycles are
-    // cycles of targets.
+    // Finding the interface that declares `Self.X` lowers each `requires`
+    // target that leads to a declaration of `X`, all its bindings included
+    // ([`layout::interface_required`]). So the cycles are cycles of targets.
     let closures: Vec<Vec<InterfaceRef<'db>>> = data
         .requires
         .iter()
         .map(|&target| {
-            resolve(target).map_or_else(Vec::new, |interface| {
-                crate::layout::interface_requires_closure(db, interface)
+            resolve(target).map_or_else(Vec::new, |required| {
+                layout::interface_requires_closure(db, required)
             })
         })
         .collect();
@@ -107,14 +98,9 @@ pub fn cyclic_self_references<'db>(
                 if through.is_none() && declared(&used.member) {
                     continue;
                 }
-                let leads_to = |interface: &InterfaceRef<'db>| match through {
-                    Some(through) => through == Some(*interface),
-                    None => interface_declares_member(
-                        db,
-                        &crate::layout::interface_head(db, *interface),
-                        &used.member,
-                        MemberNamespace::Type,
-                    ),
+                let leads_to = |required: &InterfaceRef<'db>| match through {
+                    Some(through) => through == Some(*required),
+                    None => layout::interface_has_assoc(db, *required, &used.member),
                 };
                 targets.extend(
                     closures

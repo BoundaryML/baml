@@ -41,14 +41,6 @@ implements<X> app.Conv<X[]> for B<X> {
     function none(self) -> int[] throws never { default.none() }
 }
 class C { implements app.Fails { function run(self) -> int throws string { default.run() + 1 } } }
-class D {
-    implements app.Static {
-        function make() -> int throws never {
-            let f = default.make
-            f() + default.make()
-        }
-    }
-}
 function main(a: A) -> string throws never { a.up() }
 "#,
     );
@@ -82,6 +74,12 @@ class C { implements app.Fails { function run(self) -> int throws never { defaul
 "#,
         &["E0003", "E0001", "E0003", "E0096"],
     );
+    // `default` is `self` seen as the interface: without one it means nothing.
+    rejects(
+        library,
+        "class D { implements app.Static { function make() -> int throws never { let f = default.make\n f() + default.make() } } }",
+        &["E0003", "E0003"],
+    );
 }
 
 const RECEIVER: &str = r#"
@@ -114,7 +112,7 @@ class C {
             call() + value() + field() + nested() + both()
         }
         function pick(self, d: int = default.use() + default.n) -> int throws never { d }
-        function make() -> int throws never { (() -> { default.make() })() }
+        function make() -> int throws never { 2 }
         function text(self) -> string throws never { (() -> { `${default.n} ${default.use()}` })() }
     }
 }
@@ -226,7 +224,7 @@ function i<T extends Both>(t: T) -> (T as app.ItB).Item throws never { t.one() }
 }
 
 #[test]
-fn a_default_is_a_fact_only_through_a_requires_clause() {
+fn a_required_interfaces_default_is_a_fact_only_when_pinned() {
     let library = r#"
 interface Er { type Err = never function go(self) -> int throws Self.Err }
 interface Er2 requires Er { }
@@ -235,8 +233,9 @@ interface Es2 requires Es { function y(self) -> Self.Err throws never }
 interface Eg<T> { type Err = T }
 interface Eg2<T> requires Eg<T> { function z(self) -> Self.Err throws never }
 "#;
-    // `requires Es` promises `Es` as it is written, default included.
-    accepts(
+    // An implementor of the required interface may bind another type, so its
+    // default is no fact here.
+    rejects(
         library,
         r#"
 interface L requires app.Es2 { function l(self) -> Self.Err throws never { "" } }
@@ -246,9 +245,18 @@ function b<T extends app.Eg2<string>>(t: T) -> string throws never { t.z() }
 function c<T extends L>(t: T, x: (T as app.Es).Err) -> T.Err throws never { x + t.l() }
 function d(l: L, m: M) -> string throws never { l.l() + m.m() }
 "#,
+        &["E0001", "E0001", "E0004", "E0001", "E0004", "E0004"],
     );
-    // The declaring interface's own implementors may pick another type, so a
-    // bound on it, or a call of its own method, leaves the member open.
+    // Written out, it is.
+    accepts(
+        library,
+        r#"
+interface L requires app.Es<Err = string> { function l(self) -> (Self as app.Es).Err throws never { "" } }
+function a<T extends L>(t: T, x: (T as app.Es).Err) -> string throws never { x + t.l() + t.z() }
+function b(l: L) -> string throws never { l.l() + l.z() }
+"#,
+    );
+    // Nor is it one under a bound on the declaring interface.
     rejects(
         library,
         r#"
@@ -258,7 +266,7 @@ function c<T extends app.Es2>(t: T) -> string throws never { t.z() }
 "#,
         &["E0096", "E0001", "E0001"],
     );
-    rejects(
+    accepts(
         library,
         r#"
 class C {
@@ -266,7 +274,6 @@ class C {
     implements app.Es2 { function y(self) -> int throws never { 1 } }
 }
 "#,
-        &["E0120"],
     );
     // The bound's subject, not the bound itself, is what the required
     // interface's pins project from.
@@ -320,15 +327,16 @@ function f<T extends B>(t: T) -> T.Item throws never { t.q() }
 }
 
 #[test]
-fn an_existentials_default_reads_through_what_it_requires() {
+fn an_existentials_default_reads_the_required_default_only_when_pinned() {
     let declarations = r#"
 interface G { type Out = int }
 interface G1 requires G { type Mid = Self.Out? }
 interface G2 requires G1 { type Q = Self.Mid[] }
 interface S requires G<Out = string> { type Q = Self.Out[] }
 "#;
-    // Declared in the consumer, then in the library.
-    accepts(
+    // An implementor of the required interface may bind another type than its
+    // default. Declared in the consumer, then in the library.
+    rejects(
         "",
         &format!(
             r#"{declarations}
@@ -339,8 +347,9 @@ function h(x: (P as P).Q) -> int throws never {{ x + 1 }}
 function main() -> int throws never {{ h(1) }}
 "#
         ),
+        &["E0001", "E0001", "E0004", "E0001"],
     );
-    accepts(
+    rejects(
         declarations,
         r#"
 interface L requires app.G2 { type Z = float }
@@ -351,13 +360,22 @@ function h(x: (app.S as app.S).Q) -> string[] throws never { x }
 function i(x: (app.G2<Q = bool> as app.G).Out) -> int throws never { x }
 function j(x: (M as app.S).Q) -> float[] throws never { x }
 "#,
+        &["E0001", "E0001"],
     );
-    // Under a bound, too, with or without a qualifier.
-    accepts(
+    // Under a bound, too.
+    rejects(
         declarations,
         r#"
 interface L requires app.G2 { }
 function f<T extends L>(t: T, x: T.Q) -> (int?)[] throws never { x }
+"#,
+        &["E0001"],
+    );
+    // With or without a qualifier.
+    accepts(
+        declarations,
+        r#"
+interface L requires app.G2 { }
 function g<T extends L>(t: T, x: T.Q) -> (T as app.G2).Q throws never { x }
 "#,
     );
@@ -479,8 +497,9 @@ function b<T extends app.Top>(x: T) -> int throws never { x.m0() + x.m11() }
 }
 
 #[test]
-fn a_default_over_a_required_default_is_what_implementors_bind() {
-    // Each default reads one that the required interface only defaults.
+fn a_default_over_a_required_default_stays_open() {
+    // Each default reads one that the required interface only defaults, which
+    // an implementor may bind to another type.
     let library = r#"
 interface Src<T> { type Item = T  function get(self) -> Self.Item throws never }
 interface Mid<T> requires Src<T> {
@@ -497,7 +516,7 @@ interface Has { type V = int  v: Self.V }
 interface Has2 requires Has { type U = Self.V?  u: Self.U  function both(self) -> Self.U throws never { self.u } }
 class F { a: int, b: int?, implements Has { v as a } implements Has2 { u as b } }
 "#;
-    accepts(
+    rejects(
         library,
         r#"
 function up<T>(g: app.G<T>) -> app.Mid<T> throws never { g }
@@ -511,8 +530,11 @@ function in_a_body() -> int throws never {
 function a(f: app.F) -> int? throws never { f.both() }
 function b(f: app.F) -> int? throws never { f.upcast<app.Has2>().u }
 "#,
+        &[
+            "E0001", "E0001", "E0001", "E0001", "E0001", "E0001", "E0001",
+        ],
     );
-    accepts(
+    rejects(
         library,
         r#"
 interface Local requires app.Mid<int> { type L = Self.Item?  function l(self) -> Self.L throws never }
@@ -524,12 +546,13 @@ class C {
 function up(c: C) -> Local throws never { c }
 function l(x: Local) -> int? throws never { x.l() }
 "#,
+        &["E0001", "E0001"],
     );
 }
 
 #[test]
-fn a_required_default_is_read_by_the_interface_that_requires_it() {
-    accepts(
+fn a_required_default_is_no_fact_for_the_interface_that_requires_it() {
+    rejects(
         r#"
 interface Src { type Item = int  function get(self) -> Self.Item throws never }
 interface Top requires Src { function top(self) -> Self.Item throws never }
@@ -543,6 +566,7 @@ function up(s: app.S) -> app.Top throws never { s }
 function a(t: app.Top) -> int throws never { t.top() }
 function b<T extends app.Top>(t: T) -> int throws never { t.top() }
 "#,
+        &["E0001", "E0001"],
     );
 }
 

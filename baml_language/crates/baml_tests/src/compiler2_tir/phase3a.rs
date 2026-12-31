@@ -638,6 +638,61 @@ function lambda_capture_later_param(a: int = { let f = () -> int { b }; f() }, b
     );
 }
 
+/// A parameter has no value yet when its own default runs.
+#[test]
+fn optional_param_default_cannot_read_its_own_parameter() {
+    let tir = tir_of("function f(a: int = a) -> int { a }");
+    assert!(
+        tir.contains("default for parameter `a` cannot reference `a` itself"),
+        "{tir}"
+    );
+}
+
+/// A written type argument list has one argument per parameter in a
+/// constructor, as it does in an annotation.
+#[test]
+fn constructor_type_argument_count_is_checked() {
+    let tir = tir_of(
+        r#"
+class Box<T> { value: T }
+class Pair<A, B> { first: A, second: B }
+class Plain { name: string }
+function extra() -> Box<int> { Box<int, string> { value: 1 } }
+function short() -> Pair<int, string> { Pair<int> { first: 1, second: "two" } }
+function none() -> Plain { Plain<int> { name: "x" } }
+function inferred() -> Pair<int, string> { Pair { first: 1, second: "two" } }
+"#,
+    );
+    for error in [
+        "type `Box` expects 1 type argument(s), got 2",
+        "type `Pair` expects 2 type argument(s), got 1",
+        "type `Plain` expects 0 type argument(s), got 1",
+    ] {
+        assert_eq!(tir.matches(error).count(), 1, "{error}:\n{tir}");
+    }
+    assert_eq!(tir.matches("!!").count(), 3, "{tir}");
+}
+
+/// A path that names nothing blames the segment after the longest prefix that
+/// names something, and a class static is something.
+#[test]
+fn unresolved_path_blames_the_segment_that_does_not_exist() {
+    let tir = tir_of(
+        r#"
+class Foo {
+  function make() -> int throws never { 1 }
+}
+function after_static() -> void { let x = Foo.make.missing; }
+function after_class() -> void { let x = Foo.absent.other; }
+function whole_path() -> void { let x = nothing.at.all; }
+"#,
+    );
+    for name in ["missing", "absent", "nothing.at.all"] {
+        assert!(tir.contains(&format!("unresolved name: {name}\n")), "{tir}");
+    }
+    assert!(!tir.contains("unresolved name: make"), "{tir}");
+}
+
 #[test]
 fn self_param_default_reports_single_semantic_error() {
     let tir = tir_of(
@@ -861,6 +916,25 @@ fn ordering_unrelated_classes_is_error() {
         tir.contains("cannot order `Dog` and `Cat`"),
         "expected OrderingDifferentTypes, got:\n{tir}"
     );
+}
+
+/// An operand whose type is solved only later is held to the same rule.
+#[test]
+fn ordering_inferred_operands_uses_their_solved_types() {
+    let tir = tir_of(
+        r#"
+function id<T>(x: T) -> T { x }
+function calls() -> bool { id(1) < id("a") }
+function pushed_before() -> bool { let xs = []; xs.push(1); xs[0] < "b" }
+function pushed_after() -> bool { let xs = []; let r = xs[0] < "c"; xs.push(1); r }
+function same() -> bool { let xs = []; xs.push(1); id(1) < id(2) && xs[0] < id(3) }
+"#,
+    );
+    for rejected in ["`string`", "`\"b\"`", "`\"c\"`"] {
+        let report = format!("cannot order `int` and {rejected} with `<`");
+        assert!(tir.contains(&report), "missing: {report}\n{tir}");
+    }
+    assert_eq!(tir.matches("cannot order").count(), 3, "{tir}");
 }
 
 #[test]

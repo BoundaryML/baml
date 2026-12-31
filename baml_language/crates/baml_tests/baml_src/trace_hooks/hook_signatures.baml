@@ -51,9 +51,9 @@ function sig_all_defaulted_span(value: int, other: string) -> int { value }
 /// baml:$trace=trace.span
 function sig_all_defaulted_zero() -> int { 1 }
 
-// An omitted default's effects use the call's generic instantiation: with a
-// `throws never` callback, `callback()` cannot throw.
-function sig_generic_default<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws never {
+// A hook's effects use the call's generic instantiation: with a
+// `throws never` callback, neither the hook nor its default can throw.
+function sig_generic_default<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws E {
     trace.timing()
 }
 /// baml:$trace=sig_generic_default
