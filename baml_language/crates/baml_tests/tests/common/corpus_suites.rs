@@ -694,6 +694,7 @@ macro_rules! for_each_corpus_suite {
                     "classes/classes.baml",
                     "arrays/arrays.baml",
                     "maps/maps.baml",
+                    "clone/clone.baml",
                     "is_operator/is_operator.baml",
                     "closures/closures.baml",
                     "closures/cells.baml",
