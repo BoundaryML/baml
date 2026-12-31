@@ -26,11 +26,9 @@
 //! `mem::transmute`.
 //!
 //! The reinterpreting conversions move no child, so they are written over
-//! every family of indirections (`TyIn<N, P>`): a tree stored behind an
-//! arena's pointers widens and narrows as the boxed one does. They rest on
-//! what `RefLike` asks of every family, that an indirection is laid out alike
-//! whichever member it points at, and the validating ones ask that it can be
-//! read. The conversions of a satellite build boxes and stay at `Boxed`.
+//! every family of indirections (`TyIn<N, P>`). They rest on what `RefLike`
+//! asks of every family, that an indirection is laid out alike whichever member
+//! it points at, and the validating ones ask that it can be read. The conversions of a satellite build boxes and stay at `Boxed`.
 //!
 //! ## Layout reliance (the residual `unsafe` assumption)
 //!

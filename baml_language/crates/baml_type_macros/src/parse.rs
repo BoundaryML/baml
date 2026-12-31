@@ -3,7 +3,7 @@
 //! The DSL has five sections, in order:
 //! 0. `pointers path::to::module;` — the module of the indirections every
 //!    plain member is generic over. It must hold `RefLike`, `ReadRef`,
-//!    `CloneRef`, `SameRepr` and `Boxed` (see `baml_type::refs`).
+//!    `CloneRef` and `Boxed` (see `baml_type::refs`).
 //! 1. `axes { a, b, c, ... }` — the membership categories.
 //! 2. one or more `type Name { includes: [..axes..], child: C }` where `C`
 //!    is `Self` or `interned(path::to::Handle)` (an interned member; see

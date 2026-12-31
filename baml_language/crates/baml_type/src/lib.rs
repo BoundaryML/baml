@@ -66,7 +66,7 @@ pub use int::IntShiftError;
 pub use names::*;
 pub use param::*;
 pub use primitive::*;
-pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
+pub use refs::{Boxed, CloneRef, ReadRef, RefLike};
 pub use runtime_ty::*;
 pub use template::SubstituteError;
 

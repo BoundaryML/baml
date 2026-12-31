@@ -18,7 +18,6 @@ mod root_visitor;
 mod shared_value;
 pub mod site_table;
 mod type_desc;
-mod type_refs;
 mod type_tag;
 mod value;
 
@@ -32,7 +31,6 @@ pub use ptr::*;
 pub use root_visitor::*;
 pub use shared_value::*;
 pub use type_desc::*;
-pub use type_refs::*;
 pub use type_tag::*;
 pub use value::*;
 
