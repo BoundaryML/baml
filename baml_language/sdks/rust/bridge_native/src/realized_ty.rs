@@ -235,24 +235,14 @@ impl RealizedTy {
                 for m in members {
                     collect_flat(m, &mut raw);
                 }
-                // Sort most-specific (tagged / ID-bearing) heads first so dedup
-                // is 100% order-independent and never lets a tagless head drop
-                // conflicting tagged heads.
-                raw.sort_by(|a, b| {
-                    b.head_specificity()
-                        .cmp(&a.head_specificity())
-                        .then_with(|| a.cmp(b))
-                });
+                // Deduplicate with `strict_eq` (a true equivalence relation:
+                // reflexive, symmetric, and transitive) so canonicalization is
+                // 100% independent of both member order and nesting/grouping.
                 let mut flat: Vec<RealizedTy> = Vec::with_capacity(raw.len());
                 for m in raw {
-                    if flat.contains(&m) {
-                        continue;
+                    if !flat.iter().any(|existing| existing.strict_eq(&m)) {
+                        flat.push(m);
                     }
-                    let eq_count = flat.iter().filter(|existing| existing.exact_eq(&m)).count();
-                    if eq_count == 1 {
-                        continue;
-                    }
-                    flat.push(m);
                 }
                 flat.sort();
                 match flat.len() {
@@ -288,6 +278,17 @@ impl RealizedTy {
         }
     }
 
+    /// Strictly transitive structural equivalence between two `RealizedTy`
+    /// values (used for order- and grouping-independent union deduplication).
+    ///
+    /// Identical to [`Self::exact_eq`] except nominal heads compare strictly
+    /// (`ha == hb`) rather than falling back to name-only matching across
+    /// tagged/tagless heads.
+    #[must_use]
+    pub fn strict_eq(&self, other: &Self) -> bool {
+        self.eq_with_head_mode(other, true)
+    }
+
     /// Exact, symmetric structural equivalence between two `RealizedTy` values.
     ///
     /// - Nominal heads are matched symmetrically via [`WireHead::matches`].
@@ -300,8 +301,15 @@ impl RealizedTy {
     ///   order-independent bipartite matching.
     #[must_use]
     pub fn exact_eq(&self, other: &Self) -> bool {
+        self.eq_with_head_mode(other, false)
+    }
+
+    fn eq_with_head_mode(&self, other: &Self, strict_heads: bool) -> bool {
+        let head_eq = |a: &WireHead, b: &WireHead| -> bool {
+            if strict_heads { a == b } else { a.matches(b) }
+        };
         if matches!(self, RealizedTy::Union(_)) || matches!(other, RealizedTy::Union(_)) {
-            return match_union_sets_exact(self, other);
+            return match_union_sets_eq(self, other, strict_heads);
         }
         match (self, other) {
             (RealizedTy::Int, RealizedTy::Int)
@@ -318,26 +326,32 @@ impl RealizedTy {
             | (RealizedTy::Never, RealizedTy::Never) => true,
             (RealizedTy::Literal(a, _), RealizedTy::Literal(b, _)) => a == b,
             (RealizedTy::Class(ha, args_a), RealizedTy::Class(hb, args_b)) => {
-                ha.matches(hb)
+                head_eq(ha, hb)
                     && args_a.len() == args_b.len()
-                    && args_a.iter().zip(args_b.iter()).all(|(a, b)| a.exact_eq(b))
+                    && args_a
+                        .iter()
+                        .zip(args_b.iter())
+                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads))
             }
             (RealizedTy::Interface(ha, ga, aa), RealizedTy::Interface(hb, gb, ab)) => {
-                ha.matches(hb)
+                head_eq(ha, hb)
                     && ga.len() == gb.len()
-                    && ga.iter().zip(gb.iter()).all(|(a, b)| a.exact_eq(b))
+                    && ga
+                        .iter()
+                        .zip(gb.iter())
+                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads))
                     && bipartite_perfect_match(aa, ab, |(na, ta), (nb, tb)| {
-                        na == nb && ta.exact_eq(tb)
+                        na == nb && ta.eq_with_head_mode(tb, strict_heads)
                     })
             }
             (RealizedTy::Enum(ha), RealizedTy::Enum(hb))
-            | (RealizedTy::TypeAlias(ha), RealizedTy::TypeAlias(hb)) => ha.matches(hb),
+            | (RealizedTy::TypeAlias(ha), RealizedTy::TypeAlias(hb)) => head_eq(ha, hb),
             (RealizedTy::EnumVariant(ha, va), RealizedTy::EnumVariant(hb, vb)) => {
-                ha.matches(hb) && va == vb
+                head_eq(ha, hb) && va == vb
             }
-            (RealizedTy::List(a), RealizedTy::List(b)) => a.exact_eq(b),
+            (RealizedTy::List(a), RealizedTy::List(b)) => a.eq_with_head_mode(b, strict_heads),
             (RealizedTy::Map { key: ka, value: va }, RealizedTy::Map { key: kb, value: vb }) => {
-                ka.exact_eq(kb) && va.exact_eq(vb)
+                ka.eq_with_head_mode(kb, strict_heads) && va.eq_with_head_mode(vb, strict_heads)
             }
             (
                 RealizedTy::Function {
@@ -350,12 +364,20 @@ impl RealizedTy {
                     ret: rb,
                     throws: tb,
                 },
-            ) => match_function_params(pa, pb, false) && ra.exact_eq(rb) && ta.exact_eq(tb),
+            ) => {
+                match_function_params(pa, pb, false, strict_heads)
+                    && ra.eq_with_head_mode(rb, strict_heads)
+                    && ta.eq_with_head_mode(tb, strict_heads)
+            }
             (RealizedTy::Future(va, ta), RealizedTy::Future(vb, tb)) => {
-                va.exact_eq(vb) && ta.exact_eq(tb)
+                va.eq_with_head_mode(vb, strict_heads) && ta.eq_with_head_mode(tb, strict_heads)
             }
             (RealizedTy::Tuple(ea), RealizedTy::Tuple(eb)) => {
-                ea.len() == eb.len() && ea.iter().zip(eb.iter()).all(|(a, b)| a.exact_eq(b))
+                ea.len() == eb.len()
+                    && ea
+                        .iter()
+                        .zip(eb.iter())
+                        .all(|(a, b)| a.eq_with_head_mode(b, strict_heads))
             }
             _ => false,
         }
@@ -430,7 +452,7 @@ impl RealizedTy {
                     throws: tb,
                 },
             ) => {
-                match_function_params(pa, pb, true)
+                match_function_params(pa, pb, true, false)
                     && ra.matches_expected(rb)
                     && (matches!(tb.as_ref(), RealizedTy::Unknown) || ta.matches_expected(tb))
             }
@@ -464,51 +486,6 @@ impl RealizedTy {
         }
     }
 
-    /// Counts how concretely nominal heads are identified inside `self`
-    /// (non-zero `type_tag` outweighs `describe_type_id`, which outweighs
-    /// name-only heads) so union deduplication always considers more-specific
-    /// representations first, independent of input order.
-    fn head_specificity(&self) -> usize {
-        fn head_score(h: &WireHead) -> usize {
-            usize::from(h.type_tag != 0) * 2 + usize::from(h.describe_type_id.is_some())
-        }
-        match self {
-            RealizedTy::Class(h, args) => {
-                head_score(h) + args.iter().map(Self::head_specificity).sum::<usize>()
-            }
-            RealizedTy::Interface(h, gens, assoc) => {
-                head_score(h)
-                    + gens.iter().map(Self::head_specificity).sum::<usize>()
-                    + assoc
-                        .iter()
-                        .map(|(_, t)| t.head_specificity())
-                        .sum::<usize>()
-            }
-            RealizedTy::Enum(h) | RealizedTy::EnumVariant(h, _) | RealizedTy::TypeAlias(h) => {
-                head_score(h)
-            }
-            RealizedTy::List(e) => e.head_specificity(),
-            RealizedTy::Map { key, value } => key.head_specificity() + value.head_specificity(),
-            RealizedTy::Union(ms) | RealizedTy::Tuple(ms) => {
-                ms.iter().map(Self::head_specificity).sum()
-            }
-            RealizedTy::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params
-                    .iter()
-                    .map(|p| p.ty.head_specificity())
-                    .sum::<usize>()
-                    + ret.head_specificity()
-                    + throws.head_specificity()
-            }
-            RealizedTy::Future(v, t) => v.head_specificity() + t.head_specificity(),
-            _ => 0,
-        }
-    }
-
     /// Whether a handle (specifically `List` or `Map`) of this `RealizedTy` inhabits `Json`.
     pub fn handle_inhabits_json(&self) -> bool {
         match self {
@@ -529,6 +506,7 @@ fn match_function_params(
     pa: &[FunctionParamTy],
     pb: &[FunctionParamTy],
     directional: bool,
+    strict_heads: bool,
 ) -> bool {
     if pa.len() != pb.len() {
         return false;
@@ -548,7 +526,7 @@ fn match_function_params(
         if directional {
             a.ty.matches_expected(&b.ty)
         } else {
-            a.ty.exact_eq(&b.ty)
+            a.ty.eq_with_head_mode(&b.ty, strict_heads)
         }
     });
     if !req_ok {
@@ -566,7 +544,7 @@ fn match_function_params(
         if directional {
             (b.name.is_none() || a.name == b.name) && a.ty.matches_expected(&b.ty)
         } else {
-            a.name == b.name && a.ty.exact_eq(&b.ty)
+            a.name == b.name && a.ty.eq_with_head_mode(&b.ty, strict_heads)
         }
     })
 }
@@ -580,32 +558,17 @@ fn is_string_key_ty(ty: &RealizedTy) -> bool {
 }
 
 fn flatten_union_members<'a>(ty: &'a RealizedTy, out: &mut Vec<&'a RealizedTy>) {
-    fn collect_refs<'a>(ty: &'a RealizedTy, raw: &mut Vec<&'a RealizedTy>) {
-        match ty {
-            RealizedTy::Union(members) => {
-                for m in members {
-                    collect_refs(m, raw);
-                }
+    match ty {
+        RealizedTy::Union(members) => {
+            for m in members {
+                flatten_union_members(m, out);
             }
-            other => raw.push(other),
         }
-    }
-    let mut raw = Vec::new();
-    collect_refs(ty, &mut raw);
-    raw.sort_by(|a, b| {
-        b.head_specificity()
-            .cmp(&a.head_specificity())
-            .then_with(|| a.cmp(b))
-    });
-    for m in raw {
-        if out.contains(&m) {
-            continue;
+        other => {
+            if !out.iter().any(|existing| existing.strict_eq(other)) {
+                out.push(other);
+            }
         }
-        let eq_count = out.iter().filter(|existing| existing.exact_eq(m)).count();
-        if eq_count == 1 {
-            continue;
-        }
-        out.push(m);
     }
 }
 
@@ -654,12 +617,14 @@ where
     true
 }
 
-fn match_union_sets_exact(lhs: &RealizedTy, rhs: &RealizedTy) -> bool {
+fn match_union_sets_eq(lhs: &RealizedTy, rhs: &RealizedTy, strict_heads: bool) -> bool {
     let mut a_members = Vec::new();
     let mut b_members = Vec::new();
     flatten_union_members(lhs, &mut a_members);
     flatten_union_members(rhs, &mut b_members);
-    bipartite_perfect_match(&a_members, &b_members, |a, b| a.exact_eq(b))
+    bipartite_perfect_match(&a_members, &b_members, |a, b| {
+        a.eq_with_head_mode(b, strict_heads)
+    })
 }
 
 fn match_union_sets(actual: &RealizedTy, expected: &RealizedTy) -> bool {
@@ -2279,7 +2244,7 @@ mod tests {
             RealizedTy::Int
         );
 
-        // Order-independent union dedup when a tagless head collides with two tagged heads.
+        // Order- and grouping-independent union dedup when a tagless head collides with two tagged heads.
         let tagless = RealizedTy::Class(WireHead::new(0, None, "Foo"), Box::new([]));
         let tag1 = RealizedTy::Class(WireHead::new(1, None, "Foo"), Box::new([]));
         let tag2 = RealizedTy::Class(WireHead::new(2, None, "Foo"), Box::new([]));
@@ -2287,9 +2252,16 @@ mod tests {
             .canonicalize();
         let u_b = RealizedTy::Union(Box::new([tag1.clone(), tag2.clone(), tagless.clone()]))
             .canonicalize();
-        let u_c = RealizedTy::Union(Box::new([tag2, tagless, tag1])).canonicalize();
+        let u_c = RealizedTy::Union(Box::new([tag2.clone(), tagless.clone(), tag1.clone()]))
+            .canonicalize();
+        let u_nested = RealizedTy::Union(Box::new([
+            RealizedTy::Union(Box::new([tagless, tag1])),
+            tag2,
+        ]))
+        .canonicalize();
         assert_eq!(u_a, u_b);
         assert_eq!(u_b, u_c);
+        assert_eq!(u_a, u_nested);
         assert!(matches!(&u_a, RealizedTy::Union(ms) if ms.len() == 3));
     }
 }

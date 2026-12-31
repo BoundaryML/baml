@@ -558,12 +558,16 @@ func TestOrderIndependentUnionEqualAndDedup(t *testing.T) {
 		t.Fatalf("expected List(%s) == List(%s)", uByID, uByName)
 	}
 
-	// Deduplication inside unions containing nested lists of such unions.
-	deduped := RTUnion(RTList(uByID), RTList(uByName))
+	// Lists of such unions compare equal across ID-bearing vs name-only heads,
+	// and unions of identical lists deduplicate cleanly.
+	if !RTList(uByID).Equal(RTList(uByName)) || !RTList(uByName).Equal(RTList(uByID)) {
+		t.Fatal("List(uByID) and List(uByName) must compare Equal")
+	}
+	deduped := RTUnion(RTList(uByID), RTList(RTUnion(RTClassByID(2, "A"), RTClassByID(1, "Z"))))
 	if deduped.Kind != RealizedTyList {
 		t.Fatalf("expected identical List(Union(...)) members to deduplicate to a single List, got %s", deduped)
 	}
-	withExtra := RTUnion(RTList(uByID), RTList(uByName), RTInt())
+	withExtra := RTUnion(RTList(uByID), RTList(RTUnion(RTClassByID(2, "A"), RTClassByID(1, "Z"))), RTInt())
 	if withExtra.Kind != RealizedTyUnion || len(withExtra.Members) != 2 {
 		t.Fatalf("expected 2 deduplicated union members, got %d (%s)", len(withExtra.Members), withExtra)
 	}
@@ -854,18 +858,39 @@ func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
 	u1 := RTUnion(tagless, tag1, tag2)
 	u2 := RTUnion(tag1, tag2, tagless)
 	u3 := RTUnion(tag2, tagless, tag1)
-	if len(u1.Members) != 3 || len(u2.Members) != 3 || len(u3.Members) != 3 {
-		t.Fatalf("expected all 3 members retained across permutations, got %d, %d, %d", len(u1.Members), len(u2.Members), len(u3.Members))
-	}
-	if u1.canonicalKey() != u2.canonicalKey() || u2.canonicalKey() != u3.canonicalKey() {
-		t.Fatalf("canonical forms diverged across input orders: %s vs %s vs %s", u1.canonicalKey(), u2.canonicalKey(), u3.canonicalKey())
+	uNestedLeft := RTUnion(RTUnion(tagless, tag1), tag2)
+	uNestedRight := RTUnion(tagless, RTUnion(tag1, tag2))
+	for name, u := range map[string]*RealizedTy{
+		"flat1":       u1,
+		"flat2":       u2,
+		"flat3":       u3,
+		"nestedLeft":  uNestedLeft,
+		"nestedRight": uNestedRight,
+	} {
+		if len(u.Members) != 3 {
+			t.Fatalf("%s: expected 3 members, got %d (%s)", name, len(u.Members), u)
+		}
+		if u.canonicalKey() != u1.canonicalKey() {
+			t.Fatalf("%s: canonical form diverged: %s vs %s", name, u.canonicalKey(), u1.canonicalKey())
+		}
 	}
 
-	// Unambiguous tagless + single tagged head still deduplicates in either order.
-	singleA := RTUnion(tagless, tag1)
-	singleB := RTUnion(tag1, tagless)
-	if singleA.Kind != RealizedTyClass || singleA.Head.TypeTag != 1 || singleB.Kind != RealizedTyClass || singleB.Head.TypeTag != 1 {
-		t.Fatalf("expected unambiguous tagless+tagged to collapse to tag1, got %+v and %+v", singleA, singleB)
+	// Unambiguous runtime-vs-host matching still works via Equal / MatchesExpected.
+	if !tag1.Equal(tagless) || !tagless.Equal(tag1) || !tag1.MatchesExpected(tagless) {
+		t.Fatal("unambiguous tagged vs tagless head must still compare Equal and match")
+	}
+
+	// Deep T_n = Union(List(T_{n-1}), List(int)) canonicalizes linearly without exponential blowup.
+	deep := RTString()
+	for i := 0; i < 30; i++ {
+		deep = &RealizedTy{
+			Kind:    RealizedTyUnion,
+			Members: []*RealizedTy{RTList(deep), RTList(RTInt())},
+		}
+	}
+	canonDeep := deep.Canonicalize()
+	if !canonDeep.Equal(canonDeep) {
+		t.Fatal("deeply nested union-of-list must equal itself")
 	}
 
 	// List of union parenthesizes element in String().
