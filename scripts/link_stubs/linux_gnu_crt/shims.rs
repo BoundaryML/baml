@@ -5,6 +5,8 @@
 //! wrappers around the versioned `__xstat` family, which every later glibc still
 //! exports. On AArch64, gcc's `__clear_cache` comes from libgcc.
 //!
+//! The musl sysroot for AArch64 also takes `__clear_cache` from here.
+//!
 //! Written for BAML from the public prototypes and the Arm Architecture
 //! Reference Manual's cache maintenance sequence; not derived from glibc or gcc.
 //! Every symbol is hidden so an output never exports or interposes one.
@@ -14,7 +16,7 @@
 /// x86-64 and 0 on AArch64.
 macro_rules! stat_shim {
     ($name:literal, $target:literal) => {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
         core::arch::global_asm!(
             concat!(".section .text.", $name, ",\"ax\",@progbits"),
             concat!(".globl ", $name),
@@ -30,7 +32,7 @@ macro_rules! stat_shim {
             concat!(".size ", $name, ", . - ", $name),
             ".text",
         );
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_env = "gnu", target_arch = "aarch64"))]
         core::arch::global_asm!(
             concat!(".section .text.", $name, ",\"ax\",@progbits"),
             concat!(".globl ", $name),
@@ -54,7 +56,7 @@ macro_rules! stat_shim {
 /// `__fxstatat(_STAT_VER, fd, path, buf, flags)`.
 macro_rules! fstatat_shim {
     ($name:literal, $target:literal) => {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
         core::arch::global_asm!(
             concat!(".section .text.", $name, ",\"ax\",@progbits"),
             concat!(".globl ", $name),
@@ -72,7 +74,7 @@ macro_rules! fstatat_shim {
             concat!(".size ", $name, ", . - ", $name),
             ".text",
         );
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_env = "gnu", target_arch = "aarch64"))]
         core::arch::global_asm!(
             concat!(".section .text.", $name, ",\"ax\",@progbits"),
             concat!(".globl ", $name),

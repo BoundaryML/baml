@@ -2256,8 +2256,10 @@ fn build_lld_linux_args(
         } else if let Some(libc_a) = find_sysroot_file(&search_dirs, "libc.a") {
             args.push(libc_a.into_os_string());
         }
-        if let Some(unwind) = find_sysroot_file(&search_dirs, "libunwind.a") {
-            args.push(unwind.into_os_string());
+        for name in ["libunwind.a", "libbaml_crt.a"] {
+            if let Some(library) = find_sysroot_file(&search_dirs, name) {
+                args.push(library.into_os_string());
+            }
         }
         args.push(OsString::from("--end-group"));
     } else {
