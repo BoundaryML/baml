@@ -480,3 +480,313 @@ func TestDecodeRealizedTyPbErrorsAndUnknownFields(t *testing.T) {
 		t.Fatalf("expected unknown field skip -> Int, got %+v, %v", got, err)
 	}
 }
+
+func TestNoMutablePrimitiveSingletons(t *testing.T) {
+	// Mutating a decoded primitive must not affect subsequent constructs or decodes.
+	dec1, err := DecodeRealizedTyPb([]byte{0x0a, 0x00})
+	if err != nil || dec1.Kind != RealizedTyInt {
+		t.Fatalf("decode int: %+v, %v", dec1, err)
+	}
+	dec1.Kind = RealizedTyString
+	dec1.Head.QualifiedName = "mutated"
+
+	if got := RTInt(); got.Kind != RealizedTyInt || got.Head.QualifiedName != "" {
+		t.Fatalf("RTInt() corrupted after mutating decoded node: %+v", got)
+	}
+	dec2, err := DecodeRealizedTyPb([]byte{0x0a, 0x00})
+	if err != nil || dec2.Kind != RealizedTyInt || dec2.Head.QualifiedName != "" {
+		t.Fatalf("DecodeRealizedTyPb corrupted after mutating decoded node: %+v, %v", dec2, err)
+	}
+
+	// Mutating each primitive constructor must not affect subsequent calls.
+	ctors := []struct {
+		name string
+		fn   func() *RealizedTy
+		kind RealizedTyKind
+	}{
+		{"int", RTInt, RealizedTyInt},
+		{"bigint", RTBigint, RealizedTyBigint},
+		{"float", RTFloat, RealizedTyFloat},
+		{"string", RTString, RealizedTyString},
+		{"bool", RTBool, RealizedTyBool},
+		{"null", RTNull, RealizedTyNull},
+		{"uint8array", RTUint8Array, RealizedTyUint8Array},
+		{"type", RTType, RealizedTyType},
+		{"resource", RTResource, RealizedTyResource},
+		{"prompt_ast", RTPromptAst, RealizedTyPromptAst},
+		{"unknown", RTUnknown, RealizedTyUnknown},
+		{"never", RTNever, RealizedTyNever},
+		{"json", RTJson, RealizedTyTypeAlias},
+	}
+	for _, tc := range ctors {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tc.fn()
+			a.Kind = RealizedTyNever
+			if tc.kind == RealizedTyNever {
+				a.Kind = RealizedTyInt
+			}
+			a.Head.QualifiedName = "corrupted"
+			b := tc.fn()
+			if a == b {
+				t.Fatalf("%s returned shared pointer", tc.name)
+			}
+			if b.Kind != tc.kind {
+				t.Fatalf("%s kind corrupted: got %v, want %v", tc.name, b.Kind, tc.kind)
+			}
+			if tc.name == "json" && b.Head.QualifiedName != "baml.json.json" {
+				t.Fatalf("RTJson() head corrupted: %q", b.Head.QualifiedName)
+			}
+		})
+	}
+}
+
+func TestOrderIndependentUnionEqualAndDedup(t *testing.T) {
+	// ID-bearing heads sort by DescribeTypeID (1 < 2 -> Z, A), whereas name-only
+	// heads sort by QualifiedName ("A" < "Z"). Equal must still return true.
+	uByID := RTUnion(RTClassByID(1, "Z"), RTClassByID(2, "A"))
+	uByName := RTUnion(
+		RTClass(WireHead{QualifiedName: "A"}),
+		RTClass(WireHead{QualifiedName: "Z"}),
+	)
+	if !uByID.Equal(uByName) {
+		t.Fatalf("expected %s == %s", uByID, uByName)
+	}
+	if !uByName.Equal(uByID) {
+		t.Fatalf("expected symmetric %s == %s", uByName, uByID)
+	}
+	if !RTList(uByID).Equal(RTList(uByName)) {
+		t.Fatalf("expected List(%s) == List(%s)", uByID, uByName)
+	}
+
+	// Deduplication inside unions containing nested lists of such unions.
+	deduped := RTUnion(RTList(uByID), RTList(uByName))
+	if deduped.Kind != RealizedTyList {
+		t.Fatalf("expected identical List(Union(...)) members to deduplicate to a single List, got %s", deduped)
+	}
+	withExtra := RTUnion(RTList(uByID), RTList(uByName), RTInt())
+	if withExtra.Kind != RealizedTyUnion || len(withExtra.Members) != 2 {
+		t.Fatalf("expected 2 deduplicated union members, got %d (%s)", len(withExtra.Members), withExtra)
+	}
+}
+
+func TestOrderIndependentUnionMatchingWithFutureUnknownThrows(t *testing.T) {
+	futNever := RTFuture(RTInt(), RTNever())
+	futStr := RTFuture(RTInt(), RTString())
+	futBool := RTFuture(RTInt(), RTBool())
+	futUnknown := RTFuture(RTInt(), RTUnknown())
+
+	// Exact symmetric Equal must NOT collapse Future<int, unknown> with Future<int, never>.
+	if futNever.Equal(futUnknown) || futUnknown.Equal(futNever) {
+		t.Fatal("Equal must distinguish Future<int, never> from Future<int, unknown>")
+	}
+	if !futNever.MatchesExpected(futUnknown) {
+		t.Fatal("Future<int, never> must match Future<int, unknown>")
+	}
+
+	actualA := RTUnion(futNever, futStr)
+	actualB := &RealizedTy{Kind: RealizedTyUnion, Members: []*RealizedTy{futNever, futStr}}
+	expectedOrder1 := &RealizedTy{Kind: RealizedTyUnion, Members: []*RealizedTy{futUnknown, futNever}}
+	expectedOrder2 := &RealizedTy{Kind: RealizedTyUnion, Members: []*RealizedTy{futNever, futUnknown}}
+	expectedCanon := RTUnion(futUnknown, futNever)
+
+	if len(expectedCanon.Members) != 2 {
+		t.Fatalf("Canonicalize must keep both Future<int, unknown> and Future<int, never>; got %s", expectedCanon)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		actual   *RealizedTy
+		expected *RealizedTy
+	}{
+		{"canon_vs_unknown_first", actualA, expectedOrder1},
+		{"canon_vs_never_first", actualA, expectedOrder2},
+		{"raw_vs_unknown_first", actualB, expectedOrder1},
+		{"raw_vs_never_first", actualB, expectedOrder2},
+		{"canon_vs_canon", actualA, expectedCanon},
+		{"list_unknown_first", RTList(actualA), RTList(expectedOrder1)},
+		{"list_never_first", RTList(actualA), RTList(expectedOrder2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.actual.MatchesExpected(tc.expected) {
+				t.Fatalf("expected %s to match %s", tc.actual, tc.expected)
+			}
+		})
+	}
+
+	// Negative check: neither member matches Future<int, never>.
+	actualNoNever := RTUnion(futStr, futBool)
+	if actualNoNever.MatchesExpected(expectedOrder1) {
+		t.Fatal("[Future<int, string>, Future<int, bool>] must not match [Future<int, unknown>, Future<int, never>]")
+	}
+	if actualNoNever.MatchesExpected(expectedOrder2) {
+		t.Fatal("[Future<int, string>, Future<int, bool>] must not match [Future<int, never>, Future<int, unknown>]")
+	}
+
+	// Function throws: Unknown wildcard as well.
+	fnNever := RTFunction(nil, RTInt(), RTNever())
+	fnUnknown := RTFunction(nil, RTInt(), RTUnknown())
+	if !fnNever.MatchesExpected(fnUnknown) {
+		t.Fatal("() -> int throws never must match () -> int throws unknown")
+	}
+}
+
+func TestInhabitsJsonStringKeyUnions(t *testing.T) {
+	strLitUnion := RTUnion(RTLiteralString("a"), RTLiteralString("b"))
+	mStrUnion := RTMap(strLitUnion, RTInt())
+	if !mStrUnion.InhabitsJson() {
+		t.Fatal(`map<"a" | "b", int> should inhabit Json`)
+	}
+	if !mStrUnion.MatchesExpected(RTJson()) {
+		t.Fatal(`map<"a" | "b", int> should match RTJson()`)
+	}
+
+	nestedKeyUnion := &RealizedTy{
+		Kind: RealizedTyUnion,
+		Members: []*RealizedTy{
+			RTLiteralString("a"),
+			{Kind: RealizedTyUnion, Members: []*RealizedTy{RTLiteralString("b"), RTString()}},
+		},
+	}
+	if !RTMap(nestedKeyUnion, RTString()).InhabitsJson() {
+		t.Fatal(`map<"a" | ("b" | string), string> should inhabit Json`)
+	}
+
+	// Non-string union keys must be rejected.
+	mixedKey := RTUnion(RTLiteralString("a"), RTInt())
+	if RTMap(mixedKey, RTInt()).InhabitsJson() {
+		t.Fatal(`map<"a" | int, int> must not inhabit Json`)
+	}
+	if RTMap(mixedKey, RTInt()).MatchesExpected(RTJson()) {
+		t.Fatal(`map<"a" | int, int> must not match RTJson()`)
+	}
+	emptyUnionKey := &RealizedTy{Kind: RealizedTyUnion}
+	if RTMap(emptyUnionKey, RTInt()).InhabitsJson() {
+		t.Fatal("map with empty union key must not inhabit Json")
+	}
+	if RTMap(RTUnion(RTLiteralInt(1), RTLiteralBool(true)), RTInt()).InhabitsJson() {
+		t.Fatal("map<1 | true, int> must not inhabit Json")
+	}
+}
+
+func TestDecodeUnitValidation(t *testing.T) {
+	// Malformed UnitPb payloads on int_ty: truncated varint (0a 01 80) and field-0 tag (0a 01 00).
+	if _, err := DecodeRealizedTyPb([]byte{0x0a, 0x01, 0x80}); err == nil {
+		t.Fatal("expected error for truncated varint inside UnitPb")
+	}
+	if _, err := DecodeRealizedTyPb([]byte{0x0a, 0x01, 0x00}); err == nil {
+		t.Fatal("expected error for field-0 tag inside UnitPb")
+	}
+
+	// Every unit variant must reject malformed UnitPb and accept unknown fields inside UnitPb.
+	unitFields := []uint32{1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 28, 29}
+	for _, fn := range unitFields {
+		var badTrunc pbEnc
+		badTrunc.fieldBytes(fn, []byte{0x80})
+		if _, err := DecodeRealizedTyPb(badTrunc.b); err == nil {
+			t.Fatalf("unit field %d accepted truncated UnitPb varint", fn)
+		}
+
+		var badZero pbEnc
+		badZero.fieldBytes(fn, []byte{0x00})
+		if _, err := DecodeRealizedTyPb(badZero.b); err == nil {
+			t.Fatalf("unit field %d accepted field-0 tag inside UnitPb", fn)
+		}
+
+		var withUnknown pbEnc
+		withUnknown.fieldBytes(fn, []byte{0x08, 0x2a}) // unknown field 1 = varint 42
+		if _, err := DecodeRealizedTyPb(withUnknown.b); err != nil {
+			t.Fatalf("unit field %d rejected valid unknown field inside UnitPb: %v", fn, err)
+		}
+	}
+}
+
+func TestDecodeProto3MessageMergingAndOneofReplacement(t *testing.T) {
+	// 1. Repeated union_ty merges members: Union(int, string).
+	rawMergedUnion := []byte{
+		0x82, 0x01, 0x04, 0x0a, 0x02, 0x0a, 0x00,
+		0x82, 0x01, 0x04, 0x0a, 0x02, 0x22, 0x00,
+	}
+	gotUnion, err := DecodeRealizedTyPb(rawMergedUnion)
+	if err != nil {
+		t.Fatalf("merged union_ty failed: %v", err)
+	}
+	if !gotUnion.Equal(RTUnion(RTInt(), RTString())) {
+		t.Fatalf("merged union_ty = %s, want (int | string)", gotUnion)
+	}
+
+	// 2. Split map_ty across two occurrences: first has key only, second has value only.
+	var mapPart1, mapPart2, splitMap pbEnc
+	mapPart1.fieldBytes(1, pbUnit(4)) // key = string
+	mapPart2.fieldBytes(2, pbUnit(1)) // value = int
+	splitMap.fieldBytes(15, mapPart1.b)
+	splitMap.fieldBytes(15, mapPart2.b)
+	gotMap, err := DecodeRealizedTyPb(splitMap.b)
+	if err != nil {
+		t.Fatalf("split map_ty failed: %v", err)
+	}
+	if !gotMap.Equal(RTMap(RTString(), RTInt())) {
+		t.Fatalf("split map_ty = %s, want map<string, int>", gotMap)
+	}
+
+	// 3. Split nested singular submessages: class_ty with split head + split type_args.
+	var cls1, cls2, splitCls pbEnc
+	cls1.fieldBytes(1, pbHead(0xCAFE, nil, ""))
+	cls1.fieldBytes(2, pbUnit(1))
+	cls2.fieldBytes(1, pbHead(0, nil, "user.Pair"))
+	cls2.fieldBytes(2, pbUnit(4))
+	splitCls.fieldBytes(10, cls1.b)
+	splitCls.fieldBytes(10, cls2.b)
+	gotCls, err := DecodeRealizedTyPb(splitCls.b)
+	if err != nil {
+		t.Fatalf("split class_ty failed: %v", err)
+	}
+	if gotCls.Kind != RealizedTyClass || gotCls.Head.TypeTag != 0xCAFE || gotCls.Head.QualifiedName != "user.Pair" ||
+		len(gotCls.TypeArgs) != 2 || !gotCls.TypeArgs[0].Equal(RTInt()) || !gotCls.TypeArgs[1].Equal(RTString()) {
+		t.Fatalf("split class_ty mismatch: %+v", gotCls)
+	}
+
+	// 4. Split LiteralValuePb.bigint_val across two literal_ty occurrences.
+	var bi1, bi2, lv1, lv2, lt1, lt2, splitLit pbEnc
+	bi1.fieldVarint(1, 1) // negative = true
+	bi2.fieldBytes(2, []byte{42})
+	lv1.fieldBytes(2, bi1.b)
+	lv2.fieldBytes(2, bi2.b)
+	lt1.fieldBytes(1, lv1.b)
+	lt2.fieldBytes(1, lv2.b)
+	splitLit.fieldBytes(9, lt1.b)
+	splitLit.fieldBytes(9, lt2.b)
+	gotLit, err := DecodeRealizedTyPb(splitLit.b)
+	if err != nil {
+		t.Fatalf("split bigint literal failed: %v", err)
+	}
+	if !gotLit.Equal(RTLiteralBigint(big.NewInt(-42))) {
+		t.Fatalf("split bigint literal = %s, want -42n", gotLit)
+	}
+
+	// 5. Different oneof member replaces previous one (even if previous was incomplete).
+	var replaced pbEnc
+	replaced.fieldBytes(15, mapPart1.b) // incomplete map_ty (missing value)
+	replaced.fieldBytes(4, nil)         // replaced by string_ty
+	gotReplaced, err := DecodeRealizedTyPb(replaced.b)
+	if err != nil {
+		t.Fatalf("oneof replacement failed: %v", err)
+	}
+	if !gotReplaced.Equal(RTString()) {
+		t.Fatalf("oneof replacement = %s, want string", gotReplaced)
+	}
+
+	// 6. Switching oneof away and back resets the prior builder (no stale merge).
+	var u1, u2, resetOneof pbEnc
+	u1.fieldBytes(1, pbUnit(1)) // int
+	u2.fieldBytes(1, pbUnit(4)) // string
+	resetOneof.fieldBytes(16, u1.b)
+	resetOneof.fieldBytes(5, nil) // bool_ty clears union_ty
+	resetOneof.fieldBytes(16, u2.b)
+	gotReset, err := DecodeRealizedTyPb(resetOneof.b)
+	if err != nil {
+		t.Fatalf("oneof reset failed: %v", err)
+	}
+	if gotReset.Kind != RealizedTyUnion || len(gotReset.Members) != 1 || !gotReset.Members[0].Equal(RTString()) {
+		t.Fatalf("expected fresh single-member Union(string) after oneof reset, got %+v", gotReset)
+	}
+}

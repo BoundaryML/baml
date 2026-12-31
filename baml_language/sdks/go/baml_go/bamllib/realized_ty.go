@@ -126,35 +126,21 @@ type RealizedTy struct {
 
 // ---------------------------------------------------------------- Constructors
 
-var (
-	rtInt        = &RealizedTy{Kind: RealizedTyInt}
-	rtBigint     = &RealizedTy{Kind: RealizedTyBigint}
-	rtFloat      = &RealizedTy{Kind: RealizedTyFloat}
-	rtString     = &RealizedTy{Kind: RealizedTyString}
-	rtBool       = &RealizedTy{Kind: RealizedTyBool}
-	rtNull       = &RealizedTy{Kind: RealizedTyNull}
-	rtUint8Array = &RealizedTy{Kind: RealizedTyUint8Array}
-	rtType       = &RealizedTy{Kind: RealizedTyType}
-	rtResource   = &RealizedTy{Kind: RealizedTyResource}
-	rtPromptAst  = &RealizedTy{Kind: RealizedTyPromptAst}
-	rtUnknown    = &RealizedTy{Kind: RealizedTyUnknown}
-	rtNever      = &RealizedTy{Kind: RealizedTyNever}
-	rtJson       = &RealizedTy{Kind: RealizedTyTypeAlias, Head: WireHead{QualifiedName: "baml.json.json"}}
-)
-
-func RTInt() *RealizedTy        { return rtInt }
-func RTBigint() *RealizedTy     { return rtBigint }
-func RTFloat() *RealizedTy      { return rtFloat }
-func RTString() *RealizedTy     { return rtString }
-func RTBool() *RealizedTy       { return rtBool }
-func RTNull() *RealizedTy       { return rtNull }
-func RTUint8Array() *RealizedTy { return rtUint8Array }
-func RTType() *RealizedTy       { return rtType }
-func RTResource() *RealizedTy   { return rtResource }
-func RTPromptAst() *RealizedTy  { return rtPromptAst }
-func RTUnknown() *RealizedTy    { return rtUnknown }
-func RTNever() *RealizedTy      { return rtNever }
-func RTJson() *RealizedTy       { return rtJson }
+func RTInt() *RealizedTy        { return &RealizedTy{Kind: RealizedTyInt} }
+func RTBigint() *RealizedTy     { return &RealizedTy{Kind: RealizedTyBigint} }
+func RTFloat() *RealizedTy      { return &RealizedTy{Kind: RealizedTyFloat} }
+func RTString() *RealizedTy     { return &RealizedTy{Kind: RealizedTyString} }
+func RTBool() *RealizedTy       { return &RealizedTy{Kind: RealizedTyBool} }
+func RTNull() *RealizedTy       { return &RealizedTy{Kind: RealizedTyNull} }
+func RTUint8Array() *RealizedTy { return &RealizedTy{Kind: RealizedTyUint8Array} }
+func RTType() *RealizedTy       { return &RealizedTy{Kind: RealizedTyType} }
+func RTResource() *RealizedTy   { return &RealizedTy{Kind: RealizedTyResource} }
+func RTPromptAst() *RealizedTy  { return &RealizedTy{Kind: RealizedTyPromptAst} }
+func RTUnknown() *RealizedTy    { return &RealizedTy{Kind: RealizedTyUnknown} }
+func RTNever() *RealizedTy      { return &RealizedTy{Kind: RealizedTyNever} }
+func RTJson() *RealizedTy {
+	return &RealizedTy{Kind: RealizedTyTypeAlias, Head: WireHead{QualifiedName: "baml.json.json"}}
+}
 
 func RTLiteralInt(v int64) *RealizedTy {
 	return &RealizedTy{Kind: RealizedTyLiteral, Literal: LiteralValue{Kind: LiteralInt, Int: v}}
@@ -313,7 +299,7 @@ func (t *RealizedTy) Canonicalize() *RealizedTy {
 	case RealizedTyInt, RealizedTyBigint, RealizedTyFloat, RealizedTyString,
 		RealizedTyBool, RealizedTyNull, RealizedTyUint8Array, RealizedTyType,
 		RealizedTyResource, RealizedTyPromptAst, RealizedTyUnknown, RealizedTyNever:
-		return t
+		return &RealizedTy{Kind: t.Kind}
 	case RealizedTyLiteral:
 		cp := *t
 		cp.Freshness = FreshnessRegular
@@ -563,14 +549,90 @@ func (t *RealizedTy) canonicalKey() string {
 	return "?"
 }
 
+// bipartiteMatch reports whether two equal-length slices `a` and `b` admit a
+// bijection (perfect matching) under predicate `edge(a[i], b[j])`, using
+// Kuhn's augmenting-path algorithm in O(n^3) worst-case time.
+func bipartiteMatch(a, b []*RealizedTy, edge func(x, y *RealizedTy) bool) bool {
+	n := len(a)
+	if n != len(b) {
+		return false
+	}
+	if n == 0 {
+		return true
+	}
+	direct := true
+	for i := 0; i < n; i++ {
+		if !edge(a[i], b[i]) {
+			direct = false
+			break
+		}
+	}
+	if direct {
+		return true
+	}
+
+	adj := make([][]int, n)
+	for i := 0; i < n; i++ {
+		for j := 0; j < n; j++ {
+			if edge(a[i], b[j]) {
+				adj[i] = append(adj[i], j)
+			}
+		}
+		if len(adj[i]) == 0 {
+			return false
+		}
+	}
+
+	matchB := make([]int, n)
+	for j := range matchB {
+		matchB[j] = -1
+	}
+
+	var dfs func(u int, visited []bool) bool
+	dfs = func(u int, visited []bool) bool {
+		for _, v := range adj[u] {
+			if visited[v] {
+				continue
+			}
+			visited[v] = true
+			if matchB[v] == -1 || dfs(matchB[v], visited) {
+				matchB[v] = u
+				return true
+			}
+		}
+		return false
+	}
+
+	for u := 0; u < n; u++ {
+		visited := make([]bool, n)
+		if !dfs(u, visited) {
+			return false
+		}
+	}
+	return true
+}
+
 // Equal performs exact structural equality (ignoring Literal Freshness, using
 // WireHead identity, and comparing Union members / Interface assoc types
-// canonically).
+// order-independently).
 func (t *RealizedTy) Equal(other *RealizedTy) bool {
 	if t == other {
 		return true
 	}
-	if t == nil || other == nil || t.Kind != other.Kind {
+	if t == nil || other == nil {
+		return false
+	}
+	if t.Kind != other.Kind {
+		if t.Kind == RealizedTyUnion {
+			if tc := t.Canonicalize(); tc.Kind != RealizedTyUnion {
+				return tc.Equal(other)
+			}
+		}
+		if other.Kind == RealizedTyUnion {
+			if oc := other.Canonicalize(); oc.Kind != RealizedTyUnion {
+				return t.Equal(oc)
+			}
+		}
 		return false
 	}
 	switch t.Kind {
@@ -664,15 +726,7 @@ func (t *RealizedTy) Equal(other *RealizedTy) bool {
 		if a.Kind != RealizedTyUnion || b.Kind != RealizedTyUnion {
 			return a.Equal(b)
 		}
-		if len(a.Members) != len(b.Members) {
-			return false
-		}
-		for i := range a.Members {
-			if !a.Members[i].Equal(b.Members[i]) {
-				return false
-			}
-		}
-		return true
+		return bipartiteMatch(a.Members, b.Members, (*RealizedTy).Equal)
 	case RealizedTyFunction:
 		if len(t.Params) != len(other.Params) {
 			return false
@@ -738,15 +792,28 @@ func (t *RealizedTy) MatchesExpected(expected *RealizedTy) bool {
 }
 
 // equalWithErasedThrows enforces exact structural invariance while allowing
-// `Future` and `Function` nodes in `expected` with `Throws == nil` (and
-// optional function params with `Name == nil`) to act as wildcards recursively
-// inside composite types. Nested `Unknown` remains invariant (matches only
-// `Unknown`).
+// `Future` and `Function` nodes in `expected` with `Throws == nil` or
+// `Throws.Kind == RealizedTyUnknown` (and optional function params with
+// `Name == nil`) to act as wildcards recursively inside composite types.
+// Nested `Unknown` elsewhere remains invariant (matches only `Unknown`).
 func (t *RealizedTy) equalWithErasedThrows(expected *RealizedTy) bool {
 	if t == expected {
 		return true
 	}
-	if t == nil || expected == nil || t.Kind != expected.Kind {
+	if t == nil || expected == nil {
+		return false
+	}
+	if t.Kind != expected.Kind {
+		if t.Kind == RealizedTyUnion {
+			if tc := t.Canonicalize(); tc.Kind != RealizedTyUnion {
+				return tc.equalWithErasedThrows(expected)
+			}
+		}
+		if expected.Kind == RealizedTyUnion {
+			if ec := expected.Canonicalize(); ec.Kind != RealizedTyUnion {
+				return t.equalWithErasedThrows(ec)
+			}
+		}
 		return false
 	}
 	switch expected.Kind {
@@ -806,44 +873,12 @@ func (t *RealizedTy) equalWithErasedThrows(expected *RealizedTy) bool {
 		if a.Kind != RealizedTyUnion || b.Kind != RealizedTyUnion {
 			return a.equalWithErasedThrows(b)
 		}
-		if len(a.Members) != len(b.Members) {
-			return false
-		}
-		direct := true
-		for i := range a.Members {
-			if !a.Members[i].equalWithErasedThrows(b.Members[i]) {
-				direct = false
-				break
-			}
-		}
-		if direct {
-			return true
-		}
-		// Erased throws (`nil`) can shift canonical sort order between two
-		// Future/Function arms; fall back to a distinct member matching.
-		used := make([]bool, len(b.Members))
-		var match func(idx int) bool
-		match = func(idx int) bool {
-			if idx == len(a.Members) {
-				return true
-			}
-			for j := range b.Members {
-				if !used[j] && a.Members[idx].equalWithErasedThrows(b.Members[j]) {
-					used[j] = true
-					if match(idx + 1) {
-						return true
-					}
-					used[j] = false
-				}
-			}
-			return false
-		}
-		return match(0)
+		return bipartiteMatch(a.Members, b.Members, (*RealizedTy).equalWithErasedThrows)
 	case RealizedTyFuture:
 		if !t.Value.equalWithErasedThrows(expected.Value) {
 			return false
 		}
-		return expected.Throws == nil || t.Throws.equalWithErasedThrows(expected.Throws)
+		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || t.Throws.equalWithErasedThrows(expected.Throws)
 	case RealizedTyFunction:
 		if len(t.Params) != len(expected.Params) {
 			return false
@@ -860,9 +895,33 @@ func (t *RealizedTy) equalWithErasedThrows(expected *RealizedTy) bool {
 		if !t.Ret.equalWithErasedThrows(expected.Ret) {
 			return false
 		}
-		return expected.Throws == nil || t.Throws.equalWithErasedThrows(expected.Throws)
+		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || t.Throws.equalWithErasedThrows(expected.Throws)
 	default:
 		return t.Equal(expected)
+	}
+}
+
+func isStringKeyTy(t *RealizedTy) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Kind {
+	case RealizedTyString:
+		return true
+	case RealizedTyLiteral:
+		return t.Literal.Kind == LiteralString
+	case RealizedTyUnion:
+		if len(t.Members) == 0 {
+			return false
+		}
+		for _, m := range t.Members {
+			if !isStringKeyTy(m) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
 	}
 }
 
@@ -880,9 +939,7 @@ func (t *RealizedTy) InhabitsJson() bool {
 	case RealizedTyList:
 		return t.Elem.InhabitsJson()
 	case RealizedTyMap:
-		keyOK := t.Key != nil && (t.Key.Kind == RealizedTyString ||
-			(t.Key.Kind == RealizedTyLiteral && t.Key.Literal.Kind == LiteralString))
-		return keyOK && t.Value.InhabitsJson()
+		return isStringKeyTy(t.Key) && t.Value.InhabitsJson()
 	case RealizedTyUnion:
 		for _, m := range t.Members {
 			if !m.InhabitsJson() {
@@ -1083,980 +1140,1258 @@ func (r *pbWire) skipField(wireType uint8) error {
 
 // DecodeRealizedTyPb decodes a `baml.type.v1.RealizedTyPb` binary wire message.
 func DecodeRealizedTyPb(buf []byte) (*RealizedTy, error) {
-	return decodeRealizedTy(buf, 0)
+	var raw rawRealizedTy
+	if err := raw.merge(buf, 0); err != nil {
+		return nil, err
+	}
+	return raw.finish()
 }
 
-func decodeRealizedTy(buf []byte, depth int) (*RealizedTy, error) {
+func decodeUnit(buf []byte) error {
+	r := pbWire{b: buf}
+	for !r.eof() {
+		_, wt, err := r.readTag()
+		if err != nil {
+			return err
+		}
+		if err := r.skipField(wt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type rawRealizedTy struct {
+	tag         uint32 // 0 = unset, otherwise active oneof field number
+	literal     *rawLiteralTy
+	classTy     *rawClassTy
+	ifaceTy     *rawInterfaceTy
+	head        *rawNominalHead // used for enum_ty (12) and type_alias_ty (25)
+	enumVariant *rawEnumVariantTy
+	listElem    *rawRealizedTy
+	mapTy       *rawMapTy
+	unionTy     *rawUnionTy
+	fnTy        *rawFunctionTy
+	futureTy    *rawFutureTy
+	tupleTy     *rawTupleTy
+}
+
+func (t *rawRealizedTy) reset(tag uint32) {
+	*t = rawRealizedTy{tag: tag}
+}
+
+func (t *rawRealizedTy) merge(buf []byte, depth int) error {
 	if depth > MaxDepth {
-		return nil, fmt.Errorf("RealizedTyPb nested deeper than %d levels", MaxDepth)
+		return fmt.Errorf("RealizedTyPb nested deeper than %d levels", MaxDepth)
 	}
 	r := pbWire{b: buf}
-	var out *RealizedTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
+		if err != nil {
+			return err
+		}
+		switch fn {
+		case 1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 28, 29:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if err := decodeUnit(sub); err != nil {
+				return err
+			}
+			if t.tag != fn {
+				t.reset(fn)
+			}
+		case 9:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 9 {
+				t.reset(9)
+				t.literal = &rawLiteralTy{}
+			}
+			if err := t.literal.merge(sub); err != nil {
+				return err
+			}
+		case 10:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 10 {
+				t.reset(10)
+				t.classTy = &rawClassTy{}
+			}
+			if err := t.classTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 11:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 11 {
+				t.reset(11)
+				t.ifaceTy = &rawInterfaceTy{}
+			}
+			if err := t.ifaceTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 12:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 12 {
+				t.reset(12)
+				t.head = &rawNominalHead{}
+			}
+			if err := t.head.merge(sub); err != nil {
+				return err
+			}
+		case 13:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 13 {
+				t.reset(13)
+				t.enumVariant = &rawEnumVariantTy{}
+			}
+			if err := t.enumVariant.merge(sub); err != nil {
+				return err
+			}
+		case 14:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 14 {
+				t.reset(14)
+				t.listElem = &rawRealizedTy{}
+			}
+			if err := t.listElem.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 15:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 15 {
+				t.reset(15)
+				t.mapTy = &rawMapTy{}
+			}
+			if err := t.mapTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 16:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 16 {
+				t.reset(16)
+				t.unionTy = &rawUnionTy{}
+			}
+			if err := t.unionTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 17:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 17 {
+				t.reset(17)
+				t.fnTy = &rawFunctionTy{}
+			}
+			if err := t.fnTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 18:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 18 {
+				t.reset(18)
+				t.futureTy = &rawFutureTy{}
+			}
+			if err := t.futureTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		case 25:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 25 {
+				t.reset(25)
+				t.head = &rawNominalHead{}
+			}
+			if err := t.head.merge(sub); err != nil {
+				return err
+			}
+		case 39:
+			if wt != 2 {
+				return fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if t.tag != 39 {
+				t.reset(39)
+				t.tupleTy = &rawTupleTy{}
+			}
+			if err := t.tupleTy.merge(sub, depth+1); err != nil {
+				return err
+			}
+		default:
+			if err := r.skipField(wt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (t *rawRealizedTy) finish() (*RealizedTy, error) {
+	switch t.tag {
+	case 1:
+		return RTInt(), nil
+	case 2:
+		return RTBigint(), nil
+	case 3:
+		return RTFloat(), nil
+	case 4:
+		return RTString(), nil
+	case 5:
+		return RTBool(), nil
+	case 6:
+		return RTNull(), nil
+	case 7:
+		return RTUint8Array(), nil
+	case 9:
+		return t.literal.finish()
+	case 10:
+		return t.classTy.finish()
+	case 11:
+		return t.ifaceTy.finish()
+	case 12:
+		return RTEnum(t.head.finish()), nil
+	case 13:
+		return t.enumVariant.finish()
+	case 14:
+		elem, err := t.listElem.finish()
 		if err != nil {
 			return nil, err
 		}
-		switch fn {
-		case 1:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTInt()
-		case 2:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTBigint()
-		case 3:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTFloat()
-		case 4:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTString()
-		case 5:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTBool()
-		case 6:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTNull()
-		case 7:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTUint8Array()
-		case 9:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			lit, err := decodeLiteralTy(sub)
-			if err != nil {
-				return nil, err
-			}
-			out = lit
-		case 10:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			cls, err := decodeClassTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = cls
-		case 11:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			iface, err := decodeInterfaceTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = iface
-		case 12:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			head, err := decodeNominalHead(sub)
-			if err != nil {
-				return nil, err
-			}
-			out = RTEnum(head)
-		case 13:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			ev, err := decodeEnumVariantTy(sub)
-			if err != nil {
-				return nil, err
-			}
-			out = ev
-		case 14:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			elem, err := decodeRealizedTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = RTList(elem)
-		case 15:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			mp, err := decodeMapTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = mp
-		case 16:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			u, err := decodeUnionTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = u
-		case 17:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			fnTy, err := decodeFunctionTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = fnTy
-		case 18:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			fut, err := decodeFutureTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = fut
-		case 20:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTType()
-		case 21:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTResource()
-		case 22:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTPromptAst()
-		case 25:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			head, err := decodeNominalHead(sub)
-			if err != nil {
-				return nil, err
-			}
-			out = RTTypeAlias(head)
-		case 28:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTUnknown()
-		case 29:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			if _, err := r.readBytes(); err != nil {
-				return nil, err
-			}
-			out = RTNever()
-		case 39:
-			if wt != 2 {
-				return nil, fmt.Errorf("RealizedTyPb field %d expected wire type 2, got %d", fn, wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			tup, err := decodeTupleTy(sub, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out = tup
-		default:
-			if err := r.skipField(wt); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if out == nil {
+		return RTList(elem), nil
+	case 15:
+		return t.mapTy.finish()
+	case 16:
+		return t.unionTy.finish()
+	case 17:
+		return t.fnTy.finish()
+	case 18:
+		return t.futureTy.finish()
+	case 20:
+		return RTType(), nil
+	case 21:
+		return RTResource(), nil
+	case 22:
+		return RTPromptAst(), nil
+	case 25:
+		return RTTypeAlias(t.head.finish()), nil
+	case 28:
+		return RTUnknown(), nil
+	case 29:
+		return RTNever(), nil
+	case 39:
+		return t.tupleTy.finish()
+	default:
 		return nil, errors.New("missing required oneof `kind` in `RealizedTyPb`")
 	}
-	return out, nil
 }
 
-func decodeNominalHead(buf []byte) (WireHead, error) {
+type rawNominalHead struct {
+	head WireHead
+}
+
+func (h *rawNominalHead) merge(buf []byte) error {
 	r := pbWire{b: buf}
-	var head WireHead
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return WireHead{}, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 0 {
-				return WireHead{}, fmt.Errorf("NominalHeadPb.type_tag expected wire type 0, got %d", wt)
+				return fmt.Errorf("NominalHeadPb.type_tag expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return WireHead{}, err
+				return err
 			}
-			head.TypeTag = v
+			h.head.TypeTag = v
 		case 2:
 			if wt != 0 {
-				return WireHead{}, fmt.Errorf("NominalHeadPb.describe_type_id expected wire type 0, got %d", wt)
+				return fmt.Errorf("NominalHeadPb.describe_type_id expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return WireHead{}, err
+				return err
 			}
 			id := uint32(v)
-			head.DescribeTypeID = &id
+			h.head.DescribeTypeID = &id
 		case 3:
 			if wt != 2 {
-				return WireHead{}, fmt.Errorf("NominalHeadPb.qualified_name expected wire type 2, got %d", wt)
+				return fmt.Errorf("NominalHeadPb.qualified_name expected wire type 2, got %d", wt)
 			}
 			s, err := r.readString()
 			if err != nil {
-				return WireHead{}, err
+				return err
 			}
-			head.QualifiedName = s
+			h.head.QualifiedName = s
 		default:
 			if err := r.skipField(wt); err != nil {
-				return WireHead{}, err
+				return err
 			}
 		}
 	}
-	return head, nil
+	return nil
 }
 
-func decodeBigIntPb(buf []byte) (*big.Int, error) {
+func (h *rawNominalHead) finish() WireHead {
+	return h.head.clone()
+}
+
+type rawBigInt struct {
+	negative bool
+	mag      []byte
+}
+
+func (b *rawBigInt) merge(buf []byte) error {
 	r := pbWire{b: buf}
-	var negative bool
-	var mag []byte
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 0 {
-				return nil, fmt.Errorf("BigIntPb.negative expected wire type 0, got %d", wt)
+				return fmt.Errorf("BigIntPb.negative expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			negative = v != 0
+			b.negative = v != 0
 		case 2:
 			if wt != 2 {
-				return nil, fmt.Errorf("BigIntPb.magnitude_le expected wire type 2, got %d", wt)
+				return fmt.Errorf("BigIntPb.magnitude_le expected wire type 2, got %d", wt)
 			}
-			b, err := r.readBytes()
+			raw, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			mag = b
+			b.mag = raw
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+func (b *rawBigInt) finish() *big.Int {
+	mag := b.mag
 	for len(mag) > 0 && mag[len(mag)-1] == 0 {
 		mag = mag[:len(mag)-1]
 	}
 	if len(mag) == 0 {
-		return big.NewInt(0), nil
+		return big.NewInt(0)
 	}
 	be := make([]byte, len(mag))
 	for i := range mag {
 		be[len(mag)-1-i] = mag[i]
 	}
 	x := new(big.Int).SetBytes(be)
-	if negative {
+	if b.negative {
 		x.Neg(x)
 	}
-	return x, nil
+	return x
 }
 
-func decodeLiteralValue(buf []byte) (LiteralValue, error) {
+type rawLiteralValue struct {
+	tag       uint32 // 0 = unset, 1..5 = active oneof field number
+	intVal    int64
+	bigintVal *rawBigInt
+	floatVal  string
+	stringVal string
+	boolVal   bool
+}
+
+func (l *rawLiteralValue) reset(tag uint32) {
+	*l = rawLiteralValue{tag: tag}
+}
+
+func (l *rawLiteralValue) merge(buf []byte) error {
 	r := pbWire{b: buf}
-	var out LiteralValue
-	seen := false
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return LiteralValue{}, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 0 {
-				return LiteralValue{}, fmt.Errorf("LiteralValuePb.int_val expected wire type 0, got %d", wt)
+				return fmt.Errorf("LiteralValuePb.int_val expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return LiteralValue{}, err
+				return err
 			}
-			out = LiteralValue{Kind: LiteralInt, Int: int64(v)}
-			seen = true
+			l.reset(1)
+			l.intVal = int64(v)
 		case 2:
 			if wt != 2 {
-				return LiteralValue{}, fmt.Errorf("LiteralValuePb.bigint_val expected wire type 2, got %d", wt)
+				return fmt.Errorf("LiteralValuePb.bigint_val expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return LiteralValue{}, err
+				return err
 			}
-			bi, err := decodeBigIntPb(sub)
-			if err != nil {
-				return LiteralValue{}, err
+			if l.tag != 2 {
+				l.reset(2)
+				l.bigintVal = &rawBigInt{}
 			}
-			out = LiteralValue{Kind: LiteralBigint, Bigint: bi}
-			seen = true
+			if err := l.bigintVal.merge(sub); err != nil {
+				return err
+			}
 		case 3:
 			if wt != 2 {
-				return LiteralValue{}, fmt.Errorf("LiteralValuePb.float_val expected wire type 2, got %d", wt)
+				return fmt.Errorf("LiteralValuePb.float_val expected wire type 2, got %d", wt)
 			}
 			s, err := r.readString()
 			if err != nil {
-				return LiteralValue{}, err
+				return err
 			}
-			out = LiteralValue{Kind: LiteralFloat, Float: s}
-			seen = true
+			l.reset(3)
+			l.floatVal = s
 		case 4:
 			if wt != 2 {
-				return LiteralValue{}, fmt.Errorf("LiteralValuePb.string_val expected wire type 2, got %d", wt)
+				return fmt.Errorf("LiteralValuePb.string_val expected wire type 2, got %d", wt)
 			}
 			s, err := r.readString()
 			if err != nil {
-				return LiteralValue{}, err
+				return err
 			}
-			out = LiteralValue{Kind: LiteralString, String: s}
-			seen = true
+			l.reset(4)
+			l.stringVal = s
 		case 5:
 			if wt != 0 {
-				return LiteralValue{}, fmt.Errorf("LiteralValuePb.bool_val expected wire type 0, got %d", wt)
+				return fmt.Errorf("LiteralValuePb.bool_val expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return LiteralValue{}, err
+				return err
 			}
-			out = LiteralValue{Kind: LiteralBool, Bool: v != 0}
-			seen = true
+			l.reset(5)
+			l.boolVal = v != 0
 		default:
 			if err := r.skipField(wt); err != nil {
-				return LiteralValue{}, err
+				return err
 			}
 		}
 	}
-	if !seen {
-		return LiteralValue{}, errors.New("missing required oneof `value` in `LiteralValuePb`")
-	}
-	return out, nil
+	return nil
 }
 
-func decodeLiteralTy(buf []byte) (*RealizedTy, error) {
+func (l *rawLiteralValue) finish() (LiteralValue, error) {
+	switch l.tag {
+	case 1:
+		return LiteralValue{Kind: LiteralInt, Int: l.intVal}, nil
+	case 2:
+		return LiteralValue{Kind: LiteralBigint, Bigint: l.bigintVal.finish()}, nil
+	case 3:
+		return LiteralValue{Kind: LiteralFloat, Float: l.floatVal}, nil
+	case 4:
+		return LiteralValue{Kind: LiteralString, String: l.stringVal}, nil
+	case 5:
+		return LiteralValue{Kind: LiteralBool, Bool: l.boolVal}, nil
+	default:
+		return LiteralValue{}, errors.New("missing required oneof `value` in `LiteralValuePb`")
+	}
+}
+
+type rawLiteralTy struct {
+	literal   *rawLiteralValue
+	freshness uint64
+}
+
+func (l *rawLiteralTy) merge(buf []byte) error {
 	r := pbWire{b: buf}
-	var lit LiteralValue
-	hasLit := false
-	fresh := FreshnessRegular
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("LiteralTyPb.literal expected wire type 2, got %d", wt)
+				return fmt.Errorf("LiteralTyPb.literal expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			lit, err = decodeLiteralValue(sub)
-			if err != nil {
-				return nil, err
+			if l.literal == nil {
+				l.literal = &rawLiteralValue{}
 			}
-			hasLit = true
+			if err := l.literal.merge(sub); err != nil {
+				return err
+			}
 		case 2:
 			if wt != 0 {
-				return nil, fmt.Errorf("LiteralTyPb.freshness expected wire type 0, got %d", wt)
+				return fmt.Errorf("LiteralTyPb.freshness expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			switch v {
-			case 0:
-				fresh = FreshnessRegular
-			case 1:
-				fresh = FreshnessFresh
-			default:
-				return nil, fmt.Errorf("invalid FreshnessPb value %d", v)
-			}
+			l.freshness = v
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if !hasLit {
+	return nil
+}
+
+func (l *rawLiteralTy) finish() (*RealizedTy, error) {
+	if l.literal == nil {
 		return nil, errors.New("missing required submessage `LiteralValuePb`")
+	}
+	lit, err := l.literal.finish()
+	if err != nil {
+		return nil, err
+	}
+	var fresh Freshness
+	switch l.freshness {
+	case 0:
+		fresh = FreshnessRegular
+	case 1:
+		fresh = FreshnessFresh
+	default:
+		return nil, fmt.Errorf("invalid FreshnessPb value %d", l.freshness)
 	}
 	return &RealizedTy{Kind: RealizedTyLiteral, Literal: lit, Freshness: fresh}, nil
 }
 
-func decodeClassTy(buf []byte, depth int) (*RealizedTy, error) {
-	r := pbWire{b: buf}
-	var head WireHead
-	hasHead := false
-	var args []*RealizedTy
-	for !r.eof() {
-		fn, wt, err := r.readTag()
-		if err != nil {
-			return nil, err
-		}
-		switch fn {
-		case 1:
-			if wt != 2 {
-				return nil, fmt.Errorf("ClassTyPb.head expected wire type 2, got %d", wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			head, err = decodeNominalHead(sub)
-			if err != nil {
-				return nil, err
-			}
-			hasHead = true
-		case 2:
-			if wt != 2 {
-				return nil, fmt.Errorf("ClassTyPb.type_args expected wire type 2, got %d", wt)
-			}
-			sub, err := r.readBytes()
-			if err != nil {
-				return nil, err
-			}
-			arg, err := decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
-			}
-			args = append(args, arg)
-		default:
-			if err := r.skipField(wt); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if !hasHead {
-		return nil, errors.New("missing required submessage `NominalHeadPb` in `ClassTyPb`")
-	}
-	return &RealizedTy{Kind: RealizedTyClass, Head: head, TypeArgs: args}, nil
+type rawClassTy struct {
+	head     *rawNominalHead
+	typeArgs []*rawRealizedTy
 }
 
-func decodeAssociatedTypeBinding(buf []byte, depth int) (AssociatedTypeBinding, error) {
+func (c *rawClassTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var out AssociatedTypeBinding
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return AssociatedTypeBinding{}, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return AssociatedTypeBinding{}, fmt.Errorf("AssociatedTypeBindingPb.name expected wire type 2, got %d", wt)
+				return fmt.Errorf("ClassTyPb.head expected wire type 2, got %d", wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			if c.head == nil {
+				c.head = &rawNominalHead{}
+			}
+			if err := c.head.merge(sub); err != nil {
+				return err
+			}
+		case 2:
+			if wt != 2 {
+				return fmt.Errorf("ClassTyPb.type_args expected wire type 2, got %d", wt)
+			}
+			sub, err := r.readBytes()
+			if err != nil {
+				return err
+			}
+			arg := &rawRealizedTy{}
+			if err := arg.merge(sub, depth); err != nil {
+				return err
+			}
+			c.typeArgs = append(c.typeArgs, arg)
+		default:
+			if err := r.skipField(wt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *rawClassTy) finish() (*RealizedTy, error) {
+	if c.head == nil {
+		return nil, errors.New("missing required submessage `NominalHeadPb` in `ClassTyPb`")
+	}
+	var args []*RealizedTy
+	if len(c.typeArgs) > 0 {
+		args = make([]*RealizedTy, len(c.typeArgs))
+		for i, a := range c.typeArgs {
+			ty, err := a.finish()
+			if err != nil {
+				return nil, err
+			}
+			args[i] = ty
+		}
+	}
+	return &RealizedTy{Kind: RealizedTyClass, Head: c.head.finish(), TypeArgs: args}, nil
+}
+
+type rawAssociatedTypeBinding struct {
+	name string
+	ty   *rawRealizedTy
+}
+
+func (a *rawAssociatedTypeBinding) merge(buf []byte, depth int) error {
+	r := pbWire{b: buf}
+	for !r.eof() {
+		fn, wt, err := r.readTag()
+		if err != nil {
+			return err
+		}
+		switch fn {
+		case 1:
+			if wt != 2 {
+				return fmt.Errorf("AssociatedTypeBindingPb.name expected wire type 2, got %d", wt)
 			}
 			s, err := r.readString()
 			if err != nil {
-				return AssociatedTypeBinding{}, err
+				return err
 			}
-			out.Name = s
+			a.name = s
 		case 2:
 			if wt != 2 {
-				return AssociatedTypeBinding{}, fmt.Errorf("AssociatedTypeBindingPb.ty expected wire type 2, got %d", wt)
+				return fmt.Errorf("AssociatedTypeBindingPb.ty expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return AssociatedTypeBinding{}, err
+				return err
 			}
-			ty, err := decodeRealizedTy(sub, depth)
-			if err != nil {
-				return AssociatedTypeBinding{}, err
+			if a.ty == nil {
+				a.ty = &rawRealizedTy{}
 			}
-			out.Ty = ty
+			if err := a.ty.merge(sub, depth); err != nil {
+				return err
+			}
 		default:
 			if err := r.skipField(wt); err != nil {
-				return AssociatedTypeBinding{}, err
+				return err
 			}
 		}
 	}
-	if out.Ty == nil {
-		return AssociatedTypeBinding{}, errors.New("missing required `ty` in `AssociatedTypeBindingPb`")
-	}
-	return out, nil
+	return nil
 }
 
-func decodeInterfaceTy(buf []byte, depth int) (*RealizedTy, error) {
+func (a *rawAssociatedTypeBinding) finish() (AssociatedTypeBinding, error) {
+	if a.ty == nil {
+		return AssociatedTypeBinding{}, errors.New("missing required `ty` in `AssociatedTypeBindingPb`")
+	}
+	ty, err := a.ty.finish()
+	if err != nil {
+		return AssociatedTypeBinding{}, err
+	}
+	return AssociatedTypeBinding{Name: a.name, Ty: ty}, nil
+}
+
+type rawInterfaceTy struct {
+	head     *rawNominalHead
+	generics []*rawRealizedTy
+	assoc    []*rawAssociatedTypeBinding
+}
+
+func (i *rawInterfaceTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var head WireHead
-	hasHead := false
-	var generics []*RealizedTy
-	var assoc []AssociatedTypeBinding
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("InterfaceTyPb.head expected wire type 2, got %d", wt)
+				return fmt.Errorf("InterfaceTyPb.head expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			head, err = decodeNominalHead(sub)
-			if err != nil {
-				return nil, err
+			if i.head == nil {
+				i.head = &rawNominalHead{}
 			}
-			hasHead = true
+			if err := i.head.merge(sub); err != nil {
+				return err
+			}
 		case 2:
 			if wt != 2 {
-				return nil, fmt.Errorf("InterfaceTyPb.generics expected wire type 2, got %d", wt)
+				return fmt.Errorf("InterfaceTyPb.generics expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			g, err := decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			g := &rawRealizedTy{}
+			if err := g.merge(sub, depth); err != nil {
+				return err
 			}
-			generics = append(generics, g)
+			i.generics = append(i.generics, g)
 		case 3:
 			if wt != 2 {
-				return nil, fmt.Errorf("InterfaceTyPb.associated_types expected wire type 2, got %d", wt)
+				return fmt.Errorf("InterfaceTyPb.associated_types expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			b, err := decodeAssociatedTypeBinding(sub, depth)
-			if err != nil {
-				return nil, err
+			b := &rawAssociatedTypeBinding{}
+			if err := b.merge(sub, depth); err != nil {
+				return err
 			}
-			assoc = append(assoc, b)
+			i.assoc = append(i.assoc, b)
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if !hasHead {
+	return nil
+}
+
+func (i *rawInterfaceTy) finish() (*RealizedTy, error) {
+	if i.head == nil {
 		return nil, errors.New("missing required submessage `NominalHeadPb` in `InterfaceTyPb`")
+	}
+	var generics []*RealizedTy
+	if len(i.generics) > 0 {
+		generics = make([]*RealizedTy, len(i.generics))
+		for idx, g := range i.generics {
+			ty, err := g.finish()
+			if err != nil {
+				return nil, err
+			}
+			generics[idx] = ty
+		}
+	}
+	var assoc []AssociatedTypeBinding
+	if len(i.assoc) > 0 {
+		assoc = make([]AssociatedTypeBinding, len(i.assoc))
+		for idx, b := range i.assoc {
+			binding, err := b.finish()
+			if err != nil {
+				return nil, err
+			}
+			assoc[idx] = binding
+		}
 	}
 	return &RealizedTy{
 		Kind:            RealizedTyInterface,
-		Head:            head,
+		Head:            i.head.finish(),
 		Generics:        generics,
 		AssociatedTypes: assoc,
 	}, nil
 }
 
-func decodeEnumVariantTy(buf []byte) (*RealizedTy, error) {
+type rawEnumVariantTy struct {
+	head    *rawNominalHead
+	variant string
+}
+
+func (e *rawEnumVariantTy) merge(buf []byte) error {
 	r := pbWire{b: buf}
-	var head WireHead
-	hasHead := false
-	var variant string
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("EnumVariantTyPb.head expected wire type 2, got %d", wt)
+				return fmt.Errorf("EnumVariantTyPb.head expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			head, err = decodeNominalHead(sub)
-			if err != nil {
-				return nil, err
+			if e.head == nil {
+				e.head = &rawNominalHead{}
 			}
-			hasHead = true
+			if err := e.head.merge(sub); err != nil {
+				return err
+			}
 		case 2:
 			if wt != 2 {
-				return nil, fmt.Errorf("EnumVariantTyPb.variant expected wire type 2, got %d", wt)
+				return fmt.Errorf("EnumVariantTyPb.variant expected wire type 2, got %d", wt)
 			}
 			s, err := r.readString()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			variant = s
+			e.variant = s
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if !hasHead {
-		return nil, errors.New("missing required submessage `NominalHeadPb` in `EnumVariantTyPb`")
-	}
-	return RTEnumVariant(head, variant), nil
+	return nil
 }
 
-func decodeMapTy(buf []byte, depth int) (*RealizedTy, error) {
+func (e *rawEnumVariantTy) finish() (*RealizedTy, error) {
+	if e.head == nil {
+		return nil, errors.New("missing required submessage `NominalHeadPb` in `EnumVariantTyPb`")
+	}
+	return RTEnumVariant(e.head.finish(), e.variant), nil
+}
+
+type rawMapTy struct {
+	key *rawRealizedTy
+	val *rawRealizedTy
+}
+
+func (m *rawMapTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var key, val *RealizedTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("MapTyPb.key expected wire type 2, got %d", wt)
+				return fmt.Errorf("MapTyPb.key expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			key, err = decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			if m.key == nil {
+				m.key = &rawRealizedTy{}
+			}
+			if err := m.key.merge(sub, depth); err != nil {
+				return err
 			}
 		case 2:
 			if wt != 2 {
-				return nil, fmt.Errorf("MapTyPb.value expected wire type 2, got %d", wt)
+				return fmt.Errorf("MapTyPb.value expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			val, err = decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			if m.val == nil {
+				m.val = &rawRealizedTy{}
+			}
+			if err := m.val.merge(sub, depth); err != nil {
+				return err
 			}
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if key == nil || val == nil {
+	return nil
+}
+
+func (m *rawMapTy) finish() (*RealizedTy, error) {
+	if m.key == nil || m.val == nil {
 		return nil, errors.New("missing required `key` or `value` in `MapTyPb`")
+	}
+	key, err := m.key.finish()
+	if err != nil {
+		return nil, err
+	}
+	val, err := m.val.finish()
+	if err != nil {
+		return nil, err
 	}
 	return RTMap(key, val), nil
 }
 
-func decodeUnionTy(buf []byte, depth int) (*RealizedTy, error) {
+type rawUnionTy struct {
+	members []*rawRealizedTy
+}
+
+func (u *rawUnionTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var members []*RealizedTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("UnionTyPb.members expected wire type 2, got %d", wt)
+				return fmt.Errorf("UnionTyPb.members expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			m, err := decodeRealizedTy(sub, depth)
+			m := &rawRealizedTy{}
+			if err := m.merge(sub, depth); err != nil {
+				return err
+			}
+			u.members = append(u.members, m)
+		default:
+			if err := r.skipField(wt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (u *rawUnionTy) finish() (*RealizedTy, error) {
+	var members []*RealizedTy
+	if len(u.members) > 0 {
+		members = make([]*RealizedTy, len(u.members))
+		for i, m := range u.members {
+			ty, err := m.finish()
 			if err != nil {
 				return nil, err
 			}
-			members = append(members, m)
-		default:
-			if err := r.skipField(wt); err != nil {
-				return nil, err
-			}
+			members[i] = ty
 		}
 	}
 	return &RealizedTy{Kind: RealizedTyUnion, Members: members}, nil
 }
 
-func decodeFunctionParamTy(buf []byte, depth int) (FunctionParamTy, error) {
+type rawFunctionParam struct {
+	name *string
+	ty   *rawRealizedTy
+	mode uint64
+}
+
+func (p *rawFunctionParam) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var out FunctionParamTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return FunctionParamTy{}, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return FunctionParamTy{}, fmt.Errorf("FunctionParamTyPb.name expected wire type 2, got %d", wt)
+				return fmt.Errorf("FunctionParamTyPb.name expected wire type 2, got %d", wt)
 			}
 			s, err := r.readString()
 			if err != nil {
-				return FunctionParamTy{}, err
+				return err
 			}
-			out.Name = &s
+			p.name = &s
 		case 2:
 			if wt != 2 {
-				return FunctionParamTy{}, fmt.Errorf("FunctionParamTyPb.ty expected wire type 2, got %d", wt)
+				return fmt.Errorf("FunctionParamTyPb.ty expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return FunctionParamTy{}, err
+				return err
 			}
-			ty, err := decodeRealizedTy(sub, depth)
-			if err != nil {
-				return FunctionParamTy{}, err
+			if p.ty == nil {
+				p.ty = &rawRealizedTy{}
 			}
-			out.Ty = ty
+			if err := p.ty.merge(sub, depth); err != nil {
+				return err
+			}
 		case 3:
 			if wt != 0 {
-				return FunctionParamTy{}, fmt.Errorf("FunctionParamTyPb.mode expected wire type 0, got %d", wt)
+				return fmt.Errorf("FunctionParamTyPb.mode expected wire type 0, got %d", wt)
 			}
 			v, err := r.readVarint()
 			if err != nil {
-				return FunctionParamTy{}, err
+				return err
 			}
-			switch v {
-			case 0:
-				out.Mode = FunctionParamRequired
-			case 1:
-				out.Mode = FunctionParamOptional
-			default:
-				return FunctionParamTy{}, fmt.Errorf("invalid FunctionParamModePb value %d", v)
-			}
+			p.mode = v
 		default:
 			if err := r.skipField(wt); err != nil {
-				return FunctionParamTy{}, err
+				return err
 			}
 		}
 	}
-	if out.Ty == nil {
-		return FunctionParamTy{}, errors.New("missing required `ty` in `FunctionParamTyPb`")
-	}
-	return out, nil
+	return nil
 }
 
-func decodeFunctionTy(buf []byte, depth int) (*RealizedTy, error) {
+func (p *rawFunctionParam) finish() (FunctionParamTy, error) {
+	if p.ty == nil {
+		return FunctionParamTy{}, errors.New("missing required `ty` in `FunctionParamTyPb`")
+	}
+	ty, err := p.ty.finish()
+	if err != nil {
+		return FunctionParamTy{}, err
+	}
+	var mode FunctionParamMode
+	switch p.mode {
+	case 0:
+		mode = FunctionParamRequired
+	case 1:
+		mode = FunctionParamOptional
+	default:
+		return FunctionParamTy{}, fmt.Errorf("invalid FunctionParamModePb value %d", p.mode)
+	}
+	return FunctionParamTy{Name: p.name, Ty: ty, Mode: mode}, nil
+}
+
+type rawFunctionTy struct {
+	params []*rawFunctionParam
+	ret    *rawRealizedTy
+	throws *rawRealizedTy
+}
+
+func (f *rawFunctionTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var params []FunctionParamTy
-	var ret, throws *RealizedTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("FunctionTyPb.params expected wire type 2, got %d", wt)
+				return fmt.Errorf("FunctionTyPb.params expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			p, err := decodeFunctionParamTy(sub, depth)
-			if err != nil {
-				return nil, err
+			p := &rawFunctionParam{}
+			if err := p.merge(sub, depth); err != nil {
+				return err
 			}
-			params = append(params, p)
+			f.params = append(f.params, p)
 		case 2:
 			if wt != 2 {
-				return nil, fmt.Errorf("FunctionTyPb.ret expected wire type 2, got %d", wt)
+				return fmt.Errorf("FunctionTyPb.ret expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			ret, err = decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			if f.ret == nil {
+				f.ret = &rawRealizedTy{}
+			}
+			if err := f.ret.merge(sub, depth); err != nil {
+				return err
 			}
 		case 3:
 			if wt != 2 {
-				return nil, fmt.Errorf("FunctionTyPb.throws expected wire type 2, got %d", wt)
+				return fmt.Errorf("FunctionTyPb.throws expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			throws, err = decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			if f.throws == nil {
+				f.throws = &rawRealizedTy{}
+			}
+			if err := f.throws.merge(sub, depth); err != nil {
+				return err
 			}
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if ret == nil || throws == nil {
+	return nil
+}
+
+func (f *rawFunctionTy) finish() (*RealizedTy, error) {
+	if f.ret == nil || f.throws == nil {
 		return nil, errors.New("missing required `ret` or `throws` in `FunctionTyPb`")
+	}
+	var params []FunctionParamTy
+	if len(f.params) > 0 {
+		params = make([]FunctionParamTy, len(f.params))
+		for i, p := range f.params {
+			fp, err := p.finish()
+			if err != nil {
+				return nil, err
+			}
+			params[i] = fp
+		}
+	}
+	ret, err := f.ret.finish()
+	if err != nil {
+		return nil, err
+	}
+	throws, err := f.throws.finish()
+	if err != nil {
+		return nil, err
 	}
 	return RTFunction(params, ret, throws), nil
 }
 
-func decodeFutureTy(buf []byte, depth int) (*RealizedTy, error) {
+type rawFutureTy struct {
+	val    *rawRealizedTy
+	throws *rawRealizedTy
+}
+
+func (f *rawFutureTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var val, throws *RealizedTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("FutureTyPb.value expected wire type 2, got %d", wt)
+				return fmt.Errorf("FutureTyPb.value expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			val, err = decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			if f.val == nil {
+				f.val = &rawRealizedTy{}
+			}
+			if err := f.val.merge(sub, depth); err != nil {
+				return err
 			}
 		case 2:
 			if wt != 2 {
-				return nil, fmt.Errorf("FutureTyPb.throws expected wire type 2, got %d", wt)
+				return fmt.Errorf("FutureTyPb.throws expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			throws, err = decodeRealizedTy(sub, depth)
-			if err != nil {
-				return nil, err
+			if f.throws == nil {
+				f.throws = &rawRealizedTy{}
+			}
+			if err := f.throws.merge(sub, depth); err != nil {
+				return err
 			}
 		default:
 			if err := r.skipField(wt); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	if val == nil || throws == nil {
+	return nil
+}
+
+func (f *rawFutureTy) finish() (*RealizedTy, error) {
+	if f.val == nil || f.throws == nil {
 		return nil, errors.New("missing required `value` or `throws` in `FutureTyPb`")
+	}
+	val, err := f.val.finish()
+	if err != nil {
+		return nil, err
+	}
+	throws, err := f.throws.finish()
+	if err != nil {
+		return nil, err
 	}
 	return RTFuture(val, throws), nil
 }
 
-func decodeTupleTy(buf []byte, depth int) (*RealizedTy, error) {
+type rawTupleTy struct {
+	elements []*rawRealizedTy
+}
+
+func (t *rawTupleTy) merge(buf []byte, depth int) error {
 	r := pbWire{b: buf}
-	var elems []*RealizedTy
 	for !r.eof() {
 		fn, wt, err := r.readTag()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch fn {
 		case 1:
 			if wt != 2 {
-				return nil, fmt.Errorf("TupleTyPb.elements expected wire type 2, got %d", wt)
+				return fmt.Errorf("TupleTyPb.elements expected wire type 2, got %d", wt)
 			}
 			sub, err := r.readBytes()
 			if err != nil {
-				return nil, err
+				return err
 			}
-			el, err := decodeRealizedTy(sub, depth)
+			el := &rawRealizedTy{}
+			if err := el.merge(sub, depth); err != nil {
+				return err
+			}
+			t.elements = append(t.elements, el)
+		default:
+			if err := r.skipField(wt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (t *rawTupleTy) finish() (*RealizedTy, error) {
+	var elems []*RealizedTy
+	if len(t.elements) > 0 {
+		elems = make([]*RealizedTy, len(t.elements))
+		for i, el := range t.elements {
+			ty, err := el.finish()
 			if err != nil {
 				return nil, err
 			}
-			elems = append(elems, el)
-		default:
-			if err := r.skipField(wt); err != nil {
-				return nil, err
-			}
+			elems[i] = ty
 		}
 	}
 	return RTTuple(elems...), nil
