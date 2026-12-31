@@ -523,20 +523,15 @@ fn infer_let_body_cycle_initial<'db>(
     _id: salsa::Id,
     let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> InferenceResult<'db> {
-    use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
-
     let mut result = InferenceResult::default();
     let body = baml_compiler2_hir::body::let_body(db, let_binding);
     if let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref()
         && let Some(root) = body.root_expr
     {
         result.type_of_expr.insert(root, baml_type::Ty::error());
-        result.diagnostics.push(TirDiagnostic {
-            error: TirTypeError::CannotInferType,
-            severity: DiagnosticSeverity::Error,
-            primary: DiagnosticLocation::Expr(root),
-            related: Vec::new(),
-        });
+        result
+            .diagnostics
+            .push(TirDiagnostic::error(root, TirTypeError::CannotInferType));
     }
     result
 }
@@ -964,7 +959,7 @@ fn invalid_trust_me_bro_body<'db>(
 ) -> Option<crate::diagnostics::TirDiagnostic<'db>> {
     use baml_compiler2_ast::{TemplateSegment, TemplateTag};
 
-    use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
+    use crate::diagnostics::DiagnosticLocation;
 
     let is_plain_text = |expr: ExprId| match &body.exprs[expr] {
         Expr::Literal(Literal::String(_)) => true,
@@ -987,21 +982,20 @@ fn invalid_trust_me_bro_body<'db>(
     {
         return None;
     }
-    Some(TirDiagnostic {
-        error: TirTypeError::InvalidTrustMeBroBody {
+    let at = body.root_expr.map_or_else(
+        || {
+            DiagnosticLocation::Span(
+                baml_compiler2_hir::item_data::function_source_map(db, function).span,
+            )
+        },
+        DiagnosticLocation::Expr,
+    );
+    Some(TirDiagnostic::error(
+        at,
+        TirTypeError::InvalidTrustMeBroBody {
             message: "`//baml:trust_me_bro` function body must be a single string or plain backtick literal containing inline MIR".to_string(),
         },
-        severity: DiagnosticSeverity::Error,
-        primary: body.root_expr.map_or_else(
-            || {
-                DiagnosticLocation::Span(
-                    baml_compiler2_hir::item_data::function_source_map(db, function).span,
-                )
-            },
-            DiagnosticLocation::Expr,
-        ),
-        related: Vec::new(),
-    })
+    ))
 }
 
 /// Which bounded-var classes a finish-fixpoint round may commit: the

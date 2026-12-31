@@ -170,6 +170,7 @@ impl InferenceContext<'_> {
 
     /// Why a `return` here is rejected, if it is: it would leave a
     /// construct that is not a function body.
+    ///
     /// The innermost frame decides: a `defer` body or template interpolation
     /// is left before any callable around it, a lambda's `return` is its
     /// own, and with no frame nested in the owner's the owner itself may be
