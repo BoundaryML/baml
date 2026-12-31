@@ -62,17 +62,13 @@ pub const fn unpack_state_gen(packed: u64) -> (u32, u32) {
 
 pub const PARK_OP_NONE: u32 = 0;
 pub const PARK_OP_COMPLETE: u32 = 1;
-pub const PARK_OP_SPAWN_PLAN: u32 = 2;
-pub const PARK_OP_SPAWN_SIMPLE: u32 = 3;
 pub const PARK_OP_AWAIT_SLOW: u32 = 4;
 pub const PARK_OP_AWAIT_ANY: u32 = 5;
 pub const PARK_OP_SLEEP: u32 = 6;
-pub const PARK_OP_IO_WAIT: u32 = 7;
 pub const PARK_OP_YIELD: u32 = 8;
 pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
 pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
 pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
-pub const PARK_OP_NET_WAIT: u32 = 12;
 pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
 pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
 pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
@@ -85,11 +81,6 @@ pub const PARK_OP_STACK: u32 = 16;
 pub const CHANNEL_WAIT_OK: u8 = 0;
 pub const CHANNEL_WAIT_TIMED_OUT: u8 = 1;
 pub const CHANNEL_WAIT_CLOSED: u8 = 2;
-
-/// Return statuses written into `SwitchFrame.res_hdr` by `PARK_OP_NET_WAIT`.
-pub const NET_WAIT_READY: i64 = 0;
-pub const NET_WAIT_TIMED_OUT: i64 = 1;
-pub const NET_WAIT_CLOSED: i64 = -1;
 
 /// Generation-checked identity for a [`BexTask`] slab slot, eliminating pointer-reuse
 /// ABA bugs in `PackageInitTable` ownership and `AtomicLockTable` lock slots.
@@ -868,41 +859,8 @@ const _: () = {
     assert!(offset_of!(SwitchFrame, ret_pc) == 72);
 };
 
-/// Documented `x86_64` Windows MSVC `SwitchFrame` layout (256 bytes, `r15` NOT saved).
-#[cfg(all(target_arch = "x86_64", windows))]
-#[repr(C, align(16))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SwitchFrame {
-    pub xmm: [[u64; 2]; 10], // +0..160   xmm6..xmm15
-    pub rbx: usize,          // +160
-    pub rdi: usize,          // +168
-    pub rsi: usize,          // +176
-    pub r12: usize,          // +184
-    pub r13: usize,          // +192
-    pub r14: usize,          // +200
-    pub res_hdr: u64,        // +208
-    pub res_pay: u64,        // +216
-    pub fp_ctrl: u64,        // +224
-    pub pad: usize,          // +232
-    pub saved_fp: usize,     // +240
-    pub ret_pc: usize,       // +248
-}
-
-#[cfg(all(target_arch = "x86_64", windows))]
-pub const SWITCH_FRAME_SIZE: usize = 256;
-
-#[cfg(all(target_arch = "x86_64", windows))]
-const _: () = {
-    assert!(size_of::<SwitchFrame>() == SWITCH_FRAME_SIZE);
-    assert!(align_of::<SwitchFrame>() == 16);
-    assert!(offset_of!(SwitchFrame, rbx) == 160);
-    assert!(offset_of!(SwitchFrame, res_hdr) == 208);
-    assert!(offset_of!(SwitchFrame, res_pay) == 216);
-    assert!(offset_of!(SwitchFrame, saved_fp) == 240);
-    assert!(offset_of!(SwitchFrame, ret_pc) == 248);
-};
-
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+/// Fallback `SwitchFrame` for targets without stack switching (compile-time stub).
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SwitchFrame {
@@ -912,7 +870,7 @@ pub struct SwitchFrame {
     pub res_pay: u64,
 }
 
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 pub const SWITCH_FRAME_SIZE: usize = size_of::<SwitchFrame>();
 
 impl SwitchFrame {
@@ -950,18 +908,8 @@ pub enum ActiveWait {
         timer: Option<TimerHandle>,
         shielded: bool,
     },
-    IoWait {
-        shielded: bool,
-    },
     AsyncOp {
         op_ptr: *mut c_void,
-        shielded: bool,
-    },
-    NetWait {
-        poll_desc: *mut c_void,
-        mode: u32,
-        deadline_ns: u64,
-        timer: Option<TimerHandle>,
         shielded: bool,
     },
     AtomicLock {
@@ -1078,7 +1026,7 @@ pub struct BexTask {
     pub boot_out: Value,
     /// Boot receiver `Value` for `BoundMethodObject` entries (GC-traced!) (+96).
     pub boot_receiver: Value,
-    /// Optional monotonic deadline (ns) written by naked `baml_rt_net_wait` (+112).
+    /// Optional monotonic deadline (ns) written by naked `baml_rt_channel_wait` (+112).
     pub park_deadline_ns: u64,
     /// Boot `type_args` pointer passed to `TrampolineFn` (`0` when `boot_type_arg_count == 0`) (+120).
     pub boot_type_args_ptr: usize,
@@ -1324,7 +1272,7 @@ impl BexTask {
     }
 
     /// Writes raw scalar `(r0, r1)` as the result of a suspended scalar-return
-    /// stub (such as `baml_rt_net_wait` or `PARK_OP_FINALIZER_NEXT`).
+    /// stub (such as `PARK_OP_FINALIZER_NEXT`).
     ///
     /// # Safety
     /// The task must be suspended (and have a valid `SwitchFrame` on stackful).
@@ -1359,7 +1307,7 @@ impl BexTask {
         {
             frame.x19 = ptr::from_mut(self) as usize;
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", not(windows)))]
         {
             frame.rbx = ptr::from_mut(self) as usize;
             // Default SSE MXCSR (0x1F80: all exceptions masked) | x87 FCW (0x037F).
@@ -1514,7 +1462,7 @@ impl BexTaskSlab {
         let base_idx = u32::try_from(chunk_idx * TASKS_PER_SLAB).ok()?;
         // Allocate directly on the heap via `Box::new_uninit` so `[BexTask; 256]`
         // (~160 KiB) is NEVER materialized on a caller's small `BexTaskStack`
-        // (critical for direct-call `baml_rt_spawn_closure` / `baml_rt_spawn_plan_direct`).
+        // (critical for direct-call `baml_rt_spawn_closure_typed` / `baml_rt_spawn_plan_direct`).
         let mut uninit: Box<std::mem::MaybeUninit<[BexTask; TASKS_PER_SLAB]>> = Box::new_uninit();
         let base_ptr = uninit.as_mut_ptr().cast::<BexTask>();
         for i in 0..TASKS_PER_SLAB {
@@ -1628,12 +1576,6 @@ impl BexTaskSlab {
         };
         // SAFETY: Exclusively popped from `local` or `central_free`.
         Some(unsafe { self.activate_slot(task_ptr) })
-    }
-
-    #[inline]
-    pub fn allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> *mut BexTask {
-        self.try_allocate_for_worker(local)
-            .expect("BexTaskSlab exhausted (> 1,048,576 concurrent tasks)")
     }
 
     /// Returns a `TASK_DEAD` slot back to the central free list (`TASK_DEAD -> TASK_FREE`).

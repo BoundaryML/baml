@@ -21,8 +21,11 @@ use bex2_abi::{OSWorker, Runtime, value_from_parts, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::{FUTURE_CANCELLED, Value};
 use bex2_scheduler::{
-    BexScheduler, alloc_rust_task_closure, baml_rt_async_await, baml_rt_future_cancel,
-    baml_rt_spawn_closure, future_status, task_await_future, task_sleep_ns, value_as_future,
+    BexScheduler, baml_rt_async_await, baml_rt_future_cancel, baml_rt_spawn_closure_typed,
+    future_status, value_as_future,
+};
+use bex2_scheduler_test_support::{
+    RustRootTask, alloc_rust_task_closure, task_await_future, task_sleep_ns,
 };
 
 #[cfg(target_arch = "aarch64")]
@@ -146,7 +149,7 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
             unsafe { alloc_rust_task_closure(&mut *worker, cancellable_child_task, &[]) };
         let (ch, cp) = value_to_parts(child_clo);
         let mut child_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(worker, ch, cp, &raw mut child_fut) };
+        unsafe { baml_rt_spawn_closure_typed(worker, ch, cp, 0, 0, &raw mut child_fut) };
         unsafe { (&mut *worker).set_global(0, child_fut) };
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -270,7 +273,7 @@ fn self_waking_future_lets_other_tasks_run() {
         let closure = unsafe { alloc_rust_task_closure(&mut *worker, other_task, &[]) };
         let (hdr, pay) = value_to_parts(closure);
         let mut fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(worker, hdr, pay, &raw mut fut) };
+        unsafe { baml_rt_spawn_closure_typed(worker, hdr, pay, 0, 0, &raw mut fut) };
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let busy = std::future::poll_fn(move |cx| {

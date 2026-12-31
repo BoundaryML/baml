@@ -25,7 +25,8 @@ use bex2_async_io::{
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
-use bex2_scheduler::{BexScheduler, task_sleep_ns};
+use bex2_scheduler::BexScheduler;
+use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
 use bytes::Bytes;
 use futures::channel::oneshot;
 use http::{Request, Response, StatusCode};
@@ -474,9 +475,11 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
     });
 }
 
+/// `BexHyperTimer` (`baml_rt_arm_native_timer_cancellable`) on `BexScheduler`.
 #[test]
 fn udp_loopback_and_native_timer_sleep_timeout() {
     run_on_scheduler(2, async {
+        // 1. Zero-Tokio `sleep` backed by `baml_rt_arm_native_timer_cancellable`.
         let t0 = Instant::now();
         sleep(Duration::from_millis(20)).await;
         assert!(

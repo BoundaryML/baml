@@ -1,13 +1,16 @@
+//! 1. `PollDescriptor::poll_waker_ready` vs `notify` (zero lost wakeups).
+//! 2. `PollDescriptor::poll_waker_ready` + `clear_waker` vs `notify` (exactly-once claim, zero UAF,
+//!    zero double-free, zero leaked `Waker`s).
+//! 3. `PollDescriptor::poll_waker_ready` vs concurrent `mark_closed` + `drain_on_close`
+//! 4. Single-word packed `PollDescriptor::lifecycle` `[fd_generation: 39 | CLOSED: 1 | refs: 24]`
+//! 5. Full-duplex independence of `read` and `write` directions.
+//! 6. Multi-waiter fanout (`NB-51`): 2 concurrent waiters on the same direction are BOTH woken!
 #![cfg(baml_loom)]
 #![allow(unsafe_code)]
 
-use std::{
-    ffi::c_void,
-    ptr,
-    task::{Poll, RawWaker, RawWakerVTable, Waker},
-};
+use std::task::{Poll, RawWaker, RawWakerVTable, Waker};
 
-use bex2_netpoll::{ArmOutcome, BexTaskGate, CloseOutcome, PollDescriptor, PollMode, PollWaiter};
+use bex2_netpoll::{CloseOutcome, PollDescriptor, PollMode};
 use loom::{
     sync::{
         Arc,
@@ -59,101 +62,33 @@ const VTABLE: RawWakerVTable = RawWakerVTable::new(
 );
 
 #[test]
-fn loom_bex_task_arm_vs_notify_no_lost_wakeup() {
+fn loom_waker_poll_vs_notify_no_lost_wakeup() {
     loom::model(|| {
         let desc = Arc::new(PollDescriptor::new_inactive(0));
         let active = Arc::new(AtomicUsize::new(0));
         let (_, seq) = desc.activate(7, false);
-
-        let fake_task = ptr::without_provenance_mut::<c_void>(0x1000);
-        let expected_gen: u32 = 42;
+        let wstate = CountingWakerState::new();
 
         let pd_n = Arc::clone(&desc);
         let active_n = Arc::clone(&active);
         let notifier = thread::spawn(move || {
-            let waiters = pd_n.notify(PollMode::Read, &active_n);
-            if let Some(PollWaiter::BexTask {
-                task,
-                expected_gen: g,
-                ..
-            }) = waiters.into_iter().next()
-            {
-                assert_eq!(task, fake_task);
-                assert_eq!(g, expected_gen);
-                true
-            } else {
-                false
+            for w in pd_n.notify(PollMode::Write, &active_n) {
+                w.wake();
             }
         });
 
-        let arm = desc.try_arm_bex_task(
-            PollMode::Read,
-            Some(seq),
-            fake_task,
-            expected_gen,
-            BexTaskGate::none(),
-            &active,
-        );
-        let woken = notifier.join().unwrap();
+        let (res, _) = {
+            let waker = CountingWakerState::into_waker(&wstate);
+            desc.poll_waker_ready(PollMode::Write, Some(seq), None, 0, &waker, &active)
+        };
+        notifier.join().unwrap();
 
-        match arm {
-            ArmOutcome::AlreadyReady => assert!(!woken, "cannot both consume READY and wake"),
-            ArmOutcome::Armed => assert!(woken, "armed BexTask MUST be woken by concurrent notify"),
-            ArmOutcome::Closed => panic!("descriptor was not closed"),
-        }
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-    });
-}
-
-#[test]
-fn loom_bex_task_cancel_vs_notify_exactly_once() {
-    loom::model(|| {
-        let desc = Arc::new(PollDescriptor::new_inactive(1));
-        let active = Arc::new(AtomicUsize::new(0));
-        let (_, seq) = desc.activate(9, false);
-
-        let fake_task = ptr::without_provenance_mut::<c_void>(0x2000);
-        let expected_gen: u32 = 99;
+        // Either the poll consumed the readiness or the notify woke the waiter, never both.
         assert_eq!(
-            desc.try_arm_bex_task(
-                PollMode::Write,
-                Some(seq),
-                fake_task,
-                expected_gen,
-                BexTaskGate::none(),
-                &active,
-            ),
-            ArmOutcome::Armed
+            wstate.wakes.load(Ordering::SeqCst),
+            usize::from(res.is_pending())
         );
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-
-        let pd_n = Arc::clone(&desc);
-        let active_n = Arc::clone(&active);
-        let notifier = thread::spawn(move || {
-            let waiters = pd_n.notify(PollMode::Write, &active_n);
-            match waiters.into_iter().next() {
-                Some(PollWaiter::BexTask {
-                    task,
-                    expected_gen: g,
-                    ..
-                }) => {
-                    assert_eq!(task, fake_task);
-                    assert_eq!(g, expected_gen);
-                    true
-                }
-                None => false,
-                Some(PollWaiter::Waker(_)) => panic!("unexpected waker"),
-            }
-        });
-
-        let cancelled =
-            desc.cancel_bex_task(PollMode::Write, fake_task, Some(expected_gen), &active);
-        let woken = notifier.join().unwrap();
-
-        assert!(
-            cancelled ^ woken,
-            "exactly one of cancel ({cancelled}) or notify ({woken}) must claim the waiter"
-        );
+        assert_eq!(wstate.live_clones.load(Ordering::SeqCst), 0);
         assert_eq!(active.load(Ordering::SeqCst), 0);
     });
 }
@@ -178,7 +113,7 @@ fn loom_waker_poll_clear_vs_notify_no_leak_no_double_free() {
         let active_n = Arc::clone(&active);
         let notifier = thread::spawn(move || {
             let waiters = pd_n.notify(PollMode::Read, &active_n);
-            if let Some(PollWaiter::Waker(w)) = waiters.into_iter().next() {
+            if let Some(w) = waiters.into_iter().next() {
                 w.wake();
                 true
             } else {
@@ -204,42 +139,6 @@ fn loom_waker_poll_clear_vs_notify_no_leak_no_double_free() {
 }
 
 #[test]
-fn loom_bex_task_arm_vs_close_never_parks_on_closed() {
-    loom::model(|| {
-        let desc = Arc::new(PollDescriptor::new_inactive(3));
-        let active = Arc::new(AtomicUsize::new(0));
-        let (_, seq) = desc.activate(12, false);
-        let fake_task = ptr::without_provenance_mut::<c_void>(0x3000);
-
-        let pd_c = Arc::clone(&desc);
-        let active_c = Arc::clone(&active);
-        let closer = thread::spawn(move || {
-            assert_eq!(pd_c.mark_closed(seq), CloseOutcome::MarkedClosed);
-            let drained = pd_c.drain_on_close(&active_c);
-            !drained.is_empty()
-        });
-
-        let arm = desc.try_arm_bex_task(
-            PollMode::Read,
-            Some(seq),
-            fake_task,
-            7,
-            BexTaskGate::none(),
-            &active,
-        );
-        let closer_woke = closer.join().unwrap();
-
-        assert!(
-            arm == ArmOutcome::Closed || closer_woke,
-            "waiter parked on closed descriptor: arm={arm:?}, closer_woke={closer_woke}"
-        );
-        let _ = desc.release_ref_raw();
-        desc.reset_for_recycle(&active);
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-    });
-}
-
-#[test]
 fn loom_waker_poll_vs_close_never_parks_on_closed() {
     loom::model(|| {
         let desc = Arc::new(PollDescriptor::new_inactive(4));
@@ -254,10 +153,8 @@ fn loom_waker_poll_vs_close_never_parks_on_closed() {
             let drained = pd_c.drain_on_close(&active_c);
             let mut woke = false;
             for w in drained {
-                if let PollWaiter::Waker(waker) = w {
-                    waker.wake();
-                    woke = true;
-                }
+                w.wake();
+                woke = true;
             }
             woke
         });
@@ -347,9 +244,7 @@ fn loom_full_duplex_read_write_independence() {
                 pd2.poll_waker_ready(PollMode::Write, Some(seq), None, 0, &w, &active2)
             };
             for waiter in pd2.notify(PollMode::Read, &active2) {
-                if let PollWaiter::Waker(w) = waiter {
-                    w.wake();
-                }
+                waiter.wake();
             }
             pw.is_ready()
         });
@@ -359,9 +254,7 @@ fn loom_full_duplex_read_write_independence() {
             desc.poll_waker_ready(PollMode::Read, Some(seq), None, 0, &w, &active)
         };
         for waiter in desc.notify(PollMode::Write, &active) {
-            if let PollWaiter::Waker(w) = waiter {
-                w.wake();
-            }
+            waiter.wake();
         }
         let write_was_ready = peer.join().unwrap();
 
@@ -404,9 +297,7 @@ fn loom_multi_waiter_both_woken_on_single_edge() {
         let active_n = Arc::clone(&active);
         let notifier = thread::spawn(move || {
             for waiter in pd_n.notify(PollMode::Read, &active_n) {
-                if let PollWaiter::Waker(w) = waiter {
-                    w.wake();
-                }
+                waiter.wake();
             }
         });
 

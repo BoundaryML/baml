@@ -143,11 +143,6 @@ pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
     task.init_stack(stack);
 }
 
-#[inline]
-pub(super) fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
-    crate::stackless::unpack_net_wait_extra(extra)
-}
-
 pub(super) struct LocalCacheExtra;
 
 impl LocalCacheExtra {
@@ -1298,7 +1293,7 @@ impl BexScheduler {
             // SAFETY: this task claimed static init in `spawn_program_init`.
             unsafe {
                 self.pkg_init
-                    .complete_static_init_for_root(self, has_exc, error, context);
+                    .complete_static_init_for_root(has_exc, error, context);
             }
         }
         t.thrown_value = Value::NULL;

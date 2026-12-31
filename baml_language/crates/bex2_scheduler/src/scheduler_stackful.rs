@@ -10,7 +10,7 @@ use std::{
 };
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-use bex2_abi::OSWorkerHeader;
+use bex2_abi::RtPanic;
 use bex2_abi::{OSWorker, ProgramInitFn, TrampolineFn};
 use bex2_heap::RootVisitor;
 use bex2_heap_types::Value;
@@ -19,10 +19,6 @@ use super::{
     ActiveOsWorkerGuard, BexScheduler, IoPollerOps, PollDispatchCtx, PollerClaimGuard, WorkerSlot,
     WorkerSlotGuard, force_major_gc, io_poller_wake_callback,
 };
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-use crate::pkg_init::baml_rt_program_init_once;
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-use crate::pkg_init::{RootBootPayload, root_init_and_run_entry};
 pub(super) use crate::stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
 };
@@ -32,7 +28,7 @@ use crate::{
         OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
         VyukovMpscQueue,
     },
-    pkg_init::{RustTaskTrampolineFn, program_init_trampoline},
+    pkg_init::program_init_trampoline,
     switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
     sync_primitives::Ordering as LoomOrdering,
     task::{BexTask, RunItem},
@@ -103,12 +99,6 @@ pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
         stack,
         baml_rt_finalizer_loop_trampoline as *const () as usize,
     );
-}
-
-#[inline]
-#[allow(clippy::cast_possible_truncation)]
-pub(super) const fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
-    ((extra & 0xFFFF_FFFF) as u32, (extra >> 32) != 0)
 }
 
 pub(super) struct LocalCacheExtra {
@@ -859,12 +849,8 @@ impl BexScheduler {
             };
             // SAFETY: Complete static init and free `root_task`.
             unsafe {
-                self.pkg_init.complete_static_init_for_root(
-                    self,
-                    has_exc != 0,
-                    thrown_val,
-                    thrown_ctx,
-                );
+                self.pkg_init
+                    .complete_static_init_for_root(has_exc != 0, thrown_val, thrown_ctx);
                 self.tasks.free(root_task);
             }
             if has_exc != 0 {
@@ -873,49 +859,30 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            Self::with_fresh_direct_task_id(worker, |w| {
-                // SAFETY: Fallback for unsupported architectures.
-                unsafe {
-                    baml_rt_program_init_once(
-                        ptr::from_mut(w).cast::<OSWorkerHeader>(),
-                        Some(init_fn),
-                    );
-                }
-            });
-        }
-    }
-
-    pub unsafe fn run_rust_root_task(
-        self: &Arc<Self>,
-        worker: &mut OSWorker,
-        entry: RustTaskTrampolineFn,
-        args_ptr: *const Value,
-        arg_count: usize,
-    ) -> Value {
-        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-        {
-            let payload = RootBootPayload {
-                entry,
-                args_ptr,
-                arg_count,
-            };
-            // SAFETY: `payload` stays pinned on worker 0's stack for the entire `run_root_task`.
-            unsafe {
-                self.run_root_task(
-                    worker,
-                    root_init_and_run_entry,
-                    (&raw const payload).cast::<Value>(),
-                    0,
-                )
+            if self.pkg_init.is_initializing_on_this_thread() {
+                worker.throw_panic(RtPanic::UserPanic("cyclic static program initialization"));
+                return;
             }
-        }
-        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-        {
+            // SAFETY: Caller guarantees `worker` is valid.
+            let Some(root_task) = (unsafe {
+                self.pkg_init
+                    .claim_static_init_for_root(worker, &self.tasks)
+            }) else {
+                return;
+            };
             Self::with_fresh_direct_task_id(worker, |w| {
-                let mut out = Value::NULL;
-                let _ = unsafe { entry(ptr::from_mut(w), args_ptr, arg_count, &raw mut out) };
-                out
-            })
+                // SAFETY: Caller guarantees `init_fn` is valid.
+                unsafe { init_fn(ptr::from_mut(w).cast::<c_void>()) };
+            });
+            // SAFETY: This call claimed static init, and `root_task` never ran.
+            unsafe {
+                self.pkg_init.complete_static_init_for_root(
+                    worker.has_exception(),
+                    worker.ext.thrown_value,
+                    worker.ext.thrown_context,
+                );
+                self.tasks.free(root_task);
+            }
         }
     }
 
@@ -1265,7 +1232,7 @@ impl BexScheduler {
 
     #[inline]
     fn wake_poller_or_timer_sleeper(&self) {
-        if self.active_io_poller().is_some() {
+        if Self::active_io_poller().is_some() {
             // With no waker yet, no worker is blocked in `poll_blocking`: `park_worker`
             // creates it before `set_poller_parked`, whose fence pairs with our caller's.
             if let Some(waker) = self.backend.io_poller_waker.get() {
@@ -1357,7 +1324,7 @@ impl BexScheduler {
     }
 
     fn try_poll_io_nonblocking_if_stale(&self, min_interval_ns: u64) -> Option<RunItem> {
-        let (ops, state) = self.active_io_poller()?;
+        let (ops, state) = Self::active_io_poller()?;
         // SAFETY: `has_waiters` is a lock-free atomic check.
         if unsafe { (ops.has_waiters)(state) } == 0 {
             return None;
@@ -1396,7 +1363,7 @@ impl BexScheduler {
     /// `!is_poller_parked()` with active waiters or timers (`NB-50`) so an `OSWorker`
     /// that bounced off `poller_claimed` into `idle_head` is woken with zero latency!
     pub fn try_poll_io_from_preempt_monitor(&self) {
-        let Some((ops, state)) = self.active_io_poller() else {
+        let Some((ops, state)) = Self::active_io_poller() else {
             return;
         };
         // SAFETY: `has_waiters` is a lock-free atomic check.
@@ -1445,8 +1412,8 @@ impl BexScheduler {
     }
 
     #[inline]
-    fn has_active_io_waiters(&self) -> bool {
-        self.active_io_poller()
+    fn has_active_io_waiters() -> bool {
+        Self::active_io_poller()
             .is_some_and(|(ops, state)| unsafe { (ops.has_waiters)(state) } != 0)
     }
 
@@ -1679,7 +1646,7 @@ impl BexScheduler {
 
         let mut bounced_off_poller_claim = false;
         if let Some(poller_guard) = PollerClaimGuard::try_claim(&self.poller_claimed) {
-            if let Some((ops, state)) = self.active_io_poller() {
+            if let Some((ops, state)) = Self::active_io_poller() {
                 let waker = self.io_poller_waker(ops, state);
                 match self.backend.park_state.set_poller_parked() {
                     SetPollerParkedOutcome::BecameSearching => {
@@ -1769,7 +1736,7 @@ impl BexScheduler {
                         fence(Ordering::SeqCst);
                         let earliest_now = self.min_global_timer_deadline();
                         let now = monotonic_now_ns();
-                        if self.active_io_poller().is_none()
+                        if Self::active_io_poller().is_none()
                             && !self.is_stopping(is_main)
                             && !self.has_queued_items()
                             && earliest_now != u64::MAX
@@ -1826,7 +1793,7 @@ impl BexScheduler {
         let needs_poller_retry = bounced_off_poller_claim
             && !self.backend.park_state.is_poller_parked()
             && !self.poller_claimed.load(Ordering::SeqCst)
-            && (self.has_active_io_waiters() || self.min_global_timer_deadline() != u64::MAX);
+            && (Self::has_active_io_waiters() || self.min_global_timer_deadline() != u64::MAX);
 
         if self.has_queued_items() || self.has_expired_timers() || needs_poller_retry {
             if self

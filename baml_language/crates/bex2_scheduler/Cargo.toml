@@ -26,6 +26,9 @@ bex2_abi = { workspace = true }
 bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
 
+[dev-dependencies]
+bex2_scheduler_test_support = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 

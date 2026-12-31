@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use bex2_netpoll::{Interest, OwnedPollHandle, PollDescriptor, PollMode};
+use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 use futures::future::{Either, select};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
@@ -533,11 +533,6 @@ impl AsyncTcpStream {
                 inner: Arc::clone(&self.inner),
             },
         )
-    }
-
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
     }
 
     #[inline]
@@ -1262,11 +1257,6 @@ impl AsyncTcpListener {
     }
 
     #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
-    }
-
-    #[inline]
     pub fn is_closed(&self) -> bool {
         self.inner.handle.is_closed()
     }
@@ -1454,11 +1444,6 @@ impl AsyncUdpSocket {
     #[cfg(windows)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.inner.handle.poll_desc()
     }
 
     #[inline]
