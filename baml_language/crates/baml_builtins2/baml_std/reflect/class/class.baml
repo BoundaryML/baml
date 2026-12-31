@@ -18,9 +18,7 @@ class Field {
     /// `get_field` or `find_field`. Type-side descriptors returned by
     /// `reflect.Class.fields()` are intentionally ownerless.
     _owner: unknown?,
-    /// (internal) Owning class `reflect.Type` for tag & docstring lookup.
     _owner_ty: root.Type?,
-    /// (internal) Field index in `_owner_ty`'s class declaration.
     _index: int,
 
     /// This field's `///` documentation comment, or `null` if none was written.
@@ -31,12 +29,10 @@ class Field {
     //rust:allow_object_writes
     rust function has_tag<T extends root.FieldTag>(self) -> bool throws never
 
-    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
     //rust:allow_object_writes
     rust function _tag_builder<T extends root.FieldTag>(self) -> (() -> T throws never)?
         throws never
 
-    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
     //rust:allow_object_writes
     rust function _tag_builders(self) -> (() -> root.FieldTag throws never)[] throws never
 
@@ -73,10 +69,8 @@ class Field {
     }
 }
 
-/// (internal) A `Builder`'s state: the class it is defining, field by field.
 rust class _BuilderState {}
 
-/// (internal) How a `PendingType` is built from its roots.
 enum _PendingOp {
     Direct,
     Array,
@@ -103,8 +97,6 @@ class Builder {
         self._field(name, row)
     }
 
-    /// (internal) Internal native backing `field`; a field type that is not
-    /// pending is a `type` value.
     //rust:allow_object_writes
     rust function _field(self, name: string, ty: root.Type | PendingType) -> Builder
         throws root.errors.CompilationError
@@ -129,7 +121,6 @@ class Builder {
         self._build(implementations)
     }
 
-    /// (internal) Internal native backing `build`; all arguments have been materialized.
     //rust:allow_object_writes
     rust function _build(self, implementations: root.interface.Implementation[]) -> root.Class
         throws root.errors.CompilationError
@@ -163,8 +154,6 @@ class PendingType {
         self._union(members)
     }
 
-    /// (internal) Internal native backing `union`; a member that is not
-    /// pending is a `type` value.
     //rust:allow_object_writes
     rust function _union(self, others: (root.Type | PendingType)[]) -> PendingType throws never
 

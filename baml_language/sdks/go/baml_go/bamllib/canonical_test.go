@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// The library's own cases: each union lists its members in the canonical
-// order; any shuffle of them sorts back to it.
 func TestCanonicalOrderMatchesTheLibrary(t *testing.T) {
 	raw, err := os.ReadFile("../../../../crates/bex2_boundary/tests/fixtures/union_order.json")
 	if err != nil {

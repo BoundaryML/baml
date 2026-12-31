@@ -33,9 +33,7 @@ export type PodcastEpisode = {
   topics: string[];
   codeUrl?: string;
   youtubeUrl?: string;
-  /** YouTube views, when there's a video. */
   views?: number;
-  /** The video's length in seconds, when known. */
   seconds?: number;
   slug: string;
 };
@@ -43,11 +41,6 @@ export type PodcastEpisode = {
 const PODCAST_DATA_URL =
   'https://raw.githubusercontent.com/ai-that-works/ai-that-works/refs/heads/main/data.json';
 
-/**
- * Extracts a single-video YouTube ID. Playlist URLs (.../playlist?list=...) and
- * channel links intentionally return null so they are never treated as a
- * watchable video (no thumbnail, no "Watch" CTA, no embed).
- */
 const getYouTubeVideoId = (url?: string | null): string | null => {
   if (!url) return null;
   const match = url.match(
@@ -267,10 +260,6 @@ const fallbackEpisodeData: FallbackEpisodeInput[] = [
   },
 ];
 
-/**
- * A URL slug for a bundled episode, from its slug or title, or from its number
- * when neither gives one.
- */
 const slugifyFallbackEpisode = (
   episode: FallbackEpisodeInput,
   index: number,
@@ -292,11 +281,6 @@ export const fallbackEpisodes: PodcastEpisode[] = fallbackEpisodeData.map(
   }),
 );
 
-/**
- * Converts the feed's episodes to PodcastEpisode, newest first, numbered by
- * date. Workshops and other events are dropped; with no episodes left, the
- * bundled episodes are returned instead.
- */
 function mapExternalEpisodes(
   externalEpisodes: ExternalEpisode[],
 ): PodcastEpisode[] {
@@ -356,10 +340,6 @@ function mapExternalEpisodes(
     });
 }
 
-/**
- * Fetches the episodes from the ai-that-works feed, revalidated every ten
- * minutes. Falls back to the bundled episodes if the feed fails.
- */
 async function fetchFeedEpisodes(): Promise<PodcastEpisode[]> {
   try {
     // Hard timeout so a stalled connection (e.g. rate-limited from a CI/build
@@ -393,10 +373,6 @@ async function fetchFeedEpisodes(): Promise<PodcastEpisode[]> {
   }
 }
 
-/**
- * The episodes with their YouTube views. An episode the feed hasn't linked a video for yet gets the
- * playlist video published in the week after it aired, if there is one.
- */
 export async function fetchPodcastEpisodes(): Promise<PodcastEpisode[]> {
   const [episodes, videos] = await Promise.all([
     fetchFeedEpisodes(),

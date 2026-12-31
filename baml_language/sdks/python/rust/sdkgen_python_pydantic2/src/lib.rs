@@ -40,9 +40,6 @@ use crate::{
     routing::LeafPath,
 };
 
-/// The tokens of the interfaces `tokens`, for the module whose text so far
-/// is `module`. Each is public: it joins the module's `__all__` when the
-/// module has one, in a form a type checker reads, and starts it otherwise.
 fn render_interface_tokens(
     tokens: impl Iterator<Item = Name>,
     stub: bool,
@@ -83,12 +80,6 @@ fn render_interface_tokens(
     out
 }
 
-/// Banner prepended to every generated `.py` / `.pyi` file. Mirrors
-/// the legacy `engine/generators/languages/python` `CONTENT_PREFIX`,
-/// plus a block of file-level lint/format ignore directives matching
-/// what the TypeScript emitter already does for its tooling — these
-/// must appear at the very top so tools (ruff, flake8, mypy, pyright,
-/// pylint, black/ruff-format, isort) see them before any code.
 const PYTHON_BANNER: &str = "\
 # ruff: noqa
 # flake8: noqa
@@ -113,8 +104,6 @@ const PYTHON_BANNER: &str = "\
 
 ";
 
-/// Full prefix every generated `.py` / `.pyi` file starts with: the
-/// banner followed by `from __future__ import annotations`.
 #[cfg(test)]
 const HEADER: &str = concat!(
     "\
@@ -147,7 +136,6 @@ const HEADER: &str = concat!(
 /// `rel_path` is relative to the `baml_src/` root (e.g. `"lorem/foo.baml"`).
 pub type UserBamlFile = (PathBuf, String);
 
-/// Generated Python file tree plus deterministic public host-name renames.
 pub struct GeneratedPythonSdk {
     pub files: HashMap<PathBuf, String>,
     pub renames: Vec<IdentifierRename>,
@@ -175,8 +163,6 @@ impl<'a> RuntimePayload<'a> {
     }
 }
 
-/// Build the Python SDK output tree for `pool`. Returned paths are
-/// relative to the SDK package's root directory.
 pub fn to_source_code(
     pool: &SymbolPool,
     user_baml_files: &[UserBamlFile],
@@ -243,9 +229,6 @@ fn to_source_code_internal(
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let projected = pool;
     let erased = baml_sdkgen_types::without_projections(pool);
-    // Native back end: the methods of interface implementations, the plain
-    // ones among each class's own methods. The default back end's bridge
-    // does not call them.
     let exported = if runtime_payload.is_native() {
         baml_sdkgen_types::exported_methods(projected)
     } else {
@@ -261,24 +244,16 @@ fn to_source_code_internal(
     names.set_projection_instances(projected);
     let names = Rc::new(names);
 
-    // Every symbol in the pool routes to exactly one leaf. Dedup via
-    // `BTreeSet` so leaf and directory enumeration below is stable.
     let mut leaves: BTreeSet<LeafPath> = BTreeSet::new();
     for key in pool.keys() {
         leaves.insert(names.route(key));
     }
     let mut interface_tokens = public_interface_tokens(pool);
-    // `upcast` takes the token of each interface a class implements.
     interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
     for name in &interface_tokens {
         leaves.insert(names.route(name));
     }
 
-    // `baml/` always exists — even if no stdlib symbols route there,
-    // leaves that reference `baml.media.*` / `ai.*` need the
-    // subpackage to import from. The root leaf itself is always emitted
-    // as well. (25b2 Phase 2 relocated `_inlinedbaml.py` to the SDK
-    // root; `baml/` is no longer load-bearing for the root init.)
     leaves.insert(LeafPath {
         segments: vec!["baml".to_string()],
     });
@@ -289,12 +264,6 @@ fn to_source_code_internal(
         segments: Vec::new(),
     });
 
-    // Walk every leaf's ancestor chain to discover all directories that
-    // need an `__init__.py` and the set of immediate subdirectory
-    // children for each directory. A single directory may be both a
-    // routed leaf AND have subdirectory children (e.g. `baml/` holds
-    // `baml` symbols alongside `baml/http/`). Those cases merge into a
-    // single `__init__.py` emission below.
     let mut all_dirs: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
 
@@ -313,9 +282,6 @@ fn to_source_code_internal(
         }
     }
 
-    // Build the populated-leaf bodies. Every directory that gets
-    // at least one routed symbol ends up with a `LeafBody` here; all
-    // others render with G1-identical content.
     let triples = build_emitted(pool, &names, client_mode);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
     let native = runtime_payload
@@ -333,7 +299,6 @@ fn to_source_code_internal(
         RuntimeImport::Package("baml_bridge".to_string())
     };
 
-    // Emit every directory's `__init__.py` and a sibling `__init__.pyi`.
     for dir in &all_dirs {
         let kids = children.get(dir).cloned().unwrap_or_default();
         let leaf_path = LeafPath {
@@ -397,11 +362,6 @@ fn to_source_code_internal(
         }
         out.insert(init_py_path(dir), content);
 
-        // `.pyi` sibling — pyright wants the classical
-        // `from . import <child>` cascade for dotted access, so we
-        // emit re-exports here instead of the runtime PEP 562
-        // `__getattr__` hook. The root `.pyi` drops all the
-        // `BamlRuntime`/`set_type_map` runtime wiring too.
         let runtime_reexports_pyi = render_runtime_reexports_pyi(body);
         let mut pyi_content = if dir.is_empty() {
             render_root_init_pyi(&kids, &callable_child_names, &runtime_reexports_pyi)
@@ -466,11 +426,6 @@ fn to_source_code_internal(
     out.insert(PathBuf::from("experimental/__init__.py"), exp_py);
     out.insert(PathBuf::from("experimental/__init__.pyi"), exp_pyi);
 
-    // `_inlinedbaml.py` lives at the SDK root so the root init can
-    // `from . import _inlinedbaml` without loading the `baml/` subpackage
-    // (25b2 Phase 2). After Phase 4 drops the eager leaf cascade, the
-    // root init's only relative imports are `_inlinedbaml` and `_typemap`
-    // — both root-level data modules.
     if native.is_none() {
         out.insert(
             PathBuf::from("_inlinedbaml.py"),
@@ -482,13 +437,6 @@ fn to_source_code_internal(
         render_inlinedbaml_source(runtime_payload.source_files()),
     );
 
-    // Codegen-emitted typemap (25b2 Phase 2 / 25a2 §4.1): three literal
-    // dicts of `FQN → (module_path, attr_name)` lazy entries plus the
-    // `BamlTypeMap.from_lazy_entries(...)` call. The root init imports
-    // this module and calls `set_type_map(_TYPE_MAP)` before any leaf
-    // import so the per-leaf `_register_class(...)` trailers (still
-    // emitted in Phase 2) mutate the same typemap the lazy entries
-    // pre-populated.
     if let Some(ctx) = &native {
         out.insert(
             PathBuf::from("_baml_native.py"),
@@ -507,7 +455,6 @@ fn to_source_code_internal(
     // the file's existence, and the banner would defeat that contract.
     out.insert(PathBuf::from("py.typed"), String::new());
 
-    // Prepend the do-not-edit banner to every `.py` / `.pyi` file.
     for (path, content) in &mut out {
         let is_python = path
             .extension()
@@ -559,32 +506,6 @@ fn init_pyi_path(dir: &[String]) -> PathBuf {
     path
 }
 
-/// Render a non-root package `__init__.py`.
-///
-/// Submodule re-exports are lazy via PEP 562: a `__getattr__` hook
-/// resolves any known child name through `importlib.import_module` on
-/// first access, and Python caches the result as a normal attribute
-/// for subsequent lookups. Two properties matter:
-///
-/// 1. **No eager descent.** `import baml_sdk.baml` no longer triggers
-///    every `baml/<child>` to load — only the children the consumer
-///    actually touches.
-/// 2. **Partial-init resilience.** Python only binds a submodule as
-///    an attribute of its parent AFTER the submodule's `__init__.py`
-///    completes; that's why the eager-cascade design needed a manual
-///    self-pin. With PEP 562, the lookup `parent.child` from inside a
-///    grand-child triggers `parent.__getattr__('child')`, which calls
-///    `importlib.import_module` — and `importlib` returns the (possibly
-///    partial) `sys.modules` entry synchronously. The dotted walk
-///    proceeds through each `__getattr__` until it reaches a fully
-///    loaded leaf, so pydantic's eager eval of private-attribute
-///    annotations like `_sse: baml.http.SseStream`
-///    resolves without manual setattr boilerplate.
-///
-/// The `.pyi` counterpart (`render_package_init_pyi`) emits the
-/// classical `from . import <child>` cascade — pyright doesn't execute
-/// `__getattr__`, and the explicit re-export is what lets it accept
-/// dotted submodule access.
 fn render_package_init(children: &BTreeSet<String>) -> String {
     let mut out = String::from("from __future__ import annotations\n");
     if !children.is_empty() {
@@ -593,9 +514,6 @@ fn render_package_init(children: &BTreeSet<String>) -> String {
     out
 }
 
-/// `.pyi` counterpart of `render_package_init`. Stubs aren't executed,
-/// so the PEP 562 `__getattr__` hook serves no purpose; pyright wants
-/// the explicit `from . import <child>` cascade instead.
 fn render_package_init_pyi(
     children: &BTreeSet<String>,
     hidden_children: &BTreeSet<String>,
@@ -618,12 +536,6 @@ fn render_package_init_pyi(
     out
 }
 
-/// Emit a `_LAZY_CHILDREN` set and a PEP 562 `__getattr__` that
-/// resolves any name in the set via `importlib.import_module`. Python
-/// caches the loaded module as a real attribute after the first hit,
-/// so the cost is one importlib call per child per process. Shared by
-/// both root and non-root package init renderers; only the root also
-/// resolves the `experimental` and `trace` shortcuts.
 fn append_lazy_children_block(out: &mut String, children: &BTreeSet<String>, is_root: bool) {
     out.push('\n');
     out.push_str("_LAZY_CHILDREN = frozenset({\n");
@@ -646,15 +558,6 @@ fn append_lazy_children_block(out: &mut String, children: &BTreeSet<String>, is_
     out.push_str("    raise AttributeError(f\"module {__name__!r} has no attribute {name!r}\")\n");
 }
 
-/// Render the SDK root `__init__.py`. Eagerly imports the two
-/// data-only modules (`_inlinedbaml`, `_typemap`) and wires up the
-/// runtime + typemap. Top-level child packages (`baml`, `lorem`,
-/// `vendor`, …) are exposed lazily through a PEP 562
-/// `__getattr__` — `import baml_sdk` no longer transitively loads any
-/// leaf, restoring the 25b2 lazy-import goal. The chain of attribute
-/// accesses in `<top>.<intermediate>.<bare>` annotations still works
-/// because every intermediate package has its own `__getattr__` that
-/// resolves children via `importlib`.
 fn render_root_init(top_children: &BTreeSet<String>) -> String {
     let mut out = String::new();
     out.push_str("from __future__ import annotations\n\n");
@@ -675,10 +578,6 @@ fn render_root_init(top_children: &BTreeSet<String>) -> String {
     out
 }
 
-/// `.pyi` counterpart of `render_root_init`. Stubs aren't executed —
-/// pyright needs `from . import <child>` re-exports for dotted access
-/// to type-check, and there's no runtime init machinery (no
-/// `BamlRuntime`, no `set_type_map`).
 fn render_root_init_pyi(
     top_children: &BTreeSet<String>,
     hidden_children: &BTreeSet<String>,
@@ -777,9 +676,6 @@ fn render_baml_source_files(files: &[UserBamlFile]) -> String {
     out
 }
 
-/// Render `s` as a Python string literal. Uses a regular double-quoted
-/// form with the usual `\\`, `\"`, `\n`, `\r`, `\t` escapes so the result
-/// round-trips through `ast.literal_eval` and is byte-identical.
 pub(crate) use baml_sdkgen_types::quoted_string as py_string;
 
 #[cfg(test)]
@@ -902,8 +798,6 @@ mod tests {
         Symbol::Function(bare_func(bare, file, span))
     }
 
-    /// `(module path expression, attribute)` that `_typemap.py` resolves
-    /// `fqn` through, following the entry's module constant.
     fn typemap_entry(typemap: &str, fqn: &str) -> (String, String) {
         let prefix = format!("    {}: (", py_string(fqn));
         let entry = typemap
@@ -918,9 +812,6 @@ mod tests {
         (module.to_string(), attribute.trim_matches('"').to_string())
     }
 
-    /// The generated tree imports under any package name: nothing spells
-    /// one, module paths derive from `__name__`, and only the root
-    /// resolves the root-only `experimental` and `trace` shortcuts.
     #[test]
     fn generated_package_never_names_itself() {
         let mut pool: SymbolPool = HashMap::new();
@@ -976,7 +867,6 @@ mod tests {
             typemap_entry(typemap, "user.lorem.ipsum.Deep").0,
             "_SDK_PACKAGE + \".lorem.ipsum\""
         );
-        // One constant per module, however many entries share it.
         assert_eq!(typemap.matches("= _SDK_PACKAGE + \".lorem\"\n").count(), 1);
 
         let root = &out[&PathBuf::from("__init__.py")];
@@ -1005,8 +895,6 @@ mod tests {
 
         assert!(out.contains_key(&PathBuf::from("__init__.py")));
         assert!(out.contains_key(&PathBuf::from("baml/__init__.py")));
-        // 25b2 Phase 2: `_inlinedbaml.py` and `_typemap.py` live at the
-        // SDK root so the root init doesn't load the `baml/` subpackage.
         assert!(out.contains_key(&PathBuf::from("_inlinedbaml.py")));
         assert!(out.contains_key(&PathBuf::from("_typemap.py")));
         assert!(!out.contains_key(&PathBuf::from("baml/_inlinedbaml.py")));
@@ -1018,32 +906,21 @@ mod tests {
         assert!(root.contains("from ._typemap import _TYPE_MAP"));
         assert!(root.contains("set_type_map(_TYPE_MAP)"));
         assert!(root.contains("from . import reflect as reflect"));
-        // PEP 562 lazy re-export: root lists `baml` in `_LAZY_CHILDREN`
-        // and exposes it through `__getattr__`. `to_source_code` always
-        // synthesizes the `baml` leaf even when no stdlib symbols route
-        // there, so the lazy children set always lists it.
         assert!(root.contains("_LAZY_CHILDREN = frozenset({\n"));
         assert!(root.contains("    \"baml\",\n"));
         assert!(root.contains("def __getattr__(name):\n"));
         assert!(!root.contains("from . import baml\n"));
-        // Experimental dynamic calls exist even without application symbols.
         assert!(root.contains("BamlOptions"));
         assert!(out.contains_key(&PathBuf::from("experimental/__init__.py")));
         assert!(!out.contains_key(&PathBuf::from("invocation.py")));
         assert!(!root.contains("invoke as invoke"));
 
-        // The `.pyi` sibling drops the runtime wiring but keeps the
-        // explicit `from . import <child>` cascade so pyright can
-        // resolve dotted submodule access structurally.
         let root_pyi = &out[&PathBuf::from("__init__.pyi")];
         assert!(root_pyi.contains("from . import baml\n"));
         assert!(root_pyi.contains("from . import reflect as reflect"));
         assert!(!root_pyi.contains("__getattr__"));
         assert!(!root_pyi.contains("BamlRuntime"));
 
-        // `baml/__init__.py` has no children in the empty-pool fixture,
-        // so neither the lazy `__getattr__` block nor any cascade lines
-        // appear — just the bare `from __future__` header.
         let baml_init = &out[&PathBuf::from("baml/__init__.py")];
         assert!(!baml_init.contains("_inlinedbaml"));
         assert!(!baml_init.contains("__getattr__"));
@@ -1100,7 +977,6 @@ mod tests {
     #[test]
     fn reflect_kind_namespaces_are_routed_legally_across_the_generated_surface() {
         let mut pool: SymbolPool = HashMap::new();
-        // The helper types left in the keyword-named kind namespaces.
         let kind_namespaces = [
             ("class", "class_", "Field"),
             ("enum", "enum", "Value"),
@@ -1169,8 +1045,6 @@ mod tests {
         assert!(!consumer_pyi.contains("reflect.class.Field"));
     }
 
-    /// A host's own value renders as the host's handle, and has no
-    /// definition of its own.
     #[test]
     fn host_value_class_renders_as_the_host_handle() {
         let host_value = cg_name("baml", &["host"], "Value");
@@ -1315,8 +1189,6 @@ mod tests {
         );
     }
 
-    // ── /// docstring emission ──────────────────────────────────────────────
-
     fn class_with_docs(
         name: Name,
         docstring: Option<&str>,
@@ -1387,8 +1259,6 @@ mod tests {
 
         let leaf = &to_source_code(&pool, &[], NamingConvention::PreserveCase)
             [&PathBuf::from("lorem/__init__.py")];
-        // Field /// goes into the class body docstring as an
-        // Attributes: section — there is no inline `# ` comment.
         assert!(
             leaf.contains(
                 "class Resume(pydantic.BaseModel):\n    \"\"\"\n    Attributes:\n        a: Identifier\n    \"\"\"\n"
@@ -1498,10 +1368,6 @@ mod tests {
 
         let leaf = &to_source_code(&pool, &[], NamingConvention::PreserveCase)
             [&PathBuf::from("lorem/__init__.py")];
-        // Once at least one variant carries a `///`, the Members: block
-        // appears and lists *every* variant — undocumented ones render
-        // as bare names. No inline `"""…"""` attribute docstrings
-        // remain.
         assert!(
             leaf.contains(
                 "class Sentiment(str, enum.Enum):\n    \"\"\"\n    Sentiment scale\n\n    Members:\n        HAPPY: Smiling\n        SAD\n    \"\"\"\n    HAPPY = \"HAPPY\"\n    SAD = \"SAD\"\n"
@@ -1510,8 +1376,6 @@ mod tests {
         );
     }
 
-    /// Enum has a summary but no variant carries a `///` — the
-    /// Members: section is suppressed entirely.
     #[test]
     fn enum_summary_only_skips_members_section() {
         let mut pool: SymbolPool = HashMap::new();
@@ -1553,8 +1417,6 @@ mod tests {
         );
     }
 
-    /// Class has a summary but no field carries a `///` — the
-    /// Attributes: section is suppressed entirely.
     #[test]
     fn class_summary_only_skips_attributes_section() {
         let mut pool: SymbolPool = HashMap::new();
@@ -1593,9 +1455,6 @@ mod tests {
         );
     }
 
-    /// Once any field carries a `///`, the Attributes: section appears
-    /// and lists *every* field — undocumented ones render as bare
-    /// names.
     #[test]
     fn class_partial_field_docs_lists_all_fields_in_attributes() {
         let mut pool: SymbolPool = HashMap::new();
@@ -1770,8 +1629,6 @@ mod tests {
 
     #[test]
     fn source_order_sorting() {
-        // Two classes in the same file at different spans should render
-        // in span order, regardless of insertion order into the pool.
         let mut pool: SymbolPool = HashMap::new();
         let late = cg_name("user", &["lorem"], "Bar");
         let early = cg_name("user", &["lorem"], "Foo");
@@ -1787,8 +1644,6 @@ mod tests {
 
     #[test]
     fn multi_file_interleave() {
-        // Two classes from different files land in the same leaf and
-        // interleave lexicographically by file path.
         let mut pool: SymbolPool = HashMap::new();
         let a = cg_name("user", &["lorem"], "A");
         let b = cg_name("user", &["lorem"], "B");
@@ -1797,7 +1652,6 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        // B (a.baml) sorts before A (b.baml).
         let idx_a = leaf.find("class A(pydantic.BaseModel):").unwrap();
         let idx_b = leaf.find("class B(pydantic.BaseModel):").unwrap();
         assert!(idx_b < idx_a);
@@ -1828,10 +1682,6 @@ mod tests {
         assert!(out.contains_key(&PathBuf::from("vendor/aws/__init__.py")));
         assert!(out.contains_key(&PathBuf::from("vendor/aws/s3/__init__.py")));
 
-        // Each intermediate package exposes its immediate child via the
-        // PEP 562 `__getattr__` hook (rather than an eager
-        // `from . import <child>` cascade); dotted refs like
-        // `vendor.aws.s3.Bucket` resolve on first access.
         let vendor_init = &out[&PathBuf::from("vendor/__init__.py")];
         assert!(vendor_init.contains("    \"aws\",\n"));
         assert!(vendor_init.contains("def __getattr__(name):\n"));
@@ -1841,14 +1691,11 @@ mod tests {
         assert!(aws_init.contains("def __getattr__(name):\n"));
         assert!(!aws_init.contains("from . import s3\n"));
 
-        // The `.pyi` siblings keep the classical cascade so pyright
-        // resolves dotted access structurally.
         let vendor_pyi = &out[&PathBuf::from("vendor/__init__.pyi")];
         assert!(vendor_pyi.contains("from . import aws\n"));
         let aws_pyi = &out[&PathBuf::from("vendor/aws/__init__.pyi")];
         assert!(aws_pyi.contains("from . import s3\n"));
 
-        // Leaf carries the symbol.
         let s3_leaf = &out[&PathBuf::from("vendor/aws/s3/__init__.py")];
         assert!(s3_leaf.contains("class Bucket(pydantic.BaseModel):"));
     }
@@ -1862,27 +1709,17 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let root = &out[&PathBuf::from("__init__.py")];
         assert!(root.contains("BamlRuntime.initialize_runtime("));
-        // Body appended after the runtime init + re-exports.
         assert!(root.contains("class Foo(pydantic.BaseModel):\n"));
         assert!(root.contains("__all__ = [\n    \"Foo\",\n]"));
     }
 
     #[test]
     fn factory_import_present_only_in_leaves_with_functions() {
-        // G5 emits `define_function as _define_function` exactly once
-        // per leaf that carries any function binding, and
-        // never in leaves that don't. 25b Phase 2: every leaf with a
-        // class/enum/alias also pulls `register_class`/`register_enum`/
-        // `register_type_alias`, so the surrounding `from baml_bridge ...`
-        // block is no longer factory-exclusive — we assert on the
-        // factory name itself.
         let mut pool: SymbolPool = HashMap::new();
-        // lorem leaf: class + function → factory import expected.
         let c = cg_name("user", &["lorem"], "Resume");
         pool.insert(c.clone(), class(c));
         let f = cg_name("user", &["lorem"], "extract_resume");
         pool.insert(f, func_sym("extract_resume", "x.baml", 100));
-        // ipsum leaf: class only → no factory import.
         let c2 = cg_name("user", &["ipsum"], "Tag");
         pool.insert(c2.clone(), class(c2));
 
@@ -1912,9 +1749,6 @@ mod tests {
         let files = vec![
             (PathBuf::from("main.baml"), "class Foo {}\n".to_string()),
             (
-                // `PathBuf::join` to exercise the OS-native separator —
-                // `/` on Unix, `\` on Windows. Path strings flow through
-                // `to_string_lossy()` and `py_string` escapes any `\`.
                 PathBuf::from("lorem").join("bar.baml"),
                 "function foo() -> int { 1 }\n".to_string(),
             ),
@@ -1928,8 +1762,6 @@ mod tests {
         let sources = &out[&PathBuf::from("_baml_sources.py")];
         assert!(sources.starts_with(HEADER));
         assert!(sources.contains("FILES: dict[str, str] = {"));
-        // On Windows the path renders `lorem\bar.baml`, which `py_string`
-        // escapes to `lorem\\bar.baml` in the emitted Python literal.
         #[cfg(windows)]
         let nested_key = "lorem\\\\bar.baml";
         #[cfg(not(windows))]
@@ -2183,12 +2015,6 @@ mod tests {
 
     #[test]
     fn recursive_type_alias_emits_type_alias_type() {
-        // type JsonValue = int | str | List<JsonValue>  (recursive).
-        // Per 18c, recursive aliases render via
-        // `typing_extensions.TypeAliasType` with self-references quoted
-        // as forward-refs, so a `BaseModel` field annotated with
-        // `JsonValue` no longer infinite-recurses during Pydantic
-        // schema build.
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["tree"], "JsonValue");
         let rhs = union(vec![
@@ -2207,16 +2033,10 @@ mod tests {
 
     #[test]
     fn recursive_alias_quotes_cross_leaf_and_root_refs() {
-        // A recursive alias body referencing names from other leaves
-        // and from the root has to emit them as forward-ref strings.
-        // The RHS of `TypeAliasType(...)` evaluates eagerly at module
-        // load; cross-leaf imports are TYPE_CHECKING-guarded and root
-        // names are also imported under TYPE_CHECKING from non-root
-        // leaves — bare references would `NameError` at line eval.
         let mut pool: SymbolPool = HashMap::new();
-        let foo = cg_name("user", &[], "Foo"); // root-routed
-        let bar = cg_name("user", &["util"], "Bar"); // cross-leaf
-        let alias = cg_name("user", &["lorem"], "Mixed"); // recursive in lorem
+        let foo = cg_name("user", &[], "Foo");
+        let bar = cg_name("user", &["util"], "Bar");
+        let alias = cg_name("user", &["lorem"], "Mixed");
         pool.insert(foo.clone(), class(foo.clone()));
         pool.insert(bar.clone(), class(bar.clone()));
         pool.insert(
@@ -2245,7 +2065,6 @@ mod tests {
 
     #[test]
     fn non_recursive_alias_referencing_recursive_one_is_unquoted() {
-        // type Bar = List<JsonValue>  (non-recursive).
         let mut pool: SymbolPool = HashMap::new();
         let json = cg_name("user", &["tree"], "JsonValue");
         let bar = cg_name("user", &["tree"], "Bar");
@@ -2270,7 +2089,6 @@ mod tests {
 
     #[test]
     fn cross_leaf_class_reference_uses_routed_fqn() {
-        // class Envelope { sentiment: Sentiment }  across leaves.
         let mut pool: SymbolPool = HashMap::new();
         let sentiment = cg_name("user", &["ipsum"], "Sentiment");
         let envelope = cg_name("user", &["lorem"], "Envelope");
@@ -2300,8 +2118,6 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let lorem_leaf = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(lorem_leaf.contains("    sentiment: ipsum.Sentiment\n"));
-        // 25b2 Phase 4: cross-leaf Pydantic field-edge import is now
-        // unconditional (not under TYPE_CHECKING).
         assert!(
             lorem_leaf.contains("\nfrom .. import ipsum\n"),
             "lorem missing unconditional ipsum import:\n{lorem_leaf}"
@@ -2333,7 +2149,6 @@ mod tests {
         }
     }
 
-    /// Insert a parent function that takes args.
     fn insert_parent_only(
         pool: &mut SymbolPool,
         pkg: &str,
@@ -2453,9 +2268,6 @@ mod tests {
         assert!(pyi.contains(
             "async def search(query: str, *, max_results: typing.Union[int, UNSET] = 10, filter: typing.Union[str, UNSET] = UNSET, tags: typing.Union[typing.List[str], UNSET] = [], metadata: typing.Union[typing.Dict[str, str], UNSET] = {}, fallback: typing.Union[str, None, UNSET] = None, _baml: _BamlOptions | None = None) -> str: ...\n"
         ));
-        // The sentinel is imported as a bare name so it can appear in the
-        // `typing.Union[..., UNSET]` type expressions above (type checkers
-        // reject `baml.UNSET` member access in a type position).
         assert!(pyi.contains("    from ..baml import UNSET as UNSET\n"));
     }
 
@@ -2564,7 +2376,6 @@ mod tests {
         );
         let out1 = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let out2 = to_source_code(&pool, &[], NamingConvention::PreserveCase);
-        // Same keys + same contents on every path.
         let mut k1: Vec<_> = out1.keys().collect();
         let mut k2: Vec<_> = out2.keys().collect();
         k1.sort();
@@ -2618,9 +2429,6 @@ mod tests {
 
     #[test]
     fn sync_twins_never_displace_authored_functions_or_methods() {
-        // Sibling functions `foo`/`foo_sync` and sibling methods
-        // `bump`/`bump_sync`: authored names keep their spelling, and each
-        // derived `_sync` twin takes the next free one.
         let mut pool: SymbolPool = HashMap::new();
         pool.insert(
             cg_name("user", &["lorem"], "foo"),
@@ -2662,8 +2470,6 @@ mod tests {
 
     #[test]
     fn returned_closure_protocol_is_async_with_a_sync_twin() {
-        // A function BAML returns is called like a generated function:
-        // `await f(x)`, with the blocking `f.call_sync(x)`.
         let mut pool: SymbolPool = HashMap::new();
         pool.insert(
             cg_name("user", &["lorem"], "make_adder"),
@@ -2696,8 +2502,6 @@ mod tests {
 
     #[test]
     fn helper_names_are_reserved_against_baml_symbols() {
-        // A BAML function named like a generated temp (`_baml_callable`)
-        // is renamed instead of being clobbered by the namespace import.
         let mut pool: SymbolPool = HashMap::new();
         pool.insert(
             cg_name("factory", &[], "id"),
@@ -2752,10 +2556,6 @@ mod tests {
     fn class_instance_method_no_wrap_self_prepended() {
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["lorem"], "Counter");
-        // The pool's `Function` for an instance method does not carry
-        // the `self` parameter — the receiver is prepended at render
-        // time. Pass `["by"]` and confirm the rendered RHS has
-        // `["self", "by"]`.
         pool.insert(
             n.clone(),
             class_with_methods(
@@ -2780,8 +2580,6 @@ mod tests {
             "missing instance method async line in:\n{leaf}"
         );
         assert!(!leaf.contains("bump_sync"));
-        // Critical: instance methods must NOT be wrapped in
-        // `staticmethod(...)` — that breaks descriptor-protocol binding.
         assert!(
             !leaf.contains("staticmethod("),
             "instance method must not be wrapped:\n{leaf}"
@@ -2805,9 +2603,6 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        // Both static and instance methods route through the same
-        // `define_function` factory, so the import collapses to one
-        // line — no parenthesized form needed.
         assert!(
             leaf.contains("from baml_bridge import define_function as _define_function\n"),
             "missing single-line factory import:\n{leaf}"
@@ -2816,8 +2611,6 @@ mod tests {
 
     #[test]
     fn property_only_class_unchanged_by_method_renderer() {
-        // Class with only properties (no methods) should render
-        // byte-identical to G5 — no method block, no factory import.
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["lorem"], "Resume");
         pool.insert(n.clone(), class(n));
@@ -2844,7 +2637,6 @@ mod tests {
             assert!(!s.starts_with("baml_stream_types/"));
             assert!(!s.starts_with("baml_sync/"));
             assert!(!s.starts_with("baml_async/"));
-            // 25b2 Phase 2: `_inlinedbaml.py` lives at the SDK root.
             assert!(!s.contains("inlinedbaml.py") || s == "_inlinedbaml.py");
             assert_ne!(s, "runtime.py");
             assert_ne!(s, "config.py");
@@ -2853,14 +2645,8 @@ mod tests {
         }
     }
 
-    // ----- 12d `.pyi` stub generation -----
-
     #[test]
     fn pyi_emitted_for_every_init_py() {
-        // Every emitted `__init__.py` (and only those) gets a sibling
-        // `__init__.pyi`. `_inlinedbaml.py` and `_typemap.py` (data
-        // modules at the SDK root) are the documented exceptions
-        // (12d §6, 25b2 Phase 2).
         let mut pool: SymbolPool = HashMap::new();
         let resume = cg_name("user", &["lorem"], "Resume");
         pool.insert(resume.clone(), class(resume));
@@ -2903,18 +2689,13 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.pyi")];
 
-        // Field declarations are mirrored into the stub so type
-        // checkers can see the public Pydantic surface.
         let expected = "class Resume(pydantic.BaseModel):\n\
                         \x20   name: str\n\
                         \x20   email: typing.Optional[str] = None\n";
         assert!(leaf.contains(expected), "pyi missing class body:\n{leaf}");
-        // The collapsed `class Foo(...): ...` form must not appear here.
         assert!(!leaf.contains("class Resume(pydantic.BaseModel): ..."));
-        // `model_config` is a runtime concern and stays out of the stub.
         assert!(!leaf.contains("model_config"));
         assert!(leaf.contains("import pydantic"));
-        // Property type uses `typing.Optional`, so typing is required.
         assert!(leaf.contains("import typing"));
     }
 
@@ -2959,8 +2740,6 @@ mod tests {
     fn pyi_function_signature_typed_sync_and_async() {
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["lorem"], "extract_resume");
-        // Single-arg function returning a class; signature must reflect
-        // both ends of the typed surface (12d §3.4).
         let resume = cg_name("user", &["lorem"], "Resume");
         pool.insert(resume.clone(), class(resume.clone()));
         pool.insert(
@@ -2993,7 +2772,6 @@ mod tests {
             leaf.contains("async def extract_resume(text: str, *, _baml: _BamlOptions | None = None) -> Resume: ...\n"),
             "missing async sig in:\n{leaf}"
         );
-        // No factory call, no `_define_function`.
         assert!(!leaf.contains("_define_function"));
         assert!(!leaf.contains("baml_bridge"));
     }
@@ -3006,14 +2784,11 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("util/__init__.pyi")];
-        // 12d §3.3: type-alias body is identical between `.py` and `.pyi`.
         assert!(leaf.contains("Foo: typing.TypeAlias = int\n"));
     }
 
     #[test]
     fn pyi_recursive_type_alias_emits_type_alias_type() {
-        // `.pyi` mirrors `.py`: recursive aliases render via
-        // `typing_extensions.TypeAliasType` (18c).
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["tree"], "JsonValue");
         let rhs = union(vec![
@@ -3049,7 +2824,6 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.pyi")];
 
-        // 12b method-bearing class: body is the method block, not `...`.
         assert!(leaf.contains("class Counter(pydantic.BaseModel):\n"));
         assert!(!leaf.contains("class Counter(pydantic.BaseModel): ..."));
         assert!(
@@ -3077,13 +2851,11 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.pyi")];
 
-        // Instance methods: `self` (no annotation) + typed remaining params.
         assert!(
             leaf.contains("    async def bump(self, by: int, *, _baml: _BamlOptions | None = None) -> int: ...\n"),
             "missing instance async sig in:\n{leaf}"
         );
         assert!(!leaf.contains("bump_sync"));
-        // No `@staticmethod` decorator on instance methods.
         assert!(!leaf.contains("@staticmethod\n    def bump"));
     }
 
@@ -3096,7 +2868,6 @@ mod tests {
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.pyi")];
 
-        // Field declaration is mirrored, but no method block exists.
         assert!(leaf.contains("class Resume(pydantic.BaseModel):\n    a: int\n"));
         assert!(!leaf.contains("def "));
     }
@@ -3118,10 +2889,6 @@ mod tests {
 
     #[test]
     fn pyi_typing_imported_for_class_or_signature() {
-        // Any class (now that fields are mirrored), function, or alias
-        // pulls `import typing` into the `.pyi`. Mirrors the `.py`
-        // "be generous" rule so field types like `typing.Optional[…]`
-        // and the `typing.Generic[…]` base resolve.
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["lorem"], "Resume");
         pool.insert(n.clone(), class(n));
@@ -3130,7 +2897,6 @@ mod tests {
         let leaf = &out[&PathBuf::from("lorem/__init__.pyi")];
         assert!(leaf.contains("import typing"), "typing expected:\n{leaf}");
 
-        // Adding a function still results in typing being imported.
         let f = cg_name("user", &["lorem"], "ping");
         pool.insert(f, func_sym("ping", "x.baml", 100));
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
@@ -3162,12 +2928,8 @@ mod tests {
         }
     }
 
-    // ----- 12f cross-leaf relative-import block -----
-
     #[test]
     fn cross_leaf_user_user() {
-        // lorem leaf references ipsum.Sentiment (sibling user-package
-        // leaf). Both `.py` and `.pyi` carry a guarded `from .. import ipsum`.
         let mut pool: SymbolPool = HashMap::new();
         let sentiment = cg_name("user", &["ipsum"], "Sentiment");
         let envelope = cg_name("user", &["lorem"], "Envelope");
@@ -3197,9 +2959,6 @@ mod tests {
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
-        // 25b2 Phase 4: cross-leaf Pydantic field-edge import is now
-        // unconditional in `.py` (the typemap installs sentinel-resolved
-        // classes lazily; field annotations need the name at runtime).
         assert!(
             py.contains("\nfrom .. import ipsum\n"),
             "py missing unconditional ipsum import:\n{py}"
@@ -3208,9 +2967,6 @@ mod tests {
             !py.contains("if typing.TYPE_CHECKING:\n    from .. import ipsum"),
             "py ipsum import should not be under TYPE_CHECKING:\n{py}"
         );
-        // The `.pyi` still wraps cross-leaf imports under TYPE_CHECKING
-        // — stubs never run, so the guard is harmless and matches the
-        // legacy stub shape.
         let pyi = &out[&PathBuf::from("lorem/__init__.pyi")];
         assert!(
             pyi.contains("if typing.TYPE_CHECKING:\n    from .. import ipsum\n"),
@@ -3221,12 +2977,6 @@ mod tests {
 
     #[test]
     fn cross_leaf_user_root() {
-        // Non-root leaf (`lorem`) references a root-namespace user type
-        // (`Foo` declared at `root.baml`). The translator emits the
-        // bare name `Foo` thanks to the empty-segment routing
-        // shortcut, so the leaf needs `from .. import Foo` to bring
-        // the name into scope. Both `.py` and `.pyi` carry a guarded
-        // import.
         let mut pool: SymbolPool = HashMap::new();
         let foo = cg_name("user", &[], "Foo");
         let envelope = cg_name("user", &["lorem"], "Envelope");
@@ -3242,7 +2992,6 @@ mod tests {
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
-        // 25b2 Phase 4: lifted out of TYPE_CHECKING in `.py`.
         assert!(
             py.contains("\nfrom .. import Foo\n"),
             "py missing unconditional root Foo import:\n{py}"
@@ -3261,8 +3010,6 @@ mod tests {
 
     #[test]
     fn root_leaf_does_not_self_import_root_types() {
-        // Same `Foo` referenced from a same-leaf class on the root
-        // leaf — no import should be emitted (it's locally defined).
         let mut pool: SymbolPool = HashMap::new();
         let foo = cg_name("user", &[], "Foo");
         let consumer = cg_name("user", &[], "FooConsumer");
@@ -3286,10 +3033,6 @@ mod tests {
 
     #[test]
     fn cross_leaf_user_baml() {
-        // lorem leaf references baml.http.Response — needs a runtime
-        // `from .. import baml` so the `baml.http.Response` annotation
-        // resolves at Pydantic-validation time. The per-package cascade
-        // in `baml/__init__.py` binds `http` as an attribute of `baml`.
         let mut pool: SymbolPool = HashMap::new();
         let response = cg_name("baml", &["http"], "Response");
         let envelope = cg_name("user", &["lorem"], "Envelope");
@@ -3305,8 +3048,6 @@ mod tests {
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
-        // Import the top-level segment (`baml`) from the SDK root; the
-        // annotation uses the fully-qualified `baml.http.Response`.
         assert!(
             py.contains("\nfrom .. import baml\n"),
             "py missing runtime .. import baml:\n{py}"
@@ -3320,9 +3061,6 @@ mod tests {
 
     #[test]
     fn cross_leaf_user_vendor() {
-        // lorem leaf references aws.s3.Bucket — routes to vendor/aws/s3,
-        // first segment is `vendor`. Cascades in `vendor/__init__.py`
-        // and `vendor/aws/__init__.py` bind the deeper segments.
         let mut pool: SymbolPool = HashMap::new();
         let bucket = cg_name("aws", &["s3"], "Bucket");
         let envelope = cg_name("user", &["lorem"], "Envelope");
@@ -3333,8 +3071,6 @@ mod tests {
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
-        // Import the top-level segment `vendor` from the SDK root;
-        // annotation uses `vendor.aws.s3.Bucket`.
         assert!(
             py.contains("\nfrom .. import vendor\n"),
             "py missing unconditional .. import vendor:\n{py}"
@@ -3348,9 +3084,6 @@ mod tests {
 
     #[test]
     fn cross_leaf_deep_vendor() {
-        // vendor/aws/s3 leaf (depth 3) referencing baml.http.Response.
-        // Always anchor at the SDK root and import the top-level segment
-        // `baml` — four dots escape the depth-3 leaf to the SDK root.
         let mut pool: SymbolPool = HashMap::new();
         let response = cg_name("baml", &["http"], "Response");
         let bucket = cg_name("aws", &["s3"], "Bucket");
@@ -3379,9 +3112,6 @@ mod tests {
 
     #[test]
     fn import_block_one_line_per_segment() {
-        // A leaf with multiple cross-leaf first-segments emits one
-        // `from <dots> import <name>` line per top-level segment,
-        // never the comma-joined form.
         let mut pool: SymbolPool = HashMap::new();
         let resume = cg_name("user", &["lorem"], "Resume");
         let sentiment = cg_name("user", &["ipsum"], "Sentiment");
@@ -3418,9 +3148,6 @@ mod tests {
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let py = &out[&PathBuf::from("lorem/__init__.py")];
-        // Every cross-leaf field-edge import lifts to a runtime
-        // `from <root_dots> import <top_seg>` line — no TYPE_CHECKING
-        // wrapping. Each top-level segment renders on its own line.
         assert!(
             py.contains("\nfrom .. import baml\n"),
             "py missing runtime .. import baml:\n{py}"
@@ -3437,17 +3164,12 @@ mod tests {
             !py.contains("if typing.TYPE_CHECKING:"),
             "py field-edge imports should not be under TYPE_CHECKING:\n{py}"
         );
-        // Never comma-joined.
         assert!(!py.contains("from .. import baml,"));
         assert!(!py.contains("from .. import ipsum, vendor"));
     }
 
     #[test]
     fn import_block_dedups_within_segment() {
-        // Two refs whose routed leaves share the top-level segment
-        // `vendor` collapse to a single `from .. import vendor` line.
-        // The dotted form `vendor.aws.s3.Bucket` / `vendor.gcp.gcs.Object`
-        // distinguishes them in the annotation.
         let mut pool: SymbolPool = HashMap::new();
         let s3_bucket = cg_name("aws", &["s3"], "Bucket");
         let gcs_object = cg_name("gcp", &["gcs"], "Object");
@@ -3479,8 +3201,6 @@ mod tests {
 
     #[test]
     fn same_leaf_reference_emits_no_import() {
-        // A class field of type `Resume` in the same leaf doesn't trigger
-        // any cross-leaf import or TYPE_CHECKING block.
         let mut pool: SymbolPool = HashMap::new();
         let resume = cg_name("user", &["lorem"], "Resume");
         let other = cg_name("user", &["lorem"], "Other");
@@ -3499,9 +3219,6 @@ mod tests {
 
     #[test]
     fn cross_leaf_via_function_signature_in_pyi() {
-        // Leaf with only a function whose param/return crosses leaves —
-        // .pyi must carry the TYPE_CHECKING block (signatures render
-        // types). The .py side gets the same block defensively.
         let mut pool: SymbolPool = HashMap::new();
         let sentiment = cg_name("user", &["ipsum"], "Sentiment");
         let func = cg_name("user", &["lorem"], "classify");
@@ -3547,8 +3264,6 @@ mod tests {
             "def classify(text: str, *, _baml: _BamlOptions | None = None) -> ipsum.Sentiment: ..."
         ));
 
-        // .py for a function-only leaf — typing must still be imported
-        // (the TYPE_CHECKING block needs it).
         let py = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(py.contains("import typing\n"));
         assert!(py.contains("if typing.TYPE_CHECKING:\n    from .. import ipsum\n"));
@@ -3641,15 +3356,12 @@ mod tests {
             "generated generic models must not forbid extra fields:\n{leaf}",
         );
 
-        // TypeVar declaration appears once.
         assert_eq!(
             leaf.matches("T = typing.TypeVar(\"T\")").count(),
             1,
             "TypeVar should be declared exactly once:\n{leaf}"
         );
 
-        // The .pyi mirrors the same generic shape, including the
-        // typed field declaration.
         let pyi = &out[&PathBuf::from("lorem/__init__.pyi")];
         assert!(
             pyi.contains("T = typing.TypeVar(\"T\")"),
@@ -3671,8 +3383,6 @@ mod tests {
         );
     }
 
-    /// 13a §4.4 — a generic free function emits its `TypeVar`s at the leaf
-    /// and the .pyi signature uses bare `TypeVar` identifiers.
     #[test]
     fn generic_function_emits_typevar_at_leaf() {
         let mut pool: SymbolPool = HashMap::new();
@@ -3714,7 +3424,6 @@ mod tests {
             pyi.contains("T = typing.TypeVar(\"T\")"),
             "pyi missing TypeVar:\n{pyi}",
         );
-        // Required value arguments make `_types=` optional.
         assert!(
             pyi.contains(
                 "def echo(value: T, *, _types: dict[str, typing.Any] | None = None, _baml: _BamlOptions | None = None) -> T: ..."
@@ -3727,8 +3436,6 @@ mod tests {
             ),
             "pyi missing async echo signature:\n{pyi}",
         );
-        // A body-only TypeVar has no inference source, so `_types=` stays
-        // statically required on both host modes.
         assert!(
             pyi.contains("def one_type_arg(*, _types: dict[str, typing.Any], _baml: _BamlOptions | None = None) -> str: ..."),
             "pyi should require body-only TypeVars:\n{pyi}",
@@ -4103,12 +3810,8 @@ mod tests {
         assert!(pyi.contains("def __class_getitem__"));
     }
 
-    // ── 25b Phase 2: ClassVar + _register_* trailer emission ──────────────
-
     #[test]
     fn root_init_no_longer_passes_sdk_root() {
-        // sdk_root is deleted in Phase 5; codegen drops the kwarg now (no
-        // runtime consumer, no diagnostic value worth a separate argument).
         let pool: SymbolPool = HashMap::new();
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let root = &out[&PathBuf::from("__init__.py")];
@@ -4198,13 +3901,11 @@ mod tests {
             py.contains("next_cursor: int = pydantic.Field(alias=\"nextCursor\")"),
             "{py}"
         );
-        // `modelDump` cased would shadow pydantic's `model_dump`.
         assert!(
             py.contains("model_dump_: int = pydantic.Field(alias=\"modelDump\")"),
             "{py}"
         );
         assert!(py.contains("    items: int\n"), "{py}");
-        // Enum variants keep their BAML spelling.
         assert!(py.contains("NotFound = \"NotFound\""), "{py}");
         assert!(
             py.contains(
@@ -4223,8 +3924,6 @@ mod tests {
         );
         assert!(pyi.contains("async def create_token("), "{pyi}");
 
-        // Casing the convention asks for is no rename; only the spellings it
-        // could not take are reported.
         let renames: BTreeSet<_> = generated
             .renames
             .iter()

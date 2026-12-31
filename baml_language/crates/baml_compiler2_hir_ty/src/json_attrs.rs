@@ -1,10 +1,3 @@
-//! The mistakes `@json` attributes make possible, as compile errors.
-//!
-//! The attributes describe how a class reads and writes JSON, so each of these
-//! is a class whose JSON would quietly not be what its declaration says: an
-//! override the attributes never reach, a key held by the wrong field, or a
-//! union whose members can't be told apart by their tags.
-
 use std::borrow::Cow;
 
 use baml_base::{LangPackage, Literal, Name, SourceRoot};
@@ -71,7 +64,6 @@ pub fn json_overrides(
     overrides
 }
 
-/// The interface `head` overrides, in [`json_overrides`]' list.
 pub fn override_of<'a>(
     overrides: &'a [(DeclName, &'static str)],
     head: &DeclName,
@@ -122,8 +114,6 @@ pub(crate) fn tagged_fields<'db>(
         .collect()
 }
 
-/// The compile errors of `class`'s own `@json` attributes, at the field or
-/// class name they are about.
 pub fn class_errors<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
@@ -234,7 +224,6 @@ fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
     })
 }
 
-/// Whether `ty` is `map<string, json>`, through any aliases.
 fn is_json_object(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     match resolved(db, ty) {
         Ty::Map { key, value } => {
@@ -248,7 +237,6 @@ fn is_json(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     matches!(ty, Ty::TypeAlias(head) if is_json_alias(db, head))
 }
 
-/// The literal `ty` is, through any aliases.
 fn literal_of(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<Literal> {
     match resolved(db, ty) {
         Ty::Literal(literal, _) => Some(literal),
@@ -263,8 +251,6 @@ pub fn is_optional(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     matches!(resolved(db, ty), Ty::Union(members) if members.contains(&Ty::Null))
 }
 
-/// The first union in `ty` that can't pick a member by tag: it has a
-/// `@json.fallback` member, and a member the tags can't tell apart.
 pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeError> {
     match ty {
         Ty::Union(members) => fallback_union_error(db, &flat_members(db, ty))
@@ -277,7 +263,6 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
     }
 }
 
-/// The non-alias members of `ty`, unions flattened. `json` stays one member.
 pub fn flat_members(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Vec<Ty> {
     let mut flat = Vec::new();
     members_of(db, ty, &mut FxHashSet::default(), &mut flat);
@@ -310,8 +295,6 @@ fn members_of(
     }
 }
 
-/// Each literal field among `fields`, by its JSON key under declared or
-/// aliased names.
 fn literals(
     db: &dyn baml_compiler2_hir::Db,
     fields: &[TaggedField<'_>],
@@ -333,8 +316,6 @@ fn literals(
         .collect()
 }
 
-/// Why the union of `members` can't pick by tag, under either naming:
-/// `baml.json` reads aliased names when a call asks it to.
 fn fallback_union_error(db: &dyn baml_compiler2_hir::Db, members: &[Ty]) -> Option<TirTypeError> {
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let mut fallback: Option<(&DeclName, Vec<TaggedField<'_>>)> = None;
@@ -342,7 +323,6 @@ fn fallback_union_error(db: &dyn baml_compiler2_hir::Db, members: &[Ty]) -> Opti
     let mut untagged: Vec<&Ty> = Vec::new();
     for member in members {
         match member {
-            // Media reads its own tagged object, with nothing to match on.
             Ty::Class(head, _)
                 if baml_type::compiler_aliases::media_class(lang, head).is_some() =>
             {
@@ -363,7 +343,6 @@ fn fallback_union_error(db: &dyn baml_compiler2_hir::Db, members: &[Ty]) -> Opti
                     untagged.push(member);
                 }
             }
-            // Each reads any object, with nothing to match on.
             Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::TypeVar(_) => {
                 untagged.push(member);
             }

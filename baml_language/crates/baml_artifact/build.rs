@@ -45,8 +45,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BAML_GIT_SHA");
     track_git_head();
 
-    // An explicit `BAML_GIT_SHA` (release CI, source archives) wins over the
-    // checkout's HEAD. An empty value counts as unset.
     let commit = match env::var("BAML_GIT_SHA") {
         Ok(value) if !value.trim().is_empty() => {
             let value = value.trim();
@@ -64,8 +62,6 @@ fn main() {
         }
     };
 
-    // Empty when no commit is known. `lib.rs` decides whether the stamped
-    // channel may build without one.
     println!(
         "cargo:rustc-env=BAML_ARTIFACT_BUILD_COMMIT={}",
         commit.unwrap_or_default()

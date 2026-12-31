@@ -1,7 +1,3 @@
-// The Boundary alt logo, from the brand's Boundary_Alt.svg and Boundary_Alt_Wordmark.svg, as path
-// data so the components can color it. The mark is 86 by 144; the full logo is the mark plus the
-// lowercase wordmark, 610 by 144, with the mark at its left edge.
-
 export const ALT_MARK = {
   paths: [
     'M45.9429 57.2453C34.6783 60.7424 20.1707 65.2436 9.98777 68.4038C9.50206 68.554 8.98242 68.554 8.49459 68.4038L1.19624 66.1382C0.485708 65.9172 0 65.2521 0 64.4991V42.0256C0 40.8713 1.10292 40.0475 2.19311 40.3843C15.2054 44.4242 32.3558 49.7492 45.9429 53.965C47.5421 54.4606 47.5421 56.7497 45.9429 57.2453Z',

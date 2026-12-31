@@ -187,7 +187,6 @@ struct ImportSpec {
     explicit_alias: bool,
 }
 
-/// File-scoped import allocation keyed by the identifier visible to Go code.
 #[derive(Default)]
 pub(crate) struct GoImports {
     imports: BTreeMap<Box<str>, ImportSpec>,

@@ -1,7 +1,3 @@
-/* The "Try BAML" install unit on /quickstart. In the
-   homepage's BAML lane: every colour is a theme variable from app/(home)/globals.css, Clover is the
-   only accent, and the small labels are the brand's caption face (Geist Pixel Square). */
-
 .unit {
   max-width: 560px;
   overflow: hidden;
@@ -68,8 +64,6 @@
   line-height: 1.75;
   color: var(--ink);
 }
-/* Compact variant (top of /explore): drops the tabbed header and the tall
-   min-height so it reads as a quick install pointer, not the full unit. */
 .compact .body {
   min-height: 0;
 }
@@ -131,14 +125,12 @@
   outline-offset: 2px;
 }
 
-/* host-language logos in the "call from" row, sized to match the inline svgs */
 .optBtn .logo {
   width: 12px;
   height: 12px;
   object-fit: contain;
 }
 
-/* Footer on the compact unit: where to go once BAML runs. */
 .next {
   padding: 7px 0.95rem 8px;
   margin: 0;
@@ -168,8 +160,6 @@
   color: var(--muted);
 }
 
-/* Terminal output under a command. Indented to the width of the `$ ` prompt so
-   it reads as a reply rather than another thing to run. */
 .out {
   padding-left: 2ch;
   color: var(--muted);

@@ -41,42 +41,21 @@ use crate::files::SourceRoot;
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
 pub enum LangPackage {
-    /// The core package: builtin companion classes, `baml.panics`, `baml.ops`.
     Baml,
-    /// Reflection: `reflect.Type`, `reflect.AnyFunction`, `reflect.AnyClass`
-    /// and the sealed `reflect.<Kind>` views.
     Reflect,
-    /// LLM specs, clients and agents; prompt template lowering names its
-    /// declarations.
     Ai,
-    /// The `log` package, whose `info`/`debug`/`warn`/`error` are the
-    /// compiler intrinsics MIR lowers to log statements.
     Log,
-    /// Invocation tracing options accepted by the reserved `$trace` argument.
     Trace,
-    /// The test harness: a `test` block lowers to a registrar over its
-    /// `TestCollector`.
     Testing,
-    /// Assertions for test bodies.
     Assert,
-    /// A provider package: the client classes a `"provider/model"` shorthand
-    /// constructs.
     Openai,
-    /// See [`Self::Openai`].
     Anthropic,
-    /// See [`Self::Openai`].
     Typesafeai,
-    /// See [`Self::Openai`].
     Google,
-    /// See [`Self::Openai`].
     Aws,
-    /// See [`Self::Openai`].
     Vercel,
-    /// See [`Self::Openai`].
     ClaudeCode,
-    /// See [`Self::Openai`].
     Codex,
-    /// Schema-aligned parsing (`sap.parse`, `sap.coerce`, `sap.FromLlmOutput`).
     Sap,
     /// Declarations as code, for macros (`ast.Function`, `ast.optional`).
     Ast,
@@ -104,9 +83,6 @@ impl LangPackage {
         Self::Ast,
     ];
 
-    /// The package's `[package].name` in the stdlib manifests — the ONE
-    /// spelling the installer matches to find the root, and the segment a
-    /// compiler-written path spells it by.
     pub const fn manifest_name(self) -> &'static str {
         match self {
             Self::Baml => "baml",
@@ -129,10 +105,6 @@ impl LangPackage {
         }
     }
 
-    /// The package a compiler-written path's first segment spells
-    /// ([`PathOrigin::Compiler`]): the inverse of [`Self::manifest_name`].
-    /// `None` names no stdlib package — a desugar wrote a path into a
-    /// package that does not exist, which is a compiler bug.
     #[must_use]
     pub fn from_manifest_name(name: &str) -> Option<Self> {
         Self::ALL
@@ -140,9 +112,6 @@ impl LangPackage {
             .find(|package| package.manifest_name() == name)
     }
 
-    /// Whether `name` is some language package's manifest name. `const`, so
-    /// [`compiler_path!`](crate::compiler_path) rejects a misspelled package
-    /// when the compiler is built rather than when the path is read.
     pub const fn is_manifest_name(name: &str) -> bool {
         let mut i = 0;
         while i < Self::ALL.len() {
@@ -154,9 +123,6 @@ impl LangPackage {
         false
     }
 
-    /// Whether generated clients put the package at their root rather than
-    /// under [`VENDOR_SEGMENT`]. The core language packages live at the root,
-    /// every other dependency under `vendor`.
     pub const fn is_at_sdk_root(self) -> bool {
         match self {
             Self::Baml | Self::Reflect | Self::Ai | Self::Sap => true,
@@ -210,12 +176,8 @@ impl LangPackage {
     }
 }
 
-/// The module of a generated client that every dependency outside its root
-/// lives under.
 pub const VENDOR_SEGMENT: &str = "vendor";
 
-/// The root modules dependencies live in, in every generated client. A
-/// namespace directly in a package cannot have one of these names.
 pub fn dependency_root_segments() -> impl Iterator<Item = &'static str> {
     LangPackage::ALL
         .into_iter()
@@ -224,7 +186,6 @@ pub fn dependency_root_segments() -> impl Iterator<Item = &'static str> {
         .chain([VENDOR_SEGMENT])
 }
 
-/// `a == b` for `const` evaluation.
 const fn str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
@@ -240,22 +201,6 @@ const fn str_eq(a: &str, b: &str) -> bool {
     true
 }
 
-/// A declaration of a language package, by identity: the package and the
-/// item's path within it. `baml.toml.Table` is the item `toml.Table` of
-/// [`LangPackage::Baml`], whatever the program calls its packages.
-///
-/// This is how the language's own implementation names a stdlib declaration.
-/// The runtime's native code is not a package with an edge table, so no name
-/// it could spell a package by is anyone's edge name; it names the package by
-/// what it is and the item by its path there. Written with
-/// [`lang_item!`](crate::lang_item):
-///
-/// ```ignore
-/// const TABLE: LangItem = lang_item!(Baml: toml.Table);
-/// ```
-///
-/// [`fmt::Display`] renders the item under the package's manifest name
-/// (`baml.toml.Table`), for messages only: nothing resolves that rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LangItem {
     package: LangPackage,
@@ -264,12 +209,6 @@ pub struct LangItem {
 }
 
 impl LangItem {
-    /// The item at `path` — its namespace, then its name — in `package`.
-    ///
-    /// # Panics
-    ///
-    /// When `path` is empty: an item has a name. [`lang_item!`](crate::lang_item)
-    /// cannot write an empty path.
     #[must_use]
     pub const fn new(package: LangPackage, path: &'static [Name]) -> Self {
         let Some((name, namespace)) = path.split_last() else {
@@ -282,19 +221,16 @@ impl LangItem {
         }
     }
 
-    /// The language package declaring the item.
     #[must_use]
     pub const fn package(self) -> LangPackage {
         self.package
     }
 
-    /// The namespace path inside the package; empty at the package's root.
     #[must_use]
     pub const fn namespace(self) -> &'static [Name] {
         self.namespace
     }
 
-    /// The item's own name.
     #[must_use]
     pub const fn name(self) -> &'static Name {
         self.name
@@ -311,9 +247,6 @@ impl fmt::Display for LangItem {
     }
 }
 
-/// A [`LangItem`] as a constant: `lang_item!(Baml: toml.Table)` is the item
-/// `toml.Table` of [`LangPackage::Baml`]. The package is a [`LangPackage`]
-/// variant, so a package the language does not have cannot be written.
 #[macro_export]
 macro_rules! lang_item {
     ($package:ident : $($segment:ident).+) => {
@@ -366,9 +299,6 @@ pub fn native_key_spelling(package: &str, written: &str) -> String {
     out
 }
 
-/// The string literal `text` starts with, closing quote included, if it
-/// starts with one: `"…"` with backslash escapes. An unterminated literal
-/// runs to the end of `text`.
 fn string_literal_prefix(text: &str) -> Option<&str> {
     let mut chars = text.char_indices();
     if chars.next()?.1 != '"' {
@@ -386,39 +316,30 @@ fn string_literal_prefix(text: &str) -> Option<&str> {
     Some(text)
 }
 
-/// Where the stdlib packages are installed. A package is absent when the
-/// stdlib (or that package) is not installed in the database, in which case
-/// every identity test against it is `false`.
 #[cfg(feature = "salsa")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LangRoots {
-    /// Indexed by the package's position in [`LangPackage::ALL`].
     roots: [Option<SourceRoot>; LangPackage::ALL.len()],
 }
 
 #[cfg(feature = "salsa")]
 impl LangRoots {
-    /// The root `package` is installed at, if any.
     #[must_use]
     pub fn get(self, package: LangPackage) -> Option<SourceRoot> {
         self.roots[package as usize]
     }
 
-    /// Whether `root` is the installed `package`.
     #[must_use]
     pub fn is(self, package: LangPackage, root: SourceRoot) -> bool {
         self.get(package) == Some(root)
     }
 
-    /// This table with `package` installed at `root`.
     #[must_use]
     pub fn with(mut self, package: LangPackage, root: SourceRoot) -> Self {
         self.roots[package as usize] = Some(root);
         self
     }
 
-    /// Which language package `root` is, if it is one: the inverse of
-    /// [`Self::get`].
     #[must_use]
     pub fn package_of(self, root: SourceRoot) -> Option<LangPackage> {
         LangPackage::ALL
@@ -444,7 +365,6 @@ mod tests {
         assert!(arg.namespace().is_empty());
         assert_eq!(arg.to_string(), "reflect.Arg");
 
-        // A keyword is a namespace like any other.
         let value = lang_item!(Reflect: enum.Value);
         assert_eq!(value.to_string(), "reflect.enum.Value");
         assert_eq!(value, lang_item!(Reflect: enum.Value));
@@ -465,12 +385,9 @@ mod tests {
             native_key_spelling("baml", "Add<root.time.Duration>"),
             "Add<baml.time.Duration>"
         );
-        // Only a path HEAD is `root`: an item or namespace of that name is
-        // left alone, and so is a bare `root`.
         assert_eq!(native_key_spelling("baml", "sub.root.Foo"), "sub.root.Foo");
         assert_eq!(native_key_spelling("baml", "rooted.Foo"), "rooted.Foo");
         assert_eq!(native_key_spelling("baml", "root"), "root");
-        // A string literal is not a path, whatever it says.
         assert_eq!(
             native_key_spelling("baml", r#"Tag<"root.x", root.Foo>"#),
             r#"Tag<"root.x", baml.Foo>"#

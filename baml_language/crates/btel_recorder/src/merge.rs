@@ -73,15 +73,12 @@ impl Totals {
     }
 }
 
-/// Sysop time per call path for one window. Rare next to completions, so a
-/// plain map; an overflowing total spills as its own entry.
 #[derive(Default)]
 pub(crate) struct PendingSysOps {
     paths: FxHashMap<u32, (u64, u64)>,
 }
 
 impl PendingSysOps {
-    /// Returns the encoded bytes this observation added.
     pub(crate) fn observe(
         &mut self,
         path: btel_types::CallPathId,
@@ -127,8 +124,6 @@ fn sysop_proto(path: u32, (sysops, ticks): (u64, u64)) -> proto::SysOpTime {
     }
 }
 
-/// One map per publisher window, independent of sink count. The recording
-/// publisher tracks encoded-size changes, including integer growth and overflow spills.
 #[derive(Default)]
 pub(crate) struct PendingAggregates {
     nodes: FxHashMap<CallPathNodeId, Totals>,

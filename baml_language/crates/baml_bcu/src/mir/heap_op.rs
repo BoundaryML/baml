@@ -19,21 +19,6 @@ use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-// ============================================================================
-// Single-source-of-truth declarative op table
-// ============================================================================
-//
-// BEFORE ADDING A NEW HEAP OP, CHECK `baml_builtins2/STDLIB_RUBRIC.md`:
-//
-//   1. Can it be pure BAML?                         -> Write pure BAML, not a HeapOp.
-//   2. Is it a pure 1-instruction scalar CPU op?    -> Add a MIR `UnaryOp` / `BinOp` instead.
-//   3. Is it OS/IO, libm/bigint math, a codec/parser, or a `reflect.*`/`trace.*`/`sap.*`
-//      subsystem op?                                -> Use `rust function` (BEP-092 / `//rust:allow_object_writes`).
-//   4. Is it a hot, infallible raw-layout op?       -> `InlineHeapOp` (`pure`/`alloc`/`in_place_mut`/`in_place_mut_alloc`).
-//   5. Does it need capabilities BEP-092 cannot express (generic `<T>`, arbitrary `Value`,
-//      GC write barriers, callback re-entry)?       -> `fallible` (`FallibleHeapOp`, capability boundary — NOT a speed win).
-//   6. Is it a core Tokio-free scheduler yield?     -> `suspend` (`SuspendHeapOp` + `//baml:trust_me_bro(suspend)`).
-
 /// The heap-op table, handed to `$callback` (an X-macro): this module builds
 /// the tier enums from it and `baml_cranelift` builds its lowering from it.
 ///
@@ -47,7 +32,6 @@ use borsh::{BorshDeserialize, BorshSerialize};
 #[macro_export]
 macro_rules! heap_op_table {
     ($callback:ident) => { $callback! {
-        /// Non-throwing, non-suspending heap operation permitted inside [`super::Rvalue::Heap`].
         InlineHeapOp {
             /// Read-only, zero-allocation, infallible heap operation.
             ///
@@ -205,17 +189,14 @@ macro_rules! define_heap_ops {
             }
 
             impl $tenum {
-                /// Every variant of this effect tier, in declaration order.
                 pub const ALL: &'static [Self] = &[$( Self::$variant, )*];
 
-                /// Canonical MIR text identifier (e.g. `"string_len"`).
                 pub const fn name(self) -> &'static str {
                     match self {
                         $( Self::$variant => stringify!($mir_name), )*
                     }
                 }
 
-                /// 1-to-1 inverse of [`Self::name`].
                 pub fn from_name(name: &str) -> Option<Self> {
                     Some(match name {
                         $( stringify!($mir_name) => Self::$variant, )*
@@ -223,14 +204,12 @@ macro_rules! define_heap_ops {
                     })
                 }
 
-                /// Declared type-parameter names (empty when non-generic).
                 pub const fn type_params(self) -> &'static [&'static str] {
                     match self {
                         $( Self::$variant => &[ $($( stringify!($tparam), )+)? ], )*
                     }
                 }
 
-                /// Declared value-parameter names (used for arity checks and diagnostics).
                 pub const fn params(self) -> &'static [&'static str] {
                     match self {
                         $( Self::$variant => &[ $( stringify!($param), )* ], )*
@@ -255,14 +234,12 @@ macro_rules! define_heap_ops {
         }
 
         impl $wrapper {
-            /// Canonical MIR text identifier (e.g. `"string_len"`).
             pub const fn name(self) -> &'static str {
                 match self {
                     $( Self::$tier(op) => op.name(), )*
                 }
             }
 
-            /// 1-to-1 inverse of [`Self::name`].
             pub fn from_name(name: &str) -> Option<Self> {
                 $( if let Some(op) = $tenum::from_name(name) {
                     return Some(Self::$tier(op));
@@ -270,14 +247,12 @@ macro_rules! define_heap_ops {
                 None
             }
 
-            /// Declared type-parameter names.
             pub const fn type_params(self) -> &'static [&'static str] {
                 match self {
                     $( Self::$tier(op) => op.type_params(), )*
                 }
             }
 
-            /// Declared value-parameter names.
             pub const fn params(self) -> &'static [&'static str] {
                 match self {
                     $( Self::$tier(op) => op.params(), )*
@@ -293,7 +268,6 @@ macro_rules! define_heap_ops {
                 }
             }
 
-            /// Iterate over every variant, tier by tier.
             pub fn all() -> impl Iterator<Item = Self> {
                 let mut all = Vec::new();
                 $( all.extend($tenum::ALL.iter().copied().map(Self::$tier)); )*
@@ -308,12 +282,10 @@ macro_rules! define_heap_ops {
 macro_rules! heap_op_arity_and_display {
     ($($ty:ident)*) => {$(
         impl $ty {
-            /// Required number of `<type_args>`.
             pub const fn type_arity(self) -> usize {
                 self.type_params().len()
             }
 
-            /// Required number of value `(args)`.
             pub const fn value_arity(self) -> usize {
                 self.params().len()
             }
@@ -330,12 +302,10 @@ macro_rules! heap_op_arity_and_display {
 heap_op_table!(define_heap_ops);
 
 impl InlineHeapOp {
-    /// True iff this op can allocate on the GC heap (and thus run `baml.Drop` hooks).
     pub const fn may_gc(self) -> bool {
         matches!(self, Self::Alloc(_) | Self::InPlaceMutAlloc(_))
     }
 
-    /// True iff this op mutates existing heap or scheduler state in place.
     pub const fn has_side_effects(self) -> bool {
         matches!(self, Self::InPlaceMut(_) | Self::InPlaceMutAlloc(_))
     }
@@ -348,34 +318,24 @@ impl InlineHeapOp {
 }
 
 impl CallHeapOp {
-    /// True iff this op may suspend/yield the current task on the scheduler.
     pub const fn may_suspend(self) -> bool {
         matches!(self, Self::Suspend(_))
     }
 }
 
-// ============================================================================
-// Shared Steensgaard escape-analysis effect descriptors
-// ============================================================================
-
-/// What a heap op's return value aliases in Steensgaard thread-locality analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeapEscapeReturn {
-    /// Returns a primitive/void value carrying no heap alias.
     Nothing,
-    /// Returns an element/entry from `args[0]`'s contents.
     Element,
     /// Returns a fresh container holding `args[0]`'s contents plus the contents
     /// of each extra container argument index listed here.
     Fresh(&'static [usize]),
 }
 
-/// Points-to / thread-locality effect of a modeled heap op (argument 0 is receiver).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeapEscapeEffect {
     /// Argument indices whose values are stored into `args[0]`'s contents.
     pub keeps: &'static [usize],
-    /// Aliasing relationship of the return value.
     pub returns: HeapEscapeReturn,
     /// Whether this op may invoke user `Hash`/`Equals` on keys (`args[1]`).
     pub compares_keys: bool,
@@ -403,28 +363,19 @@ impl HeapEscapeEffect {
         }
     }
 
-    /// Only reads its arguments.
     pub const READS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, false);
     /// Compares its arguments.
     pub const COMPARES: Self = Self {
         compares_args: true,
         ..Self::READS
     };
-    /// Returns a fresh container of the receiver's elements.
     pub const FRESH: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[]), false, false);
-    /// Returns a fresh container of the receiver's and `args[1]`'s elements.
     pub const CONCAT: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[1]), false, false);
-    /// Returns an element of the receiver.
     pub const ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, false, false);
-    /// Stores `args[1]` into the receiver.
     pub const STORES_ARG1: Self = Self::new(&[1], HeapEscapeReturn::Nothing, false, false);
-    /// Hands the receiver's elements to user code.
     pub const LEAKS_CONTENTS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, true);
-    /// Looks a key up.
     pub const KEY_LOOKUP: Self = Self::new(&[], HeapEscapeReturn::Nothing, true, false);
-    /// Returns the entry of a key.
     pub const KEY_ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, true, false);
-    /// Stores a key and a value, and returns an entry.
     pub const KEY_STORE: Self = Self::new(&[1, 2], HeapEscapeReturn::Element, true, false);
 }
 

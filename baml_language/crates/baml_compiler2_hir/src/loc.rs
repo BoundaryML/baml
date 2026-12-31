@@ -29,8 +29,6 @@ item_locs! {
     ImplLoc,
 }
 
-// ── Provenance ───────────────────────────────────────────────────────────────
-
 /// A reference to a possibly-external declaration, algebraic over PROVENANCE.
 ///
 /// Every entity kind that can arrive from outside the compiling database's
@@ -63,8 +61,6 @@ item_locs! {
 /// and dropping the other is a compile error, never a silent `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeclRef<L, E> {
-    /// Source available: type-checked by this database.
     Source(L),
-    /// Source unavailable: shape known only through a package interface.
     External(E),
 }

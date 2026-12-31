@@ -18,23 +18,18 @@
 **/.DS_Store
 **/.venv
 
-# Rust build output can be very large locally.
 **/target
-# Prebuilt native SDK binaries (100MB+ each); not used by any web build.
 **/*.node
 **/*.abi3.so
 
-# Entire trees the website build never reads (other products).
 /docs
 /examples
 
-# Local/editor state and secrets.
 **/.env
 **/.env.*
 !.env.example
 **/*.log
 **/tsconfig.tsbuildinfo
 
-# Tooling caches.
 **/.claude
 **/.codeboarding

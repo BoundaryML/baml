@@ -41,8 +41,6 @@ impl Visitor for Collect {
         self.0.push(Part::Token(field, token));
     }
     fn range(&mut self, field: &'static str, range: TokenRange) {
-        // Spelled out token by token, trivia included: the dump shows what
-        // the node covers.
         self.0
             .extend(range.iter().map(|token| Part::Token(field, token)));
     }

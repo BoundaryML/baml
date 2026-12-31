@@ -14,18 +14,14 @@ use std::{
     },
 };
 
-/// The stream a write targets.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputStream {
-    /// Standard output (`print`).
     Stdout = 1,
-    /// Standard error (`eprint`, `eprintln`, rendered uncaught exceptions).
     Stderr = 2,
 }
 
 impl OutputStream {
-    /// Decodes the C-ABI stream number (`1` stdout, `2` stderr).
     pub const fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             1 => Some(Self::Stdout),
@@ -59,7 +55,6 @@ fn write_diagnostic(line: &str) {
     write_line(OutputStream::Stderr, line.as_bytes());
 }
 
-/// Writes `bytes` to `stream`.
 pub fn write_bytes(stream: OutputStream, bytes: &[u8]) {
     if HAS_WRITER.load(Ordering::Acquire) {
         let writer = *WRITER
@@ -85,7 +80,6 @@ pub fn write_bytes(stream: OutputStream, bytes: &[u8]) {
     }
 }
 
-/// Writes `bytes` followed by a newline to `stream`.
 pub fn write_line(stream: OutputStream, bytes: &[u8]) {
     let mut line = Vec::with_capacity(bytes.len() + 1);
     line.extend_from_slice(bytes);

@@ -60,7 +60,6 @@ pub fn mangle_package_id(
     out
 }
 
-/// Escape a single identifier segment injectively into `[A-Za-z0-9_]`.
 fn escape_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -81,8 +80,6 @@ fn push_segment(out: &mut String, segment: &str) {
     let _ = write!(out, "_{}_{}", escaped.len(), escaped);
 }
 
-/// The kinds of mangled symbol: each a prefix, then the package id and the
-/// namespace, then a fixed number of trailing names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Symbol {
     RustFreeFn,
@@ -116,16 +113,10 @@ impl Symbol {
     }
 }
 
-/// Mangle a free `rust function` into a collision-free C/linker symbol name.
-///
-/// `pkg_id` identifies the defining package (e.g. `claimed.name`, or
-/// `name@version` when versioned).
 pub fn mangle_rust_free_fn<S: AsRef<str>>(pkg_id: &str, namespace: &[S], fn_name: &str) -> String {
     Symbol::RustFreeFn.mangle(pkg_id, namespace, &[fn_name])
 }
 
-/// Mangle an inherent `rust function` method on a class into a collision-free
-/// C/linker symbol name.
 pub fn mangle_rust_method<S: AsRef<str>>(
     pkg_id: &str,
     namespace: &[S],
@@ -201,7 +192,6 @@ mod tests {
         (unescape_segment(seg), tail)
     }
 
-    /// `(kind, pkg_id, namespace, trailing names)` of a mangled symbol.
     type Demangled = (Symbol, String, Vec<String>, Vec<String>);
 
     fn demangle(sym: &str) -> Demangled {
@@ -293,7 +283,6 @@ mod tests {
                 &["fs", "File"],
                 &["_read"],
             ),
-            // Leading digits, hyphens, versions, empty segments, unicode
             (
                 mangle_rust_free_fn("my-pkg@1.2.3", &["123", "_u_h_x00"], "f_1"),
                 Free,
@@ -308,7 +297,6 @@ mod tests {
                 &[""],
                 &["", "π"],
             ),
-            // Class & enum symbols: injective and disjoint from each other and from functions
             (
                 mangle_class_symbol("baml", &["errors"], "Io"),
                 Class,

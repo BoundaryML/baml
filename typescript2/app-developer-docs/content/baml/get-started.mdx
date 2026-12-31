@@ -28,11 +28,17 @@ curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s -- --yes
 . "$HOME/.baml/env"
 ```
 
-The installer adds BAML to your Bash or Zsh startup file. The second command makes `baml` available in the current terminal.
+The installer adds BAML to your Bash or Zsh startup file and bootstraps Canary. The second command makes `baml` available in the current terminal.
 
 ### Windows
 
-Run these commands in PowerShell:
+With WinGet:
+
+```powershell
+winget install --id BoundaryML.BAML
+```
+
+Or run the PowerShell installer:
 
 ```powershell
 $bamlInstaller = Invoke-RestMethod https://pkg.boundaryml.com/install.ps1
@@ -40,11 +46,11 @@ $bamlInstaller = Invoke-RestMethod https://pkg.boundaryml.com/install.ps1
 $env:Path = "$env:USERPROFILE\.baml\bin;$env:Path"
 ```
 
-The installer adds BAML to your user `PATH`. The last command makes it available in the current PowerShell session.
+The installer adds BAML to your user `PATH` and bootstraps Canary. The last command makes it available in the current PowerShell session.
 
 ### Arch Linux
 
-BAML is in the AUR. Install it with your AUR helper:
+BAML is in the AUR. Install the prebuilt binary package with your AUR helper:
 
 ```sh
 paru -S baml-bin
@@ -54,13 +60,15 @@ yay -S baml-bin
 
 ## Select Canary
 
-These guides use **Canary**. Select it and download the latest toolchain:
+These guides use **Canary**. Select it as your user default and download the latest toolchain:
 
 ```sh
-baml toolchain use canary
+baml toolchain use --global canary
 baml toolchain update
 baml --version
 ```
+
+`--global` saves the default selector in `$BAML_HOME/config.toml` so it works outside a project. Inside a BAML project, `baml toolchain use <selector>` pins `baml.toml` (or `baml.workspace.toml`) instead.
 
 ## Create a project
 
@@ -69,7 +77,7 @@ baml new my-project
 cd my-project
 ```
 
-This creates `baml.toml` and `baml_src/main.baml`. Replace the contents of `main.baml` with:
+This creates `baml.toml` and `baml_src/main.baml`. Replace the contents of `baml_src/main.baml` with:
 
 <BamlSnippet id="functions/return-number" />
 
@@ -96,13 +104,13 @@ For Cursor:
 baml ide install --cursor
 ```
 
-For another VS Code-compatible editor, save the extension locally:
+For another VS Code-compatible editor, extract the active toolchain's `baml-vscode.vsix` locally:
 
 ```sh
 baml ide install --output .
 ```
 
-In your editor's Extensions view, choose **Install from VSIX** and select the downloaded `.vsix` file.
+In your editor's Extensions view, choose **Install from VSIX** and select `baml-vscode.vsix`. For other editors with LSP support, configure `baml lsp` as the language server for `.baml` files.
 
 ## Set up a coding agent
 
@@ -112,17 +120,17 @@ If you use a coding agent, run this from the project root:
 baml skill add
 ```
 
-This installs the active toolchain's BAML skill for supported agents. Use `baml describe` to inspect available functions and types while you work.
+This installs the active toolchain's `baml-core` skill into `.agents/skills/baml-core/SKILL.md` and `.claude/skills/baml-core/SKILL.md`. Use `baml describe` to inspect project symbols, standard library APIs, and language keywords while you work.
 
 ## Update BAML
 
-To get the latest Canary toolchain:
+To advance your active Canary toolchain to the latest release:
 
 ```sh
 baml toolchain update
 ```
 
-To update the `baml` launcher itself, use `brew upgrade baml` for a Homebrew installation, `paru -Syu` or `yay -Syu` for an AUR installation, or `baml self update` for a script installation.
+To update the `baml` wrapper itself, use `brew upgrade baml` (Homebrew), `winget upgrade --id BoundaryML.BAML` (WinGet), `paru -Syu` or `yay -Syu` (AUR), or `baml self update` (install script).
 
 ## Next steps
 

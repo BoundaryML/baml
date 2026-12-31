@@ -1,8 +1,3 @@
-//! Static metadata serialization (`StaticProgramMetadata` -> Borsh `.rodata`),
-//! writable `.bss` runtime pointer tables (`StaticRuntimeTables`), inline
-//! `SmallStringObject` literals, export tables with startup type-pointer
-//! patches, `baml pack` dispatch tables, unwind tables, and GC stack maps.
-
 use std::mem::{offset_of, size_of};
 
 use baml_bcu::{FuncId, LocalTypeDecl};
@@ -43,7 +38,6 @@ pub(crate) type StaticMetadataPlan =
 
 type EmitResult<T> = Result<T, CompileError>;
 
-/// Collected per-function GC stack-map sites ready for encoding into `baml_stack_maps`.
 #[derive(Debug, Clone)]
 pub(crate) struct FuncStackMaps {
     pub func_id: CraneliftFuncId,
@@ -51,7 +45,6 @@ pub(crate) struct FuncStackMaps {
     pub sites: Vec<(u32, Vec<u32>)>,
 }
 
-/// Collected per-function `MachSrcLoc` ranges + MIR source-location table.
 #[derive(Debug, Clone)]
 pub(crate) struct FuncDebugInfo {
     /// Sorted `(start_off, end_off, source_loc_idx)` ranges relative to function start.
@@ -59,8 +52,6 @@ pub(crate) struct FuncDebugInfo {
     pub source_locs: Vec<crate::lower::MirSourceLoc>,
 }
 
-/// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
-/// a `[$T]`.
 macro_rules! at {
     ($T:ty, $f:ident) => {
         offset_of!($T, $f)
@@ -70,7 +61,6 @@ macro_rules! at {
     };
 }
 
-/// `(ptr, count)` field offsets in [`StaticRuntimeTables`].
 const fn runtime_table_fields(t: RuntimeTable) -> (usize, usize) {
     type T = StaticRuntimeTables;
     match t {
@@ -88,7 +78,6 @@ fn type_idx(reach: &ReachableSet, key: &TypeKey) -> u32 {
     u32::try_from(reach.static_types.index(key)).expect("type index fits u32")
 }
 
-/// Helper for assembling fixed-layout C-ABI structs with relocations.
 struct StructWriter {
     buf: Vec<u8>,
     data_relocs: Vec<(u32, DataId, i64)>,
@@ -104,7 +93,6 @@ impl StructWriter {
         }
     }
 
-    /// A zeroed `[T; n]`.
     fn array<T>(n: usize) -> Self {
         Self::new(n * size_of::<T>())
     }
@@ -159,7 +147,6 @@ impl StructWriter {
     }
 }
 
-/// Interning helper for raw read-only UTF-8 byte slices in `.rodata`.
 struct RawBytesPool {
     cache: FxHashMap<Vec<u8>, DataId>,
     next_id: usize,
@@ -173,7 +160,6 @@ impl RawBytesPool {
         }
     }
 
-    /// Defines (or reuses) a raw read-only byte slice in `.rodata`, returning `None` if empty.
     fn intern<M: Module>(&mut self, module: &mut M, bytes: &[u8]) -> EmitResult<Option<DataId>> {
         if bytes.is_empty() {
             return Ok(None);
@@ -205,7 +191,6 @@ impl RawBytesPool {
     }
 }
 
-/// One startup patch record for an `ExportTable` `*const TypeObject` slot.
 struct PendingExportPatch {
     target_data: DataId,
     target_offset: i64,
@@ -222,10 +207,6 @@ impl PendingExportPatch {
     }
 }
 
-/// Emits all static `.rodata`, `.data`, and `.bss` descriptors (inline
-/// `SmallStringObject`s, raw byte blobs, Borsh `StaticProgramMetadata`,
-/// `__baml_static_fn_ptrs`, writable `.bss` runtime pointer tables,
-/// `StaticRuntimeTables`, export tables, pack dispatch, global count, unwind table).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_all_rodata<M: Module>(
     module: &mut M,
@@ -283,8 +264,6 @@ fn emit_abi_guard_ref<M: Module>(module: &mut M) -> EmitResult<()> {
     w.define(module, anchor, 8)
 }
 
-/// Emits static 32-byte `SmallStringObject` literals directly in `.rodata` for
-/// every string in `reach.strings` with `s.len() <= SmallStringObject::MAX_LEN`.
 fn emit_small_strings<M: Module>(
     module: &mut M,
     reach: &ReachableSet,
@@ -309,7 +288,6 @@ fn emit_small_strings<M: Module>(
     Ok(())
 }
 
-/// Defines `did` as the byte-aligned `bytes`.
 fn define_bytes<M: Module>(module: &mut M, did: DataId, bytes: Box<[u8]>) -> EmitResult<()> {
     let mut desc = DataDescription::new();
     desc.define(bytes);
@@ -317,7 +295,6 @@ fn define_bytes<M: Module>(module: &mut M, did: DataId, bytes: Box<[u8]>) -> Emi
     Ok(module.define_data(did, &desc)?)
 }
 
-/// Defines `did` as `size` 8-byte-aligned zero bytes.
 fn define_zeroed<M: Module>(module: &mut M, did: DataId, size: usize) -> EmitResult<()> {
     let mut desc = DataDescription::new();
     desc.define_zeroinit(size);
@@ -325,8 +302,6 @@ fn define_zeroed<M: Module>(module: &mut M, did: DataId, size: usize) -> EmitRes
     Ok(module.define_data(did, &desc)?)
 }
 
-/// Emits raw read-only byte blobs for `reach.raw_bytes` (runtime panic messages
-/// and `Rvalue::Uint8Array` literals).
 fn emit_raw_byte_blobs<M: Module>(
     module: &mut M,
     reach: &ReachableSet,
@@ -338,7 +313,6 @@ fn emit_raw_byte_blobs<M: Module>(
     Ok(())
 }
 
-/// Emits `__baml_static_meta` containing the Borsh-encoded [`StaticProgramMetadata`].
 fn emit_static_metadata_blob<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
@@ -351,7 +325,6 @@ fn emit_static_metadata_blob<M: Module>(
     )
 }
 
-/// Emits `__baml_static_fn_ptrs` (relocated compiled function pointer table).
 fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
     let Some(did) = symbols.static_fn_ptrs_data else {
         return Ok(());
@@ -364,9 +337,6 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
     w.define(module, did, 8)
 }
 
-/// Emits `__baml_fn_symtab` (`[CompiledFnSymbol; N]`) and one packed UTF-8 name
-/// blob `__baml_fn_symtab_names` for lock-free, async-signal-safe crash backtrace
-/// symbolication and cross-platform live `StackTrace` capture.
 fn emit_fn_symtab<M: Module>(
     module: &mut M,
     program: &LinkedMirProgram,
@@ -497,8 +467,6 @@ fn emit_fn_debug_info<M: Module>(
     Ok(module.define_data(debug_did, &desc)?)
 }
 
-/// Zero-initializes all writable `.bss` pointer tables populated at startup by
-/// `baml_rt_init_static_metadata`.
 fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
     for t in RuntimeTable::ALL {
         if let Some(did) = symbols.table(t) {
@@ -506,8 +474,6 @@ fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols)
         }
     }
 
-    // Exported writable `.bss` `*const ClassObject` / `*const EnumObject` descriptor
-    // slots referenced directly by BEP-092 Rust crates via `extern "C" { static ... }`.
     for &did in symbols
         .class_symbol_data
         .iter()
@@ -516,7 +482,6 @@ fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols)
         define_zeroed(module, did, 8)?;
     }
 
-    // Read-only relocated slot pointer arrays consumed by `materialize_static_metadata`.
     for (slots_did, sym_dids) in [
         (symbols.class_symbol_slots_data, &symbols.class_symbol_data),
         (symbols.enum_symbol_slots_data, &symbols.enum_symbol_data),
@@ -532,8 +497,6 @@ fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols)
     Ok(())
 }
 
-/// Emits `__baml_export_type_patches` (if non-empty) and `__baml_static_tables`
-/// (`StaticRuntimeTables`).
 fn emit_static_runtime_tables<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
@@ -582,9 +545,6 @@ fn emit_static_runtime_tables<M: Module>(
     )
 }
 
-/// Emits `baml_export_table` (`ExportTable`, plus writable `.data` arrays for
-/// `ExportedFunc[]`, `ExportedParam[]`, `ExportedType[]`, `ExportedGlobal[]`
-/// whose `*const TypeObject` slots are patched at startup via [`ExportTypePatch`]).
 fn emit_export_table<M: Module>(
     module: &mut M,
     raw_bytes: &mut RawBytesPool,
@@ -601,7 +561,6 @@ fn emit_export_table<M: Module>(
     table.write_u32(at!(ExportTable, version), EXPORT_TABLE_VERSION);
     let mut patches: Vec<PendingExportPatch> = Vec::new();
 
-    // 1. Exported functions, in `roots.funcs` order.
     let exported_funcs: Vec<_> = roots
         .funcs
         .iter()
@@ -692,7 +651,6 @@ fn emit_export_table<M: Module>(
         table.write_usize(at!(ExportTable, func_count), exported_funcs.len());
     }
 
-    // 2. Exported types.
     let exported_types: Vec<(String, u32)> = roots
         .types
         .iter()
@@ -727,7 +685,6 @@ fn emit_export_table<M: Module>(
         table.write_usize(at!(ExportTable, type_count), exported_types.len());
     }
 
-    // 3. Exported globals.
     if !roots.globals.is_empty() {
         let globals_did =
             module.declare_data("__baml_export_globals", Linkage::Local, true, false)?;
@@ -758,7 +715,6 @@ fn emit_export_table<M: Module>(
     Ok((exported_funcs, patches))
 }
 
-/// Emits `baml_pack_dispatch` (`PackDispatch` + `PackTarget[]`).
 fn emit_pack_dispatch<M: Module>(
     module: &mut M,
     raw_bytes: &mut RawBytesPool,
@@ -771,7 +727,6 @@ fn emit_pack_dispatch<M: Module>(
     type D = PackDispatch;
     type T = PackTarget;
     let root_pkg_name = program.package(program.root_package).display_name.as_str();
-    // The export-table index of the packed root `func`.
     let export_index = |func: FuncId, target: &str| {
         exported_funcs
             .iter()
@@ -783,7 +738,6 @@ fn emit_pack_dispatch<M: Module>(
                 ))
             })
     };
-    // `(mode, program name, (subcommand, export index) per target)`.
     let (mode, program_name, targets): (u32, &str, Vec<(&str, usize)>) = match pack {
         None => (PACK_MODE_LIBRARY, root_pkg_name, Vec::new()),
         Some(PackMode::Single { func, display_name }) => (
@@ -840,7 +794,6 @@ fn emit_pack_dispatch<M: Module>(
     )
 }
 
-/// Emits `baml_global_count` (`usize` = `program.globals.len()`).
 fn emit_global_count<M: Module>(
     module: &mut M,
     program: &LinkedMirProgram,
@@ -855,7 +808,6 @@ fn emit_global_count<M: Module>(
     )
 }
 
-/// Emits `baml_unwind_table`, an empty `UnwindTable`.
 fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
     StructWriter::array::<UnwindTable>(1).define(
         module,
@@ -872,7 +824,6 @@ pub(crate) fn emit_stack_maps<M: Module>(
     symbols: &CompiledSymbols,
     func_maps: &[FuncStackMaps],
 ) -> EmitResult<()> {
-    /// One `u64` word of `baml_stack_maps`.
     enum Word {
         Val(usize),
         Func(CraneliftFuncId),

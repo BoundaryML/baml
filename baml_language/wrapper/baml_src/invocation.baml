@@ -175,7 +175,6 @@ class WrapperInvocation {
         } else {
             Selection.new(selected, path).ensure_installed(telemetry = self.telemetry);
         }
-        // Reapply the selection to the latest validated document after downloads.
         let updated = selection_document(path, read_text(path), selected, global);
         write_atomic(path, updated);
         baml.io.eprintln(
@@ -205,7 +204,6 @@ class WrapperInvocation {
     }
 
     function status(self, install_missing: bool, format: OutputFormat) -> null {
-        // Plain status attempts preparation once; --install makes it required.
         if (!install_missing) {
             let active = self.selection();
             if (!is_path(active.selector.to_string())) {
@@ -313,7 +311,6 @@ class WrapperInvocation {
         }
     }
 
-    // Hands the invocation to the selected toolchain's CLI, tokens untouched.
     function launch(self, forwarded: string[]) -> never {
         let active = self.selection();
         let binary = active.ensure_installed(telemetry = self.telemetry);
@@ -339,10 +336,6 @@ class WrapperInvocation {
         baml.sys.exit(result.exit_code)
     }
 
-    // Reads the command line and where it runs: the working directory,
-    // and the project `--project-dir` names or the working directory
-    // when it names none. A request for help is returned, not thrown,
-    // since it is an ordinary outcome of parsing.
     function parse(raw: string[]) -> WrapperInvocation | root.clap.Error {
         let matches = WrapperCli.command().try_get_matches_from(raw) catch (error) {
             root.clap.Error => {
@@ -375,9 +368,6 @@ class WrapperInvocation {
     }
 }
 
-// What `baml toolchain list` reports: selectors, the versions recorded
-// for each channel, and what is installed. None of it is checked
-// against the release server.
 class ToolchainInventory {
     schema_version: int,
     default_selector: string,
@@ -392,7 +382,6 @@ class ToolchainInventory {
             null => null,
             let table: baml.toml.Table => string_at(table, "selector", config_path()),
         };
-        // A blank selector is no selector, as when the toolchain is selected.
         let configured = (defaults ?? "").trim();
         ToolchainInventory {
             schema_version: 1,

@@ -21,7 +21,6 @@ use crate::{
     util::BitSet,
 };
 
-/// Verified slot assignment for a local at a safepoint.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VerifiedSite<'a> {
     pub(crate) block: usize,
@@ -30,7 +29,6 @@ pub(crate) struct VerifiedSite<'a> {
     pub(crate) frame_size: u32,
 }
 
-/// Runs compile-time GC-root verification on all safepoints of `f`.
 pub(crate) fn verify_function(
     f: &Function,
     sites: &[VerifiedSite<'_>],
@@ -53,7 +51,6 @@ pub(crate) fn verify_function(
             continue;
         }
 
-        // 1. Check frame size & reference map geometry if a site entry was emitted.
         if let Some(entry) = s.entry {
             let align = u32::try_from(FRAME_ALIGN).expect("FRAME_ALIGN fits in u32");
             if entry.frame_size < align
@@ -75,7 +72,6 @@ pub(crate) fn verify_function(
                 ));
             }
 
-            // Check alignment, bounds, and pairwise non-overlap of ref slots.
             let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(entry.refs.len());
             for r in &entry.refs {
                 let (align, size, min_off) = match r.kind {
@@ -116,7 +112,6 @@ pub(crate) fn verify_function(
             }
         }
 
-        // 2. Check every local live across the safepoint.
         for local_idx in s.live_after.iter() {
             let decl = &f.locals[local_idx];
             match decl.class {

@@ -1,13 +1,9 @@
-//! Statement and block compaction only the post-link optimizer runs. The
-//! cleanup it shares with the compiler is [`baml_bcu::mir::passes::cleanup`].
-
 use baml_bcu::mir::{
     BlockId, MirFunctionBody, StatementKind, Terminator, passes::cleanup::eliminate_dead_blocks,
 };
 
 use super::predecessors;
 
-/// Remove explicit [`StatementKind::Nop`] statements.
 pub(crate) fn strip_nops(body: &mut MirFunctionBody) {
     for block in &mut body.blocks {
         block
@@ -16,10 +12,6 @@ pub(crate) fn strip_nops(body: &mut MirFunctionBody) {
     }
 }
 
-/// Merge full linear `A -> B -> C -> ...` goto chains in a single O(B + S)
-/// pass whenever each successor has sole predecessor in the chain, is neither
-/// `entry` nor a handler landing block, and carries identical metadata
-/// (`inline`, `unwind`, `handling`, `shielded`).
 pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
     let preds = predecessors(body);
     let n = body.blocks.len();

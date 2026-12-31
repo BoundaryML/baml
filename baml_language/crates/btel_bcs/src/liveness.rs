@@ -246,7 +246,6 @@ impl Heartbeat {
                 self.mark_control_success();
             }
             let mut state = self.0.state.lock().unwrap();
-            // A failed advisory POST does not reset liveness, but must not spin.
             state.next_attempt =
                 Instant::now() + Duration::from_millis(state.policy.map_or(1, |p| p.interval_ms));
         }
@@ -289,7 +288,6 @@ pub(crate) async fn post(
         }
         received += chunk.len();
     }
-    // The minimal contract has no response payload or upload acknowledgement.
     Ok(())
 }
 
@@ -375,7 +373,6 @@ mod tests {
         heartbeat.configure(Some(policy())).unwrap();
         let first_deadline = heartbeat.deadline().unwrap();
         tokio::time::advance(Duration::from_millis(500)).await;
-        // Failed prepare and direct PUT never call mark_control_success.
         heartbeat.decorate_prepare(&request()).unwrap();
         heartbeat.observe_error(HeartbeatError::Http);
         assert_eq!(heartbeat.deadline(), Some(first_deadline));

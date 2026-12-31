@@ -24,7 +24,6 @@ class BedrockClient {
     /// per-region, so there is no id that is right everywhere.
     model: string,
 
-    // --- credentials and endpoint ------------------------------------------
     /// Explicit region. `null` resolves `AWS_REGION`, then
     /// `AWS_DEFAULT_REGION`, then the active profile's `region`; if none of
     /// those produce one, the request fails with a message naming all of them
@@ -56,14 +55,12 @@ class BedrockClient {
     /// still points the client somewhere else.
     endpoint_url: ai.Credential?,
 
-    // --- inference parameters (Converse `inferenceConfig`) ------------------
     /// Maximum tokens to generate. Wire type is a 32-bit int.
     max_tokens: int?,
     temperature: float?,
     top_p: float?,
     stop_sequences: string[]?,
 
-    // --- tools --------------------------------------------------------------
     /// `toolConfig.toolChoice`: `"auto"`, `"any"` (alias `"required"`), or a
     /// tool name to force. `null` omits the field, which is the API default
     /// and the only shape every Bedrock model family accepts.
@@ -74,7 +71,6 @@ class BedrockClient {
     /// the result text, which carries the tool's error message.
     tool_choice: string?,
 
-    // --- prompt caching -----------------------------------------------------
     /// Append a `cachePoint` after the system content, making the system
     /// prompt reusable across calls. A checkpoint anywhere else is written in
     /// the prompt, as `${cache()}`.
@@ -83,7 +79,6 @@ class BedrockClient {
     /// reusable across calls.
     cache_tools: bool,
 
-    // --- passthrough (PLAN P0.3) --------------------------------------------
     /// `additionalModelRequestFields`: model-specific parameters Converse has
     /// no first-class field for, e.g. `{"top_k": 50}` or
     /// `{"reasoning_config": {"type": "enabled", "budget_tokens": 1024}}`.

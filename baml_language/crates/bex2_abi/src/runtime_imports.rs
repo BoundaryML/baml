@@ -17,23 +17,16 @@
 /// to two `i64`s. Wasm32 lowers `Ptr` and `Usize` to `i32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AbiType {
-    /// Data or function pointer (`*mut OSWorker`, `*mut Value`, `*const u8`, ...).
     Ptr,
-    /// Pointer-sized integer (`usize`).
     Usize,
-    /// 64-bit integer.
     I64,
-    /// 32-bit integer.
     I32,
-    /// 8-bit integer (`bool`, `u8` tag, or resumable step status).
     I8,
-    /// 64-bit float.
     F64,
     /// Boxed BAML `Value` passed by value as `(header: u64, payload: u64)`.
     Value,
 }
 
-/// How compiled code calls a runtime helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RtKind {
     /// May allocate, GC, or call back into BAML (native wraps in an anchor stub).
@@ -49,13 +42,9 @@ pub enum RtKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RtRet {
     Void,
-    /// Returns an `i64` (or pointer-sized integer).
     Int,
-    /// Returns a `bool` (`i8`).
     Bool,
-    /// Returns a `0`/`1` word.
     WordBool,
-    /// Returns an `f64`.
     Float,
     /// Returns a `(header, payload)` `Value` pair (naked scheduler stubs).
     Pair,
@@ -67,7 +56,6 @@ pub enum RtRet {
     Prepared,
 }
 
-/// Effects of calling a runtime import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Effects(u8);
 
@@ -104,18 +92,13 @@ impl Effects {
     }
 }
 
-/// When a backend declares a runtime import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Availability {
-    /// Declared for every compiled module.
     Always,
-    /// Declared only when `ReachableSet::needs_native_async` is true.
     NativeAsync,
-    /// Native packed-executable `main` driver (`baml_rt_main`); native only.
     PackMain,
 }
 
-/// Complete descriptor for one `baml_rt_*` runtime helper.
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeImport {
     pub id: RtImport,
@@ -155,16 +138,10 @@ pub const RESUMABLE: Effects = GC_THROW.with(Effects::CALLS_BAML);
 pub const ENTRY: Effects = RESUMABLE.with(Effects::SUSPENDS);
 pub const NONE: Effects = Effects::NONE;
 
-/// Invokes `$mac!` with the complete runtime import table in declaration order.
-///
-/// Used both internally to generate [`RtImport`] / [`RUNTIME_IMPORTS`] and by
-/// `baml_cranelift::symbols` to generate its typed `RuntimeFuncs` struct without
-/// duplicating the 127-row table.
 #[macro_export]
 macro_rules! with_runtime_imports {
     ($mac:ident) => {
         $mac! {
-            // Scheduler suspension stubs (naked on native, stackless park on wasm).
             YieldTask / yield_task : Naked "baml_rt_yield" () -> () [Void], SUSPEND, Always;
             AwaitSlow / await_slow : Naked "baml_rt_await_slow" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             AwaitAny / await_any : Naked "baml_rt_await_any" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
@@ -361,7 +338,6 @@ macro_rules! define_runtime_imports {
             $( $variant, )*
         }
 
-        /// Every runtime import in canonical declaration order.
         pub const RUNTIME_IMPORTS: &[RuntimeImport] = &[
             $(
                 RuntimeImport {
@@ -378,7 +354,6 @@ macro_rules! define_runtime_imports {
             )*
         ];
 
-        /// Snake-case aliases matching the `[lowering]` names in `baml_bcu::heap_op_table!`.
         #[allow(non_upper_case_globals)]
         pub mod rt_field {
             use super::RtImport;

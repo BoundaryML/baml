@@ -22,7 +22,6 @@ type RefusedError struct{ Message string }
 
 func (e *RefusedError) Error() string { return "BAML library refused the call: " + e.Message }
 
-// statusError turns a finished call that did not return into a Go error.
 func (p *Program) statusError(ctx context.Context, status uint32, data []byte) error {
 	return p.statusErrorAt(ctx, status, data, nil)
 }
@@ -37,9 +36,6 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		if status == StatusPanicked {
 			kind = "panic"
 		}
-		// Generic: classes as map[string]any and enums as their variant
-		// name, as the other back end gives them, whatever the package
-		// generated for those types.
 		r := Reader{B: data, prog: p, generic: true, declared: throws}
 		className, message, value := r.thrown(kind)
 		valueEnd := r.P
@@ -66,8 +62,6 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 	case StatusExited:
 		r := Reader{B: data}
 		code := r.I64()
-		// Like the bridge: the process exits with the code BAML passed to
-		// baml.sys.exit (an out-of-range code becomes 1).
 		if code < math.MinInt32 || code > math.MaxInt32 {
 			code = 1
 		}
@@ -91,10 +85,6 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		return context.DeadlineExceeded
 	case StatusRefused:
 		message := string(data)
-		// Bad arguments: the other back end reports them as a BAML
-		// InvalidArgument error, so this one does too. Other refusals (too
-		// many calls in flight, a platform that cannot switch tasks, a result
-		// that cannot be copied) stay a RefusedError.
 		if strings.HasPrefix(message, "argument") && p.m.NewError != nil {
 			return p.m.NewError("error", "baml.errors.TypeMismatch", message, map[string]any{"message": message}, nil, nil)
 		}
@@ -104,10 +94,6 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 	}
 }
 
-// thrown reads a thrown or panic value: its class name (qualified like the
-// other back end: the program's own types carry the `user.` package; a value
-// that is not a class instance is `baml.error` or `baml.panic`), its message
-// field when it has one, and the value.
 func (r *Reader) thrown(kind string) (string, string, any) {
 	if r.P >= len(r.B) {
 		r.short()
@@ -129,8 +115,6 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 		className = r.prog.qualify(r.String())
 		r.P = save
 	case TagMember:
-		// Under a declared union throws type the member is named: an
-		// instance of a class member is that class.
 		if member := r.declaredMember(); member != nil && member.Kind == "class" && member.ID != nil &&
 			r.prog != nil && int(*member.ID) < len(r.prog.lib.desc.Types) {
 			className = r.prog.qualify(r.prog.lib.desc.Types[*member.ID].QualifiedName)
@@ -140,9 +124,6 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 	message := ""
 	switch v := value.(type) {
 	case string:
-		// A runtime panic (division by zero, index out of bounds) is a
-		// string; keep its text, which the other back end gets from a class.
-		// A thrown string has no message, as with the other back end.
 		if tag == TagString && kind == "panic" {
 			message = v
 		}
@@ -299,7 +280,7 @@ func (r *Reader) Any(depth int) any {
 		}
 		return t.Variants[idx]
 	case TagForeignClass:
-		_ = r.String() // class name; the value carries only the fields
+		_ = r.String()
 		n := r.Len()
 		out := make(map[string]any, n)
 		for i := 0; i < n; i++ {
@@ -455,7 +436,6 @@ func (r *Reader) instance(id uint32, args []*TypeNode, depth int) any {
 	}
 	t := &r.prog.lib.desc.Types[id]
 	if t.Kind == "opaque" {
-		// An instance of an opaque class is its handle.
 		return r.Handle()
 	}
 	out := make(map[string]any, len(t.Fields))
@@ -554,21 +534,14 @@ func (r *Reader) AnyAt(n *TypeNode, depth int) any {
 	return r.Any(depth)
 }
 
-// Dynamic reads the value at a description-driven site (a `json` value):
-// the typed form of the type the library describes there.
 func (r *Reader) Dynamic(siteIndex int, depth int) any {
 	return r.Node(r.prog.sites[siteIndex].node, depth)
 }
 
-// AnySite reads a self-describing value (a host call's argument, a function
-// value's result) at a description-driven site (a `json` value): the type the
-// library describes there tells its union positions, where the value can be
-// in the member form (tag 16).
 func (r *Reader) AnySite(siteIndex int, depth int) any {
 	return r.AnyAt(r.prog.sites[siteIndex].node, depth)
 }
 
-// Node reads a value in the typed form of type n.
 func (r *Reader) Node(n *TypeNode, depth int) any {
 	if !r.Enter(depth) || n == nil {
 		return nil
@@ -592,7 +565,6 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 		return nil
 	case "literal":
 		if n.Bigint {
-			// Typed bytes of a bigint (format 4).
 			return r.Bigint()
 		}
 		var v any
@@ -674,7 +646,6 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 			return nil
 		}
 		return r.Node(n.Members[i], depth+1)
-	// erased: library to host, the self-describing form (README).
 	case "unknown", "interface", "erased":
 		return r.Any(depth)
 	case "host_value":
@@ -692,9 +663,6 @@ type visitKey struct {
 	ptr uintptr
 }
 
-// Any writes v in the self-describing form. It knows Go's own values (nil,
-// bool, integers, floats, string, []byte, *big.Int, slices, maps, pointers)
-// and the generated types the program registered with RegisterEncoder.
 func (w *Writer) Any(p *Program, v any, depth int) {
 	w.anyWrite(p, v, nil, depth)
 }
@@ -801,7 +769,7 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys) // a stable order: Go maps iterate randomly
+		sort.Strings(keys)
 		w.Len(len(keys))
 		for _, k := range keys {
 			if w.err != nil {
@@ -822,9 +790,6 @@ func (w *Writer) anyWrite(p *Program, v any, active map[visitKey]bool, depth int
 	}
 }
 
-// JSON writes v, a value at a `json` site, in the self-describing form,
-// preserving nil collections as JSON null, rejecting non-finite floats with
-// today's Go back end's message (`baml_go.JSON`), and rejecting cycles.
 func (w *Writer) JSON(p *Program, v any, depth int) {
 	w.writeJSON(p, reflect.ValueOf(v), nil, "$", depth)
 }
@@ -1113,9 +1078,6 @@ func (w *Writer) anyReflect(p *Program, v reflect.Value, active map[visitKey]boo
 	}
 }
 
-// RegisterEncoder tells the program how to write a generated Go type in the
-// self-describing form (for a value of that type inside `unknown` or a
-// union). Called from generated init code.
 func (p *Program) RegisterEncoder(sample any, encode func(*Writer, any, int)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

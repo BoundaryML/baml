@@ -13,13 +13,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 
 export const BCS_COOKIE = "bcs_session";
-/** How long a membership check lasts: the cookie, and CLI tokens made from it, expire after it. */
 const ACCESS_SECONDS = 14 * 24 * 60 * 60;
-/** What a signed value is for: the browser's cookie, or the `bep bcs` CLI's bearer token. */
 type Use = "session" | "cli";
 const TOKEN_PREFIX = "bcs_";
 
-/** The GitHub organization whose members may read BCS proposals. */
 export const BCS_ORG = "BoundaryML";
 
 /**
@@ -29,7 +26,6 @@ export const BCS_ORG = "BoundaryML";
  */
 export type BcsViewer = { githubId: string; login: string; via: "org"; checkedAt: number };
 
-/** When access granted by `viewer`'s membership check ends, in Unix seconds. */
 export function accessEndsAt(viewer: BcsViewer): number {
   return viewer.checkedAt + ACCESS_SECONDS;
 }
@@ -66,7 +62,6 @@ function secret(): string | null {
   return value && value.length >= 32 ? value : null;
 }
 
-/** Whether this deployment can sign BCS sessions at all, so a sign-in can work. */
 export function bcsSessionConfigured(): boolean {
   return secret() !== null;
 }
@@ -75,7 +70,6 @@ function mac(payload: string, key: string): string {
   return createHmac("sha256", key).update(payload).digest("base64url");
 }
 
-/** Signs `viewer` for `use`, expiring with its membership check rather than from now. */
 function sign(viewer: BcsViewer, use: Use): string | null {
   const key = secret();
   if (!key) return null;
@@ -85,7 +79,6 @@ function sign(viewer: BcsViewer, use: Use): string | null {
   return `${payload}.${mac(payload, key)}`;
 }
 
-/** The cookie's value for `viewer`, or null when BCS proposals are not configured. */
 export function signSession(viewer: BcsViewer): string | null {
   return sign(viewer, "session");
 }
@@ -99,12 +92,10 @@ export function signCliToken(viewer: BcsViewer): string | null {
   return signed && `${TOKEN_PREFIX}${signed}`;
 }
 
-/** The viewer a cookie names, when it is ours and has not expired. */
 export function verifySession(token: string | undefined): BcsViewer | null {
   return verify(token, "session");
 }
 
-/** The member a request's `Authorization: Bearer bcs_...` names, when the token is ours. */
 export function verifyCliRequest(headers: Headers): BcsViewer | null {
   const bearer = headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   if (!bearer?.startsWith(TOKEN_PREFIX)) return null;
@@ -131,7 +122,6 @@ function verify(token: string | undefined, use: Use): BcsViewer | null {
       via: "org",
       checkedAt: claims.checkedAt,
     };
-    // Expired, or signed to outlast its membership check.
     if (typeof claims.exp !== "number" || claims.exp < now) return null;
     if (accessEndsAt(viewer) < now || claims.exp > accessEndsAt(viewer)) return null;
     return viewer;

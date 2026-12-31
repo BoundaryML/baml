@@ -1,7 +1,3 @@
-//! A declared function's run-time signature: the metadata stamped onto its
-//! compiled function object, built into `baml_bcu::mir::RuntimeSignature`
-//! during package lowering.
-
 use baml_base::Name;
 use baml_compiler2_hir::{
     item_data::{function_data, interface_data},
@@ -11,10 +7,6 @@ use baml_type::ParamTy;
 
 use crate::{BcuLookup, ModuleInterner, RuntimeLowering, RuntimeSignature};
 
-/// The value slots `func` reads, one per declared parameter (`self`
-/// included), a defaulted one named: what a direct call's value arguments
-/// are laid out as, and what a call through a value or an interface is
-/// reconciled with at run time. The one definition of a function's layout.
 pub fn function_layout<'db>(
     db: &'db dyn crate::Db,
     func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
@@ -69,8 +61,6 @@ pub(crate) fn direct_call_operands<'db>(
     }
 }
 
-/// The method `method` of the interface `iface` declares: what a
-/// `virtual_call` on it was checked against.
 pub(crate) fn interface_method<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     iface: &crate::TyTemplateInterface,
@@ -227,8 +217,6 @@ pub(crate) fn build_runtime_signature<'db>(
             .map(|param| param.has_default)
             .collect(),
         return_type: to_template(&return_type, interner),
-        // TIR's inferred transitive throw set — richer than the declared
-        // clause (a declared clause is a firewall the inference respects).
         throws_type: compute_throws_type(db, func_loc, cache, frame, interner),
         docstring: func.docstring.clone(),
         display_type_params,
@@ -239,8 +227,6 @@ pub(crate) fn build_runtime_signature<'db>(
     }
 }
 
-/// The function's throws type at the runtime boundary: the types its
-/// declared or inferred `throws` clause names, in the runtime's shape.
 fn compute_throws_type<'db>(
     db: &'db dyn crate::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -249,7 +235,6 @@ fn compute_throws_type<'db>(
     interner: &mut ModuleInterner<'db>,
 ) -> crate::TyTemplate {
     let facts = baml_compiler2_hir_ty::package_interface::runtime_throw_facts(db, func_loc);
-    // An empty throw set is `never` — the empty error set — not an absent one.
     if facts.is_empty() {
         return crate::TyTemplate::Never;
     }

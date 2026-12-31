@@ -26,7 +26,6 @@ use crate::{
     util::to_u32,
 };
 
-/// A relocation inside a static data segment.
 #[derive(Clone, Debug)]
 pub enum DataReloc {
     /// Patch a 4-byte little-endian `u32` at `at` with `addr(target) + addend`.
@@ -49,7 +48,6 @@ pub enum DataReloc {
     SiteCount { at: u32 },
 }
 
-/// An exported data symbol defined inside a `DataSegment`.
 #[derive(Clone, Debug)]
 pub struct ExportedDataSym {
     pub name: String,
@@ -58,7 +56,6 @@ pub struct ExportedDataSym {
     pub no_strip: bool,
 }
 
-/// One static data segment owned by the module.
 #[derive(Clone, Debug)]
 pub(crate) struct DataSegment {
     pub(crate) name: String,
@@ -95,7 +92,6 @@ enum FuncEntry {
     },
 }
 
-/// Result of finishing a relocatable scion `.wasm` module (base-global mode).
 #[derive(Clone, Debug)]
 pub struct ScionWasmOutput {
     pub wasm_bytes: Vec<u8>,
@@ -103,7 +99,6 @@ pub struct ScionWasmOutput {
     pub site_table: Vec<u8>,
 }
 
-/// Result of finishing a relocatable `.o` object file.
 #[derive(Clone, Debug)]
 pub struct ObjectOutput {
     pub bytes: Vec<u8>,
@@ -111,7 +106,6 @@ pub struct ObjectOutput {
     pub defined_functions: usize,
 }
 
-/// Function symbol export entry recorded by [`ModuleBuilder`].
 #[derive(Debug, Clone)]
 pub(crate) struct FuncExport {
     pub(crate) name: String,
@@ -124,15 +118,10 @@ pub(crate) struct FuncExport {
 /// Builds a WebAssembly module (either relocatable `.o` or scion `.wasm`).
 pub struct ModuleBuilder {
     config: RuntimeConfig,
-    /// `true` when building a position-independent scion `.wasm` module whose
-    /// arena/table/site bases are supplied via imported immutable `i32` globals.
     scion_mode: bool,
     types: Vec<(Vec<ValType>, Vec<ValType>)>,
     type_map: FxHashMap<(Vec<ValType>, Vec<ValType>), TypeId>,
-    /// Unified function list (imports & defined funcs may be added in any order).
     funcs: Vec<FuncEntry>,
-    /// Parallel metadata vectors updated incrementally so `define_function` is O(1)
-    /// instead of scanning every declared function on each definition.
     func_is_import: Vec<bool>,
     func_results: Vec<usize>,
     import_map: FxHashMap<(String, String), FuncId>,
@@ -150,7 +139,6 @@ pub struct ModuleBuilder {
 pub(crate) const OBJECT_SITE_BASE: u32 = 1;
 
 impl ModuleBuilder {
-    /// Starts a builder for Option A relocatable `.o` output.
     pub fn new_object(config: RuntimeConfig) -> Self {
         Self::new_inner(config, false)
     }
@@ -188,8 +176,6 @@ impl ModuleBuilder {
         &self.config
     }
 
-    /// Reserves a 0-based local slot in this scion module's indirect function
-    /// table slice (`env.__baml_table_base + slot`). Idempotent per `func`.
     pub fn reserve_table_slot(&mut self, func: FuncId) -> Result<u32, EmitError> {
         if let Some(&slot) = self.table_slots.get(&func) {
             return Ok(slot);
@@ -200,7 +186,6 @@ impl ModuleBuilder {
         Ok(slot)
     }
 
-    /// Interns a wasm function type and returns its [`TypeId`].
     pub fn func_type(&mut self, params: &[ValType], results: &[ValType]) -> TypeId {
         let key = (params.to_vec(), results.to_vec());
         if let Some(&id) = self.type_map.get(&key) {
@@ -251,7 +236,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Forward-declares a defined function with raw wasm parameter & result types.
     pub fn declare_function(
         &mut self,
         name: &str,
@@ -274,7 +258,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Alias for [`Self::declare_raw_function`] (raw ABI).
     pub fn declare_raw_function(
         &mut self,
         name: &str,
@@ -310,7 +293,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Creates a [`Function`] IR builder matching a previously declared [`FuncId`].
     pub fn new_function(&self, id: FuncId) -> Function {
         match &self.funcs[id.index() as usize] {
             FuncEntry::Defined {
@@ -349,7 +331,6 @@ impl ModuleBuilder {
         );
     }
 
-    /// Adds a static data segment and returns its [`DataSegId`].
     pub fn add_data_segment(
         &mut self,
         name: impl Into<String>,
@@ -369,7 +350,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Appends relocations or replaces bytes on an existing data segment.
     pub fn patch_data_segment(
         &mut self,
         seg: DataSegId,
@@ -385,8 +365,6 @@ impl ModuleBuilder {
         s.exported_symbols.extend(exported_symbols);
     }
 
-    /// Plans, compacts, GC-verifies, and structures `func` into its pre-declared `FuncId`,
-    /// generating its resume thunk if needed.
     pub fn define_function(&mut self, id: FuncId, func: &Function) -> Result<(), EmitError> {
         let (declared_ty, declared_abi, declared_name, declared_param_kinds) =
             match self.funcs.get(id.index() as usize) {
@@ -426,7 +404,6 @@ impl ModuleBuilder {
         // dangling resume thunk declaration.
         let saved_funcs_len = self.funcs.len();
 
-        // Reserve a resume thunk if this function has any suspendable safepoint.
         let thunk_func = needs_resume_thunk(func).then(|| {
             let thunk_name = format!("{}__resume", func.name());
             self.declare_function(&thunk_name, &[ValType::I32], &[])
@@ -492,12 +469,10 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Returns the accumulated per-site debug frame-chain indices parallel to `sites`.
     pub(crate) fn site_debug_chains(&self) -> &[u32] {
         &self.site_debug_chains
     }
 
-    /// Encodes the accumulated site table into a new data segment and returns its [`DataSegId`].
     fn emit_site_table_segment(&mut self) -> (DataSegId, u32) {
         let (bytes, relocs) = encode_site_table_with_relocs(&self.sites);
         let data_relocs = relocs
@@ -514,8 +489,6 @@ impl ModuleBuilder {
         (seg, to_u32(self.sites.len()))
     }
 
-    /// Reorders `funcs` into `[imports..., defined...]` and rewrites all `FuncId`
-    /// references in bodies, exports, table slots, and data relocations.
     #[allow(clippy::type_complexity)]
     fn finalize_func_order(
         funcs: Vec<FuncEntry>,
@@ -567,7 +540,6 @@ impl ModuleBuilder {
             defined.push(df);
         }
 
-        // Rewrite FuncIds in all defined function bodies.
         for df in &mut defined {
             for inst in &mut df.body {
                 match inst {
@@ -578,7 +550,6 @@ impl ModuleBuilder {
                 }
             }
         }
-        // Rewrite FuncIds in data segment relocations and site thunk references.
         for seg in segments {
             for r in &mut seg.relocs {
                 if let DataReloc::FuncTableIndex { func, .. } = r {
@@ -613,8 +584,6 @@ impl ModuleBuilder {
         ))
     }
 
-    /// Validates that every relocation's 4-byte field and every exported symbol
-    /// offset lies within its owning segment's final byte length.
     fn validate_segments(&self) -> Result<(), EmitError> {
         for seg in &self.segments {
             let len = seg.bytes.len();
@@ -650,7 +619,6 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Finishes as a standard WebAssembly relocatable object file (`.o`) for `wasm-ld`.
     pub fn finish_object(mut self) -> Result<ObjectOutput, EmitError> {
         if let Some(err) = self.deferred_error.take() {
             return Err(err);
@@ -742,7 +710,6 @@ impl ModuleBuilder {
                 self.table_funcs,
             )?;
 
-        // Ensure every FuncTableIndex in code and every resume thunk in sites has a local slot.
         let mut ensure_slot = |fid: FuncId| -> u32 {
             if let Some(&slot) = func_to_slot.get(&fid) {
                 return slot;
@@ -766,7 +733,6 @@ impl ModuleBuilder {
         }
         let table_len = to_u32(table_funcs.len());
 
-        // Encode site table with `local_slot + 1` in each resume-thunk word (0 = none).
         let site_table = if self.sites.is_empty() {
             Vec::new()
         } else {
@@ -979,7 +945,6 @@ impl ModuleBuilder {
     }
 }
 
-/// Validates a standalone WebAssembly module with `wasmparser` (enabling tail calls).
 pub fn validate_module(bytes: &[u8]) -> Result<(), EmitError> {
     let mut features = wasmparser::WasmFeatures::default();
     features.insert(wasmparser::WasmFeatures::TAIL_CALL);
@@ -990,8 +955,6 @@ pub fn validate_module(bytes: &[u8]) -> Result<(), EmitError> {
     Ok(())
 }
 
-/// Validates a linked WebAssembly module and verifies that it exports linear
-/// `memory` plus every required function name in `required_exports`.
 pub fn validate_module_exports(bytes: &[u8], required_exports: &[&str]) -> Result<(), EmitError> {
     if bytes.is_empty() {
         return Err(EmitError::Validation("empty WebAssembly module".into()));

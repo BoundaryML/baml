@@ -3,8 +3,6 @@
 // conversation folds into one message, and BAML tools ride an `outcome` envelope in
 // the CLI's structured output rather than the CLI's own tool calling.
 
-/// (internal) A harness CLI's turn input as one sequence: text, with each
-/// media part in its place for the client to attach.
 type HarnessPart = string | root.MediaPart;
 
 /// (internal) The prompt flattened for a CLI that takes one message: the
@@ -102,7 +100,6 @@ function transcript(j: root.Journal) -> HarnessPart[] {
     parts
 }
 
-/// (internal) `label`, then the blocks: text verbatim, media in place.
 function _labeled(label: string, content: root.content.Block[]) -> HarnessPart[] {
     let line: HarnessPart[] = [label];
     for (let block in content) {
@@ -120,7 +117,6 @@ function _labeled(label: string, content: root.content.Block[]) -> HarnessPart[]
     line
 }
 
-/// (internal) The first 120 characters of a CLI event's text, for a log line.
 function preview(text: string) -> string {
     if (text.length() > 120) {
         `${text.slice(0, 120)}...`
@@ -129,7 +125,6 @@ function preview(text: string) -> string {
     }
 }
 
-/// (internal) A private directory for one CLI run's input files.
 function make_input_dir(provider: string) -> string {
     baml.fs.make_temp_dir(`baml-${provider}-`) catch_all (e) {
         _ => {

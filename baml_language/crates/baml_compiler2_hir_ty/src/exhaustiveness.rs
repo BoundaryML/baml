@@ -1388,7 +1388,6 @@ mod tests {
         cx.check(&scrut, &arms).exhaustive().unreachable(&[20]);
     }
 
-    /// `[_, ..]` misses `[]`, so a following `_` arm is still useful.
     #[test]
     fn rustc_port_slice_prefix_then_wildcard_keeps_short_length_reachable() {
         let bools = list_of(&bool_ty());

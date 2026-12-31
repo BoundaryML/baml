@@ -1,5 +1,3 @@
-//! Symbol surface classification and internal-symbol visibility policy.
-
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{function_data, let_data},
@@ -21,35 +19,22 @@ use baml_db::Name;
 /// first, because a declaration can satisfy several and the strongest wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
-    /// Outside the language entirely: the registrar (`$init_test_<file>`)
-    /// and the test global (`$tests_<file>`) that test lowering mints. No
-    /// source position can name one, and `is_language_internal` documents
-    /// that no language-surface view lists them.
     LanguageInternal,
-    /// Compiler-generated: auto-derived methods and lowering internals.
     Generated,
     /// A companion carrier an ALIAS already reaches: `baml.Int` is written
     /// `int`, so its own path teaches a spelling nobody uses. Carriers with
     /// no alias (`baml.Array`, `baml.Map`, `reflect.Type`) are
     /// [`Surface::Public`] — they are the only handle on their own members.
     AliasedCarrier,
-    /// Marked internal by the stdlib's `_` convention. Whether a view shows
-    /// one is [`Internals`]' business, not this classification's.
     StdlibInternal,
-    /// An ordinary declaration: every view offers it.
     Public,
 }
 
-/// Classify `def` for every surface at once.
-///
-/// The checks run in [`Surface`]'s own order, so a declaration that is
-/// several things is reported as the strongest.
 pub(crate) fn surface_of(
     db: &dyn baml_compiler2_hir::Db,
     name: &Name,
     def: Definition<'_>,
 ) -> Surface {
-    // Read function metadata through the item-data firewall.
     let metadata = match def {
         Definition::Function(func) => Some(function_data(db, func).metadata),
         Definition::Class(_)
@@ -91,8 +76,6 @@ pub(crate) fn surface_of(
     Surface::Public
 }
 
-/// Whether `class` is a builtin's companion carrier that an alias already
-/// reaches, so its own path is a spelling nobody writes.
 fn is_aliased_carrier(
     db: &dyn baml_compiler2_hir::Db,
     class: baml_compiler2_hir::loc::ClassLoc<'_>,
@@ -130,24 +113,8 @@ pub(crate) fn offered_in_completion(
     }
 }
 
-/// The mark the stdlib uses for a helper that is its own business: until
-/// BAML has `public`/`private`, a leading `_` is the whole convention.
 const INTERNAL_PREFIX: &str = "_";
 
-/// Whether an enumeration of the language surface includes the stdlib's
-/// `_`-marked internal helpers.
-///
-/// The stdlib prefixes hundreds of helpers with `_`, and every surface that
-/// SUGGESTS what to reach for — completion, `baml describe`'s search, its
-/// listings, its did-you-mean — would otherwise bury the answer in them. So
-/// the policy is a parameter those enumerations take rather than a rule each
-/// caller remembers to apply: a new consumer has to say which it wants.
-///
-/// Narrow by design. It is the STDLIB's convention, so [`Internals::hides`]
-/// reads stdlib roots and nothing else; a name in the reader's own source is
-/// theirs, however it is spelled. And it only ever hides a SUGGESTION —
-/// never a resolution, and never an answer to a question that named the
-/// symbol, which is what [`Internals::for_query`] is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Internals {
     Hide,
@@ -155,12 +122,6 @@ pub enum Internals {
 }
 
 impl Internals {
-    /// What the reader wrote decides: a leading `_` on any word of it asks
-    /// for the internals.
-    ///
-    /// Words split on whitespace and `.`, because a dotted path is how BAML
-    /// addresses a symbol — `baml.time._tz_offset_at` names one as plainly
-    /// as `_tz_offset_at` does.
     pub fn for_query(query: &str) -> Self {
         if query
             .split(|c: char| c.is_whitespace() || c == '.')
@@ -172,12 +133,6 @@ impl Internals {
         }
     }
 
-    /// Whether this policy keeps `name`, declared in `declared_in`, out.
-    ///
-    /// For a declaration prefer `surface_of`, which answers this as
-    /// `Surface::StdlibInternal` along with everything else; this is for
-    /// the member path, where there is no [`Definition`] to classify.
-    /// (Both are crate-private, so they are named rather than linked.)
     pub fn hides(
         self,
         db: &dyn baml_compiler2_hir::Db,
@@ -188,9 +143,6 @@ impl Internals {
     }
 }
 
-/// The stdlib's `_` convention, in one place: both [`surface_of`] and
-/// [`Internals::hides`] read it, so a declaration and a member can never
-/// disagree about what the mark means.
 fn is_stdlib_internal(
     db: &dyn baml_compiler2_hir::Db,
     name: &str,

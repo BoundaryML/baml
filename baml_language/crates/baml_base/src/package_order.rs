@@ -1,9 +1,3 @@
-//! The two orders of a program's packages, as pure functions over a plain
-//! graph: package `i` is index `i`, and `edges[i]` lists the packages it
-//! reaches directly. Every consumer that orders packages calls these, so two
-//! consumers never disagree about where a package sits or when it
-//! initializes.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Where each package sits in a program: every package `prefix` holds
@@ -45,8 +39,6 @@ pub fn placement_order(
     order
 }
 
-/// Two members that reach each other, so neither can initialize after the
-/// other: the lower index first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InitCycle {
     pub package: usize,
@@ -80,7 +72,6 @@ pub fn init_order(edges: &[Vec<usize>], members: &[usize]) -> Result<Vec<usize>,
         }
         reached
     };
-    // Each member's prerequisites: the other members it reaches.
     let prerequisites: BTreeMap<usize, Vec<usize>> = members
         .iter()
         .map(|&id| {
@@ -140,14 +131,8 @@ pub fn init_order(edges: &[Vec<usize>], members: &[usize]) -> Result<Vec<usize>,
 mod tests {
     use super::*;
 
-    /// A root that depends on A and B, where A depends on C, and all four
-    /// initialize. Placement walks the root first, then its edges in the
-    /// order given, so A and B, then C; initialization runs each package
-    /// after everything it reaches, ties going to the package placed first:
-    /// B, C, A, root. (A depth-first walk would give C, A, B, root.)
     #[test]
     fn four_packages_initialize_b_c_a_root() {
-        // Table order deliberately differs from placement: C, B, A, root.
         let (c, b, a, root) = (0, 1, 2, 3);
         let mut table_edges = vec![Vec::new(); 4];
         table_edges[root] = vec![a, b];
@@ -155,7 +140,6 @@ mod tests {
         let placement = placement_order(&table_edges, |_| false, Some(root));
         assert_eq!(placement, vec![root, a, b, c]);
 
-        // Edges re-indexed by placement position.
         let position = |table: usize| placement.iter().position(|&p| p == table).unwrap();
         let edges: Vec<Vec<usize>> = placement
             .iter()

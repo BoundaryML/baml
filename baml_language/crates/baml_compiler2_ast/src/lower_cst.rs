@@ -1,7 +1,3 @@
-//! Item-level desugarings shared by every reader: the `$init_test` registrar
-//! synthesis and the provider shorthand table.
-//! The tree readers live in `lower_tree`.
-
 use baml_base::{Name, Path, compiler_path};
 use text_size::TextRange;
 
@@ -14,8 +10,6 @@ use crate::{
     lower_expr_body,
 };
 
-/// Check if a just-lowered type expression contains `TypeExprKind::Missing` at the root.
-/// If so, emit an `UnparseableType` diagnostic.
 pub(crate) fn check_missing_type(
     type_expr: &crate::ast::TypeExpr,
     context: String,
@@ -64,24 +58,6 @@ pub const SHORTHAND_PROVIDERS: &[(&str, Path)] = &[
     ("codex", compiler_path!(codex.CodexClient.new)),
 ];
 
-/// Synthesize a `$init_test` function that registers tests and testsets
-/// into a `testing.Registry` parameter.
-///
-/// The function body calls the collector's `register_test(name, lambda, null)`
-/// for each test and `register_test_set(name, collector_lambda, null)` for
-/// each testset.
-///
-/// Lambda bodies are lowered from the original CST `BLOCK_EXPR` nodes.
-///
-/// Derive the `$init_test_<key>` suffix from a file's root-relative path.
-///
-/// Strips the extension and replaces every character that isn't a letter,
-/// digit, or `_` (notably the path separators and `.`, which would otherwise
-/// break the `.`-delimited namespace routing of function names). The result is
-/// stable across compilations and free of the checkout's location. A path that
-/// loses information this way (`a/b.baml`, `a-b.baml`, `a.b.baml` all read
-/// `a_b`) also gets a hash of the original, so keys stay unique per file:
-/// `main.baml` -> `main`, `arrays/arrays.baml` -> `arrays_arrays_<hash>`.
 pub fn init_test_key_from_path(path: &std::path::Path) -> String {
     let stem = path.with_extension("").to_string_lossy().replace('\\', "/");
     let mut key: String = stem
@@ -121,15 +97,10 @@ pub(crate) fn test_owner_from_path(path: Option<&std::path::Path>) -> String {
         .fold("root".to_string(), |owner, name| format!("{owner}.{name}"))
 }
 
-/// The static site key of the `index`-th top-level `test`/`testset` of the
-/// file whose `$init_test_<key>` registrar is keyed `file_key`: the value the
-/// registrar passes as `register_test_at`'s `site` argument.
 pub fn test_site_key(file_key: Option<&str>, index: usize) -> String {
     format!("{}#{index}", file_key.unwrap_or(""))
 }
 
-/// Whether `name` is a compiler-synthesized `$init_test` registration
-/// function (see `synthesize_init_test_function`).
 pub fn is_init_test_function(name: &str) -> bool {
     name.starts_with("$init_test")
 }
@@ -159,7 +130,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         .map(str::to_owned)
         .unwrap_or_else(|| test_owner_from_path(file_path));
 
-    // Build statements: one per registration
     let mut stmt_ids: Vec<crate::ast::StmtId> = Vec::with_capacity(registrations.len());
     for (index, reg) in registrations.iter().enumerate() {
         let site = test_site_key(file_key.as_deref(), index);
@@ -167,7 +137,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         stmt_ids.push(ctx.alloc_stmt(crate::ast::Stmt::Expr(stmt_expr), span));
     }
 
-    // Block expression containing all registration calls, with a null tail
     let null_expr = ctx.alloc_expr(Expr::Null, span);
     let block_expr = ctx.alloc_expr(
         Expr::Block {
@@ -199,8 +168,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         generic_params: vec![],
         params: vec![registry_param],
         defaults: FunctionDefaults::empty(),
-        // Unit, like the `null` tail above: a synthesized signature is a
-        // complete one (a missing return type is a parse error's recovery).
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
         throws: None,
         body: Some(FunctionBodyDef::Expr(body, source_map)),
@@ -222,8 +189,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     }
 }
 
-/// The name of the global that holds the registrar of the file at `path`
-/// (root-relative): `$tests_<file>`.
 pub fn test_file_global_name(path: &std::path::Path) -> String {
     format!("$tests_{}", init_test_key_from_path(path))
 }
@@ -250,7 +215,6 @@ pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
         })
         .collect();
     let list = ctx.alloc_expr(Expr::Array { elements }, span);
-    // An array of paths lowers without diagnostics or environment reads.
     let (body, source_map, _, _) = ctx.finish(Some(list));
     crate::ast::LetDef {
         name: Name::new("$tests"),
@@ -270,14 +234,6 @@ pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
     }
 }
 
-/// The global that holds a file's registrar:
-///
-/// ```baml
-/// const $tests_<file> = testing.TestFile.new($init_test_<file>);
-/// ```
-///
-/// The package's `$tests` lists it, which is all that ties `registrar` to
-/// the package.
 pub(crate) fn synthesize_test_file_let(
     registrar: &FunctionDef,
     file_path: Option<&std::path::Path>,
@@ -316,25 +272,14 @@ pub(crate) fn synthesize_test_file_let(
     }
 }
 
-/// A top-level `test` or `testset` as the registrar synthesis reads it: the
-/// pieces lower into the registrar's arena
-/// at the point the call needs them, so the arenas fill in one order.
 pub(crate) trait TestRegistration {
-    /// A `testset` (registers a collector lambda) rather than a `test`.
     fn is_set(&self) -> bool;
-    /// The body's source range: the registered lambda's span, so HIR scope
-    /// lookup by offset finds the lambda the body's statements belong to.
     fn body_span(&self) -> TextRange;
     fn lower_name(&self, ctx: &mut lower_expr_body::LoweringContext) -> ExprId;
-    /// The body: a test's as a plain lambda body (no collector in scope), a
-    /// testset's as the collector lambda's body (`testset` bound).
     fn lower_body(&self, ctx: &mut lower_expr_body::LoweringContext, span: TextRange) -> ExprId;
-    /// The `with` runner, or `null` when there is none.
     fn lower_runner(&self, ctx: &mut lower_expr_body::LoweringContext, span: TextRange) -> ExprId;
 }
 
-/// Synthesize a single `register_test(name, lambda, runner)` or
-/// `register_test_set(name, collector_lambda, runner)` call on the collector.
 fn synthesize_register_call<R: TestRegistration>(
     reg: &R,
     test_owner: &str,
@@ -352,7 +297,6 @@ fn synthesize_register_call<R: TestRegistration>(
         span,
         name_span: span,
     };
-    // The body lowers into `$init_test`'s own arena.
     let lambda_body = reg.lower_body(ctx, span);
     let (params, register) = if reg.is_set() {
         (vec![collector_param()], "register_test_set_at")
@@ -369,7 +313,6 @@ fn synthesize_register_call<R: TestRegistration>(
         span,
     };
 
-    // registry.register_test_at(owner, ...) / register_test_set_at(owner, ...)
     let method_call_target = ctx.alloc_expr(
         Expr::Path(baml_base::Path::new(vec![
             Name::new(" __registry"),
@@ -378,7 +321,6 @@ fn synthesize_register_call<R: TestRegistration>(
         span,
     );
 
-    // Args: (owner, name_expr, lambda, runner_or_null, site)
     let name_arg = reg.lower_name(ctx);
     let owner_arg = ctx.alloc_expr(
         Expr::Literal(crate::ast::Literal::String(test_owner.to_string())),
@@ -427,7 +369,6 @@ mod test_owner_tests {
             .map(|p| init_test_key_from_path(Path::new(p)))
             .collect();
         assert_eq!(keys[0], "a_b");
-        // A file named after another's hashed key does not take that key.
         let hashed = &keys[2];
         assert_ne!(
             init_test_key_from_path(Path::new(&format!("{hashed}.baml"))),

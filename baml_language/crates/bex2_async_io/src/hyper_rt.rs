@@ -1,8 +1,3 @@
-//! Runtime-agnostic `hyper` 1.x [`BexHyperExecutor`] (spawning stackless
-//! `NativeFutureTask`s directly onto `bex2_scheduler`), [`BexHyperTimer`] /
-//! [`BexSleep`] (backed by `baml_rt_arm_native_timer`), and zero-Tokio
-//! [`sleep`] / [`timeout`] helpers.
-
 use std::{
     collections::BTreeMap,
     ffi::c_void,
@@ -57,12 +52,6 @@ unsafe extern "C" {
     fn baml_rt_monotonic_now_ns() -> u64;
 }
 
-// ============================================================================
-// OpaqueWakeGate (Lifetime-Safe Handle to Owning BexScheduler)
-// ============================================================================
-
-/// Owned opaque handle (`Arc<SchedulerWakeGate>`) allowing off-worker native spawns
-/// and cancellable timers to route cleanly to their owning [`BexScheduler`].
 struct OpaqueWakeGate(*const c_void);
 
 // SAFETY: `Arc<SchedulerWakeGate>` is `Send + Sync`.
@@ -108,14 +97,6 @@ impl fmt::Debug for OpaqueWakeGate {
     }
 }
 
-// ============================================================================
-// BexHyperExecutor (hyper::rt::Executor -> NativeFutureTask on BexScheduler)
-// ============================================================================
-
-/// Cancellation handle for a stackless `NativeFutureTask` spawned on `bex2_scheduler`.
-///
-/// Dropping this handle detaches the task cleanly; call [`Self::cancel`] to request
-/// prompt drop on an `OSWorker`.
 pub struct NativeTaskHandle {
     raw: *mut c_void,
 }
@@ -126,7 +107,6 @@ unsafe impl Send for NativeTaskHandle {}
 unsafe impl Sync for NativeTaskHandle {}
 
 impl NativeTaskHandle {
-    /// Requests cancellation of the spawned `NativeFutureTask`.
     pub fn cancel(&self) {
         if !self.raw.is_null() {
             // SAFETY: Valid opaque `NativeFutureHandle` returned by `baml_rt_spawn_native_future`.
@@ -204,7 +184,6 @@ unsafe extern "C" fn drop_boxed_native_future<F: Future<Output = ()> + Send + 's
     data: *mut c_void,
 ) {
     if !data.is_null() {
-        // Guard against unwinding across `extern "C"` (`NB-66`/`NB-75`).
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // SAFETY: Allocated via `Box::into_raw` in `spawn_native`.
             unsafe { drop(Box::from_raw(data.cast::<BoxedNativeFuture<F>>())) };
@@ -212,13 +191,6 @@ unsafe extern "C" fn drop_boxed_native_future<F: Future<Output = ()> + Send + 's
     }
 }
 
-/// Spawns a stackless Rust `Future<Output = ()> + Send + 'static` directly as a
-/// `NativeFutureTask` on the active `OSWorker`'s `BexScheduler` (zero `BexTaskStack`,
-/// zero Tokio!).
-///
-/// # Panics
-/// Panics if invoked off-worker with no active `BexScheduler` (`NB-65`: never silently
-/// drops a spawned future).
 pub fn spawn_native<F>(fut: F) -> NativeTaskHandle
 where
     F: Future<Output = ()> + Send + 'static,
@@ -266,9 +238,6 @@ where
     NativeTaskHandle { raw }
 }
 
-/// `hyper::rt::Executor` implementation spawning stackless `NativeFutureTask`s
-/// directly onto `bex2_scheduler` (capturing the owning `SchedulerWakeGate` so
-/// off-worker spawns still push cleanly onto the scheduler's global queue!).
 #[cfg(feature = "hyper")]
 #[derive(Clone, Debug)]
 pub struct BexHyperExecutor {
@@ -285,8 +254,6 @@ impl Default for BexHyperExecutor {
 
 #[cfg(feature = "hyper")]
 impl BexHyperExecutor {
-    /// Creates a new [`BexHyperExecutor`], capturing the current `OSWorker`'s
-    /// `SchedulerWakeGate` if constructed inside a scheduler worker.
     #[inline]
     pub fn new() -> Self {
         Self {
@@ -305,14 +272,9 @@ where
         let handle = spawn_native_on_gate(self.gate.as_ref(), async move {
             let _ = fut.await;
         });
-        // Dropping `handle` detaches the `NativeFutureTask` so it runs to completion.
         drop(handle);
     }
 }
-
-// ============================================================================
-// Standalone Fallback Timer Wheel (Only Used Outside Any Live BexScheduler)
-// ============================================================================
 
 struct FallbackTimerWheel {
     next_id: AtomicU64,
@@ -329,7 +291,6 @@ impl FallbackTimerWheel {
                 state: Mutex::new(BTreeMap::new()),
                 cv: Condvar::new(),
             };
-            // Spawn one lazy daemon thread on first standalone timer use (never touches `BlockingPool`!).
             let _ = std::thread::Builder::new()
                 .name("bex2-fallback-timer".to_string())
                 .spawn(|| {
@@ -395,10 +356,6 @@ impl FallbackTimerWheel {
     }
 }
 
-// ============================================================================
-// BexHyperTimer & BexSleep (hyper::rt::Timer + Cancellable Indexed Timer Heap)
-// ============================================================================
-
 struct SleepState {
     deadline_ns: u64,
     fired: AtomicBool,
@@ -418,11 +375,6 @@ unsafe extern "C" fn sleep_timer_callback(ctx: *mut c_void) {
     }
 }
 
-/// Zero-Tokio cancellable sleep future backed directly by `bex2_scheduler`'s indexed
-/// 4-ary timer heaps (`baml_rt_arm_native_timer_cancellable` / `baml_rt_cancel_native_timer`).
-///
-/// Dropping a pending `BexSleep` cancels its timer entry in `O(log_4 N)` (`NB-60`)!
-/// Implements [`hyper::rt::Sleep`] (`Send + Sync + Future<Output = ()>`).
 pub struct BexSleep {
     state: Arc<SleepState>,
     gate: Option<OpaqueWakeGate>,
@@ -450,7 +402,6 @@ impl BexSleep {
         }
     }
 
-    /// Creates a [`BexSleep`] completing after `duration`.
     pub fn for_duration(duration: Duration) -> Self {
         Self::new_with_gate(duration, None)
     }
@@ -549,7 +500,6 @@ impl Drop for BexSleep {
     }
 }
 
-/// `hyper::rt::Timer` implementation backed by `bex2_scheduler`'s cancellable 4-ary timer heaps.
 #[cfg(feature = "hyper")]
 #[derive(Clone, Debug)]
 pub struct BexHyperTimer {
@@ -566,8 +516,6 @@ impl Default for BexHyperTimer {
 
 #[cfg(feature = "hyper")]
 impl BexHyperTimer {
-    /// Creates a new [`BexHyperTimer`], capturing the current `OSWorker`'s
-    /// `SchedulerWakeGate` so off-worker timers route to `external_timers`.
     #[inline]
     pub fn new() -> Self {
         Self {
@@ -588,13 +536,11 @@ impl hyper::rt::Timer for BexHyperTimer {
     }
 }
 
-/// Zero-Tokio async sleep backed by [`BexHyperTimer`] / `baml_rt_arm_native_timer`.
 #[inline]
 pub fn sleep(duration: Duration) -> BexSleep {
     BexSleep::for_duration(duration)
 }
 
-/// Error returned by [`timeout`] when the deadline expires before the inner future resolves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elapsed;
 
@@ -606,7 +552,6 @@ impl fmt::Display for Elapsed {
 
 impl std::error::Error for Elapsed {}
 
-/// Races `fut` against a zero-Tokio [`BexSleep`] timer of `duration`.
 pub fn timeout<F: Future>(duration: Duration, fut: F) -> Timeout<F> {
     Timeout {
         fut: Box::pin(fut),
@@ -614,8 +559,6 @@ pub fn timeout<F: Future>(duration: Duration, fut: F) -> Timeout<F> {
     }
 }
 
-/// Single wall-clock deadline shared across multi-phase connection setup
-/// (TCP connect, optional proxy `CONNECT` tunnel, and optional TLS handshake).
 #[derive(Clone, Copy, Debug)]
 pub struct ConnectDeadline {
     deadline: Instant,
@@ -623,7 +566,6 @@ pub struct ConnectDeadline {
 }
 
 impl ConnectDeadline {
-    /// Starts a new connect deadline expiring `limit` from now.
     #[must_use]
     pub fn start(limit: Duration) -> Self {
         Self {
@@ -632,24 +574,17 @@ impl ConnectDeadline {
         }
     }
 
-    /// Returns the original configured timeout limit.
     #[must_use]
     pub const fn limit(&self) -> Duration {
         self.limit
     }
 
-    /// Returns the remaining duration before expiry, or `None` if already elapsed.
     #[must_use]
     pub fn remaining(&self) -> Option<Duration> {
         let rem = self.deadline.saturating_duration_since(Instant::now());
         (!rem.is_zero()).then_some(rem)
     }
 
-    /// Runs `fut` bounded by the remaining time on this deadline.
-    ///
-    /// # Errors
-    /// Returns [`Elapsed`] if the deadline has already expired or expires before
-    /// `fut` resolves.
     pub async fn run<F: Future>(&self, fut: F) -> Result<F::Output, Elapsed> {
         let Some(rem) = self.remaining() else {
             return Err(Elapsed);
@@ -662,7 +597,6 @@ impl ConnectDeadline {
     }
 }
 
-/// Future returned by [`timeout`].
 pub struct Timeout<F: Future> {
     fut: Pin<Box<F>>,
     sleep: BexSleep,

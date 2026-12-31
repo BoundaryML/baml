@@ -1,12 +1,3 @@
-//! Comprehensive tests & multi-worker stress suite for `bex2_runtime`:
-//! - All Cheney GC, `SmallString`/`String`/`StringSlice`, `StackMaps`, Map, JSON, virtual
-//!   dispatch, cycle guard, static metadata materialization, and CLI entry regression tests.
-//! - 8-thread wait-free `ArrayObject` concurrent readers + writers (`push`/`pop`/`get`) + GC hammer test.
-//! - 8-thread epoch seqlock `MapObject` concurrent readers + writers (`set`/`remove`/`get`/`has`) + GC hammer test.
-//! - Large `StringObject` / `StringSliceObject` + `BytesObject` operations (`eq`, `hash`, `concat`, `slice`, `json`).
-//! - `baml_rt_safepoint_or_overflow` STW safepoint & stack-overflow panic tests.
-
-// These drive the native scheduler and CLI entry point.
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
@@ -75,9 +66,6 @@ use bex2_runtime::{
     },
 };
 
-/// Test helper that drives any `baml_rt_*_start` resumable state machine to
-/// completion, rooting `state`, `roots`, and `args` across GC just like
-/// `emit_resumable_op_loop` and `cli_entry::run_driver_in_cli`.
 unsafe fn drive_resumable_test(
     w: &mut OSWorker,
     start_fn: impl FnOnce(&mut OSWorker, &mut HookStepOut) -> u8,
@@ -132,12 +120,7 @@ unsafe fn drive_resumable_test(
     step.state_or_result
 }
 
-// ============================================================================
-// Materialized Test Metadata Fixture (exercises `baml_rt_init_static_metadata`)
-// ============================================================================
-
 struct TestMeta {
-    // Classes
     node_class: ThinPtr<ClassObject>,
     drop_hook_class: ThinPtr<ClassObject>,
     custom_class: ThinPtr<ClassObject>,
@@ -147,12 +130,9 @@ struct TestMeta {
     ser_err_class: ThinPtr<ClassObject>,
     rust_box_class: ThinPtr<ClassObject>,
     timing_class: ThinPtr<ClassObject>,
-    // Enums & Variants
     color_enum: ThinPtr<EnumObject>,
     color_red: *const EnumVariantObject,
-    // Interfaces
     scorable_iface: ThinPtr<InterfaceObject>,
-    // Types
     ty_null: *const TypeObject,
     ty_bool: *const TypeObject,
     ty_int: *const TypeObject,
@@ -171,7 +151,6 @@ struct TestMeta {
     ty_iface: *const TypeObject,
     ty_lit_fast: *const TypeObject,
     ty_timing: *const TypeObject,
-    // Static Strings
     static_hello_long: *const StringObject,
 }
 
@@ -182,7 +161,6 @@ static TEST_META: OnceLock<TestMeta> = OnceLock::new();
 
 fn meta() -> &'static TestMeta {
     TEST_META.get_or_init(|| {
-        // Indices into `types`:
         const TY_NULL: u32 = 0;
         const TY_BOOL: u32 = 1;
         const TY_INT: u32 = 2;
@@ -204,7 +182,6 @@ fn meta() -> &'static TestMeta {
         const TY_BIGINT: u32 = 18;
         const TY_TIMING: u32 = 19;
 
-        // Indices into `classes`:
         const CLS_NODE: u32 = 0;
         const CLS_DROP_HOOK: u32 = 1;
         const CLS_CUSTOM: u32 = 2;
@@ -215,7 +192,6 @@ fn meta() -> &'static TestMeta {
         const CLS_RUST_BOX: u32 = 7;
         const CLS_TIMING: u32 = 8;
 
-        // Indices into `fn_ptrs` and `functions`:
         const FN_DROP_HOOK: u32 = 0;
         const FN_CUSTOM_FROM_JSON: u32 = 1;
         const FN_CUSTOM_TO_JSON: u32 = 2;
@@ -249,7 +225,6 @@ fn meta() -> &'static TestMeta {
                 },
             ],
             classes: vec![
-                // 0: test.Node { val: int, next: unknown (omit_null), label: string? (rename="node_label", omit_null) }
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Node".to_owned(),
@@ -276,7 +251,6 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
-                // 1: test.Resource (with drop hook)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Resource".to_owned(),
@@ -285,7 +259,6 @@ fn meta() -> &'static TestMeta {
                     drop_hook: Some(0),
                     ..Default::default()
                 },
-                // 2: test.Custom { tag: string } with from_json + to_json hooks
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Custom".to_owned(),
@@ -301,7 +274,6 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
-                // 3: test.BadErr with throwing from_json + throwing to_string
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "BadErr".to_owned(),
@@ -312,7 +284,6 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
-                // 4: baml.json.ParseError { message: string }
                 StaticClassDesc {
                     pkg_idx: 1,
                     name: "ParseError".to_owned(),
@@ -325,7 +296,6 @@ fn meta() -> &'static TestMeta {
                     }],
                     ..Default::default()
                 },
-                // 5: baml.json.DecodeError { message: string, path: string }
                 StaticClassDesc {
                     pkg_idx: 1,
                     name: "DecodeError".to_owned(),
@@ -345,7 +315,6 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
-                // 6: baml.json.SerializationError { message: string, path: string, reason: string }
                 StaticClassDesc {
                     pkg_idx: 1,
                     name: "SerializationError".to_owned(),
@@ -370,7 +339,6 @@ fn meta() -> &'static TestMeta {
                     ],
                     ..Default::default()
                 },
-                // 7: test.RustBox (rust class)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "RustBox".to_owned(),
@@ -378,7 +346,6 @@ fn meta() -> &'static TestMeta {
                     is_rust: true,
                     ..Default::default()
                 },
-                // 8: test.Timing { label: string, millis: bigint }
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Timing".to_owned(),
@@ -427,26 +394,26 @@ fn meta() -> &'static TestMeta {
             }],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,                                 // 0
-                StaticTypeDesc::Bool,                                 // 1
-                StaticTypeDesc::Int,                                  // 2
-                StaticTypeDesc::Float,                                // 3
-                StaticTypeDesc::String,                               // 4
-                StaticTypeDesc::Unknown,                              // 5
-                StaticTypeDesc::Array(TY_INT),                        // 6
-                StaticTypeDesc::Optional(TY_STRING),                  // 7
-                StaticTypeDesc::Optional(TY_BOOL),                    // 8
-                StaticTypeDesc::Class(CLS_NODE, vec![]),              // 9
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),            // 10
-                StaticTypeDesc::Array(TY_CUSTOM),                     // 11
-                StaticTypeDesc::Enum(0),                              // 12
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),                 // 13
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),      // 14
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]), // 15
-                StaticTypeDesc::Interface(0, vec![], vec![]),         // 16
-                StaticTypeDesc::LiteralString("fast".to_owned()),     // 17
-                StaticTypeDesc::BigInt,                               // 18
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),            // 19
+                StaticTypeDesc::Null,
+                StaticTypeDesc::Bool,
+                StaticTypeDesc::Int,
+                StaticTypeDesc::Float,
+                StaticTypeDesc::String,
+                StaticTypeDesc::Unknown,
+                StaticTypeDesc::Array(TY_INT),
+                StaticTypeDesc::Optional(TY_STRING),
+                StaticTypeDesc::Optional(TY_BOOL),
+                StaticTypeDesc::Class(CLS_NODE, vec![]),
+                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),
+                StaticTypeDesc::Array(TY_CUSTOM),
+                StaticTypeDesc::Enum(0),
+                StaticTypeDesc::Map(TY_ENUM, TY_INT),
+                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),
+                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),
+                StaticTypeDesc::Interface(0, vec![], vec![]),
+                StaticTypeDesc::LiteralString("fast".to_owned()),
+                StaticTypeDesc::BigInt,
+                StaticTypeDesc::Class(CLS_TIMING, vec![]),
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -618,10 +585,6 @@ unsafe fn alloc_test_rust_inst(
     unsafe { rust_instance_to_value(ri) }
 }
 
-// ============================================================================
-// 1. Cheney GC Stress Test (cyclic/DAG graph, growth, RustInstance drop)
-// ============================================================================
-
 static OWNED_DROPS: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn count_owned_drop(_data: *mut c_void) {
@@ -769,8 +732,6 @@ fn cheney_gc_stress_cyclic_dag_and_growth() {
 fn string_slice_small_and_shared_survive_gc() {
     let mut w = OSWorker::with_initial_heap_size(2, StackMaps::empty(), ptr::null(), 64 * 1024);
 
-    // Slicing <= 29 bytes out of a StringObject yields a SmallStringObject that survives GC
-    // even after the parent is unreachable.
     let big_parent =
         w.alloc_string_val("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     assert_eq!(
@@ -794,8 +755,6 @@ fn string_slice_small_and_shared_survive_gc() {
     );
     assert_eq!(unsafe { read_str(settled) }, Some("fghij"));
 
-    // Slicing > 29 bytes out of a StringObject produces a StringSliceObject sharing the SharedStr
-    // backing buffer; both survive GC cleanly with zero parent pointer chasing.
     let long_parent = w.alloc_string_val(
         "prefix-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-suffix",
     );
@@ -818,7 +777,6 @@ fn string_slice_small_and_shared_survive_gc() {
         unsafe { read_str(after_slice) },
         Some("0123456789abcdefghijklmnopqrstuvwxyzABCD")
     );
-    // Drop the parent root and collect again: StringSliceObject keeps SharedStr alive independently!
     w.pop_roots_to(0);
     w.collect(0);
     assert_eq!(
@@ -858,10 +816,6 @@ fn p0_1_slice_tight_space_never_overflows() {
         );
     }
 }
-
-// ============================================================================
-// 2. StackMaps, MapIndex, Hashing, Exhaustive Tags, Drop Hooks, String/Bytes Ops
-// ============================================================================
 
 #[test]
 fn stack_maps_encode_decode_binary_search() {
@@ -932,7 +886,6 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
     let heap_obj = value_as_raw_ptr(heap_val).cast::<StringObject>();
     assert_ne!(unsafe { (*heap_obj).hash.get() }, 0);
 
-    // Structural class instances, arrays, and maps are hashable and compare equal as map keys.
     let inst = unsafe { w.alloc_instance_val(m.node_class) };
     let r_inst = w.push_root(inst);
     let inst_val = w.get_root(r_inst);
@@ -976,7 +929,6 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
         unsafe { hash_value(&mut w, km2).expect("map is hashable") }
     );
 
-    // RustInstance (without custom Equals.hash) gets a GC-stable lazy identity hash and works as a map key.
     let rust_inst =
         unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
     let r_rust = w.push_root(rust_inst);
@@ -1026,8 +978,6 @@ fn p0_9_all_active_heap_layouts_have_valid_sizes() {
     let m = meta();
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
 
-    // Allocate real instances of every GC heap layout (rooted across allocations
-    // so `BAML_GC_STRESS=1` keeps each one live) and check `object_byte_size`.
     let roots = [
         {
             let v = w.alloc_string_val("smol");
@@ -1086,7 +1036,6 @@ fn p0_9_all_active_heap_layouts_have_valid_sizes() {
         );
     }
 
-    // Verify ObjectHeader layout byte matches expected layout for SmallString.
     let small = w.alloc_string_val("abc");
     let hdr = unsafe { &*(value_as_raw_ptr(small).cast::<ObjectHeader>()) };
     assert_eq!(hdr.layout, ObjectLayout::SmallString);
@@ -1106,7 +1055,6 @@ fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     assert_eq!(unsafe { value_layout(vb) }, Some(ObjectLayout::String));
     let r_b = w.push_root(vb);
 
-    // Concat produces StringObject and matches byte content.
     let cur_a = w.get_root(r_a);
     let cur_b = w.get_root(r_b);
     let cat = unsafe { string_concat(&mut w, cur_a, cur_b) };
@@ -1117,7 +1065,6 @@ fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     );
     let r_cat = w.push_root(cat);
 
-    // Slicing <= 29 bytes produces a SmallStringObject.
     let cur_cat = w.get_root(r_cat);
     let start = i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD - 4).unwrap();
     let end = i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD + 4).unwrap();
@@ -1125,7 +1072,6 @@ fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     assert_eq!(unsafe { value_layout(sl) }, Some(ObjectLayout::SmallString));
     assert_eq!(unsafe { read_str(sl) }, Some("AAAABBBB"));
 
-    // Slicing > 29 bytes produces a StringSliceObject whose hash matches an equal StringObject!
     let cur_cat = w.get_root(r_cat);
     let sl_long = unsafe {
         string_slice(
@@ -1144,7 +1090,6 @@ fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     assert_eq!(unsafe { value_layout(eq_str) }, Some(ObjectLayout::String));
     let r_eq_str = w.push_root(eq_str);
 
-    // Map lookup across StringSliceObject and StringObject keys!
     let map = w.alloc_map_val(4, thin_type(m.ty_string), thin_type(m.ty_int));
     let r_map = w.push_root(map);
     let cur_map = w.get_root(r_map);
@@ -1162,7 +1107,6 @@ fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     assert!(unsafe { value_eq(&mut w, cur_sl_long, cur_eq_str) });
     assert!(unsafe { is_type(&mut w, cur_sl_long, m.ty_string) });
 
-    // BytesObject equality and map key hashing.
     let b1 = w.alloc_bytes_val(&[1, 2, 3, 4, 5]);
     let r_b1 = w.push_root(b1);
     let b2 = w.alloc_bytes_val(&[1, 2, 3, 4, 5]);
@@ -1201,13 +1145,11 @@ fn p0_10_drop_hook_fn_receives_valid_worker_on_gc_and_drop() {
         w.set_global(0, live);
         let _dead = unsafe { w.alloc_instance_val(m.drop_hook_class) };
 
-        // `Mutator::collect` enqueues onto `FinalizerQueue` and NEVER runs BAML code synchronously.
         w.collect(0);
         assert_eq!(DROP_HOOK_CALLS.load(Ordering::SeqCst) - before, 0);
         let target = w.heap().finalizer_queue().enqueued_epoch();
         assert_eq!(target, 1);
 
-        // `run_finalizer_queue` drains the revived dead instance with a valid live `OSWorker`.
         assert!(sched.drain_finalizers_until(&mut w, target, std::time::Duration::from_secs(5)));
         assert_eq!(DROP_HOOK_CALLS.load(Ordering::SeqCst) - before, 1);
         assert_eq!(
@@ -1215,7 +1157,6 @@ fn p0_10_drop_hook_fn_receives_valid_worker_on_gc_and_drop() {
             1
         );
 
-        // Exit drain finalizes the remaining live instance in global 0 on `run_finalizer_queue`.
         sched.drain_all_finalizers_for_exit(&mut w);
         sched.detach();
     }
@@ -1225,10 +1166,6 @@ fn p0_10_drop_hook_fn_receives_valid_worker_on_gc_and_drop() {
         2
     );
 }
-
-// ============================================================================
-// 3. Map Insertion Order, Collisions, Removal, Rehash & GC Test
-// ============================================================================
 
 #[test]
 fn map_insertion_order_rehash_delete_and_gc() {
@@ -1294,10 +1231,6 @@ fn map_insertion_order_rehash_delete_and_gc() {
     let _ = unsafe { map_get(&mut w, cur_map, cur_missing) };
     assert!(w.take_exception().is_some());
 }
-
-// ============================================================================
-// 4. JSON Parse & Stringify + Custom `from_json` / `to_json` Hooks
-// ============================================================================
 
 unsafe extern "C" fn custom_from_json_with_gc(
     worker_raw: *mut c_void,
@@ -1506,7 +1439,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
         let bi_val = alloc_num_bigint(&mut w, &expected);
         let r_bi = w.push_root(bi_val);
 
-        // Stringify both typed (`bigint`) and untyped (`null` type).
         let cur_bi = w.get_root(r_bi);
         let json_typed = unsafe { stringify_json_value(w.as_mut(), cur_bi, m.ty_bigint) }
             .expect("typed bigint stringify should succeed");
@@ -1517,7 +1449,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             .expect("untyped bigint stringify should succeed");
         assert_eq!(json_untyped, decimal);
 
-        // Parse back into `RealizedTy::Bigint` and verify exact equality.
         let parsed = unsafe { parse_json_value(w.as_mut(), &json_typed, m.ty_bigint) }
             .expect("bigint parse should succeed");
         assert_eq!(unsafe { value_layout(parsed) }, Some(ObjectLayout::BigInt));
@@ -1529,7 +1460,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             .expect("bigint re-stringify should succeed");
         assert_eq!(re_stringified, decimal);
 
-        // Quoted decimal strings also decode into `bigint`.
         let quoted = format!("\"{decimal}\"");
         let parsed_str = unsafe { parse_json_value(w.as_mut(), &quoted, m.ty_bigint) }
             .expect("quoted decimal string should parse as bigint");
@@ -1538,7 +1468,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
         w.pop_roots_to(0);
     }
 
-    // Dynamic `unknown` / `json` parse preserves huge integers as `BigInt` without f64 loss.
     let huge = "123456789012345678901234567890";
     let dyn_val = unsafe { parse_json_value(w.as_mut(), huge, m.ty_unknown) }
         .expect("dynamic parse of huge integer should succeed");
@@ -1549,12 +1478,10 @@ fn bigint_json_stringify_and_parse_roundtrip() {
         huge
     );
 
-    // Non-integral floats and non-numeric strings are rejected for `bigint`.
     assert!(unsafe { parse_json_value(w.as_mut(), "3.14", m.ty_bigint) }.is_err());
     assert!(unsafe { parse_json_value(w.as_mut(), "1e5", m.ty_bigint) }.is_err());
     assert!(unsafe { parse_json_value(w.as_mut(), r#""abc""#, m.ty_bigint) }.is_err());
 
-    // Class containing a `bigint` field (`Timing { label: string, millis: bigint }`) round-trips.
     for (label, decimal) in [
         ("zero", "0"),
         ("neg", "-42"),
@@ -1566,7 +1493,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             .expect("Timing parse should succeed");
         let r_inst = w.push_root(inst);
 
-        // Verify field slot 1 holds an exact `BigInt` object.
         let raw = value_as_raw_ptr(w.get_root(r_inst));
         let millis_val = unsafe { (*instance_slots_ptr(raw).add(1)).get_relaxed() };
         assert_eq!(
@@ -1586,7 +1512,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             .expect("Timing untyped stringify should succeed");
         assert_eq!(out_untyped, input);
 
-        // Also exercise constructing a `Timing` instance directly and stringifying via C-ABI.
         let fresh = unsafe { w.alloc_instance_val(m.timing_class) };
         let r_fresh = w.push_root(fresh);
         let lbl_val = w.alloc_string_val(label);
@@ -1613,10 +1538,6 @@ fn bigint_json_stringify_and_parse_roundtrip() {
         w.pop_roots_to(0);
     }
 }
-
-// ============================================================================
-// 5. CLI Entry Tests
-// ============================================================================
 
 unsafe extern "C" fn greet_trampoline(
     worker_raw: *mut c_void,
@@ -1912,10 +1833,6 @@ fn cli_entry_single_subcommands_defaults_json_args_gc_and_p1_6_edge_cases() {
     assert!(err.contains("preserved-heap-context"));
 }
 
-// ============================================================================
-// 6. Ops, Virtual Dispatch, Cycle Guards, Geometric Sizing, Safepoint Overflow
-// ============================================================================
-
 unsafe extern "C" fn node_describe_gc_impl(
     worker_raw: *mut c_void,
     args: *const Value,
@@ -2091,8 +2008,6 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     let rendered = unsafe { format_value_to_string(&mut w, v1) }.expect("cyclic format");
     assert!(rendered.contains("<...>"));
 
-    // NB-26: coinductive cycle guard returns `true` for structurally equal self-cycles
-    // without throwing `StackOverflow`.
     let v1 = w.get_root(r1);
     let v2 = w.get_root(r2);
     assert!(unsafe { value_eq(&mut w, v1, v2) });
@@ -2113,8 +2028,6 @@ fn geometric_semi_space_sizing_reuses_spare_and_shrinks_when_live_drops() {
         w.push_root(n);
     }
 
-    // Major GC promotes live nursery objects into Old-Gen Immix while keeping
-    // the nursery slot ring bounded and rotating through pre-reserved VA slots.
     let rep1 = w.collect(0);
     assert!(rep1.stats.old_live_bytes > 0);
     let addr_a = w.runtime().heap.space_start();
@@ -2130,8 +2043,6 @@ fn geometric_semi_space_sizing_reuses_spare_and_shrinks_when_live_drops() {
         assert_ne!(w.runtime().heap.space_start(), prev);
     }
 
-    // Allocate many long-lived objects so Old-Gen Immix grows multiple blocks,
-    // then drop all roots and verify Major GC reclaims Old-Gen back to 0 live bytes!
     for _ in 0..800 {
         let n = unsafe { w.alloc_instance_val(m.node_class) };
         w.push_root(n);
@@ -2160,14 +2071,11 @@ fn geometric_semi_space_sizing_reuses_spare_and_shrinks_when_live_drops() {
 #[test]
 fn safepoint_or_overflow_throws_stack_overflow_panic_when_limit_exceeded() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
-    // Pre-allocate the `(StackOverflow, Context)` pair (mirroring `install_well_known`)
-    // and force a GC before triggering overflow to prove STW forwarding keeps it live.
     let (pre_exc, pre_ctx) =
         w.build_panic_with_cause(RtPanic::StackOverflow("stack overflow"), Value::NULL);
     w.runtime().install_stack_overflow_pair(pre_exc, pre_ctx);
     w.collect(0);
 
-    // Simulate a task stack limit above current SP (non-poisoned positive limit).
     let fake_high_limit = (usize::MAX >> 1) as *mut u8;
     w.set_stack_limit(fake_high_limit);
     unsafe { baml_rt_safepoint_or_overflow(w.as_mut()) };
@@ -2193,10 +2101,6 @@ fn safepoint_or_overflow_throws_stack_overflow_panic_when_limit_exceeded() {
     );
 }
 
-// ============================================================================
-// 7. Multi-Threaded Container Stress Tests (Wait-Free Array + Seqlock Map + GC)
-// ============================================================================
-
 #[test]
 fn eight_thread_wait_free_array_concurrent_readers_writers_and_gc_hammer() {
     const READERS: usize = 4;
@@ -2208,7 +2112,6 @@ fn eight_thread_wait_free_array_concurrent_readers_writers_and_gc_hammer() {
     let stress = runtime.heap.is_stress_gc();
     let writer_iters = if stress { 30 } else { 400 };
 
-    // Initialize shared ArrayObject in global slot 0 with 16 initial tagged ints.
     {
         let mut init_w = OSWorker::new(Arc::clone(&runtime));
         let arr = init_w.alloc_array_val(16, thin_type(m.ty_int));
@@ -2224,7 +2127,6 @@ fn eight_thread_wait_free_array_concurrent_readers_writers_and_gc_hammer() {
     let total_reads = Arc::new(AtomicUsize::new(0));
     let mut handles = Vec::with_capacity(THREADS);
 
-    // 4 Writers: hammer `array_push`, `array_set`, `array_pop` + periodic allocations/GCs.
     for wid in 0..WRITERS {
         let rt = Arc::clone(&runtime);
         let bar = Arc::clone(&barrier);
@@ -2256,7 +2158,6 @@ fn eight_thread_wait_free_array_concurrent_readers_writers_and_gc_hammer() {
         }));
     }
 
-    // 4 Readers: wait-free `array_len` + `array_get` in a tight loop while writers grow/shrink & GC runs!
     for _rid in 0..READERS {
         let rt = Arc::clone(&runtime);
         let bar = Arc::clone(&barrier);
@@ -2317,7 +2218,6 @@ fn eight_thread_seqlock_map_concurrent_readers_writers_and_gc_hammer() {
     let stress = runtime.heap.is_stress_gc();
     let writer_iters = if stress { 25 } else { 300 };
 
-    // Initialize shared MapObject in global slot 0 with 32 baseline int->int keys.
     {
         let mut init_w = OSWorker::new(Arc::clone(&runtime));
         let map = init_w.alloc_map_val(8, thin_type(m.ty_int), thin_type(m.ty_int));
@@ -2333,7 +2233,6 @@ fn eight_thread_seqlock_map_concurrent_readers_writers_and_gc_hammer() {
     let total_reads = Arc::new(AtomicUsize::new(0));
     let mut handles = Vec::with_capacity(THREADS);
 
-    // 4 Writers: insert, update, remove, trigger rehashes & STW GCs!
     for wid in 0..WRITERS {
         let rt = Arc::clone(&runtime);
         let bar = Arc::clone(&barrier);
@@ -2367,7 +2266,6 @@ fn eight_thread_seqlock_map_concurrent_readers_writers_and_gc_hammer() {
         }));
     }
 
-    // 4 Readers: lock-free epoch seqlock `map_has`, `map_get_or_null`, `map_get`!
     for _rid in 0..READERS {
         let rt = Arc::clone(&runtime);
         let bar = Arc::clone(&barrier);
@@ -2433,7 +2331,6 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
     const MAGIC: u64 = 0x1000_0001_0000_0001;
 
     let make_pair = |tag_val: u64| -> Value {
-        // Keep the top byte zero so Value::BUSY_WORD is never set in test values.
         let hdr = tag_val & 0x00FF_FFFF_FFFF_FFFF;
         let pay = hdr.wrapping_mul(MAGIC);
         value_from_parts(hdr, pay)
@@ -2505,7 +2402,6 @@ fn safepoint_poll_never_throws_stack_overflow_and_restores_limit() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
     let fake_high_limit = (usize::MAX >> 1) as *mut u8;
     w.set_stack_limit(fake_high_limit);
-    // Simulate a poisoned stack limit on a loop backedge poll.
     w.header.stack_limit.store(usize::MAX, Ordering::SeqCst);
     unsafe { baml_rt_safepoint_poll(w.as_mut()) };
     assert!(
@@ -2546,11 +2442,9 @@ fn is_type_guards_cyclic_array_without_stack_overflow() {
     let unk_ty = w.sentinels().unknown_type;
     let arr = w.alloc_array_val(2, unk_ty);
     let r_arr = w.push_root(arr);
-    // Build a self-referential array: a[0] = a.
     let cur = w.get_root(r_arr);
     unsafe { array_push(&mut w, cur, cur) };
 
-    // Build a deeply nested list type exceeding MAX_RECURSION_DEPTH.
     let mut ty = RealizedTy::Int;
     for _ in 0..=(MAX_RECURSION_DEPTH + 4) {
         ty = RealizedTy::List(Box::new(ty));
@@ -2558,7 +2452,6 @@ fn is_type_guards_cyclic_array_without_stack_overflow() {
     let deep_arr_ty = TypeObject::new(None, ty);
 
     let cur = w.get_root(r_arr);
-    // Must terminate cleanly via MAX_RECURSION_DEPTH without overflowing the stack.
     let matched = unsafe { is_type(&mut w, cur, &raw const deep_arr_ty) };
     assert!(!matched);
     w.pop_roots_to(0);
@@ -2621,11 +2514,9 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
     let cur_arr = w.get_root(r_arr);
     unsafe { array_push(&mut w, cur_arr, owned) };
 
-    // While in array, GC keeps RustInstanceObject alive.
     w.collect(0);
     assert_eq!(POPPED_DROPS.load(Ordering::SeqCst), 0);
 
-    // Pop and discard the returned Value; next GC clears dead tail slot and drops it!
     let cur_arr = w.get_root(r_arr);
     let _popped = unsafe { array_pop(&mut w, cur_arr) };
     w.collect(0);
@@ -2637,7 +2528,6 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
 fn bytes_index_get_set_negative_mask_cow_and_oob() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
 
-    // 1. Basic reads, negative indexing, and array_len on BytesObject.
     let shared_arc = ThinArc::<[u8]>::from(&[10u8, 20, 30, 40][..]);
     let b = w.alloc_bytes_arc_val(shared_arc.clone());
     let r_b = w.push_root(b);
@@ -2653,7 +2543,6 @@ fn bytes_index_get_set_negative_mask_cow_and_oob() {
     assert_eq!(unsafe { array_get(&mut w, cur, -4).as_int() }, Some(10));
     assert!(!w.has_exception());
 
-    // 2. Write with `& 0xff` masking (both > 255 and negative) and COW safety when Arc is shared.
     let cur = w.get_root(r_b);
     unsafe { array_set(&mut w, cur, 1, Value::int(0x1ab)) };
     assert!(!w.has_exception());
@@ -2665,10 +2554,8 @@ fn bytes_index_get_set_negative_mask_cow_and_oob() {
     assert_eq!(unsafe { array_get(&mut w, cur, 1).as_int() }, Some(0xab));
     let cur = w.get_root(r_b);
     assert_eq!(unsafe { array_get(&mut w, cur, 3).as_int() }, Some(255));
-    // Original shared ThinArc must remain untouched thanks to copy-on-write!
     assert_eq!(&*shared_arc, &[10u8, 20, 30, 40]);
 
-    // 3. Out-of-bounds read & write throw IndexOutOfBounds.
     let cur = w.get_root(r_b);
     let _ = unsafe { array_get(&mut w, cur, 4) };
     assert!(w.take_exception().is_some());
@@ -2688,7 +2575,6 @@ fn bytes_index_get_set_negative_mask_cow_and_oob() {
 fn bytes_to_string_lossy_decodes_utf8_and_replaces_invalid() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
 
-    // Valid UTF-8
     let ok = w.alloc_bytes_val("hello 世界".as_bytes());
     let (h, p) = value_to_parts(ok);
     let mut out = Value::NULL;
@@ -2696,7 +2582,6 @@ fn bytes_to_string_lossy_decodes_utf8_and_replaces_invalid() {
     assert!(!w.has_exception());
     assert_eq!(unsafe { read_str(out) }, Some("hello 世界"));
 
-    // Empty bytes
     let empty = w.alloc_bytes_val(&[]);
     let (eh, ep) = value_to_parts(empty);
     let mut out_empty = Value::NULL;
@@ -2704,7 +2589,6 @@ fn bytes_to_string_lossy_decodes_utf8_and_replaces_invalid() {
     assert!(!w.has_exception());
     assert_eq!(unsafe { read_str(out_empty) }, Some(""));
 
-    // Invalid UTF-8 bytes -> U+FFFD replacement character
     let bad = w.alloc_bytes_val(&[b'a', 0x80, b'b']);
     let (bh, bp) = value_to_parts(bad);
     let mut out_bad = Value::NULL;
@@ -2726,7 +2610,6 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
         Some(m.ser_err_class),
     );
 
-    // 1. Syntax error -> ParseError { message }
     let bad_json = w.alloc_string_val("{bad");
     let (h, p) = value_to_parts(bad_json);
     unsafe {
@@ -2743,7 +2626,6 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let msg = unsafe { (*instance_slots_ptr(inst_raw)).get_relaxed() };
     assert!(unsafe { read_str(msg) }.is_some_and(|s| !s.is_empty()));
 
-    // 2. Shape mismatch in array element -> DecodeError { message, path: "[1]" }
     let bad_shape = w.alloc_string_val("[1, \"oops\"]");
     let (h2, p2) = value_to_parts(bad_shape);
     unsafe {
@@ -2760,7 +2642,6 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let path2 = unsafe { (*instance_slots_ptr(inst2_raw).add(1)).get_relaxed() };
     assert_eq!(unsafe { read_str(path2) }, Some("[1]"));
 
-    // 3. Serialization error on non-finite float -> SerializationError { message, path: "", reason: "non_finite" }
     let nan_val = Value::float(f64::NAN);
     let (nh, np) = value_to_parts(nan_val);
     let (ih, ip) = value_to_parts(Value::int(0));
@@ -2799,7 +2680,6 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
 
     let m = meta();
 
-    // 0. Materialized enum descriptor exposes its variant table directly.
     let color_variants = unsafe { m.color_enum.as_ref().variants() };
     assert_eq!(color_variants.len(), 1);
     assert_eq!(
@@ -2811,7 +2691,6 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         m.color_red
     );
 
-    // 1. Pointer-keyed class instance allocation (`baml_native_rt_alloc_instance_by_class`).
     {
         let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
         let node_cls_raw = m.node_class.addr().as_ptr().cast::<u8>().cast_const();
@@ -2841,7 +2720,6 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         );
     }
 
-    // 2. Pointer-keyed RustInstanceObject allocation + data extraction + finalization.
     BOX_DROPS.store(0, Ordering::SeqCst);
     {
         let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
@@ -2881,7 +2759,6 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         assert_eq!(BOX_DROPS.load(Ordering::SeqCst), 1);
     }
 
-    // 3. Two's-complement BigInt arithmetic (positive, negative, large > 128-bit).
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
     let a = w.alloc_bigint_i128_val(1_000_000_000_000_000_000_000_000i128);
     let ra = w.push_root(a);
@@ -2989,7 +2866,6 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
     let exported = extract_fn_names(&native_abi_rs, "pub unsafe extern \"C\" fn ");
     let mut expected = extract_fn_names(&native_rt_rs, "fn ");
     expected.extend(extract_fn_names(&native_rt_os_thread_rs, "fn "));
-    // Cranelift's BEP-092 async poll loop calls these two hooks directly.
     expected.insert("baml_native_rt_async_poll".to_owned());
     expected.insert("baml_native_rt_async_drop".to_owned());
 
@@ -3000,8 +2876,6 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         "baml_native_rt_* C-ABI drift detected!\n  extra exports in bex2_runtime/src/native_abi.rs: {extra_exports:?}\n  missing exports expected by baml_native_rt/Cranelift: {missing_exports:?}"
     );
 
-    // Also verify `baml_native_rt::__glue` card-table write-barrier constants stay
-    // locked to `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` and share `bex2_heap_types::dirty_card_atomic`.
     let expected_bias_line = format!(
         "pub const CARD_TABLE_BIAS_OFFSET: usize = {};",
         bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET
@@ -3017,7 +2891,6 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         "baml_native_rt/src/lib.rs must re-export CARD_DIRTY, CARD_SHIFT, dirty_card_atomic from bex2_heap_types"
     );
 
-    // NB-76: verify link-time ABI hash static matches 1:1 between `native_abi.rs` and `baml_native_rt/src/lib.rs`.
     let abi_exported = extract_abi_syms(&native_abi_rs);
     let abi_imported = extract_abi_syms(&native_rt_rs);
     assert!(
@@ -3031,7 +2904,6 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
 fn string_slice_ascii_utf8_and_string_chars_under_gc() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
 
-    // 1. ASCII fast-path slicing across SmallString, String, and StringSlice.
     let small = w.alloc_string_val("hello_world");
     let r_small = w.push_root(small);
     let cur = w.get_root(r_small);
@@ -3059,7 +2931,6 @@ fn string_slice_ascii_utf8_and_string_chars_under_gc() {
     let nested = unsafe { string_slice(&mut w, cur, 3, 13) };
     assert_eq!(unsafe { read_str(nested) }, Some(&big_ascii_src[8..18]));
 
-    // 2. Multi-byte UTF-8 slicing (single-pass char_indices from byte_start).
     let utf8_src = "aé🚀z_héllo_🌍_world_0123456789_0123456789";
     let utf8_val = w.alloc_string_val(utf8_src);
     let r_utf8 = w.push_root(utf8_val);
@@ -3073,8 +2944,6 @@ fn string_slice_ascii_utf8_and_string_chars_under_gc() {
     let u_empty = unsafe { string_slice(&mut w, cur, 10, 4) };
     assert_eq!(unsafe { read_str(u_empty) }, Some(""));
 
-    // 3. O(N) `string_chars` across empty, multi-byte UTF-8, and a >600-char ASCII
-    //    string whose `ArrayStorageObject` allocates directly in LOS!
     let empty_s = w.alloc_string_val("");
     let empty_chars = unsafe { bex2_runtime::ops::string_chars(&mut w, empty_s) };
     assert_eq!(unsafe { array_len(empty_chars) }, 0);
@@ -3093,7 +2962,6 @@ fn string_slice_ascii_utf8_and_string_chars_under_gc() {
         assert_eq!(unsafe { read_str(elem) }, Some(exp.as_str()));
     }
 
-    // Long string: `char_count = 640` -> ArrayStorage > 8 KiB (LOS) + GC barrier coverage.
     let long_src: String = (0..640usize)
         .map(|i| (b'a' + u8::try_from(i % 26).unwrap()) as char)
         .collect();
@@ -3136,7 +3004,6 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_drop_begin() {
 
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
 
-    // 1. BytesObject STW-deferred CoW: lease pins old backing; mutations CoW and retire until GC.
     let bytes_val = w.alloc_bytes_val(&[40, 10, 30, 20]);
     let r_bytes = w.push_root(bytes_val);
     let lease = {
@@ -3145,14 +3012,12 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_drop_begin() {
     };
     assert_eq!(&*lease, &[40, 10, 30, 20]);
 
-    // Mutate element 0 -> triggers CoW because `lease` holds strong ref #2.
     let cur = w.get_root(r_bytes);
     unsafe { array_set(&mut w, cur, 0, Value::int(99)) };
     assert_eq!(&*lease, &[40, 10, 30, 20]);
     let cur = w.get_root(r_bytes);
     assert_eq!(unsafe { array_get(&mut w, cur, 0) }.as_int(), Some(99));
 
-    // Take a second lease, then sort -> triggers another CoW + retirement.
     let lease2 = {
         let obj = unsafe { &*value_as_raw_ptr(w.get_root(r_bytes)).cast::<BytesObject>() };
         obj.clone_arc().expect("non-empty bytes")
@@ -3169,24 +3034,20 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_drop_begin() {
         );
     }
 
-    // Minor GC drains `retired_cow_bytes` into `PendingEntombs` post-STW!
     w.collect_minor(0);
     assert_eq!(&*lease, &[40, 10, 30, 20]);
     assert_eq!(&*lease2, &[99, 10, 30, 20]);
     drop(lease);
     drop(lease2);
 
-    // 2. RustPayloadVTable type-check + `deep_copy` clone_fn (`NB-89` + `NB-32`).
     let handle_val = w.alloc_rust_handle_cloneable(None, ForkableValue(Mutex::new(10)));
     let r_handle = w.push_root(handle_val);
-    // Wrong-type downcast returns `None` instead of UB!
     assert!(extract_rust_handle_arc::<CloneableCounter>(w.get_root(r_handle)).is_none());
     assert!(extract_rust_handle_arc::<u64>(w.get_root(r_handle)).is_none());
     let orig_arc = extract_rust_handle_arc::<ForkableValue>(w.get_root(r_handle))
         .expect("matching type succeeds");
     assert_eq!(*orig_arc.0.lock().unwrap(), 10);
 
-    // `deep_copy` invokes `clone_fn`, producing an independent ForkableValue.
     let cur = w.get_root(r_handle);
     let copied_val = unsafe { deep_copy(&mut w, cur) };
     let r_copied = w.push_root(copied_val);
@@ -3196,7 +3057,6 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_drop_begin() {
     *orig_arc.0.lock().unwrap() = 42;
     assert_eq!(*copied_arc.0.lock().unwrap(), 10);
 
-    // Non-cloneable handle (`clone_fn: None`) shares the exact same `Arc`.
     let non_clone_val = w.alloc_rust_handle(None, 555_u64);
     let r_nc = w.push_root(non_clone_val);
     let cur_nc = w.get_root(r_nc);
@@ -3205,7 +3065,6 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_drop_begin() {
     let a2 = extract_rust_handle_arc::<u64>(nc_copy).unwrap();
     assert!(Arc::ptr_eq(&a1, &a2));
 
-    // 3. `NB-19` `baml_rt_drop_begin` atomic latch on `ObjectHeaderFlags::DROP_HOOK_STARTED`.
     let inst = unsafe { w.alloc_instance_val(meta().node_class) };
     let r_inst = w.push_root(inst);
     let (ih, ip) = value_to_parts(w.get_root(r_inst));
@@ -3231,7 +3090,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
 
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
 
-    // 1. `baml_rt_trap` produces typed panic instances with exact field payloads + non-null Context.
     unsafe { baml_rt_trap(w.as_mut(), RtTrap::DivisionByZero as u8, 42, 0) };
     let (dbz_exc, dbz_ctx) = w.take_exception().expect("DivisionByZero trap must throw");
     assert!(dbz_exc.is_panic());
@@ -3242,7 +3100,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
         Some(42)
     );
     let dbz_ctx_raw = value_as_raw_ptr(dbz_ctx);
-    // Context slots: 0 = error, 1 = stack_trace, 2 = cause
     assert_eq!(
         value_to_parts(unsafe { (*instance_slots_ptr(dbz_ctx_raw).add(0)).get_relaxed() }),
         value_to_parts(dbz_exc)
@@ -3283,7 +3140,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
         Some("unreachable code executed")
     );
 
-    // 2. Throw inside a catch handler chains `ctx.cause = handling_ctx`, surviving STW GC.
     let e1 = w.alloc_string_val("first error");
     let (e1h, e1p) = value_to_parts(e1);
     unsafe { baml_rt_throw(w.as_mut(), e1h, e1p) };
@@ -3312,8 +3168,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
         "throw inside catch must chain previous handling_ctx as cause"
     );
 
-    // 3. `baml_rt_preserve_error_context(src, dst)` while handling `ctx2` retargets `ctx2`'s
-    //    `stack_trace` and `cause` onto `dst` (surviving GC) instead of chaining `ctx2` as cause.
     w.ext.handling_ctx = w.get_root(r_ctx2);
     let wrapped = w.alloc_string_val("wrapped unknown");
     let r_wrapped = w.push_root(wrapped);
@@ -3337,8 +3191,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     );
     w.ext.handling_ctx = Value::NULL;
 
-    // 4. `baml_rt_rethrow` preserves an existing context verbatim when `value == ctx.error`,
-    //    and starts a fresh context when the binding was reassigned to a different value.
     let ctx1_err =
         unsafe { (*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_ctx1))).add(0)).get_relaxed() };
     let (eh3, ep3) = value_to_parts(ctx1_err);
@@ -3353,7 +3205,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     let (_rexc2, rctx2) = w.take_exception().expect("reassigned rethrow");
     assert_ne!(value_to_parts(rctx2), value_to_parts(w.get_root(r_ctx1)));
 
-    // 5. `StackTrace._to_string_impl` and `ErrorContext._to_string_impl` format cleanly.
     let trace_val =
         unsafe { (*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_ctx2))).add(1)).get_relaxed() };
     let (th, tp) = value_to_parts(trace_val);
@@ -3380,10 +3231,6 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     w.pop_roots_to(0);
     w.collect(0);
 }
-
-// ============================================================================
-// Wave 5 BEP-092 Soundness & Hardening Tests (NB-75, NB-85, NB-86, NB-92)
-// ============================================================================
 
 #[test]
 fn wave5_nb75_throw_panic_sets_user_panic_exception() {
@@ -3432,7 +3279,6 @@ fn wave5_nb85_async_roots_survive_gc_and_pre_poll_cancel_unlinks_cleanly() {
     DROPS.store(0, Ordering::SeqCst);
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
 
-    // Allocate two ops to exercise intrusive linked-list tracing & out-of-order unlink.
     let fut1 = Box::into_raw(Box::new(111u64)).cast::<c_void>();
     let op1 = unsafe { baml_native_rt_async_start(w.as_mut(), fut1, dummy_poll, dummy_drop) };
     let fut2 = Box::into_raw(Box::new(222u64)).cast::<c_void>();
@@ -3440,19 +3286,16 @@ fn wave5_nb85_async_roots_survive_gc_and_pre_poll_cancel_unlinks_cleanly() {
 
     assert!(!w.ext.active_async_op.is_null());
 
-    // Push heap-allocated strings into both ops' AsyncRootTables (NOT on worker's local root stack!).
     let s1 = w.alloc_string_val("surviving-async-root-one-exceeding-smol-limit-1234567890");
     let slot1 = unsafe { baml_native_rt_async_root_push(op1, &raw const s1) };
     let s2 = w.alloc_string_val("surviving-async-root-two-exceeding-smol-limit-0987654321");
     let slot2 = unsafe { baml_native_rt_async_root_push(op2, &raw const s2) };
 
-    // Force multiple GCs to evacuate & relocate heap strings.
     for _ in 0..3 {
         let _junk = w.alloc_string_val("gc-churn-payload-padding-12345678901234567890");
         w.collect(0);
     }
 
-    // Both AsyncRoots must have been forwarded intact!
     let mut got1 = Value::NULL;
     let mut got2 = Value::NULL;
     unsafe {
@@ -3468,12 +3311,10 @@ fn wave5_nb85_async_roots_survive_gc_and_pre_poll_cancel_unlinks_cleanly() {
         Some("surviving-async-root-two-exceeding-smol-limit-0987654321")
     );
 
-    // Pre-poll cancellation of op1 (middle/older node): must unlink cleanly & drop fut1.
     unsafe { baml_native_rt_async_drop(op1) };
     assert_eq!(DROPS.load(Ordering::SeqCst), 1);
     assert!(!w.ext.active_async_op.is_null(), "op2 must still be linked");
 
-    // Another GC after unlinking op1 must still trace op2 without touching freed op1!
     w.collect(0);
     let mut got2_after = Value::NULL;
     unsafe { baml_native_rt_async_root_get(op2, slot2, &raw mut got2_after) };
@@ -3482,7 +3323,6 @@ fn wave5_nb85_async_roots_survive_gc_and_pre_poll_cancel_unlinks_cleanly() {
         Some("surviving-async-root-two-exceeding-smol-limit-0987654321")
     );
 
-    // Poll op2 to completion -> auto-unlinks & drops fut2.
     let mut out = Value::NULL;
     let status = unsafe { baml_native_rt_async_poll(w.as_mut(), op2, &raw mut out) };
     assert_eq!(status, NATIVE_ASYNC_DONE);
@@ -3510,16 +3350,13 @@ fn wave5_nb86_enter_native_allows_concurrent_stw_gc_without_stalling() {
         let s = w.alloc_string_val("pinned-across-detach-012345678901234567890123456789");
         let r = w.push_root(s);
 
-        // Transition worker into SAFEPOINT_IN_NATIVE (as OwnedSync & gc.detach do).
         unsafe { baml_native_rt_enter_native(w.as_mut()) };
         entered_bg.store(true, Ordering::Release);
 
-        // Block in native Rust without polling safepoints while the other thread runs STW GC!
         while !release_bg.load(Ordering::Acquire) {
             thread::yield_now();
         }
 
-        // Re-enter RUNNING cleanly.
         unsafe { baml_native_rt_exit_native(w.as_mut()) };
         let after = w.get_root(r);
         assert_eq!(
@@ -3529,12 +3366,10 @@ fn wave5_nb86_enter_native_allows_concurrent_stw_gc_without_stalling() {
         w.pop_roots_to(0);
     });
 
-    // Wait for background worker to enter SAFEPOINT_IN_NATIVE.
     while !entered.load(Ordering::Acquire) {
         thread::yield_now();
     }
 
-    // Trigger STW GC from a second worker — must NOT deadlock waiting for bg worker!
     let mut gc_worker = OSWorker::new(Arc::clone(&runtime));
     for _ in 0..5 {
         let _junk = gc_worker.alloc_string_val("concurrent-stw-gc-churn-01234567890123456789");
@@ -3550,7 +3385,6 @@ fn wave5_nb92_builders_with_scoped_marks_keep_root_stack_o_1() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
     let base_mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
 
-    // Build a 400-element array and a 400-entry map with scoped root reclamation + mid-loop GC.
     let mut arr_val = Value::NULL;
     unsafe { baml_native_rt_array_new_typed(w.as_mut(), ptr::null(), 400, &raw mut arr_val) };
     let arr_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const arr_val) };
@@ -3654,12 +3488,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
     static SAW_ACTIVE_PREV_ANCHOR: AtomicBool = AtomicBool::new(false);
     static ROOT_BOOT_RAN: AtomicBool = AtomicBool::new(false);
 
-    /// Synthetic compiled BAML caller: spills a live nursery `Value` at `[sp, #0]`
-    /// and `args[0]` (`ClosureObject`) at `[sp, #16]`, calls
-    /// `baml_rt_rust_closure_trampoline` with `x21 == x0`, and writes back the
-    /// (GC-forwarded!) survivor `Value` from `[sp, #0]` after return.
-    ///
-    /// When `query_ret_pc != 0`, returns the exact return-address label right after `bl`.
     #[unsafe(naked)]
     unsafe extern "C" fn fake_baml_caller(
         _worker: *mut OSWorker,
@@ -3677,10 +3505,8 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
             "sub sp, sp, #48",
             "str x2,  [sp, #32]",
             "str x21, [sp, #40]",
-            // Spill live nursery survivor Value at [sp, #0..#16] (in StackMaps!).
             "ldp x9, x10, [x2, #0]",
             "stp x9, x10, [sp, #0]",
-            // Copy ClosureObject Value into args[0] at [sp, #16..#32] (in StackMaps!).
             "ldp x9, x10, [x1, #0]",
             "stp x9, x10, [sp, #16]",
             "mov x21, x0",
@@ -3703,8 +3529,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         );
     }
 
-    /// Synthetic C->BAML entry stub pushing an outer `AnchorSegment` (`S0`)
-    /// with `stop_fp = x29, anchor_{sp,pc,fp} = 0` before calling `fake_baml_caller`.
     #[unsafe(naked)]
     unsafe extern "C" fn fake_entry_stub(
         _worker: *mut OSWorker,
@@ -3739,9 +3563,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         );
     }
 
-    /// Rust closure invoked via `baml_rt_rust_closure_trampoline` from `fake_baml_caller`:
-    /// verifies the anchor chain and triggers a Minor Cheney GC while the compiled
-    /// caller holds a live nursery `StringObject` only in its stack frame!
     unsafe extern "C" fn gc_triggering_rust_closure(
         worker: *mut OSWorker,
         _args: *const Value,
@@ -3780,7 +3601,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         );
         SAW_ACTIVE_PREV_ANCHOR.store(true, Ordering::SeqCst);
 
-        // Trigger Minor Cheney GC (under `gc_verifier`, dead semi-space is poisoned!).
         w.collect(0);
         worker
     }
@@ -3809,7 +3629,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         worker
     }
 
-    // 1. Build StackMaps recording the two spilled Value slots in `fake_baml_caller`.
     let ret_pc = unsafe { fake_baml_caller(ptr::null_mut(), ptr::null(), ptr::null_mut(), 1) };
     assert_ne!(ret_pc, 0);
     EXPECTED_RET_PC.store(ret_pc, Ordering::SeqCst);
@@ -3822,7 +3641,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
 
     let mut w = OSWorker::with_initial_heap_size(0, stack_maps, ptr::null(), 32 * 1024);
 
-    // 2. Allocate a nursery StringObject (> SmallStringObject::MAX_LEN) and a Rust closure.
     let payload = "nursery_survivor_across_rust_closure_gc_walk";
     let mut survivor = w.alloc_string_val(payload);
     let before_addr = survivor
@@ -3831,7 +3649,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         .addr()
         .as_ptr() as usize;
 
-    // Root `survivor` briefly only while allocating the closure (which must NOT hold survivor).
     let closure_val = {
         let mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
         unsafe { baml_native_rt_push_root(w.as_mut(), &raw const survivor) };
@@ -3841,8 +3658,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         clo
     };
 
-    // 3. Call through `fake_entry_stub -> fake_baml_caller -> baml_rt_rust_closure_trampoline`.
-    //    `survivor` is ONLY rooted in `fake_baml_caller`'s stack slot `[sp, #0]`!
     let mut restored_outer_anchor_fp = usize::MAX;
     unsafe {
         fake_entry_stub(
@@ -3877,7 +3692,6 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         "compiled caller's spilled nursery StringObject must remain intact after GC"
     );
 
-    // 4. Also exercise the root-task-boot path (`anchor_head == null`).
     let boot_clo = bex2_scheduler::alloc_rust_task_closure(&mut w, root_boot_rust_closure, &[]);
     let mut boot_out = Value::NULL;
     unsafe {
@@ -3895,15 +3709,10 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
     assert!(w.header.anchor_head.is_null());
 }
 
-// ============================================================================
-// Design Gate C Regression Tests: NB-56, NB-57, NB-34, NB-52
-// ============================================================================
-
 #[test]
 fn nb56_self_referencing_and_dag_format_bounds() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
 
-    // 1. Self-referencing array terminates with `<...>`.
     let unk_ty = w.sentinels().unknown_type;
     let arr = w.alloc_array_val(2, unk_ty);
     let r_arr = w.push_root(arr);
@@ -3922,8 +3731,6 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     assert!(!w.has_exception());
     assert_eq!(unsafe { read_str(rendered_val) }, Some("[7, <...>]"));
 
-    // 2. Shared non-cyclic DAG sibling renders normally (NOT treated as a cycle),
-    //    while exponential binary DAG terminates cleanly at the 256-node cap with `<...>`.
     let unk_ty = w.sentinels().unknown_type;
     let leaf = w.alloc_array_val(1, unk_ty);
     let r_leaf = w.push_root(leaf);
@@ -3948,7 +3755,6 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     };
     assert_eq!(unsafe { read_str(small_rendered) }, Some("[[1], [1]]"));
 
-    // Build depth-12 binary DAG (2^12 = 4096 leaves >> 256 node cap).
     let mut cur_r = r_leaf;
     for _ in 0..12 {
         let next = w.alloc_array_val(2, unk_ty);
@@ -4055,7 +3861,6 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
         let map_root_idx = MUTATE_TARGET_ROOT.load(Ordering::SeqCst);
         if map_root_idx != usize::MAX {
-            // Mutate the map inside the `Equals` hook to bump its epoch on every probe!
             let n = MUTATE_COUNTER.fetch_add(1, Ordering::SeqCst);
             let k = w.alloc_string_val(&format!("bump_{n}"));
             let cur_map = w.get_root(map_root_idx);
@@ -4179,8 +3984,6 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         inst
     };
 
-    // NB-34: insert key(1) -> 10, then overwrite key(1) -> 20 via `baml_rt_map_set_start`.
-    // Must return previous value (10) in ONE lookup (1 hash call, 1 eq call!).
     MUTATE_TARGET_ROOT.store(usize::MAX, Ordering::SeqCst);
     let k1 = make_key(&mut w, 1);
     let r_k1 = w.push_root(k1);
@@ -4224,7 +4027,6 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         "NB-34: must compare key exactly once"
     );
 
-    // NB-57: enable map mutation inside `Equals` hook -> must abort cleanly after 64 retries.
     EQ_CALLS.store(0, Ordering::SeqCst);
     MUTATE_TARGET_ROOT.store(r_map, Ordering::SeqCst);
     let (mh, mp) = value_to_parts(w.get_root(r_map));
@@ -4251,7 +4053,6 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         "NB-57: initial attempt + 64 retries = 65 eq calls"
     );
 
-    // Sync map helpers must raise a BAML panic on hooked keys (and preserve any pending exception).
     let k = w.get_root(r_k1);
     let m = w.get_root(r_map);
     unsafe { map_set(&mut w, m, k, Value::int(99)) };
@@ -4281,7 +4082,6 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             && w.take_exception().is_some()
     );
 
-    // Existing pending exception must not be overwritten by sync map helpers (hooked OR cyclic key).
     let cyc = w.alloc_array_val(1, unk_ty);
     let r_cyc = w.push_root(cyc);
     let c0 = w.get_root(r_cyc);
@@ -4295,9 +4095,6 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         assert!(prior_msg.contains("PRIOR_EXC"), "got: {prior_msg:?}");
     }
 
-    // deep_copy on a map whose key mixes a Hash-hooked instance + cloneable RustInstance must throw,
-    // whereas a cloneable RustInstance stored inside a Hash-hooked class's own field is NOT a
-    // structural hash input and preserves the stored hash.
     let ri = w.alloc_rust_handle_cloneable(None, 42u64);
     let r_ri = w.push_root(ri);
     let field_hook = unsafe { w.alloc_instance_val(key_cls) };
@@ -4466,7 +4263,6 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     let _ = NB52_CLS.set(classes[0].expect("Susp class"));
     let ty_slot = types[0];
 
-    // 1. CLI return value formatting via `ToJson` hook executes on a clean `BexTask` (`rust_depth == 0`).
     let fn_name = "main";
     let exported = [ExportedFunc {
         name_ptr: AbiPtr::new(fn_name.as_ptr()),
@@ -4526,7 +4322,6 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     assert!(SAW_CLEAN_TASK_IN_TO_JSON.load(Ordering::SeqCst));
 
-    // 2. CLI uncaught exception formatting via `ToString` hook executes on a clean `BexTask` (`rust_depth == 0`).
     let exported_err = [ExportedFunc {
         name_ptr: AbiPtr::new(fn_name.as_ptr()),
         name_len: fn_name.len() as u64,
@@ -4577,7 +4372,6 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
 fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
 
-    // 1. NB-22: format_float + nested string quoting + bytes + 1-tuple.
     assert_eq!(format_float(1.0), "1.0");
     assert_eq!(format_float(-0.0), "-0.0");
     assert_eq!(format_float(100.0), "100.0");
@@ -4620,7 +4414,6 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     let big_bytes_str = unsafe { format_value_to_string(&mut w, big_bytes) }.unwrap();
     assert!(big_bytes_str.ends_with(", <...>]"));
 
-    // 2. NB-36 + NB-126: BigintOp 1-limb fast path, multi-limb cmp, Shr overflow, invalid tag.
     let check_cmp = |a: i128, b: i128, w: &mut OSWorker| {
         let va = w.alloc_bigint_i128_val(a);
         let ra = w.push_root(va);
@@ -4673,13 +4466,11 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert!(w.take_exception().is_none());
     assert_eq!(unsafe { bigint_to_num(out) }, num_bigint::BigInt::from(-1));
 
-    // Invalid BigintOp tag throws RtPanic::Unreachable (never silently returns 0).
     let one = w.alloc_bigint_i128_val(1);
     let (oh, op) = value_to_parts(one);
     unsafe { baml_rt_bigint_binop(w.as_mut(), 99, oh, op, oh, op, &raw mut out) };
     assert!(w.take_exception().is_some());
 
-    // 3. NB-33 + NB-40 + NB-41 + NB-126: deep_copy of maps & O(1) typed map_entry_at.
     let k_ty = w.sentinels().string_type;
     let v_ty = w.sentinels().int_type;
     let map_val = w.alloc_map_val(4, k_ty, v_ty);
@@ -4699,7 +4490,6 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert_eq!(unsafe { map_len(w.get_root(r_m)) }, 12);
     assert_eq!(unsafe { map_len(w.get_root(r_copied)) }, 13);
 
-    // O(1) fast path (no tombstones) returns typed (string, int) tuple.
     let cur_m = w.get_root(r_m);
     let entry5 = unsafe { map_entry_at(&mut w, cur_m, 5) };
     assert_eq!(unsafe { value_layout(entry5) }, Some(ObjectLayout::Tuple));
@@ -4709,7 +4499,6 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert_eq!(unsafe { read_str((*slots.add(0)).value) }, Some("k5"));
     assert_eq!(unsafe { (*slots.add(1)).value.as_int() }, Some(50));
 
-    // Tombstone slow path after deletion.
     let k2 = w.alloc_string_val("k2");
     let cur_m = w.get_root(r_m);
     unsafe { map_remove(&mut w, cur_m, k2) };
@@ -4722,9 +4511,6 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert!(unsafe { map_entry_at(&mut w, cur_m, 99) }.is_null());
 }
 
-/// Structural invariant guard (`NB-40`): every map reader outside `ops.rs` MUST
-/// go through `ops::snapshot_map_entries_rooted` (never `snapshot_map_backing`,
-/// `MapEntriesObject`, or raw `MapObject` `.entries` access).
 #[test]
 fn nb40_no_direct_map_backing_access_outside_ops() {
     fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -4783,11 +4569,9 @@ fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
         Some(m.ser_err_class),
     );
 
-    // 1. NB-39: `is_type(val, null)` must return `false` (never `true`).
     assert!(!unsafe { is_type(&mut w, Value::int(42), ptr::null()) });
     assert!(!unsafe { is_type(&mut w, Value::NULL, ptr::null()) });
 
-    // 2. NB-20 + NB-41: `array_filled` with `len <= 0` preserves declared element type.
     let int_ty = w.sentinels().int_type;
     let empty_ints = unsafe { array_filled(&mut w, 0, Value::int(0), int_ty) };
     let r_empty = w.push_root(empty_ints);
@@ -4795,7 +4579,6 @@ fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
     assert!(unsafe { is_type(&mut w, cur_empty, m.ty_int_array) });
     assert!(!unsafe { is_type(&mut w, cur_empty, m.ty_custom_array) });
 
-    // 3. NB-24: `json.from` + `json.to<float>` preserve NaN / Infinity without stringify→reparse.
     for special in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let (vh, vp) = value_to_parts(Value::float(special));
         let jval = unsafe {
@@ -4819,7 +4602,6 @@ fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
         }
     }
 
-    // 4. NB-23: `indent` validation (`-1`, `11`, `"abc"` -> SerializationError(reason="indent")).
     let (vh, vp) = value_to_parts(Value::int(1));
     for bad_spec in [None, Some(-1i64), Some(11i64)] {
         let bad_indent = match bad_spec {
@@ -4849,7 +4631,6 @@ fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
     let reason = unsafe { (*instance_slots_ptr(raw).add(2)).get_relaxed() };
     assert_eq!(unsafe { read_str(reason) }, Some("indent"));
 
-    // Valid indent = 2 formats arrays cleanly.
     let arr = w.alloc_array_val(2, int_ty);
     let r_arr = w.push_root(arr);
     let cur = w.get_root(r_arr);
@@ -4866,7 +4647,6 @@ fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
     assert!(!w.has_exception());
     assert_eq!(unsafe { read_str(formatted) }, Some("[\n  1,\n  2\n]"));
 
-    // 5. Overflowing JSON float (`1e400`) throws `ParseError` (never silently decodes as `NaN`).
     let overflow_json = w.alloc_string_val("1e400");
     let (oh, op) = value_to_parts(overflow_json);
     unsafe {
@@ -4954,7 +4734,6 @@ fn deep_copy_rehashes_only_affected_composite_keys() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
     let (unk_ty, int_ty) = (w.sentinels().unknown_type, w.sentinels().int_type);
 
-    // Composite keys referencing a cloned RustInstance are rehashed (> SMALL_MAP_MAX_CAP).
     let m = w.alloc_map_val(16, unk_ty, int_ty);
     let r_m = w.push_root(m);
     let ri = w.alloc_rust_handle_cloneable(None, 1u64);
@@ -4969,7 +4748,6 @@ fn deep_copy_rehashes_only_affected_composite_keys() {
         })
         .collect();
 
-    // Unrelated 20-level shared-child DAG key: reachability check skips rehashing it.
     let dag0 = w.alloc_array_val(1, unk_ty);
     let r_dag = w.push_root(dag0);
     let d0 = w.get_root(r_dag);
@@ -5053,7 +4831,6 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 256 * 1024);
     let (unk_ty, int_ty) = (w.sentinels().unknown_type, w.sentinels().int_type);
 
-    // 1. 140-node diamond DAG finishes fast without exponential blowup.
     let build_diamond = |w: &mut OSWorker, leaf_int: i64, depth: usize| -> usize {
         let leaf = w.alloc_array_val(1, unk_ty);
         let r_cur = w.push_root(leaf);
@@ -5084,7 +4861,6 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
     assert!(!unsafe { value_eq(&mut w, va, vc) });
     assert!(t0.elapsed() < std::time::Duration::from_secs(2));
 
-    // 2. Shallow 4096-element hook-free arrays succeed in both `ops::value_eq` and sync `map_set`/`map_get`.
     let build_4096 = |w: &mut OSWorker| -> usize {
         let outer = w.alloc_array_val(4096, unk_ty);
         let r_outer = w.push_root(outer);
@@ -5111,7 +4887,6 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
     assert_eq!(unsafe { map_get(&mut w, cm, vy) }.as_int(), Some(77));
     assert!(!w.has_exception());
 
-    // 3. Mutating cyclic map length inside an Equals hook must return `false`, not active-pair `true`.
     MUTATED.store(false, Ordering::SeqCst);
     let cls = make_hooked_class(
         "mut_eq",
@@ -5150,7 +4925,6 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
     };
     assert_eq!(eq_res.as_boolean(), Some(false));
 
-    // 4. Self-referencing Cell compared to an int terminates cleanly as `false`.
     let cell = w.alloc_cell_val(Value::NULL);
     let r_cell = w.push_root(cell);
     let cv = w.get_root(r_cell);
@@ -5160,7 +4934,6 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
     }
     assert!(!unsafe { value_eq(&mut w, cv, Value::int(1)) });
 
-    // 5. Two different Cells that lead into one self-referencing Cell are equal.
     let cv = w.get_root(r_cell);
     let left = w.alloc_cell_val(cv);
     let r_left = w.push_root(left);
@@ -5202,7 +4975,6 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
     let unk_ty = w.sentinels().unknown_type;
 
-    // 1. 300-int array still invokes trailing ToString hook past 255 primitive elements.
     let arr = w.alloc_array_val(310, unk_ty);
     let r_arr = w.push_root(arr);
     for i in 0..300i64 {
@@ -5223,7 +4995,6 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     assert_eq!(HOOK_CALLS.load(Ordering::SeqCst), 1);
     assert!(text.ends_with(", 299, TAIL_HOOK]") && !text.contains("<...>"));
 
-    // 2. 65,536 refs to a 16 KiB string stay bounded by output byte budget (~64 KiB, not ~1 GiB).
     let big_str = w.alloc_string_val(&"a".repeat(16 * 1024));
     let r_big_str = w.push_root(big_str);
     let huge = w.alloc_array_val(65_536, unk_ty);
@@ -5236,7 +5007,6 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     let bounded = unsafe { format_value_to_string(&mut w, ch) }.expect("bounded");
     assert!(bounded.len() <= 128 * 1024 && bounded.ends_with("<...>]"));
 
-    // 3. Missing key with only a ToString hook reports ToString (not Hash/Equals) in sync `map_get`.
     let empty = w.alloc_map_val(4, unk_ty, unk_ty);
     let r_empty = w.push_root(empty);
     let (ce, ct) = (w.get_root(r_empty), w.get_root(r_tail));
@@ -5248,7 +5018,6 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
         "got: {msg:?}"
     );
 
-    // 4. 256-byte Bytes buffer in an array must not drain container node budget before trailing hook.
     HOOK_CALLS.store(0, Ordering::SeqCst);
     let b256 = w.alloc_bytes_val(&[0u8; 256]);
     let r_b256 = w.push_root(b256);
@@ -5269,14 +5038,10 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     assert!(text.ends_with(", TAIL_HOOK]"));
 }
 
-/// A thread-local array holds one large storage at a time, releases it once,
-/// and stays usable, with the same elements a shared array would hold.
 #[test]
 fn local_arrays_release_the_storage_they_outgrow() {
     const LEN: i64 = 20_000;
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 << 20);
-    // The heap is large enough that no collection runs, so only the early
-    // releases free anything.
     w.runtime().heap.set_stress_gc(false);
     let unk_ty = w.sentinels().unknown_type;
     let collections = w.runtime().heap.collections();
@@ -5300,8 +5065,6 @@ fn local_arrays_release_the_storage_they_outgrow() {
         "only the storage in use is live, got {live} bytes"
     );
 
-    // Through an object holding it, as an iterator does. A string field and a
-    // small array are left alone.
     let m = meta();
     let holder = unsafe { w.alloc_instance_val(m.node_class) };
     let r_holder = w.push_root(holder);

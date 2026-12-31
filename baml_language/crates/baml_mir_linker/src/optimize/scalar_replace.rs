@@ -30,8 +30,6 @@ use super::{
 };
 use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
-/// Cached [`TypeDefId`]s for well-known `reflect` interfaces extracted once
-/// before parallel O2 optimization.
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct WellKnownTypes {
     any_class: Option<TypeDefId>,
@@ -63,8 +61,6 @@ impl WellKnownTypes {
     }
 }
 
-/// Read-only program-level type environment shared across parallel per-function
-/// workers during O2 optimization.
 pub(crate) struct LinkedTypeEnv<'a> {
     pub(crate) type_defs: &'a [(PackageIdx, LocalTypeDef)],
     pub(crate) globals: &'a [(PackageIdx, LocalGlobal)],
@@ -154,8 +150,6 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
     }
 
     fn interface_requires(&self, sub: &Interface<TypeDefId>, sup: &Interface<TypeDefId>) -> bool {
-        // Walk transitive `requires` on `LocalInterfaceDecl`. For non-generic
-        // interfaces (or matching concrete args), check reachability of `sup`.
         let mut visited: FxHashSet<TypeDefId> = FxHashSet::default();
         let mut queue: VecDeque<TypeDefId> = VecDeque::new();
         if sub.generics.is_empty() && sup.generics.is_empty() && sup.associated_types.is_empty() {
@@ -298,10 +292,6 @@ impl InstanceTypes for Instances<'_, '_> {
     }
 }
 
-/// Make each `narrow` or `widen` that no longer changes a type a plain `use`,
-/// and each `narrow` of a constant a `widen` (matching
-/// `baml_compiler2_mir::optimize::settle_type_changes`). Returns `true` if any
-/// statement was rewritten.
 pub(super) fn settle_type_changes(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody) -> bool {
     let mut changed = false;
     for block in 0..body.blocks.len() {
@@ -397,10 +387,6 @@ fn instantiate_field_ty(
     Some(canonicalize_runtime_ty(&reduced))
 }
 
-// ============================================================================
-// Salsa-free type-change & place/operand type queries
-// ============================================================================
-
 fn operand_kind(ty: &RuntimeTy) -> Option<OperandKind> {
     match ty {
         RuntimeTy::Int => Some(OperandKind::Int),
@@ -472,8 +458,6 @@ fn constant_fits(env: &LinkedTypeEnv<'_>, constant: &Constant, ty: &RuntimeTy) -
     Some(operand_kind(ty) == Some(kind))
 }
 
-/// Exact value type of a constant: literal type for int/string/bool, variant
-/// type for enum variants, else the constant's declared type.
 fn constant_ty(env: &LinkedTypeEnv<'_>, constant: &Constant) -> Option<RuntimeTy> {
     let literal = match constant {
         Constant::Int(value) => Literal::Int(*value),

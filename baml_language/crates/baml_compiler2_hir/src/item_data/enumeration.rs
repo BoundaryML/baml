@@ -15,8 +15,6 @@ use crate::{
     loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
 };
 
-/// Declare an enumeration query: `file_<plural>(file) -> Vec<XLoc>`, ordered by
-/// source position.
 macro_rules! file_items {
     ($(#[$meta:meta])* $name:ident, $kind:ident, $loc:ident) => {
         $(#[$meta])*
@@ -41,42 +39,12 @@ macro_rules! file_items {
     };
 }
 
-file_items!(
-    /// Every class in `file`, in source order.
-    file_classes,
-    Class,
-    ClassLoc
-);
-file_items!(
-    /// Every function in `file`, in source order. Includes methods.
-    file_functions,
-    Function,
-    FunctionLoc
-);
-file_items!(
-    /// Every enum declared in `file`, in source order.
-    file_enums,
-    Enum,
-    EnumLoc
-);
-file_items!(
-    /// Every interface declared in `file`, in source order.
-    file_interfaces,
-    Interface,
-    InterfaceLoc
-);
-file_items!(
-    /// Every type alias in `file`, in source order.
-    file_type_aliases,
-    TypeAlias,
-    TypeAliasLoc
-);
-file_items!(
-    /// Every top-level `let` declared in `file`, in source order.
-    file_lets,
-    Let,
-    LetLoc
-);
+file_items!(file_classes, Class, ClassLoc);
+file_items!(file_functions, Function, FunctionLoc);
+file_items!(file_enums, Enum, EnumLoc);
+file_items!(file_interfaces, Interface, InterfaceLoc);
+file_items!(file_type_aliases, TypeAlias, TypeAliasLoc);
+file_items!(file_lets, Let, LetLoc);
 
 /// Every `implements` block in `file`, in source order — both in-body and
 /// out-of-body.

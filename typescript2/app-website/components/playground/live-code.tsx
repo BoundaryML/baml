@@ -8,7 +8,6 @@ export interface LiveCodeProps {
   maxHeight?: number;
 }
 
-/** Static highlighted BAML code block. */
 export function LiveCode({ code, filename, maxHeight = 900 }: LiveCodeProps) {
   const source = code.trimEnd();
   return (

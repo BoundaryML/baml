@@ -1,4 +1,3 @@
-"""Typer app for `bctl oncall` subcommands."""
 
 from __future__ import annotations
 

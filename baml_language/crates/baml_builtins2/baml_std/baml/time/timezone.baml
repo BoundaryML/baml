@@ -47,8 +47,6 @@ class AmbiguousTimeError {
 /// prefer an identifier for anything scheduled ahead, and an offset for a
 /// timestamp already stamped by someone else.
 class TimeZoneOffset {
-    /// (internal) The offset east of UTC in nanoseconds. Invariant: within ±24
-    /// hours inclusive.
     _nanoseconds: int,
 
     /// The UTC (zero) offset.
@@ -117,7 +115,6 @@ class TimeZoneOffset {
     {
         match (_tz_offset_at(timezone, at._nanoseconds)) {
             null => throw UnknownTimezoneError { timezone: timezone },
-            // `?? 0` is unreachable: the null arm above already matched.
             let offset => TimeZoneOffset {
                 _nanoseconds: offset ?? 0,
             },

@@ -1,5 +1,3 @@
-//! `baml cloud org`, `baml cloud project` and `baml cloud env`.
-
 use anyhow::Result;
 use bcs_api::cloud::{
     hosting::{EnvironmentHosting, PlacementChoice},

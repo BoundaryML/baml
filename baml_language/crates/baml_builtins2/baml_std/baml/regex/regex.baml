@@ -172,13 +172,9 @@ rust "std_regex" class Regex {
     //rust:allow_object_writes
     rust function split(self, haystack: string) -> string[] throws never
 
-    /// (internal) Replaces the first match with `template`, expanding `$0` / `$1` /
-    /// `$name` / `${name}` / `$$`. Backs `string.replace`.
     //rust:allow_object_writes
     rust function _replace_template(self, haystack: string, template: string) -> string throws never
 
-    /// (internal) Replaces every match with `template`, expanding `$0` / `$1` / `$name` /
-    /// `${name}` / `$$`. Backs `string.replace_all`.
     //rust:allow_object_writes
     rust function _replace_all_template(self, haystack: string, template: string) -> string
         throws never
@@ -221,7 +217,6 @@ function new(pattern: string, backtracking: bool = false) -> Regex throws Error 
     _compile(pattern, backtracking)
 }
 
-/// (internal) `new` with the default already resolved.
 //rust:allow_object_writes
 rust "std_regex" function _compile(pattern: string, backtracking: bool) -> Regex throws Error
 
@@ -238,12 +233,6 @@ rust "std_regex" function _compile(pattern: string, backtracking: bool) -> Regex
 /// ```
 rust "std_regex" function escape(literal: string) -> string throws never
 
-// ─── Replacement plumbing ────────────────────────────────────────────────────
-//
-// `string.replace` and `string.replace_all` differ only in a `bool`, so the
-// search dispatch lives in one place.
-
-/// (internal) Shared body of `string.replace` (`all = false`) and `string.replace_all`.
 function _replace(
     haystack: string,
     search: string | Regex,
@@ -268,7 +257,6 @@ function _replace(
     }
 }
 
-/// (internal) Literal `search`, replacement computed per occurrence by `f`.
 function _replace_literal_with<E>(
     haystack: string,
     search: string,
@@ -306,7 +294,6 @@ function _replace_literal_with<E>(
     pieces.join("")
 }
 
-/// (internal) Pattern `search`, replacement computed per match by `f`.
 function _replace_pattern_with<E>(
     haystack: string,
     search: Regex,
@@ -332,11 +319,6 @@ function _replace_pattern_with<E>(
     pieces.join("")
 }
 
-/// (internal) Builds the `Match` that a literal (non-pattern) search reports.
-///
-/// A literal search has no capture groups, so `groups` holds only the whole
-/// match and `named` is empty. Used by `string.replace` / `string.replace_all`
-/// when `search` is a `string` and `replacement` is a callback.
 function _literal_match(text: string, start: int) -> Match throws never {
     let end = start + text.length();
     Match {

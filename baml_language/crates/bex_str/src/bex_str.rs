@@ -12,26 +12,20 @@ const INLINE_CAPACITY: usize = 54;
 
 /// Immutable string with O(1) clone. 56 bytes.
 pub enum BexStr {
-    /// Strings ≤54 bytes: zero heap allocation, clone = memcpy.
     Inline {
         byte_len: u8,
         data: [u8; INLINE_CAPACITY],
     },
-    /// Heap-allocated, ref-counted, immutable. Clone = Arc bump.
     Flat(Arc<FlatStr>),
 }
 
-/// Heap-allocated immutable string data with cached hash.
 pub struct FlatStr {
     /// Cached XXH3-128; the high word publishes the immutable low word.
     /// A zero high word is uncached (that rare digest is simply recomputed).
     pub(crate) hash: [AtomicU64; 2],
-    /// UTF-8 byte data. Tight allocation (no excess capacity).
     data: Box<[u8]>,
 }
 
-/// Bytes of an `Arc<FlatStr>` allocation beyond the text itself: the two
-/// reference counts and the header.
 const FLAT_OVERHEAD: usize = 2 * std::mem::size_of::<usize>() + std::mem::size_of::<FlatStr>();
 
 const _: () = assert!(
@@ -39,14 +33,12 @@ const _: () = assert!(
     "BexStr size changed — expected exactly 56 bytes"
 );
 
-// Send + Sync assertions
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<BexStr>();
 };
 
 impl BexStr {
-    /// Empty string constant (Inline with byte_len = 0).
     pub fn empty() -> BexStr {
         BexStr::Inline {
             byte_len: 0,
@@ -65,7 +57,6 @@ impl BexStr {
         }
     }
 
-    /// Length in bytes. O(1).
     pub fn byte_len(&self) -> usize {
         self.as_bytes().len()
     }
@@ -94,7 +85,6 @@ impl BexStr {
         }
     }
 
-    /// `s` stored inline, or `None` if it is too long.
     fn inline(s: &str) -> Option<BexStr> {
         let mut data = [0u8; INLINE_CAPACITY];
         data.get_mut(..s.len())?.copy_from_slice(s.as_bytes());

@@ -1,13 +1,3 @@
-//! The Rust generator's native back end against real libraries: `baml
-//! generate` an SDK from one version of a program, `baml pack --native
-//! --shared` a library from the same or a changed version, build a small
-//! host on the SDK, run it, and compare what every call returned.
-//!
-//! Each test holds the programs of a review finding: thrown values that
-//! reach a changed class or enum (they must be refused, never decoded
-//! wrongly), thrown tuples, unions nested and repeated through aliases and
-//! optionals (format 3 lists them flat), `unknown` inside such values, and
-//! a library shut down and started again with async calls in flight.
 #![cfg(all(unix, not(target_env = "musl")))]
 #![allow(clippy::missing_panics_doc)]
 
@@ -50,7 +40,6 @@ fn baml(args: &[&str]) -> std::process::Output {
     baml_with(args, &[])
 }
 
-/// [`baml`] with extra environment variables.
 fn baml_with(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     Command::new(common::baml_cli())
         .args(args)
@@ -83,9 +72,6 @@ fn write_project(dir: &Path, source: &str) {
     fs::write(dir.join("baml_src/main.baml"), source).unwrap();
 }
 
-/// Acquires a lock file shared by every test binary that builds the static
-/// libraries `pack --shared` links, using the same advisory-lock protocol as
-/// `common/native.rs` (never unlinking the lock file on drop).
 fn acquire_build_lock(path: &Path) -> File {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create lock directory");
@@ -115,12 +101,6 @@ fn acquire_build_lock(path: &Path) -> File {
     }
 }
 
-/// The archives `pack --shared` links: `libbex2_boundary.a` (built with
-/// its `library` feature, in its own cargo invocation so it does not get
-/// `bex2_runtime`'s `entry`, then copied aside: a later build without the
-/// feature overwrites it) and the `libstd_*.a` archives of the standard
-/// library. `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name prebuilt
-/// ones (as `bex2_boundary/tests/run-skeleton.sh` sets them).
 struct StaticLibraries {
     boundary: PathBuf,
     std_dir: PathBuf,
@@ -236,8 +216,6 @@ fn ensure_static_libraries() -> &'static StaticLibraries {
     })
 }
 
-/// Generates the native SDK of `source` in `dir/sdk/baml_sdk`, pointed at
-/// the checkout's runtime crate; returns the generate log.
 fn generate(dir: &Path, source: &str) -> String {
     write_project(dir, source);
     let out = baml(&[
@@ -261,14 +239,10 @@ fn generate(dir: &Path, source: &str) -> String {
     )
 }
 
-/// Packs `source` into a shared library in `dir`; returns its path.
 fn pack(dir: &Path, source: &str) -> PathBuf {
     pack_exporting(dir, source, None)
 }
 
-/// [`pack`], exporting the functions of other packages under `packages`
-/// (`BAML_BOUNDARY_EXPORT_PACKAGES`, a comma-separated list of prefixes)
-/// besides the default ones.
 fn pack_exporting(dir: &Path, source: &str, packages: Option<&str>) -> PathBuf {
     let libs = ensure_static_libraries();
     write_project(dir, source);
@@ -303,13 +277,10 @@ fn pack_exporting(dir: &Path, source: &str, packages: Option<&str>) -> PathBuf {
     out_path
 }
 
-/// Builds a host crate named `name` with `main_rs` on the SDK in `sdk_dir`;
-/// returns the binary.
 fn build_host(name: &str, sdk_dir: &Path, main_rs: &str) -> PathBuf {
     build_host_with(name, sdk_dir, main_rs, "")
 }
 
-/// [`build_host`] with more dependency lines.
 fn build_host_with(name: &str, sdk_dir: &Path, main_rs: &str, deps: &str) -> PathBuf {
     let krate = scratch(name);
     let _ = fs::remove_dir_all(&krate);
@@ -355,13 +326,10 @@ fn build_host_with(name: &str, sdk_dir: &Path, main_rs: &str, deps: &str) -> Pat
     exe_dir.join(name)
 }
 
-/// Runs `host` on `library`; returns its output, one `label: value` line
-/// per call. The host gets 120 s.
 fn run_host(host: &Path, library: &Path) -> String {
     run_host_with(host, library, &[])
 }
 
-/// [`run_host`] with more arguments after the library path.
 #[cfg_attr(
     not(any(target_arch = "aarch64", target_arch = "x86_64")),
     allow(dead_code)
@@ -414,7 +382,6 @@ fn run_host_with(host: &Path, library: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// The line of `output` for `label`.
 fn line<'a>(output: &'a str, label: &str) -> &'a str {
     let prefix = format!("{label}: ");
     output
@@ -423,7 +390,6 @@ fn line<'a>(output: &'a str, label: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no `{label}` in:\n{output}"))
 }
 
-/// The reviewer's NC1 program (`t1`), and a thrown tuple.
 const THROWN: &str = r#"
 class Inner { a: int  b: int }
 class TE { i: Inner }
@@ -512,7 +478,6 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
     let changed = pack(&scratch("thrown-changed"), &changed_source);
     let host = build_host("thrown_host", &sdk, THROWN_HOST);
 
-    // Same program: every thrown value arrives as thrown.
     let out = run_host(&host, &same);
     for (label, value) in [
         ("th_tr", "Thrown(TE { i: Inner { a: 5, b: 105 } })"),
@@ -533,13 +498,10 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         ("th_tuple", "Thrown((5, \"t\"))"),
         ("th_tuples", "Thrown([(Unrel { z: 5 }, [5, 5])])"),
         ("plain", "Ok(6)"),
-        // Unions inside a thrown value name their member too (library
-        // 0a27d6e98f), in the library's member order.
         ("th_list_union", "Thrown([Int(5), String(\"x\")])"),
         ("th_map_union", "Thrown({\"a\": Int(5), \"b\": Bool(true)})"),
         ("th_tuple_union", "Thrown((String(\"s\"), Int(5)))"),
         ("th_union_order", "Thrown(String(\"s\"))"),
-        // A throws union whose Rust error type keeps one member.
         ("th_kept", "Thrown(5)"),
         ("th_kept_list", "Thrown([\"a\", \"z\"])"),
         ("th_lit", "Thrown(\"a\")"),
@@ -554,8 +516,6 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         "{out}"
     );
 
-    // Changed `Inner` and `Col`: a thrown value that reaches either is an
-    // error naming the change, never a value; the rest is unaffected.
     let out = run_host(&host, &changed);
     for label in [
         "th_tr",
@@ -580,9 +540,6 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
     assert_eq!(line(&out, "plain"), "Ok(6)", "{out}");
 }
 
-/// Unions the library lists flat: a member repeated through an alias is
-/// listed once, and a null anywhere is one presence byte, whose null is the
-/// outermost `None` (as on the bridge back end).
 const UNIONS: &str = r#"
 type A1 = int | bool
 type AN = int | null
@@ -650,7 +607,6 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
     let library = pack(&scratch("unions-lib"), UNIONS);
     let host = build_host("unions_host", &dir, UNIONS_HOST);
     let out = run_host(&host, &library);
-    // `A1 | bool` is `int | bool`: the alias is spliced, `bool` listed once.
     assert_eq!(line(&out, "rep_alias true"), "Ok(Bool(true))", "{out}");
     assert_eq!(line(&out, "rep_alias 5"), "Ok(Int(5))", "{out}");
     assert_eq!(
@@ -665,8 +621,6 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
         "Ok([None, Some(Some(5))])",
         "{out}"
     );
-    // `A9 | bool` and `A12 | C0` are `bool?` and `C0?`, as the library
-    // lists them: one member and `null`, so an `Option`.
     assert_eq!(line(&out, "one_mk null"), "Ok(None)", "{out}");
     assert_eq!(line(&out, "one_mk true"), "Ok(Some(true))", "{out}");
     assert_eq!(line(&out, "one_id bool"), "Ok(Some(false))", "{out}");
@@ -688,9 +642,6 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
     );
 }
 
-/// The reviewer's `n` program (unions holding optional unions, `unknown`
-/// around them), and the unions the library lists flat with a member
-/// repeated or a null deep inside.
 const NESTED: &str = r#"
 class A { x: int }
 class B { x: int }
@@ -794,8 +745,6 @@ fn nested_and_repeated_unions_round_trip() {
     let host = build_host("nested_host", &dir, NESTED_HOST);
     let out = run_host(&host, &library);
     let v = [
-        // `OAB | int` with `OAB = (A | B)?` is `(A | B | int)?`: an
-        // `Option` of the flat union.
         (
             "Some(A(A { x: 1 }))",
             r#"Instance { class: "A", fields: [("x", Int(1))] }"#,
@@ -864,7 +813,6 @@ fn nested_and_repeated_unions_round_trip() {
         assert_eq!(line(&out, &format!("id_n {k}")), "true", "{out}");
     }
     for (k, value) in [
-        // `L3` is flat too: `(bool | float | int | string)?`.
         "Some(Int(1))",
         "Some(String(\"s\"))",
         "Some(Bool(true))",
@@ -890,10 +838,6 @@ fn nested_and_repeated_unions_round_trip() {
     }
 }
 
-/// The reviewer's `lhost`: the host shuts the library down and starts it
-/// again through the C functions (the SDK has no shutdown), with async
-/// calls in flight. Those calls must fail, not hang, and async calls must
-/// work again on the new start.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 const RESTART: &str = r#"
 function nap(ms: int) -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(ms)); ms }
@@ -1033,7 +977,6 @@ fn main() {
 }
 "#;
 
-// `nap` waits, and bex2 switches tasks on aarch64 and x86-64.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_library_shut_down_and_started_again_serves_async_calls() {
@@ -1057,10 +1000,6 @@ fn a_library_shut_down_and_started_again_serves_async_calls() {
     assert_eq!(line(&out, "bad cycles"), "0", "{out}");
 }
 
-/// The last review's NC3 (a recursive class with an optional union field:
-/// the union is boxed) and NC4 (`type N = int?; type M = N | C0` used as a
-/// union member: the null sits in `M`'s own `N` member, and the library
-/// writes one presence byte for the whole value).
 const BOXED: &str = r#"
 class Node { v: (int | Node)? }
 class P { q: (int | Q)?  l: (int | P)[]  m: map<string, (P | string)?>  t: ((P | bool)?, int) }
@@ -1192,9 +1131,6 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
         "{out}"
     );
     assert_eq!(line(&out, "id_p"), "true", "{out}");
-    // `M = N | C0` with `N = int?` is `(C0 | int)?`, and `M | bool` is
-    // `(bool | C0 | int)?`: the library's one presence byte is the outer
-    // `Option`, its null `None`.
     for (k, m, mo, f) in [
         (0, "None", "None", "F { v: None }"),
         (1, "Some(Int(3))", "Some(Int(3))", "F { v: Some(Int(3)) }"),
@@ -1229,14 +1165,6 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
     assert_eq!(line(&out, "id_alone 1"), "true", "{out}");
 }
 
-/// Every call feature of the library against a real one: Rust closures BAML
-/// calls (sync and async, from tasks, after the call returned, re-entrant,
-/// failing, cancelled, under a deadline, thousands from many concurrent
-/// calls), function values, handles (inside function types too), methods,
-/// host values, unions that name their member, deadlines and panics, under
-/// tokio (both flavours) and `block_on`. It ends with every host function,
-/// host value, handle and call released. Host functions need task
-/// switching, which the library has on aarch64 and x86-64.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn calls_callbacks_handles_and_methods() {
@@ -1244,8 +1172,6 @@ fn calls_callbacks_handles_and_methods() {
     const HOST: &str = include_str!("fixtures/native_sdk_calls/host.rs");
     let dir = scratch("calls");
     let log = generate(&dir, SOURCE);
-    // `Cyborg` gets no plain `speak` (Animal and Robot both give it): only
-    // the traits have it.
     let lib = std::fs::read_to_string(dir.join("sdk/baml_sdk/src/lib.rs")).unwrap_or_default();
     let cyborg = lib
         .split("impl Cyborg {")
@@ -1258,13 +1184,11 @@ fn calls_callbacks_handles_and_methods() {
             && cyborg.contains("pub async fn greet("),
         "Cyborg's inherent methods: {cyborg}"
     );
-    // Nothing of the program is skipped.
     let skipped: Vec<&str> = log
         .lines()
         .filter(|l| l.contains("skipped `user."))
         .collect();
     assert!(skipped.is_empty(), "skipped: {skipped:?}");
-    // `baml.csv.Reader`'s methods are called from the host.
     let lib = pack_exporting(
         &scratch("calls_lib"),
         SOURCE,
@@ -1326,10 +1250,6 @@ fn run_host_allowing_failure(host: &Path, library: &Path) -> String {
     String::from_utf8_lossy(&stdout).into_owned()
 }
 
-/// Host-overridable sysops from a generated Rust native SDK:
-/// - Mode `"static"`: static `with_env_overrides` (zero FFI roundtrip),
-///   custom `with_http_handler` (sync + async calls), and denied filesystem.
-/// - Mode `"dynamic"`: dynamic `with_env_handler` closure via `EVENT_SYSOP`.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn native_sysop_overrides_rust() {
