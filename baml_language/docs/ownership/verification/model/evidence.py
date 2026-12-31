@@ -7,6 +7,7 @@ from fuzz import ok, bad, PP, GT
 
 # found by hand where random search is slow; each is accepted only with the rule off
 WITNESS = {
+ 'mut-exact': 'function s(mut g: once () -> void, own ys: int[]) -> void { g = () -> |own ys| { archive(own ys); }; }\nown f = () -> { print(1); };\ns(mut f, own xs);\nf();\nf();',
  'drop-owns': 'class V { mut l: int[] implements baml.Drop { function drop(last self) -> void throws never { self.l = []; } } }\nfunction f(a: int[]) -> void { borrow v = V { l: a }; }\nf(xs);\nprint(xs);',
  'array-owns': 'borrow mut z = [xs];\nown a = z.remove(0);\nprint(xs);',
  'once': 'own f = () -> |own xs| { archive(own xs); };\nf();\nf();',

@@ -1311,7 +1311,18 @@ function call_twice(mut step: mut (int) -> void) -> void {
 call_twice((n: int) -> |mut total| { total += n; });  // ok: one call after another
 ```
 
-A closure that does less always fits. One that only looks can go where a `mut` or `once` is asked for.
+A closure that does less fits, as a look or an `own`. One that only looks can go where a `mut` or `once` is asked for. Lent with `mut`, it needs the exact type, like everything else (see "Types, unions and the host").
+
+```baml
+function swap_it(mut f: once () -> void, own list: Item[]) -> void {
+  f = () -> |own list| { archive(own list); };
+}
+
+own hello = () -> { print("hi"); };
+swap_it(mut hello, own new_items);  // error: `hello` can be called many times, `f` only once
+```
+
+`swap_it` could leave a one-time closure in `hello`, and the second `hello()` would use a list that is gone.
 
 ### What you can't do with closures
 
@@ -1725,11 +1736,96 @@ own copy = table.clone();         // ok
 
 **You want `unknown` or a type parameter to hold anything.** It can. Ownership is on the binding, so a `T` is never secretly a borrow.
 
-**You want to use reflection.** It follows the same rules as the code it stands in for. Reading a field by name lends it, so `value.get<T>("name")` is a borrow of `value`. Building an object takes its values, so `reflect.Class.instantiate` takes `own fields`. An owned map can't hold borrows, so this can't build a view, with or without a `drop`. `reflect.call_any` can't show marks at the call, so it refuses a function with a `mut` parameter or a `lends` clause.
+**You want to call a function you only know while running.** Its type is `AnyFunction`, and you call it like any other. The marks you write are sent along with the values.
+
+```baml
+function run(f: AnyFunction, mut cart: Cart) -> void {
+  f(mut cart, 3);                 // throws if `f` doesn't take a `mut Cart` and an `int`
+  print(cart);
+}
+```
+
+Here the compiler checks your side: that you may lend `cart` for change, that nothing else is using it, and that something you gave with `own` is gone afterwards, even if the call is refused. The runtime checks the other side before the function starts: the number of arguments, their names, types and marks.
+
+- An argument may offer more than the function needs: `own` fits where `mut` or a look is asked for, and `mut` fits a look. It may never offer less.
+- A `mut` argument needs the exact type. A new value with no name counts as `own`, unless it is made of borrows.
+- A function with a `lends` clause is refused, since nothing here could say what the result borrows. `match` it on its full type instead.
+- Nothing in the program can hold this list of arguments. It would be a list of borrows.
+
+There are three such types, like the three kinds of closure. Given away or looked at, `AnyFunction` fits both of the others, and `AnyFunctionMut` fits `AnyFunctionOnce`. Lent with `mut`, none fits another.
+
+| Type | Calling it |
+| --- | --- |
+| `AnyFunction` | is a look |
+| `AnyFunctionMut` | changes it |
+| `AnyFunctionOnce` | uses it up |
+
+**You want to call it with values from a map.** Give the map away.
+
+```baml
+function run_tool(f: AnyFunction, own args: map<string, unknown>) -> void {
+  own result = f.call_dynamic(own args);
+  print(result);
+  print(args);                    // error: `args` was given away
+}
+```
+
+`own` parameters take their value out of the map. The others borrow theirs from it, and what is left goes away after the call. So a change made through a `mut` parameter is lost. Use a normal call to keep it. `allow_coercion: true` turns an `int` into a `float` and so on, which is safe because nobody else has the values.
+
+**You want to use the rest of reflection.** It follows the same rules as the code it stands in for. `value.get<T>("name")` lends the field, so it is a borrow of `value`. A `Field` is plain information and doesn't point back at an object: write `value.get<T>(field.name)`. `get_global` lends a look. `reflect.Class.instantiate` takes `own fields`. An owned map can't hold borrows, so this can't build a view, with or without a `drop`.
+
+**You want to know what you may do with a name.** Ask with `permission`. The compiler fills in the answer, so it costs nothing while running, and asking doesn't count as using the name.
+
+```baml
+borrow mut items = cart.items;
+print(permission cart);           // Blocked: lent to `items` for change
+print(permission items);          // BorrowMut, depends on `cart.items`
+drop items;
+print(permission cart);           // Owns
+```
+
+It gives a `reflect.Permission`: a `level`, `depends_on` (what it borrows from) and a `reason` when something is in the way. The level is the most you may do on that line:
+
+| Level | You may |
+| --- | --- |
+| `Owns` | give it away |
+| `BorrowMut` | change it |
+| `Borrows` | look at it |
+| `Blocked` | do nothing until a borrow ends |
+| `DoesNotExist` | do nothing, it was given away or dropped |
+
+In a loop or a `defer`, it's the least you have on any pass. It can't unlock anything: a line inside `if (level == ...)` is checked as usual. It's there for tests.
 
 **You want to pass a lending function as a value.** Its type keeps the clause, as in `(mut r: Cart, int) -> Item lends mut { mut r.items }`. A type without the clause doesn't accept it.
 
 **You want to pass an `int[]` where a function takes `mut prices: (int | string)[]`.** **Not possible.** It could push a string into your list. A `mut` borrow needs the exact type. A look or an `own` accepts a narrower one. `Mutex` and channel types always need the exact type, since even a look at one can put something in. So does any class with one inside.
+
+**You want to know which function fits which.** A function fits when it asks for no more, and promises no less, than the type says.
+
+| Part | What fits |
+| --- | --- |
+| who may call it | looks fits `mut`, and `mut` fits `once`. Never the other way |
+| a parameter's type | the same or wider: `(int \| string) -> void` fits `(int) -> void`. For a `mut` parameter, exactly the same |
+| a parameter's mark | the same |
+| a parameter with a default | may be left out of the type |
+| the result | the same or narrower. After `lends mut`, exactly the same |
+| `throws` | the same or fewer |
+| `lends` | the same clause |
+
+Each of these fits `AnyFunction`, `AnyFunctionMut` or `AnyFunctionOnce`, by who may call it. An `AnyFunction` never fits a full type by itself. `match` it.
+
+All of this holds for a function you give away or lend as a look. **Lent with `mut`, the type must be exactly the same,** because the other side could put a different function there. So a named closure that only looks can't be lent as a `mut` one. Wrap it in a new one:
+
+```baml
+function call_two_times(mut step: mut (int) -> void) -> void {
+  step(2);
+  step(1);
+}
+
+own show = (n: int) -> { print(n); };
+call_two_times(mut show);              // error: `show` only looks, `step` may change things
+call_two_times((n: int) -> { show(n); });  // ok: a new closure
+```
 
 **You want to check a field and then use it.** `cart.kind is A && cart.kind.x` can narrow safely. Nobody else can change `cart` between the two.
 
@@ -1803,15 +1899,16 @@ The rules hold up in a model of the language. There is no compiler support yet, 
 
 | Check | Result |
 | --- | --- |
-| Every snippet here, through a checker written from the rules | 140 snippets. All 88 error lines are rejected, and nothing else is. |
+| Every snippet here, through a checker written from the rules | 145 snippets. All 91 error lines are rejected, and nothing else is. |
 | Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
 | Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
 | Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
-| Each rule switched off in turn | For 26 of 28 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
+| Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
 | Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. |
-| 386 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 140 compile once the error lines are taken out or fixed. Rust rejects 75 of the 88 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
+| Every program of up to 3 statements, from 78 kinds built around `AnyFunction` and closures that stand in for each other | 532,914 tried and 159,104 accepted. None went wrong when run. Without the check at run time, some do. |
+| 454 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 145 compile once the error lines are taken out or fixed. Rust rejects 78 of the 91 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
 "Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
@@ -1830,7 +1927,7 @@ Each proof covers its own small language:
 - No proof covers lists built from borrows. That rule rests on the programs above.
 - No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
 - Patterns inside patterns weren't tried.
-- Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. The rules for reflection are written down but not tried.
+- Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. Calls on an `AnyFunction` were tried with positions and with maps, but not with names, defaults or coercion. The rest of reflection is written down but not tried.
 - Leaving early was never combined with every order of tasks, or with errors.
 - Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
 - The interpreter runs each class's own `drop`, but the separate one that tries every order of tasks doesn't.
@@ -1846,6 +1943,8 @@ Everything is in `verification/`, next to this file in the repo.
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
 - **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
 - **A spread is its pieces, written out.**
+- **Calling a function known only while running** looks like any other call, on `AnyFunction`, `AnyFunctionMut` and `AnyFunctionOnce`. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
+- **`permission x`** says what you may do with `x` on that line.
 - **Words.** `own`, `borrow`, `lend`, `drop`. `baml.Cleanup` becomes `baml.Drop`, and its function takes `last self`.
 - **`mut` on the clause,** not on the return type.
 - **A dead name stays dead,** and a `defer` holds the names it uses.
@@ -1874,5 +1973,4 @@ These came up while writing the rules down. Each has an answer in this doc so th
 11. **What `clone()` gives back after a `match`.** Today's compiler says `Clone`, so you have to `match` again to get your `T` back. The pattern should remember that it is also a `T`.
 12. **Walking a linked list in a loop.** Recursion works today. A `for` that borrows again for each step also held up in the model, but isn't part of these rules:
     `for (borrow node = list; node != null; borrow node = node.next) { ... }`
-13. **Reflection.** Two choices aren't settled: whether `reflect.call_any` could take `mut args` and then allow `mut` parameters, and whether a `Field` may still point at the object it came from.
-14. **Taking an optional field out.** There is no `take_all` for a `Future?` or a `Log?`. A list of one, with `pop`, works.
+13. **Taking an optional field out.** There is no `take_all` for a `Future?` or a `Log?`. A list of one, with `pop`, works.

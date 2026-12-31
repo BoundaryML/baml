@@ -42,6 +42,10 @@ class Clo:
     def __init__(s, ps, body, env, owned, once=False): s.ps, s.body, s.env, s.owned, s.home, s.mb = ps, body, env, owned, None, []
 
 
+class FnRef:                          # a declared function used as a value
+    def __init__(s, f): s.f = f
+
+
 class Box:                            # Mutex contents, shared by handles
     def __init__(s, slot): s.slot = slot
 
@@ -110,7 +114,11 @@ class Park:
         s.mine, s.inner, s.keep = [], set(), []             # borrows that go through this loan; loans it passed on, whose cleanups run first
 
 
+OWNS, MUT, LOOK = 3, 2, 1
+
+
 class Interp:
+    unchecked = False                 # True: skip the run-time check of a dynamic call, to show it is needed
     def __init__(self, prelude, src, tasks_late=False, fuel=4000, pick=0):
         c0, f0, _ = parse(prelude) if isinstance(prelude, str) else prelude
         self.cls, self.fns = dict(c0), dict(f0)
@@ -291,7 +299,7 @@ class Interp:
         p = self.place(e)
         if p:
             s = p[0]; v = s.v
-            if isinstance(v, (int, str, Box)) or v is None:
+            if isinstance(v, (int, str, Box, FnRef)) or v is None:
                 self.touch(s, False, p[1], e.line, deep=False); return v
             if take:
                 self.touch(s, True, p[1], e.line)
@@ -300,7 +308,8 @@ class Interp:
             self.touch(s, False, p[1], e.line); return v
         k = e.k
         if k in ('int', 'str'): return e.v
-        if k == 'null': return None
+        if k == 'null' or k == 'perm': return None
+        if k == 'var' and e.x in self.fns: return FnRef(self.fns[e.x])
         if k == 'bin' and 'null' in (e.l.k, e.r.k): return int((self.val(e.r if e.l.k == 'null' else e.l) is None) == (e.op == '=='))
         if k == 'bin':
             a, b = self.val(e.l), self.val(e.r)
@@ -581,6 +590,8 @@ class Interp:
         self.alive(p[0], e.line)
         v = p[0].v; n = e.name
         if n == 'clone' and not (isinstance(v, Obj) and n in self.cls[v.c].methods): self.touch(p[0], False, p[1], e.line); return self.copy(v)
+        if n == 'call_dynamic':
+            m = self.val(e.args[0][1], True); self.touch(p[0], False, p[1], e.line, deep=False); return self.call_dynamic(p, m, e.line)
         if isinstance(v, Box) and n == 'lock':
             self.touch(p[0], False, p[1], e.line, deep=False)
             if any(h.live and h.name == 'lock' and h.targets[0][0] is v.slot for h in self.holds): raise Stop   # defined panic
@@ -624,7 +635,7 @@ class Interp:
         def go(x):
             if isinstance(x, (list, tuple)):
                 for y in x: go(y)
-            elif isinstance(x, N):
+            elif isinstance(x, N) and x.k != 'perm':
                 r, path = x, []
                 while r.k == 'field': path.insert(0, r.f); r = r.e
                 if r.k == 'var' and x.k in ('field', 'var'):
@@ -676,8 +687,75 @@ class Interp:
         if not p or m == 'own': self.temps.append(s)
         return s, None
 
+    def like(self, t, v):
+        """does this value fit the parameter's type?"""
+        if t[0] == 'union': return any(self.like(x, v) for x in t[1:])
+        if t[0] in ('int', 'string', 'arr'): return isinstance(v, {'int': int, 'string': str, 'arr': Arr}[t[0]]) and (t[0] != 'arr' or all(self.like(t[1], s.v) for s in v.e))
+        if t[0] in ('fn', 'Any'): return isinstance(v, (Clo, FnRef))
+        return isinstance(v, Obj) and v.c == t[0] if t[0] in self.cls else True
+
+    def refuse(self, line, why):
+        raise Stop
+
+    def dynamic(self, b, f, args, line):
+        """each argument comes with a level; the function's own signature says which level each parameter needs"""
+        got, keep = [], []
+        self.touch(b.slot, False, b.hold, line, deep=False); hf = self.hold([(b.slot, False)], [b.hold], 'the function')
+        for m, x in args:
+            p = self.place(x)
+            if m == 'own' or not p and x.k not in ('lit', 'array', 'lambda', 'call', 'method'):
+                s = self.newslot(self.val(x, True), 'an argument'); got.append((OWNS, s, None)); self.temps.append(s)
+            elif p and isinstance(p[0].v, (int, str)) and m != 'mut': got.append((OWNS, self.newslot(self.val(x), 'an argument'), None))
+            else:
+                s, h = self.borrow(x, m == 'mut', 'an argument'); keep.append(h)
+                new = h.new is s and not h.targets
+                got.append((OWNS if new else MUT if m == 'mut' else LOOK, s, h))
+        hf.live = False
+        need = {'own': OWNS, 'mut': MUT, 'look': LOOK, 'last': 9}
+        wrong = len(args) != len(f.params) or f.loans is not None or any(l < need[p[0]] or not self.like(p[2], s.v) for p, (l, s, h) in zip(f.params, got))
+        if wrong and not (self.unchecked and len(args) == len(f.params)):
+            for h in keep: self.release(h)
+            self.refuse(line, 'the arguments do not fit')
+        frame = Env()
+        for (mode, n, t), (l, s, h) in zip(f.params, got):
+            if mode == 'own':
+                v = s.v; self.touch(s, True, h, line); s.dead = 'was given away' if not isinstance(v, (int, str)) else ''; self.unhome(v, s); frame[n] = B(self.newslot(v, n), True)
+                if h: h.new = None; h.live = False
+            else: frame[n] = B(s, False, h or self.hold([(s, mode == 'mut')], [], n), mode == 'mut')
+        saved, self.env = self.env, [frame]; self.stack.append(saved); r = None; self.env.append(Env())
+        try: r = self.fbody(f.body.ss, f)
+        except Ret as x: r = x.r
+        except Jump as x: r = x.r
+        if isinstance(r, Ref): r = r.slot.v
+        while self.env: self.end_env(f.body.end)
+        self.env = saved; self.stack.pop()
+        for h in keep: h.live and self.release(h)
+        return r
+
+    def call_dynamic(self, p, m, line):
+        """the map is used up: own parameters are taken out of it, the others borrow from it"""
+        f = p[0].v
+        if not isinstance(f, FnRef) or not isinstance(m, Arr) or not m.k: raise Stop
+        f = f.f
+        box = self.newslot(m, 'the map'); self.temps.append(box); d = Env(); self.env.append(d)
+        for k, s in zip(m.k, m.e): d[k] = B(s, True)
+        if sorted(m.k) != sorted(n for _, n, _ in f.params): self.env.pop(); self.refuse(line, 'the names do not fit')
+        got = [d[n].slot for _, n, _ in f.params]; self.env.pop()
+        if f.loans is not None or any(not self.like(q[2], s.v) for q, s in zip(f.params, got)): self.refuse(line, 'the values do not fit')
+        frame = Env()
+        for (mode, n, t), s in zip(f.params, got):
+            if mode == 'own': v = s.v; self.touch(s, True, None, line); m.e.remove(s); s.dead = 'was taken from the map'; self.unhome(v, s); frame[n] = B(self.newslot(v, n), True)
+            else: frame[n] = B(s, False, self.hold([(s, mode == 'mut')], [], n), mode == 'mut')
+        saved, self.env = self.env, [frame]; self.stack.append(saved); r = None; self.env.append(Env())
+        try: r = self.fbody(f.body.ss, f)
+        except Ret as x: r = x.r
+        except Jump as x: r = x.r
+        while self.env: self.end_env(f.body.end)
+        self.env = saved; self.stack.pop(); return r
+
     def call_clo(self, b, e):
         self.alive(b.slot, e.line); c = b.slot.v
+        if isinstance(c, FnRef): return self.dynamic(b, c.f, e.args, e.line)
         if not isinstance(c, Clo): raise Stop
         muts = any(x.mut and not x.own for x in c.env.values())
         self.touch(b.slot, muts, b.hold, e.line, deep=False)

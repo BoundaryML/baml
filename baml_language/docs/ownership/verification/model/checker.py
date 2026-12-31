@@ -33,6 +33,7 @@ RULES = {
     'detached-borrow': 'a background task cannot borrow',
     'once': 'a closure that gives away or drops something is called once',
     'closure-kind': 'a closure that changes something is not passed where one that only looks is expected',
+    'mut-exact': 'what is lent for change has exactly the type asked for',
     'no-copy': 'only a type that implements `Clone` can be cloned',
     'guard': 'to keep a borrow, what it came from needs a name in the same block',
     'mark': '`own` / `mut` must be written at the call',
@@ -43,7 +44,8 @@ RULES = {
 }
 DOC = ('defer-any-exit',)           # off by default; `second=True` turns it on
 PLAIN = DOC  # off=DOC checks exactly the documented rules
-COPY = ('int', 'string', 'bool', 'void', 'float', 'null')
+LEVELS = ['DoesNotExist', 'Blocked', 'Borrows', 'BorrowMut', 'Owns']
+COPY = ('Permission', 'int', 'string', 'bool', 'void', 'float', 'null')
 UNK = ('?',)
 
 
@@ -77,6 +79,7 @@ class Val:
 
 class Checker:
     def __init__(self, src='', prelude='', off=(), second=False):
+        self.perms = {}
         self.held, self.seen, self.last = [], set(), None
         self.cls, self.fns, self.main = {}, {}, []
         self.off, self.errs, self.uid = set(off) | set(() if second else DOC), [], 0; self.imm = {}
@@ -285,7 +288,7 @@ class Checker:
         return m, self.sub(ft, dict(zip(c.tparams, t[1:])))
 
     def sub(self, t, m):
-        if not isinstance(t, tuple): return t
+        if not isinstance(t, tuple) or not t: return t
         if len(t) == 1 and t[0] in m: return m[t[0]]
         return (t[0],) + tuple(self.sub(x, m) if isinstance(x, tuple) else x for x in t[1:])
 
@@ -307,8 +310,29 @@ class Checker:
 
     def fits(self, want, got, line):
         """a closure may do less than its type says, never more"""
-        if want[0] == got[0] == 'fn' and 'look mut once'.split().index(got[1]) > 'look mut once'.split().index(want[1]):
+        if want[0] in ('fn', 'Any') and got[0] in ('fn', 'Any') and 'look mut once'.split().index(got[1]) > 'look mut once'.split().index(want[1]):
             self.err(line, 'closure-kind', f'this closure {"changes something" if got[1] == "mut" else "can be called only once"}, the type says it {"only looks" if want[1] == "look" else "can be called again"}')
+
+    def exact(self, want, got, line):
+        """the callee may put anything of its own type there, so the owner must expect all of that"""
+        f = ('fn', 'Any')
+        if want[0] in f: bad = want[0] != got[0] or want[1] != got[1]
+        else: bad = 'union' in (want[0], got[0]) and UNK not in (want, got) and self.members(want) != self.members(got)
+        if bad: self.err(line, 'mut-exact', 'lent for change, so it needs exactly this type')
+
+    def members(self, t): return set().union(*map(self.members, t[1:])) if t[0] == 'union' else {t[0]}
+
+    # ---- permission x: what may be done with x here. It is worked out from the state, and is not a use of x
+    def permission(self, p):
+        path, t, frozen, v = p[:4]; lv = lambda n: LEVELS.index(n)
+        if v.status != 'live': return 'DoesNotExist', [], [f'{v.why or v.status}']
+        if v.mode == 'own' and not path[1] and not v.frozen_own and not any(v.uid in h for h in self.held): r = 'Owns'
+        elif v.mode == 'look' or frozen or v.frozen_own or v.allowed is not None and not any(overlap((0, a), (0, path[1])) and len(a) <= len(path[1]) for a in v.allowed): r = 'Borrows'
+        else: r = 'BorrowMut'
+        by = [l for l in self.loans if overlap(l.path, path)]
+        for l in by: r = min(r, 'Blocked' if l.mut else 'Borrows', key=lv)
+        on = ['.'.join((self.vars[l.path[0]].name,) + l.path[1]).replace('.*', '[..]') for l in self.loans if l.holder == v.uid]
+        return r, on, [f'lent to {l.what}' for l in by], is_copy(t)
 
     def mutable_fields(self, t, fs):
         for f in fs:
@@ -434,6 +458,12 @@ class Checker:
         k = e.k
         if k == 'int': return Val(('int',))
         if k == 'str': return Val(('string',))
+        if k == 'perm':
+            p = self.place(e.e)
+            if not p: self.errs.append((e.line, 'unknown', 'no such name')); return Val(('Permission',))
+            r = self.permission(p); old = self.perms.get(e.line)
+            if not old or LEVELS.index(r[0]) < LEVELS.index(old[0]): self.perms[e.line] = r       # a loop or a `defer` is checked more than once: keep the least
+            return Val(('Permission',))
         if k == 'null': return Val(('null',))
         if k == 'bin':
             a = self.value(e.l); self.value(e.r)
@@ -456,6 +486,7 @@ class Checker:
             return Val(t[1] if t[0] == 'Future' else UNK)
         if k == 'spawn': return self.spawn(e)
         if k == 'lambda': return self.lam(e)
+        if k == 'var' and e.x in self.fns: return Val(('Any', 'look'))        # a function used as a value
         if k == 'var': self.errs.append((e.line, 'unknown', f'no name `{e.x}`')); return Val(UNK)
         raise Exception(f'value {k}')
 
@@ -511,7 +542,7 @@ class Checker:
                 ty = self.owned(x, f'`{name}`', need_mark=mk != 'recv', mark=mk)
                 self.unify(t, ty, tys); self.fits(t, ty, x.line); binds[n] = ('val', [])
             elif p:
-                self.unify(t, p[1], tys); self.fits(t, p[1], x.line); borrows.append((mode, n, mk, x, p))
+                self.unify(t, p[1], tys); self.fits(t, p[1], x.line); mode == 'mut' and mk != 'recv' and self.exact(self.sub(t, tys), p[1], x.line); borrows.append((mode, n, mk, x, p))
             elif x.k == 'lambda': borrows.append((mode, n, mk, x, None))
             else:
                 if x.k in ('lit', 'array'): v = self.view(x, mode == 'mut')
@@ -557,7 +588,13 @@ class Checker:
             elif x.k in ('lit', 'array'): self.view(x, False)
             else: self.value(x)
 
+    def dynamic(self, e, kind, recv, args):
+        """f(mut a, b) on an AnyFunction: the marks at the call are the signature, checked against the real one at run time"""
+        ps = [({'look': 'look', 'mut': 'mut', 'once': 'own'}[kind], 'self', UNK)] + [(m or 'look', f'a{i}', UNK) for i, (m, _) in enumerate(args)]
+        return self.call(N('call', e.line, f='the function', args=args), Fn('the function', ps, UNK, False, None, None, e.line, False), recv)
+
     def call_closure(self, e, v):
+        if v.ty[0] == 'Any': return self.dynamic(e, v.ty[1], N('var', e.line, x=v.name), e.args)
         self.args_read(e.args)
         k = v.ty[1] if v.ty[0] == 'fn' else 'look'; self.exitpoint(e.line)
         if v.ty[0] != 'fn' and v.ty != UNK: self.errs.append((e.line, 'type', 'not a closure'))
@@ -588,6 +625,7 @@ class Checker:
         rv = None
         if p: rt = p[1]
         else: rv = self.value(e.r); rt = rv.ty
+        if rt[0] == 'Any' and e.name == 'call_dynamic': return self.dynamic(e, rt[1], e.r, [('own', x) if self.place(x) is None or m == 'own' else self.err(e.line, 'mark', 'write `own`') or ('own', x) for m, x in e.args])
         if e.name == 'clone' and not (self.cls.get(rt[0]) and 'clone' in self.cls[rt[0]].methods):
             if not self.cloneable(rt): self.err(e.line, 'no-copy', f'`{rt[0]}` does not implement `Clone`')
             if p: self.access(p, False, e.line)
@@ -627,6 +665,7 @@ class Checker:
             elif isinstance(x, tuple):
                 for y in x: go(y, bd)
             elif isinstance(x, N):
+                if x.k == 'perm': return
                 if x.k == 'block':
                     bd = set(bd)
                     for s in x.ss: go(s, bd); self.binds(s, bd)
@@ -701,7 +740,7 @@ class Checker:
             else: inner.setdefault(r.x, ('look', v.ty, []))
             self.access(p, False, x.line); srcs.append((p[0], False))
         # body, in its own world
-        sub = Checker(off=self.off, second=True); sub.imm = self.imm; sub.cls, sub.fns, sub.errs = self.cls, self.fns, self.errs
+        sub = Checker(off=self.off, second=True); sub.imm = self.imm; sub.cls, sub.fns, sub.errs, sub.perms = self.cls, self.fns, self.errs, self.perms
         sub.start(); sub.fn = None; sub.gave = []; sub.uid = self.uid + 1000
         for n, (m, t, allowed) in inner.items():
             w = sub.declare(n, m, t); w.param = True
@@ -834,6 +873,7 @@ class Checker:
                 v = self.value(s.l)
                 if v.srcs and not v.mut: self.err(line, 'need-mut', 'this is only a look')
                 return
+            if s.op == '=': self.fits(p[1], t, line)
             self.access(p, 'change', line)
         elif k == 'if':
             self.value(s.c); s0 = self.snap()

@@ -100,7 +100,8 @@ class P:
             if self.acc('<'):
                 while not self.acc('>'):
                     args.append(self.type()); self.acc(',')
-            t = ('arr', args[1]) if n == 'map' else ('Handle' if n == 'Mutex' else n,) + tuple(args)
+            if n in ANY: t = ('Any', ANY[n])
+            else: t = ('arr', args[1]) if n == 'map' else ('Handle' if n == 'Mutex' else n,) + tuple(args)
         while True:
             if self.p() == '[' and self.p(1) == ']':
                 self.adv(); self.adv(); t = ('arr', t)
@@ -307,6 +308,8 @@ class P:
         return (m, self.expr())
 
     def unary(self):
+        if self.p() == 'permission' and self.kind(1) == 'id':
+            line = self.line; self.adv(); return N('perm', line, e=self.unary())
         if self.p() == 'await':
             line = self.line; self.adv(); return N('await', line, e=self.unary())
         e = self.atom()
@@ -392,6 +395,9 @@ class P:
                 return N('lit', line, c=v, fs=fs)
             return N('var', line, x=v)
         raise ParseError(f"line {line}: unexpected {v!r}")
+
+
+ANY = {'AnyFunction': 'look', 'AnyFunctionMut': 'mut', 'AnyFunctionOnce': 'once'}
 
 
 def parse(src):
