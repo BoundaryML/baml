@@ -494,7 +494,7 @@ class World:
         if 'no-unwind' in w.mut and T.cancel: del T.env[depth:]; return
         T.shield += 1
         try: yield from w.unwind(T, depth)
-        except Throw: pass                                    # the first error wins
+        except Throw: pass                                    # which error wins changes nothing here: this model has only one kind
         finally: T.shield -= 1
 
     def lit(w, T, e, borrow, mut):

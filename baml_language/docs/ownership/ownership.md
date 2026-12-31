@@ -682,7 +682,7 @@ For an object, only the fields you don't replace count. `Cart { ...cart, items: 
 
 **The idea.** A list, a map or a `uint8array` that you can change owns everything in it. So it can safely hand its contents over, and stay behind empty.
 
-**You want to swap out a list, a map or bytes.** `take_all` hands you the contents and leaves it empty.
+**You want to swap out a list, a map or bytes.** `take_all` hands you the contents and leaves it empty. It is a swap with a new, empty one.
 
 | | One thing out | Everything out |
 | --- | --- | --- |
@@ -896,7 +896,7 @@ defer { prices.push(1); }         // error: `prices` is lent to `x`
 drop x;
 ```
 
-**You want to know what happens when cleanup throws.** The rest of the cleanup still runs. If an error was already on its way, that one keeps going, with the new one attached.
+**You want to know what happens when cleanup throws.** The rest of the cleanup still runs. If an error was already on its way, the new one takes its place, and the old one is its `cause`: `catch (e, ctx)` finds it in `ctx.cause`. BAML does this today, and it stays.
 
 What a `defer` may touch after a `lend` is in [section 4.4](#44-cleanup-after-a-loan).
 
@@ -2364,6 +2364,7 @@ What was tried, what was found, and what isn't covered is in `verification/READM
 - **A receiver is never marked at the call,** not for `mut self` and not for `own self`.
 - **Taking apart needs the whole thing.** `own` with a pattern uses the value up, and a class with a `drop` can't be taken apart.
 - **A class with a `drop` owns all its parts.** It can't be built from borrows, not even when its `drop` only looks.
+- **When cleanup throws while an error is on its way,** the new error wins and the old one is its `cause`, as today.
 - **An object's own `drop` runs first,** then its fields end, in the order the class declares them.
 - **A spread is its pieces, written out.**
 - **Calling a function known only while running** looks like any other call, on `SharedFunction`, `MutFunction` and `OnceFunction`. `AnyFunction` is any of the three, and has to be matched before it can be called. `reflect.call_any` goes away, and `call_dynamic` takes a map it uses up.
