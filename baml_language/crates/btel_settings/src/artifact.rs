@@ -1,8 +1,7 @@
 //! Publisher-owned recording policy carried by packed binaries and generated bridges.
 //!
 //! Each producer reads its own manifest table. The engine reads the explicitly
-//! permitted recording variable at startup. New artifacts bind the standard
-//! variable by default; legacy policies still permit an off-only veto.
+//! permitted recording variable at startup, by default the standard one.
 //!
 //! ```toml
 //! [telemetry.build]
@@ -102,8 +101,8 @@ pub struct InitialFailurePolicy {
 #[serde(deny_unknown_fields)]
 pub struct ArtifactTelemetry {
     pub recording_level: RecordingLevel,
-    /// Named controls can change detail. None retains the stored level and permits
-    /// only the standard off veto unless a destination owns that name.
+    /// The variable that sets the level. None is the standard one, unless a
+    /// destination owns that name: then nothing overrides the stored level.
     pub recording_level_envvar: Option<String>,
     pub initial_failure: InitialFailurePolicy,
     #[serde(default)]
@@ -287,21 +286,6 @@ pub const PACK_ENVVAR_FIELDS: &[&str] = &[
 ];
 
 fn validate_manifest_settings(manifest: &toml::Value) -> Result<(), PolicyError> {
-    if manifest.get("pack").is_some() {
-        return Err(PolicyError(
-            "legacy `[pack]` table is no longer supported; move telemetry settings (such as \
-             `http_bodies` or `env_var_names`) to `[telemetry.build]` and runtime settings \
-             (`gc`, `env_var_names`) to `[build]`."
-                .into(),
-        ));
-    }
-    if manifest.get("generate").is_some() {
-        return Err(PolicyError(
-            "legacy `[generate]` table is no longer supported; move telemetry settings to \
-             `[telemetry.bridge]` and generator entries to `[[bridge]]`."
-                .into(),
-        ));
-    }
     if let Some(boundary) = manifest.get("boundary") {
         let table = boundary
             .as_table()
@@ -578,7 +562,7 @@ impl ArtifactTelemetry {
         self.resolve_level_with(baml_env::os_var)
     }
 
-    /// The effective end-user off control, including legacy opt-out.
+    /// The variable an end user sets the recording level with.
     /// A destination binding owns its name and cannot also control recording.
     pub fn recording_control_envvar(&self) -> Option<&str> {
         let name = self
@@ -604,27 +588,19 @@ impl ArtifactTelemetry {
     }
 
     /// Inject the environment for tests and hosts; no process-wide mutation is needed.
-    /// Never fails, so a control cannot stop the program. Bound variables treat
-    /// empty as unset and malformed values as off. Legacy unbound policies accept
-    /// only a supported off alias; other values leave their stored level unchanged.
+    /// Never fails, so a control cannot stop the program: empty is unset and a
+    /// malformed value is off.
     pub fn resolve_level_with(
         &self,
         mut read: impl FnMut(&str) -> Option<OsString>,
     ) -> Option<AutoTelemetryLevel> {
-        let Some(name) = &self.recording_level_envvar else {
-            // None remains for older artifacts and destination-owned standard
-            // names. Keep the stored level, but allow explicit off when that name
-            // is free. New manifests reject false recording bindings.
-            if let Some(name) = self.recording_control_envvar()
-                && baml_env::bool_from(name, read(name)).ok() == Some(Some(false))
-            {
-                return None;
-            }
-            return self.recording_level.auto_level();
-        };
+        let name = self
+            .recording_level_envvar
+            .as_deref()
+            .unwrap_or(crate::mode::ENV_VAR);
         // A bridge generated on a case-sensitive host may be loaded on Windows,
         // where differently cased names alias. Destination ownership still wins
-        // over the newly serialized implicit standard binding in that case.
+        // over the implicit standard binding in that case.
         if same_envvar(name, crate::mode::ENV_VAR) && self.destination_uses(name) {
             return self.recording_level.auto_level();
         }
@@ -877,42 +853,24 @@ api_ur = "https://api.cloud.boundaryml.com""#,
     }
 
     #[test]
-    fn legacy_policies_allow_opt_out_without_changing_stored_detail() {
-        // v1 TOML and the original Borsh layout carry no binding provenance.
-        let legacy: ArtifactTelemetry = toml::from_str(
-            r#"
-recording_level = "medium"
-[initial_failure]
-action = "warn"
-"#,
-        )
-        .unwrap();
-        let original_borsh = [2, 0, 1, 0, 0, 0, 0, 0, 0, 0];
-        let legacy_borsh: ArtifactTelemetry = borsh::from_slice(&original_borsh).unwrap();
-        assert_eq!(borsh::to_vec(&legacy).unwrap(), original_borsh);
-        for policy in [legacy, legacy_borsh] {
-            assert_eq!(policy.recording_level_envvar, None);
-            for value in ["off", "false", "0", "no", "OFF", " False ", " NO "] {
-                assert_eq!(
-                    policy.resolve_level_with(|name| {
-                        assert_eq!(name, crate::mode::ENV_VAR);
-                        Some(value.into())
-                    }),
-                    None,
-                    "{value}"
-                );
-            }
-            for value in ["", "  ", "high", "low", "1", "true", "yes", "on", "invalid"] {
-                assert_eq!(
-                    policy.resolve_level_with(|_| Some(value.into())),
-                    Some(AutoTelemetryLevel::Medium),
-                    "{value}"
-                );
-            }
-            assert_eq!(
-                policy.resolve_level_with(|_| None),
-                Some(AutoTelemetryLevel::Medium)
-            );
+    fn unbound_policies_use_the_standard_variable() {
+        let policy = ArtifactTelemetry {
+            recording_level: RecordingLevel::Medium,
+            ..Default::default()
+        };
+        assert_eq!(policy.recording_level_envvar, None);
+        for (value, expected) in [
+            (None, Some(AutoTelemetryLevel::Medium)),
+            (Some("off"), None),
+            (Some(" False "), None),
+            (Some("invalid"), None),
+            (Some("high"), Some(AutoTelemetryLevel::High)),
+        ] {
+            let level = policy.resolve_level_with(|name| {
+                assert_eq!(name, crate::mode::ENV_VAR);
+                value.map(Into::into)
+            });
+            assert_eq!(level, expected, "{value:?}");
         }
     }
 

@@ -114,4 +114,4 @@ Generated SDKs (`baml bridge`) exist for Go, Python, Rust, and TypeScript. Each 
 
 `NO_COLOR` is honored through the `console` crate, not read directly by BAML code.
 
-Not listed: test-, benchmark-, and CI-only variables, and the legacy `engine/`.
+Not listed: test-, benchmark-, and CI-only variables.
