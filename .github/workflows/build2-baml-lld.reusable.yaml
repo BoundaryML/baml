@@ -1,0 +1,102 @@
+name: BAML Release - Build baml-lld
+
+# Builds the linker that ships in every toolchain archive, from the LLVM
+# release pinned in scripts/baml-lld. A build takes the better part of an hour,
+# so its result is cached under a key covering every input. Runs on main warm
+# the cache that release runs read, so a release builds LLVM only when the
+# cache entry has been evicted.
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: "Exact repository commit to build"
+        type: string
+        required: true
+  push:
+    branches: [main]
+    paths: &paths
+      - scripts/baml-lld
+      - release/musl-COPYRIGHT.txt
+      - .github/workflows/build2-baml-lld.reusable.yaml
+  pull_request:
+    paths: *paths
+
+concurrency:
+  group: baml-lld-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build baml-lld (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Linux binaries are static and serve both gnu and musl hosts.
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Resolve build
+        id: build
+        run: |
+          set -euo pipefail
+          # Windows `python3` may be the Store stub.
+          if [[ "$TARGET" == *windows-msvc ]]; then py=python; else py=python3; fi
+          {
+            echo "py=$py"
+            echo "name=$("$py" scripts/baml-lld name --target "$TARGET" | tr -d '\r')"
+            echo "key=$("$py" scripts/baml-lld key --target "$TARGET" | tr -d '\r')"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: baml-lld-dist
+          key: ${{ steps.build.outputs.key }}
+      - name: Build
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == *apple-darwin ]] && ! command -v ninja >/dev/null; then brew install ninja; fi
+          "${{ steps.build.outputs.py }}" scripts/baml-lld build --target "$TARGET" --out baml-lld-dist --work "$RUNNER_TEMP/baml-lld"
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: >-
+            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+            x86_64-apple-darwin aarch64-apple-darwin
+            x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+            wasm32-unknown-unknown
+          enable-cache: false
+      - name: Check
+        run: |
+          set -euo pipefail
+          "${{ steps.build.outputs.py }}" scripts/baml-lld check baml-lld-dist --target "$TARGET"
+          "${{ steps.build.outputs.py }}" scripts/baml-lld smoke baml-lld-dist --target "$TARGET"
+          # Artifact uploads drop the executable bit; a tarball keeps it.
+          tar -C baml-lld-dist -czf baml-lld.tar.gz bin licenses
+          ls -l baml-lld-dist/bin baml-lld.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: baml-lld.tar.gz
+          compression-level: 0
