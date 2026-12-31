@@ -11,9 +11,14 @@ use std::{
 };
 
 fn baml(dir: &Path, args: &[&str]) -> Output {
+    command(dir, args).output().expect("spawn baml-cli")
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    Command::new(common::baml_cli())
+    let mut command = Command::new(common::baml_cli());
+    command
         .args(args)
         .current_dir(dir)
         .env("HOME", dir)
@@ -22,9 +27,8 @@ fn baml(dir: &Path, args: &[&str]) -> Output {
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BOUNDARY_API_KEY", "local")
         .env("DO_NOT_TRACK", "1")
-        .env_remove("BAML_LOG")
-        .output()
-        .expect("spawn baml-cli")
+        .env_remove("BAML_LOG");
+    command
 }
 
 fn project(source: &str) -> tempfile::TempDir {
@@ -284,4 +288,31 @@ fn test_exit_codes_are_the_common_ones() {
         baml(empty.path(), &["test", "--list"]).status.code(),
         Some(0)
     );
+}
+
+/// `baml describe baml | head`: a reader that stops early is not a failure.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_stops_early_is_not_an_error() {
+    use std::io::Read as _;
+
+    let dir = project(SOURCE);
+    for format in ["text", "json"] {
+        let mut child = command(dir.path(), &["describe", "baml", "--output-format", format])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Far less than the report, which also overflows the pipe's buffer.
+        let mut start = [0; 16];
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_exact(&mut start)
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{format}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{format}");
+    }
 }
