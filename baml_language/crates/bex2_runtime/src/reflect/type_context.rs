@@ -382,18 +382,6 @@ impl<'a> RuntimeTypeContext<'a> {
         None
     }
 
-    pub(crate) fn resolve_binary_op_rule(
-        self,
-        lhs_ty: &RealizedTy<TypeHead>,
-        rhs_ty: &RealizedTy<TypeHead>,
-        iface_ptr: ThinPtr<InterfaceObject>,
-    ) -> Option<(&'a ImplRuleObject, Vec<RealizedTy<TypeHead>>)> {
-        let iface_ref = unsafe { iface_ptr.as_ref() };
-        let iface_head =
-            unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
-        self.resolve_implements_rule(lhs_ty, iface_head, std::slice::from_ref(rhs_ty))
-    }
-
     fn rule_applies(
         self,
         rule: &ImplRuleObject,

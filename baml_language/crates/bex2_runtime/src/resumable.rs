@@ -29,7 +29,7 @@ use std::{
     ffi::c_void,
     fmt::Write as _,
     marker::PhantomData,
-    ptr::{self, NonNull},
+    ptr::NonNull,
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -378,6 +378,80 @@ enum DriverStep<T> {
     Call(HookCall),
 }
 
+/// An interface method to call, with its leading `frame` type arguments as the array a
+/// [`HookStepOut`] carries (`null` when there are none).
+pub(crate) struct VirtualTarget {
+    pub(crate) fn_ptr: *const c_void,
+    pub(crate) type_args: Value,
+    pub(crate) type_arg_count: usize,
+}
+
+/// Resolves interface method `method_idx` of `recv`, or returns `None` with an exception set.
+/// Allocates: the caller roots `recv` and anything else it still needs.
+pub(crate) unsafe fn resolve_virtual_target(
+    w: &mut OSWorker,
+    recv: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: &[Value],
+    method_idx: u32,
+) -> Option<VirtualTarget> {
+    let mut inline = [Value::NULL; 16];
+    let mut frame = VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
+    };
+    let fn_ptr = unsafe {
+        resolve_virtual_trampoline(
+            w,
+            recv,
+            iface,
+            iface_type_args.as_ptr(),
+            iface_type_args.len(),
+            method_idx,
+            inline.as_mut_ptr(),
+            inline.len(),
+            &raw mut frame,
+        )
+    };
+    if fn_ptr.is_null() {
+        return None;
+    }
+    let type_arg_count = usize_from_u64(frame.count);
+    if type_arg_count == 0 {
+        return Some(VirtualTarget {
+            fn_ptr,
+            type_args: Value::NULL,
+            type_arg_count,
+        });
+    }
+    let frame = if type_arg_count > inline.len() {
+        // SAFETY: Nothing has prepared a call or collected since the resolution.
+        unsafe { std::slice::from_raw_parts(frame.spilled.get(), type_arg_count) }
+    } else {
+        &inline[..type_arg_count]
+    };
+    // Rooted before the first allocation: a collection ends the life of `spilled`.
+    let mark = w.root_mark();
+    for &arg in frame {
+        w.push_root(arg);
+    }
+    let type_type = w.sentinels().type_type;
+    let array = w.alloc_array_val(type_arg_count, type_type);
+    let r_array = w.push_root(array);
+    for i in 0..type_arg_count {
+        let arg = w.get_root(mark + i);
+        unsafe { array_push(w, w.get_root(r_array), arg) };
+    }
+    let type_args = w.get_root(r_array);
+    w.pop_roots_to(mark);
+    Some(VirtualTarget {
+        fn_ptr,
+        type_args,
+        type_arg_count,
+    })
+}
+
 unsafe fn resolve_virtual_hook_call(
     w: &mut OSWorker,
     pool: &RootPool,
@@ -386,64 +460,19 @@ unsafe fn resolve_virtual_hook_call(
     method_idx: u32,
     r_arg1: Option<usize>,
 ) -> Option<HookCall> {
-    let mut frame_ta = [Value::NULL; 16];
-    let mut frame = VirtualFrameArgs {
-        count: 0,
-        appended: 0,
-        spilled: AbiPtr::default(),
-    };
     let recv = pool.get(w, r_recv);
-    let fn_ptr = unsafe {
-        resolve_virtual_trampoline(
-            w,
-            recv,
-            iface,
-            ptr::null(),
-            0,
-            method_idx,
-            frame_ta.as_mut_ptr(),
-            frame_ta.len(),
-            &raw mut frame,
-        )
-    };
-    if fn_ptr.is_null() {
-        return None;
-    }
-    let n_frame = usize_from_u64(frame.count);
-    let frame_ta = if n_frame > frame_ta.len() {
-        // SAFETY: Nothing has prepared a call or collected since the resolution.
-        unsafe { std::slice::from_raw_parts(frame.spilled.get(), n_frame) }
-    } else {
-        &frame_ta[..n_frame]
-    };
-    let type_args_root = if n_frame > 0 {
-        let ta_mark = w.root_mark();
-        for &tv in frame_ta {
-            w.push_root(tv);
-        }
-        let ty_ty = w.sentinels().type_type;
-        let ta_arr = w.alloc_array_val(n_frame, ty_ty);
-        let r_ta_local = w.push_root(ta_arr);
-        for i in 0..n_frame {
-            let tv = w.get_root(ta_mark + i);
-            unsafe { array_push(w, w.get_root(r_ta_local), tv) };
-        }
-        let final_ta = w.get_root(r_ta_local);
-        w.pop_roots_to(ta_mark);
-        Some(pool.push(w, final_ta))
-    } else {
-        None
-    };
+    let target = unsafe { resolve_virtual_target(w, recv, iface, &[], method_idx) }?;
+    let type_args_root = (target.type_arg_count > 0).then(|| pool.push(w, target.type_args));
     let (arg_roots, argc) = match r_arg1 {
         Some(r1) => ([Some(r_recv), Some(r1)], 2),
         None => ([Some(r_recv), None], 1),
     };
     Some(HookCall {
-        fn_ptr,
+        fn_ptr: target.fn_ptr,
         arg_roots,
         argc,
         type_args_root,
-        type_arg_count: n_frame,
+        type_arg_count: target.type_arg_count,
     })
 }
 
@@ -4099,9 +4128,13 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     match unsafe { dispatch_binary_op_fast(w, op_ifaces, op_tag, lhs, rhs) } {
         DispatchBinaryFast::Done(val) => step.write_done(val),
-        DispatchBinaryFast::TailCall { fn_ptr, lhs, rhs } => {
-            step.write_tail_call(fn_ptr, [lhs, rhs], 2, Value::NULL, 0)
-        }
+        DispatchBinaryFast::TailCall { target, lhs, rhs } => step.write_tail_call(
+            target.fn_ptr,
+            [lhs, rhs],
+            2,
+            target.type_args,
+            target.type_arg_count,
+        ),
     }
 }
 

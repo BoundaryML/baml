@@ -93,3 +93,44 @@ test "sys_argv_is_callable" {
     let args = baml.sys.argv();
     assert.is_true(args.length() >= 0)
 }
+
+class GenericAcc<T> { items: T[] }
+
+implement<T> baml.ops.Add<GenericAcc<T>> for GenericAcc<T> {
+    type Output = string;
+    function add(self, rhs: GenericAcc<T>) -> string throws never {
+        reflect.Type.of<T>().to_string()
+    }
+}
+
+class AddsAnything { n: int }
+
+implement<T extends baml.Concrete> baml.ops.Add<T> for AddsAnything {
+    type Output = string;
+    function add(self, rhs: T) -> string throws never {
+        reflect.Type.of<T>().to_string()
+    }
+}
+
+test "a dynamically dispatched operator passes a generic impl its type arguments" {
+    let a = GenericAcc<int> { items: [1] };
+    let sum = match (baml.ops.__dispatch_binary(0, a, a)) { let s: string => s, _ => "?" };
+    assert.equal(sum, "int")
+    let f = (x: int) -> int { x };
+    assert.equal(AddsAnything { n: 1 } + f, reflect.Type.of_value(f).to_string())
+}
+
+class WideAcc<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> { n: int }
+
+implement<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> baml.ops.Add<WideAcc<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17>> for WideAcc<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> {
+    type Output = string;
+    function add(self, rhs: WideAcc<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17>) -> string throws never {
+        reflect.Type.of<T1>().to_string() + " " + reflect.Type.of<T17>().to_string()
+    }
+}
+
+test "a dynamically dispatched operator passes all 17 type arguments" {
+    let a = WideAcc<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, string> { n: 1 };
+    let sum = match (baml.ops.__dispatch_binary(0, a, a)) { let s: string => s, _ => "?" };
+    assert.equal(sum, "int string")
+}

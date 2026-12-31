@@ -4341,6 +4341,15 @@ pub(crate) fn sentinel_type_ptr_for_realized(
     }
 }
 
+/// The type object of `val`'s concrete type: a sentinel for a primitive, else interned.
+fn value_type_val(w: &mut OSWorker, val: Value) -> Option<Value> {
+    if let Some(ty) = unsafe { sentinel_type_val_for_value(w.sentinels(), val) } {
+        return Some(ty);
+    }
+    let ty = crate::reflect::value_concrete_ty(w, val)?;
+    Some(crate::reflect::alloc_type_val(w, ty))
+}
+
 /// Resolves the [`bex2_abi::TrampolineFn`] pointer AND unified leading `frame_type_args`
 /// for an interface virtual call without invoking it, keeping zero Rust frames
 /// on `BexTaskStack` when the target method suspends or migrates across `OSWorker`s.
@@ -8836,23 +8845,10 @@ pub(crate) unsafe fn hash_structural_depth_fast(
         }
     }
 }
-pub(crate) unsafe fn resolve_binary_op_rule(
-    w: &mut OSWorker,
-    lhs: Value,
-    rhs: Value,
-    iface: ThinPtr<InterfaceObject>,
-) -> Option<*const ImplRuleObject> {
-    let lhs_ty = crate::reflect::value_concrete_ty(w, lhs)?;
-    let rhs_ty = crate::reflect::value_concrete_ty(w, rhs)?;
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    ctx.resolve_binary_op_rule(&lhs_ty, &rhs_ty, iface)
-        .map(|(rule, _)| ptr::from_ref(rule))
-}
-
 pub(crate) enum DispatchBinaryFast {
     Done(Value),
     TailCall {
-        fn_ptr: *const c_void,
+        target: crate::resumable::VirtualTarget,
         lhs: Value,
         rhs: Value,
     },
@@ -8972,30 +8968,20 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
     if (0..=9).contains(&op_tag) && !op_ifaces.is_null() {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let iface_opt = unsafe { *op_ifaces.add(op_tag as usize) };
-        if let Some(iface_ptr) = iface_opt
-            && let Some(rule_ptr) = unsafe { resolve_binary_op_rule(w, lhs, rhs, iface_ptr) }
+        if iface_opt.is_some()
+            && let Some(rhs_ty) = value_type_val(w, rhs)
         {
-            let rule = unsafe { &*rule_ptr };
-            let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
-            let iface_ref = unsafe { iface_ptr.as_ref() };
-            let fn_ptr = rule_methods
-                .first()
-                .and_then(ArenaOption::as_option)
-                .map(|m| unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() })
-                .or_else(|| {
-                    iface_ref
-                        .methods()
-                        .first()
-                        .and_then(|m| m.default_fn)
-                        .map(|f| unsafe { f.as_ref().entry.as_ptr().as_ptr().cast_const() })
-                });
-            if let Some(p) = fn_ptr {
-                return DispatchBinaryFast::TailCall {
-                    fn_ptr: p.cast::<c_void>(),
-                    lhs,
-                    rhs,
-                };
-            }
+            let mark = w.root_mark();
+            let (r_lhs, r_rhs) = (w.push_root(lhs), w.push_root(rhs));
+            let target = unsafe {
+                crate::resumable::resolve_virtual_target(w, lhs, iface_opt, &[rhs_ty], 0)
+            };
+            let (lhs, rhs) = (w.get_root(r_lhs), w.get_root(r_rhs));
+            w.pop_roots_to(mark);
+            return match target {
+                Some(target) => DispatchBinaryFast::TailCall { target, lhs, rhs },
+                None => DispatchBinaryFast::Done(Value::NULL),
+            };
         }
     }
 
