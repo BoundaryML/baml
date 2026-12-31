@@ -3535,6 +3535,9 @@ pub unsafe fn map_get_opt(
     map: Value,
     key: Value,
 ) -> Result<Option<Value>, String> {
+    if w.has_exception() {
+        return Err("cannot run map operation while an exception is pending".to_string());
+    }
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return Err("expected map".to_string());
     }
@@ -3573,6 +3576,9 @@ pub unsafe fn map_try_remove(
     map: Value,
     key: Value,
 ) -> Result<Option<Value>, String> {
+    if w.has_exception() {
+        return Err("cannot run map operation while an exception is pending".to_string());
+    }
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return Err("expected map".to_string());
     }
