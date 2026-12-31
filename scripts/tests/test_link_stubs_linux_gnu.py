@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import platform
 import re
 import shutil
@@ -149,7 +150,7 @@ def rust_lld():
     return path if path.is_file() else None
 
 
-@unittest.skipUnless(sys.platform == "linux" and shutil.which("rustc"), "needs rustc on Linux")
+@unittest.skipUnless(sys.platform == "linux" and (shutil.which("rustc") or os.environ.get("CI")), "needs rustc on Linux")
 class Link(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -157,7 +158,10 @@ class Link(unittest.TestCase):
         cls.arch = linux_gnu.ARCHES[cls.target]
         cls.lld = rust_lld()
         if cls.lld is None:
-            raise unittest.SkipTest("this Rust toolchain has no rust-lld")
+            missing = "this Rust toolchain has no rust-lld"
+            if os.environ.get("CI"):
+                raise AssertionError(missing)
+            raise unittest.SkipTest(missing)
         temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temporary.cleanup)
         cls.root = Path(temporary.name)
