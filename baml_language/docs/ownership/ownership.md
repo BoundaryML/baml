@@ -682,7 +682,7 @@ For an object, only the fields you don't replace count. `Cart { ...cart, items: 
 
 **The idea.** A list, a map or a `uint8array` that you can change owns everything in it. So it can safely hand its contents over, and stay behind empty.
 
-**You want to swap out a list, a map or bytes.** `take_all` hands you the contents and leaves it empty. It is a swap with a new, empty one.
+**You want to swap out a list, a map or bytes.** `take_all` hands you the contents and leaves it empty. It is a swap with a new, empty one. Today a `uint8array` has a fixed length, because two tasks may read it while a third writes. With one owner that can't happen, so its length can change.
 
 | | One thing out | Everything out |
 | --- | --- | --- |
