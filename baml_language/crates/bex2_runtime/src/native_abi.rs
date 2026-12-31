@@ -354,7 +354,7 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
 // Runtime TypeObject Constructors (BEP-092 container element/key/value types)
 // ============================================================================
 
-/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never, 10=json`.
+/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never, 10=json, 11=toml item`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_prim(
     worker: *mut OSWorker,
@@ -375,11 +375,6 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             6 => s.uint8array_type,
             7 => s.bigint_type,
             8 => s.type_type,
-            9 => {
-                let never = crate::reflect::alloc_type_val(w, RealizedTy::Never);
-                unsafe { *out = never };
-                return;
-            }
             10 => crate::reflect::program_of(w)
                 .and_then(|program| program.well_known().json_alias_type)
                 .unwrap_or(s.unknown_type),
@@ -1608,8 +1603,22 @@ pub unsafe extern "C" fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps) {
     unsafe { register_net_wait_ops(ops) };
 }
 
-static GLOBAL_BLOCKING_POOL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static GLOBAL_BLOCKING_POOL_INIT_LOCK: Mutex<()> = Mutex::new(());
+/// A process-wide opaque pointer initialized at most once.
+struct SingletonCell(std::sync::OnceLock<AtomicPtr<c_void>>);
+
+impl SingletonCell {
+    const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    unsafe fn get_or_init(&self, init_fn: unsafe extern "C" fn() -> *mut c_void) -> *mut c_void {
+        self.0
+            .get_or_init(|| AtomicPtr::new(unsafe { init_fn() }))
+            .load(Ordering::Relaxed)
+    }
+}
+
+static GLOBAL_BLOCKING_POOL: SingletonCell = SingletonCell::new();
 
 /// Atomically returns the process-wide singleton `bex2_blocking::BlockingPool`
 /// pointer or initializes it once via `init_fn`.
@@ -1621,23 +1630,11 @@ static GLOBAL_BLOCKING_POOL_INIT_LOCK: Mutex<()> = Mutex::new(());
 pub unsafe extern "C" fn baml_rt_blocking_pool_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
 ) -> *mut c_void {
-    let existing = GLOBAL_BLOCKING_POOL.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
-    let _g = GLOBAL_BLOCKING_POOL_INIT_LOCK.lock().unwrap();
-    let existing = GLOBAL_BLOCKING_POOL.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
     // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
-    let state = unsafe { init_fn() };
-    GLOBAL_BLOCKING_POOL.store(state, Ordering::Release);
-    state
+    unsafe { GLOBAL_BLOCKING_POOL.get_or_init(init_fn) }
 }
 
-static GLOBAL_TOKIO_BRIDGE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static GLOBAL_TOKIO_BRIDGE_INIT_LOCK: Mutex<()> = Mutex::new(());
+static GLOBAL_TOKIO_BRIDGE: SingletonCell = SingletonCell::new();
 
 /// Atomically returns the process-wide singleton `bex2_tokio_compat` runtime
 /// pointer or initializes it once via `init_fn` (multi-staticlib safe).
@@ -1645,25 +1642,11 @@ static GLOBAL_TOKIO_BRIDGE_INIT_LOCK: Mutex<()> = Mutex::new(());
 pub unsafe extern "C" fn baml_rt_tokio_bridge_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
 ) -> *mut c_void {
-    let existing = GLOBAL_TOKIO_BRIDGE.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
-    let _g = GLOBAL_TOKIO_BRIDGE_INIT_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let existing = GLOBAL_TOKIO_BRIDGE.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
     // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
-    let state = unsafe { init_fn() };
-    GLOBAL_TOKIO_BRIDGE.store(state, Ordering::Release);
-    state
+    unsafe { GLOBAL_TOKIO_BRIDGE.get_or_init(init_fn) }
 }
 
-static GLOBAL_HOST_OPS: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static GLOBAL_HOST_OPS_INIT_LOCK: Mutex<()> = Mutex::new(());
+static GLOBAL_HOST_OPS: SingletonCell = SingletonCell::new();
 
 /// Atomically returns the process-wide singleton `baml_native_rt::host` state
 /// pointer or initializes it once via `init_fn` so `libbex2_wasm_runtime.a`,
@@ -1672,21 +1655,8 @@ static GLOBAL_HOST_OPS_INIT_LOCK: Mutex<()> = Mutex::new(());
 pub unsafe extern "C" fn baml_rt_host_ops_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
 ) -> *mut c_void {
-    let existing = GLOBAL_HOST_OPS.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
-    let _g = GLOBAL_HOST_OPS_INIT_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let existing = GLOBAL_HOST_OPS.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
     // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
-    let state = unsafe { init_fn() };
-    GLOBAL_HOST_OPS.store(state, Ordering::Release);
-    state
+    unsafe { GLOBAL_HOST_OPS.get_or_init(init_fn) }
 }
 
 thread_local! {

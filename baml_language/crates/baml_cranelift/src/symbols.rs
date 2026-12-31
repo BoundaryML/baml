@@ -158,6 +158,10 @@ fn declare_rt_abi<M: Module>(
     ret: RtRet,
     kind: RtKind,
 ) -> EmitResult<RuntimeCallSpec> {
+    declare_rt_sig(module, name, rt_abi_sig(c_conv, params, results), ret, kind)
+}
+
+fn rt_abi_sig(c_conv: CallConv, params: &[AbiType], results: &[AbiType]) -> Signature {
     let mut sig = Signature::new(c_conv);
     for &p in params {
         sig.params
@@ -167,7 +171,7 @@ fn declare_rt_abi<M: Module>(
         sig.returns
             .extend(abi_type_to_clif(r).iter().map(|&t| c_abi_param(t)));
     }
-    declare_rt_sig(module, name, sig, ret, kind)
+    sig
 }
 
 /// Declares a BEP-092 `rust function` import (and its anchor stub if anchored).
@@ -666,17 +670,6 @@ pub(crate) fn c_main_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I32, types::I64], &[types::I32])
 }
 
-/// C-ABI signature for `baml_rt_main`:
-/// `(argc: c_int, argv: *const *const c_char, export_table, pack_dispatch, stack_maps, unwind_table, init_fn, global_count) -> c_int`.
-fn rt_main_sig(c_conv: CallConv) -> Signature {
-    let i64 = types::I64;
-    c_sig(
-        c_conv,
-        &[types::I32, i64, i64, i64, i64, i64, i64, i64],
-        &[types::I32],
-    )
-}
-
 /// Packages whose class and enum descriptors Rust glue may link against by
 /// symbol: each ordinary package with reachable Rust code, and everything it
 /// depends on, since bindings name only the package's own and imported types.
@@ -952,8 +945,9 @@ impl CompiledSymbols {
             None
         };
         let c_main_fn = if emit_c_main {
-            let rt_sig = rt_main_sig(c_conv);
-            let rt_main_id = module.declare_function("baml_rt_main", Linkage::Import, &rt_sig)?;
+            let rt_main = RtImport::RtMain.entry();
+            let rt_sig = rt_abi_sig(c_conv, rt_main.params, rt_main.results);
+            let rt_main_id = module.declare_function(rt_main.symbol, Linkage::Import, &rt_sig)?;
             let main_sig = c_main_sig(c_conv);
             let main_id = module.declare_function("main", Linkage::Export, &main_sig)?;
             Some((main_id, rt_main_id))

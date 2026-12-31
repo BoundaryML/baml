@@ -34,10 +34,7 @@ use bex2_scheduler::Scheduler;
 
 use crate::{
     json::{JsonReadOpts, parse_enum_variant_str},
-    ops::{
-        format_stack_trace_value, format_value_to_string, raw_str, read_inst_slot, read_str,
-        snapshot_array_len_and_storage,
-    },
+    ops::{format_value_to_string, raw_str, read_str, snapshot_array_len_and_storage},
     resumable::{
         baml_rt_driver_resume, baml_rt_json_stringify_start, baml_rt_value_to_string_start,
         start_json_parse_from_node, start_json_parse_from_str,
@@ -827,62 +824,6 @@ fn extract_exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
     Some(code as i32)
 }
 
-/// Formats a synthetic (no-`ToString`-hook) `baml.errors.Context` chain,
-/// printing each link's `stack_trace` and any superseded `cause` errors so
-/// chained exceptions are never dropped on `--no-stdlib` or fallback paths.
-unsafe fn report_synthetic_context_chain(
-    scheduler: &Arc<Scheduler>,
-    worker: &mut OSWorker,
-    ctx_root: usize,
-    top_msg: &str,
-    stderr: &mut dyn Write,
-) {
-    let mark = worker.root_mark();
-    let mut links: Vec<(usize, usize)> = Vec::new();
-    let mut cur = worker.get_root(ctx_root);
-    while !cur.is_null() && links.len() < 32 {
-        let err = unsafe { read_inst_slot(cur, 0) }.unwrap_or(Value::NULL);
-        let trace = unsafe { read_inst_slot(cur, 1) }.unwrap_or(Value::NULL);
-        let cause = unsafe { read_inst_slot(cur, 2) }.unwrap_or(Value::NULL);
-        links.push((worker.push_root(err), worker.push_root(trace)));
-        cur = cause;
-    }
-
-    // Print outermost (original) cause first, down to the top-level context.
-    // When there is no cause chain (`total == 1`), `report_exception` already printed
-    // the top error headline so emit only the traceback. When chained (`total > 1`),
-    // print `top_msg` after the final chain banner so the banner is never dangling.
-    let total = links.len();
-    for (idx, &(r_err, r_trace)) in links.iter().rev().enumerate() {
-        let is_top = idx + 1 == total;
-        let tb = unsafe { format_stack_trace_value(worker.get_root(r_trace)) };
-        if !tb.is_empty() {
-            let _ = writeln!(stderr, "{tb}");
-        }
-        if is_top {
-            if total > 1 {
-                let _ = writeln!(stderr, "{top_msg}");
-            }
-        } else {
-            let cause_err = worker.get_root(r_err);
-            let cause_msg =
-                if let Some(s) = unsafe { cli_format_value(scheduler, worker, cause_err) } {
-                    s
-                } else {
-                    let _ = worker.take_exception();
-                    "<unprintable exception>".to_string()
-                };
-            let _ = writeln!(stderr, "{cause_msg}");
-            let _ = writeln!(
-                stderr,
-                "\nDuring handling of the above error, another error occurred:\n"
-            );
-        }
-    }
-
-    worker.pop_roots_to(mark);
-}
-
 unsafe fn report_exception(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
@@ -906,22 +847,13 @@ unsafe fn report_exception(
 
     let cur_ctx = worker.get_root(r_ctx);
     if !cur_ctx.is_null() {
-        let formatted_ctx = unsafe { cli_format_value(scheduler, worker, cur_ctx) };
-        if let Some(ctx_str) = formatted_ctx {
+        if let Some(ctx_str) = unsafe { cli_format_value(scheduler, worker, cur_ctx) } {
             let trimmed = ctx_str.trim();
-            if trimmed.starts_with("Context {") {
-                // Synthetic `Context` (e.g. `--no-stdlib` binary without `Context.to_string()`
-                // hook): format its `stack_trace` and any `cause` chain directly.
-                unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, &msg, stderr) };
-            } else if !trimmed.is_empty() && trimmed != msg.trim() {
-                for line in trimmed.lines() {
-                    let _ = writeln!(stderr, "{line}");
-                }
+            if !trimmed.is_empty() && trimmed != msg.trim() {
+                let _ = writeln!(stderr, "{trimmed}");
             }
         } else {
             let _ = worker.take_exception();
-            // Fallback: still emit stack trace and cause chain even if `Context.to_string()` threw.
-            unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, &msg, stderr) };
         }
     }
 
