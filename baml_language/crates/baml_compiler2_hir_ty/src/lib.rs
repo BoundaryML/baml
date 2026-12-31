@@ -5,8 +5,7 @@
 //! expectations, canonicalizing union joins at control-flow merge points,
 //! probe/confirm member resolution, an interface obligation queue, and
 //! throws-effect inference. `baml_language/TYPE_SYSTEM.md` is the correctness
-//! authority; the implementation plan and slice ordering live in this crate's
-//! `README.md`.
+//! authority.
 //!
 //! Layering (mirrors rust-analyzer's `hir-def -> hir-ty -> hir`):
 //!
@@ -17,11 +16,9 @@
 //!
 //! The spec-conformance test harness (rust-analyzer-style `//^ ty` annotation
 //! checks plus `check_infer`-style dump snapshots) lives in
-//! `baml_tests::type_spec` and runs against THIS crate's engine. The corpus
-//! starts red: fixtures live in `fixtures/pending/`, asserted to fail, and
-//! each slice promotes the fixtures it turns green. TIR is not a harness
-//! backend; it only appears in the S15 differential sweep.
+//! `baml_tests::type_spec`.
 
+pub mod alias;
 pub(crate) mod call_args;
 pub mod callable;
 pub mod coherence;
@@ -32,6 +29,7 @@ pub mod extern_loc;
 pub mod facts;
 pub mod globals;
 pub mod ide;
+pub mod impl_bindings;
 pub mod impls;
 pub mod infer;
 pub mod inline_analysis;

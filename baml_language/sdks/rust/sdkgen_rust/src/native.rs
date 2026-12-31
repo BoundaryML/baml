@@ -576,6 +576,7 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
             let _ = write!(out, "lit:{}", literal_shape(lit));
         }
         Ty::Unknown => out.push_str("unknown"),
+        Ty::Never => out.push_str("never"),
         Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::HostValue) => {
             out.push_str("hostvalue");
         }
@@ -989,9 +990,11 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
 
 /// The typed form, library → host: an expression of the Rust type of `ty`
 /// that reads from `r` (inside a function returning `Result<_, DecodeError>`).
+/// A class, enum or union reached through an alias that is boxed at its use
+/// site still decodes: `Box<T>` implements `Decode`.
 pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
-    let expr = match resolve(ty, analysis) {
+    match resolve(ty, analysis) {
         Ty::Int => quote! { __r.i64()? },
         Ty::Float => quote! { __r.f64()? },
         Ty::Bool => quote! { __r.bool()? },
@@ -1062,6 +1065,14 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         }
         // A function value BAML returned: its handle.
         Ty::Function { .. } => quote! { crate::baml_bridge::BamlFunction::decode(__r)? },
+        Ty::Never => quote! {
+            ::core::result::Result::<::core::convert::Infallible, crate::baml_bridge::DecodeError>::Err(
+                crate::baml_bridge::DecodeError::WrongType {
+                    expected: "never",
+                    got: "a return value",
+                },
+            )?
+        },
         Ty::List(inner) => match resolve(inner, analysis) {
             Ty::Int => quote! { __r.i64_vec()? },
             Ty::Float => quote! { __r.f64_vec()? },
@@ -1129,10 +1140,7 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             }
         }
         other => panic!("native back end: no decoder for `{other}` (checked before emitting)"),
-    };
-    // A class, enum or union reached through an alias that is boxed at
-    // its use site still decodes: `Box<T>` implements `Decode`.
-    expr
+    }
 }
 
 /// The value of `ty` (an expression of its Rust type) that is member `j` of
@@ -1843,6 +1851,7 @@ pub(crate) fn class_impls(
         }
 
         impl #impl_generics crate::baml_bridge::codec::Encode for #ident #ty_generics {
+            #[allow(unconditional_recursion)]
             fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 // One level per class: a value deeper than the library reads
                 // is refused here, as `EncodeError::TooDeep`.
@@ -1855,7 +1864,7 @@ pub(crate) fn class_impls(
         }
 
         impl #impl_generics crate::baml_bridge::codec::Decode for #ident #ty_generics {
-            #[allow(unused_variables)]
+            #[allow(unused_variables, unconditional_recursion)]
             fn decode(__r: &mut crate::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
                 ::std::result::Result::Ok(Self { #(#decodes,)* })
             }
@@ -3305,6 +3314,9 @@ pub(crate) fn function_skip(
         }
         return None;
     }
+    if matches!(resolve(&function.return_type, analysis), Ty::Never) {
+        return None;
+    }
     if let Err(u) = check(&function.return_type, analysis) {
         return Some(format!("return: {}", u.reason));
     }
@@ -3326,35 +3338,10 @@ fn exact_function(ty: &Ty, host: bool, analysis: &Analysis) -> Result<(), String
         return Err("not a function type".to_string());
     };
     for (i, p) in params.iter().enumerate() {
-        if matches!(
-            p.mode,
-            baml_sdkgen_types::CodegenFunctionParamMode::Optional
-        ) {
-            return Err(format!(
-                "the function type has an optional parameter `{}` (named and optional \
-                 parameters of a function value do not compile natively)",
-                p.name
-                    .as_ref()
-                    .map_or_else(|| i.to_string(), ToString::to_string)
-            ));
-        }
         check(&p.ty, analysis)
             .map_err(|u| format!("parameter {i} of the function type: {}", u.reason))?;
-        if holds_function(&p.ty, analysis) {
-            return Err(format!(
-                "parameter {i} of the function type holds a function value (the library takes \
-                 a host function only when its type is exact)"
-            ));
-        }
     }
     check(ret, analysis).map_err(|u| format!("the function type's result: {}", u.reason))?;
-    if holds_function(ret, analysis) {
-        return Err(
-            "the function type's result holds a function value (the library calls a \
-                    function value only when its type is exact)"
-                .to_string(),
-        );
-    }
     if host && mentions_host_callable(ret, analysis) {
         return Err(
             "the function type returns a `baml.errors.HostCallable`, which only the library builds"
@@ -3370,30 +3357,6 @@ fn exact_function(ty: &Ty, host: bool, analysis: &Analysis) -> Result<(), String
             check(other, analysis).map_err(|u| format!("the function type's throws: {}", u.reason))
         }
     }
-}
-
-/// Whether a type holds a function value at any depth (through aliases,
-/// containers and class fields): a function type with one in its signature
-/// is not exact for the library.
-fn holds_function(ty: &Ty, analysis: &Analysis) -> bool {
-    fn walk(ty: &Ty, analysis: &Analysis, seen: &mut std::collections::HashSet<Name>) -> bool {
-        match resolve(ty, analysis) {
-            Ty::Function { .. } => true,
-            Ty::Class(name, args) => {
-                args.iter().any(|a| walk(a, analysis, seen))
-                    || (seen.insert(name.clone())
-                        && analysis
-                            .native
-                            .class_fields
-                            .get(name)
-                            .is_some_and(|fields| {
-                                fields.iter().any(|f| walk(&f.ty, analysis, seen))
-                            }))
-            }
-            other => baml_sdkgen_types::any_type_child(other, |child| walk(child, analysis, seen)),
-        }
-    }
-    walk(ty, analysis, &mut std::collections::HashSet::new())
 }
 
 /// Whether a type holds a `baml.errors.HostCallable` (which only the

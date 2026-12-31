@@ -8,14 +8,14 @@ use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId,
     mir::{
         AggregateKind, BlockId, Constant, Local, LocalUse, MirFunctionBody, MirVisitor, Operand,
-        Place, PlaceUse, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
+        Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 
 use crate::reach::{CompiledFuncSpec, NamedType, ReachableSet};
 
-/// A plain `spawn { body }` found by [`match_plain_spawn`].
+/// A plain `spawn { body }` found by [`match_plain_spawn_with_counts`].
 #[derive(Debug, Clone)]
 pub struct PlainSpawnMatch {
     /// The body closure operand stored into the `Plan`.
@@ -66,28 +66,8 @@ pub fn pack_plan_slots(generics: usize, fields: [usize; 6]) -> u64 {
     })
 }
 
-/// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
-/// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
-/// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
-/// non-drop references to the `Plan` local (or its empty `[]` array locals).
-pub fn match_plain_spawn(
-    program: &LinkedMirProgram,
-    reach: &ReachableSet,
-    body: &MirFunctionBody,
-    bb_idx: usize,
-) -> Option<PlainSpawnMatch> {
-    if !matches!(
-        body.blocks[bb_idx].terminator,
-        Some(Terminator::Spawn { .. })
-    ) {
-        return None;
-    }
-    let counts = count_all_local_non_drop_mentions(body);
-    match_plain_spawn_with_counts(program, reach, body, bb_idx, &counts)
-}
-
-/// Like [`match_plain_spawn`], reusing precomputed per-local mention counts
-/// from [`count_all_local_non_drop_mentions`] so functions with many spawns
+/// Matches a plain `spawn { body }` terminator, reusing precomputed per-local
+/// mention counts from [`count_all_local_mentions`] so functions with many spawns
 /// stay O(N) instead of O(N^2).
 pub fn match_plain_spawn_with_counts(
     program: &LinkedMirProgram,
@@ -121,7 +101,7 @@ pub fn match_plain_spawn_with_counts(
     let mut plan_stmt_idx = None;
     for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
         match &stmt.kind {
-            StatementKind::Nop | StatementKind::Drop(_) => {}
+            StatementKind::Nop => {}
             StatementKind::Assign {
                 destination: Place::Local(l),
                 value:
@@ -224,19 +204,12 @@ pub fn match_plain_spawn_with_counts(
     })
 }
 
-/// Counts non-drop, non-landing mentions of every local in `body` in a single pass.
-pub fn count_all_local_non_drop_mentions(body: &MirFunctionBody) -> Vec<usize> {
+/// Counts non-landing mentions of every local in `body` in a single pass.
+pub fn count_all_local_mentions(body: &MirFunctionBody) -> Vec<usize> {
     struct AllMentions {
         counts: Vec<usize>,
     }
     impl MirVisitor<'_> for AllMentions {
-        fn visit_place(&mut self, place: &Place, use_: PlaceUse) -> ControlFlow<Infallible> {
-            if use_ == PlaceUse::Drop {
-                return ControlFlow::Continue(());
-            }
-            self.super_place(place, use_)
-        }
-
         fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
             if use_ != LocalUse::Landing {
                 if local.0 >= self.counts.len() {
@@ -254,32 +227,6 @@ pub fn count_all_local_non_drop_mentions(body: &MirFunctionBody) -> Vec<usize> {
         let ControlFlow::Continue(()) = v.visit_block(bb);
     }
     v.counts
-}
-
-/// Counts non-drop, non-landing mentions of `target` in `body`.
-pub fn count_local_non_drop_mentions(body: &MirFunctionBody, target: Local) -> usize {
-    struct Mentions {
-        target: Local,
-        count: usize,
-    }
-    impl MirVisitor<'_> for Mentions {
-        fn visit_place(&mut self, place: &Place, use_: PlaceUse) -> ControlFlow<Infallible> {
-            if use_ == PlaceUse::Drop {
-                return ControlFlow::Continue(());
-            }
-            self.super_place(place, use_)
-        }
-
-        fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
-            self.count += usize::from(*local == self.target && use_ != LocalUse::Landing);
-            ControlFlow::Continue(())
-        }
-    }
-    let mut v = Mentions { target, count: 0 };
-    for bb in &body.blocks {
-        let ControlFlow::Continue(()) = v.visit_block(bb);
-    }
-    v.count
 }
 
 /// Resolves the method index of `method_name` on interface `iface_tid`.
@@ -336,7 +283,7 @@ pub fn is_tail_position_call(
 }
 
 /// Returns `true` if `bb_id` reaches `Return` through at most 8 `Goto`s over
-/// `Nop`/`Drop`-only blocks with no unwind edge.
+/// `Nop`-only blocks with no unwind edge.
 pub fn block_trivially_returns(body: &MirFunctionBody, mut bb_id: BlockId) -> bool {
     for _ in 0..8 {
         let bb = &body.blocks[bb_id.0];
@@ -344,7 +291,7 @@ pub fn block_trivially_returns(body: &MirFunctionBody, mut bb_id: BlockId) -> bo
             || !bb
                 .statements
                 .iter()
-                .all(|s| matches!(s.kind, StatementKind::Nop | StatementKind::Drop(_)))
+                .all(|s| matches!(s.kind, StatementKind::Nop))
         {
             return false;
         }
@@ -357,7 +304,7 @@ pub fn block_trivially_returns(body: &MirFunctionBody, mut bb_id: BlockId) -> bo
     false
 }
 
-/// Returns `true` if `bb_id` copies `src` into `_0` (plus `Nop`/`Drop`) and returns.
+/// Returns `true` if `bb_id` copies `src` into `_0` (plus `Nop`) and returns.
 pub fn block_copies_to_ret_and_returns(body: &MirFunctionBody, bb_id: BlockId, src: Local) -> bool {
     let bb = &body.blocks[bb_id.0];
     if bb.unwind.is_some() {
@@ -366,7 +313,7 @@ pub fn block_copies_to_ret_and_returns(body: &MirFunctionBody, bb_id: BlockId, s
     let mut copied = false;
     for stmt in &bb.statements {
         match &stmt.kind {
-            StatementKind::Nop | StatementKind::Drop(_) => {}
+            StatementKind::Nop => {}
             StatementKind::Assign {
                 destination: Place::Local(Local(0)),
                 value: Rvalue::Use(Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l))),

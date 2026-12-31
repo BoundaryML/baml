@@ -1,29 +1,15 @@
 {
-  "name": "@boundaryml/baml-grammar",
-  "version": "0.0.0-dev",
-  "type": "module",
-  "description": "TextMate grammar for the BAML language, with a ready-to-use Shiki LanguageRegistration export.",
-  "license": "Apache-2.0",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/BoundaryML/textMate-baml.git"
-  },
-  "homepage": "https://www.boundaryml.com",
   "bugs": {
     "url": "https://github.com/BoundaryML/baml/issues"
   },
-  "keywords": [
-    "baml",
-    "textmate",
-    "tmlanguage",
-    "shiki",
-    "syntax-highlighting",
-    "grammar"
-  ],
+  "dependencies": {
+    "@shikijs/types": "^3.0.0"
+  },
+  "description": "TextMate grammar for the BAML language, with a ready-to-use Shiki LanguageRegistration export.",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
     },
     "./baml.tmLanguage.json": "./grammars/baml.tmLanguage.json",
     "./language-configuration.json": "./language-configuration.json",
@@ -34,7 +20,21 @@
     "grammars",
     "language-configuration.json"
   ],
-  "dependencies": {
-    "@shikijs/types": "^3.0.0"
-  }
+  "homepage": "https://www.boundaryml.com",
+  "keywords": [
+    "baml",
+    "textmate",
+    "tmlanguage",
+    "shiki",
+    "syntax-highlighting",
+    "grammar"
+  ],
+  "license": "Apache-2.0",
+  "name": "@boundaryml/baml-grammar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BoundaryML/textMate-baml.git"
+  },
+  "type": "module",
+  "version": "0.0.0-dev"
 }

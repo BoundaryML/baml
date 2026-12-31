@@ -105,24 +105,6 @@ impl Validator<'_> {
                 "func_range",
             )?;
 
-            for &(init_fn, target_global) in &pkg.global_init_order {
-                if !pkg.func_range.contains(&init_fn.raw()) {
-                    return Err(fail(format!(
-                        "package `{}` global_init_order func {} outside {:?}",
-                        pkg.display_name,
-                        init_fn.raw(),
-                        pkg.func_range
-                    )));
-                }
-                if !pkg.global_range.contains(&target_global.raw()) {
-                    return Err(fail(format!(
-                        "package `{}` global_init_order global {} outside {:?}",
-                        pkg.display_name,
-                        target_global.raw(),
-                        pkg.global_range
-                    )));
-                }
-            }
             if let Some(init_fn) = pkg.init_func {
                 if !pkg.func_range.contains(&init_fn.raw()) {
                     return Err(fail(format!(
@@ -133,16 +115,6 @@ impl Validator<'_> {
                     )));
                 }
                 expected_inits.insert(expected_idx);
-            }
-            if let Some(test_init) = pkg.test_init
-                && !pkg.func_range.contains(&test_init.raw())
-            {
-                return Err(fail(format!(
-                    "package `{}` test_init {} outside {:?}",
-                    pkg.display_name,
-                    test_init.raw(),
-                    pkg.func_range
-                )));
             }
         }
 

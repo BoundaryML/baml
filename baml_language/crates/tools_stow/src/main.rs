@@ -156,11 +156,6 @@ impl Config {
         Err(ConfigError::NotFound)
     }
 
-    /// Check if a stow.toml file already exists
-    pub fn config_exists(workspace_root: &Path) -> bool {
-        workspace_root.join("stow.toml").exists()
-    }
-
     /// Normalize config by converting legacy flat format to namespace format
     fn normalize(mut self) -> Self {
         // If legacy fields are set and namespaces is empty, convert to namespace format

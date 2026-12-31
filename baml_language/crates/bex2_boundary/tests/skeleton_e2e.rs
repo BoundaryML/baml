@@ -156,7 +156,13 @@ fn throws_and_panics() {
         let mut want = vec![10];
         want.extend(boom.to_le_bytes());
         want.extend(cat(&[i64b(7), strb("bad")]));
-        assert_eq!(bytes, want, "sync={sync}");
+        assert!(
+            bytes.starts_with(&want),
+            "sync={sync}: got {bytes:?}, want prefix {want:?}"
+        );
+        let trace_bytes = &bytes[want.len()..];
+        let frames = u32::from_le_bytes(trace_bytes[..4].try_into().unwrap());
+        assert!(frames >= 1, "sync={sync}: expected stack trace frames");
 
         let (status, bytes) = if sync {
             let (_, r, b) = s.sync("Panicker", &arg(i64b(1)));
@@ -179,7 +185,13 @@ fn throws_and_panics() {
         want.extend(div_zero.to_le_bytes());
         want.extend(0u32.to_le_bytes());
         want.extend(i64b(1));
-        assert_eq!(bytes, want, "sync={sync}");
+        assert!(
+            bytes.starts_with(&want),
+            "sync={sync}: got {bytes:?}, want prefix {want:?}"
+        );
+        let trace_bytes = &bytes[want.len()..];
+        let frames = u32::from_le_bytes(trace_bytes[..4].try_into().unwrap());
+        assert!(frames >= 1, "sync={sync}: expected stack trace frames");
     }
 }
 

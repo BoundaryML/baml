@@ -52,10 +52,6 @@ pub type TypeId = u32;
 
 /// Qualified name of the class whose instances hold a host value.
 pub const HOST_VALUE_CLASS: &str = "baml.host.Value";
-/// Qualified name of the class a host error becomes.
-pub const HOST_CALLABLE_CLASS: &str = "baml.errors.HostCallable";
-/// Qualified name of the panic a host reply the library cannot accept becomes.
-pub const CONTRACT_VIOLATION_CLASS: &str = "baml.panics.HostContractViolation";
 
 /// A declared type, as the byte format sees it (flat unions, one optional).
 #[derive(Clone, Debug, PartialEq)]
@@ -265,6 +261,10 @@ pub enum Lit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FnTy {
     pub params: Vec<Ty>,
+    /// Optional parameter layout when at least one parameter is optional (`?`):
+    /// `None` for required positional parameters, `Some(name)` for optional named
+    /// parameters. Empty when all parameters are required positional.
+    pub param_layout: Vec<Option<String>>,
     pub ret: Ty,
     /// `Unknown` when the source wrote no `throws` clause.
     pub throws: Ty,
@@ -744,15 +744,6 @@ impl Program {
         order
     }
 
-    /// The canonical position of the member written at `written` among
-    /// `members`.
-    pub fn canonical_position(&self, members: &[Ty], written: usize) -> usize {
-        self.canonical_order(members)
-            .iter()
-            .position(|&i| i == written)
-            .unwrap_or(written)
-    }
-
     /// The structural, total order of union members (README, "Union member
     /// numbers"), on the types as `describe` writes them: a recursive alias
     /// is its body, its self-reference `unknown`; a type parameter or a
@@ -941,6 +932,7 @@ impl Program {
             Ty::Generic(id, ts) => Ty::Generic(*id, ts.iter().map(s).collect()),
             Ty::Function(f) => Ty::Function(Box::new(FnTy {
                 params: f.params.iter().map(s).collect(),
+                param_layout: f.param_layout.clone(),
                 ret: s(&f.ret),
                 throws: s(&f.throws),
             })),
@@ -1052,6 +1044,7 @@ impl Program {
                         .iter()
                         .map(|t| self.ty_from_describe(t))
                         .collect::<Result<_, _>>()?,
+                    param_layout: Vec::new(),
                     ret: self
                         .ty_from_describe(sig.get("returns").ok_or("function: no `returns`")?)?,
                     throws: match sig.get("throws") {
@@ -1264,14 +1257,34 @@ impl Program {
                 params,
                 ret,
                 throws,
-            } => Ty::Function(Box::new(FnTy {
-                params: params
+            } => {
+                let param_layout = if params
                     .iter()
-                    .map(|p| rec(&p.ty))
-                    .collect::<Result<_, _>>()?,
-                ret: rec(ret)?,
-                throws: rec(throws)?,
-            })),
+                    .any(|p| p.mode == baml_type::FunctionParamMode::Optional)
+                {
+                    params
+                        .iter()
+                        .map(|p| {
+                            if p.mode == baml_type::FunctionParamMode::Optional {
+                                Some(p.name.as_deref().unwrap_or("").to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Ty::Function(Box::new(FnTy {
+                    params: params
+                        .iter()
+                        .map(|p| rec(&p.ty))
+                        .collect::<Result<_, _>>()?,
+                    param_layout,
+                    ret: rec(ret)?,
+                    throws: rec(throws)?,
+                }))
+            }
             RealizedTy::Future(v, e) => Ty::Future(Box::new(rec(v)?), Box::new(rec(e)?)),
             other => {
                 return Err(format!(
@@ -1395,14 +1408,34 @@ impl Builder {
                 params,
                 ret,
                 throws,
-            } => Ty::Function(Box::new(FnTy {
-                params: params
+            } => {
+                let param_layout = if params
                     .iter()
-                    .map(|p| unsafe { self.realized(&p.ty) })
-                    .collect(),
-                ret: unsafe { self.realized(ret) },
-                throws: unsafe { self.realized(throws) },
-            })),
+                    .any(|p| p.mode == baml_type::FunctionParamMode::Optional)
+                {
+                    params
+                        .iter()
+                        .map(|p| {
+                            if p.mode == baml_type::FunctionParamMode::Optional {
+                                Some(p.name.as_deref().unwrap_or("").to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Ty::Function(Box::new(FnTy {
+                    params: params
+                        .iter()
+                        .map(|p| unsafe { self.realized(&p.ty) })
+                        .collect(),
+                    param_layout,
+                    ret: unsafe { self.realized(ret) },
+                    throws: unsafe { self.realized(throws) },
+                }))
+            }
             RealizedTy::Future(v, e) => Ty::Future(
                 Box::new(unsafe { self.realized(v) }),
                 Box::new(unsafe { self.realized(e) }),
@@ -1520,14 +1553,34 @@ impl Builder {
                 params,
                 ret,
                 throws,
-            } => Ty::Function(Box::new(FnTy {
-                params: params
+            } => {
+                let param_layout = if params
                     .iter()
-                    .map(|p| unsafe { self.template(&p.ty) })
-                    .collect(),
-                ret: unsafe { self.template(ret) },
-                throws: unsafe { self.template(throws) },
-            })),
+                    .any(|p| p.mode == baml_type::FunctionParamMode::Optional)
+                {
+                    params
+                        .iter()
+                        .map(|p| {
+                            if p.mode == baml_type::FunctionParamMode::Optional {
+                                Some(p.name.as_deref().unwrap_or("").to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Ty::Function(Box::new(FnTy {
+                    params: params
+                        .iter()
+                        .map(|p| unsafe { self.template(&p.ty) })
+                        .collect(),
+                    param_layout,
+                    ret: unsafe { self.template(ret) },
+                    throws: unsafe { self.template(throws) },
+                }))
+            }
             TyTemplate::Future(v, e) => Ty::Future(
                 Box::new(unsafe { self.template(v) }),
                 Box::new(unsafe { self.template(e) }),
@@ -1583,6 +1636,11 @@ impl Builder {
             "union" => flatten(all(self, "members")),
             "fn" => Ty::Function(Box::new(FnTy {
                 params: all(self, "params"),
+                param_layout: j
+                    .get("param_layout")
+                    .and_then(Json::as_array)
+                    .map(|arr| arr.iter().map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default(),
                 ret: sub(self, "ret"),
                 throws: sub(self, "throws"),
             })),
@@ -2195,6 +2253,7 @@ mod tests {
             ),
             Ty::Function(Box::new(FnTy {
                 params: vec![Ty::Int],
+                param_layout: Vec::new(),
                 ret: Ty::Bool,
                 throws: Ty::Never
             }))
@@ -2219,6 +2278,7 @@ mod tests {
     fn exact_function_types() {
         let f = |params: Vec<Ty>, ret: Ty| FnTy {
             params,
+            param_layout: Vec::new(),
             ret,
             throws: Ty::Unknown,
         };

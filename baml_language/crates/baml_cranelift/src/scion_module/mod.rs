@@ -39,7 +39,7 @@ use bex2_abi::{
     RuntimeAbi, RuntimeFunctionId, RuntimeSymbol, Scion, ScionArch, ScionCode, StackMapSite,
 };
 use bex2_heap_types::{
-    AllocationId, Definition, Fixup, FixupValue, IdIn, ImageExtents, LangPackage, Symbol, section,
+    AllocationId, Definition, Fixup, FixupValue, IdIn, ImageExtents, Symbol, section,
 };
 pub use code::Code;
 use cranelift_codegen::{
@@ -156,28 +156,6 @@ impl ScionModule {
         })
     }
 
-    /// Declares an external function backed by a [`HostSymbol`] (e.g., a
-    /// mounted dependency's `FunctionEntry` or `ClassMethodEntry`).
-    #[allow(clippy::result_large_err)]
-    pub fn declare_external_function(
-        &mut self,
-        name: &str,
-        signature: &ir::Signature,
-        host_symbol: HostSymbol,
-    ) -> ModuleResult<FuncId> {
-        let function = self.declare_function(name, Linkage::Import, signature)?;
-        match self.names.functions[function] {
-            FunctionName::Import => {
-                self.names.functions[function] = FunctionName::Imported(host_symbol);
-            }
-            FunctionName::Imported(existing) if existing == host_symbol => {}
-            FunctionName::Defined(_) | FunctionName::Imported(_) => {
-                return Err(ScionError::DefinedAfterUse(name.to_owned()).into_module_error());
-            }
-        }
-        Ok(function)
-    }
-
     /// Marks `function` as the scion's `$init` entry point to execute when the
     /// grafted package is initialized.
     pub fn set_init_fn(&mut self, function: FuncId) {
@@ -284,23 +262,6 @@ impl ScionModule {
             edge: edge.to_owned(),
         });
         Symbol::External(HostSymbol::Dependency(id))
-    }
-
-    /// Registers a transitive dependency reached by walking `edge` out of `parent`.
-    pub fn transitive_dependency(
-        &mut self,
-        parent: ImageDependencyId,
-        edge: &str,
-    ) -> ImageDependencyId {
-        self.add_dependency(ImageDependency::Transitive {
-            parent,
-            edge: edge.to_owned(),
-        })
-    }
-
-    /// Registers a built-in language package dependency (`baml`, `reflect`, etc.).
-    pub fn language_dependency(&mut self, lang: LangPackage) -> ImageDependencyId {
-        self.add_dependency(ImageDependency::Language(lang))
     }
 
     /// Builds a scion from everything that was defined.

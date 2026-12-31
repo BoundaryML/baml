@@ -1498,7 +1498,9 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
     } else {
         format!("[{}]", c.generic_params.join(", "))
     };
+    let mut has_specific = false;
     for v in c.views.iter().filter(|v| v.args.is_empty()) {
+        has_specific = true;
         let token = translate_ty(&Ty::Class(v.interface.clone(), Vec::new().into()), ctx);
         let _ = write!(
             out,
@@ -1506,9 +1508,13 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
             v.py_name
         );
     }
-    out.push_str(
-        "\n    @typing.overload\n    def upcast(self, interface: typing.Any) -> typing.Any: ...\n",
-    );
+    if has_specific {
+        out.push_str(
+            "\n    @typing.overload\n    def upcast(self, interface: typing.Any) -> typing.Any: ...\n",
+        );
+    } else {
+        out.push_str("\n    def upcast(self, interface: typing.Any) -> typing.Any: ...\n");
+    }
     for v in &c.views {
         let bases = if c.generic_params.is_empty() {
             "_BamlView".to_string()

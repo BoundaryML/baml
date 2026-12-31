@@ -23,11 +23,9 @@ run-name: "${{ inputs.channel }} release${{ inputs.dry_run && ' (dry run)' || ''
 # no way to see each other's in-flight claim. The nightly channel now simply
 # advances at the next midnight cut instead.
 #
-# That is deliberately not a `workflow_run` trigger -- crates.io refuses to mint
-# a Trusted Publishing token for `workflow_run` (and `pull_request_target`)
-# runs, so a `workflow_run` release can never publish baml_native. Dispatching
-# from CI keeps the same "CI must be green" gate while tightening the trust
-# chain: `workflow_run` fires for *every* CI run including fork pull requests,
+# That is deliberately not a `workflow_run` trigger -- dispatching from CI keeps
+# the same "CI must be green" gate while tightening the trust chain:
+# `workflow_run` fires for *every* CI run including fork pull requests,
 # whereas a fork's CI has a read-only token and cannot dispatch at all.
 on:
   workflow_dispatch:
@@ -95,8 +93,6 @@ jobs:
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
       version: ${{ steps.plan.outputs.version }}
-      crates_io_version: ${{ steps.plan.outputs.crates_io_version }}
-      go_version: ${{ steps.plan.outputs.go_version }}
       released_at: ${{ steps.plan.outputs.released_at }}
       git_tag: ${{ steps.plan.outputs.git_tag }}
       release_plan_json: ${{ steps.plan.outputs.release_plan_json }}
@@ -232,15 +228,11 @@ jobs:
           if [[ -n "$INPUT_VERSION" ]]; then
             echo "Verified requested release version: $version"
           fi
-          crates_io_version="$(jq -r .registry_versions.crates_io release-plan.json)"
-          go_version="$(jq -r .registry_versions.go release-plan.json)"
           released_at="$(jq -r .released_at release-plan.json)"
           git_tag="$(jq -r .git_tag release-plan.json)"
           {
             echo "channel=$channel"
             echo "version=$version"
-            echo "crates_io_version=$crates_io_version"
-            echo "go_version=$go_version"
             echo "released_at=$released_at"
             echo "git_tag=$git_tag"
             echo "release_plan_json<<EOF"
@@ -406,57 +398,6 @@ jobs:
       release_candidates: true
       wrapper_version: ${{ needs.plan.outputs.wrapper_version }}
 
-  build-go-sdk:
-    name: Build Go SDK mirror
-    needs: [plan]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: release-plan
-      - name: Stamp version
-        run: scripts/baml-language-version stamp --plan release-plan.json
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: baml_language/sdks/go/baml_go/bamllib/go.mod
-          cache-dependency-path: baml_language/sdks/go/baml_go/go.sum
-      - name: Assemble and test public module
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          GO_VERSION: ${{ needs.plan.outputs.go_version }}
-        run: |
-          set -euo pipefail
-          scripts/assemble-go-sdk-mirror \
-            --out "$RUNNER_TEMP/go-sdk-mirror" \
-            --version "$VERSION" \
-            --go-version "$GO_VERSION"
-          cd "$RUNNER_TEMP/go-sdk-mirror"
-          test "$(go list -m)" = "github.com/boundaryml/baml-go"
-          test "$(sed -n '1p' bamllib/go.mod)" = "module github.com/boundaryml/baml-go/bamllib"
-          grep -qF "github.com/boundaryml/baml-go $GO_VERSION" bamllib/go.mod
-          ! grep -q '^replace ' bamllib/go.mod
-          go test ./...
-          go vet ./...
-      - uses: actions/upload-artifact@v7
-        with:
-          name: go-sdk-mirror
-          path: ${{ runner.temp }}/go-sdk-mirror
-          if-no-files-found: error
-
-  build-rust-sdk:
-    name: Build Rust SDK
-    needs: [plan]
-    uses: ./.github/workflows/build2-rust-sdk.reusable.yaml
-    permissions:
-      contents: read
-    with:
-      release_plan_json: ${{ needs.plan.outputs.release_plan_json }}
-      source_sha: ${{ needs.plan.outputs.source_sha }}
-
   all-builds:
     name: All builds gate
     runs-on: ubuntu-latest
@@ -466,13 +407,8 @@ jobs:
       - build-vsix
       - build-baml-wrapper
       - wrapper-tests
-      # `--native` must work from a clean install before anything publishes.
+      # Native toolchain build/run/test must work from a clean install before anything publishes.
       - verify-native-toolchain
-      - build-go-sdk
-      # The Rust SDK is production-ready (crates.io publisher live), so its
-      # build gates the release: a failure here blocks
-      # publishing rather than shipping a release the Rust SDK isn't part of.
-      - build-rust-sdk
     steps:
       - uses: actions/checkout@v7
         with:
@@ -615,253 +551,6 @@ jobs:
           )"
           echo "sha256=$source_sha" >> "$GITHUB_OUTPUT"
 
-  publish-go-sdk:
-    name: Publish Go SDK mirror
-    # The exact-version release manifest must exist before the public Go tag:
-    # once a tag reaches proxy.golang.org it is immutable.
-    needs: [plan, build-go-sdk, all-builds, publish-pkg-boundaryml-com]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.plan.result == 'success' &&
-        needs.build-go-sdk.result == 'success' &&
-        needs.all-builds.result == 'success' &&
-        needs.publish-pkg-boundaryml-com.result == 'success' &&
-        needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'main'
-      }}
-    runs-on: ubuntu-latest
-    environment: infisical-github-baml-language-release
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: go-sdk-mirror
-          path: /tmp/go-sdk-package
-      - name: Clone BoundaryML/baml-go
-        env:
-          GH_TOKEN: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE2 }}
-        run: |
-          set -euo pipefail
-          test -n "$GH_TOKEN"
-          gh auth setup-git
-          git clone https://github.com/BoundaryML/baml-go.git /tmp/baml-go
-          if ! git -C /tmp/baml-go rev-parse --verify HEAD >/dev/null 2>&1; then
-            git -C /tmp/baml-go switch --orphan main
-          fi
-      - name: Publish immutable module tag
-        env:
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
-          CANONICAL_VERSION: ${{ needs.plan.outputs.version }}
-          GH_TOKEN: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE2 }}
-          GO_VERSION: ${{ needs.plan.outputs.go_version }}
-        run: |
-          set -euo pipefail
-          tag="$GO_VERSION"
-          bamllib_tag="bamllib/$GO_VERSION"
-          manifest_url="https://pkg.boundaryml.com/manifest/v1/version/$CANONICAL_VERSION.json"
-
-          # Do not expose an immutable Go module tag until the exact-version
-          # manifest it needs is live and identifies this same module version.
-          manifest="$(mktemp)"
-          for attempt in $(seq 1 10); do
-            if curl -fsSL "$manifest_url" -o "$manifest"; then
-              break
-            fi
-            if [[ "$attempt" == 10 ]]; then
-              echo "::error::release manifest is unavailable: $manifest_url"
-              exit 1
-            fi
-            sleep "$attempt"
-          done
-          jq -e \
-            --arg version "$CANONICAL_VERSION" \
-            --arg go_version "$GO_VERSION" \
-            --arg module "github.com/boundaryml/baml-go" \
-            '
-              .version == $version
-              and .baml_bridge_go == {
-                "module": $module,
-                "version": $go_version
-              }
-            ' "$manifest" >/dev/null
-          rm -f "$manifest"
-
-          # Artifact extraction and git clone can give same-sized files the
-          # same second-resolution mtime. Force content comparison so rsync
-          # cannot silently retain bytes from the preceding release.
-          rsync -a --checksum --delete --exclude .git /tmp/go-sdk-package/ /tmp/baml-go/
-          drift="$(
-            rsync -rcni --delete --exclude .git \
-              /tmp/go-sdk-package/ /tmp/baml-go/
-          )"
-          if [[ -n "$drift" ]]; then
-            echo "::error::mirror tree differs from the verified build artifact"
-            printf '%s\n' "$drift"
-            exit 1
-          fi
-
-          cd /tmp/baml-go
-          test "$(sed -n '1p' go.mod)" = "module github.com/boundaryml/baml-go"
-          test "$(sed -n '1p' bamllib/go.mod)" = "module github.com/boundaryml/baml-go/bamllib"
-          grep -qF "github.com/boundaryml/baml-go $GO_VERSION" bamllib/go.mod
-          if grep -q '^replace ' bamllib/go.mod; then
-            echo "::error::bamllib/go.mod must not contain replace directives"
-            exit 1
-          fi
-          if ! grep -qxF "const ToolchainVersion = \"$CANONICAL_VERSION\"" version.go ||
-             ! grep -qxF "const BridgeRuntimeVersion = \"$GO_VERSION\"" version.go; then
-            echo "::error::version.go is not stamped for $CANONICAL_VERSION / $GO_VERSION"
-            grep -n "ToolchainVersion\\|BridgeRuntimeVersion" version.go || true
-            exit 1
-          fi
-          git add -A
-
-          root_exists=false
-          bamllib_exists=false
-          if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
-            if ! git diff --cached --quiet "$tag" --; then
-              echo "::error::$tag already exists with different module content"
-              exit 1
-            fi
-            root_exists=true
-          fi
-          if git rev-parse --verify "refs/tags/$bamllib_tag" >/dev/null 2>&1; then
-            if ! git diff --cached --quiet "$bamllib_tag" --; then
-              echo "::error::$bamllib_tag already exists with different module content"
-              exit 1
-            fi
-            bamllib_exists=true
-          fi
-          if [[ "$root_exists" == "true" && "$bamllib_exists" == "true" ]]; then
-            echo "$tag and $bamllib_tag already exist with identical module content"
-            exit 0
-          fi
-
-          if ! git diff --cached --quiet; then
-            git -c user.name="github-actions[bot]" \
-                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                commit -m "Sync BoundaryML/baml@$SOURCE_SHA for $GO_VERSION"
-          fi
-          push_refs=(main)
-          if [[ "$root_exists" != "true" ]]; then
-            git -c user.name="github-actions[bot]" \
-                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                tag -a "$tag" -m "$tag"
-            push_refs+=("$tag")
-          fi
-          if [[ "$bamllib_exists" != "true" ]]; then
-            git -c user.name="github-actions[bot]" \
-                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-                tag -a "$bamllib_tag" -m "$bamllib_tag"
-            push_refs+=("$bamllib_tag")
-          fi
-          git push --atomic origin "${push_refs[@]}"
-
-  publish-crates-io:
-    name: Publish Rust crates.io
-    needs: [plan, all-builds, build-rust-sdk]
-    # Publishes on every real release from main.
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    # crates.io trusted publishing is bound to this top-level workflow identity.
-    # Match the builder's runner + toolchain so the
-    # repackaged `.crate` is byte-reproducible.
-    runs-on: ubuntu-22.04
-    environment: boundary-tools-prod
-    permissions:
-      id-token: write
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          persist-credentials: false
-      - name: Stamp release plan
-        env:
-          RELEASE_PLAN_JSON: ${{ needs.plan.outputs.release_plan_json }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$RELEASE_PLAN_JSON" > release-plan.json
-          scripts/baml-language-version stamp --plan release-plan.json
-      - name: Setup Rust
-        uses: ./.github/actions/setup-rust
-      - uses: actions/download-artifact@v8
-        with:
-          name: rust-sdk-crate
-          path: dist/rust
-      - name: Repackage and prove bytes match verified crates
-        id: crate
-        working-directory: baml_language
-        run: |
-          set -euo pipefail
-          for pkg in baml_native; do
-            verified="$(find "$GITHUB_WORKSPACE/dist/rust" -name "${pkg}-*.crate" | head -n1)"
-            if [[ -z "$verified" ]]; then
-              echo "::error::verified ${pkg} crate not found under dist/rust"
-              find "$GITHUB_WORKSPACE/dist/rust" -type f || true
-              exit 1
-            fi
-            # Repackage from the stamped source (no rebuild: --no-verify) and prove
-            # the bytes are identical to the crate the verifier already smoked.
-            # crates.io forces repackaging, so this is the contract's "prove the
-            # package inputs match the verified artifact" step; if cargo ever stops
-            # producing a reproducible `.crate` here it fails closed rather than
-            # publishing unverified bytes.
-            rm -f target/package/${pkg}-*.crate
-            cargo package -p "$pkg" --no-verify --allow-dirty
-            repacked="$(find target/package -name "${pkg}-*.crate" | head -n1)"
-            have="$(sha256sum "$repacked" | cut -d' ' -f1)"
-            want="$(sha256sum "$verified" | cut -d' ' -f1)"
-            if [[ "$have" != "$want" ]]; then
-              echo "::error::repackaged ${pkg} crate ($have) != verified crate ($want)"
-              exit 1
-            fi
-            echo "${pkg}_sha256=$have" >> "$GITHUB_OUTPUT"
-            echo "${pkg} crate matches verified artifact ($have)"
-          done
-      - name: Skip crates whose exact version is already on crates.io
-        id: exists
-        env:
-          VERSION: ${{ needs.plan.outputs.crates_io_version }}
-          NATIVE_CKSUM: ${{ steps.crate.outputs.baml_native_sha256 }}
-        run: |
-          set -euo pipefail
-          check_crate() {
-            local pkg="$1"
-            local want_cksum="$2"
-            # Sparse-index path for a 4+ char name is <first2>/<next2>/<name>.
-            local index entry have
-            index="$(curl -fsSL "https://index.crates.io/ba/ml/${pkg}" || true)"
-            entry="$(printf '%s\n' "$index" | jq -c "select(.vers == \"$VERSION\")" 2>/dev/null || true)"
-            if [[ -z "$entry" ]]; then
-              echo "publish_${pkg}=true" >> "$GITHUB_OUTPUT"
-              echo "${pkg} $VERSION not yet on crates.io; will publish"
-            else
-              have="$(printf '%s' "$entry" | jq -r .cksum)"
-              if [[ "$have" == "$want_cksum" ]]; then
-                echo "publish_${pkg}=false" >> "$GITHUB_OUTPUT"
-                echo "${pkg} $VERSION already published with identical bytes; skipping"
-              else
-                echo "::error::${pkg} $VERSION exists on crates.io with different content"
-                exit 1
-              fi
-            fi
-          }
-          check_crate baml_native "$NATIVE_CKSUM"
-      - name: Mint crates.io trusted-publishing token
-        if: ${{ steps.exists.outputs.publish_baml_native == 'true' }}
-        id: auth
-        uses: rust-lang/crates-io-auth-action@v1
-      - name: Publish Rust SDK crates to crates.io
-        if: ${{ steps.exists.outputs.publish_baml_native == 'true' }}
-        working-directory: baml_language
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: |
-          set -euo pipefail
-          # Publish the already-verified crates; --no-verify skips a rebuild (the
-          # verifier already smoked them). No cargo-release, no git tags.
-          cargo publish -p baml_native --no-verify --allow-dirty
-
   release-prerequisites-complete:
     name: All pre-manifest publishers complete
     needs:
@@ -869,7 +558,6 @@ jobs:
       - all-builds
       - publish-toolchain-release
       - publish-wrapper-release
-      - publish-crates-io
       - publish-homebrew
       - publish-aur
     if: ${{ always() && needs.all-builds.result == 'success' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
@@ -880,7 +568,6 @@ jobs:
           ALL_BUILDS: ${{ needs.all-builds.result }}
           TOOLCHAIN: ${{ needs.publish-toolchain-release.result }}
           WRAPPER: ${{ needs.publish-wrapper-release.result }}
-          CRATES_IO: ${{ needs.publish-crates-io.result }}
           HOMEBREW: ${{ needs.publish-homebrew.result }}
           AUR: ${{ needs.publish-aur.result }}
           WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
@@ -905,7 +592,6 @@ jobs:
 
           require_success all-builds "$ALL_BUILDS"
           require_success toolchain-assets "$TOOLCHAIN"
-          require_success crates.io "$CRATES_IO"
 
           if [[ "$WRAPPER_CHANGED" == "true" ]]; then
             require_success wrapper-assets "$WRAPPER"
@@ -919,9 +605,8 @@ jobs:
 
   publish-pkg-boundaryml-com:
     name: Publish pkg.boundaryml.com manifests
-    # The exact-version manifest is a Go publishing precondition. Every other
-    # enabled publisher is complete before the manifest is made immutable; Go
-    # closes the final gate afterward without creating a dependency cycle.
+    # Every enabled publisher is complete before the exact-version manifest is
+    # published as immutable.
     needs: [plan, release-prerequisites-complete]
     if: >-
       ${{
@@ -964,7 +649,6 @@ jobs:
       - name: Generate release manifests
         env:
           WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
-          CRATES_IO_VERSION: ${{ needs.plan.outputs.crates_io_version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
           RELEASED_AT: ${{ needs.plan.outputs.released_at }}
@@ -975,7 +659,6 @@ jobs:
           if [[ "$WRAPPER_CHANGED" == "true" ]]; then
             args+=(--wrapper-changed)
           fi
-          args+=(--crates-io-version "$CRATES_IO_VERSION")
           scripts/baml-release-manifests \
             --toolchain-dir dist/toolchain \
             --wrapper-dir dist/wrapper \
@@ -1039,78 +722,19 @@ jobs:
           aws s3 cp scripts/install.ps1 "s3://$PKG_BUCKET/install.ps1" --content-type text/plain --cache-control "public, max-age=60, must-revalidate"
           aws s3 cp tools/pkg_boundaryml_com/data/index.html "s3://$PKG_BUCKET/index.html" --content-type text/html --cache-control "public, max-age=300"
 
-  smoke-go-release:
-    name: Smoke published Go SDK (${{ matrix.os }})
-    needs: [plan, publish-go-sdk, publish-pkg-boundaryml-com]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.plan.result == 'success' &&
-        needs.publish-go-sdk.result == 'success' &&
-        needs.publish-pkg-boundaryml-com.result == 'success' &&
-        needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'main'
-      }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Native Go SDKs support macOS and Linux.
-        os: [ubuntu-latest, macos-15]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: baml_language/sdks/go/baml_go/bamllib/go.mod
-          cache: false
-      - name: Prove installation and runtime call outside the repository
-        run: |
-          python scripts/smoke-go-release.py \
-            --version "${{ needs.plan.outputs.version }}" \
-            --work-dir "$RUNNER_TEMP/baml-go-release-smoke"
-
-  release-complete:
-    name: All enabled publishers complete
-    needs: [plan, release-prerequisites-complete, publish-go-sdk]
-    if: ${{ always() && needs.release-prerequisites-complete.result == 'success' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'main' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require pre-manifest publishers and Go
-        env:
-          PREREQUISITES: ${{ needs.release-prerequisites-complete.result }}
-          GO: ${{ needs.publish-go-sdk.result }}
-        run: |
-          set -euo pipefail
-          if [[ "$PREREQUISITES" != "success" ]]; then
-            echo "::error::pre-manifest publisher gate result is $PREREQUISITES, expected success"
-            exit 1
-          fi
-          if [[ "$GO" != "success" ]]; then
-            echo "::error::Go publisher result is $GO, expected success"
-            exit 1
-          fi
-
   publish-pkg-channel:
     name: Promote verified release channel manifest
     # Keep the mutable canary/nightly pointer on the preceding known-good
-    # release until every publisher completes and the public Go package runs a
-    # BAML function from a clean project, and until the
-    # matching developer reference is published, verified through the live SSR
-    # deployment, and promoted.
-    needs: [plan, publish-pkg-boundaryml-com, release-complete, smoke-go-release, publish-developer-docs]
+    # release until every publisher completes and until the matching developer
+    # reference is published, verified through the live SSR deployment, and
+    # promoted.
+    needs: [plan, publish-pkg-boundaryml-com, release-prerequisites-complete, publish-developer-docs]
     if: >-
       ${{
         !cancelled() &&
         needs.plan.result == 'success' &&
         needs.publish-pkg-boundaryml-com.result == 'success' &&
-        needs.release-complete.result == 'success' &&
-        needs.smoke-go-release.result == 'success' &&
+        needs.release-prerequisites-complete.result == 'success' &&
         needs.publish-developer-docs.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
         needs.plan.outputs.source_branch == 'main'
@@ -1145,14 +769,13 @@ jobs:
     # every release smoke test. Publish the immutable release first, verify it
     # through the read-only runtime path and public SSR deployment, and only
     # then advance the mutable channel pointer.
-    needs: [plan, publish-pkg-boundaryml-com, release-complete, smoke-go-release]
+    needs: [plan, publish-pkg-boundaryml-com, release-prerequisites-complete]
     if: >-
       ${{
         !cancelled() &&
         needs.plan.result == 'success' &&
         needs.publish-pkg-boundaryml-com.result == 'success' &&
-        needs.release-complete.result == 'success' &&
-        needs.smoke-go-release.result == 'success' &&
+        needs.release-prerequisites-complete.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
         needs.plan.outputs.source_branch == 'main'
       }}
@@ -1452,7 +1075,6 @@ jobs:
         env:
           SOURCE_COMMIT: ${{ needs.plan.outputs.source_sha }}
           WRAPPER_CHANGED: ${{ needs.plan.outputs.wrapper_changed }}
-          CRATES_IO_VERSION: ${{ needs.plan.outputs.crates_io_version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
           RELEASED_AT: ${{ needs.plan.outputs.released_at }}
@@ -1463,7 +1085,6 @@ jobs:
           if [[ "$WRAPPER_CHANGED" == "true" ]]; then
             args+=(--wrapper-changed)
           fi
-          args+=(--crates-io-version "$CRATES_IO_VERSION")
           scripts/baml-release-manifests \
             --toolchain-dir dist/toolchain \
             --wrapper-dir dist/wrapper \
@@ -1646,22 +1267,16 @@ jobs:
       - build-matrix
       - build-toolchain
       - build-vsix
-      - build-go-sdk
-      - build-rust-sdk
       - all-builds
       - publish-toolchain-release
       - publish-wrapper-release
-      - publish-go-sdk
-      - publish-crates-io
       - publish-pkg-boundaryml-com
-      - smoke-go-release
       - publish-homebrew
       - publish-aur
       - publish-winget
       - dry-run-artifacts
       - dry-run-summary
       - release-prerequisites-complete
-      - release-complete
       - publish-pkg-channel
       - publish-developer-docs
     # Use the dispatch input so a failure in plan itself is still reportable.

@@ -2268,6 +2268,15 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
         let cls_ref = unsafe { self.class.as_ref() };
         let ta_count = usize::from(*cls_ref.type_args());
         let fields = cls_ref.fields();
+        if fields
+            .iter()
+            .any(|f| f.attrs.json_flatten || f.attrs.json_fallback)
+        {
+            *self.side_err = Some(StreamSideErr::Fallback);
+            return Err(de::Error::custom(
+                "fallback on @baml.json.Flatten/@baml.json.Fallback class",
+            ));
+        }
         let Some(field_index) = ClassFieldIndex::build(fields, self.opts.aliased) else {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("fallback on duplicate class JSON key"));

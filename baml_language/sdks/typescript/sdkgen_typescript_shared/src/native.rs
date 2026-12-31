@@ -313,6 +313,13 @@ fn nested_functions(
             if !whole && !out.contains(sig) {
                 out.push((**sig).clone());
             }
+            for (_, p) in &sig.params {
+                nested_functions(plan, p, false, out, seen);
+            }
+            nested_functions(plan, &sig.ret, false, out, seen);
+            if let NThrows::Ty(t) = &sig.throws {
+                nested_functions(plan, t, false, out, seen);
+            }
         }
         NTy::Optional(inner) | NTy::List(inner) => nested_functions(plan, inner, false, out, seen),
         NTy::Map(k, v) => {
@@ -845,6 +852,17 @@ pub(crate) fn root_preamble(taken: &std::collections::BTreeSet<String>) -> Strin
     out
 }
 
+/// Native runtime wrapper class for `baml.media.<Kind>`, if `name` is one.
+fn media_ts_class(name: &Name) -> Option<&'static str> {
+    match name.to_string().as_str() {
+        "baml.media.Image" => Some("BamlImage"),
+        "baml.media.Audio" => Some("BamlAudio"),
+        "baml.media.Video" => Some("BamlVideo"),
+        "baml.media.Pdf" => Some("BamlPdf"),
+        _ => None,
+    }
+}
+
 /// The error classes the root re-exports (today's SDK users import them from
 /// the bridge package, which a native SDK does not have).
 const ROOT_ERRORS: &[&str] = &[
@@ -861,6 +879,10 @@ const ROOT_ERRORS: &[&str] = &[
     // which a native SDK's users import from the root (there is no bridge
     // package to import it from).
     "BamlType",
+    "BamlImage",
+    "BamlAudio",
+    "BamlVideo",
+    "BamlPdf",
 ];
 
 /// Renames a root function whose name the native root exports itself
@@ -1064,7 +1086,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
          import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, atField, atIndex, atEntry, whereText, tupleValue, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
-         import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec } from \"./_baml_native.js\";\n",
+         import { prepare, registerCodecs, type State, fnSpec, encFn, encFnSd, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec, BamlImage, BamlAudio, BamlVideo, BamlPdf } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
         let spec = if leaf.segments.is_empty() {
@@ -1133,6 +1155,16 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             format!("{}[{}]", module_of(leaf), ts_string(&e.name)),
             name.to_string(),
         ));
+    }
+    for (d, ctor) in [
+        ("baml.media.Image", "BamlImage"),
+        ("baml.media.Audio", "BamlAudio"),
+        ("baml.media.Video", "BamlVideo"),
+        ("baml.media.Pdf", "BamlPdf"),
+    ] {
+        if !names.iter().any(|(existing, ..)| existing == d) {
+            names.push((d.to_string(), ctor.to_string(), d.to_string()));
+        }
     }
     names.sort();
     out.push_str("registry.names = {\n");
@@ -1226,7 +1258,11 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         }
     }
     for (i, c) in plan.classes.iter().enumerate() {
-        let Some((leaf, tc)) = classes.get(&c.name) else {
+        let ctor_expr = if let Some(media_ctor) = media_ts_class(&c.name) {
+            media_ctor.to_string()
+        } else if let Some((leaf, tc)) = classes.get(&c.name) {
+            format!("{}[{}]", module_of(leaf), ts_string(&tc.name))
+        } else {
             continue;
         };
         let me = &nm.class[i];
@@ -1244,11 +1280,15 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
                 ),
             )
         } else {
-            let arg_keys: Vec<String> = c.args.iter().map(|a| ts_string(&a.key(plan))).collect();
+            let arg_keys: Vec<String> = c
+                .args
+                .iter()
+                .map(|a| ts_string(&ts_shape_key(a, plan)))
+                .collect();
             let field_keys: Vec<String> = c
                 .fields
                 .iter()
-                .map(|(_, t)| ts_string(&t.key(plan)))
+                .map(|(_, t)| ts_string(&ts_shape_key(t, plan)))
                 .collect();
             (
                 format!(", [{}], [{}]", arg_keys.join(", "), field_keys.join(", ")),
@@ -1257,9 +1297,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         };
         writeln!(
             out,
-            "  {me} = {}[{}];\n  t = st.checkClass(byName, {qn}, [{}]{check_args});{register}",
-            module_of(leaf),
-            ts_string(&tc.name),
+            "  {me} = {ctor_expr};\n  t = st.checkClass(byName, {qn}, [{}]{check_args});{register}",
             fields.join(", ")
         )
         .unwrap();
@@ -1399,7 +1437,14 @@ fn ts_shape_key(t: &NTy, plan: &NativePlan) -> String {
                 format!("class:{}<{}>", describe_name(n), rendered.join(","))
             }
         }
-        NTy::Optional(inner) => format!("opt({})", ts_shape_key(inner, plan)),
+        NTy::Optional(inner) => {
+            let inner = ts_shape_key(inner, plan);
+            if inner == "null" || inner.starts_with("opt(") {
+                inner
+            } else {
+                format!("opt({inner})")
+            }
+        }
         NTy::List(inner) => format!("list({})", ts_shape_key(inner, plan)),
         NTy::Map(k, v) => format!("map({},{})", ts_shape_key(k, plan), ts_shape_key(v, plan)),
         NTy::Tuple(items) => format!(
@@ -1857,6 +1902,7 @@ impl Gen<'_> {
 
     fn class_codec(&mut self, i: usize, c: &NClass) {
         let me = self.ctx.names.class[i].clone();
+        let is_media = media_ts_class(&c.name).is_some();
         self.begin();
         writeln!(
             self.out,
@@ -1864,7 +1910,15 @@ impl Gen<'_> {
             c.name
         )
         .unwrap();
-        if !c.fields.is_empty() {
+        if is_media {
+            self.line(
+                1,
+                &format!(
+                    "if (!(v instanceof {me})) throw new ArgError(`expected a {}, got ${{describeValue(v)}}`);",
+                    c.name.name()
+                ),
+            );
+        } else if !c.fields.is_empty() {
             self.line(
                 1,
                 &format!(
@@ -2143,9 +2197,19 @@ impl Gen<'_> {
                 format!("[{}, {pos}]", ts_string(site))
             })
             .collect();
+        let opt_arg = if sig.optional.iter().any(|&o| o) {
+            let flags: Vec<&str> = sig
+                .optional
+                .iter()
+                .map(|&o| if o { "true" } else { "false" })
+                .collect();
+            format!(", [{}]", flags.join(", "))
+        } else {
+            String::new()
+        };
         writeln!(
             self.out,
-            "const {me} = fnSpec([{}], {me}_result, {throws}, {me}_args, {}, [{}]);\n",
+            "const {me} = fnSpec([{}], {me}_result, {throws}, {me}_args, {}, [{}]{opt_arg});\n",
             names.join(", "),
             ts_string(&ts_shape_key(
                 &NTy::Function(Box::new(sig.clone())),
@@ -2315,10 +2379,9 @@ impl Gen<'_> {
                     ),
                 );
             }
-            // Function types are only whole parameters and results: never
-            // self-described.
-            NTy::Function(_) => {
-                self.line(ind, "throw new ArgError(\"a function cannot cross here\");");
+            NTy::Function(sig) => {
+                let spec = self.ctx.fn_name(sig);
+                self.line(ind, &format!("encFnSd({expr}, w, {spec});"));
             }
             NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
             NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
@@ -2370,7 +2433,7 @@ impl Gen<'_> {
             NTy::Bytes => format!("{v} instanceof Uint8Array"),
             NTy::Class(n, targs) => {
                 let me = self.ctx.class_name(n, targs);
-                if exact {
+                if exact || media_ts_class(n).is_some() {
                     // The prototype decides, never an own `constructor`.
                     format!("{v} instanceof {me}")
                 } else {

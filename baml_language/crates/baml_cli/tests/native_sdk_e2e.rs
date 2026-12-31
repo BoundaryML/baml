@@ -236,10 +236,10 @@ fn project() -> &'static Project {
         fs::write(
             dir.join("baml.toml"),
             "[package]\nname = \"native_sdk\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n\n\
-             [bridge.py_twin]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\npackage_name = \"twin_sdk\"\nbackend = \"native\"\n\n\
-             [bridge.ts_twin]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\npackage_name = \"twin_sdk\"\nbackend = \"native\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n\n\
+             [bridge.py_twin]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\npackage_name = \"twin_sdk\"\n\n\
+             [bridge.ts_twin]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\npackage_name = \"twin_sdk\"\n",
         )
         .unwrap();
         let d = dir.to_str().unwrap();
@@ -567,8 +567,8 @@ fn stress() -> &'static Stress {
         fs::write(
             dir.join("baml.toml"),
             "[package]\nname = \"native_sdk_stress\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n\n\
              [bridge.py_bridge]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py_bridge\"\n",
         )
         .unwrap();
@@ -791,8 +791,8 @@ fn file_name_program(kind: &str, dir: &Path) {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"names\"\n\n\
-         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n",
+         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\n\n\
+         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n",
     )
     .unwrap();
 }
@@ -972,8 +972,8 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"one_cmd\"\n\n\
-         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n",
+         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\n\n\
+         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n",
     )
     .unwrap();
     fs::write(
@@ -1068,8 +1068,8 @@ fn native_sysop_overrides_python_and_typescript() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"sysop_test\"\n\n\
-         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\nbackend = \"native\"\n\n\
-         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\nbackend = \"native\"\n",
+         [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"py\"\n\n\
+         [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"ts\"\n",
     )
     .unwrap();
     fs::write(
@@ -1240,8 +1240,8 @@ fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
         alpha_dir.join("baml.toml"),
         format!(
             "[package]\nname = \"alpha\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\nbackend = \"native\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_alpha\"\ndestination = \"{}\"\n",
             dir.join("py").display(),
             dir.join("ts").display(),
         ),
@@ -1271,8 +1271,8 @@ fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
         beta_dir.join("baml.toml"),
         format!(
             "[package]\nname = \"beta\"\n\n\
-             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\nbackend = \"native\"\n\n\
-             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\nbackend = \"native\"\n",
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\npackage_name = \"sdk_beta\"\ndestination = \"{}\"\n",
             dir.join("py").display(),
             dir.join("ts").display(),
         ),

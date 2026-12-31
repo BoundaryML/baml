@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use baml_compiler2_hir_ty::lower::{
-        FunctionSignature, class_field_types, function_signature, type_alias_value,
+        FunctionSignature, function_signature, resolve_class_fields, type_alias_value,
     };
     use baml_db::ProjectDatabase;
 
@@ -204,7 +204,7 @@ type Loop = Loop[]
                     == "Pair"
             })
             .expect("Pair exists");
-        let fields: Vec<(String, String)> = class_field_types(&db, class)
+        let fields: Vec<(String, String)> = resolve_class_fields(&db, class)
             .iter()
             .map(|(name, ty)| (name.to_string(), render(&db, ty)))
             .collect();

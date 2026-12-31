@@ -74,3 +74,18 @@ function ca_result_misfit(x: CaNode, y: CaNode?, i: CaCounted, j: CaCounted?, it
     b?.value += 1.5;
              // ^^^ mismatch: expected int, got float
 }
+
+function ca_literal_place(step: 1 | 2) -> void {
+    let s: 1 | 2 = step;
+    s += 1;
+      // ^ mismatch: expected 1 | 2, got int
+}
+
+function ca_captured_local() -> int {
+    let n: int = 1;
+    let g = () -> int => { n };
+    n += 1;
+    n += 1.5;
+      // ^^^ mismatch: expected int, got float
+    g()
+}

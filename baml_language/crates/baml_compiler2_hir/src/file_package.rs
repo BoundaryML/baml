@@ -25,28 +25,20 @@ pub struct PackageInfo {
 pub fn artifact_source_path(db: &dyn crate::Db, file: SourceFile) -> String {
     let root = file.source_root(db);
     let path = file.path(db);
-    match root.kind(db) {
-        SourceRootKind::Workspace | SourceRootKind::Dependency | SourceRootKind::Dynamic => {
-            path.to_string()
-        }
-        SourceRootKind::Stdlib => {
-            let package = root
-                .self_name(db)
-                .unwrap_or_else(|| unreachable!("a language package has a name"));
-            format!("<builtin>/{package}/{path}")
-        }
+    if root.kind(db) != SourceRootKind::Stdlib {
+        return path.to_string();
     }
+    let package = root
+        .self_name(db)
+        .unwrap_or_else(|| unreachable!("a language package has a name"));
+    format!("<builtin>/{package}/{path}")
 }
 
-/// Determine which package a file belongs to.
+/// The package and namespace of `file`.
 ///
-/// Salsa-tracked (keyed on `file`) so the path parsing and the `Vec<Name>`
-/// allocation run once per file instead of on every call. This is called from
-/// ~100 sites across every compiler phase (often in per-class/per-function
-/// loops), so memoizing it removes a pervasive, repeated path-parsing cost.
-///
-/// Reads only the file's `source_root` and `path` fields: adding or removing
-/// an unrelated root never invalidates a file's package identity.
+/// Tracked because every compiler phase asks, often in per-item loops. It
+/// reads only the file's `source_root` and `path`, so adding or removing an
+/// unrelated root never invalidates it.
 #[salsa::tracked(returns(clone))]
 pub fn file_package(db: &dyn crate::Db, file: SourceFile) -> PackageInfo {
     PackageInfo {

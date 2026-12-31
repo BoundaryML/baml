@@ -176,7 +176,7 @@ pub type WakeGateWakeFn =
 /// C-ABI function dropping an owned reference to an opaque `SchedulerWakeGate`.
 pub type WakeGateDropFn = unsafe extern "C" fn(gate: *const c_void);
 
-/// Null-default 4-function-pointer capability vtable registered at runtime by
+/// Null-default capability vtable registered at runtime by
 /// `bex2_netpoll`. Pure-compute binaries never register an `IoPollerOps` and
 /// link **zero** OS socket/poller symbols.
 #[repr(C)]
@@ -188,15 +188,23 @@ pub struct IoPollerOps {
         wake_cb: IoWakeCallbackFn,
         sched_ctx: *mut c_void,
     ) -> usize,
-    /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite) inside `SAFEPOINT_IDLE`.
+    /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite) inside `SAFEPOINT_IDLE`,
+    /// ended early by `wake(waker)`. `waker` may be null, and then nothing can wake it.
     pub poll_blocking: unsafe extern "C" fn(
         state: *mut c_void,
+        waker: *mut c_void,
         timeout_ns: u64,
         wake_cb: IoWakeCallbackFn,
         sched_ctx: *mut c_void,
     ) -> usize,
-    /// Lock-free coalesced wakeup kicking any `OSWorker` blocked in `poll_blocking`.
-    pub wake: unsafe extern "C" fn(state: *mut c_void),
+    /// Creates a waker for one `BexScheduler`, or returns null on failure. All schedulers
+    /// in a process share `state`, so a wake must name the scheduler it is for.
+    pub waker_new: unsafe extern "C" fn(state: *mut c_void) -> *mut c_void,
+    /// Frees a waker returned by `waker_new`.
+    pub waker_free: unsafe extern "C" fn(waker: *mut c_void),
+    /// Lock-free coalesced wakeup of the `poll_blocking` call that uses `waker`, or of the
+    /// next one if none is running.
+    pub wake: unsafe extern "C" fn(waker: *mut c_void),
     /// Returns non-zero if there are any currently registered I/O waiters.
     pub has_waiters: unsafe extern "C" fn(state: *mut c_void) -> u8,
 }
@@ -381,25 +389,6 @@ unsafe extern "C" fn c_wake_gate_drop(gate: *const c_void) {
         // SAFETY: Consumes one `Arc<SchedulerWakeGate>` reference created by `Arc::into_raw`.
         unsafe { drop(Arc::from_raw(gate.cast::<SchedulerWakeGate>())) };
     }
-}
-
-/// Registers the process-wide [`IoPollerOps`] vtable and singleton `state` pointer.
-/// Returns `true` if newly registered, `false` if one was already registered.
-pub fn register_io_poller(ops: &'static IoPollerOps, state: *mut c_void) -> bool {
-    let _g = GLOBAL_IO_POLLER_INIT_LOCK.lock().unwrap();
-    if !GLOBAL_IO_POLLER_OPS.load(Ordering::Acquire).is_null() {
-        return false;
-    }
-    // Store `state` BEFORE publishing `ops` with `SeqCst` so readers loading `ops`
-    // always observe the initialized `state`, and close the Dekker race with any
-    // worker parking in pure-compute `timer_parker`.
-    GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ptr::from_ref(ops).cast_mut(), Ordering::SeqCst);
-    if let Some(sched) = current_scheduler() {
-        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
-        unsafe { (*sched).on_io_poller_registered() };
-    }
-    true
 }
 
 /// Registers the process-wide [`IoPollerOps`] from a raw static pointer (for `extern "C"` hooks).
@@ -970,8 +959,8 @@ pub struct BexScheduler {
 }
 
 /// Embedder hook fired when a spawned task under an embedder call (`embedder_data != 0`)
-/// settles its future with an error: `(ctx, worker, call_id, future, error)`.
-pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value);
+/// settles its future with an error: `(ctx, worker, call_id, future, error, context)`.
+pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value, Value);
 
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1223,16 +1212,12 @@ impl BexScheduler {
         })
     }
 
-    /// Returns the maximum configured number of `OSWorker` threads.
-    #[inline]
-    pub fn max_workers(&self) -> usize {
-        self.max_workers
-    }
-
     /// Installs a per-scheduler [`IoPollerOps`] override (primarily for isolated tests).
     ///
     /// # Safety
-    /// `ops` and `state` must remain valid for the lifetime of this [`BexScheduler`].
+    /// `ops` and `state` must remain valid for the lifetime of this [`BexScheduler`], and
+    /// this must be called before its workers start ([`Self::ensure_workers_started`] or the
+    /// first task): a worker keeps the waker of the poller it first parks in.
     pub unsafe fn set_local_io_poller(&self, ops: *const IoPollerOps, state: *mut c_void) {
         self.local_io_poller_state.store(state, Ordering::Release);
         self.local_io_poller_ops
@@ -1314,11 +1299,21 @@ impl BexScheduler {
         let hook = worker.in_native(|| self.task_failed_hook.lock().unwrap());
         let error = worker.get_root(r_error);
         worker.pop_roots_to(mark);
-        // Reload `t.future` after `in_native` in case GC moved the future object.
+        // Reload `t.future` and `t.thrown_context` after `in_native` in case GC moved them.
         let future = unsafe { (*task).future };
+        let thrown_context = unsafe { (*task).thrown_context };
         if let Some((f, ctx)) = *hook {
             // SAFETY: Caller contract of `set_task_failed_hook`; lock held across call.
-            unsafe { f(ctx as *const c_void, worker, call_id, future, error) };
+            unsafe {
+                f(
+                    ctx as *const c_void,
+                    worker,
+                    call_id,
+                    future,
+                    error,
+                    thrown_context,
+                );
+            };
         }
     }
 
@@ -1894,12 +1889,6 @@ impl BexScheduler {
         if let Some(item) = re_enqueue {
             self.enqueue_run_item(slot, item);
         }
-    }
-
-    /// Enqueues a runnable `*mut BexTask` onto `slot`'s local queue.
-    #[inline]
-    pub fn enqueue_task(&self, slot: usize, task: *mut BexTask) {
-        self.enqueue_run_item(slot, RunItem::from_bex_task(task));
     }
 
     /// Tries a single non-blocking poll of `IoPollerOps` if registered, waiters exist,
@@ -2705,6 +2694,7 @@ impl BexScheduler {
                                     worker,
                                     RootCallEnd::Threw {
                                         value: msg,
+                                        context: Value::NULL,
                                         cancelled: false,
                                     },
                                 );
@@ -3816,9 +3806,11 @@ impl BexScheduler {
         if let Some(call) = t.root_call.take() {
             let end = if t.has_exception != 0 {
                 let exc = t.thrown_value;
+                let context = t.thrown_context;
                 let cancelled = self.is_cancelled_exception(exc);
                 RootCallEnd::Threw {
                     value: exc,
+                    context,
                     cancelled,
                 }
             } else {

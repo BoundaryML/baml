@@ -30,7 +30,6 @@ name = "native_stress"
 language = "rust"
 naming_convention = "preserve-case"
 client_mode = "async"
-backend = "native"
 destination = "sdk"
 "#;
 

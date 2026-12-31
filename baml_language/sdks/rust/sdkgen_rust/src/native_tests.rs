@@ -209,6 +209,7 @@ fn class_codec_is_straight_line_in_field_order() {
     assert!(
         lib.contains(&flat(
             "impl crate::baml_bridge::codec::Encode for Person {
+            #[allow(unconditional_recursion)]
             fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 if !__w.enter() { return; }
                 __w.str(&self.name);
@@ -478,14 +479,6 @@ fn handle_classes_and_methods_are_generated() {
         native.contains(&flat(r#"name: "Socket", shape: "!opaque""#)),
         "{native}"
     );
-}
-
-#[test]
-fn default_backend_output_is_native() {
-    let (pool, _) = person_pool();
-    let old = crate::to_source_code_with_bytecode(&pool, b"bytes", &options());
-    let new = to_source_code_for_backend(&pool, b"bytes", None, &options(), Backend::Native);
-    assert_eq!(old.files, new.files);
 }
 
 #[test]

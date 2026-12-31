@@ -588,10 +588,14 @@ func (l *Library) callSync(ctx context.Context, kind uint32, target uint64, time
 		}
 		reply, fnID := b.res.reply, b.res.hostFn
 		done := make(chan uint32, 1)
+		fn := l.hostFn(fnID)
 		w := &b.reply
 		w.reset()
 		w.lib = l
-		go l.invoke(ctx, fnID, l.hostFn(fnID), args, w, func(status uint32) { done <- status })
+		if fn != nil {
+			w.prog = fn.prog
+		}
+		go l.invoke(ctx, fnID, fn, args, w, func(status uint32) { done <- status })
 		status := <-done
 		w.commit()
 		rc = l.api.replySync(reply, status, b)

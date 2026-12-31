@@ -1,10 +1,10 @@
 //! Zero-Tokio integrated edge-triggered OS netpoller (`bex2_netpoll`) for `bex2_scheduler`.
 //!
 //! - **macOS / BSD**: raw `libc::kqueue` (`EVFILT_READ` + `EVFILT_WRITE` armed once with
-//!   `EV_ADD | EV_CLEAR`, lock-free coalesced `EVFILT_USER` + `NOTE_TRIGGER` `wake()`,
+//!   `EV_ADD | EV_CLEAR`, one private `EVFILT_USER` queue per [`NetPollWaker`],
 //!   and `EVFILT_PROC` + `NOTE_EXIT` for child processes).
 //! - **Linux**: raw `libc::epoll` (`EPOLL_CLOEXEC`, `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`,
-//!   non-blocking `eventfd` for `wake()`, and `pidfd_open` for child processes).
+//!   one non-blocking `eventfd` per [`NetPollWaker`], and `pidfd_open` for child processes).
 //! - **Windows**: compiling `SysPoller` adapter stub preserving cross-platform builds.
 //! - **Type-stable [`PollDescriptorSlab`]**: 2-level lock-free directory (`4096 × 256` slots) with
 //!   single-word `[fd_generation: 39 | CLOSED: 1 | refs: 24]` lifecycle CAS (zero TOCTOU between
@@ -44,8 +44,8 @@ pub use poll_desc::{
     LIFECYCLE_SEQ_MASK, LIFECYCLE_SEQ_SHIFT, MAX_POLL_DESC_CHUNKS, POLL_DESC_FLAG_EVENT_ERR,
     POLL_DESC_FLAG_PROC, POLL_DESC_FLAG_PROC_EXITED, POLL_DESC_FLAG_READ_EOF,
     POLL_DESC_FLAG_WRITE_EOF, POLL_DESCS_PER_CHUNK, PollDescriptor, PollDescriptorSlab, PollMode,
-    PollWaiter, WAKE_TOKEN, WakeGateDropFn, WakeGateWakeFn, pack_lifecycle, pack_poll_token,
-    unpack_lifecycle, unpack_poll_token,
+    PollWaiter, WakeGateDropFn, WakeGateWakeFn, pack_lifecycle, pack_poll_token, unpack_lifecycle,
+    unpack_poll_token,
 };
 #[cfg(not(baml_loom))]
 pub use sys::Interest;
@@ -53,7 +53,7 @@ pub use sys::Interest;
 #[cfg(not(baml_loom))]
 use crate::{
     sync_primitives::{AtomicUsize, Ordering},
-    sys::{ProcRegOutcome, SysEvent, SysPoller},
+    sys::{ProcRegOutcome, SysEvent, SysPoller, SysWaker},
 };
 
 // ============================================================================
@@ -81,11 +81,14 @@ pub struct IoPollerOps {
     ) -> usize,
     pub poll_blocking: unsafe extern "C" fn(
         state: *mut c_void,
+        waker: *mut c_void,
         timeout_ns: u64,
         wake_cb: IoWakeCallbackFn,
         sched_ctx: *mut c_void,
     ) -> usize,
-    pub wake: unsafe extern "C" fn(state: *mut c_void),
+    pub waker_new: unsafe extern "C" fn(state: *mut c_void) -> *mut c_void,
+    pub waker_free: unsafe extern "C" fn(waker: *mut c_void),
+    pub wake: unsafe extern "C" fn(waker: *mut c_void),
     pub has_waiters: unsafe extern "C" fn(state: *mut c_void) -> u8,
 }
 
@@ -419,6 +422,24 @@ unsafe impl Send for BexNetPoller {}
 // SAFETY: Concurrent registration, close, wake, and polling are synchronized via atomics.
 unsafe impl Sync for BexNetPoller {}
 
+/// Wakes one thread out of [`BexNetPoller::poll_blocking`].
+///
+/// Several schedulers in a process share one [`BexNetPoller`], and each can have a worker
+/// blocked in it. Every scheduler therefore blocks with its own waker, so that a wake
+/// reaches the worker it is meant for and no other. A wake is kept until the next
+/// `poll_blocking` with this waker. Only one thread at a time may block with a given waker.
+#[cfg(not(baml_loom))]
+pub struct NetPollWaker(SysWaker);
+
+#[cfg(not(baml_loom))]
+impl NetPollWaker {
+    /// Lock-free coalesced wakeup of the current or next `poll_blocking` with this waker.
+    #[inline]
+    pub fn wake(&self) {
+        self.0.wake();
+    }
+}
+
 /// Handle tracking a child process registered via [`BexNetPoller::register_proc_exit`].
 #[cfg(not(baml_loom))]
 pub struct ProcExitHandle {
@@ -428,14 +449,6 @@ pub struct ProcExitHandle {
 
 #[cfg(not(baml_loom))]
 impl ProcExitHandle {
-    /// Returns the underlying [`PollDescriptor`] pointer (null if process had already exited).
-    #[inline]
-    pub fn poll_desc(&self) -> *mut PollDescriptor {
-        self.handle
-            .as_ref()
-            .map_or(std::ptr::null_mut(), OwnedPollHandle::poll_desc)
-    }
-
     /// Polls whether the tracked process has exited, registering `cx.waker()` if still running.
     pub fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.already_exited {
@@ -498,18 +511,6 @@ impl BexNetPoller {
             unsafe { baml_rt_io_poller_get_or_init(init_global, &raw const GLOBAL_IO_POLLER_OPS) };
         // SAFETY: `baml_rt_io_poller_get_or_init` always returns the valid singleton pointer.
         unsafe { &*raw.cast::<Self>() }
-    }
-
-    /// Returns the static [`IoPollerOps`] vtable for wiring a [`BexNetPoller`] into `BexScheduler`.
-    #[inline]
-    pub const fn io_poller_ops() -> &'static IoPollerOps {
-        &GLOBAL_IO_POLLER_OPS
-    }
-
-    /// Returns the static [`NetWaitOps`] vtable for wiring a [`BexNetPoller`] into `BexScheduler`.
-    #[inline]
-    pub const fn net_wait_ops() -> &'static NetWaitOps {
-        &GLOBAL_NET_WAIT_OPS
     }
 
     /// Registers an OS file descriptor (`fd`) for persistent edge-triggered `ReadWrite`
@@ -692,16 +693,6 @@ impl BexNetPoller {
         self.deregister_and_close_seq(pd_ptr, seq);
     }
 
-    /// Generation-checked `in_flight` increment on `(pd_ptr, expected_seq)`.
-    #[inline]
-    pub fn try_acquire_ref(pd_ptr: *mut PollDescriptor, expected_seq: u64) -> bool {
-        if pd_ptr.is_null() {
-            return false;
-        }
-        // SAFETY: `pd_ptr` is a non-moving slab pointer.
-        unsafe { &*pd_ptr }.try_acquire_ref(expected_seq)
-    }
-
     /// Decrements the `in_flight` reference count on `pd_ptr`, executing final kernel
     /// deregistration, `libc::close(fd)`, `fd_generation` bump, and slab recycle if refcount hit `0` while closed.
     #[inline]
@@ -769,16 +760,6 @@ impl BexNetPoller {
         unsafe { &*pd_ptr }.prepare(PollMode::Read)
     }
 
-    /// Lock-free hot-path helper clearing `READY_BIT` on `Write` and returning `readiness_gen`.
-    #[inline]
-    pub fn prepare_write(pd_ptr: *mut PollDescriptor) -> u64 {
-        if pd_ptr.is_null() {
-            return 0;
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }.prepare(PollMode::Write)
-    }
-
     /// Polls read readiness on a raw `pd_ptr`, registering `cx.waker()` if not yet ready.
     #[inline]
     pub fn poll_read_ready(
@@ -796,32 +777,6 @@ impl BexNetPoller {
         unsafe { &*pd_ptr }
             .poll_waker_ready(
                 PollMode::Read,
-                None,
-                None,
-                0,
-                cx.waker(),
-                &self.active_waiters,
-            )
-            .0
-    }
-
-    /// Polls write readiness on a raw `pd_ptr`, registering `cx.waker()` if not yet ready.
-    #[inline]
-    pub fn poll_write_ready(
-        &self,
-        pd_ptr: *mut PollDescriptor,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
-        if pd_ptr.is_null() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "null PollDescriptor",
-            )));
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }
-            .poll_waker_ready(
-                PollMode::Write,
                 None,
                 None,
                 0,
@@ -880,10 +835,9 @@ impl BexNetPoller {
         }
     }
 
-    /// Lock-free coalesced wakeup kicking any `OSWorker` blocked in [`Self::poll_blocking`].
-    #[inline]
-    pub fn wake(&self) {
-        self.sys.wake();
+    /// Creates a waker for one thread at a time to block with in [`Self::poll_blocking`].
+    pub fn new_waker(&self) -> io::Result<NetPollWaker> {
+        SysWaker::new(&self.sys).map(NetPollWaker)
     }
 
     /// Returns `true` if at least one I/O waiter is currently parked on this poller.
@@ -901,26 +855,33 @@ impl BexNetPoller {
     /// Non-blocking poll (`timeout = 0`), dispatching ready waiters via `wake_cb` (for
     /// `BexTask`s) and `Waker::wake()` (for Rust `Future`s).
     pub fn poll_nonblocking(&self, wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>) -> usize {
-        self.poll_with_timeout(0, wake_cb)
+        self.poll_with_timeout(None, 0, wake_cb)
     }
 
     /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite), dispatching ready
-    /// waiters via `wake_cb` and `Waker::wake()`.
+    /// waiters via `wake_cb` and `Waker::wake()`. `waker` can end the wait early; without
+    /// one, only an I/O event or the timeout does.
     pub fn poll_blocking(
         &self,
+        waker: Option<&NetPollWaker>,
         timeout_ns: u64,
         wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>,
     ) -> usize {
-        self.poll_with_timeout(timeout_ns, wake_cb)
+        self.poll_with_timeout(waker, timeout_ns, wake_cb)
     }
 
     fn poll_with_timeout(
         &self,
+        waker: Option<&NetPollWaker>,
         timeout_ns: u64,
         wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>,
     ) -> usize {
         let mut events = [SysEvent::default(); POLL_BATCH_SIZE];
-        let Ok(n) = self.sys.poll(timeout_ns, &mut events) else {
+        let polled = match waker {
+            Some(waker) => self.sys.poll_blocking(&waker.0, timeout_ns, &mut events),
+            None => self.sys.poll(timeout_ns, &mut events),
+        };
+        let Ok(n) = polled else {
             return 0;
         };
 
@@ -1043,6 +1004,7 @@ unsafe extern "C" fn c_poll_nonblocking(
 #[cfg(not(baml_loom))]
 unsafe extern "C" fn c_poll_blocking(
     state: *mut c_void,
+    waker: *mut c_void,
     timeout_ns: u64,
     wake_cb: IoWakeCallbackFn,
     sched_ctx: *mut c_void,
@@ -1052,14 +1014,37 @@ unsafe extern "C" fn c_poll_blocking(
     }
     // SAFETY: `state` is the registered `*mut BexNetPoller`.
     let poller = unsafe { &*state.cast::<BexNetPoller>() };
-    poller.poll_blocking(timeout_ns, Some((wake_cb, sched_ctx)))
+    // SAFETY: `waker` is null or a live `c_waker_new` result.
+    let waker = unsafe { waker.cast::<NetPollWaker>().as_ref() };
+    poller.poll_blocking(waker, timeout_ns, Some((wake_cb, sched_ctx)))
 }
 
 #[cfg(not(baml_loom))]
-unsafe extern "C" fn c_wake(state: *mut c_void) {
-    if !state.is_null() {
-        // SAFETY: `state` is the registered `*mut BexNetPoller`.
-        unsafe { &*state.cast::<BexNetPoller>() }.wake();
+unsafe extern "C" fn c_waker_new(state: *mut c_void) -> *mut c_void {
+    if state.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `state` is the registered `*mut BexNetPoller`.
+    unsafe { &*state.cast::<BexNetPoller>() }
+        .new_waker()
+        .map_or(std::ptr::null_mut(), |waker| {
+            Box::into_raw(Box::new(waker)).cast()
+        })
+}
+
+#[cfg(not(baml_loom))]
+unsafe extern "C" fn c_waker_free(waker: *mut c_void) {
+    if !waker.is_null() {
+        // SAFETY: `waker` came from `c_waker_new` and is freed once.
+        drop(unsafe { Box::from_raw(waker.cast::<NetPollWaker>()) });
+    }
+}
+
+#[cfg(not(baml_loom))]
+unsafe extern "C" fn c_wake(waker: *mut c_void) {
+    // SAFETY: `waker` is null or a live `c_waker_new` result.
+    if let Some(waker) = unsafe { waker.cast::<NetPollWaker>().as_ref() } {
+        waker.wake();
     }
 }
 
@@ -1113,6 +1098,8 @@ unsafe extern "C" fn c_net_wait_cancel(
 static GLOBAL_IO_POLLER_OPS: IoPollerOps = IoPollerOps {
     poll_nonblocking: c_poll_nonblocking,
     poll_blocking: c_poll_blocking,
+    waker_new: c_waker_new,
+    waker_free: c_waker_free,
     wake: c_wake,
     has_waiters: c_has_waiters,
 };

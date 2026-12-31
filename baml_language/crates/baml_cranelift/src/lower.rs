@@ -52,8 +52,10 @@ use bex2_abi::{
     RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
     RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
     TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
-    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
-    instance_alloc_size, truncate_class_tag, truncate_enum_tag,
+    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+    VIRTUAL_FRAME_ARGS_APPENDED_OFFSET, VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE,
+    VIRTUAL_FRAME_ARGS_SPILLED_OFFSET, WORD_SIZE, instance_alloc_size, truncate_class_tag,
+    truncate_enum_tag,
 };
 use bex2_heap_types::{
     FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TYPE_CANONICAL_ID_BIGINT,
@@ -1952,7 +1954,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.span);
+            self.set_mir_srcloc(mir_bb.inline, None);
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
@@ -1969,7 +1971,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 && matches!(mir_bb.terminator, Some(Terminator::Spawn { .. }))
             {
                 let counts = local_mention_counts
-                    .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+                    .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
                 patterns::match_plain_spawn_with_counts(
                     self.program,
                     self.reach,
@@ -1992,17 +1994,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 {
                     continue;
                 }
-                self.set_mir_srcloc(mir_bb.inline, stmt.span.or(mir_bb.span));
+                self.set_mir_srcloc(mir_bb.inline, stmt.span);
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
+            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span);
             if let Some(chain) = ta_chain {
                 self.lower_type_arg_switch_chain(bb_idx, chain)?;
             } else {
                 match (&plain_spawn, &mir_bb.terminator) {
                     (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
-                        self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
+                        self.lower_spawn(
+                            bb_idx,
+                            SpawnSource::Closure(ps),
+                            future,
+                            *resume,
+                            unwind,
+                        )?;
                     }
                     (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
                     (_, None) => {
@@ -2378,8 +2386,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
             // Trace hooks are no-ops in AOT native mode.
-            StatementKind::Drop(_)
-            | StatementKind::Nop
+            StatementKind::Nop
             | StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
                 ..
@@ -4112,11 +4119,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Val(rv),
                     ],
                 );
-                // Only division and shifts can raise.
-                if matches!(
-                    op_tag,
-                    BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
-                ) {
+                if op.can_trap(kind) {
                     self.emit_exception_check(unwind);
                 }
                 Ok(LoweredVal::Boxed(res))
@@ -4731,7 +4734,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         let counts = local_mention_counts
-            .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+            .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
 
         let mut pred_count = vec![0usize; n_blocks];
         let mut skipped = vec![false; n_blocks];
@@ -5400,7 +5403,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 if let Some(res) = maybe_res {
                     self.write_place_val(destination, res, eff_unwind)?;
-                    self.builder.ins().jump(self.blocks[target.0], &[]);
+                    self.jump_edge(cur_bb, *target);
                 }
             }
             Terminator::CallValue {
@@ -5427,7 +5430,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::VirtualCall {
                 has_trace,
@@ -5572,13 +5575,19 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::Spawn {
                 plan,
                 future,
                 resume,
-            } => self.lower_spawn(SpawnSource::Plan(plan), future, *resume, block_unwind)?,
+            } => self.lower_spawn(
+                cur_bb,
+                SpawnSource::Plan(plan),
+                future,
+                *resume,
+                block_unwind,
+            )?,
             Terminator::Await {
                 future,
                 destination,
@@ -5632,7 +5641,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 self.builder.switch_to_block(merge_bb);
                 self.write_place(destination, merge_res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::HeapCall {
                 op,
@@ -5740,6 +5749,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// context switch).
     fn lower_spawn(
         &mut self,
+        cur_bb: usize,
         source: SpawnSource<'_>,
         future: &Place,
         resume: BlockId,
@@ -5774,7 +5784,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         self.write_place(future, fut_val, unwind)?;
-        self.builder.ins().jump(self.blocks[resume.0], &[]);
+        self.jump_edge(cur_bb, resume);
         Ok(())
     }
 
@@ -6303,7 +6313,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 max_frame_type_args = max_frame_type_args.max(rule.generic_arity);
             }
         }
-        if self.symbols.scion.is_some() || self.reach.has_runtime_compile() {
+        // A package loaded later can bring an implementor with any number of them. Those
+        // that do not fit in 16 come back in `VirtualFrameArgs::spilled`.
+        let open_world = self.symbols.scion.is_some() || self.reach.has_runtime_compile();
+        if open_world {
             max_frame_type_args = max_frame_type_args.max(16);
         }
 
@@ -6311,7 +6324,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
         let total_type_buf_slots = max_frame_type_args + eval_type_args.len();
-        let (type_buf_base, cap_val, n_frame_addr) = if total_type_buf_slots == 0 {
+        let (type_buf_base, cap_val, frame_addr) = if total_type_buf_slots == 0 {
             let zero = self.builder.ins().iconst(types::I64, 0);
             (zero, zero, zero)
         } else if max_frame_type_args == 0 {
@@ -6326,9 +6339,21 @@ impl<'a> FuncLowerer<'a, '_> {
                 .builder
                 .ins()
                 .iconst(types::I64, imm(max_frame_type_args));
-            let n_frame_slot = explicit_slot(self.builder, WORD_SIZE, 3);
-            let n_frame_ptr = self.builder.ins().stack_addr(types::I64, n_frame_slot, 0);
-            (base, cap, n_frame_ptr)
+            let frame_slot = explicit_slot(self.builder, VIRTUAL_FRAME_ARGS_SIZE, 3);
+            let frame_addr = self.builder.ins().stack_addr(types::I64, frame_slot, 0);
+            if open_world {
+                let appended = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, imm(eval_type_args.len()));
+                self.builder.ins().store(
+                    MemFlagsData::trusted(),
+                    appended,
+                    frame_addr,
+                    off(VIRTUAL_FRAME_ARGS_APPENDED_OFFSET),
+                );
+            }
+            (base, cap, frame_addr)
         };
 
         let fn_ptr = self.call_rt_checked(
@@ -6341,37 +6366,56 @@ impl<'a> FuncLowerer<'a, '_> {
                 RtArg::Raw(midx_val),
                 RtArg::Raw(type_buf_base),
                 RtArg::Raw(cap_val),
-                RtArg::Raw(n_frame_addr),
+                RtArg::Raw(frame_addr),
             ],
             unwind,
         );
 
-        let total_ntypeargs = if max_frame_type_args == 0 {
+        let (type_args, total_ntypeargs) = if max_frame_type_args == 0 {
             self.no_safepoint(|ns| {
                 for (i, &tv) in eval_type_args.iter().enumerate() {
                     ns.store_value_at(type_buf_base, off(i * VALUE_SIZE), tv);
                 }
             });
-            self.builder
+            let len = self
+                .builder
                 .ins()
-                .iconst(types::I64, imm(eval_type_args.len()))
+                .iconst(types::I64, imm(eval_type_args.len()));
+            (type_buf_base, len)
         } else {
-            let n_frame =
+            let mut load_field = |o| {
                 self.builder
                     .ins()
-                    .load(types::I64, MemFlagsData::trusted(), n_frame_addr, 0);
-            if eval_type_args.is_empty() {
+                    .load(types::I64, MemFlagsData::trusted(), frame_addr, off(o))
+            };
+            let n_frame = load_field(VIRTUAL_FRAME_ARGS_COUNT_OFFSET);
+            let type_args = if open_world {
+                // A `select`, not a branch: a join here can cost an enclosing loop a GC
+                // spill for each variable the loop leaves unchanged.
+                let spilled = load_field(VIRTUAL_FRAME_ARGS_SPILLED_OFFSET);
+                let is_spilled =
+                    self.builder
+                        .ins()
+                        .icmp(IntCC::UnsignedGreaterThan, n_frame, cap_val);
+                self.builder
+                    .ins()
+                    .select(is_spilled, spilled, type_buf_base)
+            } else {
+                type_buf_base
+            };
+            let total = if eval_type_args.is_empty() {
                 n_frame
             } else {
                 self.no_safepoint(|ns| {
                     let frame_bytes = ns.ins().imul_imm_s(n_frame, imm(VALUE_SIZE));
-                    let method_base = ns.ins().iadd(type_buf_base, frame_bytes);
+                    let method_base = ns.ins().iadd(type_args, frame_bytes);
                     for (i, &tv) in eval_type_args.iter().enumerate() {
                         ns.store_value_at(method_base, off(i * VALUE_SIZE), tv);
                     }
                     ns.ins().iadd_imm_s(n_frame, imm(eval_type_args.len()))
                 })
-            }
+            };
+            (type_args, total)
         };
 
         // Pass `eval_args` in their original positional order matching the
@@ -6379,7 +6423,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let res = self.call_trampoline(
             fn_ptr,
             Argv::Vals(eval_args),
-            TypeArgv::Raw(type_buf_base, total_ntypeargs),
+            TypeArgv::Raw(type_args, total_ntypeargs),
         );
         self.emit_exception_check(unwind);
         res

@@ -132,7 +132,7 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
                         return true;
                     }
                 }
-                StatementKind::FreshCell { .. } | StatementKind::Drop(_) | StatementKind::Nop => {}
+                StatementKind::FreshCell { .. } | StatementKind::Nop => {}
             }
         }
         if let Some(term) = &bb.terminator {

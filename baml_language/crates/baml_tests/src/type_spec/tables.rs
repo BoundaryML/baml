@@ -88,6 +88,17 @@ fn method_receivers(source: &str) -> Vec<(String, &'static str)> {
     out
 }
 
+/// Every type error in the bodies of `source`.
+fn type_errors(source: &str) -> Vec<baml_compiler2_hir_ty::diagnostics::TirTypeError> {
+    let mut db = crate::compiler2_tir::support::make_db();
+    let file = db.file("test.baml", source);
+    baml_compiler2_hir::body::file_body_owners(&db, file)
+        .into_iter()
+        .flat_map(|owner| infer_body(&db, owner).diagnostics.iter())
+        .map(|diag| diag.error.clone())
+        .collect()
+}
+
 #[test]
 fn records_field_and_bound_method() {
     let resolutions = member_resolutions(
@@ -252,6 +263,98 @@ function mr_unbound(t: Tally) -> int throws never {
             .iter()
             .any(|(snippet, receiver)| snippet.contains("Counter") && *receiver == "Bound"),
         "no access records both bindings: {receivers:?}"
+    );
+}
+
+/// A receiver whose element type is still open when the call is checked
+/// (`[]`, solved by a later push) resolves the member through the one impl
+/// that applies: a virtual slot of the interface, bound to the receiver.
+#[test]
+fn records_a_method_found_before_its_receiver_is_solved() {
+    let source = r#"
+interface Counted {
+    function count(self) -> int throws never
+    function make() -> int throws never
+}
+implement<T> Counted for T[] {
+    function count(self) -> int throws never {
+        self.length()
+    }
+    function make() -> int throws never {
+        7
+    }
+}
+function mr_open() -> int throws never {
+    let xs = [];
+    let n = xs.count();
+    xs.push(1);
+    n
+}
+"#;
+    let kinds = member_resolutions(source);
+    let receivers = method_receivers(source);
+    assert!(
+        kinds.contains(&("xs.count".into(), "InterfaceVirtualMethod".into()))
+            && receivers.contains(&("xs.count".into(), "Bound")),
+        "the call on an unsolved receiver is recorded: {kinds:?} / {receivers:?}"
+    );
+
+    let selfless = type_errors(&source.replace("xs.count()", "xs.make()"));
+    assert!(
+        matches!(
+            selfless.as_slice(),
+            [baml_compiler2_hir_ty::diagnostics::TirTypeError::SelflessInstanceMember { .. }]
+        ),
+        "a `self`-less method is no member of a value, solved or not: {selfless:?}"
+    );
+}
+
+/// `default.x` names the interface's own member, read off the method's `self`:
+/// a method is the default body itself, never the virtual slot, which would
+/// run the override; a field is the interface's, not the class's namesake.
+#[test]
+fn records_members_of_the_default_receiver() {
+    let source = r#"
+interface Named {
+    name: string
+    function greet(self) -> string throws never {
+        "hello"
+    }
+    function hi(self) -> string throws never
+}
+class Person {
+    nickname: string
+    name: int
+    implements Named {
+        name as nickname
+        function greet(self) -> string throws never {
+            "override"
+        }
+        function hi(self) -> string throws never {
+            let f = default.greet;
+            default.greet() + default.name
+        }
+    }
+}
+"#;
+    let kinds = member_resolutions(source);
+    let receivers = method_receivers(source);
+    let named = |snippet: &str| -> Vec<&str> {
+        kinds
+            .iter()
+            .filter(|(found, _)| found == snippet)
+            .map(|(_, kind)| kind.as_str())
+            .collect()
+    };
+    assert_eq!(
+        named("default.greet"),
+        ["InterfaceConcreteMethod", "InterfaceConcreteMethod"],
+        "called and read as a value: {kinds:?}"
+    );
+    assert_eq!(named("default.name"), ["InterfaceVirtualField"]);
+    assert!(
+        receivers.contains(&("default.greet".into(), "Bound")),
+        "the method's `self` is bound: {receivers:?}"
     );
 }
 
@@ -675,7 +778,7 @@ function pd_take(a: int, tag: string = "t", n: int = 1 + 2, bad: int = "x") -> i
         .enumerate()
         .filter_map(|(index, default)| {
             let default = default.as_ref()?;
-            let expr = default.expr.expr();
+            let expr = default.expr();
             let ty = result
                 .type_of_expr
                 .get(&expr)

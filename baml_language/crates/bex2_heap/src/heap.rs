@@ -588,15 +588,6 @@ impl Heap {
             .free_object(addr, &self.va);
     }
 
-    /// Returns total committed Old-Gen Immix bytes (for telemetry/tests).
-    ///
-    /// # Safety
-    /// Must only be called when no STW GC is concurrently modifying Immix blocks.
-    pub unsafe fn old_committed_bytes(&self) -> usize {
-        let spaces = unsafe { &*self.spaces.get() };
-        spaces.immix.committed_bytes()
-    }
-
     /// Returns total live Old-Gen + LOS bytes retained after the last Major GC.
     ///
     /// # Safety

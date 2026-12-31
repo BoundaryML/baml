@@ -244,7 +244,6 @@ pub(super) fn resolve_func_key_with<'db>(
             Some(ResolvedFunc::GlobalInit(global))
         }
         FuncKey::PackageInit => Some(ResolvedFunc::PackageInit(lookup.root())),
-        FuncKey::TestInit => Some(ResolvedFunc::TestInit(lookup.root())),
         FuncKey::TagThunk {
             owner,
             member,
@@ -438,12 +437,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         self.slot_roots.get(slot.0 as usize).copied()
     }
 
-    /// The bound [`SourceRoot`]s for `module.dependencies` in declaration order
-    /// (slots `1..=dependencies.len()`, excluding `DepSlot::SELF`).
-    pub fn dependency_roots(&self) -> &[SourceRoot] {
-        &self.slot_roots[1..]
-    }
-
     /// Resolve a [`BcuFileId`] back to its [`SourceFile`].
     pub fn resolve_file(&self, file: BcuFileId) -> Option<SourceFile> {
         self.files_table().get(file.as_usize()).copied().flatten()
@@ -539,9 +532,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     match &local.key {
                         FuncKey::PackageInit => {
                             return Some(ResolvedFunc::PackageInit(self.root));
-                        }
-                        FuncKey::TestInit => {
-                            return Some(ResolvedFunc::TestInit(self.root));
                         }
                         FuncKey::TagThunk {
                             owner,

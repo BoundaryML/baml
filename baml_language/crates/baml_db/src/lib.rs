@@ -18,6 +18,7 @@ pub mod check;
 pub mod db;
 pub mod discovery;
 pub mod dynamic;
+mod linked_names;
 mod macro_signature;
 pub mod manifest;
 pub mod outside;
@@ -35,7 +36,7 @@ pub use baml_compiler2_hir;
 pub use baml_compiler2_hir_ty;
 pub use baml_compiler2_mir;
 pub use check::{
-    CheckResult, NarrowedDiagnostics, ProjectDiagnostics, check_file, check_files_parallel,
+    NarrowedDiagnostics, ProjectDiagnostics, check_file, check_files_parallel,
     collect_compiler2_diagnostics, collect_compiler2_diagnostics_narrowed, collect_diagnostics,
     collect_package_level_diagnostics, prime_file_indexes_parallel,
 };
@@ -47,6 +48,7 @@ pub use discovery::{
     discover_baml_files, discover_baml_files_in_tree, discover_rust_files,
     discover_rust_files_in_tree, is_rust_file,
 };
+pub use linked_names::{LinkedLookup, LinkedNames};
 pub use outside::{home_of, home_of_folder, outside_suffix, outside_suffix_of_folder, relative};
 pub use program::{
     CheckedRoot, CheckedWorld, CompileProgramError, LoweringError, ProgramPackage, ProgramPackages,

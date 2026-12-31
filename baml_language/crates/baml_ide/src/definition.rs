@@ -541,6 +541,40 @@ function pick_text(d: Data) -> string {
         );
     }
 
+    /// `default.x` names the interface's own member: the default body, not the
+    /// override beside it, and the interface's field.
+    #[test]
+    fn members_of_the_default_receiver_navigate_to_the_interface() {
+        const SRC: &str = r#"
+interface Shows {
+  title: string
+  function show(self) -> string throws never { "shows" }
+  function run(self) -> string throws never
+}
+
+class Box {
+  title: string
+
+  implements Shows {
+    function show(self) -> string throws never { "box" }
+    function run(self) -> string throws never { default.show() + default.title }
+  }
+}
+"#;
+        for (reference, target) in [
+            ("default.show", ":4:12 -> show"),
+            ("default.title", ":3:3 -> title"),
+        ] {
+            let cursor = reference.replacen('.', ".<[CURSOR]", 1);
+            let test = CursorTest::new(&SRC.replacen(reference, &cursor, 1));
+            let desc = test.goto_definition().map_or_else(
+                || "No definition found".into(),
+                |loc| test.format_location_with_name(&loc),
+            );
+            assert!(desc.contains(target), "{reference}: {desc}");
+        }
+    }
+
     #[test]
     fn member_access_never_resolves_to_a_shadowing_local() {
         // `e.message` names a FIELD; a parameter of the same name is in

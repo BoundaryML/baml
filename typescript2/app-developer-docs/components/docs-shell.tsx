@@ -56,6 +56,7 @@ export function DocsShell({
                       {breadcrumbs.map((item, index) => (
                         <span
                           className="flex min-w-0 items-center gap-1"
+                          // biome-ignore lint/suspicious/noArrayIndexKey: breadcrumbs are ordered path segments
                           key={`${item.label}-${index}`}
                         >
                           {index > 0 ? (

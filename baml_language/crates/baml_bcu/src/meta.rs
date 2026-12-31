@@ -3,10 +3,7 @@
 //! Every type here is pure data with deterministic Borsh serialization and no
 //! dependency on Salsa or compiler internals.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
@@ -113,456 +110,38 @@ impl borsh::BorshDeserialize for BcuMeta {
 }
 
 impl BcuMeta {
-    /// Validate that every inline-body ID, table reference, dependency slot,
-    /// and span in `self.inline_mir` is in bounds (while permitting deferred
-    /// `Rvalue::Site(_)` values).
-    pub fn validate_inline_mir(&self) -> Result<(), String> {
-        let sec = &self.inline_mir;
-        let dep_slots = self.dependencies.len() + 1;
-        let check_slot = |slot: baml_type::wire::DepSlot, what: &str| -> Result<(), String> {
-            if (slot.0 as usize) >= dep_slots {
-                Err(format!(
-                    "{what}: DepSlot({}) out of bounds (dependencies.len() == {})",
-                    slot.0,
-                    self.dependencies.len()
-                ))
-            } else {
-                Ok(())
-            }
-        };
+    /// The rows an `inline function` can be: free functions and class methods.
+    pub(crate) fn inline_candidates(&self) -> impl Iterator<Item = &ExportedFunction<WireName>> {
+        let functions = self.rows.functions.values().flat_map(|rows| rows.values());
+        let types = self.rows.types.values().flat_map(|rows| rows.values());
+        let methods = types.flat_map(|row| match row {
+            ExportedType::Class { methods, .. } => methods.as_slice(),
+            _ => &[],
+        });
+        functions.chain(methods)
+    }
 
-        if sec.file_line_starts.len() != sec.files.len() {
-            return Err(format!(
-                "file_line_starts.len() ({}) != files.len() ({})",
-                sec.file_line_starts.len(),
-                sec.files.len()
-            ));
-        }
-        for (i, line_starts) in sec.file_line_starts.iter().enumerate() {
-            if line_starts.first().copied() != Some(0)
-                || line_starts.windows(2).any(|w| w[0] >= w[1])
-            {
-                return Err(format!(
-                    "inline_mir.file_line_starts[{i}] must start with 0 and be strictly increasing"
-                ));
+    /// Whether `key` names one of this package's own inline functions.
+    pub(crate) fn is_own_inline(&self, key: &crate::FuncKey) -> bool {
+        let row = match key {
+            crate::FuncKey::Free(name) if name.slot().is_self() => {
+                (self.rows.functions.get(name.namespace())).and_then(|rows| rows.get(name.name()))
             }
-        }
-        for &(fid, slot) in &sec.foreign_file_owners {
-            if fid.as_usize() >= sec.files.len() {
-                return Err(format!(
-                    "foreign_file_owners BcuFileId({}) out of bounds (files.len() == {})",
-                    fid.raw(),
-                    sec.files.len()
-                ));
-            }
-            check_slot(slot, "foreign_file_owners")?;
-        }
-        for (i, td) in sec.type_defs.iter().enumerate() {
-            check_slot(td.wire_name().slot(), &format!("inline_mir.type_defs[{i}]"))?;
-        }
-        for (i, g) in sec.globals.iter().enumerate() {
-            check_slot(g.wire_name().slot(), &format!("inline_mir.globals[{i}]"))?;
-        }
-
-        // Check every ExportedFunction::inline body index in `rows`.
-        for funcs in self.rows.functions.values() {
-            for exp_fn in funcs.values() {
-                if let Some(inl) = exp_fn.inline
-                    && inl.body.as_usize() >= sec.bodies.len()
-                {
-                    return Err(format!(
-                        "exported function `{}` InlineBodyId({}) out of bounds (bodies.len() == {})",
-                        exp_fn.name,
-                        inl.body.raw(),
-                        sec.bodies.len()
-                    ));
-                }
-            }
-        }
-        for types in self.rows.types.values() {
-            for exp_ty in types.values() {
-                if let ExportedType::Class { methods, .. } = exp_ty {
-                    for m in methods {
-                        if let Some(inl) = m.inline
-                            && inl.body.as_usize() >= sec.bodies.len()
-                        {
-                            return Err(format!(
-                                "exported method `{}` InlineBodyId({}) out of bounds (bodies.len() == {})",
-                                m.name,
-                                inl.body.raw(),
-                                sec.bodies.len()
-                            ));
+            crate::FuncKey::Method { class, name } => {
+                (self.inline_mir.type_defs.get(class.as_usize()))
+                    .map(TypeDefRef::wire_name)
+                    .filter(|class| class.slot().is_self())
+                    .and_then(|class| self.rows.types.get(class.namespace())?.get(class.name()))
+                    .and_then(|row| match row {
+                        ExportedType::Class { methods, .. } => {
+                            methods.iter().find(|method| method.name == *name)
                         }
-                    }
-                }
-            }
-        }
-
-        let self_inline_funcs: Vec<bool> = sec
-            .funcs
-            .iter()
-            .map(|key| match key {
-                crate::FuncKey::Free(wn) if wn.slot().is_self() => self
-                    .rows
-                    .functions
-                    .get(wn.namespace())
-                    .and_then(|ns| ns.get(wn.name()))
-                    .is_some_and(|f| f.inline.is_some()),
-                crate::FuncKey::Method { class, name } => sec
-                    .type_defs
-                    .get(class.as_usize())
-                    .filter(|td| td.wire_name().slot().is_self())
-                    .and_then(|td| {
-                        self.rows
-                            .types
-                            .get(td.wire_name().namespace())
-                            .and_then(|ns| ns.get(td.wire_name().name()))
+                        _ => None,
                     })
-                    .is_some_and(|ty| match ty {
-                        ExportedType::Class { methods, .. } => methods
-                            .iter()
-                            .any(|m| &m.name == name && m.inline.is_some()),
-                        _ => false,
-                    }),
-                _ => false,
-            })
-            .collect();
-
-        let mut v = InlineMirBoundsValidator {
-            dep_slots,
-            files: sec.files.len(),
-            type_defs: sec.type_defs.len(),
-            globals: sec.globals.len(),
-            funcs: sec.funcs.len(),
-            self_inline_funcs,
-            lambdas: 0,
-            inline_scopes: 0,
-            blocks: 0,
-            locals: 0,
-            captures: 0,
+            }
+            _ => None,
         };
-        for key in &sec.funcs {
-            if let std::ops::ControlFlow::Break(err) =
-                crate::mir::visit::MirVisitor::visit_func_key(&mut v, key)
-            {
-                return Err(err);
-            }
-        }
-        for body in &sec.bodies {
-            if let std::ops::ControlFlow::Break(err) =
-                crate::mir::visit::MirVisitor::visit_function(&mut v, body)
-            {
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-}
-
-struct InlineMirBoundsValidator {
-    dep_slots: usize,
-    files: usize,
-    type_defs: usize,
-    globals: usize,
-    funcs: usize,
-    self_inline_funcs: Vec<bool>,
-    lambdas: usize,
-    inline_scopes: usize,
-    blocks: usize,
-    locals: usize,
-    captures: usize,
-}
-
-impl InlineMirBoundsValidator {
-    fn check_inline_scopes_acyclic(
-        func: &crate::mir::MirFunction,
-    ) -> std::ops::ControlFlow<String> {
-        let len = func.inline_scopes.len();
-        for (idx, scope) in func.inline_scopes.iter().enumerate() {
-            let mut cursor = scope.parent;
-            let mut steps = 0;
-            while let Some(id) = cursor {
-                if id.as_usize() == idx || steps >= len {
-                    return std::ops::ControlFlow::Break(format!(
-                        "inline scope cycle at InlineScopeId({idx})"
-                    ));
-                }
-                steps += 1;
-                cursor = func.inline_scopes.get(id.as_usize()).and_then(|s| s.parent);
-            }
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-}
-
-impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator {
-    fn visit_file(&mut self, id: &crate::BcuFileId) -> std::ops::ControlFlow<String> {
-        if id.as_usize() >= self.files {
-            return std::ops::ControlFlow::Break(format!(
-                "BcuFileId({}) out of bounds (files.len() == {})",
-                id.raw(),
-                self.files
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_span(&mut self, span: &'m Option<crate::BcuSpan>) -> std::ops::ControlFlow<String> {
-        let Some(span) = span else {
-            return std::ops::ControlFlow::Continue(());
-        };
-        self.visit_file(&span.file)?;
-        if span.start > span.end {
-            return std::ops::ControlFlow::Break(format!(
-                "invalid span range {}..{}",
-                span.start, span.end
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_type_def(&mut self, id: &crate::TypeDefId) -> std::ops::ControlFlow<String> {
-        if id.as_usize() >= self.type_defs {
-            return std::ops::ControlFlow::Break(format!(
-                "TypeDefId({}) out of bounds (type_defs.len() == {})",
-                id.raw(),
-                self.type_defs
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_global(
-        &mut self,
-        id: &crate::GlobalId,
-        _use: crate::mir::visit::GlobalUse,
-    ) -> std::ops::ControlFlow<String> {
-        if id.as_usize() >= self.globals {
-            return std::ops::ControlFlow::Break(format!(
-                "GlobalId({}) out of bounds (globals.len() == {})",
-                id.raw(),
-                self.globals
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_func(
-        &mut self,
-        id: &crate::FuncId,
-        _use: crate::mir::visit::FuncUse,
-    ) -> std::ops::ControlFlow<String> {
-        if id.as_usize() >= self.funcs {
-            return std::ops::ControlFlow::Break(format!(
-                "FuncId({}) out of bounds (funcs.len() == {})",
-                id.raw(),
-                self.funcs
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_local(
-        &mut self,
-        local: &crate::mir::Local,
-        _use: crate::mir::visit::LocalUse,
-    ) -> std::ops::ControlFlow<String> {
-        if local.0 >= self.locals {
-            return std::ops::ControlFlow::Break(format!(
-                "Local({}) out of bounds (locals.len() == {})",
-                local.0, self.locals
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_capture(&mut self, index: &usize) -> std::ops::ControlFlow<String> {
-        if *index >= self.captures {
-            return std::ops::ControlFlow::Break(format!(
-                "capture index {index} out of bounds (captures.len() == {})",
-                self.captures
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_block_ref(
-        &mut self,
-        block: &crate::mir::BlockId,
-        _use: crate::mir::visit::BlockUse,
-    ) -> std::ops::ControlFlow<String> {
-        if block.0 >= self.blocks {
-            return std::ops::ControlFlow::Break(format!(
-                "BlockId({}) out of bounds (blocks.len() == {})",
-                block.0, self.blocks
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_lambda_ref(&mut self, index: &usize) -> std::ops::ControlFlow<String> {
-        if *index >= self.lambdas {
-            return std::ops::ControlFlow::Break(format!(
-                "lambda index {index} out of bounds (lambdas.len() == {})",
-                self.lambdas
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_inline_scope_ref(
-        &mut self,
-        scope: &crate::mir::InlineScopeId,
-    ) -> std::ops::ControlFlow<String> {
-        if scope.as_usize() >= self.inline_scopes {
-            return std::ops::ControlFlow::Break(format!(
-                "InlineScopeId({}) out of bounds (inline_scopes.len() == {})",
-                scope.0, self.inline_scopes
-            ));
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-
-    fn visit_function(
-        &mut self,
-        func: &'m crate::mir::MirFunction,
-    ) -> std::ops::ControlFlow<String> {
-        Self::check_inline_scopes_acyclic(func)?;
-        let crate::mir::MirFunctionKind::Bytecode(body) = &func.kind else {
-            return std::ops::ControlFlow::Break(
-                "exported inline body must be MirFunctionKind::Bytecode".to_string(),
-            );
-        };
-        let min_locals = func
-            .arity
-            .checked_add(1)
-            .ok_or_else(|| format!("inline function arity overflow ({})", func.arity));
-        let min_locals = match min_locals {
-            Ok(v) => v,
-            Err(e) => return std::ops::ControlFlow::Break(e),
-        };
-        if body.locals.len() < min_locals {
-            return std::ops::ControlFlow::Break(format!(
-                "inline function has {} locals but requires at least {} (return slot + arity {})",
-                body.locals.len(),
-                min_locals,
-                func.arity
-            ));
-        }
-        let outer_lambdas = std::mem::replace(&mut self.lambdas, func.lambdas.len());
-        let outer_scopes = std::mem::replace(&mut self.inline_scopes, func.inline_scopes.len());
-        let res = self.super_function(func);
-        self.lambdas = outer_lambdas;
-        self.inline_scopes = outer_scopes;
-        res
-    }
-
-    fn visit_body(
-        &mut self,
-        body: &'m crate::mir::MirFunctionBody,
-    ) -> std::ops::ControlFlow<String> {
-        let outer_blocks = std::mem::replace(&mut self.blocks, body.blocks.len());
-        let outer_locals = std::mem::replace(&mut self.locals, body.locals.len());
-        let outer_captures = std::mem::replace(&mut self.captures, body.captures.len());
-        let res = (|| {
-            if body.blocks.is_empty() {
-                return std::ops::ControlFlow::Break(
-                    "exported inline bytecode body has no blocks".to_string(),
-                );
-            }
-            self.visit_block_ref(&body.entry, crate::mir::visit::BlockUse::Successor)?;
-            for (index, block) in body.blocks.iter().enumerate() {
-                if block.id.0 != index {
-                    return std::ops::ControlFlow::Break(format!(
-                        "block at index {index} has mismatched id BlockId({})",
-                        block.id.0
-                    ));
-                }
-            }
-            self.super_body(body)
-        })();
-        self.blocks = outer_blocks;
-        self.locals = outer_locals;
-        self.captures = outer_captures;
-        res
-    }
-
-    fn visit_terminator(
-        &mut self,
-        terminator: &'m crate::mir::Terminator,
-    ) -> std::ops::ControlFlow<String> {
-        if let crate::mir::Terminator::Call {
-            callee,
-            args,
-            ntypeargs,
-            has_trace,
-            ..
-        } = terminator
-        {
-            let reserved = ntypeargs
-                .checked_add(usize::from(*has_trace))
-                .ok_or_else(|| {
-                    format!(
-                        "call terminator ntypeargs ({ntypeargs}) + has_trace ({has_trace}) overflow"
-                    )
-                });
-            let reserved = match reserved {
-                Ok(n) => n,
-                Err(e) => return std::ops::ControlFlow::Break(e),
-            };
-            if reserved > args.len() {
-                return std::ops::ControlFlow::Break(format!(
-                    "call terminator ntypeargs ({ntypeargs}) + has_trace ({}) exceeds args.len() ({})",
-                    usize::from(*has_trace),
-                    args.len()
-                ));
-            }
-            if let crate::mir::Operand::Constant(crate::mir::Constant::Function(fid)) = callee
-                && self
-                    .self_inline_funcs
-                    .get(fid.as_usize())
-                    .copied()
-                    .unwrap_or(false)
-            {
-                return std::ops::ControlFlow::Break(format!(
-                    "exported inline body contains unflattened direct call to same-package inline FuncId({})",
-                    fid.raw()
-                ));
-            }
-        }
-        self.super_terminator(terminator)
-    }
-
-    fn visit_rvalue(&mut self, rvalue: &'m crate::mir::Rvalue) -> std::ops::ControlFlow<String> {
-        if let crate::mir::Rvalue::PackageConst(slot) = rvalue
-            && (slot.0 as usize) >= self.dep_slots
-        {
-            return std::ops::ControlFlow::Break(format!(
-                "Rvalue::PackageConst(DepSlot({})) out of bounds (dependencies.len() == {})",
-                slot.0,
-                self.dep_slots.saturating_sub(1)
-            ));
-        }
-        self.super_rvalue(rvalue)
-    }
-
-    fn visit_func_key(&mut self, key: &'m crate::FuncKey) -> std::ops::ControlFlow<String> {
-        match key {
-            crate::FuncKey::Free(wn) if (wn.slot().0 as usize) >= self.dep_slots => {
-                return std::ops::ControlFlow::Break(format!(
-                    "FuncKey::Free DepSlot({}) out of bounds",
-                    wn.slot().0
-                ));
-            }
-            crate::FuncKey::ImplMethod { slot, .. } if (slot.0 as usize) >= self.dep_slots => {
-                return std::ops::ControlFlow::Break(format!(
-                    "FuncKey::ImplMethod DepSlot({}) out of bounds",
-                    slot.0
-                ));
-            }
-            _ => {}
-        }
-        self.super_func_key(key)
+        row.is_some_and(|row| row.inline.is_some())
     }
 }
 
@@ -641,20 +220,6 @@ impl InlineMirSection {
 
 artifact_methods!(BcuMeta, PackageInterface, ".bmeta");
 
-impl BcuMeta {
-    /// Render a deterministic, sigil-free, human-readable text view of this
-    /// `.bmeta` artifact using plain BAML syntax.
-    pub fn format_text(&self) -> String {
-        crate::text::format_bcu_meta(self)
-    }
-}
-
-impl fmt::Display for BcuMeta {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::text::fmt_bcu_meta(self, f)
-    }
-}
-
 /// Fully-resolved typed interface for a package.
 /// Consumers never touch dependency `ItemTree` or raw `TypeExpr`.
 ///
@@ -677,11 +242,6 @@ pub struct PackageInterface<N: Head = DefaultCompilerHead> {
     /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
     /// slot its package's `$init` filled.
     pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,
-    /// Throw sets for all functions in this package (transitive, fully inferred).
-    pub throw_sets: FunctionThrowSets<N>,
-    /// Complete namespace set, including namespaces whose only declaration is
-    /// an interface. A source-less resolver cannot reconstruct this from HIR.
-    pub namespaces: BTreeSet<Vec<Name>>,
     /// Every implementation block in this package, normalized to its free,
     /// location-free matching shape. Mounted consumers use these rows in the
     /// same impl registry as source-backed blocks.
@@ -702,8 +262,6 @@ impl<N: Head> Default for PackageInterface<N> {
             types: IndexMap::new(),
             functions: IndexMap::new(),
             values: IndexMap::new(),
-            throw_sets: FunctionThrowSets::default(),
-            namespaces: BTreeSet::new(),
             impls: Vec::new(),
             reexports: IndexMap::new(),
         }
@@ -833,19 +391,18 @@ macro_rules! map_heads_by_fields {
     };
 }
 
-map_heads_by_fields!(PackageInterface { types, functions, values, throw_sets, impls, reexports; namespaces });
+map_heads_by_fields!(PackageInterface { types, functions, values, impls, reexports; });
 map_heads_by_fields!(ExportedAssociatedType { bound, default; name });
 map_heads_by_fields!(ExportedImpl {
-    interface, for_ty_pattern, param_bounds, associated_types, origin, methods;
+    interface, for_ty_pattern, param_bounds, associated_types, methods;
     generic_params, field_links
 });
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
-    params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, is_language_internal,
+    params, return_type, callable_throws, generic_param_bounds;
+    name, docstring, generic_params, builtin_kind, is_language_internal,
     is_tagged_template_tag, origin, inline
 });
-map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
 impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Vec<T> {
     type Out = Vec<T::Out>;
@@ -1099,21 +656,18 @@ impl<N: Head> ExportedType<N> {
                     .collect(),
             ),
             ExportedType::Enum { qtn, .. } => Ty::Enum(qtn.clone()),
+            // An alias with parameters has no name of its own in a type: it
+            // is its body, here with its own parameters standing in it.
             ExportedType::TypeAlias {
                 qtn,
                 generic_params,
+                resolved,
                 ..
             } => {
                 if generic_params.is_empty() {
                     Ty::TypeAlias(qtn.clone())
                 } else {
-                    Ty::GenericTypeAlias(
-                        qtn.clone(),
-                        generic_params
-                            .iter()
-                            .map(|p| Ty::TypeVar(p.clone()))
-                            .collect(),
-                    )
+                    resolved.clone()
                 }
             }
             ExportedType::Interface { qtn, .. } => {
@@ -1159,7 +713,6 @@ pub struct ExportedImpl<N: Head = DefaultCompilerHead> {
     pub param_bounds: Vec<Vec<Interface<N>>>,
     pub associated_types: Vec<(Name, Ty<N>)>,
     pub field_links: Vec<(Name, Name)>,
-    pub origin: ExportedImplOrigin<N>,
     pub methods: Vec<ExportedFunction<N>>,
 }
 
@@ -1169,26 +722,6 @@ impl<N: Head> ExportedImpl<N> {
         f: &mut impl FnMut(&N) -> Result<M, E>,
     ) -> Result<ExportedImpl<M>, E> {
         MapHeads::try_map_heads(self, f)
-    }
-}
-
-/// Source provenance is retained only for diagnostics. Resolution and
-/// dispatch deliberately treat both forms identically.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExportedImplOrigin<N: Head = DefaultCompilerHead> {
-    InBodyClass { class_qtn: N },
-    OutOfBody,
-}
-
-impl<N: Head, M: Head> MapHeads<N, M> for ExportedImplOrigin<N> {
-    type Out = ExportedImplOrigin<M>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        Ok(match self {
-            Self::InBodyClass { class_qtn } => ExportedImplOrigin::InBodyClass {
-                class_qtn: f(class_qtn)?,
-            },
-            Self::OutOfBody => ExportedImplOrigin::OutOfBody,
-        })
     }
 }
 
@@ -1216,8 +749,6 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub generic_params: Vec<ParamTy>,
     pub generic_param_bounds: Vec<Vec<Interface<N>>>,
     pub builtin_kind: Option<BuiltinKind>,
-    pub target: ExternalCallTarget<N>,
-    pub linkability: ExternalLinkability,
     /// True for compiler/runtime-internal plumbing omitted from host SDKs.
     pub is_language_internal: bool,
     /// True for a function marked `//baml:tagged_string`: it can be the tag of a template.
@@ -1239,87 +770,5 @@ impl<N: Head> ExportedFunction<N> {
         f: &mut impl FnMut(&N) -> Result<M, E>,
     ) -> Result<ExportedFunction<M>, E> {
         MapHeads::try_map_heads(self, f)
-    }
-}
-
-/// The stable, source-location-free identity of a callable exported across a
-/// package boundary. These names are exactly the material MIR needs to build
-/// its linked item reference; consumers must never fabricate a `FunctionLoc`
-/// for a source-less package.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalCallTarget<N: Head = DefaultCompilerHead> {
-    /// A free function, named as an item: its package (the head's root at
-    /// compile time, a slot on the wire), namespace, and name.
-    Free { function: N },
-    /// A class-inherent method: the owning class as a head, and the method.
-    Method { class: N, name: Name },
-    /// An interface method: the interface as a head, and the method.
-    Interface { interface: N, method: Name },
-}
-
-impl<N: Head, M: Head> MapHeads<N, M> for ExternalCallTarget<N> {
-    type Out = ExternalCallTarget<M>;
-    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
-        Ok(match self {
-            Self::Free { function } => ExternalCallTarget::Free {
-                function: f(function)?,
-            },
-            Self::Method { class, name } => ExternalCallTarget::Method {
-                class: f(class)?,
-                name: name.clone(),
-            },
-            Self::Interface { interface, method } => ExternalCallTarget::Interface {
-                interface: f(interface)?,
-                method: method.clone(),
-            },
-        })
-    }
-}
-
-/// Whether an exported callable has a symbol that a source-less consumer may
-/// link. Builtin bodies currently require source-owned lowering and therefore
-/// remain deliberately reserved until a builtin supplies an explicit ABI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalLinkability {
-    Linkable,
-    ReservedBuiltin,
-}
-
-/// One throw fact: a single (leaf) thrown type.
-pub type ThrowFact<N = DefaultCompilerHead> = Ty<N>;
-
-/// Per-package throw sets, keyed by the dotted function key
-/// ([`throw_set_key`]). Derived from `callable_throws` — the transitive
-/// caller-facing surface — so `direct` and `transitive` coincide here.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct FunctionThrowSets<N: Head = DefaultCompilerHead> {
-    pub direct: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-    pub transitive: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-}
-
-impl<N: Head> Default for FunctionThrowSets<N> {
-    fn default() -> Self {
-        Self {
-            direct: BTreeMap::new(),
-            transitive: BTreeMap::new(),
-        }
-    }
-}
-
-impl<N: Head> FunctionThrowSets<N> {
-    pub fn transitive_for(&self, key: &Name) -> Option<&BTreeSet<ThrowFact<N>>> {
-        self.transitive.get(key)
-    }
-}
-
-/// Build the throw-set lookup key for a function given its namespace path
-/// and short name: the short name alone at top level, dotted otherwise.
-pub fn throw_set_key(namespace_path: &[Name], short_name: &Name) -> Name {
-    if namespace_path.is_empty() {
-        short_name.clone()
-    } else {
-        let mut parts: Vec<&str> = namespace_path.iter().map(Name::as_str).collect();
-        parts.push(short_name.as_str());
-        Name::new(parts.join("."))
     }
 }

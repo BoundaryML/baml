@@ -19,9 +19,9 @@
 /// - `baml.panics.NegativeBitShift` — `a << -1n` or `a >> -1n`. The shift
 ///   count must be non-negative.
 /// - `baml.panics.AllocFailure` — an operand or result would need more than
-///   about 268M bits, `bigint`'s workspace cap. Raised by `a * b`, `a << n`,
-///   and `a.pow(n)` when the predicted result exceeds the cap, and by
-///   `bigint.parse(s)` when `s` carries more decimal digits than the cap
+///   about 268M bits, `bigint`'s workspace cap. Raised by `a + b` and `a - b`
+///   when the result exceeds the cap, by `a * b`, `a << n`, and `a.pow(n)`
+///   when the predicted result exceeds the cap, and by `bigint.parse(s)` when `s` carries more decimal digits than the cap
 ///   permits.
 class Bigint {
     // ─── Magnitude ────────────────────────────────────────────────────────────

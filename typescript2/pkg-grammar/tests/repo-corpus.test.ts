@@ -4,14 +4,14 @@
 // catastrophic-backtracking regexes that make highlighting hang or bail on
 // real-world files.
 
-import { execSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { createHighlighter } from "shiki";
-import bamlGrammar from "../baml.tmLanguage.json";
+import { execSync } from 'node:child_process';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHighlighter } from 'shiki';
+import { describe, expect, it } from 'vitest';
+import bamlGrammar from '../baml.tmLanguage.json';
 
-const THEME = "github-dark";
+const THEME = 'github-dark';
 // Skip the multi-MB LFS stress files; everything a human would read stays in.
 const MAX_BYTES = 256 * 1024;
 // Generous per-file wall-clock budget (slow CI runners included). A
@@ -19,14 +19,14 @@ const MAX_BYTES = 256 * 1024;
 // milliseconds.
 const PER_FILE_TIMEOUT_MS = 15_000;
 
-const repoRoot = join(import.meta.dirname, "..", "..", "..");
+const repoRoot = join(import.meta.dirname, '..', '..', '..');
 
 const files = execSync("git ls-files -z -- '*.baml'", {
   cwd: repoRoot,
   maxBuffer: 64 * 1024 * 1024,
 })
-  .toString("utf8")
-  .split("\0")
+  .toString('utf8')
+  .split('\0')
   .filter(Boolean)
   .filter((path) => {
     try {
@@ -37,12 +37,12 @@ const files = execSync("git ls-files -z -- '*.baml'", {
   });
 
 const highlighter = await createHighlighter({
-  themes: [THEME],
   langs: [bamlGrammar as never],
+  themes: [THEME],
 });
 
 describe(`repo corpus (${files.length} .baml files)`, () => {
-  it("found a non-trivial corpus", () => {
+  it('found a non-trivial corpus', () => {
     expect(files.length).toBeGreaterThan(100);
   });
 
@@ -50,9 +50,9 @@ describe(`repo corpus (${files.length} .baml files)`, () => {
     it(
       `tokenizes ${file}`,
       () => {
-        const source = readFileSync(join(repoRoot, file), "utf8");
+        const source = readFileSync(join(repoRoot, file), 'utf8');
         const { tokens } = highlighter.codeToTokens(source, {
-          lang: "baml",
+          lang: 'baml',
           theme: THEME,
         });
         expect(tokens.length).toBeGreaterThan(0);

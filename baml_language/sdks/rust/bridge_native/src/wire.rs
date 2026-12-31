@@ -37,6 +37,9 @@ pub mod tag {
     pub const HOST_FN: u8 = 15;
     pub const MEMBER: u8 = 16;
     pub const HOST_VALUE: u8 = 17;
+    pub const TYPE: u8 = 18;
+    pub const TYPED_TUPLE: u8 = 19;
+    pub const OMITTED: u8 = 20;
 }
 
 /// Inline capacity of [`EncodeBuf`] before spilling to a heap `Vec<u8>`.

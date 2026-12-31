@@ -167,7 +167,8 @@ impl<T: EncodeDynamic> EncodeDynamic for Option<T> {
 impl<T: FromDynamic> FromDynamic for Option<T> {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         let start = r.position();
-        if r.u8()? == tag::NULL {
+        let b = r.u8()?;
+        if b == tag::NULL || b == tag::OMITTED {
             return Ok(Some(None));
         }
         r.seek(start);

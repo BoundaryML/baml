@@ -527,11 +527,6 @@ impl UnitInput {
     }
 
     #[must_use]
-    pub fn flags(&self) -> UnitFlags {
-        self.0.flags
-    }
-
-    #[must_use]
     pub fn claim(&self) -> &PackageClaim {
         &self.0.claim
     }
@@ -549,12 +544,6 @@ impl UnitInput {
     #[must_use]
     pub fn graph(&self) -> &SparseGraph {
         &self.0.graph
-    }
-
-    /// The `.bmeta` of every package of the language.
-    #[must_use]
-    pub fn language(&self) -> &BTreeMap<LangPackage, Vec<u8>> {
-        &self.0.language
     }
 }
 
@@ -869,7 +858,7 @@ pub fn compile_unit(input: &UnitInput) -> Result<UnitOutput, Vec<UnitDiagnostic>
         .export_interface()
         .encode_artifact()
         .map_err(|err| failed("cannot encode the interface", &err))?;
-    let bcu = baml_compiler2_mir::lower_package_local(&unit.db, unit.root, OptLevel::Zero)
+    let bcu = baml_compiler2_mir::lower_package(&unit.db, unit.root, OptLevel::Zero)
         .as_deref()
         .map_err(|err| failed("MIR lowering failed", err))?
         .encode_artifact()

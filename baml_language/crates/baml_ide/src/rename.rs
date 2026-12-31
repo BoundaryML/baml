@@ -45,7 +45,7 @@ use baml_compiler2_hir::{
     item_data::{self, MethodOwner},
     loc::{ClassLoc, DeclRef, ImplLoc, InterfaceLoc},
     package::path_package,
-    resolve::{TypeScopeNameKind, type_names_in_scope_at},
+    resolve::{ScopeNameKind, type_names_in_scope_at},
     scope::FileScopeId,
     semantic_index::{BindingKind, ExprMetadataKey, ExprMetadataScope, PathResolution},
     signature::function_parameter_defaults,
@@ -477,8 +477,7 @@ fn reading(
         Expr::MemberAccess { member, .. }
         | Expr::OptionalMemberAccess { member, .. }
         | Expr::QualifiedPath { member, .. } => member == name,
-        Expr::Object { fields, .. } => fields
-            .iter()
+        Expr::Object { members, .. } => baml_compiler2_ast::ObjectExprMember::fields(members)
             .any(|field| field.syntax == PropertySyntax::Shorthand && field.name == name),
         _ => false,
     };
@@ -578,7 +577,7 @@ fn check_type_name(
         if is_head
             && type_names_in_scope_at(db, span.file, start)
                 .iter()
-                .any(|it| it.name == new_name && it.kind == TypeScopeNameKind::GenericParam)
+                .any(|it| it.name == new_name && it.kind == ScopeNameKind::GenericParam)
         {
             return Err(captured(db, name, new_name, span.file, span.range));
         }
@@ -1015,15 +1014,19 @@ fn class_impls<'db>(
 }
 
 /// The interface an `implements` block implements, or `None` when its
-/// header does not resolve to one.
+/// header does not resolve to one declared in source.
 fn block_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
 ) -> Option<InterfaceLoc<'db>> {
-    baml_compiler2_hir_ty::interfaces::impl_data(db, block)
+    match baml_compiler2_hir_ty::interfaces::impl_data(db, block)
         .as_ref()
-        .ok()
-        .map(|data| data.interface)
+        .ok()?
+        .interface
+    {
+        DeclRef::Source(interface) => Some(interface),
+        DeclRef::External(_) => None,
+    }
 }
 
 /// Every `implements` block naming `iface`, from every workspace

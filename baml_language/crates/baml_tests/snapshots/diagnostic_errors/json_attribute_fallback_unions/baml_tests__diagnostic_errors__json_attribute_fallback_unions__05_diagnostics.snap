@@ -96,16 +96,25 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
   │ "name"`, or remove `@baml.json.Fallback`
-    ╭─[json_attribute_fallback_unions.baml:34:6]
- 34 │ type UnionInMapValue = map<string, (Other | PlainSpelled)[]> | null
+    ╭─[json_attribute_fallback_unions.baml:34:25]
+ 34 │ class UnionInTuple { b: (Other | PlainSpelled, int) }
+    ·                         ───────────────────────────
+    ╰────
+
+  [type] E0186
+
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
+    ╭─[json_attribute_fallback_unions.baml:35:6]
+ 35 │ type UnionInMapValue = map<string, (Other | PlainSpelled)[]> | null
     ·      ───────────────
     ╰────
 
   [type] E0186
 
   × no literal field tells `SameTagA` from `SameTagB`, so this union can't pick between them. Give one of them a literal the other doesn't have
-    ╭─[json_attribute_fallback_unions.baml:40:6]
- 40 │ type SameTag = SameTagA | SameTagB | SameTagFallback
+    ╭─[json_attribute_fallback_unions.baml:41:6]
+ 41 │ type SameTag = SameTagA | SameTagB | SameTagFallback
     ·      ───────
     ╰────
 
@@ -113,8 +122,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `AliasedTagFallback` is this union's `@baml.json.Fallback` member, but `AliasedTag` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as
   │ `type: "name"`, or remove `@baml.json.Fallback`
-    ╭─[json_attribute_fallback_unions.baml:46:6]
- 46 │ type AliasedTagUnion = AliasedTag | AliasedTagFallback
+    ╭─[json_attribute_fallback_unions.baml:47:6]
+ 47 │ type AliasedTagUnion = AliasedTag | AliasedTagFallback
     ·      ───────────────
     ╰────
 
@@ -122,7 +131,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `Other` is this union's `@baml.json.Fallback` member, but `AnotherFallback` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
   │ "name"`, or remove `@baml.json.Fallback`
-    ╭─[json_attribute_fallback_unions.baml:50:6]
- 50 │ type TwoFallbacks = Other | AnotherFallback
+    ╭─[json_attribute_fallback_unions.baml:51:6]
+ 51 │ type TwoFallbacks = Other | AnotherFallback
     ·      ────────────
     ╰────

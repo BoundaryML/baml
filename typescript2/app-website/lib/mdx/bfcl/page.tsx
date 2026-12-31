@@ -1,14 +1,14 @@
 'use client';
 
-import React from 'react';
-import { Suspense } from 'react';
-import Loading from './_components/LoadingBar';
+import React, { Suspense } from 'react';
+import Loading from './_components/loading-bar';
+
 const TestResultsTable = React.lazy(
-  () => import('./_components/TestResultsTable'),
+  () => import('./_components/test-results-table'),
 );
 
 // const TestResultsTable = dynamic(
-//   () => import("./_components/TestResultsTable")
+//   () => import("./_components/test-results-table")
 // );
 
 export default function DataComponent() {

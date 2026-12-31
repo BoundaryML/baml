@@ -109,7 +109,7 @@ func item(n *TypeNode, tag byte, k int) *TypeNode {
 	switch {
 	case tag == TagList && n.Kind == "list":
 		return n.Of
-	case tag == TagTuple && n.Kind == "tuple" && k < len(n.Items):
+	case (tag == TagTuple || tag == TagTypedTuple) && n.Kind == "tuple" && k < len(n.Items):
 		return n.Items[k]
 	case tag == TagMap && n.Kind == "map":
 		if k == 0 {
@@ -184,6 +184,12 @@ func (t *retargeter) sd(nested, callback *TypeNode, depth int) {
 				t.sd(item(nested, tag, k), item(callback, tag, k), depth+1)
 			}
 		}
+	case TagTypedTuple:
+		t.copyLen()
+		n := t.count()
+		for k := 0; k < n && t.r.err == nil; k++ {
+			t.sd(item(nested, tag, k), item(callback, tag, k), depth+1)
+		}
 	case TagInstance:
 		id := t.r.U32()
 		t.u32(id)
@@ -199,6 +205,8 @@ func (t *retargeter) sd(nested, callback *TypeNode, depth int) {
 		}
 	case TagForeignEnum:
 		t.copyLen()
+		t.copyLen()
+	case TagType:
 		t.copyLen()
 	case TagHandle:
 		t.copyN(9)
@@ -252,7 +260,7 @@ func (t *retargeter) typed(n *TypeNode, depth int) {
 		t.copyN(8)
 	case "bool":
 		t.copyN(1)
-	case "string", "bytes":
+	case "string", "bytes", "type":
 		t.copyLen()
 	case "bigint":
 		t.copyBigint()
@@ -345,6 +353,9 @@ func (t *retargeter) plain(n *TypeNode, depth int) {
 	case "bigint":
 		t.u8(TagBigint)
 		t.copyBigint()
+	case "type":
+		t.u8(TagType)
+		t.copyLen()
 	case "null":
 		t.u8(TagNull)
 	case "literal":

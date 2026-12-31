@@ -3,8 +3,18 @@
 const AGENT_PATHS = ['/agent', '/agent.md', '/llms.txt'];
 
 module.exports = {
+  additionalPaths: async (config) => {
+    const now = new Date().toISOString();
+    return AGENT_PATHS.map((loc) => ({
+      changefreq: 'weekly',
+      lastmod: now,
+      loc,
+      priority: 0.9,
+    }));
+  },
   generateRobotsTxt: true,
   robotsTxtOptions: {
+    additionalSitemaps: [],
     transformRobotsTxt: async (_, robotsTxt) => {
       const withoutHost = robotsTxt.replace(
         `# Host\nHost: ${process.env.SITE_URL}\n\n`,
@@ -13,16 +23,6 @@ module.exports = {
 
       return withoutHost;
     },
-    additionalSitemaps: [],
-  },
-  additionalPaths: async (config) => {
-    const now = new Date().toISOString();
-    return AGENT_PATHS.map((loc) => ({
-      loc,
-      changefreq: 'weekly',
-      priority: 0.9,
-      lastmod: now,
-    }));
   },
   siteUrl: process.env.SITE_URL || 'https://boundaryml.com',
 };

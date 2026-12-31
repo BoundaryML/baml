@@ -4,14 +4,16 @@
 //! Zero source replay, zero stdlib source parsing (uses
 //! [`crate::ProjectDatabase::ensure_precompiled_stdlib`] whenever stdlib surfaces are
 //! provided), and zero mounted dependency MIR lowering: only the newly
-//! compiled package is parsed, typechecked, and lowered to [`BcuModule`], then
+//! compiled package is parsed, typechecked, and lowered to a [`BcuModule`], then
 //! linked against stub [`BcuModule`]s synthesized from mounted [`BcuMeta`]
 //! interfaces via [`baml_mir_linker::link_dynamic`].
+//!
+//! [`BcuModule`]: baml_bcu::BcuModule
 
 use std::collections::{BTreeMap, HashMap};
 
 use baml_base::{ClaimedIdentity, LangPackage, Name, PackageClaim, SourcePath, SourceRoot};
-use baml_bcu::{BcuMeta, BcuModule, mir::OptLevel};
+use baml_bcu::{BcuMeta, mir::OptLevel};
 use baml_compiler2_mir::bcu::lower_package;
 use baml_mir_linker::{
     DynamicPackageOrigin, LinkedDynamicProgram, MountedPackageInput, PackageEdge, PackageIdx,
@@ -35,9 +37,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct CompiledDynamicPackage {
     pub linked: LinkedDynamicProgram,
-    pub root_meta: BcuMeta,
-    pub root_bcu: BcuModule,
-    /// `root_meta.encode_artifact()` bytes to bake into `PackageObject::surface`.
+    /// The encoded `BcuMeta` of the new package, to bake into `PackageObject::surface`.
     pub surface_bytes: Vec<u8>,
     /// Exact dependency origin for every mounted `PackageIdx` (`0..root_package`).
     pub origins: Vec<DynamicPackageOrigin>,
@@ -229,10 +229,8 @@ pub fn link_dynamic_package(
         .encode_artifact()
         .map_err(|err| fail(format!("encode PackageInterface: {err}")))?;
     let root_bcu = lower_package(db, root, opt)
-        .as_ref()
-        .map_err(|err| fail(format!("MIR lowering failed: {err}")))?
-        .as_ref()
-        .clone();
+        .as_deref()
+        .map_err(|err| fail(format!("MIR lowering failed: {err}")))?;
 
     // The link's packages: the language's in the order its manifests give,
     // then the mounted ones in the input's order.
@@ -325,13 +323,11 @@ pub fn link_dynamic_package(
     }));
 
     let root_name = Name::new(input.claim().identity.name.as_deref().unwrap_or("dynamic"));
-    let linked = link_dynamic(&mounted, root_name, root_edges, &root_meta, &root_bcu)
+    let linked = link_dynamic(&mounted, root_name, root_edges, &root_meta, root_bcu)
         .map_err(|err| fail(format!("dynamic MIR link failed: {err}")))?;
 
     Ok(CompiledDynamicPackage {
         linked,
-        root_meta,
-        root_bcu,
         surface_bytes,
         origins,
         warnings: Vec::new(),
@@ -397,6 +393,25 @@ mod tests {
         testing::{request, request_mounting},
         *,
     };
+
+    /// Every string constant in a function's MIR.
+    fn string_constants(func: &baml_bcu::LocalFunc) -> std::collections::BTreeSet<&str> {
+        use std::{collections::BTreeSet, convert::Infallible, ops::ControlFlow};
+
+        use baml_bcu::mir::{Constant, MirVisitor};
+        struct Strings<'a>(BTreeSet<&'a str>);
+        impl<'a> MirVisitor<'a, Infallible> for Strings<'a> {
+            fn visit_constant(&mut self, constant: &'a Constant) -> ControlFlow<Infallible> {
+                if let Constant::String(text) = constant {
+                    self.0.insert(text);
+                }
+                self.super_constant(constant)
+            }
+        }
+        let mut strings = Strings(BTreeSet::new());
+        let ControlFlow::Continue(()) = strings.visit_local_func(func);
+        strings.0
+    }
 
     #[test]
     fn a_package_mounts_cross_namespace_and_transitive_interfaces() {
@@ -497,10 +512,19 @@ class Tag { x: int }";
         assert!(!exports_value(db, tools, &sub, &Name::new("LIMIT")));
 
         // The quote of an inline function is in the file of the function.
-        let app = package.compile(OptLevel::One).expect("app compiles");
-        let code = app.root_bcu.to_string();
-        let (_, run) = code.split_once("  fn root.run()").expect("run is emitted");
-        assert!(run.contains("\"sub/m.baml\""), "{code}");
-        assert!(!run.contains("\"main.baml\""), "{code}");
+        let app = lower_package(db, package.unit.root, OptLevel::One);
+        let run = app
+            .as_deref()
+            .expect("app is lowered")
+            .funcs
+            .locals()
+            .iter()
+            .find(|func| {
+                matches!(&func.key, baml_bcu::FuncKey::Free(name) if name.name().as_str() == "run")
+            })
+            .expect("run is emitted");
+        let strings = string_constants(run);
+        assert!(strings.contains("sub/m.baml"), "{strings:?}");
+        assert!(!strings.contains("main.baml"), "{strings:?}");
     }
 }

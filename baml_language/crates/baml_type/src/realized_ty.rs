@@ -36,12 +36,6 @@ impl<N: Clone> RealizedTy<N> {
         RealizedTy::Unknown
     }
 
-    /// `never` (the bottom type) with default attributes. The error type of a
-    /// future whose body statically cannot throw.
-    pub fn never() -> Self {
-        RealizedTy::Never
-    }
-
     // --- Compound constructors ---
 
     /// `T[]` (list) with default attributes.
@@ -72,12 +66,6 @@ impl<N: Clone> RealizedTy<N> {
         matches!(self, RealizedTy::Null)
     }
 
-    /// True if this is a union that includes `null` — i.e. an optional type.
-    /// Mirrors [`crate::RuntimeTy::is_nullable_union`].
-    pub fn is_nullable_union(&self) -> bool {
-        matches!(self, RealizedTy::Union(members) if members.iter().any(RealizedTy::is_null))
-    }
-
     /// This type with its union, if it is one, spelled flat and without
     /// repeated members, first occurrences in place ([`crate::flat_union`]):
     /// `(int | null) | null` is `int | null`. Mirrors
@@ -98,26 +86,6 @@ impl<N: Clone> RealizedTy<N> {
                 RealizedTy::Union,
             ),
             ty => ty,
-        }
-    }
-
-    /// Remove `null` from a nullable union, collapsing the result. Mirrors
-    /// [`crate::RuntimeTy::strip_null`].
-    pub fn strip_null(&self) -> RealizedTy<N> {
-        match self {
-            RealizedTy::Union(members) => {
-                let non_null: Box<[RealizedTy<N>]> =
-                    members.iter().filter(|m| !m.is_null()).cloned().collect();
-                match non_null.len() {
-                    0 => self.clone(),
-                    1 => non_null
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| unreachable!("len checked")),
-                    _ => RealizedTy::Union(non_null),
-                }
-            }
-            _ => self.clone(),
         }
     }
 }

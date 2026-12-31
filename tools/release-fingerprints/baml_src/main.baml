@@ -48,7 +48,7 @@ function families() -> Family[] {
             name: "toolchain-",
             expectation: Fingerprinted {
                 unpack: ["*.tar.gz", "*.zip"],
-                binaries: ["**/bin/{baml-cli,baml-cli.exe}", "**/bin/{baml-pack-host,baml-pack-host.exe}"],
+                binaries: ["**/bin/{baml-cli,baml-cli.exe}"],
             },
         },
         Family {
@@ -60,45 +60,58 @@ function families() -> Family[] {
         },
         Family {
             name: "baml-wrapper-tests-",
-            expectation: Unfingerprinted { why: "shared wrapper scenario reports" },
+            expectation: Unfingerprinted {
+                why: "shared wrapper scenario reports",
+            },
         },
         Family {
             name: "native-verify-",
-            expectation: Unfingerprinted { why: "native toolchain verification reports" },
+            expectation: Unfingerprinted {
+                why: "native toolchain verification reports",
+            },
         },
         Family {
             name: "native-cross-pack-",
-            expectation: Unfingerprinted { why: "native cross-pack verification logs" },
+            expectation: Unfingerprinted {
+                why: "native cross-pack verification logs",
+            },
         },
         Family {
             name: "native-cross-packed-",
-            expectation: Unfingerprinted { why: "native cross-pack verification binaries" },
+            expectation: Unfingerprinted {
+                why: "native cross-pack verification binaries",
+            },
         },
         Family {
             name: "rust-wrapper-",
-            expectation: Unfingerprinted { why: "the Rust reference does not link baml_artifact" },
+            expectation: Unfingerprinted {
+                why: "the Rust reference does not link baml_artifact",
+            },
         },
         Family {
             name: "baml-vscode-vsix",
-            expectation: Unfingerprinted { why: "the extension runs no BAML engine" },
-        },
-        Family {
-            name: "rust-sdk-crate",
-            expectation: Unfingerprinted { why: "source crate, no native code" },
-        },
-        Family {
-            name: "go-sdk-mirror",
-            expectation: Unfingerprinted { why: "source mirror, no native code" },
+            expectation: Unfingerprinted {
+                why: "the extension runs no BAML engine",
+            },
         },
         // Uploaded by jobs after the gate; present only when a run is retried.
-        Family { name: "release-plan", expectation: Unfingerprinted { why: "release metadata" } },
+        Family {
+            name: "release-plan",
+            expectation: Unfingerprinted {
+                why: "release metadata",
+            },
+        },
         Family {
             name: "release-manifests",
-            expectation: Unfingerprinted { why: "release metadata" },
+            expectation: Unfingerprinted {
+                why: "release metadata",
+            },
         },
         Family {
             name: "dry-run-release-files",
-            expectation: Unfingerprinted { why: "release metadata" },
+            expectation: Unfingerprinted {
+                why: "release metadata",
+            },
         },
     ]
 }
@@ -109,9 +122,7 @@ function is_commit_id(value: string) -> bool {
     let digits = value.chars();
     let hex = "0123456789abcdef".chars();
     (digits.length() == 40 || digits.length() == 64)
-        && digits.every((digit) -> bool {
-            hex.includes(digit)
-        })
+        && digits.every((digit) -> bool { hex.includes(digit) })
 }
 
 /// Files under `dir` matching `pattern`, as sorted absolute paths.
@@ -132,7 +143,12 @@ function unpack(archive: string) -> string? {
     let destination = `${archive}.unpacked`;
     baml.fs.mkdir(destination, baml.fs.MkdirOptions { recursive: true });
     let result = if (archive.ends_with(".tar.gz")) {
-        baml.sys.run("tar", args = ["-xzf", archive, "-C", destination], input = "", capture_output = true)
+        baml.sys.run(
+            "tar",
+            args = ["-xzf", archive, "-C", destination],
+            input = "",
+            capture_output = true,
+        )
     } else {
         baml.sys.run(
             "unzip",
@@ -196,7 +212,9 @@ function artifact_problems(dir: string, expectation: Fingerprinted, commit: stri
 /// non-zero on any problem. Every fingerprinted family must be present.
 function check(artifacts: string, commit: string) -> null {
     if (!is_commit_id(commit)) {
-        baml.io.eprintln(`--commit must be a full lowercase Git commit id, got "${commit}"`);
+        baml.io.eprintln(
+            `--commit must be a full lowercase Git commit id, got "${commit}"`,
+        );
         baml.sys.exit(2);
     }
 
@@ -211,9 +229,7 @@ function check(artifacts: string, commit: string) -> null {
     }
 
     for (let name in names.sort()) {
-        let matching = all_families.filter((family) -> bool {
-            family.contains(name)
-        });
+        let matching = all_families.filter((family) -> bool { family.contains(name) });
         if (matching.length() != 1) {
             problems.push(
                 `${name}: belongs to ${matching.length()} artifact families; classify it in tools/release-fingerprints`,
@@ -278,21 +294,15 @@ test "every artifact name belongs to exactly one family" {
         "native-cross-pack-macos-musl-log",
         "native-cross-packed-macos-musl",
         "baml-vscode-vsix",
-        "rust-sdk-crate",
-        "go-sdk-mirror",
         "release-plan",
     ];
     for (let name in names) {
-        let matching = families().filter((family) -> bool {
-            family.contains(name)
-        });
+        let matching = families().filter((family) -> bool { family.contains(name) });
         assert.equal(matching.length(), 1);
     }
     assert.equal(
         families()
-            .filter((family) -> bool {
-                family.contains("new-artifact")
-            })
+            .filter((family) -> bool { family.contains("new-artifact") })
             .length(),
         0,
     );

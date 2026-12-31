@@ -2,9 +2,7 @@ import { useAtomValue } from 'jotai';
 import useSWR from 'swr';
 import { ctxAtom, runtimeAtom } from '../../atoms';
 import { selectionAtom } from '../atoms';
-import { Loader } from './components';
-import { ErrorMessage } from './components';
-import { WithCopyButton } from './components';
+import { ErrorMessage, Loader, WithCopyButton } from './components';
 import { findMediaFile } from './media-utils';
 
 export const PromptPreviewCurl = () => {

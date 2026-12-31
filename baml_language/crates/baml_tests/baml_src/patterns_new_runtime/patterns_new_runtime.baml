@@ -1692,3 +1692,87 @@ function unknown_arm_gate_false_fn() -> string {
 test "guarded_unknown_arm_respects_guard" {
     assert.equal(unknown_arm_gate_false_fn(), "fell-through")
 }
+
+// ─── Or-patterns that bind names ────────────────────────────────────────────
+
+class PnrPair {
+    a: int,
+    b: int,
+}
+
+function pnr_first_ten(p: PnrPair) -> string {
+    match (p) {
+        PnrPair { a: 10, b: let other } | PnrPair { a: let other, b: 10 } => `ten beside ${other}`,
+        _ => "none",
+    }
+}
+
+function pnr_named_whole(xs: PnrPair[]) -> string {
+    match (xs) {
+        [PnrPair { a: let whole: (let part: 5), b: _ }]
+        | [PnrPair { a: _, b: let whole: (let part: 5) }] => `${whole} ${part}`,
+        _ => "none",
+    }
+}
+
+// The guard sees the names of the first alternative that matches. When it
+// fails, the match goes on to the next arm.
+function pnr_guarded(p: (int, int)) -> int {
+    match (p) {
+        (let n, _) | (_, let n) if n > 5 => n,
+        _ => -1,
+    }
+}
+
+function pnr_captured(p: PnrPair) -> int {
+    match (p) {
+        PnrPair { a: 10, b: let other } | PnrPair { a: let other, b: 10 } => {
+            let add = () -> int {
+                other += 1;
+                other
+            };
+            add() + add()
+        }
+        _ => 0,
+    }
+}
+
+test "every alternative of an or-pattern binds its names" {
+    assert.equal(pnr_first_ten(PnrPair { a: 10, b: 3 }), "ten beside 3");
+    assert.equal(pnr_first_ten(PnrPair { a: 4, b: 10 }), "ten beside 4");
+    assert.equal(pnr_first_ten(PnrPair { a: 10, b: 10 }), "ten beside 10");
+    assert.equal(pnr_first_ten(PnrPair { a: 1, b: 2 }), "none");
+    assert.equal(pnr_named_whole([PnrPair { a: 5, b: 0 }]), "5 5");
+    assert.equal(pnr_named_whole([PnrPair { a: 0, b: 5 }]), "5 5");
+    assert.equal(pnr_named_whole([]), "none")
+}
+
+test "an or-pattern's guard runs once with the names it found" {
+    assert.equal(pnr_guarded((9, 1)), 9);
+    assert.equal(pnr_guarded((1, 9)), -1)
+}
+
+test "a closure captures a name an or-pattern binds" {
+    assert.equal(pnr_captured(PnrPair { a: 10, b: 3 }), 9);
+    assert.equal(pnr_captured(PnrPair { a: 4, b: 10 }), 11)
+}
+
+class PnrHolder {
+    pair: PnrPair,
+}
+
+function pnr_nested(h: PnrHolder) -> string {
+    match (h) {
+        PnrHolder {
+            pair: PnrPair { a: let whole: (let part: 5), b: _ }
+                | PnrPair { a: _, b: let whole: (let part: 5) },
+        } => `${whole} ${part}`,
+        _ => "none",
+    }
+}
+
+test "a nested or-pattern binds a name inside another binding" {
+    assert.equal(pnr_nested(PnrHolder { pair: PnrPair { a: 5, b: 0 } }), "5 5");
+    assert.equal(pnr_nested(PnrHolder { pair: PnrPair { a: 0, b: 5 } }), "5 5");
+    assert.equal(pnr_nested(PnrHolder { pair: PnrPair { a: 0, b: 0 } }), "none")
+}

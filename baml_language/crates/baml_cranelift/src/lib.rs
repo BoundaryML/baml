@@ -19,7 +19,7 @@ use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
 pub use baml_native_plan::{
     CompileRoots, NeededRustCrate, PackMode, PackTargetSpec, RuntimeProfile, UnsupportedMir,
-    reach::reaches_runtime_compile, scion_plan::DynamicPackagePlan,
+    scion_plan::DynamicPackagePlan,
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 
@@ -73,16 +73,6 @@ pub struct NativeObject {
     pub disassembly: Option<String>,
 }
 
-impl NativeObject {
-    /// Returns all reachable non-stdlib (user/dependency) BEP-092 Rust crate targets.
-    pub fn needed_user_rust_crates(&self) -> Vec<&NeededRustCrate> {
-        self.needed_rust_crate_targets
-            .iter()
-            .filter(|c| !c.is_stdlib)
-            .collect()
-    }
-}
-
 /// Errors returned by [`compile`].
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {
@@ -108,26 +98,6 @@ impl From<cranelift_module::ModuleError> for CompileError {
     }
 }
 
-/// Fast reachability query returning all non-stdlib (user/dependency) BEP-092
-/// Rust crate targets reachable from `roots`, without running Cranelift codegen.
-pub fn reachable_user_rust_crates(
-    program: &LinkedMirProgram,
-    roots: &CompileRoots,
-) -> Vec<NeededRustCrate> {
-    let seeded;
-    let effective = if reach::reaches_runtime_compile(program, roots) {
-        seeded = reach::seed_language_roots(program, roots);
-        &seeded
-    } else {
-        roots
-    };
-    reach::analyze(program, effective)
-        .needed_rust_crate_targets
-        .into_iter()
-        .filter(|c| !c.is_stdlib)
-        .collect()
-}
-
 /// Pure AOT codegen: compiles a [`LinkedMirProgram`] into in-memory relocatable
 /// `.o` object bytes using Model B1 parallel Cranelift compilation.
 pub fn compile(
@@ -137,7 +107,20 @@ pub fn compile(
     target: &TargetTriple,
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    codegen::compile_program(program, roots, pack, target, *options)
+    let reach = reach::analyze_program(program, roots);
+    compile_reachable(program, roots, &reach, pack, target, options)
+}
+
+/// [`compile`], when the caller has the [`reach::analyze_program`] of `roots`.
+pub fn compile_reachable(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    reach: &reach::ReachableSet,
+    pack: Option<&PackMode>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+) -> Result<NativeObject, CompileError> {
+    codegen::compile_program(program, roots, reach, pack, target, *options)
 }
 
 /// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
@@ -170,8 +153,8 @@ mod tests {
 
     use baml_base::Name;
     use baml_bcu::{
-        FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc, LocalGlobal,
-        LocalTypeDecl, LocalTypeDef, TypeDefId,
+        FuncId, FuncKey, GlobalId, LocalClassDecl, LocalFunc, LocalGlobal, LocalTypeDecl,
+        LocalTypeDef, TypeDefId,
         mir::{
             AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, Local,
             MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
@@ -214,14 +197,6 @@ mod tests {
             file: None,
             body,
             tags: Vec::new(),
-        }
-    }
-
-    /// A class field that must be present.
-    fn required(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClassField {
-        LocalClassField {
-            must_exist: true,
-            ..class_field(name, ty, template)
         }
     }
 
@@ -563,7 +538,7 @@ mod tests {
             "atomic_test_pkg",
             vec![type_def(
                 "Boxed",
-                LocalTypeDecl::Class(class_decl(vec![required(
+                LocalTypeDecl::Class(class_decl(vec![class_field(
                     "val",
                     RuntimeTy::Int,
                     TyTemplate::Int,
@@ -952,6 +927,7 @@ mod tests {
             let native = codegen::compile_program_with_isa_overrides(
                 &program,
                 &roots,
+                &reach::analyze_program(&program, &roots),
                 None,
                 &TargetTriple(triple.to_string()),
                 o2(false, true),
@@ -1260,7 +1236,7 @@ mod tests {
             "Boxed",
             LocalTypeDecl::Class(LocalClassDecl {
                 methods: vec![(Name::new("get_val"), method_fid)],
-                ..class_decl(vec![required("val", RuntimeTy::Int, TyTemplate::Int)])
+                ..class_decl(vec![class_field("val", RuntimeTy::Int, TyTemplate::Int)])
             }),
         );
         let program = linked_program(
@@ -1343,6 +1319,57 @@ mod tests {
                 has_tracked_atomic_load_at_safepoint,
                 "expected `atomic_load.i128` result to be spilled and recorded as `i128 @ ssN+0` in a call `stack_map=[...]` for {triple}\n{clif}"
             );
+        }
+    }
+
+    #[test]
+    fn polls_when_a_call_or_an_await_goes_back_to_the_loop_header() {
+        // `while (i < 100) { last }`. Block 4 goes back to the header.
+        let signed_less_thans = |last: Terminator| {
+            let locals = vec![
+                named("i", RuntimeTy::Int),
+                named("cond", RuntimeTy::Bool),
+                named("f", RuntimeTy::Unknown),
+            ];
+            let condition = assign(1, bin(BinOp::Lt, copy(0), int(100)));
+            let blocks = vec![
+                block(0, vec![assign(0, Rvalue::Use(int(0)))], goto(1)),
+                block(1, vec![condition], branch(1, 2, 3)),
+                block(2, Vec::new(), last),
+                ret(3),
+                block(4, Vec::new(), goto(1)),
+            ];
+            let leaf = returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)));
+            let program = answer_program_with(
+                body(locals, blocks),
+                Vec::new(),
+                vec![unfiled(free("leaf"), bytecode(0, leaf))],
+            );
+            let object = compile_host(&program, o2(true, false)).expect("compile loop");
+            let clif = object.clif.expect("CLIF emitted");
+            tail_fn(&clif).matches("icmp slt ").count()
+        };
+        let call_leaf = |target| call(FuncId::new(1), Vec::new(), 0, target);
+        let call_value = |target| Terminator::CallValue {
+            has_trace: false,
+            layout: CallLayout::positional(0),
+            callee: copy(2),
+            args: Vec::new(),
+            destination: local(0),
+            target: BlockId(target),
+            unwind: None,
+        };
+        let wait = |target| Terminator::Await {
+            future: local(2),
+            destination: local(0),
+            target: BlockId(target),
+            unwind: None,
+        };
+        let last: [&dyn Fn(usize) -> Terminator; 3] = [&call_leaf, &call_value, &wait];
+        for last in last {
+            // One for `i < 100`, and one for the poll.
+            assert_eq!(signed_less_thans(last(4)), 2);
+            assert_eq!(signed_less_thans(last(1)), 2, "{:?}", last(1));
         }
     }
 
@@ -1572,7 +1599,7 @@ mod tests {
         // 520 fields => `alloc_size = 32 + 520 * 16 = 8352 > LARGE_OBJECT_THRESHOLD (8192)`.
         let class_id = TypeDefId::new(0);
         let fields = (0..520)
-            .map(|i| required(&format!("f{i}"), RuntimeTy::Int, TyTemplate::Int))
+            .map(|i| class_field(&format!("f{i}"), RuntimeTy::Int, TyTemplate::Int))
             .collect();
         let wide = type_def("Wide", LocalTypeDecl::Class(class_decl(fields)));
         let main = body(
@@ -1838,7 +1865,7 @@ mod tests {
             "Envelope",
             LocalTypeDecl::Class(LocalClassDecl {
                 generic_param_count: 1,
-                ..class_decl(vec![required(
+                ..class_decl(vec![class_field(
                     "item",
                     RuntimeTy::Unknown,
                     TyTemplate::TypeArgRef(0),
@@ -2242,7 +2269,7 @@ mod tests {
             "Id",
             LocalTypeDecl::Class(LocalClassDecl {
                 generic_param_count: 1,
-                ..class_decl(vec![required("raw", RuntimeTy::Int, TyTemplate::Int)])
+                ..class_decl(vec![class_field("raw", RuntimeTy::Int, TyTemplate::Int)])
             }),
         ));
         for (i, _) in node_tids.iter().enumerate() {

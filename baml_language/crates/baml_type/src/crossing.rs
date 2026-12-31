@@ -115,19 +115,6 @@ impl ClassCrossing {
             Self::Fields | Self::Stream | Self::FunctionSpec | Self::Media(_) => false,
         }
     }
-
-    /// Whether a host may build an instance from its fields.
-    pub const fn host_builds(self) -> bool {
-        match self {
-            Self::Fields => true,
-            Self::Opaque
-            | Self::Stream
-            | Self::FunctionSpec
-            | Self::Media(_)
-            | Self::Prompt
-            | Self::HostValue => false,
-        }
-    }
 }
 
 /// The standard-library classes whose crossing is their own rather than

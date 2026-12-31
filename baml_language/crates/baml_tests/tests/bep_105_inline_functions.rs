@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use baml_base::{Name, SourceRootKind};
+use baml_base::{Dependency, Name, SourceRootKind};
 use baml_bcu::{
     BcuModuleTables, BcuValidationError, COMPILER_VERSION, FuncKey, LocalFunc, SymbolTable,
     mir::{
@@ -213,6 +213,81 @@ inline function fast_fact(n: int) -> int throws never {
 "#,
     );
     assert_clean(&db);
+}
+
+/// An `inline` function may hold another one as a value, whatever the order
+/// the two are declared in, and even when each holds the other: a call through
+/// the value is an ordinary call, and no `inline` recursion.
+#[test]
+fn inline_functions_that_call_each_other_through_values_compile() {
+    let holds_the_next = "
+inline function first(x: int) -> int throws never { let f = second; f(x) }
+inline function second(x: int) -> int throws never { x + 1 }
+";
+    let holds_the_previous = "
+inline function second(x: int) -> int throws never { x + 1 }
+inline function first(x: int) -> int throws never { let f = second; f(x) }
+";
+    let in_a_lambda = "
+inline function first(x: int) -> int throws never {
+    let g = (y: int) -> int { let f = second; f(y) };
+    g(x)
+}
+inline function second(x: int) -> int throws never { x + 1 }
+";
+    let each_other = "
+inline function first(x: int) -> int throws never {
+    let f = second;
+    if (x <= 0) { 0 } else { f(x - 1) }
+}
+inline function second(x: int) -> int throws never { let f = first; f(x) }
+";
+    let itself = "
+inline function first(x: int) -> int throws never {
+    let f = first;
+    if (x <= 0) { 0 } else { f(x - 1) }
+}
+";
+    for source in [
+        holds_the_next,
+        holds_the_previous,
+        in_a_lambda,
+        each_other,
+        itself,
+    ] {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/bep-105-values-app"));
+        let dir = Path::new("/bep-105-values-dep");
+        let dep = db
+            .add_source_root(
+                SourceRootSpec::new(dir, SourceRootKind::Dependency).named(Name::new("dep")),
+            )
+            .expect("add dep");
+        db.add_or_update_file_in(
+            dep,
+            &dir.join("dep.baml"),
+            &format!("{source}function local() -> int throws never {{ first(1) }}"),
+        )
+        .expect("add dep.baml");
+        let name = Name::new("dep");
+        db.add_dependency(app, Dependency { name, root: dep })
+            .expect("depend on dep");
+        db.file(
+            "main.baml",
+            "function main() -> int throws never { dep.first(1) }",
+        );
+        assert_clean(&db);
+        for root in [dep, app] {
+            for opt in [OptLevel::Zero, OptLevel::One] {
+                let module = baml_compiler2_mir::lower_package(&db, root, opt)
+                    .as_ref()
+                    .unwrap_or_else(|err| panic!("{opt:?}: {err}\n{source}"));
+                module
+                    .validate(false)
+                    .unwrap_or_else(|err| panic!("{opt:?}: {err:?}\n{source}"));
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -471,7 +546,6 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
                         span: None,
                     }],
                     terminator: Some(Terminator::Return),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: None,
@@ -483,8 +557,6 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
                 locals: vec![LocalDecl {
                     name: None,
                     ty: RuntimeTy::Int,
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -516,9 +588,7 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
         globals: SymbolTable::new(),
         funcs,
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types: Vec::new(),
     };
     let err = tables
@@ -556,7 +626,6 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
                         span: None,
                     }],
                     terminator: Some(Terminator::Return),
-                    span: None,
                     terminator_span: None,
                     unwind: None,
                     handling: None,
@@ -568,8 +637,6 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
                 locals: vec![LocalDecl {
                     name: None,
                     ty: RuntimeTy::Unknown,
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -601,9 +668,7 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
         globals: SymbolTable::new(),
         funcs,
         impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
         init_func: None,
-        test_init: None,
         well_known_types: Vec::new(),
     };
     let err = tables
@@ -907,10 +972,10 @@ inline function wrap(x: int) -> (int, int) throws never { (_secret(x), __LINE__)
             "function main() -> (int, int) throws never { privlib.wrap(41) }\n",
         )
         .expect("main");
-    let bcu = baml_compiler2_mir::lower_package(&dst_db, app, OptLevel::Two)
+    let bcu = baml_compiler2_mir::lower_package(&dst_db, app, OptLevel::One)
         .as_ref()
-        .expect("O2 lowering against mounted private helper must succeed without panicking");
-    bcu.validate(false).expect("O2 BCU validates cleanly");
+        .expect("O1 lowering against mounted private helper must succeed without panicking");
+    bcu.validate(false).expect("O1 BCU validates cleanly");
 }
 
 #[test]
@@ -938,7 +1003,7 @@ function greet() -> void throws never {
     )
     .expect("file");
 
-    for opt in [OptLevel::Zero, OptLevel::Two] {
+    for opt in [OptLevel::Zero, OptLevel::One] {
         let bcu = baml_compiler2_mir::lower_package(&db, root, opt)
             .as_ref()
             .expect("lowering succeeds");

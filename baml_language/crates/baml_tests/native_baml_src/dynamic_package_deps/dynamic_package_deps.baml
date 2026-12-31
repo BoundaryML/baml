@@ -23,6 +23,26 @@ function host_describe(r: HostRecord) -> string throws never {
     `${r.label}:${m}:${r.score + HOST_SEED}`
 }
 
+interface HostTagged {
+    function tag(self) -> string throws never
+}
+
+class HostCrate<T> {
+    item: T,
+}
+
+implements HostTagged for HostCrate<string | int[] | HostRecord | map<string, int> | HostMode> {
+    function tag(self) -> string throws never {
+        match (self.item) {
+            let s: string => "string " + s,
+            let xs: int[] => "ints " + xs.length().to_string(),
+            let r: HostRecord => "record " + r.label,
+            let m: map<string, int> => "map " + m.length().to_string(),
+            let _: HostMode => "mode",
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------
 // 1. Multi-level transitive chain across nested namespaces (leaf -> mid -> top -> app)
 // ----------------------------------------------------------------------------
@@ -424,4 +444,168 @@ test "failing dynamic package init throws and rolls back cleanly" {
         `,
     });
     assert.equal(ok_pkg.get_function<() -> int>("root.value")(), 99)
+}
+
+// ----------------------------------------------------------------------------
+// Virtual calls from the host to classes with many type parameters
+// ----------------------------------------------------------------------------
+
+interface Labeled {
+    function label(self, prefix: string) -> string throws never
+    function label_with<X>(self, prefix: string) -> string throws never
+}
+
+class HostLabeled {
+    implements Labeled {
+        function label(self, prefix: string) -> string { prefix + "host" }
+        function label_with<X>(self, prefix: string) -> string {
+            prefix + "host+" + reflect.Type.of<X>().to_string()
+        }
+    }
+}
+
+function labels(x: unknown) -> string throws never {
+    match (x) {
+        let l: Labeled => l.label("a:") + " " + l.label_with<bool[]>("b:"),
+        _ => "not Labeled",
+    }
+}
+
+// A compiled call sets aside room for 16 type arguments of an implementation it
+// cannot see yet. 17 do not fit.
+test "virtual calls pass every type argument of a runtime-compiled class" {
+    let pkg = reflect.Package.compile(
+        {
+            "wide.baml": `
+class Wide16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16> {
+    implements host.dynamic_package_deps.Labeled {
+        function label(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T1>().to_string() + "," + reflect.Type.of<T16>().to_string()
+        }
+        function label_with<X>(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T16>().to_string() + "+" + reflect.Type.of<X>().to_string()
+        }
+    }
+}
+
+function make16() -> unknown throws never {
+    Wide16<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float> {}
+}
+
+class Wide17<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17> {
+    implements host.dynamic_package_deps.Labeled {
+        function label(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T1>().to_string() + "," + reflect.Type.of<T17>().to_string()
+        }
+        function label_with<X>(self, prefix: string) -> string {
+            prefix + reflect.Type.of<T17>().to_string() + "+" + reflect.Type.of<X>().to_string()
+        }
+    }
+}
+
+function make17() -> unknown throws never {
+    Wide17<int, string, bool, float, int, string, bool, float, int, string, bool, float, int, string, bool, float, int> {}
+}
+
+`,
+        },
+        packages = { "host": reflect.Package.current() },
+    );
+    let make16 = pkg.get_function<() -> unknown>("root.make16");
+    let make17 = pkg.get_function<() -> unknown>("root.make17");
+
+    assert.equal(labels(HostLabeled {}), "a:host b:host+bool[]");
+    assert.equal(labels(make16()), "a:int,float b:float+bool[]");
+    assert.equal(labels(make17()), "a:int,int b:int+bool[]");
+    // Again, now that the first calls have been resolved.
+    assert.equal(labels(make16()), "a:int,float b:float+bool[]");
+    assert.equal(labels(make17()), "a:int,int b:int+bool[]")
+}
+
+// ----------------------------------------------------------------------------
+// 7. Impls on a type that holds a union, found by the pattern both sides wrote
+// ----------------------------------------------------------------------------
+
+test "impls whose target holds a union are called from another package" {
+    let shapes = reflect.Package.compile({
+        "shapes.baml": `
+            class Dot { x: int }
+            enum Hue { Red, Blue }
+            interface Named {
+                function name(self) -> string throws never
+            }
+            class Slot<T> { item: T }
+            implements Named for Slot<Hue | bool | Dot[] | map<string, Dot> | string> {
+                function name(self) -> string throws never {
+                    match (self.item) {
+                        let _: Hue => "hue",
+                        let b: bool => "bool " + b.to_string(),
+                        let ds: Dot[] => "dots " + ds.length().to_string(),
+                        let _: map<string, Dot> => "map",
+                        let s: string => "string " + s,
+                    }
+                }
+            }
+        `,
+    });
+    let user = reflect.Package.compile(
+        {
+            "user.baml": `
+                function of_dynamic() -> string throws never {
+                    let slot = shapes.Slot<string | map<string, shapes.Dot> | shapes.Dot[] | bool | shapes.Hue> {
+                        item: [shapes.Dot { x: 1 }, shapes.Dot { x: 2 }],
+                    };
+                    slot.name()
+                }
+                function of_host() -> string throws never {
+                    let held = host.dynamic_package_deps.HostCrate<
+                        host.dynamic_package_deps.HostMode
+                        | map<string, int>
+                        | host.dynamic_package_deps.HostRecord
+                        | int[]
+                        | string
+                    > { item: [4, 5, 6] };
+                    held.tag()
+                }
+            `,
+        },
+        packages = { "shapes": shapes, "host": reflect.Package.root() },
+    );
+    assert.equal(user.get_function<() -> string>("root.of_dynamic")(), "dots 2");
+    assert.equal(user.get_function<() -> string>("root.of_host")(), "ints 3")
+}
+
+// ----------------------------------------------------------------------------
+// 8. Structural hashing, which reaches `DefaultHasher` without importing it
+// ----------------------------------------------------------------------------
+
+test "dynamic package hashes class map keys and values like the host" {
+    let pkg = reflect.Package.compile({
+        "hashing.baml": `
+            class Key { id: int, tags: string[] }
+            function lookup() -> string throws never {
+                let m: map<Key, string> = {};
+                m[Key { id: 1, tags: ["a"] }] = "one";
+                m[Key { id: 2, tags: ["b"] }] = "two";
+                m[Key { id: 1, tags: ["a"] }] = "uno";
+                m.length().to_string()
+                    + (m.get(Key { id: 1, tags: ["a"] }) ?? "none")
+                    + (m.get(Key { id: 3, tags: [] }) ?? "none")
+            }
+        `,
+    });
+    assert.equal(pkg.get_function<() -> string>("root.lookup")(), "2unonone");
+
+    let digests = reflect.Package.compile({
+        "digest.baml": `
+            function digest(xs: int[]) -> int throws never {
+                let state = baml.hash.DefaultHasher.new();
+                xs.hash(state);
+                state.finish()
+            }
+        `,
+    });
+    let state = baml.hash.DefaultHasher.new();
+    [1, 2, 3].hash(state);
+    assert.equal(digests.get_function<(int[]) -> int>("root.digest")([1, 2, 3]), state.finish())
 }

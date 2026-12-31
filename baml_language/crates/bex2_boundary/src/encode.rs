@@ -1,7 +1,8 @@
 //! BAML values → bytes (library to host).
 //!
 //! The library calls only
-//! [`Encoder::result`], [`Encoder::thrown`], [`Encoder::host_args`] and
+//! [`Encoder::result_held`], [`Encoder::thrown_held`],
+//! [`Encoder::host_args_held`] and
 //! [`classify_thrown`]. Encoding never allocates on the BAML heap and never
 //! parks, so values read here stay where they are for the whole encode (a
 //! collection waits for the worker running it).
@@ -141,52 +142,6 @@ pub struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
-    /// The result of an export, in the typed form of its return type. A
-    /// function value or future in a typed position (the whole result, a
-    /// field, an element, a union member) is issued under that position's
-    /// declared type (it can be passed back where that type is).
-    pub fn result(&self, ty: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut e = self.enc(out);
-        let r = e.typed(ty, value, 0);
-        e.finish(r)
-    }
-
-    /// A thrown or panic value, self-describing (in the member form when
-    /// `throws` is a union of two or more flat members). A runtime panic
-    /// raised as a message string crosses as an instance of its
-    /// `baml.panics` class.
-    pub fn thrown(&self, throws: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut e = self.enc(out);
-        let r = (|| {
-            if value.is_panic() && e.runtime_panic(value)? {
-                return Ok(());
-            }
-            e.dynamic_as(value, throws, 0)
-        })();
-        e.finish(r)
-    }
-
-    /// The arguments of a host call: a `u32` count, then each value
-    /// self-describing (member form under a union parameter type).
-    pub fn host_args(
-        &self,
-        params: &[Ty],
-        args: &[Value],
-        out: &mut Vec<u8>,
-    ) -> Result<(), String> {
-        let mut e = self.enc(out);
-        let r = (|| {
-            e.out.put_count(args.len())?;
-            for (i, v) in args.iter().enumerate() {
-                let ty = params.get(i).unwrap_or(&Ty::Unknown);
-                e.dynamic_as(*v, ty, 0)
-                    .map_err(|err| format!("argument {i}: {err}"))?;
-            }
-            Ok(())
-        })();
-        e.finish(r)
-    }
-
     fn enc<'o>(&'o self, out: &'o mut Vec<u8>) -> Enc<'o> {
         Enc {
             program: self.program,
@@ -198,7 +153,7 @@ impl Encoder<'_> {
         }
     }
 
-    /// [`Self::result`], also returning a hold per host value written (keep
+    /// Encodes the result of an export, returning a hold per host value written (keep
     /// them with the bytes until the host has them).
     pub fn result_held(
         &self,
@@ -211,7 +166,7 @@ impl Encoder<'_> {
         e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
-    /// [`Self::thrown`], also returning the holds of the host values written.
+    /// Encodes a thrown or panic value, returning the holds of the host values written.
     pub fn thrown_held(
         &self,
         throws: &Ty,
@@ -252,7 +207,8 @@ impl Encoder<'_> {
         e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
-    /// [`Self::host_args`], also returning the holds of the host values written.
+    /// Encodes the arguments of a call to the host, returning the holds of the
+    /// host values written.
     pub fn host_args_held(
         &self,
         params: &[Ty],
@@ -323,6 +279,64 @@ pub fn contract_violation(
     out
 }
 
+/// Appends rendered BAML stack-trace lines (`u32` count, then length-prefixed
+/// UTF-8 lines) extracted from `context` (`baml.errors.Context`) onto `out`
+/// when at least one frame is present. Does nothing when `context` is null or
+/// carries no frames, keeping trace-less thrown payloads unchanged.
+pub fn encode_stack_trace(context: Value, out: &mut Vec<u8>) {
+    if context.is_null() {
+        return;
+    }
+    // `baml.errors.Context` field 1 is `stack_trace: baml.errors.StackTrace`.
+    let Some(trace_val) = Worker::instance_field(context, 1) else {
+        return;
+    };
+    if trace_val.is_null() {
+        return;
+    }
+    // `baml.errors.StackTrace` field 0 is `frames: baml.errors.StackFrame[]`.
+    let Some(frames_val) = Worker::instance_field(trace_val, 0) else {
+        return;
+    };
+    let n = Worker::list_len(frames_val).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    let mut lines: Vec<String> = Vec::with_capacity(n);
+    // SAFETY: callback only reads string/int fields of live StackFrame instances
+    // without allocating on the BAML heap or triggering GC.
+    let _ = unsafe {
+        Worker::for_each_list_item::<std::convert::Infallible>(frames_val, |_, frame| {
+            let file = Worker::instance_field(frame, 0)
+                .and_then(str_of)
+                .unwrap_or_default();
+            let line = Worker::instance_field(frame, 1)
+                .and_then(Value::as_int)
+                .unwrap_or(0);
+            let func = Worker::instance_field(frame, 2)
+                .and_then(str_of)
+                .unwrap_or_default();
+            if file.is_empty() && line == 0 {
+                if !func.is_empty() {
+                    lines.push(format!("in {func}"));
+                }
+            } else {
+                lines.push(format!("File \"{file}\", line {line}, in {func}"));
+            }
+            Ok(())
+        })
+    };
+    if lines.is_empty() {
+        return;
+    }
+    if out.put_count(lines.len()).is_err() {
+        return;
+    }
+    for line in &lines {
+        let _ = out.put_blob(line.as_bytes());
+    }
+}
+
 /// One encoding: the output, the containers on the current path (cycle
 /// check) and the handles issued (released again if the encoding fails).
 struct Enc<'o> {
@@ -356,6 +370,43 @@ impl Enc<'_> {
         for h in self.added.drain(handles..) {
             self.handles.release(h);
         }
+    }
+
+    /// Returns the JSON description of `v`'s carried tuple type if at least
+    /// one slot carries a non-trivial type (such as a union, optional,
+    /// interface, or `unknown`) that differs from the item's own value type.
+    fn carried_tuple_json(&self, v: Value) -> Option<String> {
+        let len = Worker::tuple_len(v)?;
+        let mut slot_tys = Vec::with_capacity(len);
+        let mut differs = false;
+        for i in 0..len {
+            let ty_ptr = Worker::tuple_slot_type(v, i)?;
+            // SAFETY: live TypeObject pointer inside a live TupleObject.
+            let realized = unsafe { &(*ty_ptr.addr().as_ptr().cast::<TypeObject>()).ty };
+            let ty = self.program.ty_of_type_value(realized).ok()?;
+            if matches!(
+                ty,
+                Ty::Union(_)
+                    | Ty::Optional(_)
+                    | Ty::Unknown
+                    | Ty::Interface(_)
+                    | Ty::Alias(..)
+                    | Ty::AliasRef(_)
+                    | Ty::List(_)
+                    | Ty::Map(..)
+                    | Ty::Tuple(_)
+                    | Ty::Literal(_)
+                    | Ty::EnumVariant(..)
+            ) {
+                differs = true;
+            }
+            slot_tys.push(ty);
+        }
+        if !differs {
+            return None;
+        }
+        let tuple_ty = Ty::Tuple(slot_tys);
+        Some(crate::describe::type_value_json(self.program, &tuple_ty).to_string())
     }
 
     /// A `reflect.Type` value's description: the JSON form `describe`
@@ -725,6 +776,10 @@ impl Enc<'_> {
         if depth == DEEP_DEPTH && off_deep_stack() {
             return on_deep_stack(|| self.dynamic_as(v, ty, depth));
         }
+        if v.is_omitted() {
+            self.out.put_u8(dyn_tag::OMITTED);
+            return Ok(());
+        }
         match ty {
             Ty::Alias(_, body) => return self.dynamic_as(v, body, depth),
             Ty::AliasRef(_) => return self.dynamic(v, depth),
@@ -803,6 +858,10 @@ impl Enc<'_> {
         if depth >= MAX_DEPTH {
             return Err(nested());
         }
+        if v.is_omitted() {
+            self.out.put_u8(dyn_tag::OMITTED);
+            return Ok(());
+        }
         if v.is_null() {
             self.out.put_u8(dyn_tag::NULL);
             return Ok(());
@@ -855,7 +914,12 @@ impl Enc<'_> {
                 r
             }
             Some(ObjectLayout::Tuple) => {
-                self.out.put_u8(dyn_tag::TUPLE);
+                if let Some(carried) = self.carried_tuple_json(v) {
+                    self.out.put_u8(dyn_tag::TYPED_TUPLE);
+                    self.out.put_blob(carried.as_bytes())?;
+                } else {
+                    self.out.put_u8(dyn_tag::TUPLE);
+                }
                 self.enter(v, depth)?;
                 let r = self.tuple(v, Items::Dyn, depth);
                 self.leave();
@@ -1273,11 +1337,6 @@ pub fn class_of(v: Value) -> Option<ThinPtr<ClassObject>> {
         }
         _ => None,
     }
-}
-
-/// The class of a (plain) instance value, if it is one.
-pub fn instance_class(v: Value) -> Option<ThinPtr<ClassObject>> {
-    class_of(v)
 }
 
 fn package_prefix(pkg: Option<&ThinPtr<PackageObject>>) -> &'static str {

@@ -12,8 +12,8 @@ use crate::{
     ast::{
         ArrayExprElement, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, Expr, ExprBody,
         ExprId, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, Literal, LoopOrigin, MatchArm,
-        MatchArmId, ObjectExprField, Param, PatId, Pattern, Stmt, StmtId, TemplateIfBranch,
-        TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
+        MatchArmId, ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId,
+        TemplateIfBranch, TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
     },
 };
 
@@ -1006,11 +1006,16 @@ impl LoweringContext {
             Expr::Object {
                 type_name: baml_base::compiler_path!(baml.TaggedString),
                 type_args: Vec::new(),
-                fields: vec![
-                    ObjectExprField::explicit(Name::new("parts"), parts_ref),
-                    ObjectExprField::explicit(Name::new("values"), values_ref),
+                members: vec![
+                    ObjectExprMember::Field(ObjectExprField::explicit(
+                        Name::new("parts"),
+                        parts_ref,
+                    )),
+                    ObjectExprMember::Field(ObjectExprField::explicit(
+                        Name::new("values"),
+                        values_ref,
+                    )),
                 ],
-                spreads: Vec::new(),
             },
             span,
         );

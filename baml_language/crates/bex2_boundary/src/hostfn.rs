@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use bex2_embed::{
     heap::{OSWorker, RtPanic, Value, Worker},
-    hostfn::{AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure, closure_capture},
+    hostfn::{
+        AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure_with_params, closure_capture,
+    },
 };
 use bex2_scheduler::{BexTask, RustAsyncStartOutcome, Scheduler};
 
@@ -218,7 +220,12 @@ pub fn new_host_closure(
         notice,
     ];
     let mut w = cx.embed_worker();
-    Ok(alloc_async_closure(&mut w, host_fn_start, &caps))
+    Ok(alloc_async_closure_with_params(
+        &mut w,
+        host_fn_start,
+        &caps,
+        &fn_ty.param_layout,
+    ))
 }
 
 /// Tags the task running on `cx` as running code for `call`.
