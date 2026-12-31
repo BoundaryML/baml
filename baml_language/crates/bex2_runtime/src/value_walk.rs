@@ -100,7 +100,6 @@ impl HookLookup {
     }
 
     /// Only hooks declared on the class itself.
-    #[cfg(stackless)]
     pub(crate) fn class_only() -> Self {
         Self(|w, cls, _, kind| crate::ops::lookup_class_hook(w, cls, kind).is_some())
     }

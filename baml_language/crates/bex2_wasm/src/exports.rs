@@ -28,16 +28,15 @@ use std::{
 
 use baml_native_rt::host;
 use bex2_abi::{
-    ExportTable, ExportedFunc, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
-    PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE,
-    PD_PACK_DISPATCH_ADDR, PD_SITE_BASE, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR,
-    PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION, PROGRAM_DESCRIPTOR_VERSION,
-    PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS, PackDispatch, PackTarget,
-    ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
+    ExportTable, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR,
+    PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE, PD_PACK_DISPATCH_ADDR, PD_SITE_BASE,
+    PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION,
+    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS,
+    PackDispatch, ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
 };
 use bex2_runtime::embed::{
     self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind,
-    ProgramDesc, StaticMetadataDesc, parse_json, write_escaped_str,
+    ProgramDesc, ResultFormat, StaticMetadataDesc, parse_json, write_escaped_str,
 };
 use bex2_scheduler::{DriverStatus, StacklessConfig};
 use bex2_tokio_compat as _;
@@ -616,9 +615,20 @@ pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
 
 // ── Calls ────────────────────────────────────────────────────────────────────
 
+/// How `baml_wasm_call` reads `mode`: the low bits say what is called, and the
+/// flags ask for one rendering of the result instead of both.
+const MODE_JSON_ARGS: u32 = 0;
+const MODE_CLI_ARGS: u32 = 1;
+const MODE_PACKED: u32 = 2;
+const MODE_KIND: u32 = 3;
+const MODE_ONLY_JSON: u32 = 4;
+const MODE_ONLY_TEXT: u32 = 8;
+
 /// `baml_wasm_call(name_ptr, name_len, args_ptr, args_len, mode) -> handle`:
-/// starts exported function `name` as a root task (`mode = 0`: JSON args;
-/// `mode = 1`: CLI argv JSON array; `mode = 2`: packed CLI entry dispatch).
+/// starts exported function `name` as a root task. The arguments are JSON
+/// (`mode` 0), a JSON array of command-line arguments (1), or the same for the
+/// packed program called `name` (2). Add 4 to render the result only as JSON,
+/// or 8 to render it only as the text a program prints.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_call(
     name_ptr: *const u8,
@@ -652,38 +662,43 @@ pub(crate) unsafe extern "C" fn baml_wasm_call(
         let Some(emb) = borrow.as_mut() else {
             return Err(None);
         };
-        let res = match mode {
-            0 => emb.start_call_json(name, args).map(Handle::Running),
-            1 | 2 => match parse_string_array(args) {
-                Ok(argv) if mode == 1 => emb.start_call_cli(name, &argv).map(Handle::Running),
-                // SAFETY: addresses come from the registered descriptor.
-                Ok(argv) => match unsafe { resolve_packed(dispatch, table, name, &argv) } {
-                    Packed::Call { function, rest } => {
-                        emb.start_call_cli(&function, &rest).map(Handle::Running)
-                    }
-                    Packed::Done(outcome) => Ok(Handle::Finished(outcome)),
-                },
+        let format = ResultFormat {
+            json: mode & MODE_ONLY_TEXT == 0,
+            display: mode & MODE_ONLY_JSON == 0,
+        };
+        let kind = mode & MODE_KIND;
+        let res = match kind {
+            MODE_JSON_ARGS => emb.start_call_json(name, args, format),
+            MODE_CLI_ARGS | MODE_PACKED => match parse_string_array(args) {
+                Ok(argv) if kind == MODE_CLI_ARGS => emb.start_call_cli(name, &argv, format),
+                Ok(_) if dispatch == 0 || table == 0 => Err(EmbedError::BadArguments(format!(
+                    "`{name}` was built as a library (no CLI entrypoint)"
+                ))),
+                Ok(argv) => {
+                    // SAFETY: the addresses come from the registered descriptor.
+                    Ok(unsafe {
+                        emb.start_packed(
+                            &*(dispatch as *const PackDispatch),
+                            &*(table as *const ExportTable),
+                            name,
+                            &argv,
+                            format,
+                        )
+                    })
+                }
                 Err(e) => Err(EmbedError::BadArguments(format!(
                     "command-line arguments must be a JSON array of strings: {e}"
                 ))),
             },
-            other => {
-                return Err(Some((
-                    status::INVALID,
-                    format!("unknown call mode {other}"),
-                )));
+            _ => {
+                return Err(Some((status::INVALID, format!("unknown call mode {mode}"))));
             }
         };
         match res {
-            Ok(h) => Ok(h),
-            Err(EmbedError::BadArguments(msg)) => {
-                Ok(Handle::Finished(CallOutcome::Failed(Failure {
-                    kind: FailureKind::Arguments,
-                    message: msg,
-                    context: None,
-                    exit_code: 2,
-                })))
-            }
+            Ok(id) => Ok(Handle::Running(id)),
+            Err(EmbedError::BadArguments(msg)) => Ok(Handle::Finished(CallOutcome::Failed(
+                Failure::new(FailureKind::Arguments, msg),
+            ))),
             Err(e) => Err(Some((status::INVALID, e.to_string()))),
         }
     });
@@ -710,132 +725,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_call(
     }
 }
 
-enum Packed {
-    Call { function: String, rest: Vec<String> },
-    Done(CallOutcome),
-}
-
-unsafe fn raw_str<'a>(ptr: *const u8, len: u64) -> &'a str {
-    // SAFETY: the tables hold valid ranges.
-    std::str::from_utf8(unsafe { bytes(ptr, len as usize) }).unwrap_or("")
-}
-
-fn usage_error(message: String) -> Packed {
-    Packed::Done(CallOutcome::Failed(Failure {
-        kind: FailureKind::Arguments,
-        message,
-        context: None,
-        exit_code: 2,
-    }))
-}
-
-unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[String]) -> Packed {
-    if dispatch == 0 || table == 0 {
-        return usage_error(format!(
-            "`{prog}` was built as a library (no CLI entrypoint)"
-        ));
-    }
-    let (dispatch, table) = unsafe {
-        (
-            &*(dispatch as *const PackDispatch),
-            &*(table as *const ExportTable),
-        )
-    };
-    let targets: &[PackTarget] = if dispatch.target_count == 0 {
-        &[]
-    } else {
-        unsafe {
-            std::slice::from_raw_parts(dispatch.targets_ptr.get(), dispatch.target_count as usize)
-        }
-    };
-    let funcs: &[ExportedFunc] = if table.func_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(table.funcs_ptr.get(), table.func_count as usize) }
-    };
-    let usage = || {
-        let mut u = format!("Usage: {prog} <subcommand> [OPTIONS]\n\nSubcommands:\n");
-        for t in targets {
-            let sub = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
-            let doc = funcs
-                .get(t.func_index as usize)
-                .map_or("", |f| unsafe { raw_str(f.doc_ptr.get(), f.doc_len) });
-            if doc.is_empty() {
-                let _ = writeln!(u, "  {sub}");
-            } else {
-                let _ = writeln!(u, "  {sub:<20} {doc}");
-            }
-        }
-        let _ = write!(
-            u,
-            "\nRun `{prog} <subcommand> --help` for parameter details."
-        );
-        u
-    };
-    let dispatch_target = |func: &ExportedFunc, sub: Option<&str>, rest: &[String]| -> Packed {
-        let function = unsafe { raw_str(func.name_ptr.get(), func.name_len) }.to_owned();
-        if func.param_count == 0 {
-            // Parameterless targets own their entire raw argv via `baml.sys.argv()`.
-            return Packed::Call {
-                function,
-                rest: Vec::new(),
-            };
-        }
-        if unsafe { embed::cli_requests_help(func, rest) } {
-            let help = unsafe { embed::format_func_usage(prog, sub, func) };
-            return Packed::Done(CallOutcome::Returned {
-                json: "null".into(),
-                display: Some(help),
-            });
-        }
-        Packed::Call {
-            function,
-            rest: rest.to_vec(),
-        }
-    };
-    match dispatch.mode {
-        PACK_MODE_SINGLE => {
-            let Some(t) = targets.first() else {
-                return usage_error(format!("`{prog}` has no configured entry target"));
-            };
-            match funcs.get(t.func_index as usize) {
-                Some(func) => dispatch_target(func, None, argv),
-                None => usage_error(format!("invalid entry function index {}", t.func_index)),
-            }
-        }
-        PACK_MODE_SUBCOMMANDS => {
-            let Some(sub) = argv.first() else {
-                return Packed::Done(CallOutcome::Returned {
-                    json: "null".into(),
-                    display: Some(usage()),
-                });
-            };
-            if sub == "--help" || sub == "-h" {
-                return Packed::Done(CallOutcome::Returned {
-                    json: "null".into(),
-                    display: Some(usage()),
-                });
-            }
-            let matched = targets.iter().find(|t| {
-                let name = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
-                name == sub
-            });
-            let Some(t) = matched else {
-                return usage_error(format!("unknown subcommand `{sub}`\n{}", usage()));
-            };
-            let sub_name = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
-            match funcs.get(t.func_index as usize) {
-                Some(func) => dispatch_target(func, Some(sub_name), &argv[1..]),
-                None => usage_error(format!("invalid function index {}", t.func_index)),
-            }
-        }
-        PACK_MODE_LIBRARY => usage_error(format!(
-            "`{prog}` was built as a library (no CLI entrypoint)"
-        )),
-        other => usage_error(format!("unsupported pack dispatch mode `{other}`")),
-    }
-}
-
 fn parse_string_array(raw: &str) -> Result<Vec<String>, String> {
     let val = parse_json(raw)?;
     val.as_array()
@@ -847,31 +736,30 @@ fn parse_string_array(raw: &str) -> Result<Vec<String>, String> {
 
 fn outcome_json(outcome: &CallOutcome) -> String {
     let mut out = String::new();
+    let field = |out: &mut String, name: &str, value: Option<&str>| {
+        let _ = write!(out, r#","{name}":"#);
+        match value {
+            Some(v) => write_escaped_str(out, v),
+            None => out.push_str("null"),
+        }
+    };
     match outcome {
-        CallOutcome::Pending => out.push_str(r#"{"status":"pending"}"#),
-        CallOutcome::Returned { json, display } => {
-            out.push_str(r#"{"status":"returned","json":"#);
-            write_escaped_str(&mut out, json);
-            out.push_str(r#","display":"#);
-            match display {
-                Some(d) => write_escaped_str(&mut out, d),
-                None => out.push_str("null"),
-            }
-            out.push('}');
+        CallOutcome::Pending => out.push_str(r#"{"status":"pending""#),
+        CallOutcome::Returned(result) => {
+            out.push_str(r#"{"status":"returned""#);
+            field(&mut out, "json", result.json.as_deref());
+            field(&mut out, "display", result.display.as_deref());
         }
         CallOutcome::Failed(f) => {
-            out.push_str(r#"{"status":"failed","kind":"#);
-            write_escaped_str(&mut out, f.kind.as_str());
-            out.push_str(r#","message":"#);
-            write_escaped_str(&mut out, &f.message);
-            out.push_str(r#","context":"#);
-            match &f.context {
-                Some(c) => write_escaped_str(&mut out, c),
-                None => out.push_str("null"),
-            }
-            let _ = write!(out, r#","exit_code":{}}}"#, f.exit_code);
+            out.push_str(r#"{"status":"failed""#);
+            field(&mut out, "kind", Some(f.kind.as_str()));
+            field(&mut out, "message", Some(&f.message));
+            field(&mut out, "context", f.context.as_deref());
+            field(&mut out, "report", Some(&f.report()));
+            let _ = write!(out, r#","exit_code":{}"#, f.exit_code);
         }
     }
+    out.push('}');
     out
 }
 

@@ -1,6 +1,6 @@
 //! How results are written as JSON.
 
-use crate::{Outcome, Program, WASM, json, prints, throws};
+use crate::{Outcome, Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -117,11 +117,7 @@ function exits(code: int) -> int { baml.sys.exit(code) }
         json!("bytes", "{}", throws(r#"path: "[\"a\"]", reason: "uint8array""#)),
         json!("code", "{}", throws(r#"message: "cannot serialize function to JSON", path: "[0]", reason: "function""#)),
         json!("trailing_newline", r#"{"x":"a"}"#, prints("a")),
-        json!("trailing_newline", r#"{"x":"a\n"}"#, prints("a\n")).known(
-            WASM,
-            prints("a"),
-            "adds no newline after a result that ends with one",
-        ),
+        json!("trailing_newline", r#"{"x":"a\n"}"#, prints("a\n")),
         // Names and keys.
         json!("mark", r#"{}"#, prints(r#""r""#)),
         json!("mark_key", r#"{"s":"On"}"#, prints(r#"{"r":1,"On":2}"#)),
@@ -139,15 +135,15 @@ function exits(code: int) -> int { baml.sys.exit(code) }
         json!("no_key_form", r#"{}"#, throws("JSON object keys must be")),
         json!("sparse", r#"{}"#, prints("{}")),
         // Numbers.
-        json!("divide", r#"{"a":0.0,"b":0.0}"#, prints("NaN")).known(WASM, throws("failed to format return value"), "writes a plain float as JSON first"),
-        json!("divide", r#"{"a":-1.0,"b":0.0}"#, prints("-Infinity")).known(WASM, throws("failed to format return value"), "writes a plain float as JSON first"),
+        json!("divide", r#"{"a":0.0,"b":0.0}"#, prints("NaN")),
+        json!("divide", r#"{"a":-1.0,"b":0.0}"#, prints("-Infinity")),
         json!("list_of", r#"{"x":1e15}"#, prints("[1000000000000000.0]")),
         json!("list_of", r#"{"x":1e16}"#, prints("[1e+16]")),
         json!("list_of", r#"{"x":1e-6}"#, prints("[1e-6]")),
         json!("nested", r#"{"n":200}"#, prints("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]")),
         // Endings other than a printed result.
         json!("nothing", r#"{}"#, prints("")),
-        json!("boom", r#"{}"#, throws("error (uncaught exception): Boom { code: 3 }")).known(WASM, throws("Boom { code: 3 }"), "leaves out `error (uncaught exception): `"),
+        json!("boom", r#"{}"#, throws("error (uncaught exception): Boom { code: 3 }")),
         json!("thrown_tuple", r#"{}"#, throws("(1,)\nTraceback")),
         json!("exits", r#"{"code":4294967299}"#, Outcome::Fails(3, "")),
     ],

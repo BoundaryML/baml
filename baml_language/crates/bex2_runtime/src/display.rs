@@ -605,7 +605,6 @@ pub(crate) unsafe fn format_error_in_context(w: &mut OSWorker, val: Value) -> St
 ///
 /// # Safety
 /// `val` must be a live value.
-#[cfg(stackless)]
 pub(crate) unsafe fn format_value_without_hooks(w: &mut OSWorker, val: Value) -> String {
     format_with(w, val, HookLookup::none(), false).unwrap_or_default()
 }

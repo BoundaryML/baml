@@ -21,6 +21,8 @@
 )]
 
 pub mod alloc_abi;
+pub mod call;
+pub mod cli_args;
 #[cfg(not(stackless))]
 pub mod cli_entry;
 pub(crate) mod display;

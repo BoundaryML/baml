@@ -723,6 +723,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     process.exitCode = await runNodeCli(instantiate, {
       progName: BAML_PROG_NAME,
       argv: process.argv.slice(2),
+      outputFormat: process.env.BAML_CLI_OUTPUT_FORMAT === "json" ? "json" : "text",
       supportsRuntimeCompile: BAML_SUPPORTS_RUNTIME_COMPILE,
     });
   })().catch((err) => {
@@ -1153,11 +1154,13 @@ export interface BamlInstantiateOptions {
 
 export interface BamlCallOutcome {
   status: "returned" | "failed";
-  json?: string;
+  json?: string | null;
   display?: string | null;
   kind?: "uncaught" | "init" | "exit" | "arguments" | "render" | "deadlock";
   message?: string;
   context?: string | null;
+  /** What a native executable prints on stderr for this failure. */
+  report?: string;
   exit_code?: number;
 }
 
@@ -1181,6 +1184,13 @@ export declare class BamlOutOfMemory extends Error {
   readonly code: "BAML_OUT_OF_MEMORY";
 }
 
+/** Prints `outcome` as a native executable does, and returns its exit code. */
+export declare function printOutcome(
+  outcome: BamlCallOutcome,
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+): number;
+
 export declare function createMemoryFs(
   initialFiles?: Record<string, string | Uint8Array>,
   options?: { cwd?: string },
@@ -1195,7 +1205,7 @@ export declare class BamlRuntime {
   callRaw(
     name: string,
     args?: Record<string, unknown> | unknown[] | string,
-    options?: { cli?: boolean; packed?: boolean },
+    options?: { cli?: boolean; packed?: boolean; format?: "json" | "text" },
   ): Promise<BamlCallOutcome>;
 "#,
     );

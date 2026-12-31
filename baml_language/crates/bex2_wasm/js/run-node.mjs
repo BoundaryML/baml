@@ -11,7 +11,7 @@ import * as fs from "node:fs/promises";
 import { constants, readFileSync, readlinkSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { BamlRuntime, nodeFsProvider } from "./loader.mjs";
+import { BamlRuntime, nodeFsProvider, printOutcome } from "./loader.mjs";
 
 /** The filesystem provider for this Node process. */
 export const createNodeFs = () => nodeFsProvider({ fs, constants, os, path });
@@ -175,34 +175,16 @@ export async function runNodeCli(
       : undefined,
   });
   try {
-    const outcome = await rt.callRaw(
-      callName ?? progName,
-      argv,
-      cliMode === "packed" ? { packed: true } : { cli: true },
+    const outcome = await rt.callRaw(callName ?? progName, argv, {
+      cli: cliMode !== "packed",
+      packed: cliMode === "packed",
+      format: outputFormat,
+    });
+    return printOutcome(
+      outcome,
+      (text) => process.stdout.write(text),
+      (text) => process.stderr.write(text),
     );
-    if (outcome.status === "returned") {
-      if (outputFormat === "json") {
-        if (outcome.json !== null && outcome.json !== undefined) {
-          process.stdout.write(outcome.json);
-          if (!outcome.json.endsWith("\n")) process.stdout.write("\n");
-        }
-      } else if (outcome.display !== null && outcome.display !== undefined) {
-        process.stdout.write(outcome.display);
-        if (!outcome.display.endsWith("\n")) process.stdout.write("\n");
-      }
-      return 0;
-    }
-    if (outcome.kind !== "exit") {
-      if (outcome.message) {
-        process.stderr.write(outcome.message);
-        if (!outcome.message.endsWith("\n")) process.stderr.write("\n");
-      }
-      if (outcome.context) {
-        process.stderr.write(outcome.context);
-        if (!outcome.context.endsWith("\n")) process.stderr.write("\n");
-      }
-    }
-    return outcome.exit_code ?? 1;
   } finally {
     rt.close();
   }

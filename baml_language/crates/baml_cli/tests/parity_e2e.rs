@@ -97,7 +97,7 @@ macro_rules! batches {
 
 batches! {
     /// Nothing here may make wasm link the full codec.
-    codecs: WASM { arguments, enum_names, json_args, json_results, limits }
+    codecs: WASM { arguments, enum_names, json_args, json_results, limits, printed_results }
 
     /// How uncaught values are shown, one of them a type.
     display: WASM { display }
@@ -109,7 +109,8 @@ batches! {
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
     host: WASM_FULL {
-        archives, files, json_hooks, network, process_io, type_values, unix_paths, zones_and_clocks,
+        archives, files, hooks_everywhere, json_hooks, network, process_io, type_values,
+        unix_paths, zones_and_clocks,
     }
 }
 
@@ -189,6 +190,7 @@ pub(crate) enum Build {
     WasmFull,
 }
 
+#[allow(dead_code)] // No row has a known native bug at the moment.
 pub(crate) const NATIVE: &[Build] = &[Build::Native];
 pub(crate) const WASM_SMALL: &[Build] = &[Build::WasmSmall];
 pub(crate) const WASM_FULL: &[Build] = &[Build::WasmFull];

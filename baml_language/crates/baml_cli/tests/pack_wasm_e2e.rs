@@ -9,6 +9,12 @@
 
 #![allow(clippy::print_stderr)]
 
+mod common;
+
+#[allow(dead_code)] // Shared helpers; this test only needs the archives.
+#[path = "common/native.rs"]
+mod native;
+
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
@@ -987,6 +993,98 @@ console.log("REAL_WORKERD_OK");
         String::from_utf8_lossy(&client_out.stdout).trim(),
         "REAL_WORKERD_OK"
     );
+}
+
+/// A call can need several custom hooks, one after another, to decode its
+/// arguments or to render its result or error. Each of them has to run without
+/// another host event: Node, browsers, and Workers share the loader that calls
+/// the deadlock detector.
+#[test]
+fn build_wasm_runs_several_hooks_in_one_call() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("hooks.baml");
+    std::fs::write(
+        &src,
+        r#"
+class Out {
+  a: int,
+  implements baml.ToJson {
+    function to_json(self) -> baml.json.json { { "custom": self.a } }
+  }
+}
+
+class In {
+  a: int,
+  implements baml.FromJson {
+    function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+      In { a: baml.json.to<int>(j) }
+    }
+  }
+}
+
+class Leaf {
+  a: int,
+  implements baml.ToString {
+    function to_string(self) -> string { `leaf ${self.a}` }
+  }
+}
+
+class Pair { l: Leaf, r: Leaf }
+
+function results() -> Out[] { [Out { a: 1 }, Out { a: 2 }, Out { a: 3 }] }
+function arguments(x: In, y: In) -> int { x.a * 10 + y.a }
+function in_one_argument(xs: In[]) -> int { xs[0].a * 10 + xs[1].a }
+function error() -> int { throw Pair { l: Leaf { a: 1 }, r: Leaf { a: 2 } } }
+"#,
+    )
+    .expect("write hooks.baml");
+
+    let out_base = tmp.path().join("hooks");
+    let pack = baml_cli_cmd()
+        .args(["build", "--wasm", "--file", src.to_str().unwrap()])
+        .args(["-f", "results", "-f", "arguments"])
+        .args(["-f", "in_one_argument", "-f", "error"])
+        .args(["--output", out_base.to_str().unwrap()])
+        .output()
+        .expect("run baml build --wasm");
+    assert!(
+        pack.status.success(),
+        "baml build --wasm failed:\nstderr: {}",
+        String::from_utf8_lossy(&pack.stderr)
+    );
+
+    let driver = format!(
+        r#"
+import {{ pathToFileURL }} from "node:url";
+import assert from "node:assert/strict";
+const {{ instantiate }} = await import(pathToFileURL({mjs:?}).href);
+const rt = await instantiate();
+assert.deepEqual(await rt.call("results"), [{{ custom: 1 }}, {{ custom: 2 }}, {{ custom: 3 }}]);
+assert.equal(await rt.call("arguments", {{ x: 4, y: 2 }}), 42);
+assert.equal(await rt.call("in_one_argument", {{ xs: [4, 2] }}), 42);
+const failed = await rt.callRaw("error");
+assert.equal(failed.kind, "uncaught");
+assert.match(failed.message, /leaf 1.*leaf 2/);
+rt.close();
+console.log("HOOKS_OK");
+"#,
+        mjs = tmp.path().join("hooks.mjs").to_str().unwrap()
+    );
+    let run = Command::new("node")
+        .args(["--input-type=module", "-e", &driver])
+        .output()
+        .expect("run node");
+    assert!(
+        run.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "HOOKS_OK");
 }
 
 #[test]
@@ -2181,7 +2279,10 @@ fn run_wasm_uncaught_error_prints_one_element_tuple_comma() {
         let (before, _) = stderr
             .split_once("\nTraceback (most recent call last):\n")
             .unwrap_or_else(|| panic!("{name}: no traceback in stderr:\n{stderr}"));
-        before.lines().last().unwrap_or_default().to_owned()
+        let line = before.lines().last().unwrap_or_default();
+        line.strip_prefix("error (uncaught exception): ")
+            .unwrap_or_else(|| panic!("{name}: no error prefix in stderr:\n{stderr}"))
+            .to_owned()
     };
 
     assert_eq!(
@@ -4594,4 +4695,405 @@ console.log("EMBED_OK");
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The program that the argument table below runs. `@ID_*@` mark the additions
+/// that make wasm link the full JSON codec instead of the lean one.
+const CLI_ARGS_PROGRAM: &str = r#"
+enum Color {
+  Red
+  Green
+}
+
+class Point {
+  x: int
+  y: int?
+}
+@ID_CLASS@
+class Out {
+  s: string
+  i: int
+  f: string
+  b: bool
+  ob: bool?
+  os: string?
+  oi: int?
+  ls: "a" | "b"
+  l1: 1
+  li: 1 | 2
+  lb: true
+  si: string | int
+  ist: int | string
+  e: Color
+  oe: Color?
+  v: Color.Red | Color.Green
+  p: Point?
+  xs: int[]
+  m: map<string, int>
+  j: json
+  n: null
+@ID_FIELD@
+}
+
+/// Shows every argument.
+function show(
+  s: string,
+  i: int = 1,
+  f: float = 1.5,
+  b: bool = false,
+  ob: bool? = null,
+  os: string? = null,
+  oi: int? = null,
+  ls: "a" | "b" = "a",
+  l1: 1 = 1,
+  li: 1 | 2 = 1,
+  lb: true = true,
+  si: string | int = "d",
+  ist: int | string = 0,
+  e: Color = Color.Red,
+  oe: Color? = null,
+  v: Color.Red | Color.Green = Color.Red,
+  p: Point? = null,
+  xs: int[] = [],
+  m: map<string, int> = {},
+  j: json = null,
+  n: null = null,
+@ID_PARAM@
+) -> Out {
+  return Out {
+    s: s, i: i, f: `${f}`, b: b, ob: ob, os: os, oi: oi, ls: ls, l1: l1, li: li, lb: lb,
+    si: si, ist: ist, e: e, oe: oe, v: v, p: p, xs: xs, m: m, j: j, n: n, @ID_VALUE@
+  };
+}
+"#;
+
+/// Argument lists for `show` and the exit code of each.
+const CLI_ARGS_SHOW: &[(&[&str], i32)] = &[
+    // Help, and usage errors before and after it.
+    (&["--help"], 0),
+    (&["-h"], 0),
+    (&["--s", "x", "-h"], 0),
+    (&["--help", "--bogus", "1"], 0),
+    (&["--b", "--help"], 0),
+    (&["--json-args", "{", "--help"], 0),
+    (&["--bogus", "--help"], 2),
+    (&["--bogus", "1", "--help"], 2),
+    (&["--bogus=1", "--help"], 2),
+    (&["pos", "--help"], 2),
+    (&["--s", "--help"], 2),
+    (&["--s", "x", "--s", "y", "--help"], 2),
+    (&["--json-args", "--help"], 2),
+    (&["--json-args", "{}", "--json-args", "{}", "--help"], 2),
+    (&["--s", "-h"], 0),
+    (&["--help=1"], 2),
+    // The scanner.
+    (&[], 2),
+    (&["--s", "x"], 0),
+    (&["--s=x"], 0),
+    (&["--s="], 0),
+    (&["--s", ""], 0),
+    (&["--s", "-5"], 0),
+    (&["--s=--y"], 0),
+    (&["--s=a=b"], 0),
+    (&["--s", "--y"], 2),
+    (&["--s"], 2),
+    (&["--s=x", "--s=y"], 2),
+    (&["--bogus"], 2),
+    (&["--bogus=1"], 2),
+    (&["pos"], 2),
+    (&["-x"], 2),
+    (&["--"], 2),
+    (&["--s", "x", "--"], 2),
+    (&["--=x"], 2),
+    (&["--S", "x"], 2),
+    // Scalars.
+    (&["--s", "x", "--b"], 0),
+    (&["--s", "x", "--b", "--i", "3"], 0),
+    (&["--s", "x", "--b", "1"], 0),
+    (&["--s", "x", "--b="], 2),
+    (&["--s", "x", "--b", "yes"], 2),
+    (&["--s", "x", "--b", "--b"], 2),
+    (&["--s", "x", "--i", "-5"], 0),
+    (&["--s", "x", "--i=-5"], 0),
+    (&["--s", "x", "--i", "+5"], 0),
+    (&["--s", "x", "--i", "1.5"], 2),
+    (&["--s", "x", "--i", ""], 2),
+    (&["--s", "x", "--i", "9223372036854775808"], 2),
+    (&["--s", "x", "--f", "-1.5"], 0),
+    (&["--s", "x", "--f", "2"], 0),
+    (&["--s", "x", "--f", "inf"], 0),
+    (&["--s", "x", "--f", "nan"], 0),
+    (&["--s", "x", "--f", "1e400"], 0),
+    (&["--s", "x", "--f", "x"], 2),
+    (&["--s", "x", "--n", "null"], 0),
+    (&["--s", "x", "--n", "x"], 2),
+    // Optionals.
+    (&["--s", "x", "--ob"], 0),
+    (&["--s", "x", "--ob", "null"], 0),
+    (&["--s", "x", "--ob", "1"], 0),
+    (&["--s", "x", "--ob", "0"], 0),
+    (&["--s", "x", "--ob", "x"], 2),
+    (&["--s", "x", "--os", "123"], 0),
+    (&["--s", "x", "--os", "-5"], 0),
+    (&["--s", "x", "--os", "1.5"], 0),
+    (&["--s", "x", "--os", "true"], 0),
+    (&["--s", "x", "--os", "null"], 0),
+    (&["--s", "x", "--os", "hi"], 0),
+    (&["--s", "x", "--os", "\"q\""], 0),
+    (&["--s", "x", "--os", "[1]"], 0),
+    (&["--s", "x", "--os", ""], 0),
+    (&["--s", "x", "--oi", "5"], 0),
+    (&["--s", "x", "--oi", "+5"], 0),
+    (&["--s", "x", "--oi", "007"], 0),
+    (&["--s", "x", "--oi", "x"], 2),
+    // Literals, unions, and enums.
+    (&["--s", "x", "--ls", "b"], 0),
+    (&["--s", "x", "--ls", "\"b\""], 0),
+    (&["--s", "x", "--ls", "c"], 2),
+    (&["--s", "x", "--l1", "1"], 0),
+    (&["--s", "x", "--l1", "2"], 2),
+    (&["--s", "x", "--l1", "x"], 2),
+    (&["--s", "x", "--li", "2"], 0),
+    (&["--s", "x", "--li", "3"], 2),
+    (&["--s", "x", "--lb", "true"], 0),
+    (&["--s", "x", "--lb", "false"], 2),
+    (&["--s", "x", "--lb"], 2),
+    (&["--s", "x", "--si", "5"], 0),
+    (&["--s", "x", "--si", "1.5"], 0),
+    (&["--s", "x", "--si", "true"], 0),
+    (&["--s", "x", "--ist", "x"], 0),
+    (&["--s", "x", "--ist", "+5"], 0),
+    (&["--s", "x", "--ist", "\"5\""], 0),
+    (&["--s", "x", "--e", "Green"], 0),
+    (&["--s", "x", "--e", "\"Green\""], 0),
+    (&["--s", "x", "--e", "Blue"], 2),
+    (&["--s", "x", "--oe", "Green"], 0),
+    (&["--s", "x", "--oe", "Blue"], 2),
+    // JSON.
+    (&["--s", "x", "--p", r#"{"x":1}"#], 0),
+    (&["--s", "x", "--p", r#"{"x":1,"y":2}"#], 0),
+    (&["--s", "x", "--p", r#"{"y":2}"#], 2),
+    (&["--s", "x", "--p", "{"], 2),
+    (&["--s", "x", "--xs", "[1,2]"], 0),
+    (&["--s", "x", "--xs", "1"], 2),
+    (&["--s", "x", "--xs", "x"], 2),
+    (&["--s", "x", "--m", r#"{"a":1}"#], 0),
+    (&["--s", "x", "--m", r#"{"a":"b"}"#], 2),
+    (&["--s", "x", "--j", r#"{"a":[1]}"#], 0),
+    (&["--s", "x", "--j", "x"], 2),
+    // `--json-args`.
+    (&["--json-args", r#"{"s":"x"}"#], 0),
+    (&["--json-args", r#"{"s":"x","i":7}"#, "--i", "9"], 0),
+    (&["--json-args", r#"{"s":"x","os":"5"}"#], 0),
+    (&["--json-args", r#"{"s":"x","s":"y"}"#], 0),
+    (&["--json-args", r#"{"s":"x","os":5}"#], 2),
+    (&["--json-args", r#"{"s":5}"#], 2),
+    (&["--json-args", r#"{"i":1}"#], 2),
+    (&["--json-args", r#"{"zz":1,"aa":2}"#], 2),
+    (&["--json-args", "[1]"], 2),
+    (&["--json-args", "{"], 2),
+    (&["--json-args="], 2),
+    (&["--json-args"], 2),
+    (&["--json-args=5", "--bogus"], 2),
+];
+
+/// Rows for a class with its own `FromJson`.
+const CLI_ARGS_CUSTOM_JSON: &[(&[&str], i32)] = &[
+    (&["--s", "x", "--id", "\"abc\""], 0),
+    (&["--s", "x", "--id", "5"], 0),
+    (&["--s", "x", "--id", "abc"], 2),
+    (&["--s", "x", "--oid", "\"abc\""], 0),
+    (&["--s", "x", "--oid", "null"], 0),
+    (&["--s", "x", "--oid", "abc"], 2),
+];
+
+const CLI_ARGS_SUBCOMMANDS: &str = r#"
+/// Adds.
+function add(a: int, b: int = 2) -> int { return a + b; }
+
+function pair(xs: int[], n: int) -> int { return xs.length() + n; }
+
+function raw() -> string {
+  return baml.sys.argv().slice(1, baml.sys.argv().length()).join("|");
+}
+"#;
+
+const CLI_ARGS_SUBCOMMAND_ROWS: &[(&[&str], i32)] = &[
+    (&[], 0),
+    (&["--help"], 0),
+    (&["-h"], 0),
+    (&["nope"], 2),
+    (&["nope", "--help"], 2),
+    (&["--a", "1"], 2),
+    (&["--", "add"], 2),
+    (&["add"], 2),
+    (&["add", "--help"], 0),
+    (&["add", "--a", "1", "-h"], 0),
+    (&["add", "--zz", "--help"], 2),
+    (&["add", "--a", "-1", "--b=-2"], 0),
+    (&["add", "--a", "x"], 2),
+    (&["add", "1"], 2),
+    (&["pair", "--xs", "x"], 2),
+    (&["pair", "--xs", "[1]", "--n", "1"], 0),
+    (&["raw"], 0),
+    (&["raw", "--help"], 0),
+    (&["raw", "--json-args", "{}", "x"], 0),
+];
+
+/// Builds `program` as a native executable and as a wasm module. The native
+/// program calls itself `stem` when `stem` is its only function, or `user` when
+/// it has subcommands; wasm uses the source file's name.
+fn build_native_and_wasm(
+    dir: &Path,
+    stem: &str,
+    program: &str,
+    functions: &[&str],
+) -> (PathBuf, PathBuf) {
+    std::fs::create_dir_all(dir).expect("create program dir");
+    let src = dir.join(format!("{stem}.baml"));
+    std::fs::write(&src, program).expect("write program");
+    let native = dir.join(format!("native{}", std::env::consts::EXE_SUFFIX));
+    let wasm = dir.join("wasm");
+    let build = |wasm_flag: &[&str], out: &Path| {
+        let output = baml_cli_cmd()
+            .arg("build")
+            .args(wasm_flag)
+            .arg("--file")
+            .arg(&src)
+            .args(functions)
+            .arg("-o")
+            .arg(out)
+            .output()
+            .expect("run baml build");
+        assert!(output.status.success(), "build failed: {output:?}");
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| build(&["--wasm"], &wasm));
+        build(&[], &native);
+    });
+    (native, dir.join("wasm.mjs"))
+}
+
+fn run_packed(mut command: Command, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = command
+        .args(args)
+        .env("BAML_TELEMETRY", "off")
+        .output()
+        .expect("run packed program");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+fn node(script: &Path) -> Command {
+    let mut command = Command::new("node");
+    command.arg(script);
+    command
+}
+
+/// Describes how the wasm program's result for `args` is wrong, if it is.
+fn cli_args_mismatch(native: &Path, wasm: &Path, args: &[&str], exit: i32) -> Option<String> {
+    let expected = run_packed(Command::new(native), args);
+    let got = run_packed(node(wasm), args);
+    // The JSON parsers of the two runtimes word their errors differently.
+    let detail = ["ParseError {", "DecodeError {", "`--json-args` JSON: "]
+        .iter()
+        .find_map(|marker| expected.2.find(marker).map(|at| (marker, at)));
+    let same_stderr = match detail {
+        Some((marker, at)) if marker.ends_with('{') => got.2.starts_with(&expected.2[..at]),
+        Some((marker, at)) => got.2.starts_with(&expected.2[..at + marker.len()]),
+        None => got.2 == expected.2,
+    };
+    let same = expected.0 == Some(exit) && got.0 == expected.0 && got.1 == expected.1;
+    (!(same && same_stderr))
+        .then(|| format!("{args:?} (exit {exit})\n  native: {expected:?}\n  wasm:   {got:?}"))
+}
+
+#[test]
+fn packed_wasm_reads_arguments_like_a_native_executable() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    native::ensure_native_built();
+    let program = |class: &str, field: &str, param: &str, value: &str| {
+        CLI_ARGS_PROGRAM
+            .replace("@ID_CLASS@", class)
+            .replace("@ID_FIELD@", field)
+            .replace("@ID_PARAM@", param)
+            .replace("@ID_VALUE@", value)
+    };
+    let lean = program("", "", "", "");
+    let full = program(
+        r#"
+class Id {
+  v: string
+  implements baml.FromJson {
+    function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+      Id { v: match (j) { let s: string => s, _ => "other" } }
+    }
+  }
+}
+"#,
+        "  id: Id\n  oid: Id?",
+        "  id: Id = Id { v: \"d\" },\n  oid: Id? = null,",
+        "id: id, oid: oid",
+    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let builds = std::thread::scope(|scope| {
+        [
+            ("lean", "show", lean.as_str(), &["show"][..]),
+            ("full", "show", full.as_str(), &["show"]),
+            (
+                "subcommands",
+                "user",
+                CLI_ARGS_SUBCOMMANDS,
+                &["-f", "add", "-f", "pair", "-f", "raw"],
+            ),
+        ]
+        .map(|(dir, stem, text, functions)| {
+            let dir = tmp.path().join(dir);
+            scope.spawn(move || build_native_and_wasm(&dir, stem, text, functions))
+        })
+        .map(|build| build.join().expect("build program"))
+    });
+    let [lean, full, subcommands] = &builds;
+
+    let rows: Vec<_> = [
+        (lean, CLI_ARGS_SHOW),
+        (full, CLI_ARGS_SHOW),
+        (full, CLI_ARGS_CUSTOM_JSON),
+        (subcommands, CLI_ARGS_SUBCOMMAND_ROWS),
+    ]
+    .iter()
+    .flat_map(|(build, rows)| rows.iter().map(move |row| (*build, *row)))
+    .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(((native, wasm), (args, exit))) =
+                    rows.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    if let Some(failure) = cli_args_mismatch(native, wasm, args, *exit) {
+                        failures.lock().unwrap().push(failure);
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} of {} argument lists differ:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+
+    // A native executable refuses the bare name of a single-variant type.
+    for (_, wasm) in [lean, full] {
+        let (code, stdout, stderr) = run_packed(node(wasm), &["--s", "x", "--v", "Green"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains(r#""v":"Green""#), "{stdout}");
+    }
 }

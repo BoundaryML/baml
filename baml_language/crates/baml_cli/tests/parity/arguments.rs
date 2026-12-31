@@ -1,6 +1,6 @@
 //! Command-line flags.
 
-use crate::{Program, WASM, argv, prints, refuses};
+use crate::{Program, argv, prints, refuses};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -13,11 +13,6 @@ function add(a: int, b: int = 2) -> int { a + b }
             "add",
             &["--a", "x"],
             refuses("error: invalid value for `--a`: expected integer"),
-        )
-        .known(
-            WASM,
-            refuses("invalid value for `--a`: expected integer"),
-            "leaves out `error: `",
         ),
     ],
 };

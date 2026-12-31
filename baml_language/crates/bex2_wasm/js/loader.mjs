@@ -231,6 +231,20 @@ export class BamlError extends Error {
 }
 
 /** Out-of-memory error raised when linear memory allocation fails. */
+/**
+ * Prints the outcome of `callRaw` as a native executable does, and returns its
+ * exit code. `stdout` and `stderr` take strings.
+ */
+export function printOutcome(outcome, stdout, stderr) {
+  if (outcome.status !== "returned") {
+    if (outcome.report) stderr(outcome.report);
+    return outcome.exit_code;
+  }
+  const text = outcome.json ?? outcome.display;
+  if (text !== null) stdout(`${text}\n`);
+  return 0;
+}
+
 export class BamlOutOfMemory extends Error {
   constructor(message, options) {
     super(message, options);
@@ -2267,12 +2281,14 @@ export class BamlRuntime {
         ) {
           return;
         }
+        const message =
+          "deadlock: all BAML tasks are blocked with no pending timers or host operations";
         const outcome = {
           status: "failed",
           kind: "deadlock",
-          message:
-            "deadlock: all BAML tasks are blocked with no pending timers or host operations",
+          message,
           context: null,
+          report: `error: ${message}\n`,
           exit_code: 1,
         };
         this.#stdoutSink.flush();
@@ -2324,7 +2340,12 @@ export class BamlRuntime {
 
   // ── Calls ──────────────────────────────────────────────────────────────
 
-  callRaw(name, args = {}, { cli = false, packed = false } = {}) {
+  /**
+   * Starts a call and resolves to its outcome. `format` asks for one rendering
+   * of the result, `"json"` or `"text"`, instead of both. JSON cannot represent
+   * every value (`NaN`), so asking for less can be what makes a call succeed.
+   */
+  callRaw(name, args = {}, { cli = false, packed = false, format } = {}) {
     if (this.#closed) return Promise.reject(new Error("the runtime is closed"));
     let handle;
     try {
@@ -2346,7 +2367,9 @@ export class BamlRuntime {
             ? normalizedArgs
             : stringifyJsonWithBigInts(normalizedArgs);
         [ap, al] = this.#put(jsonArgs);
-        handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
+        const mode =
+          (packed ? 2 : cli ? 1 : 0) + (format === "json" ? 4 : format === "text" ? 8 : 0);
+        handle = this.#exports.baml_wasm_call(np, nl, ap, al, mode) >>> 0;
       } finally {
         this.#free(np, nl);
         this.#free(ap, al);
@@ -2364,7 +2387,7 @@ export class BamlRuntime {
   }
 
   async call(name, args = {}, options = {}) {
-    const outcome = await this.callRaw(name, args, options);
+    const outcome = await this.callRaw(name, args, { ...options, format: "json" });
     if (outcome.status === "returned") return parseJsonPreservingBigInts(outcome.json);
     throw new BamlError(outcome);
   }

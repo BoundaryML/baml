@@ -4145,21 +4145,6 @@ pub(crate) unsafe fn start_json_parse_from_node(
     start_json_decode(w, node, unsafe { ty_at(ty) }, opts, step)
 }
 
-/// Decodes a host argument given as JSON text.
-///
-/// # Safety
-/// As for [`start_json_parse_from_node`].
-#[cfg(not(stackless))]
-pub(crate) unsafe fn start_json_parse_from_str(
-    w: &mut OSWorker,
-    raw: &str,
-    ty: *const TypeObject,
-    opts: JsonReadOpts,
-    step: &mut HookStepOut,
-) -> u8 {
-    start_json_decode_text(w, raw, unsafe { ty_at(ty) }, opts, step)
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_parse_start(
     worker: *mut OSWorker,
