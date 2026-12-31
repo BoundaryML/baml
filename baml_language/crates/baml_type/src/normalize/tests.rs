@@ -168,11 +168,7 @@ fn projection_reduces_to_its_binding() {
         projections: vec![(class("C"), qtn("Foo"), Name::new("Assoc"), Ty::string())],
         ..Ctx::default()
     };
-    assert!(equivalent(
-        &projection(class("C"), "Foo", "Assoc"),
-        &Ty::string(),
-        &ctx,
-    ));
+    assert!(ctx.equivalent(&projection(class("C"), "Foo", "Assoc"), &Ty::string()));
 }
 
 #[test]
@@ -186,7 +182,7 @@ fn reflection_kind_classes_are_ordinary_classes_disjoint_from_the_carrier() {
             Box::new([]),
         );
         assert!(
-            !is_subtype(&view, &carrier, &ctx),
+            !ctx.is_subtype(&view, &carrier),
             "plain subtype entry admitted {kind:?} beneath the carrier"
         );
         assert!(
@@ -200,11 +196,11 @@ fn reflection_kind_classes_are_ordinary_classes_disjoint_from_the_carrier() {
             "interned subtype entry admitted {kind:?} beneath the carrier"
         );
         assert!(
-            !is_subtype(&carrier, &view, &ctx),
+            !ctx.is_subtype(&carrier, &view),
             "the carrier is not a subtype of {kind:?}"
         );
         assert!(
-            definitely_disjoint(&view, &carrier, &ctx),
+            ctx.definitely_disjoint(&view, &carrier),
             "a kind view is an ordinary class, head-disjoint from the carrier"
         );
     }
@@ -229,109 +225,73 @@ fn cyclic_projection_reduction_terminates_and_stays_opaque() {
         ],
         ..Ctx::default()
     };
-    assert!(!equivalent(
-        &projection(class("C"), "I", "A"),
-        &Ty::int(),
-        &ctx,
-    ));
+    assert!(!ctx.equivalent(&projection(class("C"), "I", "A"), &Ty::int()));
 }
 
 #[test]
 fn union_aci() {
     let ctx = Ctx::default();
-    assert!(equivalent(
+    assert!(ctx.equivalent(
         &union(vec![Ty::int(), Ty::string()]),
-        &union(vec![Ty::string(), Ty::int()]),
-        &ctx,
+        &union(vec![Ty::string(), Ty::int()])
     ));
-    assert!(equivalent(
-        &union(vec![Ty::int(), Ty::int()]),
-        &Ty::int(),
-        &ctx
-    ));
-    assert!(equivalent(
+    assert!(ctx.equivalent(&union(vec![Ty::int(), Ty::int()]), &Ty::int()));
+    assert!(ctx.equivalent(
         &union(vec![Ty::int(), union(vec![Ty::string(), Ty::bool()])]),
-        &union(vec![union(vec![Ty::int(), Ty::string()]), Ty::bool()]),
-        &ctx,
+        &union(vec![union(vec![Ty::int(), Ty::string()]), Ty::bool()])
     ));
 }
 
 #[test]
 fn never_is_removed_unknown_absorbs() {
     let ctx = Ctx::default();
-    assert!(equivalent(
-        &union(vec![Ty::int(), Ty::Never]),
-        &Ty::int(),
-        &ctx,
-    ));
-    assert!(equivalent(
-        &union(vec![Ty::int(), Ty::Unknown]),
-        &Ty::Unknown,
-        &ctx,
-    ));
+    assert!(ctx.equivalent(&union(vec![Ty::int(), Ty::Never]), &Ty::int()));
+    assert!(ctx.equivalent(&union(vec![Ty::int(), Ty::Unknown]), &Ty::Unknown));
 }
 
 #[test]
 fn literal_types_are_subtypes_of_their_base_only() {
     let ctx = Ctx::default();
-    assert!(is_subtype(&lit_int(42), &Ty::int(), &ctx));
-    assert!(is_subtype(&lit_float("3.14"), &Ty::float(), &ctx));
-    assert!(is_subtype(
+    assert!(ctx.is_subtype(&lit_int(42), &Ty::int()));
+    assert!(ctx.is_subtype(&lit_float("3.14"), &Ty::float()));
+    assert!(ctx.is_subtype(
         &Ty::Literal(Literal::String("hello".to_string()), Freshness::Regular),
-        &Ty::string(),
-        &ctx
+        &Ty::string()
     ));
-    assert!(is_subtype(
+    assert!(ctx.is_subtype(
         &Ty::Literal(Literal::Bool(true), Freshness::Regular),
-        &Ty::bool(),
-        &ctx
+        &Ty::bool()
     ));
-    assert!(!is_subtype(&lit_int(42), &Ty::float(), &ctx));
-    assert!(is_subtype(
-        &lit_int(42),
-        &union(vec![Ty::string(), Ty::int()]),
-        &ctx
-    ));
-    assert!(is_subtype(&lit_int(42), &Ty::optional(Ty::int()), &ctx));
-    assert!(is_subtype(&Ty::null(), &Ty::optional(Ty::string()), &ctx));
+    assert!(!ctx.is_subtype(&lit_int(42), &Ty::float()));
+    assert!(ctx.is_subtype(&lit_int(42), &union(vec![Ty::string(), Ty::int()])));
+    assert!(ctx.is_subtype(&lit_int(42), &Ty::optional(Ty::int())));
+    assert!(ctx.is_subtype(&Ty::null(), &Ty::optional(Ty::string())));
 }
 
 #[test]
 fn numeric_types_do_not_widen_across_representations() {
     let ctx = Ctx::default();
-    assert!(!is_subtype(&Ty::int(), &Ty::float(), &ctx));
-    assert!(!is_subtype(&Ty::int(), &bigint(), &ctx));
-    assert!(!is_subtype(&Ty::list(Ty::int()), &Ty::list(bigint()), &ctx));
+    assert!(!ctx.is_subtype(&Ty::int(), &Ty::float()));
+    assert!(!ctx.is_subtype(&Ty::int(), &bigint()));
+    assert!(!ctx.is_subtype(&Ty::list(Ty::int()), &Ty::list(bigint())));
 }
 
 #[test]
 fn literal_into_base_absorption() {
     let ctx = Ctx::default();
-    assert!(equivalent(
-        &union(vec![lit_int(99), Ty::int()]),
-        &Ty::int(),
-        &ctx
-    ));
+    assert!(ctx.equivalent(&union(vec![lit_int(99), Ty::int()]), &Ty::int()));
     assert_eq!(
-        normalize(&union(vec![lit_int(99), Ty::int()]), &ctx),
+        ctx.normalize(&union(vec![lit_int(99), Ty::int()])),
         Ty::int()
     );
-    assert!(!equivalent(
-        &union(vec![lit_int(99), Ty::string()]),
-        &Ty::int(),
-        &ctx
-    ));
+    assert!(!ctx.equivalent(&union(vec![lit_int(99), Ty::string()]), &Ty::int()));
 }
 
 #[test]
 fn optional_is_union_with_null() {
     let ctx = Ctx::default();
     let null = Ty::Null;
-    assert!(equivalent(
-        &Ty::optional(Ty::int()),
-        &union(vec![Ty::int(), null]),
-        &ctx,
-    ));
+    assert!(ctx.equivalent(&Ty::optional(Ty::int()), &union(vec![Ty::int(), null])));
 }
 
 #[test]
@@ -340,30 +300,23 @@ fn enum_completeness_collapse() {
     ctx.enums
         .insert(qtn("Side"), vec![Name::new("Left"), Name::new("Right")]);
 
-    assert!(equivalent(
+    assert!(ctx.equivalent(
         &union(vec![variant("Side", "Left"), variant("Side", "Right")]),
-        &enum_ty("Side"),
-        &ctx,
+        &enum_ty("Side")
     ));
-    assert!(!equivalent(
-        &variant("Side", "Left"),
-        &enum_ty("Side"),
-        &ctx
-    ));
-    assert!(equivalent(
+    assert!(!ctx.equivalent(&variant("Side", "Left"), &enum_ty("Side")));
+    assert!(ctx.equivalent(
         &union(vec![variant("Side", "Left"), enum_ty("Side")]),
-        &enum_ty("Side"),
-        &ctx,
+        &enum_ty("Side")
     ));
 }
 
 #[test]
 fn unknown_enum_does_not_collapse() {
     let ctx = Ctx::default();
-    assert!(!equivalent(
+    assert!(!ctx.equivalent(
         &union(vec![variant("Side", "Left"), variant("Side", "Right")]),
-        &enum_ty("Side"),
-        &ctx,
+        &enum_ty("Side")
     ));
 }
 
@@ -372,17 +325,15 @@ fn concrete_implements_interface() {
     let mut ctx = Ctx::default();
     ctx.impls.push((qtn("Dog"), qtn("Animal")));
 
-    assert!(is_subtype(&class("Dog"), &iface("Animal"), &ctx));
-    assert!(equivalent(
+    assert!(ctx.is_subtype(&class("Dog"), &iface("Animal")));
+    assert!(ctx.equivalent(
         &union(vec![class("Dog"), iface("Animal")]),
-        &iface("Animal"),
-        &ctx,
+        &iface("Animal")
     ));
-    assert!(!is_subtype(&class("Rock"), &iface("Animal"), &ctx));
-    assert!(!equivalent(
+    assert!(!ctx.is_subtype(&class("Rock"), &iface("Animal")));
+    assert!(!ctx.equivalent(
         &union(vec![class("Rock"), iface("Animal")]),
-        &iface("Animal"),
-        &ctx,
+        &iface("Animal")
     ));
 }
 
@@ -391,13 +342,12 @@ fn interface_requires_absorption() {
     let mut ctx = Ctx::default();
     ctx.requires.push((qtn("Compare"), qtn("Equals")));
 
-    assert!(is_subtype(&iface("Compare"), &iface("Equals"), &ctx));
-    assert!(equivalent(
+    assert!(ctx.is_subtype(&iface("Compare"), &iface("Equals")));
+    assert!(ctx.equivalent(
         &union(vec![iface("Compare"), iface("Equals")]),
-        &iface("Equals"),
-        &ctx,
+        &iface("Equals")
     ));
-    assert!(!is_subtype(&iface("Equals"), &iface("Compare"), &ctx));
+    assert!(!ctx.is_subtype(&iface("Equals"), &iface("Compare")));
 }
 
 #[test]
@@ -405,13 +355,12 @@ fn type_var_bound_absorption() {
     let mut ctx = Ctx::default();
     ctx.var_bounds.insert(param(0, "T"), vec![iface("Animal")]);
 
-    assert!(is_subtype(&typevar(0, "T"), &iface("Animal"), &ctx));
-    assert!(equivalent(
+    assert!(ctx.is_subtype(&typevar(0, "T"), &iface("Animal")));
+    assert!(ctx.equivalent(
         &union(vec![typevar(0, "T"), iface("Animal")]),
-        &iface("Animal"),
-        &ctx,
+        &iface("Animal")
     ));
-    assert!(!equivalent(&typevar(0, "T"), &typevar(1, "U"), &ctx));
+    assert!(!ctx.equivalent(&typevar(0, "T"), &typevar(1, "U")));
 }
 
 #[test]
@@ -419,8 +368,8 @@ fn type_var_bounds_use_full_param_identity() {
     let mut ctx = Ctx::default();
     ctx.var_bounds.insert(param(1, "T"), vec![iface("Animal")]);
 
-    assert!(!is_subtype(&typevar(0, "T"), &iface("Animal"), &ctx));
-    assert!(is_subtype(&typevar(1, "T"), &iface("Animal"), &ctx));
+    assert!(!ctx.is_subtype(&typevar(0, "T"), &iface("Animal")));
+    assert!(ctx.is_subtype(&typevar(1, "T"), &iface("Animal")));
 }
 
 #[test]
@@ -430,41 +379,30 @@ fn type_var_conjunction_bound() {
         .insert(param(0, "T"), vec![iface("Animal"), iface("Compare")]);
     ctx.requires.push((qtn("Compare"), qtn("Equals")));
 
-    assert!(is_subtype(&typevar(0, "T"), &iface("Animal"), &ctx));
-    assert!(is_subtype(&typevar(0, "T"), &iface("Compare"), &ctx));
-    assert!(is_subtype(&typevar(0, "T"), &iface("Equals"), &ctx));
-    assert!(!is_subtype(&typevar(0, "T"), &iface("Serialize"), &ctx));
+    assert!(ctx.is_subtype(&typevar(0, "T"), &iface("Animal")));
+    assert!(ctx.is_subtype(&typevar(0, "T"), &iface("Compare")));
+    assert!(ctx.is_subtype(&typevar(0, "T"), &iface("Equals")));
+    assert!(!ctx.is_subtype(&typevar(0, "T"), &iface("Serialize")));
 
-    assert!(equivalent(
+    assert!(ctx.equivalent(
         &union(vec![typevar(0, "T"), iface("Equals")]),
-        &iface("Equals"),
-        &ctx,
+        &iface("Equals")
     ));
-    assert!(!equivalent(
+    assert!(!ctx.equivalent(
         &union(vec![typevar(0, "T"), iface("Serialize")]),
-        &iface("Serialize"),
-        &ctx,
+        &iface("Serialize")
     ));
 }
 
 #[test]
 fn generics_are_invariant_up_to_equivalence() {
     let ctx = Ctx::default();
-    assert!(!equivalent(
-        &class1("Box", Ty::int()),
-        &class1("Box", Ty::string()),
-        &ctx
-    ));
-    assert!(equivalent(
+    assert!(!ctx.equivalent(&class1("Box", Ty::int()), &class1("Box", Ty::string())));
+    assert!(ctx.equivalent(
         &class1("Box", union(vec![lit_int(1), Ty::int()])),
-        &class1("Box", Ty::int()),
-        &ctx,
+        &class1("Box", Ty::int())
     ));
-    assert!(!is_subtype(
-        &class1("Box", Ty::int()),
-        &class1("Box", Ty::string()),
-        &ctx
-    ));
+    assert!(!ctx.is_subtype(&class1("Box", Ty::int()), &class1("Box", Ty::string())));
 }
 
 #[test]
@@ -473,29 +411,20 @@ fn subtype_basics() {
     let never = Ty::Never;
     let unknown = Ty::Unknown;
 
-    assert!(is_subtype(&lit_int(1), &Ty::int(), &ctx));
-    assert!(is_subtype(&variant("Side", "Left"), &enum_ty("Side"), &ctx));
-    assert!(is_subtype(&never, &Ty::int(), &ctx));
-    assert!(is_subtype(&Ty::int(), &unknown, &ctx));
-    assert!(!is_subtype(&unknown, &Ty::int(), &ctx));
+    assert!(ctx.is_subtype(&lit_int(1), &Ty::int()));
+    assert!(ctx.is_subtype(&variant("Side", "Left"), &enum_ty("Side")));
+    assert!(ctx.is_subtype(&never, &Ty::int()));
+    assert!(ctx.is_subtype(&Ty::int(), &unknown));
+    assert!(!ctx.is_subtype(&unknown, &Ty::int()));
 
-    assert!(!is_subtype(&Ty::int(), &Ty::Bigint, &ctx));
+    assert!(!ctx.is_subtype(&Ty::int(), &Ty::Bigint));
 
-    assert!(is_subtype(
-        &Ty::int(),
+    assert!(ctx.is_subtype(&Ty::int(), &union(vec![Ty::int(), Ty::string()])));
+    assert!(ctx.is_subtype(
         &union(vec![Ty::int(), Ty::string()]),
-        &ctx
+        &union(vec![Ty::string(), Ty::int(), Ty::bool()])
     ));
-    assert!(is_subtype(
-        &union(vec![Ty::int(), Ty::string()]),
-        &union(vec![Ty::string(), Ty::int(), Ty::bool()]),
-        &ctx,
-    ));
-    assert!(!is_subtype(
-        &union(vec![Ty::int(), Ty::string()]),
-        &Ty::int(),
-        &ctx
-    ));
+    assert!(!ctx.is_subtype(&union(vec![Ty::int(), Ty::string()]), &Ty::int()));
 }
 
 #[test]
@@ -504,27 +433,11 @@ fn invariant_arg_distinguishes_top_from_recovery_sentinel() {
     let top = Ty::Unknown;
     let sentinel = Ty::Error;
 
-    assert!(!is_subtype(
-        &class1("Box", top.clone()),
-        &class1("Box", Ty::int()),
-        &ctx
-    ));
-    assert!(!is_subtype(
-        &class1("Box", Ty::int()),
-        &class1("Box", top),
-        &ctx
-    ));
+    assert!(!ctx.is_subtype(&class1("Box", top.clone()), &class1("Box", Ty::int())));
+    assert!(!ctx.is_subtype(&class1("Box", Ty::int()), &class1("Box", top)));
 
-    assert!(is_subtype(
-        &class1("Box", sentinel.clone()),
-        &class1("Box", Ty::int()),
-        &ctx
-    ));
-    assert!(is_subtype(
-        &class1("Box", Ty::int()),
-        &class1("Box", sentinel),
-        &ctx
-    ));
+    assert!(ctx.is_subtype(&class1("Box", sentinel.clone()), &class1("Box", Ty::int())));
+    assert!(ctx.is_subtype(&class1("Box", Ty::int()), &class1("Box", sentinel)));
 }
 
 #[test]
@@ -545,8 +458,8 @@ fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
         ret: Box::new(union(vec![Ty::bool(), float])),
         throws: Box::new(never),
     };
-    assert!(is_subtype(&foo, &expected, &ctx));
-    assert!(!is_subtype(&expected, &foo, &ctx));
+    assert!(ctx.is_subtype(&foo, &expected));
+    assert!(!ctx.is_subtype(&expected, &foo));
 }
 
 #[test]
@@ -558,8 +471,8 @@ fn function_throws_is_covariant() {
         throws: Box::new(throws),
     };
     let never = Ty::Never;
-    assert!(is_subtype(&mk(never.clone()), &mk(Ty::int()), &ctx));
-    assert!(!is_subtype(&mk(Ty::int()), &mk(never), &ctx));
+    assert!(ctx.is_subtype(&mk(never.clone()), &mk(Ty::int())));
+    assert!(!ctx.is_subtype(&mk(Ty::int()), &mk(never)));
 }
 
 #[test]
@@ -570,8 +483,8 @@ fn function_required_param_names_are_insignificant() {
         ret: Box::new(Ty::string()),
         throws: Box::new(Ty::Never),
     };
-    assert!(equivalent(&mk(Some("a")), &mk(Some("b")), &ctx));
-    assert!(equivalent(&mk(Some("a")), &mk(None), &ctx));
+    assert!(ctx.equivalent(&mk(Some("a")), &mk(Some("b"))));
+    assert!(ctx.equivalent(&mk(Some("a")), &mk(None)));
 }
 
 #[test]
@@ -589,12 +502,12 @@ fn function_optional_params_follow_the_superset_rule() {
     let two = func(vec![req.clone(), opt_max.clone(), opt_filter.clone()]);
     let one = func(vec![req.clone(), opt_filter.clone()]);
 
-    assert!(is_subtype(&two, &one, &ctx));
-    assert!(!is_subtype(&one, &two, &ctx));
+    assert!(ctx.is_subtype(&two, &one));
+    assert!(!ctx.is_subtype(&one, &two));
 
     let two_reordered = func(vec![req, opt_filter, opt_max]);
-    assert!(is_subtype(&two, &two_reordered, &ctx));
-    assert!(is_subtype(&two_reordered, &two, &ctx));
+    assert!(ctx.is_subtype(&two, &two_reordered));
+    assert!(ctx.is_subtype(&two_reordered, &two));
 }
 
 #[test]
@@ -609,8 +522,8 @@ fn function_optional_and_required_params_are_incomparable() {
         ret: Box::new(Ty::string()),
         throws: Box::new(Ty::Never),
     };
-    assert!(!is_subtype(&mk(true), &mk(false), &ctx));
-    assert!(!is_subtype(&mk(false), &mk(true), &ctx));
+    assert!(!ctx.is_subtype(&mk(true), &mk(false)));
+    assert!(!ctx.is_subtype(&mk(false), &mk(true)));
 }
 
 #[test]
@@ -619,38 +532,21 @@ fn interface_membership_through_unions() {
     ctx.impls.push((qtn("Dog"), qtn("Animal")));
     ctx.impls.push((qtn("Cat"), qtn("Animal")));
 
-    assert!(is_subtype(
-        &class("Dog"),
-        &union(vec![iface("Animal"), Ty::null()]),
-        &ctx,
-    ));
-    assert!(is_subtype(
-        &union(vec![class("Dog"), class("Cat")]),
-        &iface("Animal"),
-        &ctx,
-    ));
-    assert!(!is_subtype(
-        &Ty::optional(class("Dog")),
-        &iface("Animal"),
-        &ctx
-    ));
+    assert!(ctx.is_subtype(&class("Dog"), &union(vec![iface("Animal"), Ty::null()])));
+    assert!(ctx.is_subtype(&union(vec![class("Dog"), class("Cat")]), &iface("Animal")));
+    assert!(!ctx.is_subtype(&Ty::optional(class("Dog")), &iface("Animal")));
 }
 
 #[test]
 fn type_var_is_reflexive_independent_of_its_bound() {
     let ctx = Ctx::default();
-    assert!(is_subtype(&typevar(0, "T"), &typevar(0, "T"), &ctx));
-    assert!(is_subtype(
+    assert!(ctx.is_subtype(&typevar(0, "T"), &typevar(0, "T")));
+    assert!(ctx.is_subtype(
         &typevar(0, "T"),
-        &union(vec![typevar(0, "T"), typevar(1, "U")]),
-        &ctx,
+        &union(vec![typevar(0, "T"), typevar(1, "U")])
     ));
-    assert!(is_subtype(
-        &typevar(0, "T"),
-        &Ty::optional(typevar(0, "T")),
-        &ctx
-    ));
-    assert!(!is_subtype(&typevar(0, "T"), &Ty::int(), &ctx));
+    assert!(ctx.is_subtype(&typevar(0, "T"), &Ty::optional(typevar(0, "T"))));
+    assert!(!ctx.is_subtype(&typevar(0, "T"), &Ty::int()));
 }
 
 #[test]
@@ -673,25 +569,25 @@ fn symbolic_associated_type_projection_subtypes_via_its_bound() {
             .expect("iface() builds an interface existential"),
     );
 
-    assert!(is_subtype(&iter_proj, &iface("Summarizable"), &ctx));
-    assert!(is_subtype(&iter_proj, &iface("Displayable"), &ctx));
-    assert!(!is_subtype(&iter_proj, &iface("Unrelated"), &ctx));
-    assert!(is_subtype(&iter_proj, &iter_proj, &ctx));
+    assert!(ctx.is_subtype(&iter_proj, &iface("Summarizable")));
+    assert!(ctx.is_subtype(&iter_proj, &iface("Displayable")));
+    assert!(!ctx.is_subtype(&iter_proj, &iface("Unrelated")));
+    assert!(ctx.is_subtype(&iter_proj, &iter_proj));
 }
 
 #[test]
 fn non_recursive_alias_expands() {
     let mut ctx = Ctx::default();
     ctx.aliases.insert(qtn("MyInt"), Ty::int());
-    assert!(equivalent(&Ty::TypeAlias(qtn("MyInt")), &Ty::int(), &ctx));
+    assert!(ctx.equivalent(&Ty::TypeAlias(qtn("MyInt")), &Ty::int()));
 }
 
 #[test]
 fn unresolved_alias_is_opaque() {
     let ctx = Ctx::default();
     let a = Ty::TypeAlias(qtn("Missing"));
-    assert!(equivalent(&a, &a, &ctx));
-    assert!(!equivalent(&a, &Ty::int(), &ctx));
+    assert!(ctx.equivalent(&a, &a));
+    assert!(!ctx.equivalent(&a, &Ty::int()));
 }
 
 #[test]
@@ -704,29 +600,24 @@ fn recursive_alias_terminates() {
     );
     let alias = Ty::TypeAlias(tree.clone());
 
-    assert!(equivalent(&alias, &alias, &ctx));
-    assert!(is_subtype(&alias, &alias, &ctx));
-    assert!(!equivalent(&alias, &Ty::int(), &ctx));
+    assert!(ctx.equivalent(&alias, &alias));
+    assert!(ctx.is_subtype(&alias, &alias));
+    assert!(!ctx.equivalent(&alias, &Ty::int()));
 }
 
 #[test]
 fn complete_bool_literals_collapse_to_bool() {
     let ctx = Ctx::default();
     let both = union(vec![lit_bool(true), lit_bool(false)]);
-    assert!(equivalent(&both, &Ty::bool(), &ctx));
-    assert!(is_subtype(&Ty::bool(), &both, &ctx));
-    assert!(is_subtype(&both, &Ty::bool(), &ctx));
-    assert!(equivalent(
+    assert!(ctx.equivalent(&both, &Ty::bool()));
+    assert!(ctx.is_subtype(&Ty::bool(), &both));
+    assert!(ctx.is_subtype(&both, &Ty::bool()));
+    assert!(ctx.equivalent(
         &union(vec![lit_bool(true), lit_bool(false), Ty::int()]),
-        &union(vec![Ty::bool(), Ty::int()]),
-        &ctx,
+        &union(vec![Ty::bool(), Ty::int()])
     ));
-    assert!(!equivalent(&lit_bool(true), &Ty::bool(), &ctx));
-    assert!(equivalent(
-        &union(vec![Ty::bool(), lit_bool(true)]),
-        &Ty::bool(),
-        &ctx
-    ));
+    assert!(!ctx.equivalent(&lit_bool(true), &Ty::bool()));
+    assert!(ctx.equivalent(&union(vec![Ty::bool(), lit_bool(true)]), &Ty::bool()));
     let mut ctx = Ctx::default();
     ctx.aliases.insert(
         qtn("A"),
@@ -734,7 +625,7 @@ fn complete_bool_literals_collapse_to_bool() {
     );
     ctx.aliases
         .insert(qtn("B"), union(vec![Ty::bool(), list(alias("B"))]));
-    assert!(equivalent(&alias("A"), &alias("B"), &ctx));
+    assert!(ctx.equivalent(&alias("A"), &alias("B")));
 }
 
 fn int_list_alias(ctx: &mut Ctx, name: &str) {
@@ -747,13 +638,13 @@ fn alpha_equivalent_recursive_aliases() {
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
     int_list_alias(&mut ctx, "B");
-    assert!(equivalent(&alias("A"), &alias("B"), &ctx));
-    assert!(is_subtype(&alias("A"), &alias("B"), &ctx));
-    assert!(is_subtype(&alias("B"), &alias("A"), &ctx));
+    assert!(ctx.equivalent(&alias("A"), &alias("B")));
+    assert!(ctx.is_subtype(&alias("A"), &alias("B")));
+    assert!(ctx.is_subtype(&alias("B"), &alias("A")));
 
     ctx.aliases.insert(qtn("R"), class1("Box", alias("R")));
     ctx.aliases.insert(qtn("S"), class1("Box", alias("S")));
-    assert!(equivalent(&alias("R"), &alias("S"), &ctx));
+    assert!(ctx.equivalent(&alias("R"), &alias("S")));
 }
 
 /// `normalize` spells `A` and `B` by their own names, so its output cannot
@@ -791,14 +682,10 @@ fn recursive_alias_spelling_invariance() {
     int_list_alias(&mut ctx, "A");
     let body = union(vec![Ty::int(), list(alias("A"))]);
     let twice = union(vec![Ty::int(), list(body.clone())]);
-    assert!(equivalent(&alias("A"), &body, &ctx));
-    assert!(equivalent(&alias("A"), &twice, &ctx));
-    assert!(equivalent(&list(alias("A")), &list(body.clone()), &ctx));
-    assert!(equivalent(
-        &class1("Box", alias("A")),
-        &class1("Box", body),
-        &ctx
-    ));
+    assert!(ctx.equivalent(&alias("A"), &body));
+    assert!(ctx.equivalent(&alias("A"), &twice));
+    assert!(ctx.equivalent(&list(alias("A")), &list(body.clone())));
+    assert!(ctx.equivalent(&class1("Box", alias("A")), &class1("Box", body)));
 }
 
 #[test]
@@ -808,12 +695,8 @@ fn mutually_recursive_aliases_are_equivalent() {
         .insert(qtn("A"), union(vec![Ty::int(), list(alias("B"))]));
     ctx.aliases
         .insert(qtn("B"), union(vec![Ty::int(), list(alias("A"))]));
-    assert!(equivalent(&alias("A"), &alias("B"), &ctx));
-    assert!(equivalent(
-        &alias("A"),
-        &union(vec![Ty::int(), list(alias("A"))]),
-        &ctx
-    ));
+    assert!(ctx.equivalent(&alias("A"), &alias("B")));
+    assert!(ctx.equivalent(&alias("A"), &union(vec![Ty::int(), list(alias("A"))])));
 }
 
 #[test]
@@ -823,11 +706,11 @@ fn unguarded_members_are_vacuous() {
         .insert(qtn("A"), union(vec![alias("A"), list(alias("A"))]));
     ctx.aliases.insert(qtn("B"), list(alias("B")));
     ctx.aliases.insert(qtn("C"), alias("C"));
-    assert!(equivalent(&alias("A"), &alias("B"), &ctx));
-    assert!(equivalent(&alias("C"), &Ty::Never, &ctx));
-    assert!(!is_subtype(&Ty::string(), &alias("A"), &ctx));
-    assert!(!is_subtype(&class("Dog"), &alias("A"), &ctx));
-    assert!(is_subtype(&list(alias("A")), &alias("A"), &ctx));
+    assert!(ctx.equivalent(&alias("A"), &alias("B")));
+    assert!(ctx.equivalent(&alias("C"), &Ty::Never));
+    assert!(!ctx.is_subtype(&Ty::string(), &alias("A")));
+    assert!(!ctx.is_subtype(&class("Dog"), &alias("A")));
+    assert!(ctx.is_subtype(&list(alias("A")), &alias("A")));
 }
 
 #[test]
@@ -852,7 +735,7 @@ fn normalize_is_idempotent_on_recursive_aliases() {
         let twice = ctx.normalize(&once);
         assert_eq!(once, twice, "normalize must be idempotent for {t:?}");
         assert!(
-            equivalent(&t, &once, &ctx),
+            ctx.equivalent(&t, &once),
             "normalize must preserve identity for {t:?}"
         );
     }
@@ -886,7 +769,7 @@ fn absorption_completes_across_recursion() {
     ctx.impls.push((qtn("Box"), qtn("I")));
     ctx.aliases
         .insert(qtn("A"), union(vec![iface("I"), class1("Box", alias("A"))]));
-    assert!(equivalent(&alias("A"), &iface("I"), &ctx));
+    assert!(ctx.equivalent(&alias("A"), &iface("I")));
     assert_eq!(ctx.normalize(&alias("A")), iface("I"));
 }
 
@@ -906,11 +789,7 @@ fn recursive_disjointness_is_sound() {
 #[test]
 fn catch_result_union_equals_base() {
     let ctx = Ctx::default();
-    assert!(equivalent(
-        &union(vec![Ty::int(), lit_int(99)]),
-        &Ty::int(),
-        &ctx
-    ));
+    assert!(ctx.equivalent(&union(vec![Ty::int(), lit_int(99)]), &Ty::int()));
 }
 
 fn bigint() -> Ty {
@@ -920,47 +799,27 @@ fn bigint() -> Ty {
 #[test]
 fn disjoint_distinct_primitives() {
     let ctx = Ctx::default();
-    assert!(definitely_disjoint(&lit_int(5), &bigint(), &ctx));
-    assert!(definitely_disjoint(&Ty::int(), &bigint(), &ctx));
-    assert!(definitely_disjoint(&Ty::int(), &Ty::string(), &ctx));
-    assert!(definitely_disjoint(&lit_int(1), &Ty::string(), &ctx));
-    assert!(definitely_disjoint(&lit_int(1), &lit_int(2), &ctx));
-    assert!(definitely_disjoint(&lit_str("a"), &lit_str("b"), &ctx));
-    assert!(!definitely_disjoint(&Ty::int(), &Ty::int(), &ctx));
-    assert!(!definitely_disjoint(&lit_int(1), &Ty::int(), &ctx));
-    assert!(!definitely_disjoint(&lit_int(1), &lit_int(1), &ctx));
-    assert!(!definitely_disjoint(
-        &lit_float("1.5"),
-        &lit_float("2.5"),
-        &ctx
-    ));
-    assert!(definitely_disjoint(&lit_float("1.5"), &Ty::string(), &ctx));
+    assert!(ctx.definitely_disjoint(&lit_int(5), &bigint()));
+    assert!(ctx.definitely_disjoint(&Ty::int(), &bigint()));
+    assert!(ctx.definitely_disjoint(&Ty::int(), &Ty::string()));
+    assert!(ctx.definitely_disjoint(&lit_int(1), &Ty::string()));
+    assert!(ctx.definitely_disjoint(&lit_int(1), &lit_int(2)));
+    assert!(ctx.definitely_disjoint(&lit_str("a"), &lit_str("b")));
+    assert!(!ctx.definitely_disjoint(&Ty::int(), &Ty::int()));
+    assert!(!ctx.definitely_disjoint(&lit_int(1), &Ty::int()));
+    assert!(!ctx.definitely_disjoint(&lit_int(1), &lit_int(1)));
+    assert!(!ctx.definitely_disjoint(&lit_float("1.5"), &lit_float("2.5")));
+    assert!(ctx.definitely_disjoint(&lit_float("1.5"), &Ty::string()));
 }
 
 #[test]
 fn disjoint_invariant_generic_classes() {
     let ctx = Ctx::default();
-    assert!(definitely_disjoint(
-        &class1("Box", Ty::int()),
-        &class1("Box", Ty::string()),
-        &ctx
-    ));
-    assert!(!definitely_disjoint(
-        &class1("Box", Ty::int()),
-        &class1("Box", Ty::int()),
-        &ctx
-    ));
+    assert!(ctx.definitely_disjoint(&class1("Box", Ty::int()), &class1("Box", Ty::string())));
+    assert!(!ctx.definitely_disjoint(&class1("Box", Ty::int()), &class1("Box", Ty::int())));
     let unknown = Ty::Unknown;
-    assert!(definitely_disjoint(
-        &class1("Box", unknown),
-        &class1("Box", Ty::int()),
-        &ctx
-    ));
-    assert!(!definitely_disjoint(
-        &class1("Box", typevar(0, "T")),
-        &class1("Box", Ty::int()),
-        &ctx
-    ));
+    assert!(ctx.definitely_disjoint(&class1("Box", unknown), &class1("Box", Ty::int())));
+    assert!(!ctx.definitely_disjoint(&class1("Box", typevar(0, "T")), &class1("Box", Ty::int())));
 }
 
 fn map_ty(key: Ty, value: Ty) -> Ty {
@@ -974,136 +833,81 @@ fn map_ty(key: Ty, value: Ty) -> Ty {
 fn containers_are_invariant_even_when_the_element_is_a_genuine_subtype() {
     let mut ctx = Ctx::default();
     ctx.impls.push((qtn("Dog"), qtn("Animal")));
-    assert!(is_subtype(&class("Dog"), &iface("Animal"), &ctx));
+    assert!(ctx.is_subtype(&class("Dog"), &iface("Animal")));
 
-    assert!(!is_subtype(
-        &Ty::list(class("Dog")),
-        &Ty::list(iface("Animal")),
-        &ctx,
-    ));
-    assert!(!is_subtype(
+    assert!(!ctx.is_subtype(&Ty::list(class("Dog")), &Ty::list(iface("Animal"))));
+    assert!(!ctx.is_subtype(
         &map_ty(Ty::string(), class("Dog")),
-        &map_ty(Ty::string(), iface("Animal")),
-        &ctx,
+        &map_ty(Ty::string(), iface("Animal"))
     ));
-    assert!(!is_subtype(
+    assert!(!ctx.is_subtype(
         &class1("Box", class("Dog")),
-        &class1("Box", iface("Animal")),
-        &ctx,
+        &class1("Box", iface("Animal"))
     ));
-    assert!(is_subtype(
-        &Ty::list(class("Dog")),
-        &Ty::list(class("Dog")),
-        &ctx,
-    ));
+    assert!(ctx.is_subtype(&Ty::list(class("Dog")), &Ty::list(class("Dog"))));
 }
 
 #[test]
 fn disjoint_containers_are_invariant() {
     let ctx = Ctx::default();
-    assert!(definitely_disjoint(&Ty::list(Ty::int()), &Ty::int(), &ctx));
-    assert!(definitely_disjoint(
-        &Ty::list(Ty::int()),
+    assert!(ctx.definitely_disjoint(&Ty::list(Ty::int()), &Ty::int()));
+    assert!(ctx.definitely_disjoint(&Ty::list(Ty::int()), &map_ty(Ty::string(), Ty::int())));
+    assert!(ctx.definitely_disjoint(&Ty::list(Ty::int()), &class("Dog")));
+    assert!(ctx.definitely_disjoint(&Ty::list(Ty::int()), &Ty::list(Ty::string())));
+    assert!(ctx.definitely_disjoint(
         &map_ty(Ty::string(), Ty::int()),
-        &ctx
+        &map_ty(Ty::string(), Ty::bool())
     ));
-    assert!(definitely_disjoint(
-        &Ty::list(Ty::int()),
-        &class("Dog"),
-        &ctx
-    ));
-    assert!(definitely_disjoint(
-        &Ty::list(Ty::int()),
-        &Ty::list(Ty::string()),
-        &ctx
-    ));
-    assert!(definitely_disjoint(
-        &map_ty(Ty::string(), Ty::int()),
-        &map_ty(Ty::string(), Ty::bool()),
-        &ctx
-    ));
-    assert!(!definitely_disjoint(
-        &Ty::list(Ty::int()),
-        &Ty::list(Ty::int()),
-        &ctx
-    ));
+    assert!(!ctx.definitely_disjoint(&Ty::list(Ty::int()), &Ty::list(Ty::int())));
     let list_unknown = Ty::list(Ty::Unknown);
-    assert!(definitely_disjoint(
-        &list_unknown,
-        &Ty::list(Ty::int()),
-        &ctx
-    ));
-    assert!(!definitely_disjoint(
-        &Ty::list(typevar(0, "T")),
-        &Ty::list(Ty::int()),
-        &ctx
-    ));
+    assert!(ctx.definitely_disjoint(&list_unknown, &Ty::list(Ty::int())));
+    assert!(!ctx.definitely_disjoint(&Ty::list(typevar(0, "T")), &Ty::list(Ty::int())));
 }
 
 #[test]
 fn disjoint_distinct_classes_and_enums() {
     let ctx = Ctx::default();
-    assert!(definitely_disjoint(&class("Dog"), &class("Cat"), &ctx));
-    assert!(!definitely_disjoint(&class("Dog"), &class("Dog"), &ctx));
-    assert!(definitely_disjoint(&class("Dog"), &Ty::int(), &ctx));
-    assert!(definitely_disjoint(&enum_ty("Foo"), &enum_ty("Bar"), &ctx));
-    assert!(!definitely_disjoint(&enum_ty("Foo"), &enum_ty("Foo"), &ctx));
+    assert!(ctx.definitely_disjoint(&class("Dog"), &class("Cat")));
+    assert!(!ctx.definitely_disjoint(&class("Dog"), &class("Dog")));
+    assert!(ctx.definitely_disjoint(&class("Dog"), &Ty::int()));
+    assert!(ctx.definitely_disjoint(&enum_ty("Foo"), &enum_ty("Bar")));
+    assert!(!ctx.definitely_disjoint(&enum_ty("Foo"), &enum_ty("Foo")));
 }
 
 #[test]
 fn same_enum_variants_are_not_disjoint() {
     let ctx = Ctx::default();
-    assert!(!definitely_disjoint(
-        &variant("Foo", "A"),
-        &variant("Foo", "B"),
-        &ctx
-    ));
-    assert!(!definitely_disjoint(
-        &variant("Foo", "A"),
-        &enum_ty("Foo"),
-        &ctx
-    ));
-    assert!(definitely_disjoint(
-        &variant("Foo", "A"),
-        &variant("Bar", "X"),
-        &ctx
-    ));
+    assert!(!ctx.definitely_disjoint(&variant("Foo", "A"), &variant("Foo", "B")));
+    assert!(!ctx.definitely_disjoint(&variant("Foo", "A"), &enum_ty("Foo")));
+    assert!(ctx.definitely_disjoint(&variant("Foo", "A"), &variant("Bar", "X")));
 }
 
 #[test]
 fn non_ground_types_are_never_disjoint() {
     let ctx = Ctx::default();
     let unknown = Ty::Unknown;
-    assert!(!definitely_disjoint(&Ty::int(), &unknown, &ctx));
-    assert!(!definitely_disjoint(&Ty::int(), &typevar(0, "T"), &ctx));
-    assert!(!definitely_disjoint(&Ty::int(), &iface("Animal"), &ctx));
-    assert!(!definitely_disjoint(&class("Dog"), &iface("Animal"), &ctx));
+    assert!(!ctx.definitely_disjoint(&Ty::int(), &unknown));
+    assert!(!ctx.definitely_disjoint(&Ty::int(), &typevar(0, "T")));
+    assert!(!ctx.definitely_disjoint(&Ty::int(), &iface("Animal")));
+    assert!(!ctx.definitely_disjoint(&class("Dog"), &iface("Animal")));
 }
 
 #[test]
 fn disjoint_unions_require_all_cross_pairs() {
     let ctx = Ctx::default();
     let int_or_string = union(vec![Ty::int(), Ty::string()]);
-    assert!(definitely_disjoint(&int_or_string, &Ty::bool(), &ctx));
-    assert!(!definitely_disjoint(&int_or_string, &Ty::int(), &ctx));
-    assert!(definitely_disjoint(
-        &int_or_string,
-        &union(vec![Ty::bool(), bigint()]),
-        &ctx
-    ));
-    assert!(!definitely_disjoint(
-        &int_or_string,
-        &union(vec![Ty::string(), Ty::bool()]),
-        &ctx
-    ));
+    assert!(ctx.definitely_disjoint(&int_or_string, &Ty::bool()));
+    assert!(!ctx.definitely_disjoint(&int_or_string, &Ty::int()));
+    assert!(ctx.definitely_disjoint(&int_or_string, &union(vec![Ty::bool(), bigint()])));
+    assert!(!ctx.definitely_disjoint(&int_or_string, &union(vec![Ty::string(), Ty::bool()])));
 }
 
 #[test]
 fn disjoint_null() {
     let ctx = Ctx::default();
     let null = Ty::Null;
-    assert!(definitely_disjoint(&null, &Ty::int(), &ctx));
-    assert!(!definitely_disjoint(&null, &null, &ctx));
+    assert!(ctx.definitely_disjoint(&null, &Ty::int()));
+    assert!(!ctx.definitely_disjoint(&null, &null));
 }
 
 fn lit_str(s: &str) -> Ty {
@@ -1120,30 +924,22 @@ fn lit_float(s: &str) -> Ty {
 fn equal_same_primitive_literals_and_null() {
     let ctx = Ctx::default();
     let null = Ty::Null;
-    assert!(definitely_equal(&lit_int(1), &lit_int(1), &ctx));
-    assert!(definitely_equal(&lit_str("a"), &lit_str("a"), &ctx));
-    assert!(definitely_equal(&lit_bool(true), &lit_bool(true), &ctx));
-    assert!(definitely_equal(&null, &null, &ctx));
-    assert!(!definitely_equal(&lit_int(1), &lit_int(2), &ctx));
-    assert!(!definitely_equal(&lit_bool(true), &lit_bool(false), &ctx));
+    assert!(ctx.definitely_equal(&lit_int(1), &lit_int(1)));
+    assert!(ctx.definitely_equal(&lit_str("a"), &lit_str("a")));
+    assert!(ctx.definitely_equal(&lit_bool(true), &lit_bool(true)));
+    assert!(ctx.definitely_equal(&null, &null));
+    assert!(!ctx.definitely_equal(&lit_int(1), &lit_int(2)));
+    assert!(!ctx.definitely_equal(&lit_bool(true), &lit_bool(false)));
 }
 
 #[test]
 fn equal_requires_singleton_with_unoverridable_eq() {
     let ctx = Ctx::default();
-    assert!(!definitely_equal(&Ty::int(), &Ty::int(), &ctx));
-    assert!(!definitely_equal(&lit_int(1), &Ty::int(), &ctx));
-    assert!(!definitely_equal(
-        &lit_float("1.5"),
-        &lit_float("1.5"),
-        &ctx
-    ));
-    assert!(!definitely_equal(
-        &variant("Foo", "A"),
-        &variant("Foo", "A"),
-        &ctx
-    ));
-    assert!(!definitely_equal(&class("Dog"), &class("Dog"), &ctx));
+    assert!(!ctx.definitely_equal(&Ty::int(), &Ty::int()));
+    assert!(!ctx.definitely_equal(&lit_int(1), &Ty::int()));
+    assert!(!ctx.definitely_equal(&lit_float("1.5"), &lit_float("1.5")));
+    assert!(!ctx.definitely_equal(&variant("Foo", "A"), &variant("Foo", "A")));
+    assert!(!ctx.definitely_equal(&class("Dog"), &class("Dog")));
 }
 
 fn any_class() -> Ty {
@@ -1158,17 +954,16 @@ fn any_class() -> Ty {
 fn any_class_membership_is_derived_for_classes_only() {
     let ctx = Ctx::default();
     let target = any_class();
-    assert!(is_subtype(&class("Record"), &target, &ctx));
-    assert!(!is_subtype(&Ty::int(), &target, &ctx));
-    assert!(!is_subtype(&Ty::string(), &target, &ctx));
-    assert!(!is_subtype(&Ty::List(Box::new(Ty::int())), &target, &ctx));
-    assert!(!is_subtype(
+    assert!(ctx.is_subtype(&class("Record"), &target));
+    assert!(!ctx.is_subtype(&Ty::int(), &target));
+    assert!(!ctx.is_subtype(&Ty::string(), &target));
+    assert!(!ctx.is_subtype(&Ty::List(Box::new(Ty::int())), &target));
+    assert!(!ctx.is_subtype(
         &Ty::Map {
             key: Box::new(Ty::string()),
             value: Box::new(Ty::int()),
         },
-        &target,
-        &ctx
+        &target
     ));
 }
 
@@ -1181,10 +976,7 @@ fn any_class_admits_every_reflection_kind_view() {
             kind.class_decl(crate::test_roots::root("reflect")),
             Box::new([]),
         );
-        assert!(
-            is_subtype(&view, &target, &ctx),
-            "AnyClass rejected {kind:?}"
-        );
+        assert!(ctx.is_subtype(&view, &target), "AnyClass rejected {kind:?}");
     }
 }
 
@@ -1209,23 +1001,11 @@ fn every_function_implements_bare_any_function() {
     let ctx = Ctx::default();
     let never = Ty::Never;
     let filled = any_function(vec![("Returns", Ty::unknown()), ("Throws", Ty::unknown())]);
-    assert!(is_subtype(
-        &simple_fn(Ty::string(), never.clone()),
-        &filled,
-        &ctx
-    ));
-    assert!(is_subtype(
-        &simple_fn(class("Doc"), class("HttpError")),
-        &filled,
-        &ctx
-    ));
-    assert!(is_subtype(
-        &simple_fn(Ty::string(), never),
-        &any_function(vec![]),
-        &ctx
-    ));
-    assert!(!is_subtype(&Ty::int(), &filled, &ctx));
-    assert!(!is_subtype(&class("Doc"), &filled, &ctx));
+    assert!(ctx.is_subtype(&simple_fn(Ty::string(), never.clone()), &filled));
+    assert!(ctx.is_subtype(&simple_fn(class("Doc"), class("HttpError")), &filled));
+    assert!(ctx.is_subtype(&simple_fn(Ty::string(), never), &any_function(vec![])));
+    assert!(!ctx.is_subtype(&Ty::int(), &filled));
+    assert!(!ctx.is_subtype(&class("Doc"), &filled));
 }
 
 #[test]
@@ -1236,31 +1016,15 @@ fn any_function_pins_check_the_functions_channels_covariantly() {
         ("Returns", union(vec![Ty::int(), Ty::string()])),
         ("Throws", Ty::unknown()),
     ]);
-    assert!(is_subtype(
-        &simple_fn(Ty::int(), never.clone()),
-        &ret_pin,
-        &ctx
-    ));
-    assert!(!is_subtype(
-        &simple_fn(Ty::bool(), never.clone()),
-        &ret_pin,
-        &ctx
-    ));
+    assert!(ctx.is_subtype(&simple_fn(Ty::int(), never.clone()), &ret_pin));
+    assert!(!ctx.is_subtype(&simple_fn(Ty::bool(), never.clone()), &ret_pin));
     let throws_pin = any_function(vec![
         ("Returns", Ty::unknown()),
         ("Throws", class("ToolError")),
     ]);
-    assert!(is_subtype(&simple_fn(Ty::int(), never), &throws_pin, &ctx));
-    assert!(is_subtype(
-        &simple_fn(Ty::int(), class("ToolError")),
-        &throws_pin,
-        &ctx
-    ));
-    assert!(!is_subtype(
-        &simple_fn(Ty::int(), class("IoError")),
-        &throws_pin,
-        &ctx
-    ));
+    assert!(ctx.is_subtype(&simple_fn(Ty::int(), never), &throws_pin));
+    assert!(ctx.is_subtype(&simple_fn(Ty::int(), class("ToolError")), &throws_pin));
+    assert!(!ctx.is_subtype(&simple_fn(Ty::int(), class("IoError")), &throws_pin));
 }
 
 #[test]
@@ -1272,17 +1036,17 @@ fn any_function_existentials_are_covariant_in_their_pins() {
         ("Throws", class("ToolError")),
     ]);
     let bare = any_function(vec![("Returns", Ty::unknown()), ("Throws", Ty::unknown())]);
-    assert!(is_subtype(&narrow, &wide, &ctx));
-    assert!(is_subtype(&narrow, &bare, &ctx));
-    assert!(is_subtype(&wide, &bare, &ctx));
-    assert!(!is_subtype(&wide, &narrow, &ctx));
-    assert!(!is_subtype(&bare, &narrow, &ctx));
+    assert!(ctx.is_subtype(&narrow, &wide));
+    assert!(ctx.is_subtype(&narrow, &bare));
+    assert!(ctx.is_subtype(&wide, &bare));
+    assert!(!ctx.is_subtype(&wide, &narrow));
+    assert!(!ctx.is_subtype(&bare, &narrow));
     let other = Ty::Interface(
         qtn("Callable"),
         Box::new([]),
         Box::new([(Name::new("Returns"), Ty::int())]),
     );
-    assert!(!is_subtype(&other, &any_function(vec![]), &ctx));
+    assert!(!ctx.is_subtype(&other, &any_function(vec![])));
 }
 
 fn json_alias(ctx: &mut Ctx, name: &str) {
@@ -1697,9 +1461,9 @@ fn self_referential_bound_subtyping_terminates() {
     ctx.var_bounds
         .insert(ParamTy::new(0, Name::new("T")), vec![bound.clone()]);
 
-    assert!(is_subtype(&Ty::type_var("T"), &bound, &ctx));
-    assert!(!is_subtype(&Ty::type_var("T"), &Ty::int(), &ctx));
-    let _ = normalize(&bound, &ctx);
+    assert!(ctx.is_subtype(&Ty::type_var("T"), &bound));
+    assert!(!ctx.is_subtype(&Ty::type_var("T"), &Ty::int()));
+    let _ = ctx.normalize(&bound);
 }
 
 #[test]
@@ -1710,9 +1474,9 @@ fn nested_union_member_recursion_renders_totally() {
         union(vec![Ty::string(), list(union(vec![alias("A"), Ty::int()]))]),
     );
     let n = ctx.normalize(&alias("A"));
-    assert!(equivalent(&alias("A"), &n, &ctx));
+    assert!(ctx.equivalent(&alias("A"), &n));
     assert_eq!(ctx.normalize(&n), n, "idempotent");
-    assert!(!equivalent(&alias("A"), &Ty::int(), &ctx));
+    assert!(!ctx.equivalent(&alias("A"), &Ty::int()));
 }
 
 #[test]
@@ -1721,7 +1485,7 @@ fn unguarded_mu_member_is_not_vacuously_absorbing() {
     ctx.aliases
         .insert(qtn("A"), union(vec![alias("A"), list(alias("A"))]));
     assert!(
-        !equivalent(&union(vec![Ty::string(), alias("A")]), &alias("A"), &ctx),
+        !ctx.equivalent(&union(vec![Ty::string(), alias("A")]), &alias("A")),
         "string was unsoundly absorbed into the non-contractive mu"
     );
 }
@@ -1747,7 +1511,7 @@ fn projection_qualifier_on_cycle_terminates() {
         ]),
     );
     let n = ctx.normalize(&alias("A"));
-    assert!(equivalent(&alias("A"), &n, &ctx));
+    assert!(ctx.equivalent(&alias("A"), &n));
 }
 
 #[test]
@@ -1761,9 +1525,9 @@ fn map_value_union_recursion_renders_totally() {
         ]),
     );
     let n = ctx.normalize(&alias("J"));
-    assert!(equivalent(&alias("J"), &n, &ctx));
+    assert!(ctx.equivalent(&alias("J"), &n));
     assert_eq!(ctx.normalize(&n), n, "idempotent");
-    assert!(!equivalent(&alias("J"), &Ty::int(), &ctx));
+    assert!(!ctx.equivalent(&alias("J"), &Ty::int()));
 }
 
 #[test]
@@ -1772,20 +1536,16 @@ fn unguarded_mu_member_does_not_absorb_siblings() {
     ctx.aliases
         .insert(qtn("A"), union(vec![alias("A"), list(alias("A"))]));
     let u = union(vec![Ty::string(), alias("A")]);
-    assert!(is_subtype(&Ty::string(), &u, &ctx));
-    assert!(!equivalent(&u, &alias("A"), &ctx));
-    assert!(equivalent(
-        &u,
-        &union(vec![Ty::string(), list(alias("A"))]),
-        &ctx
-    ));
+    assert!(ctx.is_subtype(&Ty::string(), &u));
+    assert!(!ctx.equivalent(&u, &alias("A")));
+    assert!(ctx.equivalent(&u, &union(vec![Ty::string(), list(alias("A"))])));
 }
 
 #[test]
 fn overlapping_recursive_types_are_not_disjoint() {
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
-    assert!(is_subtype(&list(alias("A")), &alias("A"), &ctx));
+    assert!(ctx.is_subtype(&list(alias("A")), &alias("A")));
     assert!(!ctx.definitely_disjoint(&alias("A"), &list(alias("A"))));
     let d = union(vec![Ty::bool(), list(alias("A"))]);
     assert!(!ctx.definitely_disjoint(&alias("A"), &d));
@@ -1817,9 +1577,9 @@ fn union_nested_recursion_renders_via_subset_cover() {
         union(vec![Ty::int(), list(union(vec![alias("A"), null()]))]),
     );
     let a = alias("A");
-    assert!(equivalent(&a, &a, &ctx));
+    assert!(ctx.equivalent(&a, &a));
     let rendered = ctx.normalize(&a);
-    assert!(equivalent(&a, &rendered, &ctx));
+    assert!(ctx.equivalent(&a, &rendered));
     assert_eq!(ctx.normalize(&rendered), rendered, "idempotent");
 }
 
@@ -1829,16 +1589,15 @@ fn single_variant_enum_union_is_idempotent() {
     ctx.enums.insert(qtn("E"), vec![Name::new("A")]);
     let v = variant("E", "A");
     let vv = union(vec![v.clone(), v.clone()]);
-    assert!(equivalent(&vv, &v, &ctx));
-    assert!(is_subtype(&vv, &v, &ctx));
-    assert!(is_subtype(&v, &vv, &ctx));
-    assert!(equivalent(&v, &enum_ty("E"), &ctx));
+    assert!(ctx.equivalent(&vv, &v));
+    assert!(ctx.is_subtype(&vv, &v));
+    assert!(ctx.is_subtype(&v, &vv));
+    assert!(ctx.equivalent(&v, &enum_ty("E")));
     ctx.enums
         .insert(qtn("F"), vec![Name::new("X"), Name::new("Y")]);
-    assert!(equivalent(
+    assert!(ctx.equivalent(
         &union(vec![variant("F", "X"), variant("F", "Y")]),
-        &enum_ty("F"),
-        &ctx
+        &enum_ty("F")
     ));
 }
 
@@ -1923,14 +1682,14 @@ mod branded_head {
         };
         let alias = Ty::TypeAlias(ctx.tree);
 
-        assert!(equivalent(&alias, &alias, &ctx));
-        assert!(is_subtype(&Ty::Int, &alias, &ctx));
-        assert!(!equivalent(&alias, &Ty::Int, &ctx));
+        assert!(ctx.equivalent(&alias, &alias));
+        assert!(ctx.is_subtype(&Ty::Int, &alias));
+        assert!(!ctx.equivalent(&alias, &Ty::Int));
         let unfolded = Ty::Union(Box::new([
             Ty::Int,
             Ty::Class(ctx.boxed, Box::new([alias.clone()])),
         ]));
-        assert!(equivalent(&alias, &unfolded, &ctx));
+        assert!(ctx.equivalent(&alias, &unfolded));
     }
 }
 
@@ -1940,23 +1699,15 @@ fn tuples_are_invariant_elementwise() {
     let tuple = |elements: Vec<Ty>| Ty::Tuple(elements.into());
     let narrow = tuple(vec![Ty::int(), Ty::string()]);
     let wide = tuple(vec![Ty::optional(Ty::int()), Ty::string()]);
-    assert!(!is_subtype(&narrow, &wide, &ctx));
-    assert!(!is_subtype(&wide, &narrow, &ctx));
+    assert!(!ctx.is_subtype(&narrow, &wide));
+    assert!(!ctx.is_subtype(&wide, &narrow));
     let literal = tuple(vec![lit_int(1), Ty::string()]);
-    assert!(!is_subtype(&literal, &narrow, &ctx));
+    assert!(!ctx.is_subtype(&literal, &narrow));
     let spelled = tuple(vec![union(vec![lit_int(5), Ty::int()]), Ty::string()]);
-    assert!(equivalent(&spelled, &narrow, &ctx));
-    assert!(is_subtype(&spelled, &narrow, &ctx));
-    assert!(is_subtype(
-        &narrow,
-        &union(vec![narrow.clone(), Ty::int()]),
-        &ctx
-    ));
-    assert!(!is_subtype(
-        &narrow,
-        &union(vec![wide.clone(), Ty::int()]),
-        &ctx
-    ));
+    assert!(ctx.equivalent(&spelled, &narrow));
+    assert!(ctx.is_subtype(&spelled, &narrow));
+    assert!(ctx.is_subtype(&narrow, &union(vec![narrow.clone(), Ty::int()])));
+    assert!(!ctx.is_subtype(&narrow, &union(vec![wide.clone(), Ty::int()])));
 }
 
 #[test]
@@ -1966,18 +1717,14 @@ fn distinct_tuple_arms_do_not_absorb() {
     let narrow = tuple(vec![Ty::int()]);
     let wide = tuple(vec![Ty::optional(Ty::int())]);
     let both = union(vec![narrow.clone(), wide.clone()]);
-    match normalize(&both, &ctx) {
+    match ctx.normalize(&both) {
         Ty::Union(members) => assert_eq!(members.len(), 2, "{members:?}"),
         other => panic!("`(int,) | (int?,)` collapsed to {other:?}"),
     }
-    assert!(!equivalent(&both, &wide, &ctx));
-    assert!(!equivalent(&both, &narrow, &ctx));
+    assert!(!ctx.equivalent(&both, &wide));
+    assert!(!ctx.equivalent(&both, &narrow));
     let spelled = tuple(vec![union(vec![lit_int(5), Ty::int()])]);
-    assert!(equivalent(
-        &union(vec![narrow.clone(), spelled]),
-        &narrow,
-        &ctx
-    ));
+    assert!(ctx.equivalent(&union(vec![narrow.clone(), spelled]), &narrow));
 }
 
 #[test]
@@ -1989,13 +1736,12 @@ fn products_of_unions_and_unions_of_products_are_unrelated() {
         tuple(vec![Ty::int(), Ty::bool()]),
         tuple(vec![Ty::string(), Ty::bool()]),
     ]);
-    assert!(!is_subtype(&product, &distributed, &ctx));
-    assert!(!is_subtype(&distributed, &product, &ctx));
-    assert!(!equivalent(&product, &distributed, &ctx));
-    assert!(!is_subtype(
+    assert!(!ctx.is_subtype(&product, &distributed));
+    assert!(!ctx.is_subtype(&distributed, &product));
+    assert!(!ctx.equivalent(&product, &distributed));
+    assert!(!ctx.is_subtype(
         &class1("Box", product.clone()),
-        &class1("Box", distributed.clone()),
-        &ctx
+        &class1("Box", distributed.clone())
     ));
     let correlated = union(vec![
         tuple(vec![Ty::int(), Ty::string()]),
@@ -2005,8 +1751,8 @@ fn products_of_unions_and_unions_of_products_are_unrelated() {
         union(vec![Ty::int(), Ty::string()]),
         union(vec![Ty::int(), Ty::string()]),
     ]);
-    assert!(!is_subtype(&correlated, &joined, &ctx));
-    assert!(!is_subtype(&joined, &correlated, &ctx));
+    assert!(!ctx.is_subtype(&correlated, &joined));
+    assert!(!ctx.is_subtype(&joined, &correlated));
     let nested = tuple(vec![
         tuple(vec![union(vec![Ty::int(), Ty::string()])]),
         Ty::bool(),
@@ -2015,9 +1761,9 @@ fn products_of_unions_and_unions_of_products_are_unrelated() {
         tuple(vec![tuple(vec![Ty::int()]), Ty::bool()]),
         tuple(vec![tuple(vec![Ty::string()]), Ty::bool()]),
     ]);
-    assert!(!is_subtype(&nested, &nested_distributed, &ctx));
-    assert!(!is_subtype(&nested_distributed, &nested, &ctx));
-    assert!(!is_subtype(&Ty::int(), &tuple(vec![Ty::int()]), &ctx));
+    assert!(!ctx.is_subtype(&nested, &nested_distributed));
+    assert!(!ctx.is_subtype(&nested_distributed, &nested));
+    assert!(!ctx.is_subtype(&Ty::int(), &tuple(vec![Ty::int()])));
 }
 
 // ── the order a context writes heads in ─────────────────────────────────────

@@ -1193,7 +1193,7 @@ pub unsafe extern "C" fn baml_rt_satisfies_bound(
         return 0;
     };
     let ctx = RuntimeTypeContext::from_worker(w);
-    if !baml_type::normalize::normalize(ty.as_ty(), &ctx).is_concrete() {
+    if !baml_type::normalize::TypeContext::normalize(&ctx, ty.as_ty()).is_concrete() {
         return 0;
     }
     u8::from(ctx.type_implements(&ty, iface_head, &iface_args, &iface_assoc))

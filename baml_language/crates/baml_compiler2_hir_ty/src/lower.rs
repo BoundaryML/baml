@@ -2372,7 +2372,7 @@ pub(crate) fn bound_binding_violations(
         if baml_type_runtime::contains_typevar(value) || baml_type::contains_error(value) {
             continue;
         }
-        let normalized = baml_type::normalize::normalize(value, &facts);
+        let normalized = facts.normalize(value);
         for bound in facts.associated_type_bound(&head, name.clone()) {
             let broken = bound.generics.iter().any(baml_type::contains_error)
                 || bound
@@ -2821,7 +2821,7 @@ fn check_associated_default<'db>(
     }
     let root = interface.file(db).source_root(db);
     let facts = crate::facts::Facts::with_bounds(db, root, check.ctx.bounds.clone());
-    let normalized = baml_type::normalize::normalize(&default, &facts);
+    let normalized = facts.normalize(&default);
     let head = interface_at_own_params(db, interface);
     for bound in facts.associated_type_bound(&head, assoc.name.clone()) {
         if !crate::interfaces::normalized_arg_implements_bound(&facts, &normalized, &bound) {

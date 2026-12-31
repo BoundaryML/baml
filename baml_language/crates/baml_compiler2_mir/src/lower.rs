@@ -9805,7 +9805,7 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     fn resolve_ty_projections(&self, ty: &Tir2Ty) -> Tir2Ty {
-        baml_type::normalize::normalize(ty, self.hir_facts())
+        self.hir_facts().normalize(ty)
     }
 
     fn hir_facts(&self) -> &baml_compiler2_hir_ty::facts::Facts<'db> {
@@ -12922,7 +12922,7 @@ pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) ->
     let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
     let root = file_package(db, binding.file(db)).root;
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
-    let normalized = baml_type::normalize::normalize(&value, &facts);
+    let normalized = facts.normalize(&value);
     Some(RuntimeLowering::of(db, root).convert(&erase_slotless_effect_params(&normalized)))
 }
 

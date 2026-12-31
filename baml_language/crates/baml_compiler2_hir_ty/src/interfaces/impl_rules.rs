@@ -616,7 +616,7 @@ pub fn validate_impl_signatures<'db>(
                 continue;
             };
             let expected = substitute_ty(&declared, &realization);
-            if !baml_type::normalize::equivalent(&expected, got, &ctx) {
+            if !ctx.equivalent(&expected, got) {
                 diags.push((
                     TirTypeError::InterfaceFieldTypeMismatch {
                         interface: interface.clone(),
@@ -774,7 +774,7 @@ fn override_violations<'db>(
     let mut errors = Vec::new();
     let expected = substitute_ty(&callable_ty(db, declared), &realization);
     let got = with_callback_effects_of(&callable_ty(db, provided), &expected);
-    if !same_arity || !baml_type::normalize::is_subtype(&got, &expected, ctx) {
+    if !same_arity || !ctx.is_subtype(&got, &expected) {
         errors.push(TirTypeError::InterfaceMethodSignatureMismatch {
             interface: interface.clone(),
             method: name.clone(),
@@ -864,7 +864,7 @@ fn missing_required_interfaces(
         .into_iter()
         .filter_map(|required| {
             // Reduces a `Self.member` the clause pins an associated type to.
-            let required = baml_type::normalize::normalize(&required.to_ty(), ctx);
+            let required = ctx.normalize(&required.to_ty());
             // An ill-formed clause is reported where the interface is declared.
             if baml_type::contains_error(&required) {
                 return None;
@@ -905,7 +905,7 @@ fn associated_binding_violations(
         let Some((_, binding_ty)) = pins.iter().find(|(n, _)| *n == binding.name) else {
             continue;
         };
-        let normalized = baml_type::normalize::normalize(binding_ty, ctx);
+        let normalized = ctx.normalize(binding_ty);
         for bound in ctx.associated_type_bound(&target_iface, binding.name.clone()) {
             if !normalized_arg_implements_bound(ctx, &normalized, &bound) {
                 diags.push((
