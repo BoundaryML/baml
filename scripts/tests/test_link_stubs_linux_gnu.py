@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import platform
 import re
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -68,6 +70,13 @@ class PlaceImports(unittest.TestCase):
     def test_archives_built_against_a_recent_glibc_are_refused(self):
         with self.assertRaisesRegex(SystemExit, "__isoc23_strtol.*GLIBC_2.38, newer than the supported GLIBC_2.17"):
             place(X86, strong=["__isoc23_strtol"])
+
+    def test_a_local_build_can_raise_the_floor(self):
+        with mock.patch.dict(os.environ, {linux_gnu.FLOOR_ENV: "2.39"}):
+            placed = place(X86, strong=["__isoc23_strtol", "malloc"])["libc.so.6"]
+        self.assertEqual((placed["__isoc23_strtol"], placed["malloc"]), ((2, 38), (2, 2, 5)))
+        with mock.patch.dict(os.environ, {linux_gnu.FLOOR_ENV: "2.5"}):
+            self.assertIn("statx", place(ARM, strong=["statx"])["libc.so.6"])
 
     def test_environ_brings_its_aliases(self):
         libc = place(X86, strong=["environ"])["libc.so.6"]
