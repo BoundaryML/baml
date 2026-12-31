@@ -2,18 +2,19 @@
 
 use std::{
     collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
-    str::FromStr,
 };
 
 use anyhow::{Context, Result, anyhow};
 use baml_db::{
     FileId, Span,
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
+    manifest::BamlToml,
 };
 use baml_sdkgen_types::{
     ClientMode, ClientModeSupport, GeneratedOutputFile, Generator, NamingConvention, NamingSupport,
-    OutputType, SkipWarning, write_generated_output,
+    OutputType, SkipWarning, SymbolPool, write_generated_output,
 };
 use clap::{
     Args, Subcommand,
@@ -206,13 +207,14 @@ struct LanguageBridgeDef {
     max_typed_union_arity: usize,
 }
 
-struct LanguageBridgeBuild<'a> {
-    package: baml_db::SourceRoot,
-    pkg_name: &'a str,
-    from: &'a Path,
-    source_files: &'a [baml_db::SourceFile],
-    generators: &'a [LanguageBridgeDef],
-    in_use: &'a [PathBuf],
+/// What the generator of a language made.
+struct Sdk {
+    /// What it calls itself in warnings.
+    title: &'static str,
+    files: Vec<GeneratedOutputFile>,
+    skipped: Vec<SkipWarning>,
+    /// Names that are not spelled as in BAML, each as a message.
+    renames: Vec<String>,
 }
 
 impl Command for BridgeArgs {
@@ -245,31 +247,10 @@ impl AddBridgeArgs {
 
         let output_type = self.language;
         let mut generator = Generator::from(output_type);
-        if let Some(mode) = self.client_mode {
-            if !output_type.client_mode_support().supports(mode) {
-                crate::usage_bail!(
-                    "`--client-mode` is not supported for `{output_type}` (no async/sync split)"
-                );
-            }
-            generator.client_mode = Some(mode);
-        }
+        generator.client_mode = client_mode(output_type, self.client_mode)?;
+        generator.sdk_import_path = sdk_import_path(output_type, self.sdk_import_path.as_deref())?;
         if let Some(dest) = &self.destination {
-            generator.output_dir = Some(path_to_toml_string(dest));
-        }
-        match (output_type, self.sdk_import_path.as_deref()) {
-            (OutputType::Go, Some(import_path)) if is_valid_go_import_path(import_path) => {
-                generator.sdk_import_path = Some(import_path.to_string());
-            }
-            (OutputType::Go, Some(import_path)) => {
-                crate::usage_bail!("invalid Go SDK import path `{import_path}`");
-            }
-            (OutputType::Go, None) => {
-                crate::usage_bail!("the Go bridge requires `--sdk-import-path <MODULE>/baml_sdk`");
-            }
-            (_, Some(_)) => {
-                crate::usage_bail!("`--sdk-import-path` is only valid for the Go bridge");
-            }
-            (_, None) => {}
+            generator.output_dir = Some(dest.to_string_lossy().into_owned());
         }
 
         if generator.output_dir.is_none() {
@@ -280,8 +261,7 @@ impl AddBridgeArgs {
             };
             let default = package.root.join(&client);
             if is_taken(&default) {
-                let first =
-                    next_free_bridge_name(&baml_db::manifest::parse(content)?, "client", None)?;
+                let first = free_bridge_name(&package.manifest);
                 let folder = std::iter::once(first)
                     .chain((2..).map(|index| format!("client{index}")))
                     .find(|folder| !is_taken(&package.root.join(folder).join(&client)))
@@ -304,10 +284,6 @@ impl AddBridgeArgs {
         Reporter::new().finish("Added", format!("bridge.{name} to {}", toml_path.display()));
         Ok(Outcome::ok(()))
     }
-}
-
-fn path_to_toml_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }
 
 fn validate_bridge_name(name: &str) -> Result<()> {
@@ -374,24 +350,35 @@ fn ensure_bridge_table(document: &mut DocumentMut) -> Result<&mut Table> {
         .context("`bridge` must be a TOML table")
 }
 
-fn next_free_bridge_name(
-    manifest: &baml_db::manifest::BamlToml,
-    prefix: &str,
-    explicit: Option<&str>,
-) -> Result<String> {
-    if let Some(name) = explicit {
-        if manifest.bridge.contains_key(name) {
-            anyhow::bail!("[bridge.{name}] already exists in baml.toml");
-        }
-        return Ok(name.to_string());
-    }
-    if !manifest.bridge.contains_key(prefix) && prefix != "client" {
-        return Ok(prefix.to_string());
-    }
-    Ok((1..)
-        .map(|index| format!("{prefix}{index}"))
+fn free_bridge_name(manifest: &BamlToml) -> String {
+    (1..)
+        .map(|index| format!("client{index}"))
         .find(|name| !manifest.bridge.contains_key(name))
-        .expect("bridge index space is unbounded"))
+        .expect("bridge index space is unbounded")
+}
+
+/// `--client-mode`, or the mode that `language` has without it.
+fn client_mode(language: OutputType, given: Option<ClientMode>) -> Result<Option<ClientMode>> {
+    match given {
+        Some(mode) if !language.client_mode_support().supports(mode) => crate::usage_bail!(
+            "`--client-mode` is not supported for `{language}` (no async/sync split)"
+        ),
+        Some(mode) => Ok(Some(mode)),
+        None => Ok(Generator::from(language).client_mode),
+    }
+}
+
+/// `--sdk-import-path`, which Go needs and no other language has.
+fn sdk_import_path(language: OutputType, given: Option<&str>) -> Result<Option<String>> {
+    match (language, given) {
+        (OutputType::Go, Some(path)) if is_valid_go_import_path(path) => Ok(Some(path.to_string())),
+        (OutputType::Go, Some(path)) => crate::usage_bail!("invalid Go SDK import path `{path}`"),
+        (OutputType::Go, None) => {
+            crate::usage_bail!("the Go bridge requires `--sdk-import-path <MODULE>/baml_sdk`")
+        }
+        (_, Some(_)) => crate::usage_bail!("`--sdk-import-path` is only valid for the Go bridge"),
+        (_, None) => Ok(None),
+    }
 }
 
 fn add_language_bridge_to_manifest(
@@ -400,7 +387,13 @@ fn add_language_bridge_to_manifest(
     explicit_name: Option<&str>,
 ) -> Result<(String, String)> {
     let manifest = baml_db::manifest::parse(content).context("invalid baml.toml")?;
-    let name = next_free_bridge_name(&manifest, "client", explicit_name)?;
+    let name = match explicit_name {
+        Some(name) if manifest.bridge.contains_key(name) => {
+            anyhow::bail!("[bridge.{name}] already exists in baml.toml")
+        }
+        Some(name) => name.to_string(),
+        None => free_bridge_name(&manifest),
+    };
 
     let mut document = content
         .parse::<DocumentMut>()
@@ -443,7 +436,7 @@ impl BridgeBuildArgs {
         let root = package.root.canonicalize().with_context(|| {
             format!("failed to resolve project root {}", package.root.display())
         })?;
-        let (bridges, diagnostics) = self.bridges(&root, &package.name)?;
+        let (bridges, diagnostics) = self.bridges(&package, &root)?;
         self.refuse_shared_outputs(&package, &bridges, &outputs)?;
         let in_use: Vec<PathBuf> = outputs.into_iter().map(|output| output.dir).collect();
         reporter.status(
@@ -455,18 +448,18 @@ impl BridgeBuildArgs {
         Ok(Outcome::new((), code))
     }
 
-    /// The bridges to build for the package at `root`, each with the folder it
-    /// writes to, and what is wrong with the configured ones.
+    /// The bridges to build for `package`, which is at `root`, each with the
+    /// folder it writes to, and what is wrong with the configured ones.
     fn bridges(
         &self,
+        package: &Selected,
         root: &Path,
-        package: &str,
     ) -> Result<(Vec<LanguageBridgeDef>, Vec<Diagnostic>)> {
         if let Some(output_type) = self.language {
             let bridge = self.ad_hoc_language_bridge(output_type, root)?;
             return Ok((vec![bridge], Vec::new()));
         }
-        let (mut bridges, diagnostics) = discover_bridges(root);
+        let (mut bridges, diagnostics) = configured_bridges(root, &package.manifest);
         if let Some(destination) = &self.destination {
             if bridges.len() > 1 {
                 let names: Vec<_> = bridges
@@ -474,9 +467,10 @@ impl BridgeBuildArgs {
                     .map(|bridge| format!("`[bridge.{}]`", bridge.name))
                     .collect();
                 crate::usage_bail!(
-                    "`--destination` is one folder, and `{package}` has {} bridges ({}), so each \
+                    "`--destination` is one folder, and `{}` has {} bridges ({}), so each \
                      would replace the one before it. Nothing was generated. Leave it out and set \
                      `destination` in each bridge's section, or build one bridge with `--language`.",
+                    package.name,
                     names.len(),
                     names.join(", ")
                 );
@@ -552,7 +546,6 @@ impl BridgeBuildArgs {
         let pkg_name = session.resolved.package.name.clone();
         let (mut db, package) = (session.db, session.package);
 
-        let source_files = package.files(&db).clone();
         let diagnostics = baml_db::collect_diagnostics(&db);
         let errors: Vec<_> = diagnostics
             .iter()
@@ -567,25 +560,17 @@ impl BridgeBuildArgs {
             return Ok(ExitCode::Failure);
         }
 
+        let toml_path = from.join("baml.toml");
         if !bridge_diags.is_empty() {
-            let mut sources = HashMap::new();
-            let mut file_paths = HashMap::new();
-            for sf in &source_files {
-                let file_id = sf.file_id(&db);
-                sources.insert(file_id, sf.written_text(&db).to_string());
-                file_paths.insert(file_id, db.file_location(*sf).to_path_buf());
-            }
-            let toml_path = from.join("baml.toml");
             let config = crate::output::diagnostic_render_config([toml_path.as_path()]);
-            if let Ok(content) = std::fs::read_to_string(&toml_path) {
-                sources.insert(manifest_file_id(), content);
-                file_paths.insert(manifest_file_id(), toml_path);
-            }
+            let text = selected.text.clone().unwrap_or_default();
+            let sources = HashMap::from([(manifest_file_id(), text)]);
+            let file_paths = HashMap::from([(manifest_file_id(), toml_path.clone())]);
             let rendered = render::render_diagnostics(bridge_diags, &sources, &file_paths, &config);
             eprintln!("{rendered}");
             crate::reporter::print_error(format_args!(
                 "nothing was generated for `{pkg_name}`: fix the bridges in `{}`",
-                from.join("baml.toml").display()
+                toml_path.display()
             ));
             return Ok(ExitCode::Failure);
         }
@@ -605,16 +590,18 @@ impl BridgeBuildArgs {
             return Ok(ExitCode::Failure);
         }
 
-        let total_files = self.build_language_bridges(
+        let text = selected
+            .text
+            .as_deref()
+            .with_context(|| format!("failed to read {}", toml_path.display()))?;
+        let embedded_manifest = embedded_manifest(&toml_path, text, &self.telemetry)?;
+        let total_files = self.build_sdks(
             &mut db,
-            LanguageBridgeBuild {
-                package,
-                pkg_name: &pkg_name,
-                from,
-                source_files: &source_files,
-                generators: &language_bridges,
-                in_use,
-            },
+            package,
+            &pkg_name,
+            &embedded_manifest,
+            &language_bridges,
+            in_use,
             reporter,
         )?;
 
@@ -632,31 +619,8 @@ impl BridgeBuildArgs {
         output_type: OutputType,
         project_root: &Path,
     ) -> Result<LanguageBridgeDef> {
-        let sdk_import_path = match (output_type, self.sdk_import_path.as_deref()) {
-            (OutputType::Go, Some(import_path)) if is_valid_go_import_path(import_path) => {
-                Some(import_path.to_string())
-            }
-            (OutputType::Go, Some(import_path)) => {
-                crate::usage_bail!("invalid Go SDK import path `{import_path}`");
-            }
-            (OutputType::Go, None) => {
-                crate::usage_bail!("the Go bridge requires `--sdk-import-path <MODULE>/baml_sdk`");
-            }
-            (_, Some(_)) => {
-                crate::usage_bail!("`--sdk-import-path` is only valid for the Go bridge");
-            }
-            (_, None) => None,
-        };
-        let generator = Generator::from(output_type);
-        let client_mode = match self.client_mode {
-            Some(mode) if output_type.client_mode_support().supports(mode) => Some(mode),
-            Some(_) => {
-                crate::usage_bail!(
-                    "`--client-mode` is not supported for `{output_type}` (no async/sync split)"
-                );
-            }
-            None => generator.client_mode,
-        };
+        let sdk_import_path = sdk_import_path(output_type, self.sdk_import_path.as_deref())?;
+        let client_mode = client_mode(output_type, self.client_mode)?;
         let output_root = match &self.destination {
             Some(destination) => absolute_destination(destination)?,
             None => project_root.to_path_buf(),
@@ -668,205 +632,58 @@ impl BridgeBuildArgs {
             output_root,
             output_dir,
             package_name: None,
-            naming_convention: generator.naming_convention,
+            naming_convention: Generator::from(output_type).naming_convention,
             client_mode,
             sdk_import_path,
-            max_typed_union_arity: if output_type == OutputType::Go {
-                sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
-            } else {
-                sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
-            },
+            max_typed_union_arity: sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY,
         })
     }
 
-    fn build_language_bridges(
+    /// Writes the SDK of each bridge, and how many files that were.
+    #[allow(clippy::too_many_arguments)]
+    fn build_sdks(
         &self,
         db: &mut baml_db::ProjectDatabase,
-        build: LanguageBridgeBuild<'_>,
+        package: baml_db::SourceRoot,
+        pkg_name: &str,
+        embedded_manifest: &str,
+        bridges: &[LanguageBridgeDef],
+        in_use: &[PathBuf],
         reporter: &Reporter,
     ) -> Result<usize> {
-        let LanguageBridgeBuild {
-            package,
-            pkg_name,
-            from,
-            source_files,
-            generators,
-            in_use,
-        } = build;
-        let mut embedded_baml_toml = build_embedded_baml_toml(from)?;
-        let mut manifest: toml::Value = toml::from_str(&embedded_baml_toml)?;
-        let mut telemetry: btel_settings::artifact::ArtifactTelemetry =
-            manifest["__baml_codegen"]["telemetry"].clone().try_into()?;
-        self.telemetry.apply(
-            &mut telemetry,
-            &manifest,
-            btel_settings::artifact::ArtifactKind::Bridge,
-        )?;
-
         db.exclude_tests(package);
         baml_db::prime_file_indexes_parallel(db);
-
         let pool = crate::sdk_pool::symbol_pool(db, package)?;
-
-        if self.telemetry.embed_telemetry {
-            manifest["__baml_codegen"]["telemetry"] = toml::Value::try_from(telemetry)?;
-            let original = std::fs::read_to_string(from.join("baml.toml"))?;
-            let owned = toml::Table::from_iter([(
-                "__baml_codegen".to_owned(),
-                manifest["__baml_codegen"].clone(),
-            )]);
-            embedded_baml_toml = format!("{original}\n{}", toml::to_string(&owned)?);
-        }
-        let source_root = baml_db::project_source_root(from);
-        let user_baml_files = source_files
+        let source_root = baml_db::project_source_root(db.root_directory(package));
+        let sources = package
+            .files(db)
             .iter()
-            .map(|source_file| {
-                let path = db.file_location(*source_file);
-                let relative_path = path.strip_prefix(&source_root).with_context(|| {
+            .map(|file| {
+                let path = db.file_location(*file);
+                let relative = path.strip_prefix(&source_root).with_context(|| {
                     format!(
                         "BAML source {} is outside {}",
                         path.display(),
                         source_root.display()
                     )
                 })?;
-                Ok((
-                    relative_path.to_path_buf(),
-                    source_file.written_text(db).to_string(),
-                ))
+                Ok((relative.to_path_buf(), file.written_text(db).to_string()))
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut total_files = 0;
-
-        for generator in generators {
-            if generator.package_name.is_some() {
-                package_name::ensure_claimable(&generator.name, &generator.output_dir)?;
+        for bridge in bridges {
+            if bridge.package_name.is_some() {
+                package_name::ensure_claimable(&bridge.name, &bridge.output_dir)?;
             }
         }
 
-        for generator in generators {
-            let output_dir = &generator.output_dir;
-            reporter.spin("Generating", &generator.name);
-
-            let mut identifier_renames = Vec::new();
-            let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
-            let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
-                OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
-                    let lib_stem =
-                        python_ts_native_lib_stem(pkg_name, generator.package_name.as_deref());
-                    let generated = sdkgen_python_pydantic2::generate_native_with_lib_stem(
-                        &pool,
-                        &user_baml_files,
-                        generator.naming_convention,
-                        generator
-                            .client_mode
-                            .expect("validated Python bridge must have client_mode"),
-                        Some(&lib_stem),
-                    );
-                    report_skipped(
-                        reporter,
-                        "Python (native)",
-                        &generated.skipped,
-                        self.show_all_skips,
-                    );
-                    identifier_renames = generated.renames;
-                    generated
-                        .files
-                        .into_iter()
-                        .map(|(path, content)| (path, content.into_bytes()))
-                        .collect()
-                }
-                OutputType::TypescriptNode => {
-                    let lib_stem =
-                        python_ts_native_lib_stem(pkg_name, generator.package_name.as_deref());
-                    let generated =
-                        sdkgen_typescript_shared::sdkgen_typescript::generate_native_with_lib_stem(
-                            &pool,
-                            generator.naming_convention,
-                            generator
-                                .client_mode
-                                .expect("validated TypeScript bridge must have client_mode"),
-                            Some(&lib_stem),
-                        );
-                    report_skipped(
-                        reporter,
-                        "TypeScript (native)",
-                        &generated.skipped,
-                        self.show_all_skips,
-                    );
-                    generated
-                        .files
-                        .into_iter()
-                        .map(|(path, content)| (path, content.into_bytes()))
-                        .collect()
-                }
-                OutputType::Rust => {
-                    let crate_name = generator
-                        .package_name
-                        .as_deref()
-                        .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_for_backend(
-                        &pool,
-                        &[],
-                        Some(&embedded_baml_toml),
-                        &sdkgen_rust::RustGenOptions {
-                            naming_convention: generator.naming_convention,
-                            client_mode: generator
-                                .client_mode
-                                .expect("validated Rust bridge must have client_mode"),
-                            package_name: crate_name.to_string(),
-                            lib_name: crate_name.to_string(),
-                            runtime_dep: format!("\"={}\"", baml_version::CANONICAL_VERSION),
-                            manifest_extra: None,
-                            edition: "2024".to_string(),
-                        },
-                        baml_sdkgen_types::Backend::Native,
-                    );
-                    report_skipped(reporter, "Rust", &generated.warnings, self.show_all_skips);
-                    rust_renames = generated.renames;
-                    generated
-                        .files
-                        .into_iter()
-                        .map(|(path, content)| (path, content.into_bytes()))
-                        .collect()
-                }
-                OutputType::Go => {
-                    let go_lib_stem =
-                        go_native_lib_stem(pkg_name, generator.package_name.as_deref());
-                    // `baml build --shared` names the library per bridge so
-                    // multiple Go SDKs in one binary never collide on DLL/so
-                    // basename.
-                    let generated = sdkgen_go::try_to_source_code(
-                        &pool,
-                        &sdkgen_go::GoGenOptions {
-                            naming_convention: generator.naming_convention,
-                            sdk_import_path: generator
-                                .sdk_import_path
-                                .as_deref()
-                                .expect("validated Go bridge must have sdk_import_path"),
-                            package_name: generator
-                                .package_name
-                                .as_deref()
-                                .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
-                            max_typed_union_arity: generator.max_typed_union_arity,
-                        },
-                        Some(&go_lib_stem),
-                    )
-                    .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
-                    report_skipped(reporter, "Go", &generated.warnings, self.show_all_skips);
-                    generated
-                        .files
-                        .into_iter()
-                        .map(|(path, content)| (path, content.into_bytes()))
-                        .collect()
-                }
-            };
-
-            let output = generated
-                .into_iter()
-                .map(|(path, contents)| GeneratedOutputFile::new(path, contents))
-                .collect();
-            let report = write_generated_output(output_dir, output).with_context(|| {
+        let mut total_files = 0;
+        for bridge in bridges {
+            reporter.spin("Generating", &bridge.name);
+            let output_dir = &bridge.output_dir;
+            let sdk = bridge.generate(&pool, pkg_name, &sources, embedded_manifest)?;
+            report_skipped(reporter, sdk.title, &sdk.skipped, self.show_all_skips);
+            let report = write_generated_output(output_dir, sdk.files).with_context(|| {
                 format!(
                     "failed to install generated output in {}",
                     output_dir.display()
@@ -875,40 +692,20 @@ impl BridgeBuildArgs {
             let count = report.written_files.len();
             reporter.status(
                 "Generated",
-                generated_status(
-                    &generator.name,
-                    count,
-                    identifier_renames.len() + rust_renames.len(),
-                    output_dir,
-                ),
+                generated_status(&bridge.name, count, sdk.renames.len(), output_dir),
             );
-            for rename in &rust_renames {
-                reporter.status(
-                    "Renamed",
-                    format!(
-                        "function `{}`: `{}` → `{}` ({})",
-                        rename.fqn, rename.original, rename.generated, rename.reason,
-                    ),
-                );
-            }
-            for rename in &identifier_renames {
-                reporter.status(
-                    "Renamed",
-                    format!(
-                        "{} `{}`: `{}` → `{}` ({})",
-                        rename.kind, rename.fqn, rename.original, rename.generated, rename.reason,
-                    ),
-                );
+            for rename in sdk.renames {
+                reporter.status("Renamed", rename);
             }
             if self.destination.is_none()
-                && generator.package_name.is_some()
+                && bridge.package_name.is_some()
                 && let Some(previous) =
-                    package_name::superseded_default_output(&generator.output_root, in_use)
+                    package_name::superseded_default_output(&bridge.output_root, in_use)
             {
                 reporter.warning(format!(
                     "bridge `{}` now writes to {}; the earlier output in {} is no longer \
                      updated and can be deleted",
-                    generator.name,
+                    bridge.name,
                     output_dir.display(),
                     previous.display()
                 ));
@@ -918,35 +715,179 @@ impl BridgeBuildArgs {
 
         if !self.sdk_only {
             let target_triple = crate::native_link::host_target_triple();
-            let mut native_lib_targets: Vec<PathBuf> = Vec::new();
-            for generator in generators {
-                if let Some(filename) = native_shared_lib_filename(
-                    generator.output_type,
-                    pkg_name,
-                    generator.package_name.as_deref(),
-                    &target_triple,
-                ) {
-                    let lib_path = generator.output_dir.join(filename);
-                    if !native_lib_targets.contains(&lib_path) {
-                        native_lib_targets.push(lib_path);
-                    }
-                }
-            }
-            if !native_lib_targets.is_empty() {
-                build_and_install_native_shared_libraries(
-                    db,
-                    package,
-                    pkg_name,
-                    &target_triple,
-                    &native_lib_targets,
-                    reporter,
-                )?;
-                total_files += native_lib_targets.len();
-            }
+            let libraries: Vec<PathBuf> = bridges
+                .iter()
+                .map(|bridge| (bridge.output_dir).join(bridge.library(pkg_name, &target_triple)))
+                .collect();
+            build_and_install_native_shared_libraries(
+                db,
+                package,
+                pkg_name,
+                &target_triple,
+                &libraries,
+                reporter,
+            )?;
+            total_files += libraries.len();
         }
-
         Ok(total_files)
     }
+}
+
+impl LanguageBridgeDef {
+    fn generate(
+        &self,
+        pool: &SymbolPool,
+        pkg_name: &str,
+        sources: &[(PathBuf, String)],
+        embedded_manifest: &str,
+    ) -> Result<Sdk> {
+        let naming_convention = self.naming_convention;
+        let client_mode = || {
+            self.client_mode
+                .expect("a validated bridge has a client_mode where its language does")
+        };
+        let library = self.library_stem(pkg_name);
+        Ok(match self.output_type {
+            OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
+                let sdk = sdkgen_python_pydantic2::generate_native_with_lib_stem(
+                    pool,
+                    sources,
+                    naming_convention,
+                    client_mode(),
+                    Some(&library),
+                );
+                let renames = sdk.renames.iter().map(|rename| {
+                    format!(
+                        "{} `{}`: `{}` → `{}` ({})",
+                        rename.kind, rename.fqn, rename.original, rename.generated, rename.reason
+                    )
+                });
+                Sdk {
+                    title: "Python (native)",
+                    renames: renames.collect(),
+                    files: output_files(sdk.files, String::into_bytes),
+                    skipped: sdk.skipped,
+                }
+            }
+            OutputType::TypescriptNode => {
+                let sdk =
+                    sdkgen_typescript_shared::sdkgen_typescript::generate_native_with_lib_stem(
+                        pool,
+                        naming_convention,
+                        client_mode(),
+                        Some(&library),
+                    );
+                Sdk {
+                    title: "TypeScript (native)",
+                    files: output_files(sdk.files, String::into_bytes),
+                    skipped: sdk.skipped,
+                    renames: Vec::new(),
+                }
+            }
+            OutputType::Rust => {
+                let sdk = sdkgen_rust::to_source_code_for_backend(
+                    pool,
+                    &[],
+                    Some(embedded_manifest),
+                    &sdkgen_rust::RustGenOptions {
+                        naming_convention,
+                        client_mode: client_mode(),
+                        package_name: library.clone(),
+                        lib_name: library,
+                        runtime_dep: format!("\"={}\"", baml_version::CANONICAL_VERSION),
+                        manifest_extra: None,
+                        edition: "2024".to_string(),
+                    },
+                    baml_sdkgen_types::Backend::Native,
+                );
+                let renames = sdk.renames.iter().map(|rename| {
+                    format!(
+                        "function `{}`: `{}` → `{}` ({})",
+                        rename.fqn, rename.original, rename.generated, rename.reason
+                    )
+                });
+                Sdk {
+                    title: "Rust",
+                    renames: renames.collect(),
+                    files: output_files(sdk.files, sdkgen_rust::FileContent::into_bytes),
+                    skipped: sdk.warnings,
+                }
+            }
+            OutputType::Go => {
+                let sdk = sdkgen_go::try_to_source_code(
+                    pool,
+                    &sdkgen_go::GoGenOptions {
+                        naming_convention,
+                        sdk_import_path: self
+                            .sdk_import_path
+                            .as_deref()
+                            .expect("validated Go bridge must have sdk_import_path"),
+                        package_name: self
+                            .package_name
+                            .as_deref()
+                            .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
+                        max_typed_union_arity: self.max_typed_union_arity,
+                    },
+                    Some(&library),
+                )
+                .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
+                Sdk {
+                    title: "Go",
+                    files: output_files(sdk.files, String::into_bytes),
+                    skipped: sdk.warnings,
+                    renames: Vec::new(),
+                }
+            }
+        })
+    }
+
+    /// What the SDK calls the shared library that it loads. It has the names of
+    /// the package and the bridge, so several SDKs in one program never share a
+    /// library.
+    fn library_stem(&self, pkg_name: &str) -> String {
+        if self.output_type == OutputType::Rust {
+            let name = self.package_name.as_deref();
+            return name.unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME).to_string();
+        }
+        let mut stem = sanitize_lib_stem(pkg_name);
+        if let Some(name) = &self.package_name {
+            stem = format!("{stem}_{}", sanitize_lib_stem(name));
+        }
+        if self.output_type == OutputType::Go {
+            stem
+        } else {
+            format!("baml_{stem}")
+        }
+    }
+
+    /// The file name of that library, as the SDK looks for it.
+    fn library(&self, pkg_name: &str, target_triple: &str) -> String {
+        let stem = self.library_stem(pkg_name);
+        let is_windows = crate::native_link::is_windows_msvc(target_triple);
+        let extension = if target_triple.contains("apple-darwin") {
+            "dylib"
+        } else if is_windows {
+            "dll"
+        } else {
+            "so"
+        };
+        let prefix = match self.output_type {
+            OutputType::Go => "lib",
+            OutputType::Rust if !is_windows => "lib",
+            _ => "",
+        };
+        format!("{prefix}{stem}.{extension}")
+    }
+}
+
+fn output_files<T>(
+    files: HashMap<PathBuf, T>,
+    into_bytes: fn(T) -> Vec<u8>,
+) -> Vec<GeneratedOutputFile> {
+    files
+        .into_iter()
+        .map(|(path, contents)| GeneratedOutputFile::new(path, into_bytes(contents)))
+        .collect()
 }
 
 fn sanitize_lib_stem(raw: &str) -> String {
@@ -959,56 +900,6 @@ fn sanitize_lib_stem(raw: &str) -> String {
             }
         })
         .collect()
-}
-
-fn python_ts_native_lib_stem(pkg_name: &str, package_name: Option<&str>) -> String {
-    let pkg = sanitize_lib_stem(pkg_name);
-    match package_name {
-        Some(name) => format!("baml_{pkg}_{}", sanitize_lib_stem(name)),
-        None => format!("baml_{pkg}"),
-    }
-}
-
-fn go_native_lib_stem(pkg_name: &str, package_name: Option<&str>) -> String {
-    let pkg = sanitize_lib_stem(pkg_name);
-    match package_name {
-        Some(name) => format!("{pkg}_{}", sanitize_lib_stem(name)),
-        None => pkg,
-    }
-}
-
-/// Default shared library filename discovered by each language's native SDK runtime.
-fn native_shared_lib_filename(
-    output_type: OutputType,
-    pkg_name: &str,
-    package_name: Option<&str>,
-    target_triple: &str,
-) -> Option<String> {
-    let ext = if target_triple.contains("apple-darwin") {
-        "dylib"
-    } else if crate::native_link::is_windows_msvc(target_triple) {
-        "dll"
-    } else {
-        "so"
-    };
-    match output_type {
-        OutputType::PythonPydantic | OutputType::PythonPydanticV1 | OutputType::TypescriptNode => {
-            let stem = python_ts_native_lib_stem(pkg_name, package_name);
-            Some(format!("{stem}.{ext}"))
-        }
-        OutputType::Go => {
-            let stem = go_native_lib_stem(pkg_name, package_name);
-            Some(format!("lib{stem}.{ext}"))
-        }
-        OutputType::Rust => {
-            let stem = package_name.unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-            if crate::native_link::is_windows_msvc(target_triple) {
-                Some(format!("{stem}.dll"))
-            } else {
-                Some(format!("lib{stem}.{ext}"))
-            }
-        }
-    }
 }
 
 /// Compiles the native shared library once for `target_triple` and installs it
@@ -1099,7 +990,7 @@ fn outputs_of(packages: &[Selected]) -> Vec<Output> {
     packages
         .iter()
         .flat_map(|package| {
-            let (bridges, _) = discover_bridges(&package.root);
+            let (bridges, _) = configured_bridges(&package.root, &package.manifest);
             bridges.into_iter().map(|generator| Output {
                 package: package.root.clone(),
                 label: bridge_label(&generator, package),
@@ -1141,405 +1032,308 @@ fn report_skipped(reporter: &Reporter, sdk: &str, warnings: &[SkipWarning], show
     }
 }
 
-fn build_embedded_baml_toml(project_root: &Path) -> Result<String> {
-    let path = project_root.join("baml.toml");
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let document = content
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", path.display()))?;
-    if document.contains_key("__baml_codegen") {
+/// The `baml.toml` at `path`, whose text is `text`, with what the SDK needs to know
+/// about this build in a table of its own.
+fn embedded_manifest(
+    path: &Path,
+    text: &str,
+    flags: &crate::embed_telemetry::EmbedTelemetryArgs,
+) -> Result<String> {
+    let manifest: toml::Value =
+        toml::from_str(text).with_context(|| format!("failed to parse {}", path.display()))?;
+    if manifest.get("__baml_codegen").is_some() {
         anyhow::bail!(
             "{} uses reserved table `[__baml_codegen]`; remove it because `baml bridge build` owns generated-bytecode metadata.",
             path.display()
         );
     }
+    let kind = btel_settings::artifact::ArtifactKind::Bridge;
+    let mut telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(&manifest, kind)?;
+    flags.apply(&mut telemetry, &manifest, kind)?;
 
-    let mut embedded = content;
-    if !embedded.ends_with('\n') {
-        embedded.push('\n');
-    }
-    let manifest: toml::Value = toml::from_str(&embedded)?;
-    let telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(
-        &manifest,
-        btel_settings::artifact::ArtifactKind::Bridge,
-    )?;
+    let version = toml::Value::String(baml_version::CANONICAL_VERSION.to_owned());
+    let toolchain = toml::Table::from_iter([("version".to_owned(), version)]);
     let metadata = toml::Table::from_iter([
         ("metadata_version".to_owned(), toml::Value::Integer(1)),
-        (
-            "toolchain".to_owned(),
-            toml::Value::Table(toml::Table::from_iter([(
-                "version".to_owned(),
-                toml::Value::String(baml_version::CANONICAL_VERSION.to_owned()),
-            )])),
-        ),
+        ("toolchain".to_owned(), toolchain.into()),
         ("telemetry".to_owned(), toml::Value::try_from(telemetry)?),
     ]);
-    let owned =
-        toml::Table::from_iter([("__baml_codegen".to_owned(), toml::Value::Table(metadata))]);
-    embedded.push('\n');
-    embedded.push_str(&toml::to_string(&owned)?);
-    Ok(embedded)
+    let owned = toml::Table::from_iter([("__baml_codegen".to_owned(), metadata.into())]);
+    let newline = if text.ends_with('\n') { "" } else { "\n" };
+    Ok(format!("{text}{newline}\n{}", toml::to_string(&owned)?))
 }
 
+/// `baml.toml`, in the diagnostics about it.
 fn manifest_file_id() -> FileId {
     FileId::new(0x0FFF_FFFF)
 }
 
-/// Read `baml.toml`'s `[bridge.<name>]` sections and run per-target validation.
-fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
+/// The mistakes in one `[bridge.<name>]`.
+struct BridgeDiags<'a> {
+    bridge: &'a str,
+    /// The section.
+    section: Range<usize>,
+    diags: &'a mut Vec<Diagnostic>,
+}
+
+impl BridgeDiags<'_> {
+    fn report(
+        &mut self,
+        id: DiagnosticId,
+        at: Range<usize>,
+        message: String,
+        label: impl Into<String>,
+    ) {
+        let span = Span {
+            file_id: manifest_file_id(),
+            range: to_text_range(at),
+        };
+        self.diags.push(
+            Diagnostic::error(id, message)
+                .with_primary(span, label.into())
+                .with_phase(DiagnosticPhase::Validation),
+        );
+    }
+
+    fn missing(&mut self, message: String, label: &str) {
+        let section = self.section.clone();
+        self.report(
+            DiagnosticId::MissingGeneratorProperty,
+            section,
+            message,
+            label,
+        );
+    }
+
+    fn invalid(&mut self, at: Range<usize>, message: String, label: impl Into<String>) {
+        self.report(
+            DiagnosticId::InvalidGeneratorPropertyValue,
+            at,
+            message,
+            label,
+        );
+    }
+
+    /// The value of a property that every bridge like this one has.
+    fn required<T>(
+        &mut self,
+        property: &str,
+        value: Option<&Spanned<String>>,
+        expected: &str,
+        missing: &str,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Option<T> {
+        let bridge = self.bridge;
+        let Some(value) = value else {
+            self.missing(
+                format!(
+                    "bridge `{bridge}` is missing required property `{property}` (expected \
+                     {expected})"
+                ),
+                missing,
+            );
+            return None;
+        };
+        let parsed = parse(value.get_ref());
+        if parsed.is_none() {
+            self.invalid(
+                value.span(),
+                format!(
+                    "invalid value `{}` for `{property}` on bridge `{bridge}` (expected {expected})",
+                    value.get_ref()
+                ),
+                "invalid value",
+            );
+        }
+        parsed
+    }
+
+    fn go_import_path(&mut self, value: Option<&Spanned<String>>) -> Option<String> {
+        let bridge = self.bridge;
+        let Some(value) = value else {
+            self.missing(
+                format!(
+                    "Go bridge `{bridge}` is missing required property `sdk_import_path` (for \
+                     example `example.com/project/baml_sdk`)"
+                ),
+                "missing Go SDK import path",
+            );
+            return None;
+        };
+        let path = value.get_ref();
+        if !is_valid_go_import_path(path) {
+            self.invalid(
+                value.span(),
+                format!("invalid `sdk_import_path` `{path}` on Go bridge `{bridge}`"),
+                "expected slash-delimited non-empty segments without whitespace, backslashes, `.` or `..`",
+            );
+            return None;
+        }
+        Some(path.clone())
+    }
+}
+
+/// The `[bridge.<name>]` sections in the manifest of the package at `root` that
+/// can be built, and the mistakes in the others.
+fn configured_bridges(
+    root: &Path,
+    manifest: &BamlToml,
+) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
     let mut bridges = Vec::new();
     let mut diags = Vec::new();
-
-    let Ok(content) = std::fs::read_to_string(root.join("baml.toml")) else {
-        return (bridges, diags);
-    };
-    let Ok(manifest) = baml_db::manifest::parse(&content) else {
-        return (bridges, diags);
-    };
-
     for (name, spanned) in &manifest.bridge {
-        let table_range = to_text_range(spanned.span());
-        let entry = spanned.get_ref();
+        let mut diags = BridgeDiags {
+            bridge: name,
+            section: spanned.span(),
+            diags: &mut diags,
+        };
+        bridges.extend(configured_bridge(root, spanned.get_ref(), &mut diags));
+    }
+    (bridges, diags)
+}
 
-        let output_type =
-            parse_required_language(name, entry.language.as_ref(), table_range, &mut diags);
-        let naming_convention = parse_required_property::<NamingConvention>(
-            name,
-            "naming_convention",
-            entry.naming_convention.as_ref(),
-            r#""preserve-case" or "language""#,
-            table_range,
-            &mut diags,
-        );
-        let client_mode = match output_type.map(OutputType::client_mode_support) {
-            Some(ClientModeSupport::NotApplicable) => {
-                if let Some(value) = entry.client_mode.as_ref() {
-                    let output_type = output_type.expect("Some branch");
-                    diags.push(
-                        Diagnostic::error(
-                            DiagnosticId::InvalidGeneratorPropertyValue,
-                            format!(
-                                "bridge `{name}` sets `client_mode` on `{output_type}`, which has no async/sync split"
-                            ),
-                        )
-                        .with_primary(
-                            Span {
-                                file_id: manifest_file_id(),
-                                range: to_text_range(value.span()),
-                            },
-                            format!("remove `client_mode` for `{output_type}`"),
-                        )
-                        .with_phase(DiagnosticPhase::Validation),
-                    );
-                    Err(())
-                } else {
-                    Ok(None)
-                }
-            }
-            Some(ClientModeSupport::Either { .. }) => parse_required_property::<ClientMode>(
-                name,
-                "client_mode",
-                entry.client_mode.as_ref(),
-                r#""async" or "sync""#,
-                table_range,
-                &mut diags,
-            )
-            .map(Some)
-            .ok_or(()),
-            None => Err(()),
-        };
-        let sdk_import_path = if matches!(output_type, Some(OutputType::Go)) {
-            parse_required_go_import_path(
-                name,
-                entry.sdk_import_path.as_ref(),
-                table_range,
-                &mut diags,
-            )
-        } else {
-            None
-        };
-        let explicit_max_typed_union_arity = if matches!(output_type, Some(OutputType::Go)) {
-            match entry.max_typed_union_arity.as_ref() {
-                None => None,
-                Some(value) if *value.get_ref() >= 0 => Some(*value.get_ref() as usize),
-                Some(value) => {
-                    diags.push(
-                        Diagnostic::error(
-                            DiagnosticId::InvalidGeneratorPropertyValue,
-                            format!(
-                                "Go bridge `{name}` requires `max_typed_union_arity` to be zero or greater"
-                            ),
-                        )
-                        .with_primary(
-                            Span {
-                                file_id: manifest_file_id(),
-                                range: to_text_range(value.span()),
-                            },
-                            "negative union threshold",
-                        )
-                        .with_phase(DiagnosticPhase::Validation),
-                    );
-                    None
-                }
-            }
-        } else {
-            if let Some(value) = entry.max_typed_union_arity.as_ref() {
-                diags.push(
-                    Diagnostic::error(
-                        DiagnosticId::InvalidGeneratorPropertyValue,
-                        format!(
-                            "bridge `{name}` sets Go-only property `max_typed_union_arity` on a non-Go target"
-                        ),
-                    )
-                    .with_primary(
-                        Span {
-                            file_id: manifest_file_id(),
-                            range: to_text_range(value.span()),
-                        },
-                        "remove this Go-only property",
-                    )
-                    .with_phase(DiagnosticPhase::Validation),
-                );
-            }
-            None
-        };
-        let package_name = match (output_type, entry.package_name.as_ref()) {
-            (Some(output_type), Some(value)) => {
-                parse_package_name(name, output_type, value, &mut diags)
-            }
-            (_, None) => Ok(None),
-            (None, Some(_)) => Err(()),
-        };
+fn configured_bridge(
+    root: &Path,
+    entry: &baml_db::manifest::BridgeManifest,
+    diags: &mut BridgeDiags<'_>,
+) -> Option<LanguageBridgeDef> {
+    let name = diags.bridge;
+    let languages: Vec<_> = all_language_names()
+        .iter()
+        .map(|language| format!("\"{language}\""))
+        .collect();
+    let output_type = diags.required(
+        "language",
+        entry.language.as_ref(),
+        &format!("one of: {}", languages.join(", ")),
+        "missing `language`",
+        |value| parse_bridge_language(value).ok(),
+    );
+    let naming_convention = diags.required(
+        "naming_convention",
+        entry.naming_convention.as_ref(),
+        r#""preserve-case" or "language""#,
+        "missing required property",
+        |value| value.parse::<NamingConvention>().ok(),
+    );
+    // What the other properties can be depends on the language.
+    let output_type = output_type?;
+    let is_go = output_type == OutputType::Go;
 
-        let (Some(output_type), Some(naming_convention), Ok(client_mode), Ok(package_name)) =
-            (output_type, naming_convention, client_mode, package_name)
-        else {
-            continue;
-        };
-        let output_root = root.join(entry.destination.as_deref().unwrap_or("."));
-        let output_dir = output_root.join(package_name::relative_directory(
-            output_type,
-            package_name.as_deref(),
-        ));
-        if let NamingSupport::Only(required_naming_convention) = output_type.naming_support()
-            && naming_convention != required_naming_convention
-        {
-            let range = entry
-                .naming_convention
-                .as_ref()
-                .map(|value| to_text_range(value.span()))
-                .unwrap_or(table_range);
-            diags.push(
-                Diagnostic::error(
-                    DiagnosticId::InvalidGeneratorPropertyValue,
-                    format!(
-                        "bridge `{name}` with `language = \"{output_type}\"` requires `naming_convention = \"{required_naming_convention}\"`"
-                    ),
-                )
-                .with_primary(
-                    Span {
-                        file_id: manifest_file_id(),
-                        range,
-                    },
-                    format!("use `{required_naming_convention}` for `{output_type}`"),
-                )
-                .with_phase(DiagnosticPhase::Validation),
+    // `None` is a mistake, here and in `package_name`.
+    let client_mode = match (output_type.client_mode_support(), &entry.client_mode) {
+        (ClientModeSupport::NotApplicable, None) => Some(None),
+        (ClientModeSupport::NotApplicable, Some(value)) => {
+            diags.invalid(
+                value.span(),
+                format!(
+                    "bridge `{name}` sets `client_mode` on `{output_type}`, which has no async/sync split"
+                ),
+                format!("remove `client_mode` for `{output_type}`"),
             );
-            continue;
+            None
         }
-        if output_type == OutputType::Go && sdk_import_path.is_none() {
-            continue;
+        (ClientModeSupport::Either { .. }, value) => diags
+            .required(
+                "client_mode",
+                value.as_ref(),
+                r#""async" or "sync""#,
+                "missing required property",
+                |value| value.parse::<ClientMode>().ok(),
+            )
+            .map(Some),
+    };
+    let sdk_import_path = is_go
+        .then(|| diags.go_import_path(entry.sdk_import_path.as_ref()))
+        .flatten();
+    let mut max_typed_union_arity = sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY;
+    if let Some(value) = &entry.max_typed_union_arity {
+        match usize::try_from(*value.get_ref()) {
+            Ok(arity) if is_go => max_typed_union_arity = arity,
+            Err(_) if is_go => diags.invalid(
+                value.span(),
+                format!(
+                    "Go bridge `{name}` requires `max_typed_union_arity` to be zero or greater"
+                ),
+                "negative union threshold",
+            ),
+            _ => diags.invalid(
+                value.span(),
+                format!(
+                    "bridge `{name}` sets Go-only property `max_typed_union_arity` on a non-Go target"
+                ),
+                "remove this Go-only property",
+            ),
         }
-        if let (Some(import_path), Some(package_name), Some(value)) = (
-            sdk_import_path.as_deref(),
-            package_name.as_deref(),
-            entry.sdk_import_path.as_ref(),
-        ) && !go_import_path_names_package(import_path, package_name)
+    }
+    let package_name = match &entry.package_name {
+        None => Some(None),
+        Some(value) => match package_name::validate(output_type, value.get_ref()) {
+            Ok(()) => Some(Some(value.get_ref().clone())),
+            Err(expected) => {
+                diags.invalid(
+                    value.span(),
+                    format!(
+                        "invalid `package_name` `{}` on bridge `{name}`",
+                        value.get_ref()
+                    ),
+                    expected,
+                );
+                None
+            }
+        },
+    };
+    let (naming_convention, client_mode, package_name) =
+        (naming_convention?, client_mode?, package_name?);
+
+    if let NamingSupport::Only(required) = output_type.naming_support()
+        && naming_convention != required
+    {
+        let value = entry.naming_convention.as_ref();
+        let at = value.map_or(diags.section.clone(), Spanned::span);
+        diags.invalid(
+            at,
+            format!(
+                "bridge `{name}` with `language = \"{output_type}\"` requires `naming_convention = \"{required}\"`"
+            ),
+            format!("use `{required}` for `{output_type}`"),
+        );
+        return None;
+    }
+    if is_go {
+        let import_path = sdk_import_path.as_deref()?;
+        if let (Some(package_name), Some(value)) = (&package_name, &entry.sdk_import_path)
+            && !go_import_path_names_package(import_path, package_name)
         {
             let expected = match import_path.rsplit_once('/') {
                 Some((prefix, _)) => format!("{prefix}/{package_name}"),
                 None => format!("example.com/{package_name}"),
             };
-            diags.push(
-                Diagnostic::error(
-                    DiagnosticId::InvalidGeneratorPropertyValue,
-                    format!(
-                        "Go bridge `{name}` sets `package_name = \"{package_name}\"`, so \
-                         the last segment of `sdk_import_path` must be `{package_name}`, e.g. \
-                         `{expected}`"
-                    ),
-                )
-                .with_primary(
-                    Span {
-                        file_id: manifest_file_id(),
-                        range: to_text_range(value.span()),
-                    },
-                    format!("expected `{expected}`"),
-                )
-                .with_phase(DiagnosticPhase::Validation),
-            );
-            continue;
-        }
-
-        let max_typed_union_arity =
-            explicit_max_typed_union_arity.unwrap_or(if matches!(output_type, OutputType::Go) {
-                sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
-            } else {
-                sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
-            });
-        bridges.push(LanguageBridgeDef {
-            name: name.clone(),
-            output_type,
-            output_root,
-            output_dir,
-            package_name,
-            naming_convention,
-            client_mode,
-            sdk_import_path,
-            max_typed_union_arity,
-        });
-    }
-
-    (bridges, diags)
-}
-
-fn parse_required_language(
-    bridge_name: &str,
-    value: Option<&Spanned<String>>,
-    table_range: TextRange,
-    diags: &mut Vec<Diagnostic>,
-) -> Option<OutputType> {
-    let names: Vec<_> = all_language_names()
-        .iter()
-        .map(|name| format!("\"{name}\""))
-        .collect();
-    let expected = format!("one of: {}", names.join(", "));
-    let Some(value) = value else {
-        diags.push(
-            Diagnostic::error(
-                DiagnosticId::MissingGeneratorProperty,
+            diags.invalid(
+                value.span(),
                 format!(
-                    "bridge `{bridge_name}` is missing required property `language` (expected {expected})"
+                    "Go bridge `{name}` sets `package_name = \"{package_name}\"`, so the last \
+                     segment of `sdk_import_path` must be `{package_name}`, e.g. `{expected}`"
                 ),
-            )
-            .with_primary(
-                Span {
-                    file_id: manifest_file_id(),
-                    range: table_range,
-                },
-                "missing `language`",
-            )
-            .with_phase(DiagnosticPhase::Validation),
-        );
-        return None;
-    };
-
-    match parse_bridge_language(value.get_ref()) {
-        Ok(parsed) => Some(parsed),
-        Err(_) => {
-            diags.push(
-                Diagnostic::error(
-                    DiagnosticId::InvalidGeneratorPropertyValue,
-                    format!(
-                        "invalid value `{}` for `language` on bridge `{bridge_name}` (expected {expected})",
-                        value.get_ref()
-                    ),
-                )
-                .with_primary(
-                    Span {
-                        file_id: manifest_file_id(),
-                        range: to_text_range(value.span()),
-                    },
-                    "invalid value",
-                )
-                .with_phase(DiagnosticPhase::Validation),
+                format!("expected `{expected}`"),
             );
-            None
+            return None;
         }
     }
-}
 
-fn parse_package_name(
-    bridge_name: &str,
-    output_type: OutputType,
-    value: &Spanned<String>,
-    diags: &mut Vec<Diagnostic>,
-) -> Result<Option<String>, ()> {
-    let package_name = value.get_ref();
-    let (message, label) = match package_name::validate(output_type, package_name) {
-        Ok(()) => return Ok(Some(package_name.clone())),
-        Err(package_name::PackageNameError::Unsupported) => (
-            format!("`package_name` is not supported for language `{output_type}` yet"),
-            format!("remove `package_name` from bridge `{bridge_name}`"),
-        ),
-        Err(package_name::PackageNameError::Invalid(expected)) => (
-            format!("invalid `package_name` `{package_name}` on bridge `{bridge_name}`"),
-            expected.to_string(),
-        ),
-    };
-    diags.push(
-        Diagnostic::error(DiagnosticId::InvalidGeneratorPropertyValue, message)
-            .with_primary(
-                Span {
-                    file_id: manifest_file_id(),
-                    range: to_text_range(value.span()),
-                },
-                label,
-            )
-            .with_phase(DiagnosticPhase::Validation),
-    );
-    Err(())
-}
-
-fn parse_required_go_import_path(
-    bridge_name: &str,
-    value: Option<&Spanned<String>>,
-    table_range: TextRange,
-    diags: &mut Vec<Diagnostic>,
-) -> Option<String> {
-    let Some(value) = value else {
-        diags.push(
-            Diagnostic::error(
-                DiagnosticId::MissingGeneratorProperty,
-                format!(
-                    "Go bridge `{bridge_name}` is missing required property \
-                     `sdk_import_path` (for example `example.com/project/baml_sdk`)"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id: manifest_file_id(),
-                    range: table_range,
-                },
-                "missing Go SDK import path",
-            )
-            .with_phase(DiagnosticPhase::Validation),
-        );
-        return None;
-    };
-
-    let import_path = value.get_ref();
-    let valid = is_valid_go_import_path(import_path);
-    if valid {
-        return Some(import_path.clone());
-    }
-
-    diags.push(
-        Diagnostic::error(
-            DiagnosticId::InvalidGeneratorPropertyValue,
-            format!("invalid `sdk_import_path` `{import_path}` on Go bridge `{bridge_name}`"),
-        )
-        .with_primary(
-            Span {
-                file_id: manifest_file_id(),
-                range: to_text_range(value.span()),
-            },
-            "expected slash-delimited non-empty segments without whitespace, backslashes, `.` or `..`",
-        )
-        .with_phase(DiagnosticPhase::Validation),
-    );
-    None
+    let output_root = root.join(entry.destination.as_deref().unwrap_or("."));
+    let directory = package_name::relative_directory(output_type, package_name.as_deref());
+    Some(LanguageBridgeDef {
+        name: name.to_string(),
+        output_type,
+        output_dir: output_root.join(directory),
+        output_root,
+        package_name,
+        naming_convention,
+        client_mode,
+        sdk_import_path,
+        max_typed_union_arity,
+    })
 }
 
 fn go_import_path_names_package(import_path: &str, package_name: &str) -> bool {
@@ -1555,62 +1349,7 @@ fn is_valid_go_import_path(import_path: &str) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
-fn parse_required_property<T: FromStr>(
-    bridge_name: &str,
-    property: &str,
-    value: Option<&Spanned<String>>,
-    expected: &str,
-    table_range: TextRange,
-    diags: &mut Vec<Diagnostic>,
-) -> Option<T> {
-    let Some(value) = value else {
-        diags.push(
-            Diagnostic::error(
-                DiagnosticId::MissingGeneratorProperty,
-                format!(
-                    "bridge `{bridge_name}` is missing required property \
-                     `{property}` (expected {expected})"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id: manifest_file_id(),
-                    range: table_range,
-                },
-                "missing required property",
-            )
-            .with_phase(DiagnosticPhase::Validation),
-        );
-        return None;
-    };
-
-    match value.get_ref().parse::<T>() {
-        Ok(parsed) => Some(parsed),
-        Err(_) => {
-            diags.push(
-                Diagnostic::error(
-                    DiagnosticId::InvalidGeneratorPropertyValue,
-                    format!(
-                        "invalid value `{}` for `{property}` on bridge \
-                         `{bridge_name}` (expected {expected})",
-                        value.get_ref()
-                    ),
-                )
-                .with_primary(
-                    Span {
-                        file_id: manifest_file_id(),
-                        range: to_text_range(value.span()),
-                    },
-                    "invalid value",
-                )
-                .with_phase(DiagnosticPhase::Validation),
-            );
-            None
-        }
-    }
-}
-
-fn to_text_range(span: std::ops::Range<usize>) -> TextRange {
+fn to_text_range(span: Range<usize>) -> TextRange {
     TextRange::new(
         TextSize::new(span.start as u32),
         TextSize::new(span.end as u32),
@@ -1627,8 +1366,8 @@ mod tests {
     use super::{
         AddBridgeArgs, BridgeBuildArgs, ClientMode, ClientModeSupport, Diagnostic, Generator,
         LanguageBridgeDef, NamingConvention, NamingSupport, OutputType,
-        add_language_bridge_to_manifest, build_embedded_baml_toml, discover_bridges,
-        generated_status, is_valid_go_import_path, parse_bridge_language,
+        add_language_bridge_to_manifest, configured_bridges, embedded_manifest, generated_status,
+        is_valid_go_import_path, parse_bridge_language,
     };
     use crate::output::CommandContext;
 
@@ -1638,6 +1377,20 @@ mod tests {
             generated_status("py", 4, 1, Path::new("generated")),
             "py (4 file(s), 1 identifier rename → generated)"
         );
+    }
+
+    fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
+        let text = fs::read_to_string(root.join("baml.toml")).unwrap();
+        configured_bridges(root, &baml_db::manifest::parse(&text).unwrap())
+    }
+
+    fn build_embedded_baml_toml(root: &Path) -> anyhow::Result<String> {
+        let path = root.join("baml.toml");
+        embedded_manifest(
+            &path,
+            &fs::read_to_string(&path).unwrap(),
+            &crate::embed_telemetry::EmbedTelemetryArgs::default(),
+        )
     }
 
     fn go_manifest(threshold: Option<i64>) -> String {

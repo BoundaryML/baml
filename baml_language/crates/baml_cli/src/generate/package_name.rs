@@ -1,12 +1,12 @@
-//! `package_name` in `[generator.<name>]`: the name of the generated SDK, in
+//! `package_name` in `[bridge.<name>]`: the name of the generated SDK, in
 //! the target language's terms. It also picks the directory under
-//! `output_dir` that the SDK occupies.
+//! `destination` that the SDK occupies.
 //!
 //! A configurable directory makes the output writer's ownership semantics
 //! riskier than with the fixed `baml_sdk`: the writer overwrites colliding
 //! files and git-ignores its whole directory, so a mistyped name could land on
 //! hand-written code. An explicitly named SDK therefore only installs into a
-//! directory that is missing, empty, or already owned by `baml generate`.
+//! directory that is missing, empty, or already owned by `baml bridge build`.
 
 use std::{
     fs, io,
@@ -19,17 +19,9 @@ use baml_sdkgen_types::{
     is_safe_portable_segment,
 };
 
-/// Why a target refuses a `package_name`.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum PackageNameError {
-    /// The target cannot rename its generated SDK yet.
-    Unsupported,
-    /// The value is not a name the target accepts; the payload says what is.
-    Invalid(&'static str),
-}
-
-/// Check `name` against `output_type`'s naming rules.
-pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), PackageNameError> {
+/// Check `name` against `output_type`'s naming rules. The error says what they
+/// are.
+pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), &'static str> {
     let (valid, expected) = match output_type {
         OutputType::PythonPydantic | OutputType::PythonPydanticV1 => return validate_python(name),
         OutputType::Go => (
@@ -54,7 +46,7 @@ pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), Packag
     if valid && is_safe_portable_segment(name) {
         Ok(())
     } else {
-        Err(PackageNameError::Invalid(expected))
+        Err(expected)
     }
 }
 
@@ -66,8 +58,8 @@ fn is_directory_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// The SDK's directory relative to `output_dir`. A Python import path nests
-/// one directory per segment, so `output_dir` is the import root.
+/// The SDK's directory relative to `destination`. A Python import path nests
+/// one directory per segment, so `destination` is the import root.
 pub(super) fn relative_directory(output_type: OutputType, package_name: Option<&str>) -> PathBuf {
     let name = package_name.unwrap_or(DEFAULT_PACKAGE_NAME);
     match output_type {
@@ -80,9 +72,9 @@ pub(super) fn relative_directory(output_type: OutputType, package_name: Option<&
 /// hand-written code, so they do not make a directory someone else's.
 const DISPOSABLE_ENTRIES: &[&str] = &["__pycache__", ".DS_Store", "Thumbs.db"];
 
-/// Refuse to install `generator`'s SDK into `directory` when it holds files
-/// that `baml generate` did not write there.
-pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> {
+/// Refuse to install `bridge`'s SDK into `directory` when it holds files
+/// that `baml bridge build` did not write there.
+pub(super) fn ensure_claimable(bridge: &str, directory: &Path) -> Result<()> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -110,8 +102,8 @@ pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> 
         return Ok(());
     }
     anyhow::bail!(
-        "refusing to generate `{generator}` into {}: it already contains `{}`, and `baml \
-         generate` did not create the directory. Generating would overwrite files there and \
+        "refusing to generate `{bridge}` into {}: it already contains `{}`, and `baml \
+         bridge build` did not create the directory. Generating would overwrite files there and \
          git-ignore the whole directory. Set `package_name` to a name that does not collide with \
          your own code, or empty the directory first.",
         directory.display(),
@@ -119,7 +111,7 @@ pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> 
     )
 }
 
-/// The `.gitignore` `baml generate` writes into every SDK directory. It
+/// The `.gitignore` `baml bridge build` writes into every SDK directory. It
 /// un-ignores itself so it can be committed, so a fresh clone of a project
 /// that commits it holds that file and nothing else.
 fn is_generated_gitignore(name: &std::ffi::OsStr, path: &Path) -> bool {
@@ -128,9 +120,9 @@ fn is_generated_gitignore(name: &std::ffi::OsStr, path: &Path) -> bool {
         && fs::read(path).is_ok_and(|contents| contents == GENERATED_GITIGNORE.as_bytes())
 }
 
-/// Output an earlier `baml generate` left at the default location, now that
+/// Output an earlier `baml bridge build` left at the default location, now that
 /// `package_name` installs the SDK elsewhere. `destinations` are the
-/// directories this run writes: output a generator still writes is not
+/// directories this run writes: output a bridge still writes is not
 /// superseded.
 pub(super) fn superseded_default_output(
     output_root: &Path,
@@ -147,38 +139,38 @@ pub(super) fn superseded_default_output(
     .then_some(previous)
 }
 
-fn validate_python(name: &str) -> Result<(), PackageNameError> {
+fn validate_python(name: &str) -> Result<(), &'static str> {
     if !name.split('.').all(|segment| {
         is_ascii_identifier(segment)
             && !PYTHON_KEYWORDS.contains(&segment)
             && is_safe_portable_segment(segment)
     }) {
-        return Err(PackageNameError::Invalid(
+        return Err(
             "expected a dotted Python import path such as `my_app._generated`; each segment must \
              be an ASCII identifier that is not a Python keyword or a reserved Windows file name",
-        ));
+        );
     }
     if name
         .split('.')
         .next()
         .is_some_and(|top| PYTHON_RUNTIME_PACKAGES.contains(&top))
     {
-        return Err(PackageNameError::Invalid(
+        return Err(
             "the top-level package would shadow the BAML Python runtime or one of its \
              dependencies (`baml_bridge`, `google`, `pydantic`, `pydantic_core`, \
              `typing_extensions`); choose a package outside them",
-        ));
+        );
     }
     if name.split('.').next().is_some_and(|top| {
         PYTHON_STDLIB_MODULES
             .split_whitespace()
             .any(|module| module == top)
     }) {
-        return Err(PackageNameError::Invalid(
+        return Err(
             "the top-level package would shadow a Python standard-library module, which the \
              generated SDK and the BAML runtime import; choose a package outside the standard \
              library",
-        ));
+        );
     }
     Ok(())
 }
@@ -195,7 +187,7 @@ const PYTHON_RUNTIME_PACKAGES: &[&str] = &[
 ];
 
 /// Python's standard-library top-level modules (`sys.stdlib_module_names`,
-/// CPython 3.15, without private names). With `output_dir` first on
+/// CPython 3.15, without private names). With `destination` first on
 /// `sys.path`, a generated SDK named like one of them shadows it for the
 /// SDK, the runtime and the application.
 const PYTHON_STDLIB_MODULES: &str = "\
@@ -243,9 +235,7 @@ mod tests {
         GENERATED_GITIGNORE, GeneratedOutputFile, OutputType, write_generated_output,
     };
 
-    use super::{
-        PackageNameError, ensure_claimable, relative_directory, superseded_default_output, validate,
-    };
+    use super::{ensure_claimable, relative_directory, superseded_default_output, validate};
 
     #[test]
     fn python_accepts_dotted_import_paths() {
@@ -292,10 +282,7 @@ mod tests {
             "my_app.COM1",
         ] {
             assert!(
-                matches!(
-                    validate(OutputType::PythonPydantic, invalid),
-                    Err(PackageNameError::Invalid(_))
-                ),
+                validate(OutputType::PythonPydantic, invalid).is_err(),
                 "accepted {invalid:?}"
             );
         }
@@ -346,10 +333,7 @@ mod tests {
             (OutputType::TypescriptNode, "CON"),
         ] {
             assert!(
-                matches!(
-                    validate(output_type, invalid),
-                    Err(PackageNameError::Invalid(_))
-                ),
+                validate(output_type, invalid).is_err(),
                 "{output_type} accepted {invalid:?}"
             );
         }
