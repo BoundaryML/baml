@@ -31,8 +31,8 @@ use bex2_abi::{
     value_layout, write_out,
 };
 use bex2_heap_types::{
-    Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
-    RustPayloadVTable, ThinPtr, Value,
+    MapSnapshotEntry, Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData,
+    RustInstanceObject, RustPayloadVTable, ThinPtr, Value,
 };
 
 use crate::{
@@ -42,7 +42,7 @@ use crate::{
         baml_native_rt_set_async_fast_result, baml_native_rt_waker_clone,
         baml_native_rt_waker_drop, baml_native_rt_waker_wake,
     },
-    ops::{array_get, array_len, array_push, map_keys, map_values, read_str},
+    ops::{array_push, read_str, snapshot_map_entries_rooted},
     reflect::{
         arg_at,
         package::{alloc_package_val, read_package_ptr},
@@ -156,58 +156,46 @@ fn take_artifact(val: Value) -> Option<Artifact> {
     unsafe { artifact_of(val)?.as_mut() }.take()
 }
 
-fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>> {
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let keys = unsafe { map_keys(w, w.get_root(r_map)) };
-    let r_keys = w.push_root(keys);
-    let values = unsafe { map_values(w, w.get_root(r_map)) };
-    let r_values = w.push_root(values);
-    let n = unsafe { array_len(w.get_root(r_keys)) };
-    let mut out = Vec::new();
-    for i in 0..n {
-        let k = unsafe { array_get(w, w.get_root(r_keys), i) };
-        let v = unsafe { array_get(w, w.get_root(r_values), i) };
-        let (Some(k), Some(v)) = (unsafe { read_str(k) }, unsafe { read_str(v) }) else {
-            w.pop_roots_to(mark);
-            throw_user_panic(
-                w,
-                "reflect.Package.compile: files must map strings to strings",
-            );
-            return None;
-        };
-        out.push((k.to_owned(), v.to_owned()));
+/// The entries of `map`, in order, or none if it is not a map. They are not
+/// rooted: read them before anything can collect.
+fn read_entries(w: &mut OSWorker, map: Value) -> Vec<MapSnapshotEntry> {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return Vec::new();
     }
-    w.pop_roots_to(mark);
-    Some(out)
+    let r_map = w.push_root(map);
+    let entries = unsafe { snapshot_map_entries_rooted(w, r_map) };
+    w.pop_roots_to(r_map);
+    entries
+}
+
+/// Reads `map<string, string>` into pairs; `None` (with a panic set) on a
+/// malformed map.
+fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>> {
+    let pairs: Option<Vec<_>> = read_entries(w, map)
+        .into_iter()
+        .map(|(k, v, _)| unsafe { Some((read_str(k)?.to_owned(), read_str(v)?.to_owned())) })
+        .collect();
+    if pairs.is_none() {
+        throw_user_panic(
+            w,
+            "reflect.Package.compile: files must map strings to strings",
+        );
+    }
+    pairs
 }
 
 fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr<PackageObject>)>> {
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let keys = unsafe { map_keys(w, w.get_root(r_map)) };
-    let r_keys = w.push_root(keys);
-    let values = unsafe { map_values(w, w.get_root(r_map)) };
-    let r_values = w.push_root(values);
-    let n = unsafe { array_len(w.get_root(r_keys)) };
     let mut out = Vec::new();
-    for i in 0..n {
-        let k = unsafe { array_get(w, w.get_root(r_keys), i) };
+    for (k, v, _) in read_entries(w, map) {
         let Some(alias) = (unsafe { read_str(k) }).map(str::to_owned) else {
-            w.pop_roots_to(mark);
             throw_user_panic(
                 w,
                 "reflect.Package.compile: package aliases must be strings",
             );
             return None;
         };
-        let v = unsafe { array_get(w, w.get_root(r_values), i) };
-        let Some(pkg) = read_package_ptr(w, v) else {
-            w.pop_roots_to(mark);
-            return None;
-        };
+        let pkg = read_package_ptr(w, v)?;
         let Some(program) = program_of(w) else {
-            w.pop_roots_to(mark);
             throw_user_panic(w, "reflect.Package.compile: no host program is registered");
             return None;
         };
@@ -218,13 +206,11 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr
                 .iter()
                 .any(|(_, p)| *p == pkg);
         if !is_live {
-            w.pop_roots_to(mark);
             throw_user_panic(w, "reflect.Package.compile: unknown package");
             return None;
         }
         out.push((alias, pkg));
     }
-    w.pop_roots_to(mark);
     Some(out)
 }
 

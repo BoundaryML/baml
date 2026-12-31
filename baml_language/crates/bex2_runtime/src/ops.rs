@@ -1964,10 +1964,6 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     out
 }
 
-// ============================================================================
-// Map operations (Epoch Seqlock Reads + Lock-Serialized Writes)
-// ============================================================================
-
 /// Where a map has a key: its record, and the index slot that names the record
 /// (`None` for a map without an index).
 pub(crate) type MapPos = (usize, Option<usize>);
@@ -3004,66 +3000,6 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
         Value::NULL,
         |w, m, k, _| unsafe { map_remove_fast(w, m, k) },
     )
-}
-
-/// Returns an `ArrayObject` containing all live keys in insertion order.
-///
-/// Pre-allocates the output array outside the lock, then takes a consistent
-/// snapshot under a brief lock critical section (retrying if the map grew
-/// concurrently between pre-allocation and lock acquisition).
-pub unsafe fn map_keys(w: &mut OSWorker, map: Value) -> Value {
-    unsafe { map_column(w, map, |map| (*map).key_ty, |(key, _, _)| key) }
-}
-
-/// Returns an `ArrayObject` containing all live values in insertion order.
-pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
-    unsafe { map_column(w, map, |map| (*map).value_ty, |(_, value, _)| value) }
-}
-
-/// Pre-allocates the output array outside the lock, then takes a consistent
-/// snapshot under a brief lock critical section (retrying if the map grew
-/// concurrently between pre-allocation and lock acquisition).
-unsafe fn map_column(
-    w: &mut OSWorker,
-    map: Value,
-    ty: impl Fn(*const MapObject) -> ThinPtr<TypeObject>,
-    column: impl Fn(MapSnapshotEntry) -> Value,
-) -> Value {
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        let unk_ty = w.sentinels().unknown_type;
-        return w.alloc_array_val(0, unk_ty);
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-
-    loop {
-        let obj = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let len = unsafe { load_map_count(&raw const (*obj).len) } as usize;
-        let out = w.alloc_array_val(len, ty(obj));
-        let r_out = w.push_root(out);
-
-        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let out = w.get_root(r_out);
-        let arr = value_as_raw_ptr(out).cast::<ArrayObject>();
-        unsafe {
-            let storage = (*arr).ptr;
-            if u64::from((*obj).len) <= *storage.as_ref().capacity() {
-                let dst = array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>());
-                let mut written = 0;
-                for entry in MapObject::entries(obj) {
-                    w.heap()
-                        .store_slot(w.no_gc(), &*dst.add(written), column(entry));
-                    written += 1;
-                }
-                publish_array_len_and_storage(w, arr, written, storage);
-                unlock_container(obj);
-                w.pop_roots_to(mark);
-                return out;
-            }
-            unlock_container(obj);
-        }
-        w.pop_roots_to(r_out);
-    }
 }
 
 /// The positional children of a container: the elements of an array, the slots

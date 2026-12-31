@@ -53,8 +53,8 @@ use bex2_runtime::{
         array_release_local, array_reverse, array_set, array_slice, baml_rt_bigint_binop,
         baml_rt_bigint_cmp, baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy,
         baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
-        format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
-        map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
+        format_value_to_string, hash_value, is_type, map_entries, map_entry_at, map_get,
+        map_get_or_null, map_has, map_len, map_remove, map_set, read_str,
         resolve_virtual_field_slot_index, resolve_virtual_trampoline, string_concat, string_eq,
         string_len, string_slice, value_eq, virtual_field_get, virtual_field_set,
     },
@@ -1398,11 +1398,9 @@ fn map_insertion_order_rehash_delete_and_gc() {
     w.collect(0);
 
     let cur_map = w.get_global(0);
-    let keys_arr = unsafe { map_keys(&mut w, cur_map) };
-    let r_keys = w.push_root(keys_arr);
-    let cur_map = w.get_global(0);
-    let vals_arr = unsafe { map_values(&mut w, cur_map) };
-    let r_vals = w.push_root(vals_arr);
+    let columns = value_as_raw_ptr(unsafe { map_entries(&mut w, cur_map) });
+    let column = |i: usize| unsafe { (*tuple_data_ptr(columns).add(i)).value };
+    let (r_keys, r_vals) = (w.push_root(column(0)), w.push_root(column(1)));
 
     assert_eq!(unsafe { array_len(w.get_root(r_keys)) }, 20);
     for idx in 0..20i64 {
