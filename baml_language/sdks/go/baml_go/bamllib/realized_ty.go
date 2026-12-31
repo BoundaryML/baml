@@ -726,14 +726,27 @@ func (t *RealizedTy) headSpecificity() int {
 	}
 }
 
-// collapseRedundantMembers drops a less-specific member during loose comparison
-// when it unambiguously matches a unique more-specific member in the same union
+// cmpCtx holds a per-call cache of collapsed union member slices so each
+// union node is collapsed at most once per top-level Equal/MatchesExpected call.
+// The context is allocated per top-level comparison and never retained across calls.
+type cmpCtx struct {
+	collapsed map[*RealizedTy][]*RealizedTy
+}
+
+// collapse drops a less-specific member during loose comparison when it
+// unambiguously matches a unique more-specific member in the same union
 // (e.g. Union(Class(id=1, "Foo"), Class("Foo")) -> [Class(id=1, "Foo")]), while
 // retaining ambiguous tagless heads that collide with multiple concrete heads.
-func collapseRedundantMembers(members []*RealizedTy) []*RealizedTy {
-	if len(members) <= 1 {
-		return members
+func (c *cmpCtx) collapse(u *RealizedTy) []*RealizedTy {
+	if u == nil || len(u.Members) <= 1 {
+		return u.Members
 	}
+	if c.collapsed != nil {
+		if cached, ok := c.collapsed[u]; ok {
+			return cached
+		}
+	}
+	members := u.Members
 	specs := make([]int, len(members))
 	for i, m := range members {
 		specs[i] = m.headSpecificity()
@@ -742,7 +755,7 @@ func collapseRedundantMembers(members []*RealizedTy) []*RealizedTy {
 	for i, m := range members {
 		matches := 0
 		for j, other := range members {
-			if j != i && specs[j] > specs[i] && equalCanonical(other, m, false) {
+			if j != i && specs[j] > specs[i] && c.equalCanonical(other, m, false) {
 				matches++
 			}
 		}
@@ -750,6 +763,13 @@ func collapseRedundantMembers(members []*RealizedTy) []*RealizedTy {
 			out = append(out, m)
 		}
 	}
+	if len(out) == len(members) {
+		out = members
+	}
+	if c.collapsed == nil {
+		c.collapsed = make(map[*RealizedTy][]*RealizedTy)
+	}
+	c.collapsed[u] = out
 	return out
 }
 
@@ -757,25 +777,30 @@ func collapseRedundantMembers(members []*RealizedTy) []*RealizedTy {
 // re-running Canonicalize on descendants. When strictHeads is true, nominal
 // heads compare strictly (reflexive, symmetric, transitive) for union dedup.
 func equalCanonical(t, other *RealizedTy, strictHeads bool) bool {
+	var ctx cmpCtx
+	return ctx.equalCanonical(t, other, strictHeads)
+}
+
+func (c *cmpCtx) equalCanonical(t, other *RealizedTy, strictHeads bool) bool {
 	if t == other {
 		return true
 	}
 	if t == nil || other == nil {
 		return false
 	}
-	if !strictHeads {
-		if t.Kind == RealizedTyUnion {
-			if cm := collapseRedundantMembers(t.Members); len(cm) == 1 {
-				t = cm[0]
-			}
-		}
-		if other.Kind == RealizedTyUnion {
-			if cm := collapseRedundantMembers(other.Members); len(cm) == 1 {
-				other = cm[0]
-			}
-		}
-	}
 	if t.Kind != other.Kind {
+		if !strictHeads {
+			if t.Kind == RealizedTyUnion {
+				if cm := c.collapse(t); len(cm) == 1 {
+					return c.equalCanonical(cm[0], other, false)
+				}
+			}
+			if other.Kind == RealizedTyUnion {
+				if cm := c.collapse(other); len(cm) == 1 {
+					return c.equalCanonical(t, cm[0], false)
+				}
+			}
+		}
 		return false
 	}
 	headEq := func(a, b WireHead) bool {
@@ -819,7 +844,7 @@ func equalCanonical(t, other *RealizedTy, strictHeads bool) bool {
 			return false
 		}
 		for i := range t.TypeArgs {
-			if !equalCanonical(t.TypeArgs[i], other.TypeArgs[i], strictHeads) {
+			if !c.equalCanonical(t.TypeArgs[i], other.TypeArgs[i], strictHeads) {
 				return false
 			}
 		}
@@ -829,47 +854,57 @@ func equalCanonical(t, other *RealizedTy, strictHeads bool) bool {
 			return false
 		}
 		for i := range t.Generics {
-			if !equalCanonical(t.Generics[i], other.Generics[i], strictHeads) {
+			if !c.equalCanonical(t.Generics[i], other.Generics[i], strictHeads) {
 				return false
 			}
 		}
 		return bipartiteMatch(t.AssociatedTypes, other.AssociatedTypes, func(a, b AssociatedTypeBinding) bool {
-			return a.Name == b.Name && equalCanonical(a.Ty, b.Ty, strictHeads)
+			return a.Name == b.Name && c.equalCanonical(a.Ty, b.Ty, strictHeads)
 		})
 	case RealizedTyEnum, RealizedTyTypeAlias:
 		return headEq(t.Head, other.Head)
 	case RealizedTyEnumVariant:
 		return headEq(t.Head, other.Head) && t.Variant == other.Variant
 	case RealizedTyList:
-		return equalCanonical(t.Elem, other.Elem, strictHeads)
+		return c.equalCanonical(t.Elem, other.Elem, strictHeads)
 	case RealizedTyMap:
-		return equalCanonical(t.Key, other.Key, strictHeads) && equalCanonical(t.Value, other.Value, strictHeads)
+		return c.equalCanonical(t.Key, other.Key, strictHeads) && c.equalCanonical(t.Value, other.Value, strictHeads)
 	case RealizedTyTuple:
 		if len(t.Elements) != len(other.Elements) {
 			return false
 		}
 		for i := range t.Elements {
-			if !equalCanonical(t.Elements[i], other.Elements[i], strictHeads) {
+			if !c.equalCanonical(t.Elements[i], other.Elements[i], strictHeads) {
 				return false
 			}
 		}
 		return true
 	case RealizedTyUnion:
-		am, bm := t.Members, other.Members
-		if !strictHeads {
-			am = collapseRedundantMembers(am)
-			bm = collapseRedundantMembers(bm)
+		cmp := func(a, b *RealizedTy) bool {
+			return c.equalCanonical(a, b, strictHeads)
 		}
-		return bipartiteMatch(am, bm, func(a, b *RealizedTy) bool {
-			return equalCanonical(a, b, strictHeads)
-		})
-	case RealizedTyFunction:
-		if !matchFunctionParams(t.Params, other.Params, false, strictHeads) {
+		if bipartiteMatch(t.Members, other.Members, cmp) {
+			return true
+		}
+		if strictHeads {
 			return false
 		}
-		return equalCanonical(t.Ret, other.Ret, strictHeads) && equalCanonical(t.Throws, other.Throws, strictHeads)
+		am := c.collapse(t)
+		bm := c.collapse(other)
+		if len(am) == len(t.Members) && len(bm) == len(other.Members) {
+			return false
+		}
+		if len(am) == 1 && len(bm) == 1 {
+			return c.equalCanonical(am[0], bm[0], false)
+		}
+		return bipartiteMatch(am, bm, cmp)
+	case RealizedTyFunction:
+		if !c.matchFunctionParams(t.Params, other.Params, false, strictHeads) {
+			return false
+		}
+		return c.equalCanonical(t.Ret, other.Ret, strictHeads) && c.equalCanonical(t.Throws, other.Throws, strictHeads)
 	case RealizedTyFuture:
-		return equalCanonical(t.Value, other.Value, strictHeads) && equalCanonical(t.Throws, other.Throws, strictHeads)
+		return c.equalCanonical(t.Value, other.Value, strictHeads) && c.equalCanonical(t.Throws, other.Throws, strictHeads)
 	default:
 		return false
 	}
@@ -889,7 +924,7 @@ func optStrEqual(a, b *string) bool {
 // names) and optional parameters by name independently of declaration order.
 // When directional is true, expected optional params with Name == nil act as
 // host-erased name wildcards and parameter types use equalWithErasedThrowsCanonical.
-func matchFunctionParams(pa, pb []FunctionParamTy, directional, strictHeads bool) bool {
+func (c *cmpCtx) matchFunctionParams(pa, pb []FunctionParamTy, directional, strictHeads bool) bool {
 	if len(pa) != len(pb) {
 		return false
 	}
@@ -913,18 +948,18 @@ func matchFunctionParams(pa, pb []FunctionParamTy, directional, strictHeads bool
 	}
 	for i := range reqA {
 		if directional {
-			if !equalWithErasedThrowsCanonical(reqA[i].Ty, reqB[i].Ty) {
+			if !c.equalWithErasedThrowsCanonical(reqA[i].Ty, reqB[i].Ty) {
 				return false
 			}
-		} else if !equalCanonical(reqA[i].Ty, reqB[i].Ty, strictHeads) {
+		} else if !c.equalCanonical(reqA[i].Ty, reqB[i].Ty, strictHeads) {
 			return false
 		}
 	}
 	return bipartiteMatch(optA, optB, func(a, b FunctionParamTy) bool {
 		if directional {
-			return (b.Name == nil || optStrEqual(a.Name, b.Name)) && equalWithErasedThrowsCanonical(a.Ty, b.Ty)
+			return (b.Name == nil || optStrEqual(a.Name, b.Name)) && c.equalWithErasedThrowsCanonical(a.Ty, b.Ty)
 		}
-		return optStrEqual(a.Name, b.Name) && equalCanonical(a.Ty, b.Ty, strictHeads)
+		return optStrEqual(a.Name, b.Name) && c.equalCanonical(a.Ty, b.Ty, strictHeads)
 	})
 }
 
@@ -973,43 +1008,44 @@ func (t *RealizedTy) equalWithErasedThrows(expected *RealizedTy) bool {
 	if t == nil || expected == nil {
 		return false
 	}
-	return equalWithErasedThrowsCanonical(t.Canonicalize(), expected.Canonicalize())
+	var ctx cmpCtx
+	return ctx.equalWithErasedThrowsCanonical(t.Canonicalize(), expected.Canonicalize())
 }
 
 // equalWithErasedThrowsCanonical compares already-canonicalized trees without
 // re-running Canonicalize on descendants.
-func equalWithErasedThrowsCanonical(t, expected *RealizedTy) bool {
+func (c *cmpCtx) equalWithErasedThrowsCanonical(t, expected *RealizedTy) bool {
 	if t == expected {
 		return true
 	}
 	if t == nil || expected == nil {
 		return false
 	}
-	if t.Kind == RealizedTyUnion {
-		if cm := collapseRedundantMembers(t.Members); len(cm) == 1 {
-			t = cm[0]
-		}
-	}
-	if expected.Kind == RealizedTyUnion {
-		if cm := collapseRedundantMembers(expected.Members); len(cm) == 1 {
-			expected = cm[0]
-		}
-	}
 	if t.Kind != expected.Kind {
+		if t.Kind == RealizedTyUnion {
+			if cm := c.collapse(t); len(cm) == 1 {
+				return c.equalWithErasedThrowsCanonical(cm[0], expected)
+			}
+		}
+		if expected.Kind == RealizedTyUnion {
+			if cm := c.collapse(expected); len(cm) == 1 {
+				return c.equalWithErasedThrowsCanonical(t, cm[0])
+			}
+		}
 		return false
 	}
 	switch expected.Kind {
 	case RealizedTyList:
-		return equalWithErasedThrowsCanonical(t.Elem, expected.Elem)
+		return c.equalWithErasedThrowsCanonical(t.Elem, expected.Elem)
 	case RealizedTyMap:
-		return equalWithErasedThrowsCanonical(t.Key, expected.Key) &&
-			equalWithErasedThrowsCanonical(t.Value, expected.Value)
+		return c.equalWithErasedThrowsCanonical(t.Key, expected.Key) &&
+			c.equalWithErasedThrowsCanonical(t.Value, expected.Value)
 	case RealizedTyTuple:
 		if len(t.Elements) != len(expected.Elements) {
 			return false
 		}
 		for i := range expected.Elements {
-			if !equalWithErasedThrowsCanonical(t.Elements[i], expected.Elements[i]) {
+			if !c.equalWithErasedThrowsCanonical(t.Elements[i], expected.Elements[i]) {
 				return false
 			}
 		}
@@ -1019,7 +1055,7 @@ func equalWithErasedThrowsCanonical(t, expected *RealizedTy) bool {
 			return false
 		}
 		for i := range expected.TypeArgs {
-			if !equalWithErasedThrowsCanonical(t.TypeArgs[i], expected.TypeArgs[i]) {
+			if !c.equalWithErasedThrowsCanonical(t.TypeArgs[i], expected.TypeArgs[i]) {
 				return false
 			}
 		}
@@ -1029,34 +1065,41 @@ func equalWithErasedThrowsCanonical(t, expected *RealizedTy) bool {
 			return false
 		}
 		for i := range expected.Generics {
-			if !equalWithErasedThrowsCanonical(t.Generics[i], expected.Generics[i]) {
+			if !c.equalWithErasedThrowsCanonical(t.Generics[i], expected.Generics[i]) {
 				return false
 			}
 		}
 		return bipartiteMatch(t.AssociatedTypes, expected.AssociatedTypes, func(ta, ea AssociatedTypeBinding) bool {
-			return ta.Name == ea.Name && equalWithErasedThrowsCanonical(ta.Ty, ea.Ty)
+			return ta.Name == ea.Name && c.equalWithErasedThrowsCanonical(ta.Ty, ea.Ty)
 		})
 	case RealizedTyUnion:
-		return bipartiteMatch(
-			collapseRedundantMembers(t.Members),
-			collapseRedundantMembers(expected.Members),
-			equalWithErasedThrowsCanonical,
-		)
+		if bipartiteMatch(t.Members, expected.Members, c.equalWithErasedThrowsCanonical) {
+			return true
+		}
+		am := c.collapse(t)
+		bm := c.collapse(expected)
+		if len(am) == len(t.Members) && len(bm) == len(expected.Members) {
+			return false
+		}
+		if len(am) == 1 && len(bm) == 1 {
+			return c.equalWithErasedThrowsCanonical(am[0], bm[0])
+		}
+		return bipartiteMatch(am, bm, c.equalWithErasedThrowsCanonical)
 	case RealizedTyFuture:
-		if !equalWithErasedThrowsCanonical(t.Value, expected.Value) {
+		if !c.equalWithErasedThrowsCanonical(t.Value, expected.Value) {
 			return false
 		}
-		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || equalWithErasedThrowsCanonical(t.Throws, expected.Throws)
+		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || c.equalWithErasedThrowsCanonical(t.Throws, expected.Throws)
 	case RealizedTyFunction:
-		if !matchFunctionParams(t.Params, expected.Params, true, false) {
+		if !c.matchFunctionParams(t.Params, expected.Params, true, false) {
 			return false
 		}
-		if !equalWithErasedThrowsCanonical(t.Ret, expected.Ret) {
+		if !c.equalWithErasedThrowsCanonical(t.Ret, expected.Ret) {
 			return false
 		}
-		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || equalWithErasedThrowsCanonical(t.Throws, expected.Throws)
+		return expected.Throws == nil || expected.Throws.Kind == RealizedTyUnknown || c.equalWithErasedThrowsCanonical(t.Throws, expected.Throws)
 	default:
-		return equalCanonical(t, expected, false)
+		return c.equalCanonical(t, expected, false)
 	}
 }
 

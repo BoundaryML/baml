@@ -916,6 +916,7 @@ func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
 
 	// Redundant unambiguous host/runtime union still compares equal to the single type.
 	byID := RTClassByID(1, "Foo")
+	byID2 := RTClassByID(2, "Foo")
 	byName := RTClass(WireHead{QualifiedName: "Foo"})
 	uRedundant := RTUnion(byID, byName)
 	if !uRedundant.Equal(byID) || !byID.Equal(uRedundant) {
@@ -923,5 +924,28 @@ func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
 	}
 	if !RTList(uRedundant).MatchesExpected(RTList(byID)) {
 		t.Fatalf("expected List(Union(ClassByID(1,Foo), Class(Foo))) to match List(ClassByID(1,Foo))")
+	}
+
+	// Valid 1:1 assignment across both unions (`A -> A`, `B -> H`) is preserved.
+	uAB := RTUnion(byID, byID2)
+	if !uAB.Equal(uRedundant) || !uRedundant.Equal(uAB) {
+		t.Fatalf("expected Union(id=1, id=2) to Equal Union(id=1, name-only)")
+	}
+	if !RTList(uAB).MatchesExpected(RTList(uRedundant)) {
+		t.Fatalf("expected List(Union(id=1, id=2)) to match List(Union(id=1, name-only))")
+	}
+
+	// Deep 20-level nested union comparison (both equal and mismatched) finishes rapidly.
+	deepA := RTClassByID(1, "Leaf")
+	deepB := RTClassByID(2, "Other")
+	for i := 0; i < 20; i++ {
+		deepA = RTUnion(RTList(deepA), RTList(RTInt()))
+		deepB = RTUnion(RTList(deepB), RTList(RTInt()))
+	}
+	if !deepA.Equal(deepA.Canonicalize()) {
+		t.Fatal("deep nested union must equal its canonical copy")
+	}
+	if deepA.Equal(deepB) {
+		t.Fatal("distinct deep nested unions must not compare equal")
 	}
 }

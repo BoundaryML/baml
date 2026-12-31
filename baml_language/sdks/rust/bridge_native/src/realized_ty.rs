@@ -692,13 +692,21 @@ fn match_union_sets_eq(lhs: &RealizedTy, rhs: &RealizedTy, strict_heads: bool) -
     let mut b_members = Vec::new();
     flatten_union_members(lhs, &mut a_members);
     flatten_union_members(rhs, &mut b_members);
-    if !strict_heads {
-        collapse_redundant_for_loose_cmp(&mut a_members);
-        collapse_redundant_for_loose_cmp(&mut b_members);
-    }
-    bipartite_perfect_match(&a_members, &b_members, |a, b| {
+    if bipartite_perfect_match(&a_members, &b_members, |a, b| {
         a.eq_with_head_mode(b, strict_heads)
-    })
+    }) {
+        return true;
+    }
+    if strict_heads {
+        return false;
+    }
+    let (orig_a, orig_b) = (a_members.len(), b_members.len());
+    collapse_redundant_for_loose_cmp(&mut a_members);
+    collapse_redundant_for_loose_cmp(&mut b_members);
+    if a_members.len() == orig_a && b_members.len() == orig_b {
+        return false;
+    }
+    bipartite_perfect_match(&a_members, &b_members, |a, b| a.eq_with_head_mode(b, false))
 }
 
 fn match_union_sets(actual: &RealizedTy, expected: &RealizedTy) -> bool {
@@ -706,8 +714,15 @@ fn match_union_sets(actual: &RealizedTy, expected: &RealizedTy) -> bool {
     let mut b_members = Vec::new();
     flatten_union_members(actual, &mut a_members);
     flatten_union_members(expected, &mut b_members);
+    if bipartite_perfect_match(&a_members, &b_members, |a, b| a.matches_expected(b)) {
+        return true;
+    }
+    let (orig_a, orig_b) = (a_members.len(), b_members.len());
     collapse_redundant_for_loose_cmp(&mut a_members);
     collapse_redundant_for_loose_cmp(&mut b_members);
+    if a_members.len() == orig_a && b_members.len() == orig_b {
+        return false;
+    }
     bipartite_perfect_match(&a_members, &b_members, |a, b| a.matches_expected(b))
 }
 
@@ -2364,13 +2379,23 @@ mod tests {
 
         // Redundant unambiguous host/runtime union still compares equal to the single type.
         let by_id = RealizedTy::Class(WireHead::new(0, Some(1), "Foo"), Box::new([]));
+        let by_id2 = RealizedTy::Class(WireHead::new(0, Some(2), "Foo"), Box::new([]));
         let by_name = RealizedTy::Class(WireHead::new(0, None, "Foo"), Box::new([]));
         let u_redundant = RealizedTy::Union(Box::new([by_id.clone(), by_name])).canonicalize();
         assert!(u_redundant.exact_eq(&by_id));
         assert!(by_id.exact_eq(&u_redundant));
         assert!(
-            RealizedTy::List(Box::new(u_redundant))
-                .matches_expected(&RealizedTy::List(Box::new(by_id)))
+            RealizedTy::List(Box::new(u_redundant.clone()))
+                .matches_expected(&RealizedTy::List(Box::new(by_id.clone())))
+        );
+
+        // Valid 1:1 assignment across both unions (`A -> A`, `B -> H`) is preserved.
+        let u_ab = RealizedTy::Union(Box::new([by_id, by_id2])).canonicalize();
+        assert!(u_ab.exact_eq(&u_redundant));
+        assert!(u_redundant.exact_eq(&u_ab));
+        assert!(
+            RealizedTy::List(Box::new(u_ab))
+                .matches_expected(&RealizedTy::List(Box::new(u_redundant)))
         );
     }
 }
