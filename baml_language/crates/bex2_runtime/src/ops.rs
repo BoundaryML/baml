@@ -313,6 +313,40 @@ pub(crate) unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: u
     }
 }
 
+/// Runs `f`, which may collect, with `vals` rooted from root slot `f` is given,
+/// and updates `vals` to where they are after it.
+fn with_rooted<R>(
+    w: &mut OSWorker,
+    vals: &mut [Value],
+    f: impl FnOnce(&mut OSWorker, usize) -> R,
+) -> R {
+    let mark = w.root_mark();
+    for &val in &*vals {
+        w.push_root(val);
+    }
+    let result = f(w, mark);
+    for (i, val) in vals.iter_mut().enumerate() {
+        *val = w.get_root(mark + i);
+    }
+    w.pop_roots_to(mark);
+    result
+}
+
+/// Locks the container `vals[0]`. Roots `vals` only to wait for another
+/// writer: nothing can collect from when this returns until the unlock.
+#[inline]
+unsafe fn lock_container<T>(w: &mut OSWorker, vals: &mut [Value]) -> *mut T {
+    let obj = value_as_raw_ptr(vals[0]);
+    if unsafe { try_lock_object(obj) } {
+        // As in `lock_container_rooted`.
+        fence(Ordering::SeqCst);
+        return obj.cast::<T>();
+    }
+    with_rooted(w, vals, |w, root| unsafe {
+        lock_container_rooted::<T>(w, root)
+    })
+}
+
 /// Releases `ObjectHeaderFlags::LOCKED` on `obj`.
 #[inline]
 pub(crate) unsafe fn unlock_container<T>(obj: *mut T) {
@@ -1369,41 +1403,17 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let byte = (ival & 0xff) as u8;
-        let mark = w.root_mark();
-        let r_arr = w.push_root(arr);
-
-        let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_arr) };
+        let obj = unsafe { lock_container::<BytesObject>(w, &mut [arr]) };
         #[allow(clippy::cast_possible_truncation)]
         let len = unsafe { (*obj).len as usize };
         let resolved = resolve_array_index(len, index);
         if let Some(idx) = resolved {
-            let mut old_arc: Option<ThinArc<[u8]>> = None;
-            let obj_ref = unsafe { &*obj };
-            if unsafe { obj_ref.is_unique_locked() } {
-                obj_ref.as_atomic_slice()[idx].store(byte, Ordering::Release);
-            } else {
-                // STW-deferred copy-on-write when the backing `ThinArc<[u8]>` is shared.
-                let mut owned = copy_atomic_bytes(obj_ref.as_atomic_slice());
-                owned[idx] = byte;
-                let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
-                old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
-            }
-            unsafe { unlock_container(obj) };
-            w.pop_roots_to(mark);
-            if let Some(old) = old_arc {
-                w.heap().retire_cow_bytes(old);
-                if w.heap().should_collect_for_external() {
-                    w.collect_minor(0);
-                } else {
-                    w.poll_safepoint();
-                }
-            }
+            unsafe { bytes_store_locked(w, obj, idx, &[byte]) };
             return;
         }
 
         // Release LOCKED BEFORE allocating exception string!
         unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
         w.throw_panic(RtPanic::IndexOutOfBounds {
             index,
             length: i64::try_from(len).unwrap_or(i64::MAX),
@@ -1414,147 +1424,156 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         w.throw_panic(RtPanic::UserPanic("IndexOutOfBounds: expected array"));
         return;
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_val = w.push_root(val);
-
-    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    let st = unsafe { (*obj).ptr };
-    let resolved = resolve_array_index(len, index);
-    if let Some(idx) = resolved {
-        let cur_val = w.get_root(r_val);
-        let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-        unsafe {
-            w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
-            unlock_container(obj);
-        }
-        w.pop_roots_to(mark);
-        return;
+    if let Err(len) = unsafe { array_try_set(w, arr, index, val) } {
+        w.throw_panic(RtPanic::IndexOutOfBounds {
+            index,
+            length: i64::try_from(len).unwrap_or(i64::MAX),
+        });
     }
-
-    // Release LOCKED BEFORE allocating exception string!
-    unsafe { unlock_container(obj) };
-    w.pop_roots_to(mark);
-    w.throw_panic(RtPanic::IndexOutOfBounds {
-        index,
-        length: i64::try_from(len).unwrap_or(i64::MAX),
-    });
 }
 
-/// Lock-serialized append to `arr` with optimistic pre-allocation on growth:
-/// NEVER allocates or triggers GC while holding `LOCKED`, publishes
-/// `(new_len, ptr)` atomically via ONE 128-bit `atomic_store_u128_pub`, and
+/// [`array_set`] that returns `Err(len)` if `index` is out of bounds (or
+/// `Err(0)` if `arr` is not an array) instead of throwing.
+pub unsafe fn array_try_set(
+    w: &mut OSWorker,
+    arr: Value,
+    index: i64,
+    val: Value,
+) -> Result<(), usize> {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        return Err(0);
+    }
+    let mut vals = [arr, val];
+    unsafe {
+        let obj = lock_container::<ArrayObject>(w, &mut vals);
+        let (len, _) = array_dims(obj);
+        let result = match resolve_array_index(len, index) {
+            Some(idx) => {
+                w.heap()
+                    .store_slot(w.no_gc(), &*array_slots(obj).add(idx), vals[1]);
+                Ok(())
+            }
+            None => Err(len),
+        };
+        unlock_container(obj);
+        result
+    }
+}
+
+/// The length and capacity of an array that is locked or that no other thread
+/// can reach.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+unsafe fn array_dims(arr: *const ArrayObject) -> (usize, usize) {
+    unsafe {
+        (
+            (*arr).len as usize,
+            *(*arr).ptr.as_ref().capacity() as usize,
+        )
+    }
+}
+
+/// The elements of an array. As for [`array_dims`].
+#[inline]
+unsafe fn array_slots(arr: *const ArrayObject) -> *mut SharedValue {
+    unsafe { array_storage_data_ptr((*arr).ptr.addr().as_ptr().cast::<u8>()) }
+}
+
+/// Copies `n` slots from `src` to `dst`, which may overlap. Each slot is read
+/// and written whole, so wait-free readers of either may be active.
+#[inline]
+unsafe fn copy_slots(w: &OSWorker, src: *const SharedValue, dst: *mut SharedValue, n: usize) {
+    let no_gc = w.no_gc();
+    let copy = |i: usize| unsafe {
+        w.heap()
+            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+    };
+    if src.addr() < dst.addr() {
+        (0..n).rev().for_each(copy);
+    } else {
+        (0..n).for_each(copy);
+    }
+}
+
+/// Copies up to `n` elements of `arr`, from element `from` on, to `dst`.
+/// Returns how many it had. Takes no lock: `arr` may shrink at any time.
+unsafe fn copy_elements(
+    w: &OSWorker,
+    arr: Value,
+    from: usize,
+    dst: *mut SharedValue,
+    n: usize,
+) -> usize {
+    unsafe {
+        let (len, storage) =
+            snapshot_array_len_and_storage(value_as_raw_ptr(arr).cast::<ArrayObject>());
+        let n = len.saturating_sub(from).min(n);
+        let src = array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>());
+        copy_slots(w, src.add(from), dst, n);
+        n
+    }
+}
+
+/// Locks the array `vals[0]` once its storage has room for `new_len(len)`
+/// elements, `len` being its length under the lock. Allocates larger storage
+/// with the array unlocked, and `vals` rooted.
+#[inline]
+unsafe fn lock_array_with_room(
+    w: &mut OSWorker,
+    vals: &mut [Value],
+    new_len: impl Fn(usize) -> usize,
+) -> *mut ArrayObject {
+    let mut obj = unsafe { lock_container::<ArrayObject>(w, vals) };
+    loop {
+        let (len, cap) = unsafe { array_dims(obj) };
+        let needed = new_len(len);
+        if needed <= cap {
+            return obj;
+        }
+        unsafe { unlock_container(obj) };
+        obj = unsafe { grow_array_and_lock(w, vals, needed.max(cap.saturating_mul(2)).max(4)) };
+    }
+}
+
+/// Moves the array `vals[0]` to storage for `new_cap` elements, unless another
+/// writer already gave it as much, and locks it.
+#[cold]
+unsafe fn grow_array_and_lock(
+    w: &mut OSWorker,
+    vals: &mut [Value],
+    new_cap: usize,
+) -> *mut ArrayObject {
+    with_rooted(w, vals, |w, r_arr| unsafe {
+        let new = w.alloc_array_storage(new_cap);
+        let r_new = w.push_root(Value::object(TAG_OBJ_GENERIC, new.cast::<Object>()));
+        let obj = lock_container_rooted::<ArrayObject>(w, r_arr);
+        let (len, cap) = array_dims(obj);
+        if cap < new_cap {
+            let new = value_as_raw_ptr(w.get_root(r_new));
+            copy_slots(w, array_slots(obj), array_storage_data_ptr(new), len);
+            let new = ThinPtr::from_addr(NonNull::new_unchecked(new.cast()));
+            publish_array_len_and_storage(w, obj, len, new);
+        }
+        obj
+    })
+}
+
+/// Lock-serialized append to `arr`. Never allocates while holding `LOCKED`, and
 /// returns the new length computed under `LOCKED` (`NB-127`).
 pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected array for push"));
         return 0;
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_val = w.push_root(val);
-
-    loop {
-        let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        #[allow(clippy::cast_possible_truncation)]
-        let len = unsafe { (*obj).len as usize };
-        let st = unsafe { (*obj).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *st.as_ref().capacity() } as usize;
-
-        // Fast path: fits in existing storage.
-        if len < cap {
-            let v = w.get_root(r_val);
-            let new_len = len + 1;
-            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            unsafe {
-                w.heap().store_slot(w.no_gc(), &*data.add(len), v);
-                publish_array_len_and_storage(w, obj, new_len, st);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return i64::try_from(new_len).unwrap_or(i64::MAX);
-        }
-
-        // Growth needed: release LOCKED BEFORE allocating new ArrayStorageObject!
-        let desired_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
-        unsafe { unlock_container(obj) };
-
-        let new_storage = w.alloc_array_storage(desired_cap);
-        let r_new_storage =
-            w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
-
-        // Re-acquire LOCKED on possibly GC-relocated ArrayObject.
-        let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        #[allow(clippy::cast_possible_truncation)]
-        let cur_len = unsafe { (*obj).len as usize };
-        let cur_st = unsafe { (*obj).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let cur_cap = unsafe { *cur_st.as_ref().capacity() } as usize;
-
-        if cur_len < cur_cap {
-            // Another writer already grew the array; push into existing storage directly.
-            let v = w.get_root(r_val);
-            let new_len = cur_len + 1;
-            let data = unsafe { array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>()) };
-            unsafe {
-                w.heap().store_slot(w.no_gc(), &*data.add(cur_len), v);
-                publish_array_len_and_storage(w, obj, new_len, cur_st);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return i64::try_from(new_len).unwrap_or(i64::MAX);
-        }
-
-        if cur_len < desired_cap {
-            // Install our pre-allocated storage, copy elements, and publish atomically.
-            let prealloc_raw = value_as_raw_ptr(w.get_root(r_new_storage));
-            let prealloc = unsafe {
-                ThinPtr::<ArrayStorageObject>::from_addr(NonNull::new_unchecked(
-                    prealloc_raw.cast(),
-                ))
-            };
-            let v = w.get_root(r_val);
-            unsafe {
-                append_into_new_storage(w, obj, cur_st, cur_len, prealloc, v);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return i64::try_from(cur_len + 1).unwrap_or(i64::MAX);
-        }
-
-        // Another writer grew and filled beyond `desired_cap` while we allocated; retry.
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(r_new_storage);
-    }
-}
-
-/// Copies the `len` elements of `old` into the larger `new`, appends `val`,
-/// and publishes `new` as the storage of `arr`.
-///
-/// # Safety
-/// `arr` must be locked or unreachable from other threads, and hold `len`
-/// elements in `old`; `new` must have room for `len + 1`.
-unsafe fn append_into_new_storage(
-    w: &OSWorker,
-    arr: *mut ArrayObject,
-    old: ThinPtr<ArrayStorageObject>,
-    len: usize,
-    new: ThinPtr<ArrayStorageObject>,
-    val: Value,
-) {
-    let no_gc = w.no_gc();
+    let mut vals = [arr, val];
     unsafe {
-        let src = array_storage_data_ptr(old.addr().as_ptr().cast::<u8>());
-        let dst = array_storage_data_ptr(new.addr().as_ptr().cast::<u8>());
-        for i in 0..len {
-            w.heap()
-                .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
-        }
-        w.heap().store_slot(no_gc, &*dst.add(len), val);
-        publish_array_len_and_storage(w, arr, len + 1, new);
+        let obj = lock_array_with_room(w, &mut vals, |len| len + 1);
+        let (len, _) = array_dims(obj);
+        w.heap()
+            .store_slot(w.no_gc(), &*array_slots(obj).add(len), vals[1]);
+        publish_array_len_and_storage(w, obj, len + 1, (*obj).ptr);
+        unlock_container(obj);
+        i64::try_from(len + 1).unwrap_or(i64::MAX)
     }
 }
 
@@ -1570,29 +1589,27 @@ pub unsafe fn array_push_local(w: &mut OSWorker, arr: Value, val: Value) -> i64 
         w.throw_panic(RtPanic::UserPanic("TypeError: expected array for push"));
         return 0;
     }
-    let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *(*obj).ptr.as_ref().capacity() } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    if unsafe { (*obj).len as usize } < cap {
+    let (len, cap) = unsafe { array_dims(value_as_raw_ptr(arr).cast::<ArrayObject>()) };
+    if len < cap {
         // Compiled code stores in place while there is room.
         return unsafe { array_push(w, arr, val) };
     }
 
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_val = w.push_root(val);
-    let new = w.alloc_array_storage(if cap == 0 { 4 } else { cap.saturating_mul(2) });
-    // The allocation may collect, which moves the array and a nursery storage:
-    // read both again.
-    let obj = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
-    let old = unsafe { (*obj).ptr };
+    let mut vals = [arr, val];
+    // The allocation may collect, which moves the array and a nursery storage.
+    let new = with_rooted(w, &mut vals, |w, _| {
+        w.alloc_array_storage(if cap == 0 { 4 } else { cap.saturating_mul(2) })
+    });
+    let obj = value_as_raw_ptr(vals[0]).cast::<ArrayObject>();
     unsafe {
-        append_into_new_storage(w, obj, old, cap, new, w.get_root(r_val));
+        let old = (*obj).ptr;
+        let dst = array_storage_data_ptr(new.addr().as_ptr().cast::<u8>());
+        copy_slots(w, array_slots(obj), dst, len);
+        w.heap().store_slot(w.no_gc(), &*dst.add(len), vals[1]);
+        publish_array_len_and_storage(w, obj, len + 1, new);
         w.heap().free_large_object(old.addr().as_ptr() as usize);
     }
-    w.pop_roots_to(mark);
-    i64::try_from(cap + 1).unwrap_or(i64::MAX)
+    i64::try_from(len + 1).unwrap_or(i64::MAX)
 }
 
 /// Moves the values rooted at `r_first..` to the end of the array rooted at
@@ -1684,70 +1701,53 @@ pub unsafe fn array_release_fields(w: &mut OSWorker, holder: Value) {
     }
 }
 
-/// Lock-serialized bounds-checked `ArrayObject` write returning `Err(len)` if
-/// `index >= len` (never throws; applies GC card-table write barrier).
-pub unsafe fn array_try_set(
-    w: &mut OSWorker,
-    arr: Value,
-    index: usize,
-    val: Value,
-) -> Result<(), usize> {
-    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        return Err(0);
-    }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_val = w.push_root(val);
-    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    if index >= len {
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return Err(len);
-    }
-    let st = unsafe { (*obj).ptr };
-    let v = w.get_root(r_val);
-    let no_gc = w.no_gc();
-    unsafe {
-        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        w.heap().store_slot(no_gc, &*data.add(index), v);
-        unlock_container(obj);
-    }
-    w.pop_roots_to(mark);
-    Ok(())
-}
-
 /// Lock-serialized atomic pop returning `Some(val)` or `None` if empty.
 pub unsafe fn array_try_pop(w: &mut OSWorker, arr: Value) -> Option<Value> {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         return None;
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    let st = unsafe { (*obj).ptr };
-    if len == 0 {
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return None;
-    }
-    let val = unsafe {
-        let new_len = len - 1;
-        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let popped = (*data.add(new_len)).get_relaxed();
-        // Shrink visible length atomically without overwriting `data[new_len]`:
-        // concurrent wait-free `array_get` readers holding an older `(len, ptr)`
-        // snapshot continue reading valid values, while Stop-The-World GC
-        // clears dead tail slots `storage.data[arr.len..storage.capacity]` to `Value::NULL`.
-        publish_array_len_and_storage(w, obj, new_len, st);
+    unsafe {
+        let obj = lock_container::<ArrayObject>(w, &mut [arr]);
+        let popped = array_dims(obj).0.checked_sub(1).map(|new_len| {
+            let popped = (*array_slots(obj).add(new_len)).get_relaxed();
+            // Shrink visible length atomically without overwriting `data[new_len]`:
+            // concurrent wait-free `array_get` readers holding an older `(len, ptr)`
+            // snapshot continue reading valid values, while Stop-The-World GC
+            // clears dead tail slots `storage.data[arr.len..storage.capacity]` to `Value::NULL`.
+            publish_array_len_and_storage(w, obj, new_len, (*obj).ptr);
+            popped
+        });
         unlock_container(obj);
         popped
-    };
-    w.pop_roots_to(mark);
-    Some(val)
+    }
+}
+
+/// Writes `src`, which must fit, at `offset` of locked `obj`, and unlocks `obj`.
+/// This may collect.
+unsafe fn bytes_store_locked(w: &mut OSWorker, obj: *mut BytesObject, offset: usize, src: &[u8]) {
+    let obj_ref = unsafe { &*obj };
+    let bytes = offset..offset + src.len();
+    let mut old_arc: Option<ThinArc<[u8]>> = None;
+    if unsafe { obj_ref.is_unique_locked() } {
+        for (cell, &b) in obj_ref.as_atomic_slice()[bytes].iter().zip(src) {
+            cell.store(b, Ordering::Release);
+        }
+    } else {
+        // STW-deferred copy-on-write when the backing `ThinArc<[u8]>` is shared.
+        let mut owned = copy_atomic_bytes(obj_ref.as_atomic_slice());
+        owned[bytes].copy_from_slice(src);
+        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
+        old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
+    }
+    unsafe { unlock_container(obj) };
+    if let Some(old) = old_arc {
+        w.heap().retire_cow_bytes(old);
+        if w.heap().should_collect_for_external() {
+            w.collect_minor(0);
+        } else {
+            w.poll_safepoint();
+        }
+    }
 }
 
 /// CoW-safe slice write into a `BytesObject` at `offset`. Returns `Err(len)` if
@@ -1761,50 +1761,18 @@ pub unsafe fn bytes_write_at(
     if unsafe { value_layout(bytes_val) } != Some(ObjectLayout::Bytes) {
         return Err(0);
     }
-    let mark = w.root_mark();
-    let r_bytes = w.push_root(bytes_val);
-    let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_bytes) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    let Some(end) = offset.checked_add(src.len()) else {
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return Err(len);
-    };
-    if end > len {
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return Err(len);
-    }
-    if src.is_empty() {
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return Ok(());
-    }
-    let mut old_arc: Option<ThinArc<[u8]>> = None;
-    let obj_ref = unsafe { &*obj };
-    if unsafe { obj_ref.is_unique_locked() } {
-        let dst = &obj_ref.as_atomic_slice()[offset..end];
-        for (cell, &b) in dst.iter().zip(src.iter()) {
-            cell.store(b, Ordering::Release);
-        }
-    } else {
-        let mut owned = copy_atomic_bytes(obj_ref.as_atomic_slice());
-        owned[offset..end].copy_from_slice(src);
-        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
-        old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
-    }
-    unsafe { unlock_container(obj) };
-    w.pop_roots_to(mark);
-    if let Some(old) = old_arc {
-        w.heap().retire_cow_bytes(old);
-        if w.heap().should_collect_for_external() {
-            w.collect_minor(0);
+    unsafe {
+        let obj = lock_container::<BytesObject>(w, &mut [bytes_val]);
+        #[allow(clippy::cast_possible_truncation)]
+        let len = (*obj).len as usize;
+        let fits = offset.checked_add(src.len()).is_some_and(|end| end <= len);
+        if fits && !src.is_empty() {
+            bytes_store_locked(w, obj, offset, src);
         } else {
-            w.poll_safepoint();
+            unlock_container(obj);
         }
+        if fits { Ok(()) } else { Err(len) }
     }
-    Ok(())
 }
 
 /// Lock-serialized pop of the last element of `arr`, or `Value::NULL` if empty.
@@ -1828,18 +1796,12 @@ pub(crate) unsafe fn array_truncate(w: &mut OSWorker, arr: Value, new_len: usize
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         return;
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-
-    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
     unsafe {
-        let storage = (*obj).ptr;
-        #[allow(clippy::cast_possible_truncation)]
-        let len = ((*obj).len as usize).min(new_len);
-        publish_array_len_and_storage(w, obj, len, storage);
+        let obj = lock_container::<ArrayObject>(w, &mut [arr]);
+        let len = array_dims(obj).0.min(new_len);
+        publish_array_len_and_storage(w, obj, len, (*obj).ptr);
         unlock_container(obj);
     }
-    w.pop_roots_to(mark);
 }
 
 /// Returns a new array containing elements `[start, end)` of `arr`.
@@ -1848,9 +1810,6 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
         let unk_ty = w.sentinels().unknown_type;
         return w.alloc_array_val(0, unk_ty);
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-
     let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
     let (len, _) = unsafe { snapshot_array_len_and_storage(obj) };
     let elem_ty = unsafe { (*obj).ty };
@@ -1868,35 +1827,22 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
     let e = clamp(end).max(s);
     let slice_len = e - s;
 
-    let out = w.alloc_array_val(slice_len, elem_ty);
-    if slice_len > 0 {
-        // `splice`, `shift` and others move elements in place, so the copy needs the lock.
-        let r_out = w.push_root(out);
-        let src_arr = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        let dst_arr = value_as_raw_ptr(w.get_root(r_out)).cast::<ArrayObject>();
-        let (cur_len, src_st) = unsafe { snapshot_array_len_and_storage(src_arr) };
-        let actual_len = cur_len.saturating_sub(s).min(slice_len);
-        let dst_st = unsafe { (*dst_arr).ptr };
-        if actual_len > 0 {
-            let no_gc = w.no_gc();
-            unsafe {
-                let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>()).add(s);
-                let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
-                for i in 0..actual_len {
-                    w.heap()
-                        .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
-                }
-                publish_array_len_and_storage(w, dst_arr, actual_len, dst_st);
-            }
+    unsafe {
+        let mut arr = [arr];
+        let out = with_rooted(w, &mut arr, |w, _| w.alloc_array_val(slice_len, elem_ty));
+        if slice_len > 0 {
+            // `splice`, `shift` and others move elements in place, so the copy
+            // needs the lock. Nothing else has `out`, but waiting may move it.
+            let mut vals = [arr[0], out];
+            let src = lock_container::<ArrayObject>(w, &mut vals);
+            let dst = value_as_raw_ptr(vals[1]).cast::<ArrayObject>();
+            let copied = copy_elements(w, vals[0], s, array_slots(dst), slice_len);
+            publish_array_len_and_storage(w, dst, copied, (*dst).ptr);
+            unlock_container(src);
+            return vals[1];
         }
-        unsafe { unlock_container(src_arr) };
-        let out = w.get_root(r_out);
-        w.pop_roots_to(mark);
-        return out;
+        out
     }
-
-    w.pop_roots_to(mark);
-    out
 }
 
 /// Fast-path array join for elements without custom `ToString` hooks; bails with
@@ -1952,103 +1898,55 @@ pub unsafe fn array_reverse(w: &mut OSWorker, arr: Value) -> Value {
         let unk_ty = w.sentinels().unknown_type;
         return w.alloc_array_val(0, unk_ty);
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
     let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
     let (len, _) = unsafe { snapshot_array_len_and_storage(obj) };
     let elem_ty = unsafe { (*obj).ty };
 
-    let out = w.alloc_array_val(len, elem_ty);
-    if len > 0 {
-        let src_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
-        let dst_arr = value_as_raw_ptr(out).cast::<ArrayObject>();
-        let (cur_len, src_st) = unsafe { snapshot_array_len_and_storage(src_arr) };
-        let copy_len = cur_len.min(len);
-        let dst_st = unsafe { (*dst_arr).ptr };
-        if copy_len > 0 {
-            let no_gc = w.no_gc();
-            unsafe {
-                let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>());
-                let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
-                for i in 0..copy_len {
-                    w.heap().store_slot(
-                        no_gc,
-                        &*dst.add(i),
-                        (*src.add(copy_len - 1 - i)).get_relaxed(),
-                    );
-                }
-                publish_array_len_and_storage(w, dst_arr, copy_len, dst_st);
-            }
+    let mut arr = [arr];
+    let out = with_rooted(w, &mut arr, |w, _| w.alloc_array_val(len, elem_ty));
+    let dst = value_as_raw_ptr(out).cast::<ArrayObject>();
+    unsafe {
+        let (cur_len, storage) =
+            snapshot_array_len_and_storage(value_as_raw_ptr(arr[0]).cast::<ArrayObject>());
+        let len = cur_len.min(len);
+        let src = array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>());
+        for i in 0..len {
+            let val = (*src.add(len - 1 - i)).get_relaxed();
+            w.heap()
+                .store_slot(w.no_gc(), &*array_slots(dst).add(i), val);
         }
+        publish_array_len_and_storage(w, dst, len, (*dst).ptr);
     }
-
-    w.pop_roots_to(mark);
     out
 }
 
 /// Concatenates two arrays into a newly allocated `ArrayObject`.
 pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
-    let mark = w.root_mark();
-    let ra = w.push_root(a);
-    let rb = w.push_root(b);
-
-    let (len_a, elem_ty) = if unsafe { value_layout(a) } == Some(ObjectLayout::Array) {
-        let obj = value_as_raw_ptr(a).cast::<ArrayObject>();
-        let (l, _) = unsafe { snapshot_array_len_and_storage(obj) };
-        (l, unsafe { (*obj).ty })
-    } else if unsafe { value_layout(b) } == Some(ObjectLayout::Array) {
-        let obj = value_as_raw_ptr(b).cast::<ArrayObject>();
-        (0, unsafe { (*obj).ty })
-    } else {
-        (0, w.sentinels().unknown_type)
-    };
-    let len_b = if unsafe { value_layout(b) } == Some(ObjectLayout::Array) {
-        let obj = value_as_raw_ptr(b).cast::<ArrayObject>();
-        unsafe { snapshot_array_len_and_storage(obj).0 }
-    } else {
-        0
-    };
-    let total = len_a.checked_add(len_b).expect("array length overflow");
-
-    let out = w.alloc_array_val(total, elem_ty);
-    if total > 0 {
-        let dst_arr = value_as_raw_ptr(out).cast::<ArrayObject>();
-        let dst_st = unsafe { (*dst_arr).ptr };
-        let no_gc = w.no_gc();
-        unsafe {
-            let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
-            let mut written = 0usize;
-            if len_a > 0 {
-                let src_a = value_as_raw_ptr(w.get_root(ra)).cast::<ArrayObject>();
-                let (cur_a, st_a) = snapshot_array_len_and_storage(src_a);
-                let n_a = cur_a.min(len_a);
-                if n_a > 0 {
-                    let src = array_storage_data_ptr(st_a.addr().as_ptr().cast::<u8>());
-                    for i in 0..n_a {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), (*src.add(i)).get_relaxed());
-                        written += 1;
-                    }
-                }
-            }
-            if len_b > 0 {
-                let src_b = value_as_raw_ptr(w.get_root(rb)).cast::<ArrayObject>();
-                let (cur_b, st_b) = snapshot_array_len_and_storage(src_b);
-                let n_b = cur_b.min(len_b);
-                if n_b > 0 {
-                    let src = array_storage_data_ptr(st_b.addr().as_ptr().cast::<u8>());
-                    for i in 0..n_b {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), (*src.add(i)).get_relaxed());
-                        written += 1;
-                    }
-                }
-            }
-            publish_array_len_and_storage(w, dst_arr, written, dst_st);
+    let mut elem_ty = None;
+    let mut lens = [0; 2];
+    for (len, val) in lens.iter_mut().zip([a, b]) {
+        if unsafe { value_layout(val) } == Some(ObjectLayout::Array) {
+            let obj = value_as_raw_ptr(val).cast::<ArrayObject>();
+            *len = unsafe { snapshot_array_len_and_storage(obj) }.0;
+            elem_ty.get_or_insert(unsafe { (*obj).ty });
         }
     }
+    let elem_ty = elem_ty.unwrap_or(w.sentinels().unknown_type);
+    let total = lens[0].checked_add(lens[1]).expect("array length overflow");
 
-    w.pop_roots_to(mark);
+    let mut arrs = [a, b];
+    let out = with_rooted(w, &mut arrs, |w, _| w.alloc_array_val(total, elem_ty));
+    let dst = value_as_raw_ptr(out).cast::<ArrayObject>();
+    unsafe {
+        let mut written = 0;
+        for (arr, len) in arrs.into_iter().zip(lens) {
+            // Zero for a value that is not an array.
+            if len > 0 {
+                written += copy_elements(w, arr, 0, array_slots(dst).add(written), len);
+            }
+        }
+        publish_array_len_and_storage(w, dst, written, (*dst).ptr);
+    }
     out
 }
 
@@ -6227,34 +6125,19 @@ pub unsafe fn array_try_remove_at(
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         return Err(0);
     }
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-
-    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    let st = unsafe { (*obj).ptr };
-    let Some(idx) = resolve_array_index(len, index) else {
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return Err(len);
-    };
-
-    let no_gc = w.no_gc();
-    let removed = unsafe {
-        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let elem = (*data.add(idx)).get_relaxed();
-        let new_len = len - 1;
-        for i in idx..new_len {
-            w.heap()
-                .store_slot(no_gc, &*data.add(i), (*data.add(i + 1)).get_relaxed());
-        }
-        publish_array_len_and_storage(w, obj, new_len, st);
+    unsafe {
+        let obj = lock_container::<ArrayObject>(w, &mut [arr]);
+        let (len, _) = array_dims(obj);
+        let removed = resolve_array_index(len, index).ok_or(len).map(|idx| {
+            let at = array_slots(obj).add(idx);
+            let removed = (*at).get_relaxed();
+            copy_slots(w, at.add(1), at, len - 1 - idx);
+            publish_array_len_and_storage(w, obj, len - 1, (*obj).ptr);
+            removed
+        });
         unlock_container(obj);
-        elem
-    };
-    w.pop_roots_to(mark);
-    Ok(removed)
+        removed
+    }
 }
 
 /// Lock-serialized insertion of `item` at `index` in `[-len, len]`, returning
@@ -6284,110 +6167,24 @@ pub unsafe fn array_try_insert(
     item: Value,
     index: i64,
 ) -> Result<usize, usize> {
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_item = w.push_root(item);
-
-    loop {
-        let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        #[allow(clippy::cast_possible_truncation)]
-        let len = unsafe { (*obj).len as usize };
-        let st = unsafe { (*obj).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *st.as_ref().capacity() } as usize;
-
-        let Some(pos) = resolve_insert_index(len, index) else {
-            unsafe { unlock_container(obj) };
-            w.pop_roots_to(mark);
-            return Err(len);
+    let mut vals = [arr, item];
+    unsafe {
+        let obj = lock_array_with_room(w, &mut vals, |len| {
+            len + usize::from(resolve_insert_index(len, index).is_some())
+        });
+        let (len, _) = array_dims(obj);
+        let result = match resolve_insert_index(len, index) {
+            Some(pos) => {
+                let at = array_slots(obj).add(pos);
+                copy_slots(w, at, at.add(1), len - pos);
+                w.heap().store_slot(w.no_gc(), &*at, vals[1]);
+                publish_array_len_and_storage(w, obj, len + 1, (*obj).ptr);
+                Ok(len + 1)
+            }
+            None => Err(len),
         };
-
-        if len < cap {
-            let v = w.get_root(r_item);
-            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            let no_gc = w.no_gc();
-            unsafe {
-                for i in (pos..len).rev() {
-                    w.heap()
-                        .store_slot(no_gc, &*data.add(i + 1), (*data.add(i)).get_relaxed());
-                }
-                w.heap().store_slot(no_gc, &*data.add(pos), v);
-                publish_array_len_and_storage(w, obj, len + 1, st);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return Ok(len + 1);
-        }
-
-        let desired_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
-        unsafe { unlock_container(obj) };
-
-        let new_storage = w.alloc_array_storage(desired_cap);
-        let r_new_storage =
-            w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
-
-        let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        #[allow(clippy::cast_possible_truncation)]
-        let cur_len = unsafe { (*obj).len as usize };
-        let cur_st = unsafe { (*obj).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let cur_cap = unsafe { *cur_st.as_ref().capacity() } as usize;
-
-        let Some(cur_pos) = resolve_insert_index(cur_len, index) else {
-            unsafe { unlock_container(obj) };
-            w.pop_roots_to(mark);
-            return Err(cur_len);
-        };
-
-        if cur_len < cur_cap {
-            let v = w.get_root(r_item);
-            let data = unsafe { array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>()) };
-            let no_gc = w.no_gc();
-            unsafe {
-                for i in (cur_pos..cur_len).rev() {
-                    w.heap()
-                        .store_slot(no_gc, &*data.add(i + 1), (*data.add(i)).get_relaxed());
-                }
-                w.heap().store_slot(no_gc, &*data.add(cur_pos), v);
-                publish_array_len_and_storage(w, obj, cur_len + 1, cur_st);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return Ok(cur_len + 1);
-        }
-
-        if cur_len < desired_cap {
-            let prealloc_raw = value_as_raw_ptr(w.get_root(r_new_storage));
-            let prealloc = unsafe {
-                ThinPtr::<ArrayStorageObject>::from_addr(NonNull::new_unchecked(
-                    prealloc_raw.cast(),
-                ))
-            };
-            let v = w.get_root(r_item);
-            let no_gc = w.no_gc();
-            unsafe {
-                let dst = array_storage_data_ptr(prealloc_raw);
-                if cur_len > 0 {
-                    let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
-                    for i in 0..cur_pos {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
-                    }
-                    for i in cur_pos..cur_len {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i + 1), (*src.add(i)).get_relaxed());
-                    }
-                }
-                w.heap().store_slot(no_gc, &*dst.add(cur_pos), v);
-                publish_array_len_and_storage(w, obj, cur_len + 1, prealloc);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return Ok(cur_len + 1);
-        }
-
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(r_new_storage);
+        unlock_container(obj);
+        result
     }
 }
 
@@ -6407,155 +6204,43 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
     }
     let count_usize = usize::try_from(count).unwrap_or(usize::MAX);
 
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-
-    // Snapshot `replace` into rooted slots up front so `replace == arr` aliasing
-    // and GC relocations during storage growth are both handled safely.
-    let mut rep_roots = Vec::new();
+    // `replace` is read up front, so it may be `arr` itself.
+    let mut vals = vec![arr];
     if unsafe { value_layout(replace) } == Some(ObjectLayout::Array) {
-        let rep_obj = value_as_raw_ptr(replace).cast::<ArrayObject>();
-        let (rep_len, rep_st) = unsafe { snapshot_array_len_and_storage(rep_obj) };
-        if rep_len > 0 {
-            rep_roots.reserve(rep_len);
-            let rep_data = unsafe { array_storage_data_ptr(rep_st.addr().as_ptr().cast::<u8>()) };
-            for i in 0..rep_len {
-                rep_roots.push(w.push_root(unsafe { (*rep_data.add(i)).get_relaxed() }));
-            }
-        }
+        let (len, storage) = unsafe {
+            snapshot_array_len_and_storage(value_as_raw_ptr(replace).cast::<ArrayObject>())
+        };
+        let src = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+        vals.extend((0..len).map(|i| unsafe { (*src.add(i)).get_relaxed() }));
     }
-    let rep_len = rep_roots.len();
+    let rep_len = vals.len() - 1;
+    // Where the splice starts, how many elements it deletes, and the new length.
+    let plan = |len: usize| {
+        let pos = resolve_insert_index(len, start)?;
+        let del = count_usize.min(len - pos);
+        let new_len = (len - del).checked_add(rep_len);
+        Some((pos, del, new_len.expect("array length overflow")))
+    };
 
-    loop {
-        let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        #[allow(clippy::cast_possible_truncation)]
-        let len = unsafe { (*obj).len as usize };
-        let st = unsafe { (*obj).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *st.as_ref().capacity() } as usize;
-
-        let Some(pos) = resolve_insert_index(len, start) else {
-            unsafe { unlock_container(obj) };
-            w.pop_roots_to(mark);
-            w.throw_error(RtError::InvalidArgument(&format!(
-                "Array.splice: start {start} out of range for length {len}"
-            )));
-            return;
-        };
-
-        let del_count = count_usize.min(len - pos);
-        let new_len = (len - del_count)
-            .checked_add(rep_len)
-            .expect("array length overflow");
-
-        if new_len <= cap {
-            if new_len == 0 {
-                unsafe {
-                    publish_array_len_and_storage(w, obj, 0, st);
-                    unlock_container(obj);
-                }
-                w.pop_roots_to(mark);
-                return;
+    let out_of_range = unsafe {
+        let obj = lock_array_with_room(w, &mut vals, |len| plan(len).map_or(0, |p| p.2));
+        let (len, _) = array_dims(obj);
+        let planned = plan(len);
+        if let Some((pos, del, new_len)) = planned {
+            let at = array_slots(obj).add(pos);
+            copy_slots(w, at.add(del), at.add(rep_len), len - pos - del);
+            for (i, &val) in vals[1..].iter().enumerate() {
+                w.heap().store_slot(w.no_gc(), &*at.add(i), val);
             }
-            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            let tail_start = pos + del_count;
-            let tail_len = len - tail_start;
-            let new_tail_start = pos + rep_len;
-            let no_gc = w.no_gc();
-            unsafe {
-                if new_tail_start > tail_start {
-                    for k in (0..tail_len).rev() {
-                        w.heap().store_slot(
-                            no_gc,
-                            &*data.add(new_tail_start + k),
-                            (*data.add(tail_start + k)).get_relaxed(),
-                        );
-                    }
-                } else if new_tail_start < tail_start {
-                    for k in 0..tail_len {
-                        w.heap().store_slot(
-                            no_gc,
-                            &*data.add(new_tail_start + k),
-                            (*data.add(tail_start + k)).get_relaxed(),
-                        );
-                    }
-                }
-                for (j, &r_elem) in rep_roots.iter().enumerate() {
-                    w.heap()
-                        .store_slot(no_gc, &*data.add(pos + j), w.get_root(r_elem));
-                }
-                publish_array_len_and_storage(w, obj, new_len, st);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return;
+            publish_array_len_and_storage(w, obj, new_len, (*obj).ptr);
         }
-
-        let desired_cap = new_len.max(cap.saturating_mul(2)).max(4);
-        unsafe { unlock_container(obj) };
-
-        let new_storage = w.alloc_array_storage(desired_cap);
-        let r_new_storage =
-            w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
-
-        let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
-        #[allow(clippy::cast_possible_truncation)]
-        let cur_len = unsafe { (*obj).len as usize };
-        let cur_st = unsafe { (*obj).ptr };
-
-        let Some(cur_pos) = resolve_insert_index(cur_len, start) else {
-            unsafe { unlock_container(obj) };
-            w.pop_roots_to(mark);
-            w.throw_error(RtError::InvalidArgument(&format!(
-                "Array.splice: start {start} out of range for length {cur_len}"
-            )));
-            return;
-        };
-
-        let cur_del = count_usize.min(cur_len - cur_pos);
-        let cur_new_len = (cur_len - cur_del)
-            .checked_add(rep_len)
-            .expect("array length overflow");
-
-        if cur_new_len <= desired_cap {
-            let prealloc_raw = value_as_raw_ptr(w.get_root(r_new_storage));
-            let prealloc = unsafe {
-                ThinPtr::<ArrayStorageObject>::from_addr(NonNull::new_unchecked(
-                    prealloc_raw.cast(),
-                ))
-            };
-            let no_gc = w.no_gc();
-            unsafe {
-                let dst = array_storage_data_ptr(prealloc_raw);
-                if cur_len > 0 {
-                    let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
-                    for i in 0..cur_pos {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
-                    }
-                    let tail_start = cur_pos + cur_del;
-                    let new_tail_start = cur_pos + rep_len;
-                    for k in 0..(cur_len - tail_start) {
-                        w.heap().store_slot(
-                            no_gc,
-                            &*dst.add(new_tail_start + k),
-                            (*src.add(tail_start + k)).get_relaxed(),
-                        );
-                    }
-                }
-                for (j, &r_elem) in rep_roots.iter().enumerate() {
-                    w.heap()
-                        .store_slot(no_gc, &*dst.add(cur_pos + j), w.get_root(r_elem));
-                }
-                publish_array_len_and_storage(w, obj, cur_new_len, prealloc);
-                unlock_container(obj);
-            }
-            w.pop_roots_to(mark);
-            return;
-        }
-
-        unsafe { unlock_container(obj) };
-        w.pop_roots_to(r_new_storage);
+        unlock_container(obj);
+        planned.is_none().then_some(len)
+    };
+    if let Some(len) = out_of_range {
+        w.throw_error(RtError::InvalidArgument(&format!(
+            "Array.splice: start {start} out of range for length {len}"
+        )));
     }
 }
 
@@ -6565,10 +6250,7 @@ pub unsafe fn map_clear(w: &mut OSWorker, map: Value) {
         return;
     }
     let empty_entries = w.sentinels().empty_map_entries;
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-
-    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    let obj = unsafe { lock_container::<MapObject>(w, &mut [map]) };
     unsafe {
         publish_map_backing(w, obj, empty_entries, None);
         (&*(&raw const (*obj).mask).cast::<AtomicU32>()).store(0, Ordering::Release);
@@ -6576,7 +6258,6 @@ pub unsafe fn map_clear(w: &mut OSWorker, map: Value) {
         (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(0, Ordering::Release);
         unlock_map_bump_version(obj);
     }
-    w.pop_roots_to(mark);
 }
 
 /// Returns `(K[], V[])`: every live key and every live value of `map` in
@@ -6861,10 +6542,7 @@ pub unsafe fn bytes_sort(w: &mut OSWorker, bytes_val: Value) {
     if unsafe { value_layout(bytes_val) } != Some(ObjectLayout::Bytes) {
         return;
     }
-    let mark = w.root_mark();
-    let r_bytes = w.push_root(bytes_val);
-
-    let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_bytes) };
+    let obj = unsafe { lock_container::<BytesObject>(w, &mut [bytes_val]) };
     let mut old_arc: Option<ThinArc<[u8]>> = None;
     let obj_ref = unsafe { &*obj };
     let slice = obj_ref.as_atomic_slice();
@@ -6881,7 +6559,6 @@ pub unsafe fn bytes_sort(w: &mut OSWorker, bytes_val: Value) {
         }
     }
     unsafe { unlock_container(obj) };
-    w.pop_roots_to(mark);
     if let Some(old) = old_arc {
         w.heap().retire_cow_bytes(old);
         if w.heap().should_collect_for_external() {
@@ -9439,5 +9116,28 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
     }
     if !out.is_null() {
         unsafe { *out = type_obj_val(ty) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bex2_heap::StackMaps;
+
+    use super::*;
+
+    /// A writer that lost the race to grow an array finds more room than it
+    /// allocated, and must not move the array to its smaller storage.
+    #[test]
+    fn growing_an_array_never_shrinks_its_storage() {
+        let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+        let unk = w.sentinels().unknown_type;
+        let mut vals = [w.alloc_array_val(0, unk)];
+        for new_cap in [64, 8] {
+            unsafe {
+                let obj = grow_array_and_lock(&mut w, &mut vals, new_cap);
+                assert_eq!(array_dims(obj), (0, 64));
+                unlock_container(obj);
+            }
+        }
     }
 }

@@ -531,7 +531,10 @@ impl<'a> Worker<'a> {
     /// Sets element `index` of `ArrayObject` `arr` atomically with card-table
     /// write barrier. Returns `Err(len)` if `index >= len`.
     pub fn list_set(&mut self, arr: Value, index: usize, val: Value) -> Result<(), usize> {
-        unsafe { bex2_runtime::ops::array_try_set(self.os, arr, index, val) }
+        let Ok(idx_i64) = i64::try_from(index) else {
+            return Err(Self::list_len(arr).unwrap_or(0));
+        };
+        unsafe { bex2_runtime::ops::array_try_set(self.os, arr, idx_i64, val) }
     }
 
     /// Appends `val` to `ArrayObject` `arr` and returns the new length.

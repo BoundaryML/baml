@@ -590,25 +590,9 @@ pub unsafe extern "C" fn baml_native_rt_array_set(
     } else {
         unsafe { *elem }
     };
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    if idx >= len {
-        unsafe { crate::ops::unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return 0;
-    }
-    let st = unsafe { (*obj).ptr };
-    let cur_val = w.get_root(r_val);
-    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-    unsafe {
-        w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
-        crate::ops::unlock_container(obj);
-    }
-    w.pop_roots_to(mark);
-    1
+    let stored = i64::try_from(idx)
+        .is_ok_and(|idx| unsafe { crate::ops::array_try_set(w, arr, idx, val) }.is_ok());
+    u8::from(stored)
 }
 
 #[unsafe(no_mangle)]
@@ -622,22 +606,8 @@ pub unsafe extern "C" fn baml_native_rt_array_pop(
     if unsafe { raw_value_layout(arr) } != Some(ObjectLayout::Array) {
         return 0;
     }
-    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    if len == 0 {
-        unsafe { crate::ops::unlock_container(obj) };
+    let Some(popped) = (unsafe { crate::ops::array_try_pop(w, arr) }) else {
         return 0;
-    }
-    let st = unsafe { (*obj).ptr };
-    let popped = unsafe {
-        let new_len = len - 1;
-        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let val = (*data.add(new_len)).get_relaxed();
-        w.heap()
-            .publish_array_len_and_storage(w.no_gc(), obj, new_len, st);
-        crate::ops::unlock_container(obj);
-        val
     };
     unsafe { write_out(out, popped) };
     1
