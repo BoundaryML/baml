@@ -520,249 +520,26 @@ pub(crate) use bex2_abi::{
     lazy_object_identity_id_u32 as lazy_identity_id_u32,
 };
 
-/// Optional canonical type-algebra hooks (`baml_type::normalize`) for wasm32.
-///
-/// Ordinary programs that only hash/compare strings, ints, classes, or HTTP
-/// header maps never touch first-class `TypeObject` canonical equivalence;
-/// Target-specific canonical type algebra:
-/// - On native targets: calls `RuntimeTypeContext` + `baml_type::normalize` directly.
-/// - On wasm32: handles plain template substitution inline and routes canonical
-///   normalization through an optional hook table installed by
-///   `baml_wasm_register_hooks`, letting `wasm-ld --gc-sections` dead-strip
-///   `baml_type::normalize` (~280 KiB) from apps that don't use reflection or `is`.
-#[cfg(target_family = "wasm")]
-mod type_algebra {
-    use std::hash::{Hash as _, Hasher as _};
-
-    use baml_type::{RealizedTy, TyTemplate};
-    use bex2_abi::OSWorker;
-    use bex2_heap_types::TypeHead;
-
-    type SubstTyFn =
-        fn(&OSWorker, &TyTemplate<TypeHead>, &[RealizedTy<TypeHead>]) -> RealizedTy<TypeHead>;
-
-    #[derive(Clone, Copy)]
-    struct TypeAlgebraHooks {
-        hash: fn(&OSWorker, &RealizedTy<TypeHead>) -> u64,
-        eq: fn(&OSWorker, &RealizedTy<TypeHead>, &RealizedTy<TypeHead>) -> bool,
-        subst: SubstTyFn,
-    }
-
-    static TYPE_ALGEBRA_HOOKS: std::sync::Mutex<Option<TypeAlgebraHooks>> =
-        std::sync::Mutex::new(None);
-
-    /// Installs canonical `baml_type::normalize` hashing, equivalence, and
-    /// associated-type projection substitution hooks on wasm32.
-    pub fn install_type_algebra_hooks() {
-        fn hash(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            normal.hash(&mut hasher);
-            hasher.finish()
-        }
-        fn eq(w: &OSWorker, a: &RealizedTy<TypeHead>, b: &RealizedTy<TypeHead>) -> bool {
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
-        }
-        fn subst(
-            w: &OSWorker,
-            tt: &TyTemplate<TypeHead>,
-            type_args: &[RealizedTy<TypeHead>],
-        ) -> RealizedTy<TypeHead> {
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            tt.substitute(type_args, &ctx)
-                .unwrap_or(RealizedTy::Unknown)
-        }
-        *TYPE_ALGEBRA_HOOKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(TypeAlgebraHooks { hash, eq, subst });
-    }
-
-    fn subst_template_plain(
-        tt: &TyTemplate<TypeHead>,
-        type_args: &[RealizedTy<TypeHead>],
-    ) -> Option<RealizedTy<TypeHead>> {
-        Some(match tt {
-            TyTemplate::Null => RealizedTy::Null,
-            TyTemplate::Bool => RealizedTy::Bool,
-            TyTemplate::Int => RealizedTy::Int,
-            TyTemplate::Float => RealizedTy::Float,
-            TyTemplate::String => RealizedTy::String,
-            TyTemplate::Uint8Array => RealizedTy::Uint8Array,
-            TyTemplate::Bigint => RealizedTy::Bigint,
-            TyTemplate::Resource => RealizedTy::Resource,
-            TyTemplate::PromptAst => RealizedTy::PromptAst,
-            TyTemplate::Unknown => RealizedTy::Unknown,
-            TyTemplate::Never => RealizedTy::Never,
-            TyTemplate::Type => RealizedTy::Type,
-            TyTemplate::AssociatedTypeProjection { .. } => return None,
-            TyTemplate::TypeArgRef(idx) => type_args
-                .get(*idx as usize)
-                .cloned()
-                .unwrap_or(RealizedTy::Unknown),
-            TyTemplate::Literal(lit, fresh) => RealizedTy::Literal(lit.clone(), *fresh),
-            TyTemplate::Enum(h) => RealizedTy::Enum(*h),
-            TyTemplate::EnumVariant(h, v) => RealizedTy::EnumVariant(*h, v.clone()),
-            TyTemplate::TypeAlias(h) => RealizedTy::TypeAlias(*h),
-            TyTemplate::List(inner) => {
-                RealizedTy::List(Box::new(subst_template_plain(inner, type_args)?))
-            }
-            TyTemplate::Map { key, value } => RealizedTy::Map {
-                key: Box::new(subst_template_plain(key, type_args)?),
-                value: Box::new(subst_template_plain(value, type_args)?),
-            },
-            TyTemplate::Tuple(elems) => RealizedTy::Tuple(
-                elems
-                    .iter()
-                    .map(|e| subst_template_plain(e, type_args))
-                    .collect::<Option<Box<[_]>>>()?,
-            ),
-            TyTemplate::Union(members) => RealizedTy::Union(
-                members
-                    .iter()
-                    .map(|m| subst_template_plain(m, type_args))
-                    .collect::<Option<Box<[_]>>>()?,
-            ),
-            TyTemplate::Class(h, args) => RealizedTy::Class(
-                *h,
-                args.iter()
-                    .map(|a| subst_template_plain(a, type_args))
-                    .collect::<Option<Box<[_]>>>()?,
-            ),
-            TyTemplate::Interface(h, args, assoc) => RealizedTy::Interface(
-                *h,
-                args.iter()
-                    .map(|a| subst_template_plain(a, type_args))
-                    .collect::<Option<Box<[_]>>>()?,
-                assoc
-                    .iter()
-                    .map(|(n, t)| Some((n.clone(), subst_template_plain(t, type_args)?)))
-                    .collect::<Option<Box<[_]>>>()?,
-            ),
-            TyTemplate::Function {
-                params,
-                ret,
-                throws,
-            } => RealizedTy::Function {
-                params: params
-                    .iter()
-                    .map(|p| {
-                        Some(baml_type::RealizedFunctionParamTy {
-                            name: p.name.clone(),
-                            ty: subst_template_plain(&p.ty, type_args)?,
-                            mode: p.mode,
-                        })
-                    })
-                    .collect::<Option<Box<[_]>>>()?,
-                ret: Box::new(subst_template_plain(ret, type_args)?),
-                throws: Box::new(subst_template_plain(throws, type_args)?),
-            },
-            TyTemplate::Future(ok, err) => RealizedTy::Future(
-                Box::new(subst_template_plain(ok, type_args)?),
-                Box::new(subst_template_plain(err, type_args)?),
-            ),
-        })
-    }
-
-    pub(super) fn substitute_template_ty(
-        w: &OSWorker,
-        tt: &TyTemplate<TypeHead>,
-        type_args: &[RealizedTy<TypeHead>],
-    ) -> RealizedTy<TypeHead> {
-        if let Some(realized) = subst_template_plain(tt, type_args) {
-            return realized;
-        }
-        if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            return (hooks.subst)(w, tt, type_args);
-        }
-        RealizedTy::Unknown
-    }
-
-    pub(super) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-        if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            return (hooks.hash)(w, ty);
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        ty.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    pub(super) fn canonical_types_eq(
-        w: &OSWorker,
-        a: &RealizedTy<TypeHead>,
-        b: &RealizedTy<TypeHead>,
-    ) -> bool {
-        if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            return (hooks.eq)(w, a, b);
-        }
-        a == b
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-mod type_algebra {
-    use std::hash::{Hash as _, Hasher as _};
-
-    use baml_type::{RealizedTy, TyTemplate};
-    use bex2_abi::OSWorker;
-    use bex2_heap_types::TypeHead;
-
-    pub(super) fn substitute_template_ty(
-        w: &OSWorker,
-        tt: &TyTemplate<TypeHead>,
-        type_args: &[RealizedTy<TypeHead>],
-    ) -> RealizedTy<TypeHead> {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        tt.substitute(type_args, &ctx)
-            .unwrap_or(RealizedTy::Unknown)
-    }
-
-    pub(super) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        normal.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    pub(super) fn canonical_types_eq(
-        w: &OSWorker,
-        a: &RealizedTy<TypeHead>,
-        b: &RealizedTy<TypeHead>,
-    ) -> bool {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
-    }
-}
-
-#[cfg(target_family = "wasm")]
-pub use type_algebra::install_type_algebra_hooks;
-
 /// Realizes a [`TyTemplate<TypeHead>`] by substituting `type_args`.
 pub(crate) fn substitute_template_ty(
     w: &OSWorker,
     tt: &TyTemplate<TypeHead>,
     type_args: &[RealizedTy<TypeHead>],
 ) -> RealizedTy<TypeHead> {
-    type_algebra::substitute_template_ty(w, tt, type_args)
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    tt.substitute(type_args, &ctx)
+        .unwrap_or(RealizedTy::Unknown)
 }
 
 /// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
 /// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
 /// `string | int`, aliases vs targets) produce identical hashes.
 pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-    type_algebra::hash_canonical_ty(w, ty)
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&normal, &mut hasher);
+    std::hash::Hasher::finish(&hasher)
 }
 
 /// Canonical equivalence check for two [`RealizedTy<TypeHead>`] values.
@@ -771,7 +548,8 @@ pub(crate) fn canonical_types_eq(
     a: &RealizedTy<TypeHead>,
     b: &RealizedTy<TypeHead>,
 ) -> bool {
-    type_algebra::canonical_types_eq(w, a, b)
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
 }
 
 /// Returns the method index of `"hash"` on `baml.ops.Equals`, if present.

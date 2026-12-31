@@ -553,41 +553,12 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     false
 }
 
-/// Returns `true` when the program uses runtime type-algebra operations
-/// (`baml_rt_is_type`, `baml.reflect`, or associated-type projections) that
-/// need canonical `baml_type::normalize` hashing, equivalence, or projection.
-fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
-    if cx.rt_imports.contains_key(&RtImport::IsType) {
-        return true;
-    }
-    if cx
-        .reach
-        .rust_fns()
-        .any(|f| f.symbol_name.contains("reflect"))
-    {
-        return true;
-    }
-    for &tid in &cx.reach.types {
-        if let LocalTypeDecl::Class(cls) = &cx.program.type_def(tid).1.decl
-            && cls
-                .fields
-                .iter()
-                .any(|f| matches!(f.ty, baml_type::RuntimeTy::AssociatedTypeProjection { .. }))
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// Emits the link-time `baml_wasm_register_hooks(descriptor: i32) -> i32`
-/// function in `program.o`. Calling `baml_wasm_enable_full_embed_codec`,
-/// `baml_wasm_enable_type_algebra`, and `baml_wasm_enable_runtime_compile` only
-/// when actually needed lets `wasm-ld --gc-sections` dead-strip all three
-/// subsystems from ordinary programs.
+/// function in `program.o`. Calling `baml_wasm_enable_full_embed_codec`
+/// and `baml_wasm_enable_runtime_compile` only when actually needed lets
+/// `wasm-ld --gc-sections` dead-strip both subsystems from ordinary programs.
 fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), CompileError> {
     let want_full_codec = needs_full_embed_codec(cx, stubs);
-    let want_type_algebra = !want_full_codec && needs_type_algebra(cx);
     let want_rt_compile = cx.runtime_compile;
 
     let debug_info_hook = if !cx.debug.is_empty() && !cx.mb.site_debug_chains().is_empty() {
@@ -614,8 +585,6 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
 
     let full_codec_fn =
         want_full_codec.then(|| cx.import_named("baml_wasm_enable_full_embed_codec", &[], &[]));
-    let type_algebra_fn =
-        want_type_algebra.then(|| cx.import_named("baml_wasm_enable_type_algebra", &[], &[]));
     let rt_compile_fn = want_rt_compile.then(|| {
         cx.import_named(
             "baml_wasm_enable_runtime_compile",
@@ -652,9 +621,6 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
     }
     if let Some(enable_codec) = full_codec_fn {
         f.push(b0, Inst::Call(enable_codec));
-    }
-    if let Some(enable_ta) = type_algebra_fn {
-        f.push(b0, Inst::Call(enable_ta));
     }
     if let Some(enable_rt) = rt_compile_fn {
         let rc = f.new_local(ValType::I32, crate::ir::LocalClass::Scalar);

@@ -1,4 +1,4 @@
-//! Differential tests for the WebAssembly backend: runs all 12 `wasm_diff`
+//! Differential tests for the WebAssembly backend: runs all 13 `wasm_diff`
 //! programs via `baml-cli run --wasm` and compares exact exit status and
 //! byte-for-byte stdout against their golden `.out` snapshots.
 
@@ -158,4 +158,5 @@ diff_tests!(
     runtime_hooks,
     strings,
     tail_call_stack_args,
+    type_equality,
 );

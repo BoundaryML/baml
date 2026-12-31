@@ -61,15 +61,6 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_enable_full_embed_codec() {
     embed::install_full_codec();
-    bex2_runtime::ops::install_type_algebra_hooks();
-}
-
-/// Optional link-time hook enabling canonical `baml_type::normalize` hashing
-/// and equivalence on first-class `TypeObject` values when the program uses
-/// `baml.reflect`, `type` values, or runtime `is` checks.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
-    bex2_runtime::ops::install_type_algebra_hooks();
 }
 
 /// Link-time hook called by `program.o`'s `baml_wasm_register_hooks` to
