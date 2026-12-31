@@ -350,7 +350,7 @@ function main() -> bool {
 }
 "#;
 
-/// `[pack] http_bodies = false` keeps request and response bodies, streamed
+/// `[telemetry.build] http_bodies = false` keeps request and response bodies, streamed
 /// events and errors that quote a body out of a packed binary's network
 /// spans, even at `high`; the request's method, the response's status, the
 /// outcome and the span's timing are still recorded.

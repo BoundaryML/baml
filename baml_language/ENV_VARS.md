@@ -35,7 +35,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_HOME` | Move all BAML state (CI workspace, container, read-only home). |
 | `BAML_TOOLCHAIN` | Which toolchain `baml` runs: a channel, a version, or a path to a local `baml-cli`. Default `canary`. |
 | `BAML_MANIFEST_BASE_URL` | Release manifest mirror, used by the wrapper and the bridges. |
-| `BAML_LOG` | Level for `log.*` output: `off`, `error`, `warn`, `info`, `debug`, `trace`. For `baml run` and `baml test` it is the same as `--log` and defaults to `info`. A packed program prints none by default; set it to print them to stderr. Its publisher can rename the variable with `[pack.env_var_names]` (`BAML_LOG = "ACME_LOG"`), but cannot turn it off. Telemetry records `log.*` events whatever this is set to. |
+| `BAML_LOG` | Level for `log.*` output: `off`, `error`, `warn`, `info`, `debug`, `trace`. For `baml run` and `baml test` it is the same as `--log` and defaults to `info`. A packed program prints none by default; set it to print them to stderr. Its publisher can rename the variable with `[build.env_var_names]` (`BAML_LOG = "ACME_LOG"`), but cannot turn it off. Telemetry records `log.*` events whatever this is set to. |
 | `BAML_TELEMETRY` | Runtime tracing level: `low`, `medium` (default), `high`. |
 | `BOUNDARY_API_URL` | Boundary API gateway for login, cloud queries and telemetry. Overrides `[boundary].api_url`; default `https://api.prod.bcs.boundaryml.com`. |
 | `BOUNDARY_CLOUD_SERVICES_URL` | Boundary control plane for the `baml cloud` commands that manage organizations, projects, environments, members, usage and dashboards. Not settable in baml.toml. Default `https://services.cloud.boundaryml.com` when the API gateway is the default one. Required with any other API gateway. |
@@ -54,13 +54,13 @@ BAML's heap is garbage collected. After each collection, the next one waits unti
 
 | | Default | Environment | Packed programs (`baml.toml`) |
 |---|---|---|---|
-| growth | `4` | `BAML_GC_GROWTH=2.5` | `[pack.gc]` `growth = 2.5` |
-| min_growth | `8MiB` | `BAML_GC_MIN_GROWTH=4MiB` | `[pack.gc]` `min_growth = "4MiB"` |
+| growth | `4` | `BAML_GC_GROWTH=2.5` | `[build.gc]` `growth = 2.5` |
+| min_growth | `8MiB` | `BAML_GC_MIN_GROWTH=4MiB` | `[build.gc]` `min_growth = "4MiB"` |
 
 - `baml run`, `baml test` and the generated SDKs that load the native library read the two variables when the runtime starts. The WASM SDK cannot read environment variables and always uses the defaults.
-- `baml pack` bakes `[pack.gc]` into the binary. Only `baml pack` checks `[pack.gc]`; `baml run`, `baml test` and `baml check` neither read nor validate it. At startup the variables still win over the baked values, each setting on its own. A publisher can rename the variables the binary reads with `[pack.env_var_names]` (`BAML_GC_GROWTH = "ACME_GC_GROWTH"`), but cannot turn them off; a GC variable cannot be renamed to the other one's standard name. Generated SDKs always read the standard names, so `[bridge.env_var_names]` cannot point another binding at them.
-- `baml pack` itself does not read the variables: they apply to the packed program when it runs, not to the packing.
-- A value that cannot work (`growth` below `0.25`, `min_growth` below `1MiB`, a decimal unit such as `MB`, anything that is not a number) stops startup with an error naming the variable, or fails `baml pack` naming the key. Empty means unset.
+- `baml build` bakes `[build.gc]` into the binary. Only `baml build` checks `[build.gc]`; `baml run`, `baml test` and `baml check` neither read nor validate it. At startup the variables still win over the baked values, each setting on its own. A publisher can rename the variables the binary reads with `[build.env_var_names]` (`BAML_GC_GROWTH = "ACME_GC_GROWTH"`), but cannot turn them off; a GC variable cannot be renamed to the other one's standard name. Generated SDKs always read the standard names, so `[bridge.env_var_names]` cannot point another binding at them.
+- `baml build` itself does not read the variables: they apply to the packed program when it runs, not to the packing.
+- A value that cannot work (`growth` below `0.25`, `min_growth` below `1MiB`, a decimal unit such as `MB`, anything that is not a number) stops startup with an error naming the variable, or fails `baml build` naming the key. Empty means unset.
 - A very large `min_growth` means no collection until that much has been allocated since the last one, which in practice turns the collector off.
 - Each running program (one engine) has one heap and one policy, shared by its spawned tasks. Several engines in one process each get their own heap and allowance.
 
@@ -90,4 +90,4 @@ Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift l
 
 `NAPI_RS_NATIVE_LIBRARY_PATH`, `NAPI_RS_FORCE_WASI` and `NAPI_RS_ENFORCE_VERSION_CHECK` belong to the generated napi-rs loader, not to us.
 
-Not listed: test, benchmark and CI-only variables, Ruby, and the old `engine/`.
+Not listed: test, benchmark and CI-only variables and Ruby.
