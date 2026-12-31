@@ -952,4 +952,15 @@ func TestUnionCanonicalizeOrderIndependentWithTaglessCollision(t *testing.T) {
 	if deepA.MatchesExpected(deepB) {
 		t.Fatal("distinct deep nested unions must not match")
 	}
+
+	// `unknown`, `list<unknown>`, and empty `Union([])` do not inhabit `json` (matching Rust).
+	if RTUnknown().InhabitsJson() || RTUnknown().MatchesExpected(RTJson()) {
+		t.Fatal("unknown must not inhabit json")
+	}
+	if RTList(RTUnknown()).InhabitsJson() || RTList(RTUnknown()).MatchesExpected(RTJson()) {
+		t.Fatal("list<unknown> must not inhabit json")
+	}
+	if (&RealizedTy{Kind: RealizedTyUnion}).InhabitsJson() {
+		t.Fatal("empty union must not inhabit json")
+	}
 }

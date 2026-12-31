@@ -537,12 +537,13 @@ impl RealizedTy {
             | RealizedTy::Float
             | RealizedTy::String
             | RealizedTy::Bigint
-            | RealizedTy::Literal(_, _)
-            | RealizedTy::Unknown => true,
+            | RealizedTy::Literal(_, _) => true,
             RealizedTy::TypeAlias(head) => head.qualified_name == "baml.json.json",
             RealizedTy::List(elem) => elem.inhabits_json(),
             RealizedTy::Map { key, value } => is_string_key_ty(key) && value.inhabits_json(),
-            RealizedTy::Union(members) => members.iter().all(Self::inhabits_json),
+            RealizedTy::Union(members) => {
+                !members.is_empty() && members.iter().all(Self::inhabits_json)
+            }
             _ => false,
         }
     }
@@ -2507,5 +2508,12 @@ mod tests {
             throws: Box::new(RealizedTy::Never),
         };
         assert_eq!(fn_opt.to_string(), "(limit?: int) -> string throws never");
+
+        // `Unknown`, `List(Unknown)`, and empty `Union([])` do not inhabit `json` (matching Go).
+        assert!(!RealizedTy::Unknown.inhabits_json());
+        assert!(!RealizedTy::List(Box::new(RealizedTy::Unknown)).inhabits_json());
+        assert!(!RealizedTy::List(Box::new(RealizedTy::Unknown)).handle_inhabits_json());
+        let empty_union = decode_realized_ty_pb(&[0x82, 0x01, 0x00]).unwrap();
+        assert!(!empty_union.inhabits_json());
     }
 }
