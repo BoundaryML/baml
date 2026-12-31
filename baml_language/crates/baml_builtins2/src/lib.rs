@@ -162,7 +162,6 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "io/write.baml"),
     builtin!("baml", "http/http.baml"),
     builtin!("baml", "http/server.baml"),
-    builtin!("baml", "events/events.baml"),
     builtin!("baml", "sys/sys.baml"),
     builtin!("baml", "fs/fs.baml"),
     builtin!("baml", "path/path.baml"),
