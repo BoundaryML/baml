@@ -434,13 +434,12 @@ impl BridgeBuildArgs {
         if diagnostics.is_empty() {
             self.refuse_shared_outputs(&package, &bridges, &outputs)?;
         }
-        let in_use: Vec<PathBuf> = outputs.into_iter().map(|output| output.dir).collect();
         reporter.status(
             "Building",
             format!("bridges with CLI version: {}", release_version()),
         );
         let code =
-            self.build_package(&package, &root, bridges, &diagnostics, &in_use, &reporter)?;
+            self.build_package(&package, &root, bridges, &diagnostics, &outputs, &reporter)?;
         Ok(Outcome::new((), code))
     }
 
@@ -500,23 +499,59 @@ impl BridgeBuildArgs {
             else {
                 continue;
             };
-            let label = match self.language {
-                Some(language) => format!("`--language {language}`"),
-                None => bridge_label(&bridge.name, package),
-            };
-            let fix = if self.language.is_some() || self.destination.is_some() {
-                "Pass another `--destination`."
-            } else {
-                "Give one of them another `destination` or `package_name`."
-            };
-            anyhow::bail!(
-                "{label} and {} both write to `{}`, so one would replace the other. Nothing was \
-                 generated. {fix}",
-                other.label,
-                dir.display(),
-            );
+            return Err(self.clash(
+                package,
+                bridge,
+                &format!(
+                    "and {} both write to `{}`, so one would replace the other",
+                    other.label,
+                    dir.display()
+                ),
+            ));
         }
         Ok(())
+    }
+
+    /// Refuse to write `sdk` when a file of it is in the folder of another
+    /// configured bridge, which is below that of `bridge`.
+    fn refuse_files_of_others(
+        &self,
+        package: &Selected,
+        bridge: &LanguageBridgeDef,
+        sdk: &Sdk,
+        outputs: &[Output],
+    ) -> Result<()> {
+        let dir = baml_db::canonicalize_lossy(&bridge.output_dir);
+        for other in outputs {
+            let Ok(below) = other.dir.strip_prefix(&dir) else {
+                continue;
+            };
+            let mut files = sdk.files.iter().map(|file| &file.relative_path);
+            if !below.as_os_str().is_empty()
+                && let Some(file) = files.find(|file| file.starts_with(below))
+            {
+                let what = format!(
+                    "would write `{}`, which is in the folder of {}",
+                    dir.join(file).display(),
+                    other.label
+                );
+                return Err(self.clash(package, bridge, &what));
+            }
+        }
+        Ok(())
+    }
+
+    fn clash(&self, package: &Selected, bridge: &LanguageBridgeDef, what: &str) -> anyhow::Error {
+        let label = match self.language {
+            Some(language) => format!("`--language {language}`"),
+            None => bridge_label(&bridge.name, package),
+        };
+        let fix = if self.language.is_some() || self.destination.is_some() {
+            "Pass another `--destination`."
+        } else {
+            "Give one of them another `destination` or `package_name`."
+        };
+        anyhow!("{label} {what}. Nothing was generated. {fix}")
     }
 
     fn build_package(
@@ -525,7 +560,7 @@ impl BridgeBuildArgs {
         from: &Path,
         language_bridges: Vec<LanguageBridgeDef>,
         bridge_diags: &[Diagnostic],
-        in_use: &[PathBuf],
+        outputs: &[Output],
         reporter: &Reporter,
     ) -> Result<ExitCode> {
         let session = crate::project_session::ProjectSession::open_package(selected)?;
@@ -588,7 +623,7 @@ add a bridge section to `baml.toml`, for example:
             package,
             selected,
             &language_bridges,
-            in_use,
+            outputs,
             reporter,
         )?;
 
@@ -628,7 +663,7 @@ add a bridge section to `baml.toml`, for example:
         package: baml_db::SourceRoot,
         selected: &Selected,
         bridges: &[LanguageBridgeDef],
-        in_use: &[PathBuf],
+        outputs: &[Output],
         reporter: &Reporter,
     ) -> Result<usize> {
         let toml_path = selected.root.join("baml.toml");
@@ -665,11 +700,18 @@ add a bridge section to `baml.toml`, for example:
             }
         }
 
-        let mut total_files = 0;
+        let mut sdks = Vec::new();
         for bridge in bridges {
             reporter.spin("Generating", &bridge.name);
-            let output_dir = &bridge.output_dir;
             let sdk = bridge.generate(&pool, pkg_name, &sources, &embedded_manifest)?;
+            self.refuse_files_of_others(selected, bridge, &sdk, outputs)?;
+            sdks.push(sdk);
+        }
+
+        let in_use: Vec<PathBuf> = outputs.iter().map(|output| output.dir.clone()).collect();
+        let mut total_files = 0;
+        for (bridge, sdk) in bridges.iter().zip(sdks) {
+            let output_dir = &bridge.output_dir;
             report_skipped(reporter, sdk.title, &sdk.skipped, self.show_all_skips);
             let report = write_generated_output(output_dir, sdk.files).with_context(|| {
                 format!(
@@ -688,7 +730,7 @@ add a bridge section to `baml.toml`, for example:
             if self.destination.is_none()
                 && bridge.package_name.is_some()
                 && let Some(previous) =
-                    package_name::superseded_default_output(&bridge.output_root, in_use)
+                    package_name::superseded_default_output(&bridge.output_root, &in_use)
             {
                 reporter.warning(format!(
                     "bridge `{}` now writes to {}; the earlier output in {} is no longer \
@@ -1723,6 +1765,39 @@ mod tests {
             .run(&CommandContext::for_test(Some(project.path())))
             .unwrap();
         assert!(elsewhere.join("baml_sdk/index.ts").is_file());
+    }
+
+    /// Every Python SDK has a module `experimental`.
+    #[test]
+    fn a_bridge_does_not_write_into_the_folder_of_one_below_it() {
+        let project = python_project("baml_sdk.experimental");
+        build_bridges_for_project(project.path()).unwrap();
+        let ad_hoc = BridgeBuildArgs {
+            language: Some(OutputType::PythonPydantic),
+            destination: Some(project.path().join("out")),
+            ..Default::default()
+        };
+        let error = refused(project.path(), ad_hoc.clone());
+        assert!(error.contains("folder of `[bridge.py]`"), "{error}");
+        assert!(!project.path().join("out/baml_sdk/__init__.py").exists());
+
+        // Without a file in common, both can be there.
+        fs::write(
+            project.path().join("baml.toml"),
+            python_manifest("baml_sdk.mine"),
+        )
+        .unwrap();
+        build_bridges_for_project(project.path()).unwrap();
+        BridgeBuildArgs {
+            sdk_only: true,
+            ..ad_hoc
+        }
+        .run(&CommandContext::for_test(Some(project.path())))
+        .unwrap();
+        for folder in ["out/baml_sdk", "out/baml_sdk/mine"] {
+            let entry = project.path().join(folder).join("__init__.py");
+            assert!(entry.is_file(), "{folder}");
+        }
     }
 
     #[test]
