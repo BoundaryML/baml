@@ -76,7 +76,7 @@ SYMBOLS: Dict[str, Dict[str, str]] = {
             getpwuid_r getsockname getsockopt getuid gnu_get_libc_version ioctl
             isatty kill killpg lchown listen lseek lseek64 madvise malloc memchr
             memcmp memmove memset mkdir mkfifo mmap mmap64 mprotect munmap nanosleep
-            open open64 opendir pause perror poll posix_memalign
+            open open64 opendir pause perror pipe poll posix_memalign
             posix_spawn_file_actions_adddup2 posix_spawn_file_actions_destroy
             posix_spawn_file_actions_init posix_spawnattr_destroy
             posix_spawnattr_init posix_spawnattr_setflags posix_spawnattr_setpgroup
@@ -114,6 +114,7 @@ SYMBOLS: Dict[str, Dict[str, str]] = {
         "2.28": "statx",
         "2.29": "posix_spawn_file_actions_addchdir_np",
         "2.30": "gettid",
+        "2.38": "__isoc23_sscanf __isoc23_strtol __isoc23_strtoul",
         "2.39": "pidfd_getpid pidfd_spawnp",
     },
     "libdl.so.2": {
@@ -162,9 +163,18 @@ LINKER_DEFINED = {
     "__init_array_start",
 }
 
-# What the compiler emits into a program's object file: its entry point, and
-# descriptors.
-PROGRAM_DEFINED = {"main"}
+# What the compiler emits into a program's object file: its entry point, the
+# tables a "--shared" library's boundary archive reads, and descriptors.
+PROGRAM_DEFINED = {
+    "baml_boundary_manifest",
+    "baml_boundary_manifest_len",
+    "baml_export_table",
+    "baml_global_count",
+    "baml_program_init",
+    "baml_stack_maps",
+    "baml_unwind_table",
+    "main",
+}
 PROGRAM_DEFINED_PREFIXES = ("__baml_class_", "__baml_enum_")
 
 # C routines Cranelift calls from a program's object file, which is not in any
