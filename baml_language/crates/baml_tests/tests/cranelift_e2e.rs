@@ -55,7 +55,12 @@ fn archive_path(filename: &str) -> PathBuf {
     fallback
 }
 
-fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
+fn link_executable(
+    dir: &Path,
+    name: &str,
+    native_obj: &NativeObject,
+    symbols: native_link::LinkSymbols,
+) -> PathBuf {
     let bin_path = dir.join(name);
     let mut std_libs: Vec<PathBuf> = native_obj
         .needed_rust_crates
@@ -74,7 +79,7 @@ fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf
         &native_link::host_target_triple(),
         native_link::NativeOutputKind::Executable,
         false,
-        native_link::LinkSymbols::Export,
+        symbols,
     )
     .unwrap_or_else(|e| panic!("native link failed for `{name}`: {e:#}"));
     bin_path
@@ -142,7 +147,7 @@ struct Exe {
 impl Exe {
     fn link(name: &str, obj: &NativeObject) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let bin = link_executable(dir.path(), name, obj);
+        let bin = link_executable(dir.path(), name, obj, native_link::LinkSymbols::Export);
         Self { dir, bin }
     }
 
@@ -2287,7 +2292,12 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
         "test_glob_archive uses baml.fs.open which requires async I/O (`std_fs`)"
     );
 
-    let bin = link_executable(tmp.path(), "stdlib_data_parity", &obj);
+    let bin = link_executable(
+        tmp.path(),
+        "stdlib_data_parity",
+        &obj,
+        native_link::LinkSymbols::Export,
+    );
     let out = run_binary(
         &bin,
         &[
@@ -2429,7 +2439,12 @@ function main_test() -> string throws never {
         Some(&single(&program, "main_test", "main_test")),
         &O2_CHECKED,
     );
-    let bin = link_executable(tmp.path(), "stdlib_toml_yaml_typed_containers", &obj);
+    let bin = link_executable(
+        tmp.path(),
+        "stdlib_toml_yaml_typed_containers",
+        &obj,
+        native_link::LinkSymbols::Export,
+    );
     let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
@@ -4930,5 +4945,34 @@ function main_test() -> string {
     assert_eq!(
         compile_and_run_single(source, "main_test", &[], &[], O2),
         "7 true 7 8 8 false"
+    );
+}
+
+/// `baml build` links runtime code only into the programs that call it: every
+/// runtime import has an anchor stub, and one that nothing calls must not keep
+/// the import alive. (Windows executables hold no symbol names to look for.)
+#[cfg(not(windows))]
+#[test]
+fn e2e_executables_hold_only_the_runtime_code_they_call() {
+    let links = |source: &str, name: &str, symbol: &str| {
+        let program = link_single_package(source, OptLevel::Two);
+        let obj = compile_root(&program, Some(&single(&program, "main", name)), &O2);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = link_executable(dir.path(), name, &obj, native_link::LinkSymbols::Strip);
+        let out = run_binary(&bin, &[], &[]);
+        assert!(out.status.success(), "`{name}` failed: {out:?}");
+        let exe = std::fs::read(&bin).expect("read executable");
+        exe.windows(symbol.len()).any(|w| w == symbol.as_bytes())
+    };
+    let sorts = r#"function main() -> int { let xs = [2, 1]; xs.sort(); xs[0] }"#;
+    let returns = r#"function main() -> int { 1 }"#;
+    let symbol = "__baml_anchor_baml_rt_array_primitive_sort";
+    assert!(
+        links(sorts, "sorts", symbol),
+        "the sort stub has a new name"
+    );
+    assert!(
+        !links(returns, "returns", symbol),
+        "an uncalled stub was linked"
     );
 }
