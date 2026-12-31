@@ -1546,8 +1546,8 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
 }
 
 // ---------------------------------------------------------------------------
-// Zero-dependency Proto3 binary wire decoder for `baml.type.v1.RealizedTyPb`
-// (matches `crates/baml_type_pb/proto/realized_ty.proto` 1:1).
+// Zero-dependency Borsh binary wire decoder for `baml_type::RealizedTy<WireHead>`
+// (matches `crates/baml_type/src/realized_wire.rs` 1:1).
 // ---------------------------------------------------------------------------
 
 export interface RealizedNominalHead {
@@ -1614,651 +1614,246 @@ export type RealizedTy =
   | { readonly kind: "never" }
   | { readonly kind: "tuple"; readonly elements: readonly RealizedTy[] };
 
-const pbTextDecoder = new TextDecoder("utf-8", { fatal: true });
+const MAX_WIRE_DEPTH = 100;
 
-class PbReader {
-  pos: number;
-  constructor(
-    readonly buf: Uint8Array,
-    start: number,
-    readonly end: number,
-  ) {
-    this.pos = start;
+const borshTextDecoder = new TextDecoder("utf-8", { fatal: true });
+
+class BorshReader {
+  pos = 0;
+  readonly view: DataView;
+  readonly len: number;
+
+  constructor(readonly buf: Uint8Array) {
+    this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    this.len = buf.byteLength;
   }
 
-  hasMore(): boolean {
-    return this.pos < this.end;
+  remaining(): number {
+    return this.len - this.pos;
   }
 
-  varint(): bigint {
-    let val = 0n;
-    let shift = 0n;
-    for (let i = 0; i < 10; i++) {
-      if (this.pos >= this.end) throw new Error("protobuf decode error: truncated varint");
-      const b = this.buf[this.pos++];
-      val |= BigInt(b & 0x7f) << shift;
-      if ((b & 0x80) === 0) return BigInt.asUintN(64, val);
-      shift += 7n;
-    }
-    throw new Error("protobuf decode error: varint overflow (>10 bytes)");
+  u8(): number {
+    if (this.pos >= this.len) throw new Error("borsh decode error: unexpected EOF");
+    return this.buf[this.pos++];
   }
 
   u32(): number {
-    return Number(BigInt.asUintN(32, this.varint()));
-  }
-
-  i32(): number {
-    return Number(BigInt.asIntN(32, this.varint()));
-  }
-
-  i64(): bigint {
-    return BigInt.asIntN(64, this.varint());
+    if (this.remaining() < 4) throw new Error("borsh decode error: unexpected EOF");
+    const v = this.view.getUint32(this.pos, true);
+    this.pos += 4;
+    return v;
   }
 
   u64(): bigint {
-    return this.varint();
+    if (this.remaining() < 8) throw new Error("borsh decode error: unexpected EOF");
+    const v = this.view.getBigUint64(this.pos, true);
+    this.pos += 8;
+    return v;
+  }
+
+  i64(): bigint {
+    if (this.remaining() < 8) throw new Error("borsh decode error: unexpected EOF");
+    const v = this.view.getBigInt64(this.pos, true);
+    this.pos += 8;
+    return v;
   }
 
   bool(): boolean {
-    return this.varint() !== 0n;
+    const b = this.u8();
+    if (b === 0) return false;
+    if (b === 1) return true;
+    throw new Error(`borsh decode error: invalid bool byte ${b}`);
   }
 
-  tag(): [number, number] {
-    const t = this.u32();
-    return [t >>> 3, t & 0x7];
+  optionTag(): boolean {
+    const tag = this.u8();
+    if (tag === 0) return false;
+    if (tag === 1) return true;
+    throw new Error(`borsh decode error: invalid Option tag ${tag}`);
   }
 
-  bytesSlice(): [number, number] {
+  count(): number {
+    const n = this.u32();
+    if (n > this.remaining()) throw new Error("borsh decode error: unexpected EOF");
+    return n;
+  }
+
+  bytes(): Uint8Array {
     const len = this.u32();
-    const start = this.pos;
-    const end = start + len;
-    if (end > this.end) throw new Error("protobuf decode error: length-delimited field exceeds buffer");
-    this.pos = end;
-    return [start, end];
+    if (len > this.remaining()) throw new Error("borsh decode error: unexpected EOF");
+    const slice = this.buf.subarray(this.pos, this.pos + len);
+    this.pos += len;
+    return slice;
   }
 
   str(): string {
-    const [start, end] = this.bytesSlice();
-    return pbTextDecoder.decode(this.buf.subarray(start, end));
-  }
-
-  skip(wireType: number): void {
-    switch (wireType) {
-      case 0:
-        this.varint();
-        return;
-      case 1:
-        if (this.pos + 8 > this.end) throw new Error("protobuf decode error: truncated 64-bit field");
-        this.pos += 8;
-        return;
-      case 2:
-        this.bytesSlice();
-        return;
-      case 5:
-        if (this.pos + 4 > this.end) throw new Error("protobuf decode error: truncated 32-bit field");
-        this.pos += 4;
-        return;
-      default:
-        throw new Error(`protobuf decode error: unsupported wire type ${wireType}`);
-    }
+    return borshTextDecoder.decode(this.bytes());
   }
 }
 
-function expectWireType(msg: string, field: number, got: number, expected: number): void {
-  if (got !== expected) {
-    throw new Error(`protobuf decode error in ${msg}: field ${field} expected wire type ${expected}, got ${got}`);
+function decodeBorshBigInt(bytes: Uint8Array): bigint {
+  const len = bytes.length;
+  if (len === 0) return 0n;
+  let val = 0n;
+  for (let i = len - 1; i >= 0; i--) {
+    val = (val << 8n) | BigInt(bytes[i]);
   }
+  if ((bytes[len - 1] & 0x80) !== 0) {
+    val -= 1n << (8n * BigInt(len));
+  }
+  return val;
 }
 
-function decodeNominalHeadPb(buf: Uint8Array, start: number, end: number): RealizedNominalHead {
-  const r = new PbReader(buf, start, end);
-  let typeTag = 0n;
-  let describeTypeId: number | null = null;
-  let qualifiedName = "";
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1:
-        expectWireType("NominalHeadPb", field, wt, 0);
-        typeTag = r.u64();
-        break;
-      case 2:
-        expectWireType("NominalHeadPb", field, wt, 0);
-        describeTypeId = r.u32();
-        break;
-      case 3:
-        expectWireType("NominalHeadPb", field, wt, 2);
-        qualifiedName = r.str();
-        break;
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
+function decodeWireHead(r: BorshReader): RealizedNominalHead {
+  const typeTag = r.u64();
+  const describeTypeId = r.optionTag() ? r.u32() : null;
+  const qualifiedName = r.str();
   return { typeTag, describeTypeId, qualifiedName };
 }
 
-function decodeBigIntPb(buf: Uint8Array, start: number, end: number): bigint {
-  const r = new PbReader(buf, start, end);
-  let negative = false;
-  let magStart = 0;
-  let magEnd = 0;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1:
-        expectWireType("BigIntPb", field, wt, 0);
-        negative = r.bool();
-        break;
-      case 2:
-        expectWireType("BigIntPb", field, wt, 2);
-        [magStart, magEnd] = r.bytesSlice();
-        break;
-      default:
-        r.skip(wt);
-        break;
-    }
+function decodeBorshLiteral(r: BorshReader): RealizedLiteralValue {
+  const tag = r.u8();
+  switch (tag) {
+    case 0:
+      return { kind: "int", value: r.i64() };
+    case 1:
+      return { kind: "bigint", value: decodeBorshBigInt(r.bytes()) };
+    case 2:
+      return { kind: "float", value: r.str() };
+    case 3:
+      return { kind: "string", value: r.str() };
+    case 4:
+      return { kind: "bool", value: r.bool() };
+    default:
+      throw new Error(`borsh decode error: invalid Literal discriminant ${tag}`);
   }
-  let v = 0n;
-  for (let i = magEnd - 1; i >= magStart; i--) {
-    v = (v << 8n) | BigInt(buf[i]);
-  }
-  return negative && v !== 0n ? -v : v;
 }
 
-function decodeLiteralValuePb(buf: Uint8Array, start: number, end: number): RealizedLiteralValue {
-  const r = new PbReader(buf, start, end);
-  let value: RealizedLiteralValue | null = null;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1:
-        expectWireType("LiteralValuePb", field, wt, 0);
-        value = { kind: "int", value: r.i64() };
-        break;
-      case 2: {
-        expectWireType("LiteralValuePb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        value = { kind: "bigint", value: decodeBigIntPb(buf, s, e) };
-        break;
-      }
-      case 3:
-        expectWireType("LiteralValuePb", field, wt, 2);
-        value = { kind: "float", value: r.str() };
-        break;
-      case 4:
-        expectWireType("LiteralValuePb", field, wt, 2);
-        value = { kind: "string", value: r.str() };
-        break;
-      case 5:
-        expectWireType("LiteralValuePb", field, wt, 0);
-        value = { kind: "bool", value: r.bool() };
-        break;
-      default:
-        r.skip(wt);
-        break;
-    }
+function decodeRealizedTyNode(r: BorshReader, depth: number): RealizedTy {
+  if (depth > MAX_WIRE_DEPTH) {
+    throw new Error(
+      `borsh decode error: realized type nesting depth exceeds maximum supported depth ${MAX_WIRE_DEPTH}`,
+    );
   }
-  if (value === null) throw new Error("protobuf decode error: LiteralValuePb missing required oneof `value`");
-  return value;
+  const tag = r.u8();
+  switch (tag) {
+    case 0:
+      return { kind: "int" };
+    case 1:
+      return { kind: "bigint" };
+    case 2:
+      return { kind: "float" };
+    case 3:
+      return { kind: "string" };
+    case 4:
+      return { kind: "bool" };
+    case 5:
+      return { kind: "null" };
+    case 6:
+      return { kind: "uint8array" };
+    case 8: {
+      const literal = decodeBorshLiteral(r);
+      const fTag = r.u8();
+      let freshness: RealizedFreshness;
+      if (fTag === 0) freshness = "fresh";
+      else if (fTag === 1) freshness = "regular";
+      else throw new Error(`borsh decode error: invalid Freshness discriminant ${fTag}`);
+      return { kind: "literal", literal, freshness };
+    }
+    case 9: {
+      const head = decodeWireHead(r);
+      const n = r.count();
+      const typeArgs: RealizedTy[] = [];
+      for (let i = 0; i < n; i++) typeArgs.push(decodeRealizedTyNode(r, depth + 1));
+      return { kind: "class", head, typeArgs };
+    }
+    case 10: {
+      const head = decodeWireHead(r);
+      const nGen = r.count();
+      const generics: RealizedTy[] = [];
+      for (let i = 0; i < nGen; i++) generics.push(decodeRealizedTyNode(r, depth + 1));
+      const nAssoc = r.count();
+      const associatedTypes: RealizedAssociatedTypeBinding[] = [];
+      for (let i = 0; i < nAssoc; i++) {
+        const name = r.str();
+        const ty = decodeRealizedTyNode(r, depth + 1);
+        associatedTypes.push({ name, ty });
+      }
+      return { kind: "interface", head, generics, associatedTypes };
+    }
+    case 11:
+      return { kind: "enum", head: decodeWireHead(r) };
+    case 12: {
+      const head = decodeWireHead(r);
+      const variant = r.str();
+      return { kind: "enum_variant", head, variant };
+    }
+    case 13:
+      return { kind: "list", elem: decodeRealizedTyNode(r, depth + 1) };
+    case 14: {
+      const key = decodeRealizedTyNode(r, depth + 1);
+      const value = decodeRealizedTyNode(r, depth + 1);
+      return { kind: "map", key, value };
+    }
+    case 15: {
+      const n = r.count();
+      const members: RealizedTy[] = [];
+      for (let i = 0; i < n; i++) members.push(decodeRealizedTyNode(r, depth + 1));
+      return { kind: "union", members };
+    }
+    case 16: {
+      const n = r.count();
+      const params: RealizedFunctionParam[] = [];
+      for (let i = 0; i < n; i++) {
+        const name = r.optionTag() ? r.str() : null;
+        const ty = decodeRealizedTyNode(r, depth + 1);
+        const mTag = r.u8();
+        let mode: RealizedFunctionParamMode;
+        if (mTag === 0) mode = "required";
+        else if (mTag === 1) mode = "optional";
+        else throw new Error(`borsh decode error: invalid FunctionParamMode discriminant ${mTag}`);
+        params.push({ name, ty, mode });
+      }
+      const ret = decodeRealizedTyNode(r, depth + 1);
+      const throws = decodeRealizedTyNode(r, depth + 1);
+      return { kind: "function", params, ret, throws };
+    }
+    case 17: {
+      const value = decodeRealizedTyNode(r, depth + 1);
+      const throws = decodeRealizedTyNode(r, depth + 1);
+      return { kind: "future", value, throws };
+    }
+    case 19:
+      return { kind: "type" };
+    case 20:
+      return { kind: "resource" };
+    case 21:
+      return { kind: "prompt_ast" };
+    case 24:
+      return { kind: "type_alias", head: decodeWireHead(r) };
+    case 27:
+      return { kind: "unknown" };
+    case 28:
+      return { kind: "never" };
+    case 38: {
+      const n = r.count();
+      const elements: RealizedTy[] = [];
+      for (let i = 0; i < n; i++) elements.push(decodeRealizedTyNode(r, depth + 1));
+      return { kind: "tuple", elements };
+    }
+    default:
+      throw new Error(`borsh decode error: unknown RealizedTy discriminant ${tag}`);
+  }
 }
 
-function decodeLiteralTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let literal: RealizedLiteralValue | null = null;
-  let freshness: RealizedFreshness = "regular";
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("LiteralTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        literal = decodeLiteralValuePb(buf, s, e);
-        break;
-      }
-      case 2: {
-        expectWireType("LiteralTyPb", field, wt, 0);
-        const d = r.i32();
-        if (d === 0) freshness = "regular";
-        else if (d === 1) freshness = "fresh";
-        else throw new Error(`protobuf decode error: invalid FreshnessPb discriminant ${d}`);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
+/** Decodes a Borsh binary `baml_type::RealizedTy<WireHead>` payload into a `RealizedTy`. */
+export function decodeRealizedTy(buf: Uint8Array): RealizedTy {
+  const r = new BorshReader(buf);
+  const out = decodeRealizedTyNode(r, 1);
+  if (r.remaining() !== 0) {
+    throw new Error(`borsh decode error: trailing ${r.remaining()} bytes after RealizedTy`);
   }
-  if (literal === null) throw new Error("protobuf decode error: LiteralTyPb missing required `literal`");
-  return { kind: "literal", literal, freshness };
-}
-
-function decodeClassTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let head: RealizedNominalHead | null = null;
-  const typeArgs: RealizedTy[] = [];
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("ClassTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        head = decodeNominalHeadPb(buf, s, e);
-        break;
-      }
-      case 2: {
-        expectWireType("ClassTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        typeArgs.push(decodeRealizedTyPbSlice(buf, s, e));
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (head === null) throw new Error("protobuf decode error: ClassTyPb missing required `head`");
-  return { kind: "class", head, typeArgs };
-}
-
-function decodeAssociatedTypeBindingPb(buf: Uint8Array, start: number, end: number): RealizedAssociatedTypeBinding {
-  const r = new PbReader(buf, start, end);
-  let name = "";
-  let ty: RealizedTy | null = null;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1:
-        expectWireType("AssociatedTypeBindingPb", field, wt, 2);
-        name = r.str();
-        break;
-      case 2: {
-        expectWireType("AssociatedTypeBindingPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        ty = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (ty === null) throw new Error("protobuf decode error: AssociatedTypeBindingPb missing required `ty`");
-  return { name, ty };
-}
-
-function decodeInterfaceTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let head: RealizedNominalHead | null = null;
-  const generics: RealizedTy[] = [];
-  const associatedTypes: RealizedAssociatedTypeBinding[] = [];
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("InterfaceTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        head = decodeNominalHeadPb(buf, s, e);
-        break;
-      }
-      case 2: {
-        expectWireType("InterfaceTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        generics.push(decodeRealizedTyPbSlice(buf, s, e));
-        break;
-      }
-      case 3: {
-        expectWireType("InterfaceTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        associatedTypes.push(decodeAssociatedTypeBindingPb(buf, s, e));
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (head === null) throw new Error("protobuf decode error: InterfaceTyPb missing required `head`");
-  return { kind: "interface", head, generics, associatedTypes };
-}
-
-function decodeEnumVariantTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let head: RealizedNominalHead | null = null;
-  let variant = "";
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("EnumVariantTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        head = decodeNominalHeadPb(buf, s, e);
-        break;
-      }
-      case 2:
-        expectWireType("EnumVariantTyPb", field, wt, 2);
-        variant = r.str();
-        break;
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (head === null) throw new Error("protobuf decode error: EnumVariantTyPb missing required `head`");
-  return { kind: "enum_variant", head, variant };
-}
-
-function decodeMapTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let key: RealizedTy | null = null;
-  let value: RealizedTy | null = null;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("MapTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        key = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      case 2: {
-        expectWireType("MapTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        value = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (key === null) throw new Error("protobuf decode error: MapTyPb missing required `key`");
-  if (value === null) throw new Error("protobuf decode error: MapTyPb missing required `value`");
-  return { kind: "map", key, value };
-}
-
-function decodeUnionTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  const members: RealizedTy[] = [];
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    if (field === 1) {
-      expectWireType("UnionTyPb", field, wt, 2);
-      const [s, e] = r.bytesSlice();
-      members.push(decodeRealizedTyPbSlice(buf, s, e));
-    } else {
-      r.skip(wt);
-    }
-  }
-  return { kind: "union", members };
-}
-
-function decodeFunctionParamTyPb(buf: Uint8Array, start: number, end: number): RealizedFunctionParam {
-  const r = new PbReader(buf, start, end);
-  let name: string | null = null;
-  let ty: RealizedTy | null = null;
-  let mode: RealizedFunctionParamMode = "required";
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1:
-        expectWireType("FunctionParamTyPb", field, wt, 2);
-        name = r.str();
-        break;
-      case 2: {
-        expectWireType("FunctionParamTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        ty = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      case 3: {
-        expectWireType("FunctionParamTyPb", field, wt, 0);
-        const d = r.i32();
-        if (d === 0) mode = "required";
-        else if (d === 1) mode = "optional";
-        else throw new Error(`protobuf decode error: invalid FunctionParamModePb discriminant ${d}`);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (ty === null) throw new Error("protobuf decode error: FunctionParamTyPb missing required `ty`");
-  return { name, ty, mode };
-}
-
-function decodeFunctionTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  const params: RealizedFunctionParam[] = [];
-  let ret: RealizedTy | null = null;
-  let throws: RealizedTy | null = null;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("FunctionTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        params.push(decodeFunctionParamTyPb(buf, s, e));
-        break;
-      }
-      case 2: {
-        expectWireType("FunctionTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        ret = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      case 3: {
-        expectWireType("FunctionTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        throws = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (ret === null) throw new Error("protobuf decode error: FunctionTyPb missing required `ret`");
-  if (throws === null) throw new Error("protobuf decode error: FunctionTyPb missing required `throws`");
-  return { kind: "function", params, ret, throws };
-}
-
-function decodeFutureTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let value: RealizedTy | null = null;
-  let throws: RealizedTy | null = null;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1: {
-        expectWireType("FutureTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        value = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      case 2: {
-        expectWireType("FutureTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        throws = decodeRealizedTyPbSlice(buf, s, e);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (value === null) throw new Error("protobuf decode error: FutureTyPb missing required `value`");
-  if (throws === null) throw new Error("protobuf decode error: FutureTyPb missing required `throws`");
-  return { kind: "future", value, throws };
-}
-
-function decodeTupleTyPb(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  const elements: RealizedTy[] = [];
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    if (field === 1) {
-      expectWireType("TupleTyPb", field, wt, 2);
-      const [s, e] = r.bytesSlice();
-      elements.push(decodeRealizedTyPbSlice(buf, s, e));
-    } else {
-      r.skip(wt);
-    }
-  }
-  return { kind: "tuple", elements };
-}
-
-function decodeRealizedTyPbSlice(buf: Uint8Array, start: number, end: number): RealizedTy {
-  const r = new PbReader(buf, start, end);
-  let out: RealizedTy | null = null;
-  while (r.hasMore()) {
-    const [field, wt] = r.tag();
-    switch (field) {
-      case 1:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "int" };
-        break;
-      case 2:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "bigint" };
-        break;
-      case 3:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "float" };
-        break;
-      case 4:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "string" };
-        break;
-      case 5:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "bool" };
-        break;
-      case 6:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "null" };
-        break;
-      case 7:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "uint8array" };
-        break;
-      case 9: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeLiteralTyPb(buf, s, e);
-        break;
-      }
-      case 10: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeClassTyPb(buf, s, e);
-        break;
-      }
-      case 11: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeInterfaceTyPb(buf, s, e);
-        break;
-      }
-      case 12: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = { kind: "enum", head: decodeNominalHeadPb(buf, s, e) };
-        break;
-      }
-      case 13: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeEnumVariantTyPb(buf, s, e);
-        break;
-      }
-      case 14: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = { kind: "list", elem: decodeRealizedTyPbSlice(buf, s, e) };
-        break;
-      }
-      case 15: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeMapTyPb(buf, s, e);
-        break;
-      }
-      case 16: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeUnionTyPb(buf, s, e);
-        break;
-      }
-      case 17: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeFunctionTyPb(buf, s, e);
-        break;
-      }
-      case 18: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeFutureTyPb(buf, s, e);
-        break;
-      }
-      case 20:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "type" };
-        break;
-      case 21:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "resource" };
-        break;
-      case 22:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "prompt_ast" };
-        break;
-      case 25: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = { kind: "type_alias", head: decodeNominalHeadPb(buf, s, e) };
-        break;
-      }
-      case 28:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "unknown" };
-        break;
-      case 29:
-        expectWireType("RealizedTyPb", field, wt, 2);
-        r.bytesSlice();
-        out = { kind: "never" };
-        break;
-      case 39: {
-        expectWireType("RealizedTyPb", field, wt, 2);
-        const [s, e] = r.bytesSlice();
-        out = decodeTupleTyPb(buf, s, e);
-        break;
-      }
-      default:
-        r.skip(wt);
-        break;
-    }
-  }
-  if (out === null) throw new Error("protobuf decode error: RealizedTyPb missing required oneof `kind`");
   return out;
-}
-
-/** Decodes a Protobuf 3 binary `baml.type.v1.RealizedTyPb` payload into a `RealizedTy`. */
-export function decodeRealizedTyPb(buf: Uint8Array): RealizedTy {
-  return decodeRealizedTyPbSlice(buf, 0, buf.length);
 }
 
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
@@ -2815,7 +2410,7 @@ export class State {
         const bytes = this.runStaged((out, cap, outLen, outTake) =>
           this.lib.realizedType!(rtid, out, cap, outLen, outTake),
         );
-        const decoded = decodeRealizedTyPb(bytes);
+        const decoded = decodeRealizedTy(bytes);
         this.realizedTypes.set(rtid, decoded);
         return decoded;
       }
@@ -2825,7 +2420,7 @@ export class State {
         (out, cap, outLen, outTake) => this.lib.handleType!(hid, out, cap, outLen, outTake),
         hid,
       );
-      const decoded = decodeRealizedTyPb(bytes);
+      const decoded = decodeRealizedTy(bytes);
       if (rtid !== 0xffffffff) this.realizedTypes.set(rtid, decoded);
       return decoded;
     }

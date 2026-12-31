@@ -77,7 +77,7 @@ func (o *ObjectHandle) RealizedType() (*RealizedTy, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt, err := DecodeRealizedTyPb(raw)
+	rt, err := DecodeRealizedTy(raw)
 	if err != nil {
 		return nil, err
 	}

@@ -1352,23 +1352,23 @@ pub fn handle_type_id(lib: &Library, handle: u64) -> Result<u32, i32> {
     })
 }
 
-/// Retrieves the protobuf-encoded `RealizedTyPb` for any live strong handle.
+/// Retrieves the Borsh-encoded `RealizedTy<WireHead>` for any live strong handle.
 pub fn handle_type(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
     on_guest(lib, |worker| {
         let w = unsafe { &*worker };
         let val = resolve_live(lib, w, handle)?;
-        let (_rtid, pb_bytes) = lib
+        let (_rtid, wire_bytes) = lib
             .realized_types
             .intern_value_and_bytes(w, &lib.program, val)
             .map_err(|e| set_last_error(RC_ERR_INTERNAL, "internal", e))?;
         Ok(OutputPayload {
-            bytes: pb_bytes.to_vec(),
+            bytes: wire_bytes.to_vec(),
             holds: Vec::new(),
         })
     })
 }
 
-/// Lock-only lookup of a session-interned `RealizedTyPb` by `realized_type_id`.
+/// Lock-only lookup of a session-interned Borsh `RealizedTy<WireHead>` by `realized_type_id`.
 /// Never enters `on_guest` and never blocks on STW GC.
 pub fn realized_type(lib: &Library, realized_type_id: u32) -> Result<OutputPayload, i32> {
     let Some(_active) = lib.enter() else {
@@ -1378,7 +1378,7 @@ pub fn realized_type(lib: &Library, realized_type_id: u32) -> Result<OutputPaylo
             "the library is shutting down",
         ));
     };
-    let Some(pb_bytes) = lib.realized_types.get_bytes(realized_type_id) else {
+    let Some(wire_bytes) = lib.realized_types.get_bytes(realized_type_id) else {
         return Err(set_last_error(
             RC_ERR_INVALID_ARGUMENT,
             "invalid_argument",
@@ -1386,7 +1386,7 @@ pub fn realized_type(lib: &Library, realized_type_id: u32) -> Result<OutputPaylo
         ));
     };
     Ok(OutputPayload {
-        bytes: pb_bytes.to_vec(),
+        bytes: wire_bytes.to_vec(),
         holds: Vec::new(),
     })
 }

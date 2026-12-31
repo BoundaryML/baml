@@ -222,7 +222,7 @@ describe("native stress", () => {
     });
   }
 
-  it("gbox_or_int works across a union via RealizedTyPb handles", async () => {
+  it("gbox_or_int works across a union via RealizedTy handles", async () => {
     expect(await (s as any).gbox_or_int(1)).toBe(1);
     const box = await s.gbox_of(7);
     expect(await (s as any).gbox_or_int(box)).toBe(1);

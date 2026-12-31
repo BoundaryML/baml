@@ -200,7 +200,7 @@ def test_handles_in_unknown_positions():
     async def main():
         for i in range(200):
             # A function value or future through `unknown` carries its exact
-            # RealizedTyPb signature across the wire, so the closure is
+            # RealizedTy signature across the wire, so the closure is
             # directly callable while still owned and released cleanly.
             f = await s.cs_fn_unknown(3)
             assert f.call_sync(4) == 7

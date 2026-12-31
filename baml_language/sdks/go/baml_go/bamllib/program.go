@@ -414,7 +414,7 @@ func (p *Program) checkTypeSlot(slot int) error {
 // ResolveRealizedType resolves a handle's canonical *RealizedTy using the
 // session-scoped cache keyed by realized_type_id. On cache miss it calls
 // baml_lib_realized_type(rtid) (falling back to baml_lib_handle_type(hid) if
-// needed), decodes the RealizedTyPb bytes, canonicalizes, and caches the result.
+// needed), decodes the Borsh RealizedTy bytes, canonicalizes, and caches the result.
 func (p *Program) ResolveRealizedType(hid uint64, rtid uint32) (*RealizedTy, error) {
 	if p == nil {
 		return nil, errors.New("BAML program is nil")
@@ -440,7 +440,7 @@ func (p *Program) ResolveRealizedType(hid uint64, rtid uint32) (*RealizedTy, err
 	if err != nil {
 		return nil, err
 	}
-	rt, err := DecodeRealizedTyPb(raw)
+	rt, err := DecodeRealizedTy(raw)
 	if err != nil {
 		return nil, err
 	}

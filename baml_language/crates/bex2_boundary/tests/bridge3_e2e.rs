@@ -24,8 +24,10 @@
 mod common;
 mod tmpdirs;
 
-use baml_type::{FunctionParamMode, RealizedTy};
-use baml_type_pb::{WireHead, decode_realized_ty};
+use baml_type::{
+    FunctionParamMode, RealizedTy,
+    realized_wire::{WireHead, decode_realized_ty},
+};
 use common::{LibEvent, LibResult, Session};
 use libloading::Symbol;
 use serde_json::Value as Json;
@@ -1176,7 +1178,7 @@ fn fetch_handle_type(s: &Session, handle: u64) -> RealizedTy<WireHead> {
         assert_eq!(take_id, 0);
         buf[..out_len].to_vec()
     };
-    decode_realized_ty(&bytes).expect("valid RealizedTyPb from baml_lib_handle_type")
+    decode_realized_ty(&bytes).expect("valid RealizedTy from baml_lib_handle_type")
 }
 
 fn fetch_realized_type(s: &Session, rtid: u32) -> RealizedTy<WireHead> {
@@ -1201,7 +1203,7 @@ fn fetch_realized_type(s: &Session, rtid: u32) -> RealizedTy<WireHead> {
         assert_eq!(take_id, 0);
         buf[..out_len].to_vec()
     };
-    decode_realized_ty(&bytes).expect("valid RealizedTyPb from baml_lib_realized_type")
+    decode_realized_ty(&bytes).expect("valid RealizedTy from baml_lib_realized_type")
 }
 
 #[test]

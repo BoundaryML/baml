@@ -102,7 +102,7 @@ function generic_choose<T>(a: T, b: T) -> T { a }
 // A recursive alias: unrolled once, `unknown` at its inner reference.
 type Rec = int | Rec[]
 function recursive(x: Rec) -> Rec { x }
-// Union with an instance of a generic class: crosses by RealizedTyPb handle in Bridge3.
+// Union with an instance of a generic class: crosses by RealizedTy handle in Bridge3.
 function gbox_or_int(x: GBox<int> | int) -> int { 1 }
 // Left out natively: `json` flattens into a union with other members.
 function json_or_secret(x: json | Secret) -> int { 1 }

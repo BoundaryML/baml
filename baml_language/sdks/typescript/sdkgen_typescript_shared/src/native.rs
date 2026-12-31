@@ -1312,7 +1312,8 @@ mod tests {
         ] {
             assert!(!rt.contains(bad), "unexpected {bad} in _baml_native.ts");
         }
-        assert!(rt.contains("export function decodeRealizedTyPb("));
+        assert!(rt.contains("export function decodeRealizedTy("));
+        assert!(!rt.contains("decodeRealizedTyPb"));
         assert!(rt.contains("export function realizedTyToDesc("));
         let ffi = file(&sdk, "_baml_ffi.ts");
         assert!(ffi.contains("baml_lib_handle_type"));
@@ -1763,7 +1764,7 @@ mod tests {
         );
     }
 
-    fn realized_head_to_json(head: &baml_type_pb::WireHead) -> serde_json::Value {
+    fn realized_head_to_json(head: &baml_type::realized_wire::WireHead) -> serde_json::Value {
         serde_json::json!({
             "typeTag": head.type_tag.to_string(),
             "describeTypeId": head.describe_type_id,
@@ -1772,7 +1773,7 @@ mod tests {
     }
 
     fn realized_ty_to_json(
-        ty: &baml_type::RealizedTy<baml_type_pb::WireHead>,
+        ty: &baml_type::RealizedTy<baml_type::realized_wire::WireHead>,
     ) -> serde_json::Value {
         use baml_type::{Freshness, FunctionParamMode, Literal, RealizedTy};
         match ty {
@@ -1878,9 +1879,11 @@ mod tests {
     }
 
     #[test]
-    fn decode_realized_ty_pb_matches_golden_fixtures() {
-        use baml_type::{Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy};
-        use baml_type_pb::{WireHead, encode_realized_ty, golden_fixtures};
+    fn decode_realized_ty_matches_golden_fixtures() {
+        use baml_type::{
+            Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy,
+            realized_wire::{WireHead, encode_realized_ty, golden_fixtures},
+        };
         use num_bigint::BigInt;
 
         let mut fixtures: Vec<(String, RealizedTy<WireHead>)> = golden_fixtures()
@@ -1991,7 +1994,7 @@ mod tests {
             r#"
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import { decodeRealizedTyPb, realizedTyToDesc } from "./_baml_native.ts";
+import { decodeRealizedTy, realizedTyToDesc } from "./_baml_native.ts";
 
 function normalize(v: unknown): unknown {
   if (typeof v === "bigint") return v.toString();
@@ -2009,18 +2012,56 @@ assert.ok(fixtures.length >= 28);
 const seenKinds = new Set<string>();
 for (const fx of fixtures) {
   const bytes = Uint8Array.from(Buffer.from(fx.hex, "hex"));
-  const decoded = decodeRealizedTyPb(bytes);
+  const decoded = decodeRealizedTy(bytes);
   seenKinds.add(decoded.kind);
   assert.deepEqual(normalize(decoded), fx.expected, `fixture ${fx.label} mismatch`);
+  // Verify non-zero byteOffset subarray decoding matches.
+  const padded = new Uint8Array(bytes.length + 5);
+  padded.set(bytes, 3);
+  assert.deepEqual(
+    normalize(decodeRealizedTy(padded.subarray(3, 3 + bytes.length))),
+    fx.expected,
+    `fixture ${fx.label} subarray mismatch`,
+  );
   const desc = realizedTyToDesc(decoded);
   assert.ok(desc && typeof desc.kind === "string", `fixture ${fx.label} failed realizedTyToDesc`);
 }
 assert.equal(seenKinds.size, 24, `expected all 24 RealizedTy variants, got ${seenKinds.size}`);
 
 // Verify malformed inputs fail cleanly.
-assert.throws(() => decodeRealizedTyPb(new Uint8Array(0)), /missing required oneof/);
-assert.throws(() => decodeRealizedTyPb(new Uint8Array([0x80])), /truncated varint/);
-console.log("GOLDEN_REALIZED_TY_PB_OK");
+assert.throws(() => decodeRealizedTy(new Uint8Array(0)), /unexpected EOF/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([7])), /unknown RealizedTy discriminant/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([0, 0])), /trailing 1 bytes/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([13])), /unexpected EOF/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([15, 0xff, 0xff, 0xff, 0xff])), /unexpected EOF/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([8, 99])), /invalid Literal discriminant/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([8, 4, 2, 0])), /invalid bool byte/);
+assert.throws(() => decodeRealizedTy(new Uint8Array([8, 4, 1, 99])), /invalid Freshness discriminant/);
+assert.throws(
+  () => decodeRealizedTy(new Uint8Array([11, 1, 0, 0, 0, 0, 0, 0, 0, 2])),
+  /invalid Option tag/,
+);
+assert.throws(
+  () => decodeRealizedTy(new Uint8Array([11, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0xff, 0xfe])),
+  TypeError,
+);
+assert.throws(
+  () => decodeRealizedTy(new Uint8Array([16, 1, 0, 0, 0, 0, 0, 42, 5, 28])),
+  /invalid FunctionParamMode discriminant/,
+);
+
+// Verify MAX_WIRE_DEPTH = 100 enforcement.
+const atLimit = new Uint8Array(100);
+atLimit.fill(13, 0, 99);
+atLimit[99] = 0;
+assert.equal(decodeRealizedTy(atLimit).kind, "list");
+
+const overLimit = new Uint8Array(101);
+overLimit.fill(13, 0, 100);
+overLimit[100] = 0;
+assert.throws(() => decodeRealizedTy(overLimit), /maximum supported depth 100/);
+
+console.log("GOLDEN_REALIZED_TY_OK");
 "#,
         )
         .unwrap();
@@ -2032,12 +2073,12 @@ console.log("GOLDEN_REALIZED_TY_PB_OK");
             .expect("spawn node");
         assert!(
             out.status.success(),
-            "TS decodeRealizedTyPb golden test failed:\nstdout:\n{}\nstderr:\n{}",
+            "TS decodeRealizedTy golden test failed:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
         assert!(
-            String::from_utf8_lossy(&out.stdout).contains("GOLDEN_REALIZED_TY_PB_OK"),
+            String::from_utf8_lossy(&out.stdout).contains("GOLDEN_REALIZED_TY_OK"),
             "missing success marker: {}",
             String::from_utf8_lossy(&out.stdout),
         );

@@ -944,448 +944,240 @@ def _normalize_desc_t(t):
 
 
 # ----------------------------------------------------------------------------
-# Zero-dependency proto3 wire decoder for `baml.type.v1.RealizedTyPb`
+# Zero-dependency Borsh wire decoder for `baml_type::RealizedTy<WireHead>`
 # ----------------------------------------------------------------------------
 
-_PB_UNIT_KINDS = {
-    1: "int",
-    2: "bigint",
-    3: "float",
-    4: "string",
-    5: "bool",
-    6: "null",
-    7: "uint8_array",
-    20: "type",
-    21: "resource",
-    22: "prompt_ast",
-    28: "unknown",
-    29: "never",
+_MAX_WIRE_DEPTH = 100
+
+_BORSH_U32 = struct.Struct("<I").unpack_from
+_BORSH_U64 = struct.Struct("<Q").unpack_from
+_BORSH_I64 = struct.Struct("<q").unpack_from
+
+_BORSH_UNIT_KINDS = {
+    0: "int",
+    1: "bigint",
+    2: "float",
+    3: "string",
+    4: "bool",
+    5: "null",
+    6: "uint8_array",
+    19: "type",
+    20: "resource",
+    21: "prompt_ast",
+    27: "unknown",
+    28: "never",
 }
 
 
-def _pb_varint(buf, p, end):
-    val = 0
-    shift = 0
-    while True:
-        if p >= end:
-            raise ValueError("truncated protobuf varint")
-        b = buf[p]
-        p += 1
-        val |= (b & 0x7F) << shift
-        if not (b & 0x80):
-            return val, p
-        shift += 7
-        if shift > 70:
-            raise ValueError("protobuf varint too long")
+def _borsh_u8(buf, p, end):
+    if p >= end:
+        raise ValueError("unexpected EOF")
+    return buf[p], p + 1
 
 
-def _pb_skip(buf, p, end, wt):
-    if wt == 0:
-        _, p = _pb_varint(buf, p, end)
-        return p
-    if wt == 1:
-        if p + 8 > end:
-            raise ValueError("truncated protobuf 64-bit field")
-        return p + 8
-    if wt == 2:
-        n, p = _pb_varint(buf, p, end)
-        if p + n > end:
-            raise ValueError("truncated protobuf length-delimited field")
-        return p + n
-    if wt == 5:
-        if p + 4 > end:
-            raise ValueError("truncated protobuf 32-bit field")
-        return p + 4
-    raise ValueError(f"unsupported protobuf wire type {wt}")
+def _borsh_u32(buf, p, end):
+    if end - p < 4:
+        raise ValueError("unexpected EOF")
+    return _BORSH_U32(buf, p)[0], p + 4
 
 
-def _pb_bytes(buf, p, end):
-    n, p = _pb_varint(buf, p, end)
-    q = p + n
-    if q > end:
-        raise ValueError("truncated protobuf length-delimited payload")
-    return p, q
+def _borsh_u64(buf, p, end):
+    if end - p < 8:
+        raise ValueError("unexpected EOF")
+    return _BORSH_U64(buf, p)[0], p + 8
 
 
-def _pb_i64(v):
-    v &= 0xFFFFFFFFFFFFFFFF
-    return v - (1 << 64) if v >= (1 << 63) else v
+def _borsh_i64(buf, p, end):
+    if end - p < 8:
+        raise ValueError("unexpected EOF")
+    return _BORSH_I64(buf, p)[0], p + 8
 
 
-def _pb_i32(v):
-    v &= 0xFFFFFFFF
-    return v - (1 << 32) if v >= (1 << 31) else v
+def _borsh_bytes(buf, p, end):
+    n, p = _borsh_u32(buf, p, end)
+    if n > end - p:
+        raise ValueError("unexpected EOF")
+    return buf[p : p + n], p + n
 
 
-def _pb_nominal_head(buf, p, end):
-    type_tag = 0
-    describe_type_id = None
-    qualified_name = ""
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            type_tag = v & 0xFFFFFFFFFFFFFFFF
-        elif fn == 2 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            describe_type_id = v & 0xFFFFFFFF
-        elif fn == 3 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            qualified_name = bytes(buf[s:q]).decode("utf-8")
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
+def _borsh_str(buf, p, end):
+    raw, p = _borsh_bytes(buf, p, end)
+    return bytes(raw).decode("utf-8"), p
+
+
+def _borsh_wire_head(buf, p, end):
+    type_tag, p = _borsh_u64(buf, p, end)
+    opt, p = _borsh_u8(buf, p, end)
+    if opt == 0:
+        describe_type_id = None
+    elif opt == 1:
+        describe_type_id, p = _borsh_u32(buf, p, end)
+    else:
+        raise ValueError(f"invalid Option tag {opt}")
+    qualified_name, p = _borsh_str(buf, p, end)
     return {
         "type_tag": type_tag,
         "describe_type_id": describe_type_id,
         "qualified_name": qualified_name,
-    }
+    }, p
 
 
-def _pb_bigint(buf, p, end):
-    negative = False
-    mag_bytes = b""
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            negative = v != 0
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            mag_bytes = bytes(buf[s:q])
-            p = q
+def _borsh_literal(buf, p, end):
+    tag, p = _borsh_u8(buf, p, end)
+    if tag == 0:
+        val, p = _borsh_i64(buf, p, end)
+        return "int", val, p
+    if tag == 1:
+        raw, p = _borsh_bytes(buf, p, end)
+        return "bigint", int.from_bytes(raw, "little", signed=True), p
+    if tag == 2:
+        val, p = _borsh_str(buf, p, end)
+        return "float", val, p
+    if tag == 3:
+        val, p = _borsh_str(buf, p, end)
+        return "string", val, p
+    if tag == 4:
+        b, p = _borsh_u8(buf, p, end)
+        if b == 0:
+            return "bool", False, p
+        if b == 1:
+            return "bool", True, p
+        raise ValueError(f"invalid bool byte {b}")
+    raise ValueError(f"invalid Literal discriminant {tag}")
+
+
+def _borsh_realized_ty(buf, p, end, depth=1):
+    if depth > _MAX_WIRE_DEPTH:
+        raise ValueError(
+            f"realized type nesting depth exceeds maximum supported depth {_MAX_WIRE_DEPTH}"
+        )
+    tag, p = _borsh_u8(buf, p, end)
+    uk = _BORSH_UNIT_KINDS.get(tag)
+    if uk is not None:
+        return {"kind": uk}, p
+    if tag == 8:
+        lk, lv, p = _borsh_literal(buf, p, end)
+        f, p = _borsh_u8(buf, p, end)
+        if f == 0:
+            freshness = "fresh"
+        elif f == 1:
+            freshness = "regular"
         else:
-            p = _pb_skip(buf, p, end, wt)
-    mag = int.from_bytes(mag_bytes, "little")
-    return -mag if (negative and mag != 0) else mag
-
-
-def _pb_literal_value(buf, p, end):
-    lk = None
-    lv = None
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            lk, lv = "int", _pb_i64(v)
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            lk, lv = "bigint", _pb_bigint(buf, s, q)
-            p = q
-        elif fn == 3 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            lk, lv = "float", bytes(buf[s:q]).decode("utf-8")
-            p = q
-        elif fn == 4 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            lk, lv = "string", bytes(buf[s:q]).decode("utf-8")
-            p = q
-        elif fn == 5 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            lk, lv = "bool", (v != 0)
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if lk is None:
-        raise ValueError("missing LiteralValuePb value")
-    return lk, lv
-
-
-def _pb_literal_ty(buf, p, end):
-    lit = None
-    freshness = "regular"
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            lit = _pb_literal_value(buf, s, q)
-            p = q
-        elif fn == 2 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            iv = _pb_i32(v)
-            if iv == 0:
-                freshness = "regular"
-            elif iv == 1:
-                freshness = "fresh"
+            raise ValueError(f"invalid Freshness discriminant {f}")
+        return {
+            "kind": "literal",
+            "literal_kind": lk,
+            "value": lv,
+            "freshness": freshness,
+        }, p
+    if tag == 9:
+        head, p = _borsh_wire_head(buf, p, end)
+        n, p = _borsh_u32(buf, p, end)
+        if n > end - p:
+            raise ValueError("unexpected EOF")
+        type_args = []
+        for _ in range(n):
+            arg, p = _borsh_realized_ty(buf, p, end, depth + 1)
+            type_args.append(arg)
+        return {"kind": "class", "head": head, "type_args": type_args}, p
+    if tag == 10:
+        head, p = _borsh_wire_head(buf, p, end)
+        n_gen, p = _borsh_u32(buf, p, end)
+        if n_gen > end - p:
+            raise ValueError("unexpected EOF")
+        generics = []
+        for _ in range(n_gen):
+            g, p = _borsh_realized_ty(buf, p, end, depth + 1)
+            generics.append(g)
+        n_assoc, p = _borsh_u32(buf, p, end)
+        if n_assoc > end - p:
+            raise ValueError("unexpected EOF")
+        associated_types = []
+        for _ in range(n_assoc):
+            name, p = _borsh_str(buf, p, end)
+            ty, p = _borsh_realized_ty(buf, p, end, depth + 1)
+            associated_types.append({"name": name, "ty": ty})
+        return {
+            "kind": "interface",
+            "head": head,
+            "generics": generics,
+            "associated_types": associated_types,
+        }, p
+    if tag == 11:
+        head, p = _borsh_wire_head(buf, p, end)
+        return {"kind": "enum", "head": head}, p
+    if tag == 12:
+        head, p = _borsh_wire_head(buf, p, end)
+        variant, p = _borsh_str(buf, p, end)
+        return {"kind": "enum_variant", "head": head, "variant": variant}, p
+    if tag == 13:
+        elem, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        return {"kind": "list", "element": elem}, p
+    if tag == 14:
+        key, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        value, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        return {"kind": "map", "key": key, "value": value}, p
+    if tag == 15:
+        n, p = _borsh_u32(buf, p, end)
+        if n > end - p:
+            raise ValueError("unexpected EOF")
+        members = []
+        for _ in range(n):
+            m, p = _borsh_realized_ty(buf, p, end, depth + 1)
+            members.append(m)
+        return {"kind": "union", "members": members}, p
+    if tag == 16:
+        n, p = _borsh_u32(buf, p, end)
+        if n > end - p:
+            raise ValueError("unexpected EOF")
+        params = []
+        for _ in range(n):
+            opt, p = _borsh_u8(buf, p, end)
+            if opt == 0:
+                pname = None
+            elif opt == 1:
+                pname, p = _borsh_str(buf, p, end)
             else:
-                raise ValueError(f"invalid FreshnessPb value {iv}")
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if lit is None:
-        raise ValueError("missing LiteralTyPb.literal")
-    return {"kind": "literal", "literal_kind": lit[0], "value": lit[1], "freshness": freshness}
-
-
-def _pb_class_ty(buf, p, end):
-    head = None
-    type_args = []
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            head = _pb_nominal_head(buf, s, q)
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            type_args.append(_pb_realized_ty(buf, s, q))
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if head is None:
-        raise ValueError("missing ClassTyPb.head")
-    return {"kind": "class", "head": head, "type_args": type_args}
-
-
-def _pb_assoc_binding(buf, p, end):
-    name = ""
-    ty = None
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            name = bytes(buf[s:q]).decode("utf-8")
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            ty = _pb_realized_ty(buf, s, q)
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if ty is None:
-        raise ValueError("missing AssociatedTypeBindingPb.ty")
-    return {"name": name, "ty": ty}
-
-
-def _pb_interface_ty(buf, p, end):
-    head = None
-    generics = []
-    associated_types = []
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            head = _pb_nominal_head(buf, s, q)
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            generics.append(_pb_realized_ty(buf, s, q))
-            p = q
-        elif fn == 3 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            associated_types.append(_pb_assoc_binding(buf, s, q))
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if head is None:
-        raise ValueError("missing InterfaceTyPb.head")
-    return {
-        "kind": "interface",
-        "head": head,
-        "generics": generics,
-        "associated_types": associated_types,
-    }
-
-
-def _pb_enum_variant_ty(buf, p, end):
-    head = None
-    variant = ""
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            head = _pb_nominal_head(buf, s, q)
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            variant = bytes(buf[s:q]).decode("utf-8")
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if head is None:
-        raise ValueError("missing EnumVariantTyPb.head")
-    return {"kind": "enum_variant", "head": head, "variant": variant}
-
-
-def _pb_map_ty(buf, p, end):
-    key = None
-    value = None
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            key = _pb_realized_ty(buf, s, q)
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            value = _pb_realized_ty(buf, s, q)
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if key is None or value is None:
-        raise ValueError("missing MapTyPb key/value")
-    return {"kind": "map", "key": key, "value": value}
-
-
-def _pb_union_ty(buf, p, end):
-    members = []
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            members.append(_pb_realized_ty(buf, s, q))
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    return {"kind": "union", "members": members}
-
-
-def _pb_fn_param_ty(buf, p, end):
-    name = None
-    ty = None
-    mode = "required"
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            name = bytes(buf[s:q]).decode("utf-8")
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            ty = _pb_realized_ty(buf, s, q)
-            p = q
-        elif fn == 3 and wt == 0:
-            v, p = _pb_varint(buf, p, end)
-            iv = _pb_i32(v)
-            if iv == 0:
+                raise ValueError(f"invalid Option tag {opt}")
+            pty, p = _borsh_realized_ty(buf, p, end, depth + 1)
+            mode_tag, p = _borsh_u8(buf, p, end)
+            if mode_tag == 0:
                 mode = "required"
-            elif iv == 1:
+            elif mode_tag == 1:
                 mode = "optional"
             else:
-                raise ValueError(f"invalid FunctionParamModePb value {iv}")
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if ty is None:
-        raise ValueError("missing FunctionParamTyPb.ty")
-    return {"name": name, "ty": ty, "mode": mode}
+                raise ValueError(f"invalid FunctionParamMode discriminant {mode_tag}")
+            params.append({"name": pname, "ty": pty, "mode": mode})
+        ret, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        throws, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        return {"kind": "function", "params": params, "ret": ret, "throws": throws}, p
+    if tag == 17:
+        value, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        throws, p = _borsh_realized_ty(buf, p, end, depth + 1)
+        return {"kind": "future", "value": value, "throws": throws}, p
+    if tag == 24:
+        head, p = _borsh_wire_head(buf, p, end)
+        return {"kind": "type_alias", "head": head}, p
+    if tag == 38:
+        n, p = _borsh_u32(buf, p, end)
+        if n > end - p:
+            raise ValueError("unexpected EOF")
+        elements = []
+        for _ in range(n):
+            e, p = _borsh_realized_ty(buf, p, end, depth + 1)
+            elements.append(e)
+        return {"kind": "tuple", "elements": elements}, p
+    raise ValueError(f"unknown RealizedTy discriminant {tag}")
 
 
-def _pb_function_ty(buf, p, end):
-    params = []
-    ret = None
-    throws = None
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            params.append(_pb_fn_param_ty(buf, s, q))
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            ret = _pb_realized_ty(buf, s, q)
-            p = q
-        elif fn == 3 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            throws = _pb_realized_ty(buf, s, q)
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if ret is None or throws is None:
-        raise ValueError("missing FunctionTyPb ret/throws")
-    return {"kind": "function", "params": params, "ret": ret, "throws": throws}
-
-
-def _pb_future_ty(buf, p, end):
-    value = None
-    throws = None
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            value = _pb_realized_ty(buf, s, q)
-            p = q
-        elif fn == 2 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            throws = _pb_realized_ty(buf, s, q)
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    if value is None or throws is None:
-        raise ValueError("missing FutureTyPb value/throws")
-    return {"kind": "future", "value": value, "throws": throws}
-
-
-def _pb_tuple_ty(buf, p, end):
-    elements = []
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if fn == 1 and wt == 2:
-            s, q = _pb_bytes(buf, p, end)
-            elements.append(_pb_realized_ty(buf, s, q))
-            p = q
-        else:
-            p = _pb_skip(buf, p, end, wt)
-    return {"kind": "tuple", "elements": elements}
-
-
-def _pb_realized_ty(buf, p, end):
-    out = None
-    while p < end:
-        tag, p = _pb_varint(buf, p, end)
-        fn, wt = tag >> 3, tag & 7
-        if wt != 2:
-            p = _pb_skip(buf, p, end, wt)
-            continue
-        s, q = _pb_bytes(buf, p, end)
-        p = q
-        uk = _PB_UNIT_KINDS.get(fn)
-        if uk is not None:
-            out = {"kind": uk}
-        elif fn == 9:
-            out = _pb_literal_ty(buf, s, q)
-        elif fn == 10:
-            out = _pb_class_ty(buf, s, q)
-        elif fn == 11:
-            out = _pb_interface_ty(buf, s, q)
-        elif fn == 12:
-            out = {"kind": "enum", "head": _pb_nominal_head(buf, s, q)}
-        elif fn == 13:
-            out = _pb_enum_variant_ty(buf, s, q)
-        elif fn == 14:
-            out = {"kind": "list", "element": _pb_realized_ty(buf, s, q)}
-        elif fn == 15:
-            out = _pb_map_ty(buf, s, q)
-        elif fn == 16:
-            out = _pb_union_ty(buf, s, q)
-        elif fn == 17:
-            out = _pb_function_ty(buf, s, q)
-        elif fn == 18:
-            out = _pb_future_ty(buf, s, q)
-        elif fn == 25:
-            out = {"kind": "type_alias", "head": _pb_nominal_head(buf, s, q)}
-        elif fn == 39:
-            out = _pb_tuple_ty(buf, s, q)
-    if out is None:
-        raise ValueError("missing RealizedTyPb kind")
-    return out
-
-
-def _decode_realized_ty_pb(buf: bytes) -> dict:
-    """Pure-stdlib proto3 wire decoder for `baml.type.v1.RealizedTyPb`."""
+def _decode_realized_ty(buf: bytes) -> dict:
+    """Pure-stdlib Borsh wire decoder for `baml_type::RealizedTy<WireHead>`."""
     mv = memoryview(buf)
-    return _pb_realized_ty(mv, 0, len(mv))
+    end = len(mv)
+    ty, p = _borsh_realized_ty(mv, 0, end, 1)
+    if p != end:
+        raise ValueError(f"trailing {end - p} bytes after RealizedTy")
+    return ty
 
 
 def _realized_ty_to_desc(rt: dict, st=None) -> dict:
@@ -3565,13 +3357,13 @@ class _State:
         fn(buf, n)
         return json.loads(buf.raw[:n].decode("utf-8", errors="replace"))
 
-    def _fetch_realized_type_pb(self, rtid):
+    def _fetch_realized_type(self, rtid):
         fn = getattr(self.lib, "baml_lib_realized_type", None)
         if fn is None or rtid == 0xFFFFFFFF:
             return None
         return self._run_staged(lambda b, cap, ln, tk: fn(rtid, b, cap, ln, tk))
 
-    def _fetch_handle_type_pb(self, hid):
+    def _fetch_handle_type(self, hid):
         fn = getattr(self.lib, "baml_lib_handle_type", None)
         if fn is None:
             return None
@@ -3588,14 +3380,14 @@ class _State:
         raw = None
         if rtid != 0xFFFFFFFF:
             try:
-                raw = self._fetch_realized_type_pb(rtid)
+                raw = self._fetch_realized_type(rtid)
             except Exception:
                 raw = None
         if raw is None and hid is not None:
-            raw = self._fetch_handle_type_pb(hid)
+            raw = self._fetch_handle_type(hid)
         if raw is None:
             return None
-        rt = _decode_realized_ty_pb(raw)
+        rt = _decode_realized_ty(raw)
         if rtid != 0xFFFFFFFF:
             with self._rt_lock:
                 self._realized_types.setdefault(rtid, rt)
@@ -3691,7 +3483,7 @@ class _State:
 
     def wrap_ref_handle(self, hid, kind, rtid, t=None):
         """Deterministically wraps a C ABI handle `(hid, kind, rtid)` purely
-        from its concrete `RealizedTyPb` (cached O(1) by `rtid`), with true
+        from its concrete `RealizedTy` (cached O(1) by `rtid`), with true
         1:1 wrapper identity keyed on `hid` alone."""
         # Fast path: already interned live handle -> release duplicate refcount.
         with self._intern_lock:

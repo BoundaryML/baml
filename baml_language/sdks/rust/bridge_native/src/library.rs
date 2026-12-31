@@ -46,7 +46,7 @@ use super::{
     error::{ArgumentError, DecodeError, Error, SdkError, ThrownValue},
     function::{Handle, ReleaseFn},
     host::{CANCELLED_CLASS, CANCELLED_MESSAGE, Window},
-    realized_ty::{RealizedTy, WireHead, decode_realized_ty_pb},
+    realized_ty::{RealizedTy, WireHead, decode_realized_ty},
     sysops::{InitConfig, SysopCompleteFn, SysopRuntime},
     value::{DescribedTy, Value, decode_dynamic},
     wire::{EncodeBuf, Reader, Writer},
@@ -939,7 +939,7 @@ impl Linked {
             Err(super::error::HandleError::InvalidOperation { .. }) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let ty = decode_realized_ty_pb(&bytes)
+        let ty = decode_realized_ty(&bytes)
             .map_err(|msg| super::error::HandleError::InvalidOperation { message: msg })?
             .canonicalize();
         let arc = Arc::new(ty);
@@ -965,7 +965,7 @@ impl Linked {
         let bytes = self.run_staged_bytes(hid, |out, cap, len, take_id| unsafe {
             ht_fn(hid, out, cap, len, take_id)
         })?;
-        let ty = decode_realized_ty_pb(&bytes)
+        let ty = decode_realized_ty(&bytes)
             .map_err(|msg| super::error::HandleError::InvalidOperation { message: msg })?
             .canonicalize();
         Ok(Arc::new(ty))

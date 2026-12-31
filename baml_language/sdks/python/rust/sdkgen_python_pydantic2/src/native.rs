@@ -1272,12 +1272,12 @@ mod tests {
     }
 
     fn realized_ty_to_expected_json(
-        ty: &baml_type::RealizedTy<baml_type_pb::WireHead>,
+        ty: &baml_type::RealizedTy<baml_type::realized_wire::WireHead>,
     ) -> serde_json::Value {
         use baml_type::{Freshness, FunctionParamMode, Literal, RealizedTy};
         use serde_json::json;
 
-        let head_json = |h: &baml_type_pb::WireHead| {
+        let head_json = |h: &baml_type::realized_wire::WireHead| {
             json!({
                 "type_tag": h.type_tag,
                 "describe_type_id": h.describe_type_id,
@@ -1406,13 +1406,13 @@ mod tests {
     }
 
     #[test]
-    fn decode_realized_ty_pb_matches_all_golden_fixtures_in_python() {
+    fn decode_realized_ty_matches_all_golden_fixtures_in_python() {
         use std::{
             io::Write as _,
             process::{Command, Stdio},
         };
 
-        let mut fixtures = baml_type_pb::golden_fixtures();
+        let mut fixtures = baml_type::realized_wire::golden_fixtures();
         // Extra edge cases: i64::MIN / i64::MAX literals and describe_type_id = Some(0).
         fixtures.push((
             "literal_i64_min",
@@ -1431,7 +1431,7 @@ mod tests {
         fixtures.push((
             "class_describe_id_zero",
             baml_type::RealizedTy::Class(
-                baml_type_pb::WireHead::new(0, Some(0), "user.Zero"),
+                baml_type::realized_wire::WireHead::new(0, Some(0), "user.Zero"),
                 Box::new([]),
             ),
         ));
@@ -1439,7 +1439,7 @@ mod tests {
         let payload: Vec<serde_json::Value> = fixtures
             .iter()
             .map(|(label, ty)| {
-                let raw = baml_type_pb::encode_realized_ty(ty);
+                let raw = baml_type::realized_wire::encode_realized_ty(ty);
                 let mut hex = String::with_capacity(raw.len() * 2);
                 for b in &raw {
                     let _ = write!(hex, "{b:02x}");
@@ -1457,7 +1457,7 @@ mod tests {
             .join("native_runtime.py");
 
         let py_script = r#"
-import importlib.util, json, sys
+import importlib.util, json, struct, sys
 
 spec = importlib.util.spec_from_file_location("_baml_native", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
@@ -1483,7 +1483,7 @@ seen_kinds = set()
 for case in cases:
     label = case["label"]
     raw = bytes.fromhex(case["hex"])
-    got = mod._decode_realized_ty_pb(raw)
+    got = mod._decode_realized_ty(raw)
     exp = normalize_expected(case["expected"])
     assert got == exp, f"fixture {label!r} mismatch:\n  got: {got!r}\n  exp: {exp!r}"
     seen_kinds.add(got["kind"])
@@ -1491,6 +1491,41 @@ for case in cases:
     assert isinstance(desc, dict) and "kind" in desc, f"bad desc for {label!r}: {desc!r}"
 
 assert len(seen_kinds) == 24, f"expected all 24 RealizedTy variants, saw {len(seen_kinds)}: {sorted(seen_kinds)}"
+
+# Empty bytes for Literal::Bigint decodes to 0.
+assert mod._decode_realized_ty(bytes([8, 1, 0, 0, 0, 0, 1])) == {
+    "kind": "literal",
+    "literal_kind": "bigint",
+    "value": 0,
+    "freshness": "regular",
+}
+
+# Depth limit: MAX_WIRE_DEPTH (100) succeeds, 101 and deep payloads fail cleanly.
+at_limit = bytes([13] * 99 + [0])
+decoded_at_limit = mod._decode_realized_ty(at_limit)
+assert decoded_at_limit["kind"] == "list"
+for bad_label, bad_bytes in [
+    ("over_limit", bytes([13] * 100 + [0])),
+    ("very_deep", bytes([13] * 5000 + [0])),
+    ("empty", b""),
+    ("trailing_bytes", b"\x00\x00"),
+    ("unknown_discriminant", b"\x07"),
+    ("truncated_list", b"\x0d"),
+    ("bad_freshness", b"\x08\x00" + struct.pack("<q", 1) + b"\x63"),
+    ("bad_param_mode", bytes([16, 1, 0, 0, 0, 0, 0, 42, 5, 28])),
+    ("bad_head_option", bytes([11]) + struct.pack("<Q", 1) + bytes([2, 0, 0, 0, 0])),
+    ("bad_param_option", bytes([16, 1, 0, 0, 0, 2, 0, 0, 5, 28])),
+    ("bad_literal_tag", bytes([8, 9, 1])),
+    ("bad_bool_byte", bytes([8, 4, 2, 1])),
+    ("huge_union_len", bytes([15, 0xFF, 0xFF, 0xFF, 0xFF])),
+    ("invalid_utf8", bytes([11]) + struct.pack("<Q", 1) + bytes([0, 2, 0, 0, 0, 0xFF, 0xFE])),
+]:
+    try:
+        mod._decode_realized_ty(bad_bytes)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"expected ValueError for malformed input {bad_label!r}")
 
 # Spot-check `_realized_ty_to_desc` translations
 assert mod._realized_ty_to_desc({"kind": "uint8_array"}) == {"kind": "bytes"}
@@ -1533,7 +1568,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
         let output = child.wait_with_output().expect("wait python3");
         assert!(
             output.status.success(),
-            "Python RealizedTyPb golden fixture test failed:\nstdout:\n{}\nstderr:\n{}",
+            "Python RealizedTy golden fixture test failed:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );

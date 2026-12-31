@@ -1,5 +1,5 @@
 //! Session-scoped interner of canonical [`RealizedTy<WireHead>`] -> pre-encoded
-//! Protobuf (`RealizedTyPb`) bytes indexed by `realized_type_id: u32`.
+//! Borsh wire bytes indexed by `realized_type_id: u32`.
 //!
 //! Layout of `by_id`:
 //! - `0..program.types.len()` aligns 1:1 with `baml_lib_describe.types[id]`:
@@ -21,8 +21,10 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use baml_type::RealizedTy;
-use baml_type_pb::{WireHead, canonicalize, encode_realized_ty};
+use baml_type::{
+    RealizedTy,
+    realized_wire::{WireHead, canonicalize, encode_realized_ty},
+};
 use bex2_abi::OSWorker;
 use bex2_heap_types::Value;
 
@@ -31,7 +33,7 @@ use crate::program::{Program, RuntimeType, TypeKind};
 struct InternedRealizedTy {
     #[allow(dead_code)]
     ty: RealizedTy<WireHead>,
-    pb_bytes: Arc<[u8]>,
+    wire_bytes: Arc<[u8]>,
 }
 
 struct InternerInner {
@@ -40,7 +42,7 @@ struct InternerInner {
 }
 
 /// Session-scoped interner mapping canonical [`RealizedTy<WireHead>`] values to
-/// stable `u32` `realized_type_id`s and pre-encoded `RealizedTyPb` bytes.
+/// stable `u32` `realized_type_id`s and pre-encoded Borsh wire bytes.
 pub struct RealizedTypeInterner {
     /// Immutable after init: non-generic `ClassObject` address -> `describe_type_id`.
     by_non_generic_class: HashMap<usize, u32>,
@@ -66,26 +68,26 @@ impl RealizedTypeInterner {
                     let type_tag = unsafe { cls.as_ref().type_tag().raw() };
                     let head = WireHead::new(type_tag, Some(id), def.qualified_name.clone());
                     let ty = RealizedTy::Class(head, Box::new([]));
-                    let pb_bytes: Arc<[u8]> = encode_realized_ty(&ty).into();
+                    let wire_bytes: Arc<[u8]> = encode_realized_ty(&ty).into();
                     by_non_generic_class.insert(cls.addr().as_ptr() as usize, id);
                     by_ty.insert(ty.clone(), id);
-                    Some(InternedRealizedTy { ty, pb_bytes })
+                    Some(InternedRealizedTy { ty, wire_bytes })
                 }
                 (TypeKind::Enum { .. }, RuntimeType::Enum(en)) => {
                     let type_tag = unsafe { en.as_ref().type_tag().raw() };
                     let head = WireHead::new(type_tag, Some(id), def.qualified_name.clone());
                     let ty = RealizedTy::Enum(head);
-                    let pb_bytes: Arc<[u8]> = encode_realized_ty(&ty).into();
+                    let wire_bytes: Arc<[u8]> = encode_realized_ty(&ty).into();
                     by_ty.insert(ty.clone(), id);
-                    Some(InternedRealizedTy { ty, pb_bytes })
+                    Some(InternedRealizedTy { ty, wire_bytes })
                 }
                 (TypeKind::Interface, RuntimeType::Interface(iface)) if def.type_params == 0 => {
                     let type_tag = unsafe { iface.as_ref().type_tag().raw() };
                     let head = WireHead::new(type_tag, Some(id), def.qualified_name.clone());
                     let ty = RealizedTy::Interface(head, Box::new([]), Box::new([]));
-                    let pb_bytes: Arc<[u8]> = encode_realized_ty(&ty).into();
+                    let wire_bytes: Arc<[u8]> = encode_realized_ty(&ty).into();
                     by_ty.insert(ty.clone(), id);
-                    Some(InternedRealizedTy { ty, pb_bytes })
+                    Some(InternedRealizedTy { ty, wire_bytes })
                 }
                 _ => None,
             };
@@ -119,17 +121,17 @@ impl RealizedTypeInterner {
             return id;
         }
         let id = u32::try_from(guard.by_id.len()).expect("realized_type_id space fits u32");
-        let pb_bytes: Arc<[u8]> = encode_realized_ty(&canonical).into();
+        let wire_bytes: Arc<[u8]> = encode_realized_ty(&canonical).into();
         guard.by_id.push(Some(InternedRealizedTy {
             ty: canonical.clone(),
-            pb_bytes,
+            wire_bytes,
         }));
         guard.by_ty.insert(canonical, id);
         id
     }
 
     /// Interns a canonical [`RealizedTy<WireHead>`], returning both its
-    /// `realized_type_id` and its pre-encoded `RealizedTyPb` bytes.
+    /// `realized_type_id` and its pre-encoded Borsh wire bytes.
     pub fn intern_and_bytes(&self, ty: &RealizedTy<WireHead>) -> (u32, Arc<[u8]>) {
         let canonical = canonicalize(ty);
         {
@@ -140,7 +142,7 @@ impl RealizedTypeInterner {
             if let Some(&id) = guard.by_ty.get(&canonical)
                 && let Some(entry) = guard.by_id.get(id as usize).and_then(Option::as_ref)
             {
-                return (id, Arc::clone(&entry.pb_bytes));
+                return (id, Arc::clone(&entry.wire_bytes));
             }
         }
         let mut guard = self
@@ -150,16 +152,16 @@ impl RealizedTypeInterner {
         if let Some(&id) = guard.by_ty.get(&canonical)
             && let Some(entry) = guard.by_id.get(id as usize).and_then(Option::as_ref)
         {
-            return (id, Arc::clone(&entry.pb_bytes));
+            return (id, Arc::clone(&entry.wire_bytes));
         }
         let id = u32::try_from(guard.by_id.len()).expect("realized_type_id space fits u32");
-        let pb_bytes: Arc<[u8]> = encode_realized_ty(&canonical).into();
+        let wire_bytes: Arc<[u8]> = encode_realized_ty(&canonical).into();
         guard.by_id.push(Some(InternedRealizedTy {
             ty: canonical.clone(),
-            pb_bytes: Arc::clone(&pb_bytes),
+            wire_bytes: Arc::clone(&wire_bytes),
         }));
         guard.by_ty.insert(canonical, id);
-        (id, pb_bytes)
+        (id, wire_bytes)
     }
 
     /// Interns the concrete runtime type of live heap `val` on `worker`.
@@ -186,7 +188,7 @@ impl RealizedTypeInterner {
     }
 
     /// Interns the concrete runtime type of live heap `val` and returns both its
-    /// `realized_type_id` and its pre-encoded `RealizedTyPb` bytes.
+    /// `realized_type_id` and its pre-encoded Borsh wire bytes.
     pub fn intern_value_and_bytes(
         &self,
         worker: &OSWorker,
@@ -207,7 +209,7 @@ impl RealizedTypeInterner {
         Ok(self.intern_and_bytes(&wired))
     }
 
-    /// Lock-only lookup of pre-encoded `RealizedTyPb` bytes by `realized_type_id`.
+    /// Lock-only lookup of pre-encoded Borsh wire bytes by `realized_type_id`.
     /// Returns `None` for out-of-range IDs or unpopulated generic-template slots.
     pub fn get_bytes(&self, realized_type_id: u32) -> Option<Arc<[u8]>> {
         let guard = self
@@ -218,14 +220,16 @@ impl RealizedTypeInterner {
             .by_id
             .get(realized_type_id as usize)?
             .as_ref()
-            .map(|entry| Arc::clone(&entry.pb_bytes))
+            .map(|entry| Arc::clone(&entry.wire_bytes))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use baml_type::{Freshness, Literal, Name, RealizedTy};
-    use baml_type_pb::{WireHead, decode_realized_ty};
+    use baml_type::{
+        Freshness, Literal, Name, RealizedTy,
+        realized_wire::{WireHead, decode_realized_ty},
+    };
 
     use super::*;
 

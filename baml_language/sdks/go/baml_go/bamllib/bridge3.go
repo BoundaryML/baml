@@ -601,7 +601,7 @@ func (l *Library) HandleTypeID(ctx context.Context, h *Handle) (uint32, error) {
 	return ob.outU32, nil
 }
 
-// HandleType fetches the raw RealizedTyPb protobuf bytes for handle h via
+// HandleType fetches the raw Borsh-encoded RealizedTy bytes for handle h via
 // baml_lib_handle_type using Option A1 staging.
 func (l *Library) HandleType(ctx context.Context, h *Handle) ([]byte, error) {
 	if err := checkContextAndPin(ctx, h, "handle_type"); err != nil {
@@ -614,7 +614,7 @@ func (l *Library) HandleType(ctx context.Context, h *Handle) ([]byte, error) {
 	return l.finishOut("handle_type", rc, ob)
 }
 
-// handleTypeRaw fetches RealizedTyPb protobuf bytes for a raw handle id
+// handleTypeRaw fetches Borsh-encoded RealizedTy bytes for a raw handle id
 // (used before adopting a wire REF_HANDLE or when querying a pinned handle).
 func (l *Library) handleTypeRaw(rawID uint64) ([]byte, error) {
 	if l == nil || rawID == 0 {
@@ -626,7 +626,7 @@ func (l *Library) handleTypeRaw(rawID uint64) ([]byte, error) {
 	return l.finishOut("handle_type", rc, ob)
 }
 
-// RealizedTypeBytes fetches the pre-encoded RealizedTyPb protobuf bytes for an
+// RealizedTypeBytes fetches the pre-encoded Borsh RealizedTy bytes for an
 // interned realized_type_id via baml_lib_realized_type (lock-only on Rust side).
 func (l *Library) RealizedTypeBytes(realizedTypeID uint32) ([]byte, error) {
 	if l == nil {

@@ -1260,8 +1260,8 @@ impl Program {
         Some(unsafe { TypeHead::new(obj.as_ref().type_tag, obj.cast::<Object>()) })
     }
 
-    /// Lowers a runtime [`TypeHead`] into a wire-serializable [`baml_type_pb::WireHead`].
-    pub fn wire_head(&self, head: &TypeHead) -> baml_type_pb::WireHead {
+    /// Lowers a runtime [`TypeHead`] into a wire-serializable [`baml_type::realized_wire::WireHead`].
+    pub fn wire_head(&self, head: &TypeHead) -> baml_type::realized_wire::WireHead {
         let decl = head.declaration();
         let ptr = decl.addr().as_ptr() as usize;
         let describe_type_id = match layout_of(decl) {
@@ -1274,7 +1274,11 @@ impl Program {
             Some(id) => self.types[id as usize].qualified_name.clone(),
             None => baml_type::HeadDisplay::head_display_name(head),
         };
-        baml_type_pb::WireHead::new(head.type_tag().raw(), describe_type_id, qualified_name)
+        baml_type::realized_wire::WireHead::new(
+            head.type_tag().raw(),
+            describe_type_id,
+            qualified_name,
+        )
     }
 }
 

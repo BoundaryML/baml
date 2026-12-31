@@ -1079,7 +1079,6 @@ name = "bex2_boundary"
 version = "0.0.0-beta"
 dependencies = [
  "baml_type",
- "baml_type_pb",
  "bex2_abi",
  "bex2_embed",
  "bex2_heap",
@@ -4482,7 +4481,6 @@ dependencies = [
  "baml_base",
  "baml_sdkgen_types",
  "baml_type",
- "baml_type_pb",
  "num-bigint",
 ]
 
@@ -4494,7 +4492,6 @@ dependencies = [
  "baml_base",
  "baml_sdkgen_types",
  "baml_type",
- "baml_type_pb",
  "indexmap",
  "pretty_assertions",
  "serde_json",
@@ -4521,7 +4518,6 @@ dependencies = [
  "baml_base",
  "baml_sdkgen_types",
  "baml_type",
- "baml_type_pb",
  "num-bigint",
  "serde_json",
  "tempfile",

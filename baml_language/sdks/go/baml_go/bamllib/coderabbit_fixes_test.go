@@ -391,9 +391,11 @@ func TestUnionOfDecodesMediaHandleArms(t *testing.T) {
 			urlSlot.WriteSlotString(mt.url)
 
 			tid := mt.id
-			var cls pbEnc
-			cls.fieldBytes(1, pbHead(uint64(tid+100), &tid, mt.qn))
-			rtBytes := pbMsg(10, cls.b)
+			var cls borshEnc
+			cls.u8(9) // Class
+			cls.head(uint64(tid+100), &tid, mt.qn)
+			cls.u32(0) // no type args
+			rtBytes := cls.b
 
 			api := &stubCapi{
 				realizedTyFn: func(rtid uint32, b *opBuf) int32 {
@@ -1191,30 +1193,25 @@ func TestOptionalListAndMapRefCodecsPreserveOptionalElementType(t *testing.T) {
 	var allocatedTypeJSONs []string
 	var nextHID uint64 = 3000
 
-	// Protobuf encodings for:
+	// Borsh encodings for:
 	//   intListPb     = int[]
 	//   intListListPb = int[][]
 	//   optIntListPb  = (int[] | null)[]
 	//   mapIntListPb  = map<string, int[]>
 	//   optMapIntPb   = map<string, int[] | null>
-	intListPb := pbMsg(14, pbUnit(1))
-	intListListPb := pbMsg(14, intListPb)
+	intListPb := []byte{13, 0}
+	intListListPb := []byte{13, 13, 0}
 
-	var optIntListUnion pbEnc
-	optIntListUnion.fieldBytes(1, intListPb)
-	optIntListUnion.fieldBytes(1, pbUnit(6))
-	optIntListElemPb := pbMsg(16, optIntListUnion.b)
-	optIntListPb := pbMsg(14, optIntListElemPb)
+	var optIntListUnion borshEnc
+	optIntListUnion.u8(15) // Union
+	optIntListUnion.u32(2)
+	optIntListUnion.raw(intListPb)
+	optIntListUnion.u8(5) // Null
+	optIntListElemPb := optIntListUnion.b
+	optIntListPb := append([]byte{13}, optIntListElemPb...)
 
-	var mapNonOpt pbEnc
-	mapNonOpt.fieldBytes(1, pbUnit(4))
-	mapNonOpt.fieldBytes(2, intListPb)
-	mapIntListPb := pbMsg(15, mapNonOpt.b)
-
-	var mapOpt pbEnc
-	mapOpt.fieldBytes(1, pbUnit(4))
-	mapOpt.fieldBytes(2, optIntListElemPb)
-	optMapIntPb := pbMsg(15, mapOpt.b)
+	mapIntListPb := append([]byte{14, 3}, intListPb...)
+	optMapIntPb := append([]byte{14, 3}, optIntListElemPb...)
 
 	handleTypes := map[uint64][]byte{}
 	api := &stubCapi{
@@ -1427,34 +1424,26 @@ func TestJSONContainerCodecsMatchAllocators(t *testing.T) {
 	var allocatedTypeJSONs []string
 	var nextHID uint64 = 6000
 
-	var jsonHead pbEnc
-	jsonHead.fieldBytes(3, []byte("baml.json.json"))
-	jsonAliasPb := pbMsg(25, jsonHead.b)
+	var jsonAlias borshEnc
+	jsonAlias.u8(24) // TypeAlias
+	jsonAlias.head(0, nil, "baml.json.json")
+	jsonAliasPb := jsonAlias.b
 
-	jsonListPb := pbMsg(14, jsonAliasPb)
-	intListPb := pbMsg(14, pbUnit(1))
-	unknownListPb := pbMsg(14, pbUnit(28))
+	jsonListPb := append([]byte{13}, jsonAliasPb...)
+	intListPb := []byte{13, 0}
+	unknownListPb := []byte{13, 27}
 
-	var optJsonUnion pbEnc
-	optJsonUnion.fieldBytes(1, jsonAliasPb)
-	optJsonUnion.fieldBytes(1, pbUnit(6))
-	optJsonElemPb := pbMsg(16, optJsonUnion.b)
-	optJsonListPb := pbMsg(14, optJsonElemPb)
+	var optJsonUnion borshEnc
+	optJsonUnion.u8(15) // Union
+	optJsonUnion.u32(2)
+	optJsonUnion.raw(jsonAliasPb)
+	optJsonUnion.u8(5) // Null
+	optJsonElemPb := optJsonUnion.b
+	optJsonListPb := append([]byte{13}, optJsonElemPb...)
 
-	var jsonMapEnc pbEnc
-	jsonMapEnc.fieldBytes(1, pbUnit(4))
-	jsonMapEnc.fieldBytes(2, jsonAliasPb)
-	jsonMapPb := pbMsg(15, jsonMapEnc.b)
-
-	var intMapEnc pbEnc
-	intMapEnc.fieldBytes(1, pbUnit(4))
-	intMapEnc.fieldBytes(2, pbUnit(1))
-	intMapPb := pbMsg(15, intMapEnc.b)
-
-	var optJsonMapEnc pbEnc
-	optJsonMapEnc.fieldBytes(1, pbUnit(4))
-	optJsonMapEnc.fieldBytes(2, optJsonElemPb)
-	optJsonMapPb := pbMsg(15, optJsonMapEnc.b)
+	jsonMapPb := append([]byte{14, 3}, jsonAliasPb...)
+	intMapPb := []byte{14, 3, 0}
+	optJsonMapPb := append([]byte{14, 3}, optJsonElemPb...)
 
 	handleTypes := map[uint64][]byte{}
 	api := &stubCapi{

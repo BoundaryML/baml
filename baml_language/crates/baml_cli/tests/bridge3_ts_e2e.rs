@@ -1098,7 +1098,7 @@ destination = "gen/ts"
         String::from_utf8_lossy(&tc.stderr)
     );
 
-    // 2. Run deterministic RealizedTyPb & downstream simplification tests
+    // 2. Run deterministic RealizedTy & downstream simplification tests
     let tsx = node_modules.join(".bin/tsx");
     let run = Command::new(&tsx)
         .current_dir(root)
@@ -1107,7 +1107,7 @@ destination = "gen/ts"
         .expect("run tsx");
     assert!(
         run.status.success(),
-        "TypeScript deterministic RealizedTyPb E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        "TypeScript deterministic RealizedTy E2E failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );

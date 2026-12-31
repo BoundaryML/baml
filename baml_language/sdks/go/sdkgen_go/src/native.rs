@@ -5022,11 +5022,13 @@ func TestCompileSurface(t *testing.T) {
     }
 
     #[test]
-    fn decode_realized_ty_pb_matches_all_golden_fixtures_in_go() {
+    fn decode_realized_ty_matches_all_golden_fixtures_in_go() {
         use std::fmt::Write as _;
 
-        use baml_type::{Freshness, Literal, RealizedTy};
-        use baml_type_pb::{WireHead, encode_realized_ty, golden_fixtures};
+        use baml_type::{
+            Freshness, Literal, RealizedTy,
+            realized_wire::{WireHead, encode_realized_ty, golden_fixtures},
+        };
 
         let Ok(which) = std::process::Command::new("which").arg("go").output() else {
             return;
@@ -5108,9 +5110,9 @@ func TestGoldenFixturesParity(t *testing.T) {{
 		if err != nil {{
 			t.Fatalf("%s: bad hex: %v", tc.label, err)
 		}}
-		got, err := bamllib.DecodeRealizedTyPb(raw)
+		got, err := bamllib.DecodeRealizedTy(raw)
 		if err != nil {{
-			t.Fatalf("%s: DecodeRealizedTyPb failed: %v", tc.label, err)
+			t.Fatalf("%s: DecodeRealizedTy failed: %v", tc.label, err)
 		}}
 		byLabel[tc.label] = got
 	}}

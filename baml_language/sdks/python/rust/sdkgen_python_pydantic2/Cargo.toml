@@ -25,6 +25,5 @@ workspace = true
 [dev-dependencies]
 baml_sdkgen_types = { workspace = true }
 baml_type = { workspace = true }
-baml_type_pb = { workspace = true }
 pretty_assertions = { workspace = true }
 serde_json = { workspace = true }
