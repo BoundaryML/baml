@@ -24,6 +24,7 @@ use baml_compiler2_hir::{
 };
 use baml_type::{
     DeclName, FunctionParamTy, Interface, ParamTy, Ty, WireName,
+    interned::ClosedTy,
     wire::{Dependencies, Digest},
 };
 use indexmap::IndexMap;
@@ -1369,40 +1370,13 @@ fn external_target<'db>(
     }
 }
 
-/// Reduce GROUND associated-type projections in a type MIR records:
-/// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. Symbolic
-/// bases (rigid vars) stay - a signature over `T` keeps `T.Item`.
-///
-/// Unlike `crate::impls::reduce_ground_projections_plain`, this keeps every
-/// alias as written, its arguments included, and keeps a projection over a
-/// type variable even when the projection's own interface pins the member.
+/// Reduce associated-type projections in a type MIR records:
+/// `(IntDecoder as Decoder<..>).Output` IS `int` once the impl is known. A
+/// signature over `T` keeps `T.Item`, about which nothing is known here, and
+/// every alias stays as written, its arguments included.
 pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel: u32) -> Ty {
-    use baml_type::normalize::{ProjectionStep, TypeContext as _};
-    match ty {
-        Ty::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => {
-            let base = reduce_ground_projections(db, base, fuel);
-            if fuel > 0 && !baml_type_runtime::contains_typevar(&base) {
-                let facts = crate::facts::Facts::judging(db, FxHashMap::default());
-                if let ProjectionStep::Reduced(reduced) =
-                    facts.project(&base, interface, member, fuel)
-                {
-                    return reduce_ground_projections(db, &reduced, fuel - 1);
-                }
-            }
-            Ty::AssociatedTypeProjection {
-                base: Box::new(base),
-                interface: Box::new(
-                    interface.map_tys(|ty| reduce_ground_projections(db, ty, fuel)),
-                ),
-                member: member.clone(),
-            }
-        }
-        _ => ty.map_children(&mut |child| reduce_ground_projections(db, child, fuel)),
-    }
+    let facts = crate::facts::Facts::judging(db, FxHashMap::default());
+    crate::impls::reduce_written_projections(&facts, &ClosedTy::from_plain(ty), fuel).to_plain()
 }
 
 fn map_function_origin(
