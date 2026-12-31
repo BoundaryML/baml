@@ -3,6 +3,10 @@
 
 function which() -> string throws never { "other" }
 
+function host_argv() -> string throws never {
+    baml.sys.argv().at(-1) ?? ""
+}
+
 function triple(x: int) -> int throws never { x * 3 }
 
 function late(ms: int) -> string {

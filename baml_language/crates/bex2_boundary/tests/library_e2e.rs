@@ -974,26 +974,51 @@ fn deep_global_init_fails_cleanly() {
     assert!(msg.contains("StackOverflow"), "{msg}");
 }
 
-/// `init` works when the host process has a non-UTF-8 argument.
+/// `init` and `baml.sys.argv()` work when the host process has a non-UTF-8
+/// argument: the invalid bytes read as replacement characters.
 #[test]
-fn init_with_non_utf8_argv() {
+fn non_utf8_host_argv() {
     use std::os::unix::ffi::OsStrExt;
     if Command::new("python3").arg("--version").output().is_err() {
         eprintln!("skipped: no python3");
         return;
     }
     let path = pack("lib_argv", "library_other.baml");
-    let script = "import ctypes, sys\nlib = ctypes.CDLL(sys.argv[1])\nprint(lib.baml_lib_init(None, None, 0, None))\nlib.baml_lib_shutdown()\n";
+    let script = r#"
+import ctypes, json, sys
+c = ctypes
+lib = c.CDLL(sys.argv[1])
+print("init", lib.baml_lib_init(None, None, 0, None))
+n = lib.baml_lib_describe(None, 0)
+buf = c.create_string_buffer(n)
+lib.baml_lib_describe(buf, n)
+functions = json.loads(buf.raw)["functions"]
+fid = next(f["id"] for f in functions if f["name"] == "host_argv")
+class Result(c.Structure):
+    _fields_ = [("call", c.c_uint64), ("status", c.c_uint32), ("reserved", c.c_uint32), ("len", c.c_uint64)]
+lib.baml_lib_call_sync.argtypes = [c.c_uint32, c.c_uint64, c.c_char_p, c.c_size_t, c.c_uint64, c.c_char_p, c.c_size_t, c.POINTER(Result)]
+out = c.create_string_buffer(4096)
+r = Result()
+rc = lib.baml_lib_call_sync(0, fid, b"", 0, 0, out, 4096, c.byref(r))
+print("call", rc, r.status, out.raw[:r.len].hex())
+lib.baml_lib_shutdown()
+"#;
     let out = Command::new("python3")
         .arg("-c")
         .arg(script)
         .arg(&path)
-        .arg(std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .arg(std::ffi::OsStr::from_bytes(b"a\xff\xfe"))
         .output()
         .expect("python3");
+    // A string is its u32 length and its bytes.
+    let last = "a\u{fffd}\u{fffd}";
+    let mut want = u32::try_from(last.len()).unwrap().to_le_bytes().to_vec();
+    want.extend(last.as_bytes());
+    let hex: Vec<String> = want.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = hex.concat();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "0",
+        format!("init 0\ncall 0 {RETURNED} {hex}"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

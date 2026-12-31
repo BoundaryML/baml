@@ -341,7 +341,7 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
     push_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
 ) {
     let args = if worker.is_null() {
-        std::env::args().collect()
+        bex2_abi::process_argv()
     } else {
         unsafe { &*worker }.runtime().argv()
     };

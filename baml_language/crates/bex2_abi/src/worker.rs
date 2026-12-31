@@ -227,7 +227,7 @@ pub struct Runtime {
     anonymous_rust_class: ThinPtr<ClassObject>,
     synthetic_closure_fns: Mutex<HashMap<SyntheticClosureKey, ThinPtr<RawFunctionObject>>>,
     /// Optional per-runtime CLI `argv` override configured by embedders or
-    /// `cli_entry`; falls back to `std::env::args()` when `None`.
+    /// `cli_entry`; falls back to [`process_argv`] when `None`.
     argv: RwLock<Option<Vec<String>>>,
     /// Monotonic `baml.spawn.TaskId` allocator scoped to this [`Runtime`] so IDs
     /// remain unique across slab recycling and scheduler replacement.
@@ -262,6 +262,14 @@ fn store_enum_ptr(slot: &AtomicPtr<u8>, en: Option<ThinPtr<EnumObject>>) {
 
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
+
+/// This process's arguments, with invalid UTF-8 replaced. A host that loads a
+/// packed library owns its own command line, so any bytes can be in it.
+pub fn process_argv() -> Vec<String> {
+    std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
 
 impl Runtime {
     /// Creates a new [`Runtime`] with the default 8 MiB initial semi-space.
@@ -364,7 +372,7 @@ impl Runtime {
     }
 
     /// Returns this [`Runtime`]'s configured CLI `argv`, falling back to
-    /// `std::env::args().collect()` when [`Runtime::set_argv`] has not been called.
+    /// [`process_argv`] when [`Runtime::set_argv`] has not been called.
     pub fn argv(&self) -> Vec<String> {
         if let Some(args) = self
             .argv
@@ -374,7 +382,7 @@ impl Runtime {
         {
             args.clone()
         } else {
-            std::env::args().collect()
+            process_argv()
         }
     }
 
