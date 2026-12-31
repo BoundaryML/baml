@@ -31,8 +31,8 @@ use crate::{
     },
     native_stack::{on_thread_stack, stack_has_less_than, stack_is_low},
     ops::{
-        MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, read_str,
-        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, map_set_fast,
+        read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
         unwrap_cells,
     },
@@ -2178,7 +2178,11 @@ impl<'de> Visitor<'de> for MapVisitor<'_, '_> {
             })?;
             let cm = w.get_root(r_map);
             let ck = w.get_root(r_key);
-            unsafe { map_set(w, cm, ck, val_val) };
+            let set = unsafe { map_set_fast(w, cm, ck, val_val) };
+            if set.is_err() && !w.has_exception() {
+                *side_err = Some(StreamSideErr::Fallback);
+                return Err(de::Error::custom("map key has a custom hash"));
+            }
             w.pop_roots_to(r_map + 1);
             Ok(())
         };
@@ -3102,7 +3106,12 @@ unsafe fn decode_baml_val_depth(
                 };
                 let cur_dst = w.get_root(r_dst);
                 let cur_key = w.get_root(key_root);
-                unsafe { map_set(w, cur_dst, cur_key, dec_v) };
+                let set = unsafe { map_set_fast(w, cur_dst, cur_key, dec_v) };
+                if set.is_err() && !w.has_exception() {
+                    active.pop();
+                    w.pop_roots_to(mark);
+                    return DirectToOutcome::Fallback;
+                }
                 w.pop_roots_to(entry_mark);
             }
             let out = w.get_root(r_dst);

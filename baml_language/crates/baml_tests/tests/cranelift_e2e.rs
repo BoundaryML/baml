@@ -4953,6 +4953,44 @@ function main_test(which: string) -> string {
     }
 }
 
+/// Decoding into a map whose enum key has its own `Equals` runs `hash` and `eq`.
+#[test]
+fn e2e_json_decode_map_with_custom_enum_key() {
+    let source = r#"
+enum Mode { A B C }
+implements baml.ops.Equals for Mode {
+    // `A` and `C` are the same key.
+    function eq(self, other: Self) -> bool throws never { self is Mode.B == (other is Mode.B) }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { 1.hash(state) }
+}
+class Holder { m: map<Mode, int>, tag: string, }
+
+function same<T extends baml.ops.Equals>(a: T, b: T) -> bool { a.eq(b) }
+
+function main_test() -> string {
+    let text = `{"A":1,"B":2,"C":3}`;
+    let direct = baml.json.decode<map<Mode, int>>(text);
+    let nested = baml.json.decode<Holder>(`{"m":${text},"tag":"t"}`);
+    let value = baml.json.to<map<Mode, int>[]>([{ "A": 1, "B": 2, "C": 3 }]);
+    let bad = {
+        baml.json.decode<Holder>(`{"m":{"A":1,"B":"x"},"tag":"t"}`);
+        "decoded"
+    } catch (e) {
+        baml.json.DecodeError => "error",
+        _ => "other",
+    };
+    `${same(Mode.A, Mode.C)} ${direct} ${nested} ${value} ${bad}`
+}
+"#;
+    let expected = "true {A: 3, B: 2} Holder { m: {A: 3, B: 2}, tag: \"t\" } [{A: 3, B: 2}] error";
+    for envs in [&[][..], &[("BAML_GC_STRESS", "1")]] {
+        assert_eq!(
+            compile_and_run_single(source, "main_test", &[], envs, O2),
+            expected
+        );
+    }
+}
+
 /// `ToString` and `ToJson` of an enum apply inside containers, as for a class.
 #[test]
 fn e2e_enum_to_string_and_to_json_inside_containers() {

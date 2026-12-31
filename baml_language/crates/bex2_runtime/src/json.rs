@@ -33,8 +33,8 @@ use crate::{
     native_stack::{on_thread_stack, stack_is_low},
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        has_custom_structural_hook, instance_class_ref, lookup_custom_enum_hook, map_set, read_str,
-        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        has_custom_structural_hook, instance_class_ref, lookup_custom_enum_hook, map_set,
+        map_set_fast, read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, substitute_template_ty, unwrap_cells,
     },
@@ -2462,7 +2462,11 @@ unsafe fn decode_map_fast(
         };
         let cur_map = worker.get_root(r_map);
         let cur_key = worker.get_root(r_key);
-        unsafe { map_set(worker, cur_map, cur_key, val_val) };
+        let set = unsafe { map_set_fast(worker, cur_map, cur_key, val_val) };
+        if set.is_err() && !worker.has_exception() {
+            worker.pop_roots_to(mark);
+            return Err(FastDecodeErr::NeedsResumable);
+        }
         if let Some((exc, _)) = worker.take_exception() {
             let msg = unsafe { crate::ops::format_value_fast(worker, exc, false) }
                 .unwrap_or_else(|_| "map key insertion failed".to_string());

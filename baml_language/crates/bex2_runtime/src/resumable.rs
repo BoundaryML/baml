@@ -66,7 +66,7 @@ use crate::{
         map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
         map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
         map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
+        map_probe_locked, map_rehash_locked, map_remove_fast, map_set_fast,
         new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
         push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
         resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
@@ -2066,13 +2066,7 @@ pub(crate) fn map_op_sync_fallback(
     let r_map = pool.push(w, w.get_root(t_map));
     let r_key = pool.push(w, w.get_root(t_key));
     let r_val = pool.push(w, w.get_root(t_val));
-    let mut driver = MapOpDriver {
-        kind,
-        r_map,
-        r_key,
-        r_val,
-        phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
-    };
+    let mut driver = MapOpDriver::new(kind, r_map, r_key, r_val);
     let res = match driver.step(w, &pool, None) {
         DriverStep::Done(v) => Ok(v),
         DriverStep::Call(_) => Err(match driver.phase {
@@ -2123,6 +2117,16 @@ struct MapOpDriver {
 }
 
 impl MapOpDriver {
+    fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
+        Self {
+            kind,
+            r_map,
+            r_key,
+            r_val,
+            phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
+        }
+    }
+
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -3238,6 +3242,8 @@ enum DecodeFrame {
         type_args: Vec<RealizedTy<TypeHead>>,
     },
     AfterFromJsonHook,
+    /// Inserts into the map of the frame below, whose key has a custom `Equals`.
+    MapInsert(MapOpDriver),
     FormatHookException(HookExceptionFormatter),
 }
 
@@ -3277,6 +3283,38 @@ impl JsonDecodeDriver {
         }
     }
 
+    /// Runs the [`DecodeFrame::MapInsert`] on top. `None` once it is popped, with
+    /// `pending_res` set if the insertion failed.
+    fn step_map_insert(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        hook_ret: Option<Value>,
+    ) -> Option<DriverStep<Value>> {
+        let Some(DecodeFrame::MapInsert(op)) = self.frames.last_mut() else {
+            unreachable!("the caller matched on this frame");
+        };
+        // An exception here comes from the key's own `hash` or `eq`.
+        if !w.has_exception()
+            && let DriverStep::Call(call) = op.step(w, pool, hook_ret)
+        {
+            return Some(DriverStep::Call(call));
+        }
+        self.frames.pop();
+        let (exc, ctx) = w.take_exception()?;
+        match HookExceptionFormatter::start_caught(w, pool, exc, ctx, "map key insertion failed") {
+            HookFormatStart::Cancelled => Some(DriverStep::Done(Value::NULL)),
+            HookFormatStart::Ready(msg) => {
+                self.pending_res = Some(Err(DecodeErr::new(msg)));
+                None
+            }
+            HookFormatStart::NeedCall(call, fmt) => {
+                self.frames.push(DecodeFrame::FormatHookException(fmt));
+                Some(DriverStep::Call(call))
+            }
+        }
+    }
+
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -3310,6 +3348,11 @@ impl JsonDecodeDriver {
                         }
                     } else {
                         self.pending_res = Some(Ok(pool.push(w, ret)));
+                    }
+                }
+                Some(DecodeFrame::MapInsert(_)) => {
+                    if let Some(step) = self.step_map_insert(w, pool, Some(ret)) {
+                        return step;
                     }
                 }
                 Some(DecodeFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
@@ -3390,7 +3433,20 @@ impl JsonDecodeDriver {
                         let cur_map = pool.get(w, *r_map);
                         let cur_key = pool.get(w, *cur_r_key);
                         let cur_val = pool.get(w, r_val);
-                        unsafe { map_set(w, cur_map, cur_key, cur_val) };
+                        let set = unsafe { map_set_fast(w, cur_map, cur_key, cur_val) };
+                        if set.is_err() && !w.has_exception() {
+                            let op = MapOpDriver::new(
+                                MapOpKind::SetReturningPrev,
+                                *r_map,
+                                *cur_r_key,
+                                r_val,
+                            );
+                            self.frames.push(DecodeFrame::MapInsert(op));
+                            if let Some(step) = self.step_map_insert(w, pool, None) {
+                                return step;
+                            }
+                            continue;
+                        }
                         if let Some((exc, _)) = w.take_exception() {
                             let msg = unsafe { format_value_fast(w, exc, false) }
                                 .unwrap_or_else(|_| "map key insertion failed".to_string());
@@ -3415,7 +3471,12 @@ impl JsonDecodeDriver {
                         self.pending_res = Some(Err(e.prepend_index(idx)));
                         continue;
                     }
-                    (DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_), _) => {
+                    (
+                        DecodeFrame::AfterFromJsonHook
+                        | DecodeFrame::MapInsert(_)
+                        | DecodeFrame::FormatHookException(_),
+                        _,
+                    ) => {
                         unreachable!()
                     }
                 }
@@ -3622,7 +3683,9 @@ impl JsonDecodeDriver {
                         self.pending_res = Some(Ok(r_tup));
                     }
                 }
-                DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_) => {
+                DecodeFrame::AfterFromJsonHook
+                | DecodeFrame::MapInsert(_)
+                | DecodeFrame::FormatHookException(_) => {
                     unreachable!()
                 }
             }
