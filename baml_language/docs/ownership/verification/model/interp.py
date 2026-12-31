@@ -16,13 +16,13 @@ Anything the interpreter can't run raises Unsupported, which nothing here catche
 """
 from contextlib import contextmanager
 import operator
-from syntax import N, parse, at, free, subst
+from syntax import N, parse, at, free, scoped, subst
 
 OPS = {'+': operator.add, '-': operator.sub, '*': operator.mul, '<': operator.lt, '>': operator.gt, '<=': operator.le, '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
 
 
 class Bad(Exception):
-    def __init__(s, kind, line, msg): super().__init__(f'{kind} at line {line}: {msg}'); s.kind = kind
+    def __init__(s, kind, line, msg): super().__init__(f'{kind} at line {line}: {msg}'); s.kind, s.line = kind, line
 
 
 class Stop(Exception): pass          # wrong types, or the step limit
@@ -778,21 +778,25 @@ class Interp:
         """which of the three kinds a function really is"""
         if isinstance(v, FnRef): return 'look'
         mine = {n for n, b in v.env.items() if b.own and not isinstance(b.slot.v, (int, str))}; hit = []
-        def gives(x):
+        def mark(n, bd): n in mine and n not in bd and hit.append(n)
+        def gives(x, bd):
             """`x` lands where something new owns it"""
             if not isinstance(x, N): return
-            if x.k == 'var' and x.x in mine: hit.append(x)
-            for m, y in x.es if x.k == 'array' else [f[1:] for f in x.fs] if x.k == 'lit' else (): m == '...' or gives(y)
-        def go(x):
+            if x.k == 'var': mark(x.x, bd)
+            for m, y in x.es if x.k == 'array' else [f[1:] for f in x.fs] if x.k == 'lit' else (): m == '...' or gives(y, bd)
+        def go(x, bd):
             if isinstance(x, (list, tuple)):
-                if len(x) == 2 and x[0] == 'own': gives(x[1])
-                for y in x: go(y)
+                if len(x) == 2 and x[0] == 'own': gives(x[1], bd)
+                for y in x: go(y, bd)
             elif isinstance(x, N):
-                if x.k == 'drop' and x.x in mine: hit.append(x)
-                gives(x.e if x.k in ('own', 'return', 'throw') or x.k == 'expr' and x.tail else x.r if x.k == 'assign' else None)
-                for a, y in x.__dict__.items():
-                    if a not in ('k', 'line'): go(y)
-        go(v.body)
+                if x.k == 'drop': mark(x.x, bd)
+                for m, n, _ in getattr(x, 'caps', ()): m == 'own' and mark(n, bd)
+                if (x.k in ('own', 'ownpat', 'return', 'throw') or x.k == 'for' and x.mode == 'own'
+                        or x.k == 'match' and any(pt[0] == 'own' for pt, _ in x.arms)): gives(x.e, bd)
+                if x.k == 'assign': gives(x.r, bd)
+                for y, b in scoped(x, bd) or [(y, bd) for a, y in x.__dict__.items() if a not in ('k', 'line')]: go(y, b)
+        go(v.body, set())
+        if (ss := v.body.ss) and ss[-1].k == 'expr' and ss[-1].tail: gives(ss[-1].e, scoped(v.body, set())[-1][1])      # its result
         if hit: return 'once'
         return 'mut' if any(b.mut and not b.own for b in v.env.values()) else 'look'
 
