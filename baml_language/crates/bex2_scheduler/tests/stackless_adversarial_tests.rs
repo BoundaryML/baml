@@ -26,9 +26,9 @@ use bex2_heap::{
 use bex2_heap_types::{CalleeLayout, EntryPoint, Value};
 use bex2_scheduler::{
     DEFAULT_TASK_STACK_USABLE, DriverStatus, MAIN_STACK_USABLE, RootTaskId, RootTaskOutcome,
-    Scheduler, StacklessConfig, baml_rt_await_slow, baml_rt_future_cancel, baml_rt_shield_enter,
-    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed, baml_rt_stack_suspend,
-    baml_rt_yield,
+    Scheduler, StacklessConfig, baml_rt_async_await, baml_rt_await_slow, baml_rt_future_cancel,
+    baml_rt_shield_enter, baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed,
+    baml_rt_stack_suspend, baml_rt_yield,
     stackless::{active_worker, safepoint_or_overflow, safepoint_poll, set_resume_dispatch},
 };
 
@@ -87,6 +87,7 @@ enum Op {
     ShieldExit,
     Poll,
     LoopWhile(usize),
+    AsyncWait,
     Recurse(usize),
     Ret,
 }
@@ -273,7 +274,7 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
                 Op::Call(_) | Op::AwaitAux | Op::AwaitAuxShielded | Op::Recurse(_) => {
                     unsafe { *slot_val(my, ACC) = w().resume_value() };
                 }
-                Op::Yield | Op::Sleep(_) | Op::Poll | Op::CallKeep(_) => {}
+                Op::AsyncWait | Op::Yield | Op::Sleep(_) | Op::Poll | Op::CallKeep(_) => {}
                 other => panic!("resumed at a non-suspending op {other:?}"),
             },
         }
@@ -450,6 +451,13 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
                     next = target;
                 }
             },
+            Op::AsyncWait => {
+                unsafe { at_site(my) };
+                let _ = unsafe { baml_rt_async_await(1, 0) };
+                if suspending() {
+                    return Value::NULL;
+                }
+            }
             Op::Ret => return unsafe { *slot_val(my, ACC) },
         }
         unsafe { *slot_i64(my, PC) = next as i64 };
@@ -1408,4 +1416,228 @@ fn resumed_value_cleared_when_re_suspending() {
     FAKE_NOW.store(200_000, Ordering::SeqCst);
     assert_eq!(e.run(), idle());
     assert_eq!(e.returned_int(id), 7);
+}
+
+unsafe extern "C" fn count_call(ctx: *mut c_void) {
+    unsafe { &*ctx.cast::<AtomicU64>() }.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A timer armed outside the driver, for example from a host callback, fires on
+/// the first tick after its deadline.
+#[test]
+fn timer_armed_outside_the_driver_fires() {
+    let _guard = test_guard();
+    static FIRED: AtomicU64 = AtomicU64::new(0);
+    FAKE_NOW.store(1_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    let mut e = env();
+    let counter = ptr::from_ref(&FIRED).cast_mut().cast();
+    e.sched
+        .arm_native_timer_cancellable(2_000, count_call, counter);
+    assert_eq!(
+        e.run(),
+        DriverStatus::Idle {
+            next_deadline_ns: Some(2_000)
+        }
+    );
+    assert_eq!(FIRED.load(Ordering::SeqCst), 0);
+    FAKE_NOW.store(5_000, Ordering::SeqCst);
+    assert_eq!(e.run(), idle());
+    assert_eq!(FIRED.load(Ordering::SeqCst), 1);
+}
+
+/// Runs a script that repeats `op` 300,000 times under a clock that never
+/// advances. A tick with a time budget must still return to the host.
+fn tick_ends_with_frozen_clock(op: Op) {
+    let _guard = test_guard();
+    FAKE_NOW.store(9_000_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    StacklessConfig {
+        max_tick_polls: 3,
+        max_turn_polls: 2,
+        ..StacklessConfig::default()
+    }
+    .apply();
+    set_scripts(vec![vec![
+        SetInt(300_000),
+        op,
+        LoopWhile(1),
+        SetInt(77),
+        Ret,
+    ]]);
+    let mut e = env();
+    let id = e.root(0);
+    let mut ticks = 0;
+    while e.sched.run_until_idle(&mut e.worker, Some(1_000_000)) == DriverStatus::Yielded {
+        ticks += 1;
+    }
+    assert!(ticks > 1, "300,000 turns ran in {ticks} yielding ticks");
+    assert_eq!(e.returned_int(id), 77);
+}
+
+#[test]
+fn yield_loop_returns_to_the_host_with_a_frozen_clock() {
+    tick_ends_with_frozen_clock(Yield);
+}
+
+#[test]
+fn zero_sleep_loop_returns_to_the_host_with_a_frozen_clock() {
+    tick_ends_with_frozen_clock(Sleep(0));
+}
+
+/// An external runtime that always has more work must not keep the tick from
+/// returning.
+#[test]
+fn endless_pump_returns_to_the_host_with_a_frozen_clock() {
+    static PUMPS: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" fn busy_pump() -> u8 {
+        // Gives up in the end, so that the test fails instead of hanging.
+        if PUMPS.fetch_add(1, Ordering::SeqCst) < 3_000_000 {
+            2
+        } else {
+            0
+        }
+    }
+    let _guard = test_guard();
+    FAKE_NOW.store(9_000_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    let mut e = env();
+    unsafe { bex2_scheduler::register_external_pump(busy_pump) };
+    for budget in [0, 1_000_000] {
+        PUMPS.store(0, Ordering::SeqCst);
+        let status = e.sched.run_until_idle(&mut e.worker, Some(budget));
+        PUMPS.store(u64::MAX / 2, Ordering::SeqCst);
+        assert_eq!(status, DriverStatus::Yielded, "budget {budget}");
+    }
+}
+
+/// I/O completions run in the order the poller reports them.
+#[test]
+fn io_completions_run_in_the_order_reported() {
+    use bex2_scheduler::{
+        IoPollerOps, IoWakeCallbackFn, NativeFutureTask, RunItem, baml_rt_nf_waker_clone,
+        register_io_poller_raw,
+    };
+
+    static READY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn poll_nonblocking(
+        _state: *mut c_void,
+        cb: IoWakeCallbackFn,
+        ctx: *mut c_void,
+    ) -> usize {
+        let ready = std::mem::take(&mut *READY.lock().unwrap());
+        for &item in &ready {
+            unsafe { cb(ctx, item as *mut u8, 0, ptr::null()) };
+        }
+        ready.len()
+    }
+    unsafe extern "C" fn poll_blocking(
+        _state: *mut c_void,
+        _waker: *mut c_void,
+        _timeout_ns: u64,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        0
+    }
+    unsafe extern "C" fn waker_new(_state: *mut c_void) -> *mut c_void {
+        ptr::null_mut()
+    }
+    unsafe extern "C" fn ignore_waker(_waker: *mut c_void) {}
+    unsafe extern "C" fn has_waiters(_state: *mut c_void) -> u8 {
+        u8::from(!READY.lock().unwrap().is_empty())
+    }
+    static POLLER: IoPollerOps = IoPollerOps {
+        poll_nonblocking,
+        poll_blocking,
+        waker_new,
+        waker_free: ignore_waker,
+        wake: ignore_waker,
+        has_waiters,
+    };
+
+    let _guard = test_guard();
+    let mut e = env();
+    // Futures that wait on their first poll and log on their second.
+    let items: Vec<usize> = (1..=3)
+        .map(|n| {
+            let mut polled = false;
+            let handle = e
+                .sched
+                .spawn_native_future(std::future::poll_fn(move |_cx| {
+                    if !std::mem::replace(&mut polled, true) {
+                        return std::task::Poll::Pending;
+                    }
+                    LOG.lock().unwrap().push(n);
+                    std::task::Poll::Ready(())
+                }));
+            // The run queue owns a reference to each item in it.
+            let task = unsafe { baml_rt_nf_waker_clone(handle.into_raw()) };
+            RunItem::from_native_future(task.cast_mut().cast::<NativeFutureTask>()).into_raw()
+                as usize
+        })
+        .collect();
+    assert_eq!(e.run(), idle());
+    assert!(log().is_empty());
+
+    *READY.lock().unwrap() = items;
+    assert!(unsafe { register_io_poller_raw(&raw const POLLER, ptr::null_mut()) });
+    assert_eq!(e.run(), idle());
+    assert_eq!(log(), vec![1, 2, 3]);
+}
+
+#[test]
+fn a_collection_in_a_resumed_async_poll_scans_the_polled_task() {
+    use bex2_scheduler::{
+        BexTask, NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, NativeAsyncOps, register_native_async_ops,
+    };
+
+    static WAITER: Mutex<Option<(usize, u32)>> = Mutex::new(None);
+
+    // Waits on the first poll and collects on the second.
+    unsafe extern "C" fn poll(worker: *mut OSWorker, _: *mut c_void, _: *mut Value) -> u64 {
+        let worker = unsafe { &mut *worker };
+        let task = worker.ext.current_task.get().cast::<BexTask>();
+        let mut waiter = WAITER.lock().unwrap();
+        if waiter.is_none() {
+            let generation = unsafe { (*task).generation(Ordering::SeqCst) };
+            *waiter = Some((task as usize, generation));
+            return NATIVE_ASYNC_WAIT;
+        }
+        let _ = worker.collect_minor(0);
+        NATIVE_ASYNC_DONE
+    }
+    unsafe extern "C" fn drop_op(_: *mut OSWorker, _: *mut c_void) {}
+    static OPS: NativeAsyncOps = NativeAsyncOps { poll, drop_op };
+
+    let _guard = test_guard();
+    unsafe { register_native_async_ops(&raw const OPS) };
+    set_scripts(vec![
+        vec![
+            Op::AllocStr("held over the poll"),
+            Op::AsyncWait,
+            Op::CheckStr("held over the poll"),
+            Op::Log(1),
+            Op::Ret,
+        ],
+        vec![Op::Call(2), Op::Ret],
+        vec![Op::Yield, Op::Ret],
+    ]);
+    let mut e = env();
+    // The tasks that run last have their stacks on both sides of the waiting task's.
+    e.root(1);
+    e.root(0);
+    e.root(1);
+    e.run();
+    assert!(log().is_empty());
+
+    let (task, generation) = WAITER.lock().unwrap().expect("the operation was polled");
+    unsafe {
+        e.sched
+            .wake_gate()
+            .wake_task_from_io(task as *mut BexTask, generation);
+    }
+    e.run();
+    assert_eq!(log(), vec![1]);
 }

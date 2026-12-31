@@ -43,6 +43,9 @@ const NETPOLL_PREEMPT_MONITOR_INTERVAL_NS: u64 = 2_000_000;
 const NETPOLL_NO_WAKER_TIMEOUT_NS: u64 = 10_000_000;
 /// Bit set on `WorkerSlotExtra::preempt_guard` when an `OSWorker` is tearing down its loop.
 const PREEMPT_EXITING: usize = 1usize << (usize::BITS - 1);
+/// Consecutive picks from `next_run_item` before the deque gets a turn, so tasks
+/// that keep waking each other cannot starve the ones queued behind them.
+const NEXT_RUN_MAX_STREAK: u8 = 3;
 const DEFAULT_FINALIZER_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 
 fn finalizer_shutdown_timeout() -> Duration {
@@ -103,6 +106,8 @@ pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
 
 pub(super) struct LocalCacheExtra {
     pub(super) poll_tick: u64,
+    /// Consecutive items taken from `next_run_item` (see [`NEXT_RUN_MAX_STREAK`]).
+    next_run_streak: u8,
     rng_state: u64,
 }
 
@@ -110,6 +115,7 @@ impl LocalCacheExtra {
     pub(super) fn new(slot: usize) -> Self {
         Self {
             poll_tick: 0,
+            next_run_streak: 0,
             rng_state: (slot as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         }
     }
@@ -170,6 +176,12 @@ impl Drop for IoPollerWaker {
     }
 }
 
+#[derive(Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    changed: Condvar,
+}
+
 pub(super) struct SchedulerBackend {
     pub(super) self_weak: OnceLock<Weak<BexScheduler>>,
     pub(super) max_searching: u16,
@@ -189,8 +201,9 @@ pub(super) struct SchedulerBackend {
     pub(super) timer_sleeper_parked: AtomicBool,
     /// Created by the first worker that parks in `IoPollerOps::poll_blocking`.
     io_poller_waker: OnceLock<IoPollerWaker>,
-    pub(super) preempt_mon_lock: Mutex<bool>,
-    pub(super) preempt_mon_cv: Condvar,
+    /// Tells the preemption monitor to stop. Shared with its thread, which does
+    /// not keep the scheduler alive.
+    preempt_mon_stop: Arc<StopSignal>,
     pub(super) root_done: AtomicBool,
     /// GC-traced pinned values for stackful host operations (e.g., dynamic package `$init` futures).
     pub(super) pinned_values: Mutex<std::collections::HashMap<u64, Vec<Value>>>,
@@ -224,8 +237,7 @@ impl SchedulerBackend {
             timer_parker: OSWorkerParker::new(),
             timer_sleeper_parked: AtomicBool::new(false),
             io_poller_waker: OnceLock::new(),
-            preempt_mon_lock: Mutex::new(false),
-            preempt_mon_cv: Condvar::new(),
+            preempt_mon_stop: Arc::new(StopSignal::default()),
             root_done: AtomicBool::new(false),
             pinned_values: Mutex::new(std::collections::HashMap::new()),
             next_pin_id: AtomicU64::new(1),
@@ -251,10 +263,9 @@ impl TaskTurn {
 
     #[inline]
     #[allow(clippy::unused_self)]
-    pub(super) fn mark_run_start(&self, sched: &BexScheduler, ws: &WorkerSlot) {
-        if sched.backend.preempt_mon_started.load(Ordering::Relaxed) {
-            ws.run_start_ns.store(monotonic_now_ns(), Ordering::Release);
-        }
+    pub(super) fn mark_run_start(&self, _sched: &BexScheduler, ws: &WorkerSlot) {
+        // Also before the watchdog starts: this run may be the one that starts it.
+        ws.run_start_ns.store(monotonic_now_ns(), Ordering::Release);
     }
 
     #[inline]
@@ -499,8 +510,13 @@ impl BexScheduler {
         let Some(sched_arc) = self.backend.self_weak.get().and_then(Weak::upgrade) else {
             return;
         };
+        // `shutdown` is set before the handles are taken under the same locks, so a
+        // thread started here is always joined, and none starts after that.
         if need_workers {
             let mut guard = self.backend.bg_workers.lock().unwrap();
+            if self.shutdown.load(Ordering::SeqCst) {
+                return;
+            }
             if !self.backend.workers_spawned.load(Ordering::Acquire) && self.max_workers > 1 {
                 for slot in 1..self.max_workers {
                     let sched_clone = Arc::clone(&sched_arc);
@@ -519,23 +535,26 @@ impl BexScheduler {
             }
         }
         if need_mon {
-            self.start_monitor(sched_arc);
+            self.start_monitor(&sched_arc);
         }
     }
 
-    fn start_monitor(&self, sched_arc: Arc<Self>) {
+    fn start_monitor(&self, sched_arc: &Arc<Self>) {
         {
             let mut mon_guard = self.backend.preempt_mon_handle.lock().unwrap();
             if !self.backend.preempt_mon_started.load(Ordering::Acquire) {
+                let signal = Arc::clone(&self.backend.preempt_mon_stop);
                 {
-                    let mut stop = self.backend.preempt_mon_lock.lock().unwrap();
-                    *stop = false;
+                    let mut stopped = signal.stopped.lock().unwrap();
+                    if self.shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    *stopped = false;
                 }
+                let sched = Arc::downgrade(sched_arc);
                 let mon_handle = thread::Builder::new()
                     .name("bex2-preempt-monitor".to_owned())
-                    .spawn(move || {
-                        sched_arc.preempt_monitor_loop();
-                    })
+                    .spawn(move || Self::preempt_monitor_loop(&sched, &signal))
                     .expect("spawn preemption monitor thread");
                 *mon_guard = Some(mon_handle);
                 self.backend
@@ -551,52 +570,50 @@ impl BexScheduler {
     /// ~10-15 ms via `stack_limit = usize::MAX` poisoning.
     ///
     /// Stays alive during `shutdown_background_workers` until ALL worker threads
-    /// have joined (`*stop_guard == true`) so CPU-bound background workers are
+    /// have joined (`signal.stopped`) so CPU-bound background workers are
     /// reliably preempted during teardown!
-    fn preempt_monitor_loop(&self) {
+    fn preempt_monitor_loop(sched: &Weak<Self>, signal: &StopSignal) {
         let quantum = Duration::from_millis(PREEMPT_POLL_MS);
         let mut quiet_ticks = 0;
-        let mut stop_guard = self.backend.preempt_mon_lock.lock().unwrap();
         loop {
-            if *stop_guard {
-                return;
-            }
-            let (g, _) = self
-                .backend
-                .preempt_mon_cv
-                .wait_timeout(stop_guard, quantum)
+            let (stopped, _) = signal
+                .changed
+                .wait_timeout_while(signal.stopped.lock().unwrap(), quantum, |stopped| !*stopped)
                 .unwrap();
-            stop_guard = g;
-            if *stop_guard {
+            if *stopped {
                 return;
             }
-            drop(stop_guard);
-
-            let drain_timed_out = {
-                let d = self.finalizers.drain_deadline_ns.load(Ordering::Acquire);
-                d != u64::MAX && monotonic_now_ns() >= d
+            drop(stopped);
+            let Some(sched) = sched.upgrade() else {
+                return;
             };
-            if self.shutdown.load(Ordering::Acquire) || drain_timed_out {
-                for slot in 0..self.max_workers {
-                    if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
-                        self.request_preempt_slot(slot);
-                    }
-                }
-                self.poison_active_pinned_stack_limits();
-                if drain_timed_out {
-                    self.wake_all_workers();
-                }
-            } else if !self.is_stopping(true) {
-                // Go `preempt_monitor`-style background netpoll: if all `OSWorker`s are 100%
-                // CPU-busy and nobody polled `BexNetPoller` for >= 2 ms, drain ready
-                // sockets into the FIFO global queue BEFORE checking preemption so
-                // long-running tasks yield promptly to let waiting sockets make progress.
-                self.try_poll_io_from_preempt_monitor();
-                self.check_and_preempt_long_runners();
-                self.look_for_deadlock(&mut quiet_ticks);
-            }
+            sched.preempt_monitor_tick(&mut quiet_ticks);
+        }
+    }
 
-            stop_guard = self.backend.preempt_mon_lock.lock().unwrap();
+    fn preempt_monitor_tick(&self, quiet_ticks: &mut u32) {
+        let drain_timed_out = {
+            let d = self.finalizers.drain_deadline_ns.load(Ordering::Acquire);
+            d != u64::MAX && monotonic_now_ns() >= d
+        };
+        if self.shutdown.load(Ordering::Acquire) || drain_timed_out {
+            for slot in 0..self.max_workers {
+                if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
+                    self.request_preempt_slot(slot);
+                }
+            }
+            self.poison_active_pinned_stack_limits();
+            if drain_timed_out {
+                self.wake_all_workers();
+            }
+        } else if !self.is_stopping(true) {
+            // Go `preempt_monitor`-style background netpoll: if all `OSWorker`s are 100%
+            // CPU-busy and nobody polled `BexNetPoller` for >= 2 ms, drain ready
+            // sockets into the FIFO global queue BEFORE checking preemption so
+            // long-running tasks yield promptly to let waiting sockets make progress.
+            self.try_poll_io_from_preempt_monitor();
+            self.check_and_preempt_long_runners();
+            self.look_for_deadlock(quiet_ticks);
         }
     }
 
@@ -988,11 +1005,8 @@ impl BexScheduler {
         // detach before `preempt_mon` stops or `detach()` unregisters GC roots.
         self.wait_for_active_pinned_steps(Some(worker));
 
-        {
-            let mut stop = self.backend.preempt_mon_lock.lock().unwrap();
-            *stop = true;
-            self.backend.preempt_mon_cv.notify_all();
-        }
+        *self.backend.preempt_mon_stop.stopped.lock().unwrap() = true;
+        self.backend.preempt_mon_stop.changed.notify_all();
         let mon_handle = self.backend.preempt_mon_handle.lock().unwrap().take();
         if let Some(handle) = mon_handle {
             worker.enter_idle();
@@ -1196,23 +1210,58 @@ impl BexScheduler {
                 .extra
                 .next_run_item
                 .swap(item.into_raw(), Ordering::AcqRel);
-            if let Some(disp_item) = RunItem::from_raw(displaced)
-                && let Err(overflow) = ws.extra.deque.push_bottom(disp_item.into_raw())
-            {
-                let mut spilled_raw = Vec::with_capacity(130);
-                ws.extra.deque.spill_half(&mut spilled_raw);
-                spilled_raw.push(overflow);
-                let spilled: Vec<RunItem> = spilled_raw
-                    .into_iter()
-                    .filter_map(RunItem::from_raw)
-                    .collect();
-                self.push_global_batch(&spilled);
-                return;
+            if let Some(displaced) = RunItem::from_raw(displaced) {
+                self.enqueue_run_item_last(slot, displaced);
+            } else {
+                self.maybe_wake_worker();
             }
-            self.maybe_wake_worker();
         } else {
             self.push_global(item);
         }
+    }
+
+    /// Enqueues `item` behind everything in `slot`'s deque and notifies an idle
+    /// `OSWorker`. Must run on `slot`'s own thread.
+    pub(super) fn enqueue_run_item_last(&self, slot: usize, item: RunItem) {
+        if self.migrate_stress && self.max_workers > 1 {
+            self.push_global(item);
+            return;
+        }
+        let deque = &self.workers[slot].extra.deque;
+        if let Err(overflow) = deque.push_bottom(item.into_raw()) {
+            let mut spilled_raw = Vec::with_capacity(130);
+            deque.spill_half(&mut spilled_raw);
+            spilled_raw.push(overflow);
+            let spilled: Vec<RunItem> = spilled_raw
+                .into_iter()
+                .filter_map(RunItem::from_raw)
+                .collect();
+            self.push_global_batch(&spilled);
+            return;
+        }
+        self.maybe_wake_worker();
+    }
+
+    /// Takes the next item from `slot`'s own `next_run_item` or deque.
+    fn take_local(&self, slot: usize) -> Option<RunItem> {
+        let ws = &self.workers[slot];
+        let streak = &mut ws.local.borrow_mut().extra.next_run_streak;
+        if *streak >= NEXT_RUN_MAX_STREAK
+            && let Some(item) = ws.extra.deque.pop_bottom().and_then(RunItem::from_raw)
+        {
+            *streak = 0;
+            return Some(item);
+        }
+        if let Some(item) = RunItem::from_raw(
+            ws.extra
+                .next_run_item
+                .swap(ptr::null_mut(), Ordering::AcqRel),
+        ) {
+            *streak = streak.saturating_add(1);
+            return Some(item);
+        }
+        *streak = 0;
+        ws.extra.deque.pop_bottom().and_then(RunItem::from_raw)
     }
 
     #[inline]
@@ -1438,17 +1487,7 @@ impl BexScheduler {
             }
         }
 
-        if let Some(rn) = RunItem::from_raw(
-            ws.extra
-                .next_run_item
-                .swap(ptr::null_mut(), Ordering::AcqRel),
-        ) {
-            return Some(rn);
-        }
-
-        if let Some(raw) = ws.extra.deque.pop_bottom()
-            && let Some(item) = RunItem::from_raw(raw)
-        {
+        if let Some(item) = self.take_local(slot) {
             return Some(item);
         }
 
@@ -1463,7 +1502,7 @@ impl BexScheduler {
         let n = self.workers.len();
         if n <= 1 {
             self.poll_external_timers();
-            return self.pop_global(None);
+            return self.take_local(slot).or_else(|| self.pop_global(None));
         }
 
         if !*is_searching {
@@ -1490,19 +1529,10 @@ impl BexScheduler {
                 return Some(item);
             }
             self.poll_external_timers();
-            if let Some(item) = self.try_poll_io_nonblocking() {
+            if let Some(item) = self.take_local(slot) {
                 return Some(item);
             }
-            if let Some(rn) = RunItem::from_raw(
-                ws.extra
-                    .next_run_item
-                    .swap(ptr::null_mut(), Ordering::AcqRel),
-            ) {
-                return Some(rn);
-            }
-            if let Some(raw) = ws.extra.deque.pop_bottom()
-                && let Some(item) = RunItem::from_raw(raw)
-            {
+            if let Some(item) = self.try_poll_io_nonblocking() {
                 return Some(item);
             }
             if round < 3 {
@@ -1539,6 +1569,11 @@ impl BexScheduler {
                 let now = *now_cached.get_or_insert_with(monotonic_now_ns);
                 if peer_next <= now {
                     self.poll_worker_timers_with_now(victim_idx, now);
+                    // The tasks this woke are now in our own queue. Run them before
+                    // stolen work, which may keep this worker busy for a whole time slice.
+                    if let Some(item) = self.take_local(slot) {
+                        return Some(item);
+                    }
                 }
             }
 
@@ -1639,7 +1674,7 @@ impl BexScheduler {
             && !self.backend.preempt_mon_started.load(Ordering::Acquire)
             && let Some(sched_arc) = self.backend.self_weak.get().and_then(Weak::upgrade)
         {
-            self.start_monitor(sched_arc);
+            self.start_monitor(&sched_arc);
         }
 
         worker.enter_idle();
@@ -1711,6 +1746,14 @@ impl BexScheduler {
                                 self.poll_worker_timers_with_now(s, wake_now);
                             }
                             self.poll_external_timers_with_now(wake_now);
+                        }
+                        // This worker leaves to run what it found. If timers or I/O
+                        // waiters remain, another one has to watch them.
+                        if (ctx.first_item.is_some() || self.has_queued_items())
+                            && (Self::has_active_io_waiters()
+                                || self.min_global_timer_deadline() != u64::MAX)
+                        {
+                            self.maybe_wake_worker();
                         }
                         return ctx.first_item;
                     }

@@ -2055,4 +2055,37 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             "missing stop event: {joined}"
         );
     }
+
+    #[test]
+    fn the_shared_transport_works_on_a_second_scheduler() {
+        fn request() -> Option<i64> {
+            run_on_bex_scheduler(2, async {
+                let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let _server = spawn_native(async move {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut request = [0u8; 1024];
+                    let _ = stream.read(&mut request).await.unwrap();
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                });
+                execute_http_request_with_options(
+                    Method::GET,
+                    format!("http://{addr}/"),
+                    vec![],
+                    None,
+                    Some(Duration::from_secs(5)),
+                    None,
+                    &default_transport(),
+                )
+                .await
+                .ok()
+                .map(|response| response.status_code)
+            })
+        }
+        assert_eq!(request(), Some(200), "first scheduler");
+        assert_eq!(request(), Some(200), "second scheduler");
+    }
 }
