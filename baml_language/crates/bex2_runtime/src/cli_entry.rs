@@ -1,12 +1,3 @@
-//! Lean CLI `argv` dispatcher for `baml pack` standalone executables and C `main`.
-//!
-//! Reads the static [`ExportTable`] and [`PackDispatch`] tables emitted by
-//! `baml_cranelift`, validates `EXPORT_TABLE_VERSION`, initializes the [`OSWorker`]
-//! and shared `Runtime`, parses CLI flags / `--json-args` (rooting all parsed
-//! arguments in place across GC while invoking custom BAML `FromJson` hooks),
-//! calls the selected function's uniform [`bex2_abi::TrampolineFn`],
-//! and formats output or uncaught exceptions cleanly.
-
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use std::ffi::c_void;
 use std::{
@@ -284,10 +275,6 @@ pub unsafe fn run_packed_cli(
     let worker = &mut session.worker;
     let scheduler = session.scheduler.as_ref().expect("scheduler installed");
 
-    // 1. Run global package `$init` routine inside a real `BexTask` through the
-    // per-`Runtime` once-guard (so `$init` can freely `spawn`, `await`, `sleep`,
-    // suspend on async I/O, and migrate across `OSWorker`s, and initialized globals
-    // are ready for any custom `FromJson` hooks invoked during CLI argument parsing).
     if let Some(init) = init_fn {
         unsafe { scheduler.run_program_init_once(worker, init) };
         if let Some((exc, ctx)) = worker.take_exception() {
@@ -335,7 +322,6 @@ pub unsafe fn run_packed_cli(
         }
     };
 
-    // 2. Resolve dispatch mode -> selected ExportedFunc, optional subcommand name, and remaining argv.
     let (func, subcmd_label, func_args): (&ExportedFunc, Option<&str>, &[String]) = match dispatch
         .mode
     {
@@ -407,7 +393,6 @@ pub unsafe fn run_packed_cli(
         }
     };
 
-    // 3. Parse CLI flags + optional `--json-args`.
     let params = if func.param_count == 0 || func.params_ptr.is_null() {
         &[]
     } else {
@@ -476,7 +461,6 @@ pub unsafe fn run_packed_cli(
     worker.pop_external_roots_to(ext_mark);
     drop(call_args);
 
-    // 4. Check for uncaught exceptions or format and write return value to stdout.
     let exit_code = if let Some((exc, ctx)) = worker.take_exception() {
         if let Some(code) = extract_exit_code(worker, exc) {
             code
@@ -498,8 +482,6 @@ pub unsafe fn run_packed_cli(
         0
     };
 
-    // 5. Force final Major GC and drain all remaining non-`CLEANED_UP` instances
-    //    on the live scheduler within one bounded shutdown timeout (`NB-49`).
     if worker.heap().has_cleanup_activity() {
         scheduler.drain_all_finalizers_for_exit(worker);
     }
@@ -800,7 +782,6 @@ unsafe fn write_return_value(
     }
 }
 
-/// If `exc` is an instance of `baml.panics.Exit`, returns its `code` field (`NB-28`).
 fn extract_exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
     let exit_cls = worker.runtime().well_known_class(WellKnownClass::Exit)?;
     if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
@@ -968,10 +949,6 @@ unsafe fn describe_type(ty: *const TypeObject) -> &'static str {
     }
 }
 
-/// Async-signal-safe fatal crash diagnostic handler (`SIGSEGV`, `SIGBUS`,
-/// `SIGILL`, `SIGFPE`, `SIGTRAP`) with a 64 KiB `sigaltstack`, architecture
-/// register dumps (macOS/Linux arm64 & `x86_64`), `fault_addr` / Cranelift trap
-/// hints, and symbolicated frame-pointer stack backtraces (`NB-45`).
 #[cfg(unix)]
 mod crash_signal_handler {
     use std::{
@@ -1175,13 +1152,7 @@ mod crash_signal_handler {
         }
     }
 
-    /// Demangles a compiled BAML symbol name such as
-    /// `___baml_fn_421__baml_mir_linker__MirLinker__link` or
-    /// `__baml_fn_421_lam_0__baml_mir_linker__link` into a readable BAML name
-    /// (`baml_mir_linker::MirLinker::link` / `...#lambda_0`), writing directly
-    /// into a caller-provided buffer with zero heap allocation.
     pub(super) fn demangle_baml_symbol_into(raw: &[u8], out: &mut [u8], pos: &mut usize) {
-        // Strip single leading Mach-O underscore if present before `__baml_`.
         let s = if raw.starts_with(b"___baml_") {
             &raw[1..]
         } else {
@@ -1189,13 +1160,10 @@ mod crash_signal_handler {
         };
 
         let Some(after_prefix) = s.strip_prefix(b"__baml_fn_") else {
-            // Non-`__baml_fn_` symbol (trampoline, anchor, Rust/C runtime): `dladdr`
-            // already strips the Mach-O leading `_` on Apple targets, so emit `s` as-is.
             push_bytes(out, pos, s);
             return;
         };
 
-        // Parse `<digits>` FuncId.
         let mut i = 0usize;
         while i < after_prefix.len() && after_prefix[i].is_ascii_digit() {
             i += 1;
@@ -1206,12 +1174,10 @@ mod crash_signal_handler {
         }
         let rest = &after_prefix[i..];
 
-        // Optional `_value` or `_lam_<digits...>` tag before `__<readable_name>`.
         let (kind_tag, name_part): (&[u8], Option<&[u8]>) =
             if let Some(after_val) = rest.strip_prefix(b"_value__") {
                 (b" (value)", Some(after_val))
             } else if let Some(after_lam) = rest.strip_prefix(b"_lam_") {
-                // Find `__` separator after lambda path digits/underscores.
                 let mut split = None;
                 let mut j = 0usize;
                 while j + 1 < after_lam.len() {
@@ -1233,12 +1199,10 @@ mod crash_signal_handler {
             };
 
         let Some(name_bytes) = name_part else {
-            // Legacy bare `__baml_fn_<id>` symbol without readable suffix.
             push_bytes(out, pos, s);
             return;
         };
 
-        // Convert `__` separators to `::` while preserving single `_` inside identifiers.
         let mut k = 0usize;
         while k < name_bytes.len() {
             if k + 1 < name_bytes.len() && name_bytes[k] == b'_' && name_bytes[k + 1] == b'_' {
@@ -1258,8 +1222,6 @@ mod crash_signal_handler {
         }
     }
 
-    /// Writes a human-readable diagnostic hint based on signal, `fault_addr`,
-    /// `sp`, and optional faulting instruction word into `buf` (zero allocation).
     pub(super) fn push_crash_hint(
         buf: &mut [u8],
         pos: &mut usize,
@@ -1468,14 +1430,10 @@ mod crash_signal_handler {
             push_bytes(&mut suffix, &mut suffix_len, b" + 0x");
             push_hex_compact(&mut suffix, &mut suffix_len, offset);
 
-            // Reserve space for ` + 0x<offset>` and the terminating `\n` so
-            // arbitrarily long function names truncate cleanly instead of
-            // dropping the offset or merging the next frame onto this line.
             if pos + 2 + suffix_len < line.len() {
                 push_bytes(line, &mut pos, b"  ");
                 let max_name = line.len().saturating_sub(pos + suffix_len + 1);
                 let mut name_len = name_bytes.len().min(max_name);
-                // Avoid splitting a multi-byte UTF-8 code point.
                 while name_len > 0
                     && name_len < name_bytes.len()
                     && (name_bytes[name_len] & 0xC0) == 0x80
@@ -1548,8 +1506,6 @@ mod crash_signal_handler {
                 CRASH_OWNER_SIG.store(sig, Ordering::Relaxed);
             }
             Err(owner) if owner == me => {
-                // Recursive fault on the crashing thread itself: bail out immediately,
-                // preserving the original fatal signal identity if already recorded.
                 let orig_sig = CRASH_OWNER_SIG.load(Ordering::Relaxed);
                 let exit_sig = if orig_sig > 0 { orig_sig } else { sig };
                 unsafe { libc::_exit(128 + exit_sig) };
@@ -1587,8 +1543,6 @@ mod crash_signal_handler {
         #[cfg(not(target_arch = "aarch64"))]
         let trap_insn: Option<u32> = None;
 
-        // 1. Flush header + registers + diagnostic hint FIRST so raw crash details
-        //    always reach stderr even if subsequent symbolication/unwinding faults.
         let mut buf = [0u8; 512];
         let mut pos = 0usize;
 
@@ -1697,8 +1651,6 @@ mod crash_signal_handler {
         }
     }
 
-    /// Cached `dladdr` + BAML demangler used by `bex2_abi::OSWorker::build_error_context`
-    /// to populate live `baml.errors.StackTrace` frames on exceptions & panics.
     fn resolve_pc_cached(pc: usize) -> Option<String> {
         static CACHE: OnceLock<RwLock<HashMap<usize, Option<String>>>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
@@ -1746,14 +1698,10 @@ mod crash_signal_handler {
         });
     }
 
-    /// Installs BAML's fatal signal handlers and alt-stack (invoked only from
-    /// the standalone `baml_rt_main` process entrypoint and unit tests).
     pub(super) fn install_signal_handlers_once() {
         static INSTALLED: Once = Once::new();
         register_symbol_resolver_once();
         INSTALLED.call_once(|| unsafe {
-            // Match Rust's `std::rt` startup: ignore SIGPIPE so writes to a
-            // closed pipe or socket return EPIPE instead of killing the process.
             let _ = libc::signal(libc::SIGPIPE, libc::SIG_IGN);
             let alt = libc::stack_t {
                 ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
@@ -1841,7 +1789,6 @@ mod crash_handler_tests {
     fn trigger_unreachable_sigill() -> ! {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            // Exact opcode emitted by Cranelift's AArch64 backend for IR traps.
             std::arch::asm!("udf #0xc11f", options(noreturn));
         }
         #[cfg(target_arch = "x86_64")]
@@ -1954,7 +1901,6 @@ struct MainCliPayload {
 // SAFETY: Program metadata tables emitted by Cranelift are immutable `'static` globals.
 unsafe impl Send for MainCliPayload {}
 
-/// C-ABI entrypoint invoked by linked packed executables (`main` -> `baml_rt_main`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_main(
     argc: c_int,

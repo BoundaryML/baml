@@ -1,6 +1,3 @@
-//! What a module records cannot be observed from BAML. Nothing here runs
-//! what is recorded: that needs something to place an image.
-
 use bex2_abi::{ImageFixup, ImageTarget};
 use bex2_heap_types::{ImageExtents, ImageSection, ImageTextId, ImageTypeId, TypeDesc};
 use cranelift_codegen::{
@@ -11,7 +8,6 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use super::*;
 
-/// A runtime function: `baml_rt_fmod(f64, f64) -> f64`.
 const IMPORTED: &str = "baml_rt_fmod";
 
 fn imported_symbol() -> RuntimeSymbol {
@@ -47,7 +43,6 @@ fn returns_i64(module: &ScionModule) -> ir::Signature {
     signature
 }
 
-/// Defines `function` with a body that `build` writes into one block.
 #[expect(
     clippy::result_large_err,
     reason = "defining something fails with Cranelift's own error"
@@ -94,9 +89,6 @@ struct Unit {
     counter: DataId,
 }
 
-/// A module whose `entry` calls a function of the unit, calls a runtime
-/// function, reads a writable data object and a constant of the unit, and
-/// returns the sum.
 fn unit() -> Unit {
     let mut module = host_module();
     let signature = returns_i64(&module);
@@ -169,9 +161,6 @@ fn only_an_imported_address_is_left_for_the_graft() {
     let image = &finished.scion.image.contents;
 
     assert!(finished.function_address(entry).is_some());
-    // The call inside the unit and both data references were encoded as
-    // distances. The one thing grafting writes is the imported function's
-    // address, in a literal in the code.
     assert!(matches!(
         image.fixups[..],
         [ImageFixup {
@@ -204,12 +193,10 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
     let entry_symbol = module.function_symbol(entry).unwrap();
     let counter_symbol = module.data_symbol(counter).unwrap();
     let http = module.dependency(0, "http");
-    // Asked for twice, it is one edge.
     assert_eq!(module.dependency(0, "http"), http);
 
     let arena = module.arena();
     let name = arena.text("pkg");
-    // Two declarations that each hold the other's address.
     let package = arena.data.reserve();
     let class = arena.data.reserve();
     let ty = arena.type_desc(TypeDesc::Class {
@@ -250,7 +237,6 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
     let image = &finished.scion.image.contents;
     let entry_at = finished.function_address(entry).unwrap();
 
-    // They follow the unit's own data, in the order they were named.
     assert_eq!(finished.data_address(counter), Some(in_data(0)));
     assert_eq!(finished.address(package), Ok(in_data(8)));
     assert_eq!(finished.address(class), Ok(in_data(56)));
@@ -266,7 +252,6 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
         at: in_data(at),
         value,
     };
-    // The first is the imported function's address, in the code.
     assert_eq!(
         image.fixups[1..],
         [
@@ -295,7 +280,6 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
             type_args: Vec::new(),
         }]
     );
-    // Offsets 0 to 2.
     assert_eq!(image.own_tags, 3);
     assert_eq!(
         finished.scion.image.dependencies,
@@ -324,7 +308,6 @@ fn places_follow_the_order_of_declaration_and_zeros_end_the_data() {
         .declare_data("counter", Linkage::Local, true, false)
         .unwrap();
 
-    // Defined in the other order.
     define_i64(&mut module, counter, 7);
     let mut description = DataDescription::new();
     description.define_zeroinit(24);
@@ -360,7 +343,6 @@ fn data_goes_where_it_was_first_declared_whatever_is_declared_after() {
     let constant = module
         .declare_data("constant", Linkage::Export, false, false)
         .unwrap();
-    // Refused, but Cranelift has already recorded it as writable.
     assert!(
         module
             .declare_data("constant", Linkage::Export, true, false)
@@ -395,11 +377,8 @@ fn a_fixup_that_does_not_fit_its_definition_is_an_error() {
     };
     let tag = FixupValue::OwnTag { offset: 0 };
     assert!(!fixups_refused(16, vec![(8, FixupValue::Arena), (0, tag)]));
-    // Past the end.
     assert!(fixups_refused(16, vec![(12, FixupValue::Arena)]));
-    // Over each other.
     assert!(fixups_refused(16, vec![(0, FixupValue::Arena), (4, tag)]));
-    // A type is wider than an address.
     assert!(fixups_refused(
         16,
         vec![(8, FixupValue::Realized(ImageTypeId(0)))]

@@ -1,5 +1,3 @@
-//! Unit and stress tests for `OsThread`, `Pinned<T>`, `LoopContext`, and `LoopComplete`.
-
 #![allow(unsafe_code, clippy::items_after_statements)]
 
 extern crate bex2_runtime;
@@ -43,7 +41,6 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-/// Simple `!Send + !Sync` payload recording its construction, access, and drop `ThreadId`s.
 struct TrackedNonSend {
     inner: Rc<Cell<usize>>,
     expected_tid: ThreadId,
@@ -60,8 +57,6 @@ impl Drop for TrackedNonSend {
     }
 }
 
-/// 1. `Pinned<Rc<Cell<usize>>>` (`!Send`) constructed, mutated from 16 concurrent threads,
-///    and dropped on another thread — `ThreadId` MUST match across init/with/drop.
 #[test]
 fn pinned_non_send_strict_thread_id_across_16_threads_and_drop() {
     let os_thread = OsThread::builder()
@@ -115,7 +110,6 @@ fn pinned_non_send_strict_thread_id_across_16_threads_and_drop() {
     let final_val = pinned.with(|s| s.inner.get()).unwrap();
     assert_eq!(final_val, 16 * 50);
 
-    // Drop `Pinned<T>` on a completely separate thread and ensure `Drop` still runs on `owner_tid`.
     let pinned_for_drop = pinned;
     thread::spawn(move || {
         drop(pinned_for_drop);
@@ -123,14 +117,11 @@ fn pinned_non_send_strict_thread_id_across_16_threads_and_drop() {
     .join()
     .unwrap();
 
-    // Flush the mailbox to guarantee the asynchronous non-blocking `Destroy` job has executed.
     os_thread.run(|| {}).unwrap();
     assert_eq!(drop_count.load(Ordering::SeqCst), 1);
     assert!(drop_tid_ok.load(Ordering::SeqCst));
 }
 
-/// 2. Panic isolation & per-slot poisoning: panicking inside `slot_a` poisons ONLY `slot_a`
-///    and leaves `slot_b` and `os_thread` completely healthy.
 #[test]
 fn panic_isolation_and_per_slot_poisoning() {
     block_on(async {
@@ -147,14 +138,12 @@ fn panic_isolation_and_per_slot_poisoning() {
             .unwrap_err();
         assert_eq!(err, ThreadError::Panicked("boom".to_owned()));
 
-        // Subsequent calls on `slot_a` MUST return `Err(ThreadError::Poisoned)`.
         assert_eq!(
             slot_a.with_async(|v| v.get()).await,
             Err(ThreadError::Poisoned)
         );
         assert_eq!(slot_a.with(|v| v.get()), Err(ThreadError::Poisoned));
 
-        // `slot_b` and raw `run_async` on the SAME `OsThread` MUST remain completely healthy.
         let b_val = slot_b
             .with_async(|v| {
                 v.set(v.get() + 5);
@@ -169,8 +158,6 @@ fn panic_isolation_and_per_slot_poisoning() {
     });
 }
 
-/// 3. Inline zero-hop fast path when `is_current()`, cross-slot nested `with`, and
-///    `ReentrantBorrow` on same-slot synchronous re-entry.
 #[test]
 fn inline_fast_path_and_reentrant_borrow() {
     let t = OsThread::spawn("inline-reentrant");
@@ -184,11 +171,9 @@ fn inline_fast_path_and_reentrant_borrow() {
     let res = t
         .run(move || {
             assert!(t_clone.is_current());
-            // Nested `run` when `is_current()` executes inline (zero deadlock!).
             let inner = t_clone.run(|| 42).unwrap();
             assert_eq!(inner, 42);
 
-            // Accessing `slot_b` inside `slot_a.with` succeeds cleanly!
             let b_clone_inner = Arc::clone(&b_clone);
             let a_reentrant = Arc::clone(&a_clone);
             a_clone
@@ -200,7 +185,6 @@ fn inline_fast_path_and_reentrant_borrow() {
                             b.get()
                         })
                         .unwrap();
-                    // Re-entrantly borrowing `slot_a` itself returns `ReentrantBorrow`!
                     let re_err = a_reentrant.with(|_| 0usize).unwrap_err();
                     assert_eq!(re_err, ThreadError::ReentrantBorrow);
                     (a.get(), b_val)
@@ -210,12 +194,9 @@ fn inline_fast_path_and_reentrant_borrow() {
         .unwrap();
 
     assert_eq!(res, (2, 107));
-    // `slot_a` is NOT poisoned after a clean `ReentrantBorrow` error.
     assert_eq!(slot_a.with(|a| a.get()), Ok(2));
 }
 
-/// 4. Cancellation safety: queue 100 jobs where job #1 blocks while jobs #2..#100 are
-///    cancelled before job #1 finishes -> jobs #2..#100 are skipped cleanly (`is_closed()`).
 #[test]
 fn cancelled_jobs_are_skipped_before_execution() {
     let t = OsThread::spawn("cancel-skip");
@@ -242,7 +223,6 @@ fn cancelled_jobs_are_skipped_before_execution() {
         .unwrap();
     });
 
-    // Wait until job #1 is actively running on `t` so jobs #2..#100 stay queued.
     {
         let (m, cv) = &*job1_started;
         let mut g = m.lock().unwrap();
@@ -251,7 +231,6 @@ fn cancelled_jobs_are_skipped_before_execution() {
         }
     }
 
-    // Queue jobs #2..#100 by polling each future once, then immediately drop all 99 futures!
     let mut futs = Vec::new();
     for _ in 0..99 {
         let ex = Arc::clone(&executed);
@@ -264,10 +243,8 @@ fn cancelled_jobs_are_skipped_before_execution() {
         assert!(poll.is_pending());
         futs.push(fut);
     }
-    // Cancel all 99 queued futures BEFORE releasing job #1!
     drop(futs);
 
-    // Release job #1 and wait for a sentinel job #101 to drain the mailbox.
     {
         let (m, cv) = &*job1_release;
         *m.lock().unwrap() = true;
@@ -283,8 +260,6 @@ fn cancelled_jobs_are_skipped_before_execution() {
     );
 }
 
-/// 5. `enter_loop_async`: pumps jobs while loop is active, rejects concurrent `enter_loop_async`
-///    with `AlreadyInLoop`, and allows a second `enter_loop_async` after the first finishes.
 #[test]
 fn enter_loop_async_pumps_rejects_concurrent_and_reenters_cleanly() {
     let t = OsThread::spawn("loop-test");
@@ -333,7 +308,6 @@ fn enter_loop_async_pumps_rejects_concurrent_and_reenters_cleanly() {
             }))
         });
 
-        // Wait until the loop is running on `t`.
         {
             let (m, cv) = &*entered;
             let mut g = m.lock().unwrap();
@@ -342,15 +316,12 @@ fn enter_loop_async_pumps_rejects_concurrent_and_reenters_cleanly() {
             }
         }
 
-        // Concurrent `enter_loop_async` MUST fail with `AlreadyInLoop`.
         let dup = block_on(t.enter_loop_async(|_| Ok::<_, ()>((|| {}, || {}))));
         assert_eq!(dup, Err(MainThreadError::AlreadyInLoop));
 
-        // Background `run_async` MUST execute on `loop_tid` while the loop is active!
         let observed_tid = block_on(t.run_async(|| thread::current().id())).unwrap();
         assert_eq!(observed_tid, loop_tid);
 
-        // Stop the loop cleanly.
         {
             let (m, cv) = &*stop_flag;
             m.lock().unwrap().1 = true;
@@ -360,21 +331,15 @@ fn enter_loop_async_pumps_rejects_concurrent_and_reenters_cleanly() {
         assert_eq!(res, Ok(Ok(())));
     };
 
-    // First loop succeeds.
     run_one_loop(t.clone());
-    // Second loop after first exits also succeeds cleanly!
     run_one_loop(t.clone());
 
-    // Setup returning `Err(e)` propagates `Ok(Err(e))` and leaves `in_loop == false`.
     let err_res = block_on(t.enter_loop_async(|_| Err::<(fn(), fn()), _>("setup-failed")));
     assert_eq!(err_res, Ok(Err("setup-failed")));
 
-    // Subsequent loop after setup failure still succeeds!
     run_one_loop(t);
 }
 
-/// 6. Embedded/bridge host behavior: without `baml_rt_main`, `OsThread::main()` returns
-///    `Err(MainThreadError::Unavailable)`, while `OsThread::spawn` + `Pinned<T>` succeed.
 #[test]
 fn embedded_host_main_unavailable_but_spawn_and_pin_work() {
     assert_eq!(OsThread::main(), Err(MainThreadError::Unavailable));
@@ -384,9 +349,6 @@ fn embedded_host_main_unavailable_but_spawn_and_pin_work() {
     assert_eq!(p.with(|c| c.get()), Ok(7));
 }
 
-/// 7. Compile-time trait-bound check: `OsThread` and `Pinned<!Send>` are `Send + Sync + 'static`.
-///    (Negative `!Send` checks for `Ref<'_, Str>` live as `compile_fail` doctests on
-///    `OsThread::run` and `Pinned::with`.)
 #[test]
 fn os_thread_and_pinned_are_send_sync_static() {
     fn assert_send_sync_static<T: Send + Sync + 'static>() {}
@@ -394,21 +356,12 @@ fn os_thread_and_pinned_are_send_sync_static() {
     assert_send_sync_static::<Pinned<Rc<Cell<usize>>>>();
 }
 
-/// 8. Audit regressions:
-///    - Panicking `wake` / `Drop` inside `extern "C"` trampolines does not abort the process.
-///    - `LoopComplete::finish()` called inside `setup` or after failed `setup` does not
-///      deadlock the mailbox or hijack a subsequent loop.
-///    - `run_loop` panic returns `Err(MainThreadError::ShutDown)` and leaves the thread healthy.
-///    - Interior NUL byte in thread name returns `Err(InvalidInput)` instead of panicking.
-///    - Dropping `Pinned<T>` while borrowed (nested `drain()`) destroys `T` on release (zero leak).
 #[test]
 fn audit_soundness_regressions() {
-    // 1. Interior NUL in thread name returns null across C-ABI (catchable Rust panic, no process abort).
     assert!(std::panic::catch_unwind(|| OsThread::builder().name("bad\0name").spawn()).is_err());
 
     let t = OsThread::spawn("audit-regression");
 
-    // 2. Panicking `Drop` in a cancelled queued closure does not unwind across `extern "C"`.
     struct PanicOnDrop;
     impl Drop for PanicOnDrop {
         fn drop(&mut self) {
@@ -430,7 +383,6 @@ fn audit_soundness_regressions() {
             .unwrap();
         }
     });
-    // Give blocker a moment to occupy the thread, then queue + drop a future capturing `PanicOnDrop`.
     thread::sleep(std::time::Duration::from_millis(10));
     {
         let payload = PanicOnDrop;
@@ -447,11 +399,8 @@ fn audit_soundness_regressions() {
         cv.notify_one();
     }
     blocker.join().unwrap();
-    // Thread must still be alive and responsive!
     assert_eq!(t.run(|| 42usize), Ok(42));
 
-    // 3. Calling `ctx.complete_handle().finish()` inside `setup` MUST NOT deadlock the mailbox,
-    //    and a panicking `wake` closure MUST NOT abort the process.
     let res = block_on(t.enter_loop_async(|ctx| {
         ctx.complete_handle().finish();
         let wake = || panic!("wake panic must not abort");
@@ -460,14 +409,11 @@ fn audit_soundness_regressions() {
     assert_eq!(res, Ok(Ok(())));
     assert_eq!(t.run(|| 99usize), Ok(99));
 
-    // 4. `run_loop` panic returns `Err(MainThreadError::ShutDown)` and leaves thread reusable.
     let panic_res =
         block_on(t.enter_loop_async(|_| Ok::<_, ()>((|| {}, || panic!("run_loop boom")))));
     assert_eq!(panic_res, Err(MainThreadError::ShutDown));
     assert_eq!(t.run(|| 100usize), Ok(100));
 
-    // 5. Dropping `Pinned<T>` while currently borrowed during a nested `drain()` destroys `T`
-    //    immediately when the outer `with` finishes (no leak, exact owning ThreadId).
     let owner_tid = t.run(|| thread::current().id()).unwrap();
     let drop_tid = Arc::new(Mutex::new(None::<ThreadId>));
     let drop_tid_bg = Arc::clone(&drop_tid);
@@ -493,8 +439,6 @@ fn audit_soundness_regressions() {
     let drop_tid_check = Arc::clone(&drop_tid);
     let t_drain = t.clone();
     {
-        // Poll `with_async` once to post the closure onto `t`, wait until `t` enters the
-        // closure (`borrowed == true`), then drop `fut` and `p` (posting `Destroy(slot_id)`).
         let fut = p.with_async(move |_| {
             {
                 let (m, cv) = &*entered_bg;
@@ -508,9 +452,6 @@ fn audit_soundness_regressions() {
                     g = cv.wait(g).unwrap();
                 }
             }
-            // Trigger nested drain on `t` while `p` is borrowed; `Destroy(slot_id)` runs
-            // here and must set `destroy_on_release = true` without dropping prematurely.
-            // Use `t_drain.run` (inline fast-path) plus check `drop_tid` is still `None`.
             let _ = t_drain;
             assert!(drop_tid_check.lock().unwrap().is_none());
         });
@@ -518,7 +459,6 @@ fn audit_soundness_regressions() {
         let waker = std::task::Waker::noop();
         let mut cx = Context::from_waker(waker);
         let _ = fut.as_mut().poll(&mut cx);
-        // Wait for `t` to enter the closure (`borrowed == true`).
         {
             let (m, cv) = &*entered;
             let mut g = m.lock().unwrap();
@@ -526,10 +466,8 @@ fn audit_soundness_regressions() {
                 g = cv.wait(g).unwrap();
             }
         }
-        // Drop the future (ending borrow of `p`) and drop `p` (enqueues `Destroy(slot_id)`).
         drop(fut);
         drop(p);
-        // Enqueue a sentinel after `Destroy` so we can wait until both `with` and `Destroy` finish.
         let sentinel = t.run_async(move || {
             let (m, cv) = &*finished_with_bg;
             *m.lock().unwrap() = true;

@@ -1,5 +1,3 @@
-//! The functions each function calls, and the call graph built from them.
-
 use std::collections::{HashMap, HashSet};
 
 use baml_base::{Name, SourceRoot};
@@ -15,10 +13,8 @@ use baml_compiler2_hir_ty::{
     infer::{InferenceResult, MemberResolution, MethodCallee, infer_body},
 };
 
-/// Every function one function calls, wherever declared.
 pub(crate) type Callees<'db> = HashSet<FunctionRef<'db>>;
 
-/// The calls in an ordinary function's body, lambdas included.
 pub(crate) fn body_callees<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -87,7 +83,6 @@ fn implementations<'db>(
         .collect()
 }
 
-/// Call-graph facts for one function.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Links {
     pub fan_in: u32,

@@ -42,7 +42,6 @@ fn next_id() -> NonZeroU64 {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ClockDomainId(NonZeroU64);
 
-/// Process-local identity of one immutable origin/mapping, scoped to a run.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ClockEpochId(NonZeroU64);
@@ -58,7 +57,6 @@ impl ClockEpochId {
     }
 }
 
-/// OS monotonic nanoseconds, never UTC or raw counter ticks.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct MonotonicNanos(u64);
@@ -68,7 +66,6 @@ impl MonotonicNanos {
     }
 }
 
-/// Wall-clock nanoseconds since Unix epoch. Not used in duration arithmetic.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnixNanos(i128);
@@ -78,7 +75,6 @@ impl UnixNanos {
     }
 }
 
-/// Estimated relative scale uncertainty, in parts per billion.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RateErrorPpb(u64);
@@ -96,7 +92,6 @@ pub struct Timestamp {
     ticks: ClockInstant,
 }
 
-/// A duration threshold resolved once, outside invocation instrumentation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ClockThreshold {
     domain: ClockDomainId,
@@ -118,7 +113,6 @@ pub enum FallbackReason {
     Discontinuity,
 }
 
-/// Separate wall-clock anchor with its own bracketing uncertainty.
 #[derive(Clone, Copy, Debug)]
 pub struct UtcAnchor {
     pub ticks: ClockInstant,
@@ -126,7 +120,6 @@ pub struct UtcAnchor {
     pub uncertainty: Duration,
 }
 
-/// Immutable mapping attached to a run, not repeated in every frame/record.
 #[derive(Clone, Debug)]
 pub struct EpochMetadata {
     pub epoch: ClockEpochId,
@@ -274,7 +267,6 @@ impl ClockEpoch {
         }
     }
 
-    /// Checked cold-path interpretation, including backward-delta clamping.
     pub fn duration(&self, start: Timestamp, end: Timestamp) -> Result<Duration, TimingError> {
         if start.epoch != self.metadata.epoch || end.epoch != self.metadata.epoch {
             return Err(TimingError::WrongEpoch);
@@ -307,7 +299,6 @@ impl ClockEpoch {
         }
     }
 
-    /// Thread lifecycle bookkeeping, outside function instrumentation.
     pub fn attach_thread(&self) {
         self.active_threads.fetch_add(1, Ordering::Relaxed);
     }
@@ -360,7 +351,6 @@ impl ClockEpoch {
         let Ok(_guard) = self.validation.try_lock() else {
             return self.status();
         };
-        // A settled run's status was final when `settled_status` read it.
         if self.is_settled() {
             return self.status();
         }

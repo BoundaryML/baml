@@ -70,7 +70,8 @@ pub(crate) fn receiver_class<'db>(
 
 // ── Declarations, wherever they live ────────────────────────────────────────
 
-fn method_named<'db>(
+/// The method named `name` among `methods`, those of one source declaration.
+pub(crate) fn method_named<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     methods: &[FunctionLoc<'db>],
     name: &Name,
@@ -997,21 +998,17 @@ fn instantiate_per_arm(
                 instantiation,
                 &arm_instantiation,
             );
-            reduce_closed_projections(facts, &instantiated, crate::infer::PROJECTION_FINALIZE_FUEL)
+            reduce_closed_projections(facts, &instantiated)
         })
         .collect()
 }
 
-/// The one type every arm gives, when they all give the same one: identical
-/// spellings, or closed types the oracle proves equivalent.
 fn agreed(facts: &Facts<'_>, per_arm: &[Ty]) -> Option<Ty> {
     let (first, rest) = per_arm.split_first()?;
     rest.iter()
         .all(|other| other == first || eq_admitted(other, first, facts))
         .then(|| first.clone())
 }
-
-// ── Enumeration: the completion counterpart of the lookups above ────────────
 
 /// One member a receiver or a type exposes.
 ///
@@ -1020,8 +1017,6 @@ fn agreed(facts: &Facts<'_>, per_arm: &[Ty]) -> Option<Ty> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberCandidate<'db> {
     pub name: Name,
-    /// Declared without a `self` receiver, so it is reached through the TYPE
-    /// (`int.parse("3")`), never through a value. Fields are never static.
     pub is_static: bool,
     pub source: MemberSource,
     /// Where the member is declared.
@@ -1031,23 +1026,21 @@ pub struct MemberCandidate<'db> {
 /// The declaration an enumerated member came from, wherever it lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberDecl<'db> {
-    /// A method: class-inherent, or an interface's required/default method.
     Method(FunctionRef<'db>),
-    /// A field of a class, by index into its declared field list.
-    ClassField { class: ClassRef<'db>, index: usize },
-    /// A field of an interface, by index into its declared field list.
+    ClassField {
+        class: ClassRef<'db>,
+        index: usize,
+    },
     InterfaceField {
         interface: InterfaceRef<'db>,
         index: usize,
     },
-    /// An enum variant, by index into its declared variant list.
     EnumVariant {
         enum_loc: EnumRef<'db>,
         index: usize,
     },
 }
 
-/// The tier an enumerated member came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MemberSource {
     /// The receiver's own class declares it.

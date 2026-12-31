@@ -1,5 +1,3 @@
-//! Native implementations of `reflect.Type.*` (`baml_std/reflect/type.baml`).
-
 use std::collections::{HashMap, HashSet};
 
 use baml_type::{
@@ -30,7 +28,6 @@ unsafe fn arg_at(argv: *const Value, idx: usize) -> Value {
     }
 }
 
-/// `reflect.Type.of_value(value: unknown) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_9_of_uvalue")]
 pub unsafe extern "C" fn reflect_type_of_value(
     worker: *mut OSWorker,
@@ -45,7 +42,6 @@ pub unsafe extern "C" fn reflect_type_of_value(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Type.array(self) -> reflect.Array throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_5_array")]
 pub unsafe extern "C" fn reflect_type_array(
     worker: *mut OSWorker,
@@ -64,7 +60,6 @@ pub unsafe extern "C" fn reflect_type_array(
     unsafe { write_out(out, view) };
 }
 
-/// `reflect.Type.optional(self) -> reflect.Union throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_8_optional")]
 pub unsafe extern "C" fn reflect_type_optional(
     worker: *mut OSWorker,
@@ -79,7 +74,6 @@ pub unsafe extern "C" fn reflect_type_optional(
     unsafe { write_out(out, view) };
 }
 
-/// `reflect.Type.kind(self) -> reflect.TypeKind throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_4_kind")]
 pub unsafe extern "C" fn reflect_type_kind(
     worker: *mut OSWorker,
@@ -98,7 +92,6 @@ pub unsafe extern "C" fn reflect_type_kind(
     unsafe { write_out(out, view) };
 }
 
-/// `reflect.Type._to_string_impl(self) -> string throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uto_ustring_uimpl")]
 pub unsafe extern "C" fn reflect_type_to_string_impl(
     worker: *mut OSWorker,
@@ -113,7 +106,6 @@ pub unsafe extern "C" fn reflect_type_to_string_impl(
     unsafe { write_out(out, s) };
 }
 
-/// `reflect.Type._implements(self, other: reflect.Type) -> bool throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_12__uimplements")]
 pub unsafe extern "C" fn reflect_type_implements(
     worker: *mut OSWorker,
@@ -136,7 +128,6 @@ pub unsafe extern "C" fn reflect_type_implements(
     }
 }
 
-/// `reflect.Type._associated_type(self, iface: reflect.Type, name: string) -> reflect.Type? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uassociated_utype")]
 pub unsafe extern "C" fn reflect_type_associated_type(
     worker: *mut OSWorker,
@@ -166,7 +157,6 @@ pub unsafe extern "C" fn reflect_type_associated_type(
     unsafe { write_out(out, result) };
 }
 
-/// `reflect.Type.to_baml(self) -> string throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_8_to_ubaml")]
 pub unsafe extern "C" fn reflect_type_to_baml(
     worker: *mut OSWorker,
@@ -192,7 +182,6 @@ pub unsafe extern "C" fn reflect_type_to_baml(
     }
 }
 
-/// `reflect.Type._validate_renderable(self) -> void throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_22__uvalidate_urenderable")]
 pub unsafe extern "C" fn reflect_type_validate_renderable(
     worker: *mut OSWorker,
@@ -217,10 +206,6 @@ pub unsafe extern "C" fn reflect_type_validate_renderable(
     }
     unsafe { write_out(out, Value::NULL) };
 }
-
-// ============================================================================
-// Render validation (`JsonInhabitance` + `TyTemplateOrigins`) & `to_baml`
-// ============================================================================
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RealizedClassKey {

@@ -1,11 +1,3 @@
-//! `baml cloud`: the Boundary Cloud resources a saved login manages (BEP-086).
-//!
-//! Resources are `<noun> <verb>`. `--org`, `--project` and `--env` pick what a
-//! command acts on, by name or ID; their defaults come from `BOUNDARY_PROJECT`
-//! and `[boundary].project` in `baml.toml`. Names become IDs through the
-//! login's session, which lists every organization, project and environment
-//! the user can reach.
-
 use std::{
     cell::OnceCell,
     io::{self, Write},
@@ -48,10 +40,6 @@ pub(crate) struct CloudScope {
 }
 
 impl CloudScope {
-    /// `--project` as `org_handle/project_name` when `--org` supplies the
-    /// organization, for the routes that take the pair as one string. Without
-    /// a session, `--org` and the project's organization must be spelled the
-    /// same.
     pub(crate) fn qualified_project(&self) -> Result<Option<String>> {
         let (Some(org), Some(project)) = (&self.org, &self.project) else {
             return Ok(self.project.clone());
@@ -63,7 +51,6 @@ impl CloudScope {
         }
     }
 
-    /// This scope with `org` in place of `--org`, when a command names one.
     pub(crate) fn with_org(&self, org: Option<&str>) -> Self {
         Self {
             org: org.map(str::to_owned).or_else(|| self.org.clone()),
@@ -71,7 +58,6 @@ impl CloudScope {
         }
     }
 
-    /// This scope with `project` in place of `--project`, when a command names one.
     pub(crate) fn with_project(&self, project: Option<&str>) -> Self {
         Self {
             project: project.map(str::to_owned).or_else(|| self.project.clone()),
@@ -79,7 +65,6 @@ impl CloudScope {
         }
     }
 
-    /// This scope with `env` in place of `--env`, when a command names one.
     pub(crate) fn with_env(&self, env: Option<&str>) -> Self {
         Self {
             env: env.map(str::to_owned).or_else(|| self.env.clone()),
@@ -87,10 +72,6 @@ impl CloudScope {
         }
     }
 
-    /// Whether `default` (`org_handle/project_name`) is the project under
-    /// these flags: `--project` is absent, and `--org` is absent or names the
-    /// default's organization. Without a session, `--org` and the default's
-    /// organization must be spelled the same.
     pub(crate) fn default_applies(&self, default: &str) -> bool {
         self.project.is_none()
             && self
@@ -99,8 +80,6 @@ impl CloudScope {
                 .is_none_or(|org| ProjectName::parse(default).org.as_deref() == Some(org))
     }
 
-    /// The project a query runs against, as one string: `--project`, else
-    /// `default` when it applies. `--org` alone does not pick a project.
     pub(crate) fn query_project(&self, default: Option<String>) -> Result<Option<String>> {
         if let Some(project) = self.qualified_project()? {
             return Ok(Some(project));
@@ -124,17 +103,13 @@ impl CloudScope {
     }
 }
 
-/// What the flags and the default project name, before the session resolves
-/// handles and IDs.
 #[derive(Debug, PartialEq, Eq)]
 struct Selection {
     org: Option<String>,
     project: Option<ProjectName>,
-    /// From `BOUNDARY_PROJECT` or `[boundary].project`.
     default: Option<ProjectName>,
 }
 
-/// A project as `project_name` or `org_handle/project_name`.
 #[derive(Debug, PartialEq, Eq)]
 struct ProjectName {
     org: Option<String>,
@@ -156,8 +131,6 @@ impl ProjectName {
     }
 }
 
-/// The organization `selection` picks and the project it names there, if any.
-/// Organizations compare by ID, so a handle and an ID for one organization agree.
 fn resolve<'s>(
     session: &'s Session,
     selection: &'s Selection,
@@ -190,7 +163,6 @@ fn resolve<'s>(
     let default_project = default.map(|default| default.name.as_str());
     match flag {
         None => Ok((select_organization(session, default_org)?, default_project)),
-        // The default project belongs to the default organization only.
         Some(flag) => {
             let same = default_org
                 .and_then(|org| select_organization(session, Some(org)).ok())
@@ -200,8 +172,6 @@ fn resolve<'s>(
     }
 }
 
-/// A logged-in connection to the control plane and what the command's scope
-/// selects there.
 pub(crate) struct Cloud<'a> {
     pub client: bcs_api::CloudClient,
     api: bcs_api::Endpoint,
@@ -232,15 +202,12 @@ impl<'a> Cloud<'a> {
         })
     }
 
-    /// The Studio that links point at, if the API endpoint has one.
     pub(crate) fn studio(&self) -> Result<Option<Studio>> {
         Ok(bcs_api::studio_endpoint(&self.api)?.map(Studio))
     }
 
-    /// Everything the login can reach. Fetched once per command.
     pub(crate) fn session(&self) -> Result<&Session> {
         if self.session.get().is_none() {
-            // A second `set` cannot happen: nothing else holds `self` here.
             let _ = self.session.set(self.client.session()?);
         }
         Ok(self.session.get().expect("the session was just set"))
@@ -255,9 +222,6 @@ impl<'a> Cloud<'a> {
         select_project(organization, project)
     }
 
-    /// Fails unless the project `project_id` is the selected project, or in
-    /// the selected organization when no project is selected. With nothing
-    /// selected by flags or default, any project passes.
     pub(crate) fn require_selected(&self, project_id: &str, what: &str) -> Result<()> {
         let selection = &self.selection;
         if selection.org.is_none() && selection.project.is_none() && selection.default.is_none() {
@@ -284,7 +248,6 @@ impl<'a> Cloud<'a> {
         Ok(())
     }
 
-    /// The environment `--env` names, if it was passed.
     pub(crate) fn environment(&self) -> Result<Option<&Environment>> {
         self.scope
             .env
@@ -293,22 +256,18 @@ impl<'a> Cloud<'a> {
             .transpose()
     }
 
-    /// The environment `--env` names, or the project's only one.
     pub(crate) fn selected_environment(&self) -> Result<&Environment> {
         select_environment(self.project()?, self.scope.env.as_deref())
     }
 
-    /// An environment of the selected project, by name or ID.
     pub(crate) fn environment_named(&self, name: &str) -> Result<&Environment> {
         select_environment(self.project()?, Some(name))
     }
 }
 
-/// Boundary Studio, the web console.
 pub(crate) struct Studio(bcs_api::Endpoint);
 
 impl Studio {
-    /// The Studio page at `segments`, each escaped as one path segment.
     pub(crate) fn link(&self, segments: &[&str]) -> Result<String> {
         let mut url = reqwest::Url::parse(self.0.as_str())?;
         url.path_segments_mut()
@@ -418,7 +377,6 @@ fn names<'n>(names: impl Iterator<Item = &'n str>) -> String {
     }
 }
 
-/// A cloud command: it gets the connection instead of the dispatcher's context.
 pub(crate) trait CloudCommand {
     type Output: Report;
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>>;
@@ -437,7 +395,6 @@ impl<C: CloudCommand> Command for Scoped<'_, C> {
     }
 }
 
-/// Runs one cloud command, wording a Boundary failure for the user.
 pub(crate) fn run<C: CloudCommand>(
     command: &C,
     cx: &CommandContext,
@@ -458,15 +415,12 @@ pub(crate) fn run<C: CloudCommand>(
     })
 }
 
-/// One row of a [`Listing`].
 pub(crate) trait Row: Serialize {
     const COLUMNS: &'static [Column];
-    /// What the rows are, for an empty listing: `organizations`.
     const PLURAL: &'static str;
     fn cells(&self, style: &Style) -> Vec<String>;
 }
 
-/// Resources of one kind: a table as text, Boundary's own JSON otherwise.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Listing<T>(pub Vec<T>);
@@ -481,15 +435,11 @@ impl<T: Row> Report for Listing<T> {
     }
 }
 
-/// A resource a [`Detail`] shows.
 pub(crate) trait Item: Serialize {
-    /// What the resource is called, shown above its fields.
     fn heading(&self) -> String;
     fn fields(&self, style: &Style) -> Vec<(&'static str, String)>;
 }
 
-/// One resource: its name, then its labeled values, as text; Boundary's own
-/// JSON otherwise.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Detail<T>(pub T);
@@ -508,9 +458,6 @@ impl<T: Item> Report for Detail<T> {
     }
 }
 
-/// A resource and its Studio page: the URL follows its fields as text, and is
-/// a `url` key beside Boundary's own JSON. Without a Studio, it is the resource
-/// alone.
 #[derive(Debug, Serialize)]
 pub(crate) struct Linked<T> {
     #[serde(flatten)]
@@ -533,7 +480,6 @@ impl<T: Item> Item for Linked<T> {
     }
 }
 
-/// How Boundary spells an enum value, such as `admin` for a role.
 pub(crate) fn word(value: &impl Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(word)) => word,
@@ -542,12 +488,10 @@ pub(crate) fn word(value: &impl Serialize) -> String {
     }
 }
 
-/// An ID: secondary to the name beside it.
 pub(crate) fn id(style: &Style, id: &str) -> String {
     style.dim(id)
 }
 
-/// A value Boundary may leave out, dim `-` when it does.
 pub(crate) fn optional(style: &Style, value: Option<&str>) -> String {
     value.map_or_else(|| style.dim("-"), str::to_owned)
 }
@@ -560,7 +504,6 @@ pub(crate) fn readiness(style: &Style, readiness: Readiness) -> String {
     }
 }
 
-/// A time in seconds since the Unix epoch, as RFC 3339.
 pub(crate) fn time(unix_seconds: u64) -> String {
     i64::try_from(unix_seconds)
         .ok()
@@ -568,7 +511,6 @@ pub(crate) fn time(unix_seconds: u64) -> String {
         .map_or_else(|| unix_seconds.to_string(), |time| time.to_string())
 }
 
-/// A time in milliseconds since the Unix epoch, as RFC 3339 to the second.
 pub(crate) fn time_ms(unix_ms: i64) -> String {
     jiff::Timestamp::from_millisecond(unix_ms).map_or_else(
         |_| unix_ms.to_string(),
@@ -576,7 +518,6 @@ pub(crate) fn time_ms(unix_ms: i64) -> String {
     )
 }
 
-/// A byte count in decimal units: `1.0 GB`.
 pub(crate) fn bytes(count: u64) -> String {
     const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
     if count < 1000 {
@@ -620,14 +561,12 @@ mod tests {
         for (org, project, default, expected) in [
             (None, None, Some("acme/app"), ("org_1", Some("app"))),
             (Some("acme"), None, Some("acme/app"), ("org_1", Some("app"))),
-            // An ID and a handle for one organization agree.
             (
                 Some("org_1"),
                 None,
                 Some("acme/app"),
                 ("org_1", Some("app")),
             ),
-            // Another organization does not inherit the default's project.
             (Some("delta"), None, Some("acme/app"), ("org_3", None)),
             (None, Some("web"), Some("acme/app"), ("org_1", Some("web"))),
             (

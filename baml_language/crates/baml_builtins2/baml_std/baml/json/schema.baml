@@ -1,14 +1,7 @@
-// Provider-neutral JSON Schema lowering for `baml.json.schema`, written in
-// pure BAML over `reflect`.
-
-/// (internal) The decimal pattern a `bigint` takes in JSON Schema: canonical
-/// base-10 integer string with no leading zeros or `+`.
 function _bigint_pattern() -> string throws never {
     "^-?(0|[1-9][0-9]*)$"
 }
 
-/// (internal) Whether a member marked with `skip` (`@sap.Skip`) appears under
-/// `naming`.
 function _naming_shows(naming: Naming, skip: bool) -> bool throws never {
     match (naming) {
         Naming.Declared => true,
@@ -16,9 +9,6 @@ function _naming_shows(naming: Naming, skip: bool) -> bool throws never {
     }
 }
 
-/// (internal) The JSON key of a field or variant under `naming`.
-/// `@baml.json.Rename` holds under every naming; `@sap.Alias` applies only
-/// under `Naming.Aliased`.
 function _naming_key(naming: Naming, name: string, alias: string?, rename: string?) -> string
     throws never
 {
@@ -31,14 +21,10 @@ function _naming_key(naming: Naming, name: string, alias: string?, rename: strin
     }
 }
 
-/// (internal) Escapes a definition key for a JSON Pointer (`#/$defs/...`)
-/// segment per RFC 6901.
 function _json_pointer_escape(value: string) -> string throws never {
     value.replace_all("~", "~0").replace_all("/", "~1")
 }
 
-/// (internal) Joins non-blank trimmed documentation pieces with `separator`,
-/// or returns `null` when both are absent or blank.
 function _join_docs(first: string?, second: string?, separator: string) -> string? throws never {
     let parts: string[] = [];
     if let a: string = first {
@@ -59,20 +45,14 @@ function _join_docs(first: string?, second: string?, separator: string) -> strin
     parts.join(separator)
 }
 
-/// (internal) Class/field/enum documentation: `@sap.Description` followed by
-/// `///` docstring, joined by `"\n"`.
 function _documentation(description: string?, docstring: string?) -> string? throws never {
     _join_docs(description, docstring, "\n")
 }
 
-/// (internal) Enum variant documentation: `@sap.Description` followed by
-/// `///` docstring, joined by `" "`.
 function _variant_documentation(description: string?, docstring: string?) -> string? throws never {
     _join_docs(description, docstring, " ")
 }
 
-/// (internal) What a model writes in place of `ty` (a class or enum): the
-/// `Shape` associated type of its `sap.FromLlmOutput` implementation, if any.
 function _llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
     match (ty.kind()) {
         let _: reflect.Class => ty.associated_type(
@@ -87,8 +67,6 @@ function _llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
     }
 }
 
-/// (internal) The hint shown for a `sap.FromLlmOutput` type: its
-/// `@sap.Description` only (never its `///` docstring).
 function _llm_shape_hint(ty: reflect.Type) -> string? throws never {
     let desc_tag: sap.Description? = match (ty.kind()) {
         let cls: reflect.Class => cls.tag<sap.Description>(),
@@ -104,12 +82,6 @@ function _llm_shape_hint(ty: reflect.Type) -> string? throws never {
     null
 }
 
-/// (internal) The media kind tag (`"image"`, `"audio"`, `"video"`, `"pdf"`)
-/// for the four built-in concrete media classes, or `null` for all other
-/// classes (including user implementers of `baml.media.Media`).
-///
-/// Caller must pass a concrete `reflect.Class` type (not an unexpanded
-/// `reflect.TypeAlias`).
 function _media_kind(class_ty: reflect.Type) -> string? throws never {
     if (class_ty == root.media.Image.type()) {
         return "image";
@@ -126,8 +98,6 @@ function _media_kind(class_ty: reflect.Type) -> string? throws never {
     null
 }
 
-/// (internal) Whether `cls` is runtime-owned (a `rust class` or a runtime
-/// capability such as `reflect.Package`) and therefore has no JSON form.
 function _is_runtime_owned_class(cls: reflect.Class) -> bool throws never {
     match (cls.class_kind()) {
         reflect.class.Kind.Rust => true,
@@ -135,8 +105,6 @@ function _is_runtime_owned_class(cls: reflect.Class) -> bool throws never {
     }
 }
 
-/// (internal) Whether `ty` is the `null` primitive type (without expanding
-/// type aliases).
 function _is_null_type(ty: reflect.Type) -> bool throws never {
     match (ty.kind()) {
         let prim: reflect.Primitive => match (prim.kind()) {
@@ -147,8 +115,6 @@ function _is_null_type(ty: reflect.Type) -> bool throws never {
     }
 }
 
-/// (internal) Flattens nested `reflect.Union` members into `out` without
-/// expanding `reflect.TypeAlias`.
 function _flatten_union(ty: reflect.Type, out: reflect.Type[]) -> void throws never {
     match (ty.kind()) {
         let u: reflect.Union => {
@@ -175,7 +141,6 @@ function _alias_stack_contains(within: reflect.TypeAlias[], alias: reflect.TypeA
     false
 }
 
-/// (internal) Parsed JSON Schema `propertyNames` constraints for a map's key type.
 class _MapKeyConstraint {
     any_string: bool,
     int_pattern: bool,
@@ -197,8 +162,6 @@ function _unsupported_map_key(root_key: reflect.Type) -> root.errors.Unsupported
     }
 }
 
-/// (internal) Validates a map's key type for JSON Schema and collects
-/// `propertyNames` constraints under `naming`.
 function _map_keys(key: reflect.Type, naming: Naming) -> _MapKeyConstraint
     throws root.errors.Unsupported
 {
@@ -320,9 +283,6 @@ function _map_keys_walk(
     }
 }
 
-/// (internal) Whether `null` is a value of `ty` (matching
-/// `baml_type::accepts_null`), so a class field of type `ty` may be absent
-/// from JSON and omitted from `required`.
 function _accepts_null(ty: reflect.Type) -> bool throws never {
     let within: reflect.TypeAlias[] = [];
     _accepts_null_within(ty, within)
@@ -355,8 +315,6 @@ function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> 
     }
 }
 
-/// (internal) Whether `ty` has an empty value for a `@sap.Skip` field under
-/// `Naming.Aliased`.
 function _has_empty_value(ty: reflect.Type) -> bool throws never {
     let seen_classes: set<reflect.Type> = set.new();
     let seen_aliases: reflect.TypeAlias[] = [];
@@ -448,23 +406,17 @@ function _has_empty_value_within(
     }
 }
 
-// ─── JSON inhabitance analysis ───────────────────────────────────────────────
-
-/// (internal) What a type's values look like as JSON once values with no JSON
-/// form are set aside.
 enum _SchemaStatus {
     Json,
     NoJson,
     Empty,
 }
 
-/// (internal) One shown field recorded during inhabitance analysis.
 class _SchemaFieldInfo {
     name: string,
     ty: reflect.Type,
 }
 
-/// (internal) Kind of analyzed definition in `_SchemaAnalysis`.
 enum _SchemaDefKind {
     Class,
     RuntimeOwned,
@@ -472,8 +424,6 @@ enum _SchemaDefKind {
     Shaped,
 }
 
-/// (internal) Analyzed definition entry for a class, recursive type alias, or
-/// shaped class/enum.
 class _SchemaDef {
     kind: _SchemaDefKind,
     display_name: string,
@@ -484,8 +434,6 @@ class _SchemaDef {
     status: _SchemaStatus,
 }
 
-/// (internal) Maps a `reflect.TypeAlias` to its definition index using
-/// `same_declaration`.
 class _AliasIndexEntry {
     alias: reflect.TypeAlias,
     def_index: int,
@@ -689,7 +637,6 @@ class _SchemaAnalysis {
     function solve(self) -> void throws never {
         let count = self.defs.length();
 
-        // Phase 1: greatest fixpoint of `inhabited`.
         while (true) {
             let changed = false;
             for (let i = 0; i < count; i += 1) {
@@ -1147,10 +1094,6 @@ class _SchemaAnalysis {
     }
 }
 
-// ─── JSON Schema emission ────────────────────────────────────────────────────
-
-/// (internal) Tracks a `reflect.TypeAlias` definition key and build state in
-/// `_SchemaBuilder` by `same_declaration`.
 class _AliasKeyEntry {
     alias: reflect.TypeAlias,
     key: string,
@@ -1158,9 +1101,6 @@ class _AliasKeyEntry {
     referenced: bool,
 }
 
-/// (internal) Sets `doc` as the schema's `description`. A schema that already
-/// has one (such as an enum documenting its variants, or a shaped type) keeps
-/// its existing description after `doc`, separated by `"\n\n"`.
 function _describe_json(schema: json, doc: string?) -> void throws never {
     let text: string = doc else {
         return;
@@ -1174,9 +1114,6 @@ function _describe_json(schema: json, doc: string?) -> void throws never {
     }
 }
 
-/// (internal) Widens a schema to accept `null`. A plain `type` becomes a type
-/// list `[kind, "null"]` (and an `enum` gains `null`); a `const` or `$ref`
-/// becomes `anyOf`.
 function _with_null(base: json) -> json throws never {
     if let obj: map<string, json> = base {
         if (!obj.has("const")) {
@@ -1200,7 +1137,6 @@ function _with_null(base: json) -> json throws never {
     wrapper
 }
 
-/// (internal) The tagged JSON object schema for a built-in concrete media type.
 function _media_schema(kind: string) -> json throws never {
     let kind_prop: map<string, json> = { "type": "string", "const": kind };
     let source_enum: json[] = ["url", "base64"];
@@ -1221,8 +1157,6 @@ function _media_schema(kind: string) -> json throws never {
     out
 }
 
-/// (internal) Enum documentation: the enum's own documentation, followed by
-/// `- <variant>: <documentation>` lines for documented shown variants.
 function _enum_documentation(enm: reflect.Enum, naming: Naming) -> string? throws never {
     let variant_lines: string[] = [];
     for (let v in enm.values()) {
@@ -1287,7 +1221,6 @@ function _shallow_copy_json_map(src: map<string, json>) -> map<string, json> thr
     out
 }
 
-/// (internal) Builds the provider-neutral JSON Schema document and its `$defs`.
 class _SchemaBuilder {
     naming: Naming,
     analysis: _SchemaAnalysis,
@@ -1716,7 +1649,6 @@ class _SchemaBuilder {
     }
 }
 
-/// (internal) Entry point backing `baml.json.schema`.
 function _build_schema(t: reflect.Type, naming: Naming) -> json throws root.errors.Unsupported {
     let analysis = _SchemaAnalysis.new(naming);
     analysis.discover(t);

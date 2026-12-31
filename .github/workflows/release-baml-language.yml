@@ -2,9 +2,6 @@ name: BAML Language Release
 
 run-name: "${{ inputs.channel }} release${{ inputs.dry_run && ' (dry run)' || '' }}: ${{ inputs.version || 'auto-version' }}"
 
-# Channel-aware replacement for the legacy BAML language release workflow.
-# Packaging verification runs after release completion; the full suite runs in CI.
-
 # Dispatch-only, with exactly one production dispatcher per channel:
 #   - `CI - BAML Language` cuts the CANARY channel after a green push to main
 #     that bumps [release].canary_version in baml_language/release.toml;
@@ -70,7 +67,6 @@ defaults:
     shell: bash
 
 env:
-  # Release validation and documentation generation must not record CI traffic.
   DO_NOT_TRACK: '1'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
   BOUNDARY_API_KEY: local
@@ -269,10 +265,6 @@ jobs:
           name: release-plan
           path: release-plan.json
 
-  # The toolchain build matrix is generated from the repository's
-  # platform contract (`release/platforms.json`) so the target set + per-target
-  # runners live in one machine-readable place. The reusable toolchain-selector
-  # workflow owns its wrapper matrix generation alongside its build.
   build-matrix:
     name: Compute build matrix
     needs: [plan]
@@ -360,7 +352,6 @@ jobs:
           name: baml-vscode-vsix
           path: typescript2/app-vscode-ext/*.vsix
 
-  # Every channel packs and tests the canonical BAML wrapper before publishing.
   build-baml-wrapper:
     name: Pack published BAML wrapper
     needs: [plan, build-toolchain]
@@ -373,8 +364,6 @@ jobs:
       source_sha: ${{ needs.plan.outputs.source_sha }}
       wrapper_version: ${{ needs.plan.outputs.wrapper_version }}
 
-  # Every channel installs the candidate toolchain with the official installer
-  # and builds the Rust extension examples with `--native` before publishing.
   verify-native-toolchain:
     name: Verify native toolchain
     needs: [plan, build-toolchain, build-baml-wrapper]
@@ -1104,7 +1093,7 @@ jobs:
         with:
           name: dry-run-release-files
           path: dry-run
-          include-hidden-files: true # AUR metadata is named .SRCINFO.
+          include-hidden-files: true
       - uses: aws-actions/configure-aws-credentials@v6
         if: ${{ needs.plan.outputs.source_branch == 'main' }}
         with:
@@ -1288,7 +1277,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.source_sha || github.sha }}
           sparse-checkout: |

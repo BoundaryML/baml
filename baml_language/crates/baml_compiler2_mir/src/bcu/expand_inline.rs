@@ -51,17 +51,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{BcuLookup, ModuleInterner, ResolvedFunc, bcu_function_origin, intern::LocalFuncSpec};
 use crate::{DeclRuntimeTy, OptLevel, lower::byte_offset_to_line_col, memory};
 
-/// Controls how `Rvalue::Site(_)` is handled during Step-1 expansion.
 enum SiteMode<'a> {
-    /// Pre-flattening `inline -> inline`: keep every `Rvalue::Site(_)` deferred.
     Defer,
-    /// Expanding into a non-`inline` caller: permanently lock in every
-    /// `Rvalue::Site(_)` using the call site's span and enclosing function name.
     Materialize { caller_function_name: &'a str },
 }
 
-/// Pre-flattened local `inline` function kept in memory while expanding the
-/// defining package.
 #[derive(Clone)]
 struct LocalInlineEntry {
     mir: MirFunction,
@@ -71,8 +65,6 @@ struct LocalInlineEntry {
     uses_call_site: bool,
 }
 
-/// Build the serialized `(dep_roots, borsh(InlineMirSection))` payload for
-/// `root`'s exported `inline function`s when exporting `.bmeta`.
 pub fn export_inline_mir_for_bmeta(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -92,7 +84,6 @@ pub fn export_inline_mir_for_bmeta(
         .package_of(root)
         .is_some();
 
-    // Lower and pre-flatten all local `inline` functions in callee-before-caller order.
     let mut local_inlines: FxHashMap<FuncId, LocalInlineEntry> = FxHashMap::default();
     for &func_loc in &analysis.topo_order {
         let Some(&fid) = interner.local_func_by_loc.get(&func_loc) else {
@@ -116,7 +107,6 @@ pub fn export_inline_mir_for_bmeta(
             func_data.metadata.origin,
         );
 
-        // Pre-flatten `inline -> inline` calls keeping `Rvalue::Site(_)` deferred.
         let type_params = crate::dispatch::frame_params(db, Some(func_loc));
         let caller_generics: Vec<DeclRuntimeTy> = type_params
             .iter()
@@ -175,7 +165,6 @@ pub(super) fn expand_package_inline_calls<'db>(
 ) {
     let analysis = package_inline_analysis(db, root);
 
-    // 1. Pre-flatten all local `inline` functions in callee-before-caller order.
     let mut local_inlines: FxHashMap<FuncId, LocalInlineEntry> = FxHashMap::default();
     let mut local_inline_fids: FxHashSet<FuncId> = FxHashSet::default();
     let mut expanded_fids: FxHashSet<FuncId> = FxHashSet::default();
@@ -221,9 +210,6 @@ pub(super) fn expand_package_inline_calls<'db>(
         );
     }
 
-    // 2. Expand all `inline` calls (local and cross-package) in every
-    //    non-`inline` local function (including `$init`, global initializers,
-    //    and tag thunks), permanently locking in `Rvalue::Site(_)`.
     for (idx, lf) in local_funcs.iter_mut().enumerate() {
         let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
         if local_inline_fids.contains(&fid) {
@@ -334,9 +320,6 @@ pub(super) fn expand_package_inline_calls<'db>(
         }
     }
 
-    // 3. Compact out call-site-sensitive `inline` functions (`uses_call_site == true`)
-    //    from `local_funcs` AND `interner.func_imports` so they occupy no `.bcu`
-    //    slot and leave zero unresolved imports for `baml_mir_linker`.
     compact_slotless_inline_funcs(
         db,
         interner,
@@ -347,8 +330,6 @@ pub(super) fn expand_package_inline_calls<'db>(
     );
 }
 
-/// Expand all `inline` calls inside `func` and recursively inside its child
-/// `lambdas`. Returns `true` if any `inline` call was expanded.
 fn expand_mir_function<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
@@ -359,9 +340,6 @@ fn expand_mir_function<'db>(
 ) -> bool {
     let mut changed = false;
 
-    // Expand inside child lambdas first (each lambda gets its own `#lambda_N`
-    // function display name for `__FUNCTION__` and sees its own scoped type
-    // bindings in addition to the enclosing fixed generics).
     for (idx, lambda) in func.lambdas.iter_mut().enumerate() {
         let child_mode_name;
         let child_mode = match site_mode {
@@ -532,14 +510,6 @@ fn lookup_foreign_inline_meta<'db>(
     Some((dep_root, exp_inline, display_name))
 }
 
-/// Splice `callee` into `caller_body.blocks[block_idx]`, handling:
-/// - Default parameters (`OmittedArg` -> `IsOmitted`/`Take` folding)
-/// - Generics (`TyTemplate::TypeArgRef` substitution + `LocalDecl::ty` substitution)
-/// - `catch` / `defer` (`unwind`, `handling`, `landing`, `shielded`)
-/// - Nested closures (`lambdas`, `FreshCell`, captured locals)
-/// - `Await`, `Spawn`, I/O calls, suspending `HeapCall`
-/// - `InlineScope` chaining
-/// - `Rvalue::Site` materialization or deferral (including inside copied lambdas!)
 #[expect(clippy::too_many_arguments)]
 fn splice_inline_call<'db>(
     db: &'db dyn crate::Db,
@@ -584,7 +554,6 @@ fn splice_inline_call<'db>(
     let call_site_shielded = call_block.shielded;
     let call_site_inline = call_block.inline;
 
-    // 1. Extract generic type-arg templates from `args[0..ntypeargs]`.
     let mut frame_templates: Vec<Option<TyTemplate>> = Vec::with_capacity(ntypeargs);
     let mut frame_decl_tys: Vec<Option<DeclRuntimeTy>> =
         vec![None; callee_type_params.len().max(ntypeargs)];
@@ -615,8 +584,6 @@ fn splice_inline_call<'db>(
         args.len()
     };
     let val_args = &args[ntypeargs..val_end];
-    // For inherent methods on generic classes, bind class type params from `self`
-    // if not already supplied in `args[0..ntypeargs]`.
     if !callee_type_params.is_empty()
         && let Some(receiver) = callee_body.locals.get(1)
         && receiver
@@ -722,7 +689,6 @@ fn splice_inline_call<'db>(
     });
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, interner.root());
 
-    // 2. Allocate fresh caller locals for every callee local `0..callee_body.locals.len()`.
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
     let mut param_omitted: Vec<bool> = vec![false; callee_arity];
     for (idx, decl) in callee_body.locals.iter().enumerate() {
@@ -802,7 +768,6 @@ fn splice_inline_call<'db>(
         }
     }
 
-    // 4. Rebase callee's `inline_scopes` onto `caller_inline_scopes`.
     let outer_scope_id =
         InlineScopeId(u32::try_from(caller_inline_scopes.len()).expect("inline_scopes fit u32"));
     caller_inline_scopes.push(InlineScope {
@@ -824,9 +789,6 @@ fn splice_inline_call<'db>(
         });
     }
 
-    // 5. Append callee's `lambdas` onto `caller_lambdas`, assigning fresh
-    //    unique `synthetic` ordinals, applying generic/scoped substitution,
-    //    and materializing site tokens recursively.
     let lambda_base = caller_lambdas.len();
     let mut next_lambda_ord = caller_lambdas
         .iter()
@@ -935,7 +897,6 @@ fn splice_inline_call<'db>(
         caller_lambdas.push(lam);
     }
 
-    // 6. Splice callee's basic blocks onto `caller_body.blocks`.
     let block_base = caller_body.blocks.len();
     for src in &callee_body.blocks {
         let mut block = src.clone();
@@ -963,7 +924,6 @@ fn splice_inline_call<'db>(
 
         let mut folded_omitted_local: Option<(Local, bool)> = None;
         for stmt in &mut block.statements {
-            // Fold `IsOmitted` / `Take` on callee parameters BEFORE local remapping.
             if let StatementKind::Assign {
                 destination: dest_place,
                 value,
@@ -987,9 +947,6 @@ fn splice_inline_call<'db>(
                 }
             }
 
-            // Rebase direct child `MakeClosure` indices into `caller_lambdas`
-            // and align its forwarded type-arg templates to the caller's frame
-            // slots (matching the substituted child lambda's frame!).
             if let StatementKind::Assign {
                 value:
                     Rvalue::MakeClosure {
@@ -1006,7 +963,6 @@ fn splice_inline_call<'db>(
                     .collect();
             }
 
-            // Materialize `Rvalue::Site(_)` if locking in at a non-inline caller.
             if let SiteMode::Materialize {
                 caller_function_name,
             } = site_mode
@@ -1017,10 +973,8 @@ fn splice_inline_call<'db>(
                     materialize_site_rvalue(db, interner, token, call_span, caller_function_name);
             }
 
-            // Remap all callee locals into caller locals.
             crate::optimize::rewrite_locals_in_statement(stmt, &local_map);
 
-            // Rebase `BindType` slot/param and substitute generic type templates.
             if let StatementKind::Intrinsic {
                 op: bcu_mir::IntrinsicOp::BindType { slot, param },
                 ..
@@ -1049,7 +1003,6 @@ fn splice_inline_call<'db>(
             }
         }
 
-        // Remap locals, templates, and block targets in the terminator.
         let mut emitted_return_assign = false;
         if let Some(term) = block.terminator.as_mut() {
             // Fold the default-param `Branch` immediately so the dead branch
@@ -1103,7 +1056,6 @@ fn splice_inline_call<'db>(
         caller_body.blocks.push(block);
     }
 
-    // 7. Wire the call block into the callee's entry block.
     let callee_entry = BlockId(block_base + callee_body.entry.0);
     caller_body.blocks[block_idx].terminator = Some(Terminator::Goto {
         target: callee_entry,
@@ -1353,7 +1305,6 @@ fn substitute_decl_runtime_ty(
             let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
                 db,
                 &baml_type::Ty::from(&substituted),
-                8,
             );
             baml_type::lower_to_runtime(&reduced, runtime.aliases).unwrap_or(substituted)
         }
@@ -1626,7 +1577,6 @@ fn materialize_site_rvalue<'db>(
     }
 }
 
-/// Remap a `MirFunction` from `dep_meta.inline_mir` into `dst`'s `ModuleInterner`.
 fn remap_inline_mir_function<'db>(
     db: &'db dyn crate::Db,
     dep_root: SourceRoot,
@@ -1649,14 +1599,11 @@ fn remap_inline_mir_function<'db>(
             .unwrap_or(dep_root)
     };
 
-    // 1. Remap DepSlots.
     let dep_slot_map: Vec<DepSlot> = bound_roots
         .iter()
         .map(|&r| dst.intern_dep_slot(r))
         .collect();
 
-    // 2. Remap files (preferring existing SourceFile when owner has sources,
-    //    falling back to `intern_foreign_file_entry` for served `.bmeta` deps).
     let mut owner_by_file: FxHashMap<usize, SourceRoot> = FxHashMap::default();
     for &(fid, slot) in &section.foreign_file_owners {
         owner_by_file.insert(fid.as_usize(), dep_root_at(slot));
@@ -1682,7 +1629,6 @@ fn remap_inline_mir_function<'db>(
         file_map.push(mapped);
     }
 
-    // 3. Remap type_defs.
     let type_map: Vec<TypeDefId> = section
         .type_defs
         .iter()
@@ -1697,7 +1643,6 @@ fn remap_inline_mir_function<'db>(
         })
         .collect();
 
-    // 4. Remap globals.
     let global_map: Vec<GlobalId> = section
         .globals
         .iter()
@@ -1712,7 +1657,6 @@ fn remap_inline_mir_function<'db>(
         })
         .collect();
 
-    // 5. Remap funcs.
     let mut fk_remap = FuncKeyRemap {
         dep_slots: &dep_slot_map,
         types: &type_map,
@@ -1728,7 +1672,6 @@ fn remap_inline_mir_function<'db>(
         })
         .collect();
 
-    // 6. Remap the MirFunction itself.
     let mut cloned = raw.clone();
     let mut remapper = FullRemap {
         dep_slots: &dep_slot_map,
@@ -1815,15 +1758,11 @@ impl MirVisitorMut for FullRemap<'_> {
     }
 }
 
-/// Pack `bodies` (which currently index `interner`) into a self-contained
-/// `InlineMirSection`, returning `(dep_roots, section)` where `dep_roots[0] == root`.
 fn pack_inline_mir_section(
     root: SourceRoot,
     interner: &mut ModuleInterner<'_>,
     mut bodies: Vec<MirFunction>,
 ) -> (Vec<SourceRoot>, InlineMirSection) {
-    // Pre-build FuncKey for every FuncId currently in `interner` so the packer
-    // doesn't need mutable access to `interner` while visiting.
     let local_func_count = interner.local_func_specs.len();
     let mut all_func_keys: Vec<FuncKey> = Vec::with_capacity(interner.func_targets.len());
     for idx in 0..local_func_count {
@@ -2008,9 +1947,6 @@ impl MirVisitorMut for InlineMirPacker<'_, '_> {
     }
 }
 
-/// Drop call-site-sensitive `inline` functions (`uses_call_site == true`) from
-/// `local_funcs` and `interner.func_imports`, renumbering every remaining
-/// `FuncId` across all module tables.
 fn compact_slotless_inline_funcs<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,

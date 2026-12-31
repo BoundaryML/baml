@@ -22,19 +22,13 @@ use super::{
 
 pub(super) struct Completions<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
-    /// The file being edited: types render relative to it.
     file: SourceFile,
-    /// The range every accepted item replaces: the fragment already typed.
     source_range: TextRange,
-    /// Whether the stdlib's internals belong in this list, decided once
-    /// from what the reader has typed.
     internals: crate::symbols::Internals,
     items: Vec<Completion>,
 }
 
 impl<'db> Completions<'db> {
-    /// `typed` is the fragment the reader has already written at the cursor
-    /// — exactly the text `source_range` covers.
     pub(super) fn new(
         db: &'db dyn baml_compiler2_hir::Db,
         file: SourceFile,
@@ -50,8 +44,6 @@ impl<'db> Completions<'db> {
         }
     }
 
-    /// Best first, ties on the label so the list is stable between
-    /// keystrokes.
     pub(super) fn into_sorted(mut self) -> Vec<Completion> {
         self.items.sort_by(|a, b| {
             b.relevance
@@ -62,8 +54,6 @@ impl<'db> Completions<'db> {
         self.items
     }
 
-    /// A member reached through a dot — of a value or of a type; `form`
-    /// says which, and decides how its signature reads.
     pub(super) fn add_member(&mut self, candidate: &MemberCandidate<'_>, form: MemberForm) {
         use baml_compiler2_hir::loc::DeclRef;
 
@@ -122,9 +112,6 @@ impl<'db> Completions<'db> {
         self.push(declared_in, item);
     }
 
-    /// An item or child namespace reached through a package qualifier.
-    /// Everything a qualifier reaches is equally "in" it — the reader
-    /// narrowed the space by writing the qualifier — so relevance is flat.
     pub(super) fn add_namespace_member(&mut self, member: &NamespaceMember<'_>) {
         let (kind, detail, documentation) = match &member.kind {
             NamespaceMemberKind::Item(def) => {
@@ -144,8 +131,6 @@ impl<'db> Completions<'db> {
             documentation,
             relevance: CompletionRelevance::default(),
         };
-        // A child namespace is a path component, not a declaration; only
-        // the items in it can carry the mark.
         let declared_in = match &member.kind {
             NamespaceMemberKind::Item(def) => Some(def.file(self.db)),
             NamespaceMemberKind::Namespace => None,
@@ -157,10 +142,8 @@ impl<'db> Completions<'db> {
     /// parameter, or a dependency package's name.
     pub(super) fn add_scope_name(&mut self, entry: &ScopeName<'_>) {
         let (kind, is_local, is_own_package) = match &entry.kind {
-            ScopeNameKind::Local { .. } => (CompletionKind::Local, true, false),
+            ScopeNameKind::Local => (CompletionKind::Local, true, false),
             ScopeNameKind::Item(def) => (definition_kind(def.kind()), false, true),
-            // A generic parameter is the type-side analogue of a local:
-            // the reader (or the item they are inside) just declared it.
             ScopeNameKind::GenericParam => (CompletionKind::TypeParam, true, false),
             ScopeNameKind::Package => (CompletionKind::Package, false, false),
         };
@@ -168,7 +151,7 @@ impl<'db> Completions<'db> {
             ScopeNameKind::Item(def) => render::definition(self.db, self.file, def),
             // A local's type is the inferred one, which hover already
             // renders; the list stays quiet rather than restating a guess.
-            ScopeNameKind::Local { .. } | ScopeNameKind::GenericParam | ScopeNameKind::Package => {
+            ScopeNameKind::Local | ScopeNameKind::GenericParam | ScopeNameKind::Package => {
                 (None, None)
             }
         };
@@ -192,8 +175,6 @@ impl<'db> Completions<'db> {
         self.push(None, item);
     }
 
-    /// A builtin type alias (`int`, `string`, `json`) — the language's own
-    /// alias table, offered wherever a type can be written.
     pub(super) fn add_builtin_type(&mut self, alias: &str) {
         let item = Completion {
             label: alias.to_string(),
@@ -207,9 +188,6 @@ impl<'db> Completions<'db> {
         self.push(None, item);
     }
 
-    /// A declaration keyword with its skeleton: accepting `class` writes
-    /// `class Name { … }` with tab stops, not the bare word. The label and
-    /// filter stay the keyword, so typing narrows exactly as before.
     pub(super) fn add_declaration(&mut self, keyword: &str, snippet: &str) {
         let item = Completion {
             label: keyword.to_string(),
@@ -224,7 +202,6 @@ impl<'db> Completions<'db> {
         self.push(None, item);
     }
 
-    /// An `@attribute` name the compiler gives meaning to.
     pub(super) fn add_attribute(&mut self, name: &str) {
         let item = Completion {
             label: name.to_string(),
@@ -238,7 +215,6 @@ impl<'db> Completions<'db> {
         self.push(None, item);
     }
 
-    /// A keyword that can open a form the grammar accepts at the position.
     pub(super) fn add_keyword(&mut self, keyword: &str) {
         let item = Completion {
             label: keyword.to_string(),
@@ -253,8 +229,6 @@ impl<'db> Completions<'db> {
         self.push(None, item);
     }
 
-    /// An argument label in the call it belongs to — the most specific
-    /// thing an argument slot can be, which the relevance says.
     pub(super) fn add_argument_label(&mut self, name: &Name, ty: &baml_type::Ty) {
         // A named-only parameter's name IS the calling convention: hiding it
         // would leave the parameter unpassable, so a label is never a
@@ -262,8 +236,6 @@ impl<'db> Completions<'db> {
         let item = Completion {
             label: name.as_str().to_string(),
             source_range: self.source_range,
-            // `name = ` — the value is what comes next, so the caret lands
-            // after the equals rather than inside a placeholder.
             insert: CompletionInsert::Plain(format!("{} = ", name.as_str())),
             kind: CompletionKind::Parameter,
             detail: Some(crate::render::display_ty_canonical_for_file(
@@ -296,8 +268,6 @@ impl<'db> Completions<'db> {
         self.push(None, item);
     }
 
-    /// An unwritten field in an object literal, inserted ready for its
-    /// value.
     pub(super) fn add_record_field(
         &mut self,
         class: baml_compiler2_hir::loc::ClassLoc<'_>,
@@ -331,19 +301,11 @@ impl<'db> Completions<'db> {
         self.items.push(item);
     }
 
-    /// Whether the stdlib's `_` convention keeps this name out of the list.
-    ///
-    /// The policy is [`crate::symbols::Internals`], which describe's search
-    /// and listings take too; this is the one place completion reads it, so
-    /// every provider obeys at once.
     fn is_hidden(&self, item: &Completion, declared_in: Option<SourceFile>) -> bool {
         declared_in.is_some_and(|file| self.internals.hides(self.db, &item.label, file))
     }
 }
 
-/// A callable inserts its call with the tab stop between the parentheses,
-/// so the next keystroke is the first argument; everything else inserts its
-/// name.
 fn insert_for_name(name: &Name, callable: bool) -> CompletionInsert {
     if callable {
         CompletionInsert::Snippet(format!("{}($0)", name.as_str()))
@@ -352,8 +314,6 @@ fn insert_for_name(name: &Name, callable: bool) -> CompletionInsert {
     }
 }
 
-/// The ONE mapping from an item's definition kind to its completion kind
-/// (the providers previously kept two, which had already drifted on `Let`).
 fn definition_kind(kind: DefinitionKind) -> CompletionKind {
     match kind {
         DefinitionKind::Function => CompletionKind::Function,

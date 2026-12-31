@@ -8,7 +8,6 @@ export type { BcsFailure };
 
 export type BcsResult<T> = { ok: true; value: T } | { ok: false; failure: BcsFailure };
 
-/** The secret Convex's server-only functions require; empty, which they refuse, when not set. */
 export function serverSecret(): string {
   // Trimmed, as Convex trims its copy: a pasted secret often gains a trailing newline.
   return process.env.BCS_CONVEX_SECRET?.trim() ?? "";
@@ -59,10 +58,6 @@ export const BCS_STATUSES = [
 ] as const;
 export type BcsStatus = (typeof BCS_STATUSES)[number];
 
-/**
- * A proposal page's address on the site: the main page, or a sub-page by slug, at a version, and
- * optionally with a comment thread open.
- */
 export function bcsPagePath(number: number, slug: string, version?: number, comment?: string): string {
   const query = new URLSearchParams();
   if (slug) query.set("page", slug);

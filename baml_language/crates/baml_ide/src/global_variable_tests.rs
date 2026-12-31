@@ -1,9 +1,3 @@
-//! The IDE over global variables: a top-level `const` reads as the binding it
-//! is (keyword, name, type, docs), navigates and finds references through
-//! every spelling of it — bare and `root.`-qualified — and its initializer is
-//! a body like any function's, so the features that read a body's locals and
-//! members answer inside it too.
-
 use crate::{
     completion::completions,
     definition::definition_at,
@@ -154,8 +148,6 @@ fn references_to_a_child_namespace_global_include_its_qualified_reads() {
     );
 }
 
-/// Like a function local's, the references are its reads (the declaration is
-/// the definition, which navigation reaches).
 #[test]
 fn a_local_inside_a_global_initializer_hovers_and_has_references() {
     let test = CursorTest::new(
@@ -268,9 +260,6 @@ const FROM_BLOCK = {
 };
 "#,
     );
-    // The call's type is not obvious from its spelling; an annotation, a
-    // literal, and a local's own hint inside an initializer behave as they
-    // do in a body.
     assert_eq!(
         type_hints(&test),
         vec![
@@ -328,7 +317,6 @@ function f() -> int {
         class_at("TIMEOUT", 0),
         (SemanticTokenType::Variable, ModifierSet::READONLY)
     );
-    // A local is an ordinary, reassignable variable.
     assert_eq!(
         class_at("local", 1),
         (SemanticTokenType::Variable, ModifierSet::empty())

@@ -120,7 +120,6 @@ class WrapperManifest {
     implements ReleaseMetadata {}
 }
 
-// HTTPS or loopback HTTP only, e.g. http://127.0.0.1:8080/manifest.
 function secure_url(url: string) -> bool {
     url.starts_with("https://")
         || baml.regex
@@ -160,7 +159,6 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
         {
             ensure(secure_url(artifact.url), "artifact URL must use HTTPS");
             ensure(
-                // A SHA-256 digest: exactly 64 hexadecimal digits.
                 baml.regex
                     .new("^[0-9a-fA-F]{64}$")
                     .has_match(artifact.sha256),
@@ -209,7 +207,6 @@ function acquire_lock(path: string) -> baml.fs.Lock {
     };
 }
 
-// Both wire manifest shapes expose this common metadata contract.
 interface ReleaseMetadata {
     schema: int,
     version: string,

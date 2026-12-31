@@ -7,7 +7,7 @@
 use std::fmt;
 
 use baml_base::{FileId, Name, SourceFile};
-use baml_compiler_diagnostics::runtime_type;
+use baml_compiler_diagnostics::{DiagnosticIdentifierKind, DiagnosticText, runtime_type};
 use baml_compiler2_ast::{AstSourceMap, ExprId, PatId, StmtId};
 use baml_compiler2_hir::{
     body_type_refs::{BodyTypeRefId, BodyTypeRefSourceMap},
@@ -19,52 +19,26 @@ use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
 
-/// How a value typed by a block-scoped `let type T = …` binding would leave its
-/// block (E0172); the two roads have different remedies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopedTypeEscapeKind {
-    /// The block's value: it leaves only through a type that does not
-    /// mention `T`, such as `unknown`.
     Value,
     /// A thrown type an inferred `throws` clause or an enclosing `catch`
-    /// would publish: catch it inside the block, or name its relaxation in
-    /// a declared clause.
-    Thrown {
-        /// The closest type free of the binding that a declared clause may
-        /// name for the thrown type - what the remedy should actually say.
-        /// Computed when the diagnostic is materialized, where the thrown
-        /// type is final; `None` on a report that has not reached there.
-        relaxation: Option<Ty>,
-    },
-    /// A type still being inferred would become the escaping type: an outer
-    /// binding's element type, or a block value whose inference variable
-    /// the block leaves undecided. The remedy is an annotation on the
-    /// binding the value flows into.
+    /// would publish: catch it inside the block, or name its relaxation
+    /// ([`crate::infer::scoped_type_relaxation`]) in a declared clause.
+    Thrown,
     Inferred,
 }
 
-/// A form that evaluates to the unit value without the author writing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImplicitUnitForm {
-    /// A block with no final expression.
-    BlockWithoutTail {
-        /// Its last statement is an expression of the expected type,
-        /// discarded by its `;`.
-        discards_value: bool,
-    },
-    /// An `if` / `if let` with no `else`.
+    BlockWithoutTail { discards_value: bool },
     IfWithoutElse,
-    /// `return;`.
     BareReturn,
 }
 
 impl ImplicitUnitForm {
-    /// The message, as the text before and after the expected type.
-    /// `admits_unit`: the expected type admits `null`, which then has to be
-    /// written.
     pub fn around_expected(self, admits_unit: bool) -> (&'static str, &'static str) {
         match (self, admits_unit) {
-            // The value at hand is the likelier intent than a `null`.
             (
                 Self::BlockWithoutTail {
                     discards_value: true,
@@ -89,7 +63,6 @@ impl ImplicitUnitForm {
                 },
                 false,
             ) => ("expected ", ", but this block ends without a value"),
-            // Whatever the context admits, both branches have to produce it.
             (Self::IfWithoutElse, true | false) => (
                 "expected ",
                 ", but an `if` without `else` evaluates to `null`; add an `else` branch",
@@ -106,18 +79,13 @@ impl ImplicitUnitForm {
     }
 }
 
-/// The literal a `...spread` is written in. Its operand must statically be
-/// the same kind of container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpreadContainer {
-    /// `[a, ...list]`
     List,
-    /// `{ k: v, ...map }`
     Map,
 }
 
 impl SpreadContainer {
-    /// `list` or `map`.
     fn noun(self) -> &'static str {
         match self {
             Self::List => "list",
@@ -125,8 +93,6 @@ impl SpreadContainer {
         }
     }
 
-    /// What the operand's own type contributes to the literal, in the
-    /// singular.
     fn contribution(self) -> &'static str {
         match self {
             Self::List => "element",
@@ -134,13 +100,8 @@ impl SpreadContainer {
         }
     }
 
-    /// What to do about an operand of type `operand` that is no container
-    /// of this kind, as text that continues the message. Empty when the
-    /// type itself says enough.
     fn advice(self, operand: &Ty) -> &'static str {
         match (self, operand) {
-            // The type was still an inference variable where the spread was
-            // checked, and only resolved from a later use.
             (Self::List, Ty::List(_)) | (Self::Map, Ty::Map { .. }) => {
                 "; its type was not known yet at the spread: annotate the operand's type"
             }
@@ -167,23 +128,14 @@ impl SpreadContainer {
     }
 }
 
-/// Where a value was produced although only the unit type is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitContext {
-    /// The final expression of a block the unit type is expected of — the
-    /// body of a unit-returning function, most often.
     Block,
-    /// The branch of an `if` / `if let` with no `else`, where the unit type
-    /// is expected of the `if`.
     IfWithoutElse,
-    /// The branch of an `if` / `if let` with no `else` whose value is used:
-    /// bound to a name, say. Discarding the branch's value would leave the
-    /// author with a `null` they did not ask for.
     UsedIfWithoutElse,
 }
 
 impl UnitContext {
-    /// The message, as the text before and after the type that was found.
     pub fn around_found(self) -> (&'static str, &'static str) {
         match self {
             Self::Block => (
@@ -202,48 +154,28 @@ impl UnitContext {
     }
 }
 
-/// An expression context a `return` was written in: not a function body,
-/// so there is nothing for it to return from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnContext {
-    /// The initializer of the named source global.
     GlobalInitializer { name: Name },
-    /// A parameter default, evaluated when the argument is omitted.
     ParameterDefault,
-    /// A tag argument expression.
     TagArgument,
-    /// A tagged template's interpolation, which runs when the template is
-    /// rendered.
     TemplateInterpolation,
 }
 
-/// A slot of a loop's header: evaluated by the loop itself, so a
-/// `break`/`continue` written there has no place (the body is where a loop
-/// is left from).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopHeaderSlot {
     WhileCondition,
     WhileLetScrutinee,
-    /// A C-style `for` loop's update expression, which also runs where a
-    /// `continue` lands.
     ForUpdate,
 }
 
-/// Why a `break`/`continue` has no loop to take it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopControlBarrier {
-    /// No loop encloses the statement anywhere in the body.
     NoLoop,
-    /// The statement is in a lambda body; the loop around the lambda cannot
-    /// be left from inside it.
     Lambda,
-    /// The statement is in a template interpolation, which runs as a
-    /// closure when the template is rendered; the loop around the template
-    /// cannot be left from inside it.
     Template,
 }
 
-/// The syntactic context an irrefutable-pattern rule fires in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrrefutableContextKind {
     Let,
@@ -262,17 +194,10 @@ impl IrrefutableContextKind {
 /// What [`TirTypeError::UnknownAssociatedType`] could not find `member` on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssocContainer {
-    /// An interface subject (an existential base, a type variable's bound, or
-    /// an explicit `(base as I)` qualifier) that does not declare the member.
     Interface(DeclName),
-    /// A concrete class none of whose impls' interfaces declare the member.
     Class(DeclName),
-    /// A concrete enum none of whose impls' interfaces declare the member.
     Enum(DeclName),
-    /// A type variable with no interface bound in scope.
     TypeVar(Name),
-    /// Any other subject type (a primitive, list, map, or a projected type with
-    /// no declared bound), rendered user-facing.
     Ty(Ty),
 }
 
@@ -288,18 +213,10 @@ impl Spell for AssocContainer {
     }
 }
 
-/// Where a disallowed `Self` appears in a method called through an
-/// interface-existential receiver — see [`TirTypeError::InvalidSelfCallThroughInterface`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelfCallPosition {
-    /// `Self` in more than one parameter (the `self` receiver counts), or
-    /// nested inside a parameter's type.
     Parameter,
-    /// The one `Self`-typed parameter has a default: a call may omit it, so
-    /// there is no argument to read `Self` from.
     OptionalParameter,
-    /// `Self` nested inside an invariant constructor in the return or throws type
-    /// (e.g. `-> Self[]`, `-> Box<Self>`); a bare top-level `-> Self` is allowed.
     NestedInReturn,
     /// `Self` in the bound of a generic parameter (`<U extends Same<Self>>`).
     GenericBound,
@@ -321,30 +238,16 @@ impl fmt::Display for ShadowedParamOwner {
     }
 }
 
-/// A function-typed parameter that writes `throws unknown`, named by an E0096
-/// whose uncovered type is `unknown`. An omitted clause on such a parameter
-/// is inferred per call, so the written clause is what erases the caller's
-/// error type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownThrowsParam {
     pub param: Name,
-    /// The called function that declares the parameter; `None` when it is a
-    /// parameter of the function the diagnostic is in.
     pub callee: Option<Name>,
 }
 
-/// What an E0096 whose uncovered type is `unknown` needs to spell its help.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownThrowsHelp {
-    /// The declared clause without `baml.errors.UnknownError`: the `T` of
-    /// the `UnknownError.from<T>` the help suggests. `never` when the clause
-    /// declares nothing else.
     pub known: Ty,
-    /// The clause already lists `baml.errors.UnknownError`, which is the
-    /// state right after following the help at one call and not yet at
-    /// another.
     pub declares_unknown_error: bool,
-    /// The function-typed parameter the `unknown` enters through, if any.
     pub param: Option<UnknownThrowsParam>,
 }
 
@@ -355,9 +258,6 @@ fn unknown_throws_violation_help(
     help: &UnknownThrowsHelp,
     vp: &Viewpoint<'_>,
 ) -> String {
-    // Lead with a specific error type at the source of `unknown`; the
-    // `UnknownError` conversion is the fallback for code the user does not
-    // control.
     let fix_at_source = match &help.param {
         Some(UnknownThrowsParam { param, callee }) => {
             let (of_callee, effect) = match callee {
@@ -406,27 +306,21 @@ fn unknown_throws_violation_help(
 }
 
 /// What went wrong. It holds no location; [`TirDiagnostic`] adds one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub enum TirTypeError {
-    /// A declaration trace hook is invalid.
     InvalidTraceHook {
         message: String,
     },
-    /// A `//baml:trust_me_bro` function body is not a single string literal.
     InvalidTrustMeBroBody {
         message: String,
     },
-    /// Type mismatch: expected vs actual.
     TypeMismatch {
         expected: Ty,
         got: Ty,
     },
-    /// A list pattern against a scrutinee none of whose values is a list:
-    /// the pattern can never match.
     ListPatternNeverMatches {
         scrutinee: Ty,
     },
-    /// Member not found on a known type.
     UnresolvedMember {
         base_type: Ty,
         member: Name,
@@ -437,81 +331,49 @@ pub enum TirTypeError {
         union: Ty,
         member: Name,
     },
-    /// A member reached through a union needs ONE type at a position where
-    /// its arms bind an associated type differently. A method parameter takes
-    /// one argument whichever arm the receiver holds, and a field is both
-    /// read and written, so neither can be typed per arm the way a return
-    /// type is. `types` are the arms' types for the offending position.
     UnionMemberAssociatedTypeConflict {
         union: Ty,
         member: Name,
         is_method: bool,
         types: Vec<Ty>,
     },
-    /// A path that resolved to nothing started at an item of this namespace
-    /// spelled like a package: the package is out of reach by that name.
     ItemShadowsPackage {
         name: Name,
     },
-    /// Name could not be resolved at all.
     UnresolvedName {
         name: Name,
-        /// "Did you mean" candidates, each a fully qualified `root.…` path.
         suggestions: Box<[Name]>,
     },
-    /// A value name was written bare in a generic slot. A runtime type is
-    /// lifted into a type position only by a `let type T = value;` binding;
-    /// the slot then names `T`.
     ComputedGenericArgumentRequiresLetType {
         name: Name,
     },
-    /// A `let type T extends … = …` statement has no `else` block. Its bounds
-    /// are checked when it runs, so it must say what a miss does.
     BoundedLetTypeRequiresElse {
         name: Name,
     },
-    /// A `let type` operand is a class builder's pending type, which is not a
-    /// type until the builder is built.
     LetTypePendingOperand,
-    /// A mounted callable whose implementation is compiler-owned and has no
-    /// location-free link ABI was invoked from a source-less consumer.
     MountedPackageCallUnsupported {
         path: Name,
     },
-    /// An assignment target spelled as a path whose root is not a local
-    /// binding - a function, an enum variant, a class - so there is no
-    /// storage to write through (`mk = mk`, `Shape.Circle = Shape.Circle`).
     InvalidAssignmentTarget {
         path: Name,
     },
-    /// A constant pattern argument to `baml.regex.new` does not compile.
-    /// Checked here so a typo in a literal pattern is a source error rather
-    /// than a throw the program has to reach to discover.
     InvalidRegexPattern {
-        /// The same classification `baml.regex.Error.kind` carries at runtime.
         kind: sys_regex::ErrorKind,
-        /// The engine's own one-line diagnostic.
         message: String,
         /// Codepoint offset into the pattern where the problem starts, when
         /// the engine reports one. The pattern is a decoded string literal, so
         /// this indexes the pattern, not the source line.
         offset: Option<usize>,
     },
-    /// A shorthand property (`{ name }`) could not resolve its implicit value.
-    /// Suggestions are in-scope values with similar names; the diagnostic
-    /// renders them as explicit `name: suggestion` mappings.
     UnresolvedPropertyShorthand {
         name: Name,
         suggestions: Vec<Name>,
     },
-    /// A class constructor shorthand property resolves as a value but its name
-    /// is not an exact class-field match.
     UnknownClassPropertyShorthand {
         class_name: DeclName,
         name: Name,
         suggestions: Vec<Name>,
     },
-    /// A class constructor explicitly names a field the class does not declare.
     UnknownClassField {
         class_name: DeclName,
         field_name: Name,
@@ -525,144 +387,86 @@ pub enum TirTypeError {
         class_name: DeclName,
         field_names: Vec<Name>,
     },
-    /// Sealed reflection-kind values are VM views and cannot be constructed
-    /// with an object literal.
     CannotConstructReflectionKind {
         class_name: baml_type::DeclName,
     },
-    /// Builtin companion carriers (`baml.Int`, `baml.Map`, …) hold no fields
-    /// and cannot be constructed with an object literal.
     CannotConstructBuiltinCompanion {
         class_name: baml_type::DeclName,
         companion: baml_type::type_kind::BuiltinCompanion,
     },
-    /// A class literal for a `rust class`. Only the class's own
-    /// native functions create its state.
     CannotConstructOpaqueClass {
         class_name: baml_type::DeclName,
     },
-    /// A constructor head that is an alias of a type no object literal can
-    /// construct (anything but a class).
     CannotConstructAlias {
         name: Name,
         denotes: baml_type::Ty,
     },
-    /// A constructor head that is a type parameter or a scoped `type`
-    /// binding: it shadows every item and names no class.
     ConstructedTypeParameter {
         name: Name,
     },
-    /// Unreachable code after a diverging statement (return/break/continue).
     DeadCode {
         unreachable_count: usize,
     },
-    /// A value was produced where only the unit type is admitted: the final
-    /// expression of a block expected to be unit, the branch of an `if` with
-    /// no `else`. The value would be dropped silently, so the author
-    /// discards it with `;`.
     UnitExpected {
         context: UnitContext,
         found: Ty,
     },
-    /// Expression is not callable (e.g. `42(1)` or `Foo(1)` where Foo is a class).
     NotCallable {
         ty: Ty,
     },
-    /// Expression is not iterable (e.g. `for let i in 42 { ... }` where 42 is an int).
     NotIterable {
         ty: Ty,
     },
-    /// Explicit call or method reference to `baml.Cleanup.cleanup` (E0195).
-    /// Cleanup finalizers are run automatically by the garbage collector and
-    /// cannot be invoked or taken as function values by user code.
     ExplicitCleanupCall,
-    /// The operand of a `...spread` in a list literal is statically no list,
-    /// or in a map literal no map (`[...maybe_list]` with `maybe_list: int[]?`).
-    /// `ty` is the operand's type.
     InvalidSpreadOperand {
         ty: Ty,
         container: SpreadContainer,
     },
-    /// A spread operand is the right kind of container, but what it holds
-    /// does not fit the literal's expected type: `got` is the operand's
-    /// element type (for a map, its key or value type) and `expected` the
-    /// slot it was checked against.
     SpreadTypeMismatch {
         container: SpreadContainer,
         expected: Ty,
         got: Ty,
     },
-    /// Expression is not indexable (e.g. `true[0]`).
     NotIndexable {
         ty: Ty,
     },
-    /// A class destructuring pattern names a field the class does not declare.
-    UnknownClassPatternField {
-        class_name: DeclName,
-        field_name: Name,
-        suggestions: Vec<Name>,
-    },
-    /// Invalid operand types for a binary operator (e.g. `true + false`).
     InvalidBinaryOp {
         op: baml_compiler2_ast::BinaryOp,
         lhs: Ty,
         rhs: Ty,
     },
-    /// Ordering (`<` `<=` `>` `>=`) between two different types. Ordering is exact-type:
-    /// both operands must have the same type (subtyping is not enough — only `==` spans
-    /// types), so this fires even when one operand is a subtype of the other.
     OrderingDifferentTypes {
         op: baml_compiler2_ast::BinaryOp,
         lhs: Ty,
         rhs: Ty,
     },
-    /// Ordering (`<` `<=` `>` `>=`) on a common type that does not implement
-    /// `baml.ops.Compare`, so no ordering is defined for it.
     OrderingRequiresCompare {
         op: baml_compiler2_ast::BinaryOp,
         ty: Ty,
     },
-    /// An equality (`==` / `!=`) whose operand types are provably disjoint — no
-    /// value of one can ever equal a value of the other — so the result is a
-    /// constant (`==` always `false`, `!=` always `true`). A warning, not an
-    /// error: the comparison is valid, just pointless.
     ComparisonAlwaysDisjoint {
         op: baml_compiler2_ast::BinaryOp,
         lhs: Ty,
         rhs: Ty,
     },
-    /// Invalid operand type for a unary operator (e.g. `-"hello"`).
     InvalidUnaryOp {
         op: baml_compiler2_ast::UnaryOp,
         operand: Ty,
     },
-    /// A type name in a type annotation could not be resolved.
     UnresolvedType {
         name: Name,
-        /// "Did you mean" candidates, each a fully qualified `root.…` path.
         suggestions: Box<[Name]>,
     },
-    /// An associated-type projection's explicit `as X` qualifier resolved to a
-    /// non-interface type (a class, alias, etc.). The qualifier must name an
-    /// interface; without one the projection cannot be resolved, so it must not
-    /// silently fall back to an unqualified projection.
     NonInterfaceProjectionQualifier,
     /// A `_` whose type could not be inferred.
     CannotInferType,
-    /// A `_` in the subject of an associated-type projection
-    /// (`(Box<_> as I).Item`): the subject decides which interface declares
-    /// the member, so it cannot be left for inference.
     WildcardInProjectionSubject,
     /// A `_` in an argument of a generic type alias (`Pair<_>`): the alias is
     /// replaced by its body before inference runs.
     WildcardInAliasArgument,
-    /// An ordinary inference variable remained unresolved at writeback.
     TypeMustBeKnown {
         full_type: Ty,
     },
-    /// A member was accessed on a value whose type was still being inferred.
-    /// Member lookup needs the receiver's structure at that point; resolving
-    /// the variable later cannot retroactively choose the member.
     ReceiverTypeMustBeKnown {
         member: Name,
     },
@@ -673,19 +477,14 @@ pub enum TirTypeError {
         member: Name,
         container: AssocContainer,
     },
-    /// An unqualified associated-type projection `Base.member` matches more than
-    /// one interface that declares `member`; it must be disambiguated with an
-    /// explicit `(Base as Interface).member` qualifier.
     AmbiguousAssociatedTypeProjection {
         member: Name,
         candidates: Vec<DeclName>,
     },
-    /// Wrong number of arguments in a function call.
     ArgumentCountMismatch {
         expected: usize,
         got: usize,
     },
-    /// A positional argument appeared after a named argument in the same call.
     PositionalArgumentAfterNamed,
     TupleElementNotAssignable,
     FunctionFieldNeedsParens,
@@ -698,46 +497,31 @@ pub enum TirTypeError {
         scrutinee: Ty,
         tested: Ty,
     },
-    /// A named argument was supplied more than once.
     DuplicateNamedArgument {
         name: Name,
     },
-    /// A call supplied a named argument that is not present in the callable type.
     UnknownNamedArgument {
         name: Name,
     },
-    /// Native and compiler-only calls do not expose a traceable invocation.
     TraceUnsupportedCall,
-    /// A defaulted parameter was supplied positionally instead of by name.
     DefaultedParamPassedPositionally {
         name: Name,
     },
-    /// A required parameter was omitted.
     MissingRequiredArgument {
         name: Name,
     },
-    /// A required parameter appeared after a defaulted parameter in a declaration.
     RequiredParamAfterDefault {
         name: Name,
     },
-    /// The special `self` receiver cannot declare a default.
     SelfParamDefault,
-    /// A `self` parameter on a function that no class, interface or
-    /// `implements` block owns: there is no receiver type for it to take.
     SelfParamOutsideMethod,
-    /// A default expression referenced a later parameter from the same signature.
     DefaultParamForwardReference {
         param: Name,
         referenced: Name,
     },
-    /// An implicit unit — a block with no final expression, an `if` with no
-    /// `else`, a bare `return;` — stands where a type other than the unit
-    /// type is expected. `null <: int?` does not admit it: the value the
-    /// author left out must be written.
     ImplicitUnit {
         form: ImplicitUnitForm,
         expected: Ty,
-        /// `expected` admits `null`.
         admits_unit: bool,
     },
     /// A type alias cycle with no base case (`type A = A`); recursion through a
@@ -753,117 +537,73 @@ pub enum TirTypeError {
         scrutinee_type: Ty,
         missing_cases: Vec<String>,
     },
-    /// A `match`/`catch` arm can never execute because previous arms are exhaustive.
     UnreachableArm,
-    /// Or-pattern alternatives bind the same name with conflicting narrow
-    /// types. HIR already ensures the *names* line up across branches; this
-    /// is the type-level counterpart.
     OrPatternBindingTypeMismatch {
         name: Name,
         first_type: Ty,
         other_type: Ty,
     },
-    /// A generic class destructure with fields must write its type arguments
-    /// directly on the class pattern, e.g. `Box<int> { value }`.
     GenericClassDestructureRequiresTypeArgs {
         class_name: Name,
     },
     /// A rest pattern (`..`) carries a sub-pattern that is not a binding: only
     /// `..let r`, `.._`, bind chains and a final `: T` are allowed.
     RestSubPatternNotBinding,
-    /// A `let` statement or `for-let` binding uses a pattern that can fail
-    /// for values of the type flowing into it.
     RefutablePatternInLet {
         context: IrrefutableContextKind,
     },
-    /// `let … else { … }` whose else block does not have type `Ty::Never`.
-    /// The else branch must diverge — return, throw, break, continue, or
-    /// loop forever — so that fall-through past the binding cannot occur.
     LetElseMustDiverge {
         got: Ty,
     },
-    /// `return`/`break`/`continue` inside a `defer` body that would escape the
-    /// defer (BEP-042). Only `throw` may leave a defer. `keyword` is the
-    /// offending control-flow keyword.
     DeferControlFlowEscape {
         keyword: &'static str,
     },
-    /// `break`/`continue` that no loop can take: `barrier` is what stands
-    /// between the statement and any loop.
     LoopControlOutsideLoop {
         keyword: &'static str,
         barrier: LoopControlBarrier,
     },
-    /// A `break`/`continue` written in a loop's header rather than its body.
     LoopControlInLoopHeader {
         keyword: &'static str,
         slot: LoopHeaderSlot,
     },
-    /// Inferred escaping throws are not covered by the declared throws contract.
     ThrowsContractViolation {
         declared: Ty,
-        /// What the body may throw beyond the clause, as ONE type so the
-        /// renderer parenthesizes what needs it.
         extra: Ty,
-        /// `Some` exactly when `extra` is or includes `unknown`: what the
-        /// message's help lines are spelled from.
         unknown_help: Option<UnknownThrowsHelp>,
     },
-    /// Inferred escaping throws are explainable through a single callback path.
     CallbackThrowsContractViolation {
         callback_name: Name,
         declared: Ty,
     },
-    /// Declared throws contains extra types that never escape.
     ExtraneousThrowsDeclaration {
         extra_types: Vec<String>,
     },
-    /// An `unknown`-containing throws contract without an escaping value typed
-    /// `unknown`.
     ImpreciseUnknownThrows {
-        /// What the function actually throws, as ONE type so the renderer
-        /// parenthesizes what needs it - this message asks the author to
-        /// write what it prints. `None` when it throws nothing.
         inferred: Option<Ty>,
-        /// The clause must stay (a member is a scoped thrown type's
-        /// relaxation); only its spelling is wrong.
         needs_declaration: bool,
     },
-    /// A type parameter could not be inferred at a call site.
     CannotInferTypeParameter {
         name: Name,
     },
-    /// An interface pattern's instantiation leaves the associated type
-    /// `name` unpinned, and nothing else determines it.
     CannotInferAssociatedType {
         name: Name,
     },
-    /// A type parameter's arguments give it types with no common candidate
-    /// (`pick(1, "s")` for `pick<T>(a: T, b: T)`), and nothing else - an
-    /// expected type - decides between them. Two of the conflicting types
-    /// are named.
     ConflictingTypeArguments {
         name: Name,
         first: Ty,
         second: Ty,
     },
-    /// A method's generic type parameter shadows a generic parameter of the
-    /// enclosing class or interface.
     TypeParamShadowed {
         param_name: Name,
         type_name: Name,
         owner: ShadowedParamOwner,
     },
-    /// A method's generic type parameter shadows a generic parameter declared on
-    /// the enclosing `implements` block.
     TypeParamShadowedImplParam {
         param_name: Name,
     },
-    /// A generic type parameter declared more than once in the same parameter list.
     DuplicateGenericParam {
         name: Name,
     },
-    /// A generic type parameter on a type alias never appears in its RHS.
     UnusedTypeAliasGenericParam {
         alias: Name,
         param: Name,
@@ -874,7 +614,6 @@ pub enum TirTypeError {
         alias: Name,
         limit: u64,
     },
-    /// Wrong number of type arguments for a generic class or interface.
     WrongNumberOfTypeArgs {
         type_name: Name,
         expected: usize,
@@ -886,10 +625,6 @@ pub enum TirTypeError {
         expected: usize,
         got: usize,
     },
-    /// A value typed by a body-scoped `let type T = …` binding would be
-    /// observable outside the block that binds `T` (E0172): the block's
-    /// value, or a thrown type an inferred `throws` clause would publish.
-    /// `value` is the escaping type as it mentions `T`.
     ScopedTypeEscapesBlock {
         name: Name,
         value: Ty,
@@ -908,102 +643,62 @@ pub enum TirTypeError {
         specialization_example: Option<String>,
         specialization_syntax_available: bool,
     },
-    /// A lambda parameter has no type annotation and no expected type context
-    /// to infer the type from.
     CannotInferLambdaParamType {
         param_name: Name,
     },
-    /// `?.` used on a non-nullable type (e.g. `a?.b` where `a` is not nullable).
     UnnecessaryOptionalChaining {
-        /// The full expression text (e.g. `a?.b`)
         expr: String,
-        /// The base expression text (e.g. `a`)
         base: String,
     },
-    /// BEP-049 §10: a backtick template was attached to a tag that resolves to
-    /// something that isn't a function (so it can't be a tagged-string tag).
     TaggedTagNotAFunction {
         name: Name,
     },
-    /// BEP-049 §10: the tag resolves to a function, but it lacks the
-    /// `//baml:tagged_string` marker that makes it usable as a tagged-template tag.
     TaggedTagNotMarked {
         name: Name,
     },
-    /// BEP-049 §10: a `//baml:tagged_string` tag's first parameter is not a
-    /// well-formed `body: (...) -> baml.TaggedString` (missing / wrong name /
-    /// not a lambda / lambda return type isn't `baml.TaggedString`).
     TaggedTagBadBodyParam {
         name: Name,
     },
-    /// BEP-049 §11: an untagged `${expr}` interpolates a nullable value. The
-    /// implicit `.to_string()` can't run on a possibly-null value; the user
-    /// must coalesce (`${x ?? "…"}`) or unwrap first.
     InterpolatedValueMaybeNull {
         ty: Ty,
     },
-    /// The output-format method was referenced without being called.
     OutputFormatNotCalled,
-    /// An untagged `${expr}` interpolates a value whose type holds an
-    /// `ai.Role`. Only a `prompt` template turns a role marker into a message
-    /// boundary; an untagged string would render it as text.
     RoleMarkerInUntaggedTemplate {
         ty: Ty,
     },
-    /// A condition whose truthiness is statically known. The type is included
-    /// when it alone proves the result (rather than boolean composition).
     ConditionAlwaysConstant {
         ty: Option<Ty>,
         always_true: bool,
     },
-    /// A function value tested without being called.
     UncalledFunctionInCondition {
         name: String,
         suggestion: Option<String>,
     },
 
-    /// BEP-044 §"Method Disambiguation": an unqualified call resolves to
-    /// a method declared by two or more interfaces — the receiver carries
-    /// no information to pick one. `sources` lists every contributing
-    /// interface as a namespace-qualified display string (e.g. `zoo.Animal`)
-    /// so colliding same-simple-name interfaces from different namespaces are
-    /// distinguishable and the suggested `upcast<…>()` fix actually compiles.
     AmbiguousInterfaceMethod {
         class_name: Name,
         method_name: Name,
         sources: Vec<String>,
-        /// True when the receiver's own inherent method is one of the
-        /// conflicting providers (requiring UFCS `Type.method(obj)` to pick it).
         includes_inherent: bool,
     },
 
-    /// BEP-044 interface fields live in per-interface namespaces. A bare
-    /// field access is ambiguous when multiple implemented interfaces provide
-    /// the same field name and the class does not shadow it with an own field.
     AmbiguousInterfaceField {
         class_name: Name,
         field_name: Name,
         sources: Vec<Name>,
     },
 
-    /// A concrete-typed receiver tried to access an interface field name that
-    /// is only available after projecting to the interface view.
     InterfaceFieldRequiresProjection {
         class_name: Name,
         field_name: Name,
         interface_name: Name,
     },
 
-    /// Interface-qualified field keys such as `Animal.name` are not class
-    /// constructor fields. Interface fields are satisfied by class-owned fields
-    /// or explicit `field as class_field` links.
     InterfaceFieldRequiresQualifiedConstruction {
         field_name: Name,
         qualified_name: Name,
     },
 
-    /// `.upcast<T>()` is an interface projection/upcast; the target must be an
-    /// interface type.
     InvalidInterfaceUpcastTarget {
         target: Ty,
     },
@@ -1016,70 +711,41 @@ pub enum TirTypeError {
         position: SelfCallPosition,
     },
 
-    /// An interface method with NO `Self`-typed parameter referenced with an
-    /// erased `Self` (an interface-existential or union). There is no value
-    /// to derive a concrete implementor from — dispatch is keyed on the
-    /// `Self` TYPE — and an erased type names no single impl.
     SelflessMethodNeedsConcreteSelf {
         interface_name: Name,
         method_name: Name,
         self_ty: baml_type::Ty,
     },
 
-    /// A `self`-less interface method reached through a VALUE receiver
-    /// (`f.make(5)`, `f.upcast<I>().make()`): an associated function, not an
-    /// instance member — the receiver spellings pass the receiver as `self`,
-    /// which the callee has no slot for. Rust's E0599 split.
     SelflessInstanceMember {
-        /// The declaring interface, when statically known.
         interface_name: Option<Name>,
         method_name: Name,
     },
 
-    /// A receiver method reified as a VALUE with an erased `Self` (an
-    /// interface-existential or union). A direct call dispatches off the
-    /// receiver argument, but an uncalled value has no resolution moment.
     ErasedSelfMethodValue {
         interface_name: Name,
         method_name: Name,
         self_ty: baml_type::Ty,
     },
 
-    /// BEP-044: `value.upcast<I>()` where the concrete `value`'s type does not
-    /// implement interface `I`. A clearer form of the generic type-mismatch.
     TypeDoesNotImplementInterface {
         value_type: Ty,
-        /// The full interface type (with any generic args), so the diagnostic
-        /// names `Cargo<int>` rather than the bare `Cargo`.
         interface: Ty,
     },
-    /// BEP-044: a value almost satisfies an interface via a blanket impl, but a
-    /// generic bound (`T extends Bound`) is not met. Names the failed bound.
     BlanketBoundNotSatisfied {
         value_type: Ty,
         bound: Ty,
     },
-    /// More than one implementation could prove that `value_type` implements
-    /// `interface`, and nothing in the program picks one (rustc's E0283).
     AmbiguousImplementation {
         value_type: Ty,
-        /// The interface as far as inference determined it.
         interface: Ty,
     },
-    /// BEP-044: a generic parameter's bound (`<T extends X>`) resolved to a
-    /// concrete non-interface type. Generic bounds must be interfaces.
     GenericBoundNotInterface {
         bound: Ty,
     },
-    /// BEP-062: an `implements` block targets a compiler-builtin interface
-    /// (`reflect.AnyFunction`), whose conformance is derived by the compiler and
-    /// cannot be written by hand.
     BuiltinInterfaceNotImplementable {
         interface: DeclName,
     },
-    /// BEP-062: a generic parameter's bound names a compiler-builtin interface
-    /// (`reflect.AnyFunction`) that is only legal as a value type (an
-    /// existential), never as a bound.
     BuiltinInterfaceNotABound {
         interface: DeclName,
     },
@@ -1102,168 +768,108 @@ pub enum TirTypeError {
         interface: DeclName,
         member: Name,
     },
-    /// An `implements` block does not provide a body for a method the interface
-    /// declares as required (no default). Impl conformance (E0113).
     MissingInterfaceMethod {
         interface: DeclName,
         method: Name,
     },
-    /// An interface that declares fields or is marked `//baml:in_class_only` is
-    /// implemented out-of-body (`implement I for T`). Such interfaces can only be
-    /// implemented inside a class body (E0126).
     OutOfBodyImplementsInClassOnlyInterface {
         interface: DeclName,
-        /// True when the interface carries `//baml:in_class_only` (as opposed to
-        /// only declaring fields).
         in_class_only: bool,
     },
-    /// A `rust class` directly declares `implements baml.Cleanup` (E0196).
     RustClassImplementsCleanup {
         class_name: Name,
     },
-    /// An `implements` block provides a method the interface neither requires nor
-    /// declares as a default — so it overrides nothing. Impl conformance (E0115).
     UnknownInterfaceMember {
         interface: DeclName,
         member: Name,
     },
-    /// An interface field is not satisfied by any class field — neither a same-named
-    /// field nor an explicit `field as class_field` link. Impl conformance (E0124).
     MissingInterfaceField {
         interface: DeclName,
         field: Name,
     },
-    /// The class field satisfying an interface field has an incompatible type — field types
-    /// are invariant, so they must be equivalent. Impl conformance (E0116).
     InterfaceFieldTypeMismatch {
         interface: DeclName,
         field: Name,
-        /// The interface's declared field type (realized at the impl's interface args).
         expected: Ty,
-        /// The satisfying class field's type.
         got: Ty,
     },
-    /// An override's signature is not a subtype of the interface's declared signature —
-    /// args/kwargs are contravariant, return/throws covariant. Impl conformance (E0120).
     InterfaceMethodSignatureMismatch {
         interface: DeclName,
         method: Name,
-        /// The interface's declared signature (realized at the impl's interface args).
         expected: Ty,
-        /// The override's signature.
         got: Ty,
     },
-    /// An override declares a generic bound on one of its type parameters that the interface
-    /// method does not require — the implementation has stricter requirements than the
-    /// interface (Rust's E0276), so a caller satisfying the interface could be rejected.
     InterfaceMethodAddsGenericBound {
         interface: DeclName,
         method: Name,
         param: Name,
         bound: baml_type::Interface,
     },
-    /// The impl's target type does not implement an interface the implemented interface
-    /// `requires` — implementing `I` requires also implementing each of `I`'s parents.
-    /// `required` is the *realized* obligation (generic args and associated pins included),
-    /// so a type that implements the parent at a different binding reads as what's missing
-    /// (`Parent<Item = int>`, not a bare `Parent` it does implement). Impl conformance (E0125).
     MissingRequiredInterface {
         interface: DeclName,
         required: baml_type::Interface,
     },
-    /// An `implements` head names a type that is not an interface (a class, enum, or alias).
-    /// Impl header (E0119).
     ImplTargetNotInterface {
         name: Name,
     },
-    /// An out-of-body impl's `for` target is not a single concrete impl subject — a union,
-    /// optional, interface (`dyn`), literal, `unknown`, function, `Future`, … Impl header (E0138).
     ImplTargetNotConcrete {
         target: Ty,
     },
-    /// An impl declares a generic parameter that its `for` type and interface arguments do not
-    /// determine, so it can never be inferred at a use site. Impl header (E0135).
     UnconstrainedImplTypeParam {
         name: Name,
     },
-    /// An out-of-body impl of a *foreign* interface is not anchored on a local type — the
-    /// RFC-2451 covered rule (BEP-044). Impl header (E0139).
     ImplViolatesOrphanRule {
         interface: DeclName,
-        /// The uncovered type parameter appearing before any local type, if that is the
-        /// failure; `None` when no local type appears anywhere in the impl's inputs.
         uncovered_param: Option<Name>,
     },
-    /// BEP-104: `default implements` declared outside the interface's owning package (E0139).
     DefaultImplOrphan {
         interface: DeclName,
     },
-    /// BEP-104: `default implements` has an invalid header (must be single unconstrained `<T>`,
-    /// target `for T`, non-generic interface) (E0198).
     InvalidDefaultImplTarget {
         interface: DeclName,
         reason: String,
     },
-    /// BEP-104: `default implements` for an interface with an abstract associated type (E0198).
     DefaultImplAbstractAssociatedType {
         interface: DeclName,
         name: Name,
     },
-    /// BEP-104: bare inherent method on a class collides with a directly visible
-    /// `default implements` interface method (E0199).
     InherentMethodCollidesWithDefaultImpl {
         class_name: Name,
         method_name: Name,
         interface: DeclName,
     },
-    /// BEP-105: `inline` on an unsupported function declaration (E0200).
     InvalidInlineTarget {
         name: Name,
         reason: String,
     },
-    /// BEP-105: direct or mutual recursion cycle among `inline function`s (E0201).
     RecursiveInlineFunction {
         cycle: Vec<Name>,
     },
-    /// BEP-105: bare value capture of a call-site-sensitive `inline function` (E0202).
     CallSiteInlineFunctionValue {
         name: String,
         closure_hint: String,
     },
-    /// The left side of a `field as class_field` link does not name a field of the
-    /// implemented interface. Field-link well-formedness (E0128).
     UnknownInterfaceFieldLink {
         interface: DeclName,
         field: Name,
     },
-    /// The right side of a `field as class_field` link does not name a field of the
-    /// class. Field-link well-formedness (E0129).
     UnknownClassFieldInInterfaceLink {
         class: Name,
         interface: DeclName,
         field: Name,
     },
-    /// The same interface field is linked by more than one `field as class_field` link in
-    /// one `implements` block. Field-link well-formedness (E0130).
     DuplicateInterfaceFieldLink {
         interface: DeclName,
         field: Name,
     },
-    /// A `type Name = …` binding in an `implements` block names an associated type the
-    /// interface does not declare. Assoc-binding hygiene.
     UnknownAssociatedTypeBinding {
         interface: DeclName,
         name: Name,
     },
-    /// An `implements` block binds the same associated type more than once. Assoc-binding
-    /// hygiene.
     DuplicateAssociatedTypeBinding {
         interface: DeclName,
         name: Name,
     },
-    /// An `implements` block does not bind an associated type the interface declares with no
-    /// default, so it is left undetermined. Assoc-binding hygiene. (Distinct from
-    /// [`Self::MissingAssociatedTypeBindings`], which is the existential *value*-position rule.)
     MissingImplAssociatedTypeBinding {
         interface: DeclName,
         name: Name,
@@ -1279,18 +885,12 @@ pub enum TirTypeError {
     AssociatedTypeBindingTooLarge {
         name: Name,
     },
-    /// Associated type bindings were written on an `implements` *target* (`implements
-    /// I<Item = …>`) instead of inside the block (`type Item = …`). Assoc-binding hygiene.
     AssociatedTypeBindingsOnImplementsTarget {
         interface: DeclName,
     },
-    /// An `implements` block binds an associated type to a type that does not implement the
-    /// interface's declared bound for it (`type Item extends J`) — a bound is an *implements*
-    /// relation, like a generic bound. Assoc-binding hygiene.
     AssociatedTypeBindingViolatesBound {
         interface: DeclName,
         name: Name,
-        /// The bound type the binding fails to implement.
         binding: Ty,
         bound: baml_type::Interface,
     },
@@ -1300,24 +900,18 @@ pub enum TirTypeError {
         interface: DeclName,
         target: Ty,
     },
-    /// An interface's transitive `requires` graph cycles back to itself. Interface-declaration well-formedness (E0118).
-    /// `chain` is the witnessing name path `[root, …, root]`.
     InterfaceRequiresCycle {
         chain: Vec<Name>,
     },
-    /// An interface associated type's default does not implement its declared bound (`type Item
-    /// extends J = V` where `V` does not implement `J`). Interface-declaration well-formedness.
     AssociatedTypeDefaultViolatesBound {
         interface: DeclName,
         name: Name,
-        /// The default type that fails to implement the bound.
         default: Ty,
         bound: baml_type::Interface,
     },
     /// An impl header contains a concrete associated-type projection (`implement I for C.Item`, or
     /// an interface argument `I<X = C.Item>`) whose resolution enumerates this very impl set, so it
-    /// cycles. The `impl_data` cycle fallback can't carry a diagnostic, so it is re-detected and
-    /// reported here. Impl header.
+    /// cycles. Impl header.
     CyclicImplHeader,
     /// An interface method (required or default) omits its `throws` clause,
     /// which is never inferred there (`TYPE_SYSTEM.md` rule 1).
@@ -1329,43 +923,32 @@ pub enum TirTypeError {
     /// inferred: anywhere but an immediate callback parameter of a function
     /// declaration (`TYPE_SYSTEM.md` rules 4 and 5).
     FunctionTypeMissingThrows,
-    /// A top-level declaration's initializer can throw `thrown`, and nothing
-    /// in it catches the throw. An uncaught throw in `$init` stops the engine
-    /// from being created, so it must be handled where the value is made.
     InitThrowNotHandled {
         declaration: Name,
         thrown: Ty,
     },
-    /// `@json` attributes on a class that provides `baml.ToJson` or
-    /// `baml.FromJson`, which they would not reach.
     JsonAttributesWithOverride {
         name: Name,
         interface: String,
     },
-    /// `@Path` does not resolve to any type in scope.
     UnknownTag {
         path: String,
     },
-    /// `@Path` resolved to a non-class declaration.
     TagNotAClass {
         path: String,
     },
-    /// `@Path` resolved to a generic class, which cannot be used as a tag.
     TagGenericClassNotAllowed {
         tag: DeclName,
     },
-    /// Tag class does not implement the required position interface (`reflect.*Tag`).
     TagWrongPosition {
         tag: DeclName,
         required: &'static str,
         implemented: Vec<&'static str>,
     },
-    /// Same tag class attached twice to one declaration or member.
     DuplicateTag {
         tag: DeclName,
         member: Option<Name>,
     },
-    /// Tag argument expression is not a compile-time constant.
     TagArgNotConstant,
     /// `@baml.json.Flatten` or `@baml.json.Fallback` on a field that is not
     /// `map<string, json>`.
@@ -1410,52 +993,57 @@ pub enum TirTypeError {
         first: Ty,
         second: Ty,
     },
-    /// An assignment targets a top-level binding. `$init` sets every global
-    /// once and requests then share it, so the binding is immutable; only
-    /// what it holds may change.
     AssignmentToGlobal {
         name: Name,
     },
-    /// A `return` written in an expression that is not a function body.
     ReturnOutsideFunctionBody {
         context: ReturnContext,
     },
-    /// Global variables whose initializers need each other's values: no
-    /// order exists in which `$init` could evaluate them. `chain` is the
-    /// cycle as written, starting and ending at the reported global, with
-    /// every function it passes through (`a → helper → b → a`).
     GlobalInitializationCycle {
         chain: Vec<Name>,
     },
 }
 
 impl TirTypeError {
-    /// The message, with every type spelled from `vp`.
+    /// The message as plain text, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
+        self.text(vp).to_string()
+    }
+
+    /// The message, with every type spelled from `vp`. An error that says
+    /// which of its parts are types or names returns the parts; the message of
+    /// any other is a string, whose parts in backticks are highlighted as code.
+    pub fn text(&self, vp: &Viewpoint<'_>) -> DiagnosticText {
         // Types, declared names and interfaces all spell the same way.
         let t = |item: &dyn Spell| item.spell(vp);
-        match self {
+        let message = match self {
             Self::InvalidTraceHook { message } | Self::InvalidTrustMeBroBody { message } => {
                 message.clone()
             }
             Self::TypeMismatch { expected, got } => {
-                format!("type mismatch: expected {}, got {}", t(expected), t(got))
+                return DiagnosticText::new()
+                    .text("expected ")
+                    .type_expr(t(expected))
+                    .text(", found ")
+                    .type_expr(t(got));
             }
             Self::ListPatternNeverMatches { scrutinee } => {
-                format!(
-                    "a list pattern never matches a value of type `{}`",
-                    t(scrutinee)
-                )
+                return DiagnosticText::new()
+                    .text("a list pattern never matches a value of type ")
+                    .type_expr(t(scrutinee));
             }
-            Self::UnresolvedMember { base_type, member } => match base_type {
-                Ty::Unknown => format!("cannot access field `{member}` on `unknown`"),
-                Ty::Tuple(_) => format!(
-                    "tuple `{}` has no named member `{member}`; tuple slots are numbered, such as \
-                     `.0`",
-                    t(base_type)
-                ),
-                _ => format!("type `{}` has no member `{member}`", t(base_type)),
-            },
+            Self::UnresolvedMember { base_type, member } => {
+                let message = DiagnosticText::new()
+                    .text("type ")
+                    .type_expr(t(base_type))
+                    .text(" has no member ")
+                    .identifier(member, DiagnosticIdentifierKind::Field);
+                return if matches!(base_type, Ty::Tuple(_)) {
+                    message.text("; tuple slots are numbered, such as `.0`")
+                } else {
+                    message
+                };
+            }
             Self::UnionMemberNoCommonInterface { union, member } => {
                 if member.as_str().parse::<usize>().is_ok()
                     && let Ty::Union(members) = union
@@ -1505,10 +1093,20 @@ impl TirTypeError {
                  the package cannot be reached by that name from here"
             ),
             Self::UnresolvedName { name, suggestions } => {
-                format!(
-                    "unresolved name: {name}{}",
-                    did_you_mean(suggestions.iter())
-                )
+                let text = DiagnosticText::new()
+                    .text("unresolved name: ")
+                    .identifier(name, DiagnosticIdentifierKind::Variable);
+                return match &**suggestions {
+                    [] => text,
+                    [only] => text.text(". Did you mean ").code(only).text("?"),
+                    [first, rest @ ..] => rest
+                        .iter()
+                        .fold(
+                            text.text(". Did you mean one of these: ").code(first),
+                            |text, suggestion| text.text(", ").code(suggestion),
+                        )
+                        .text("?"),
+                };
             }
             Self::ComputedGenericArgumentRequiresLetType { name } => {
                 runtime_type::computed_generic_argument_requires_let_type(name.as_str()).message
@@ -1598,12 +1196,21 @@ impl TirTypeError {
             ),
             Self::UnitExpected { context, found } => {
                 let (before, after) = context.around_found();
-                format!("{before}`{}`{after}", t(found))
+                return DiagnosticText::new()
+                    .text(before)
+                    .type_expr(t(found))
+                    .text(after);
             }
             Self::NotCallable { ty } => {
-                format!("`{}` is not a function — it cannot be called", t(ty))
+                return DiagnosticText::new()
+                    .type_expr(t(ty))
+                    .text(" is not a function and cannot be called");
             }
-            Self::NotIterable { ty } => format!("cannot iterate over type `{}`", t(ty)),
+            Self::NotIterable { ty } => {
+                return DiagnosticText::new()
+                    .text("cannot iterate over type ")
+                    .type_expr(t(ty));
+            }
             Self::ExplicitCleanupCall => {
                 "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers \
                  are invoked automatically by the garbage collector"
@@ -1633,20 +1240,19 @@ impl TirTypeError {
                 )
             }
             Self::NotIndexable { ty } => {
-                let advice = if matches!(ty, Ty::Tuple(_)) {
-                    "; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` \
-                     for a runtime-selected slot"
+                let message = DiagnosticText::new()
+                    .text("cannot index into type ")
+                    .type_expr(t(ty));
+                return if matches!(ty, Ty::Tuple(_)) {
+                    message.text(
+                        "; tuples use fixed dot slots such as `.0`; use \
+                         `reflect.Tuple.get_element` for a runtime-selected slot",
+                    )
                 } else {
-                    ""
+                    message
                 };
-                format!("type `{}` is not indexable{advice}", t(ty))
             }
             Self::UnknownClassField {
-                class_name,
-                field_name,
-                suggestions,
-            }
-            | Self::UnknownClassPatternField {
                 class_name,
                 field_name,
                 suggestions,
@@ -1807,7 +1413,10 @@ impl TirTypeError {
                 admits_unit,
             } => {
                 let (before, after) = form.around_expected(*admits_unit);
-                format!("{before}`{}`{after}", t(expected))
+                return DiagnosticText::new()
+                    .text(before)
+                    .type_expr(t(expected))
+                    .text(after);
             }
             Self::AliasCycle { name } => format!("recursive type alias cycle: {name}"),
             Self::NonExhaustive {
@@ -1815,7 +1424,7 @@ impl TirTypeError {
                 scrutinee_type,
                 missing_cases,
             } => format!(
-                "non-exhaustive {keyword} on `{}`; missing: {}",
+                "non-exhaustive {keyword} on type {}; missing: {}",
                 t(scrutinee_type),
                 missing_cases.join(", ")
             ),
@@ -1825,7 +1434,7 @@ impl TirTypeError {
                 first_type,
                 other_type,
             } => format!(
-                "Or-pattern alternatives bind `{name}` with conflicting types: `{}` vs `{}`",
+                "or-pattern binding `{name}` has conflicting types: {} and {}",
                 t(first_type),
                 t(other_type)
             ),
@@ -2072,8 +1681,6 @@ impl TirTypeError {
                 "the first parameter of tagged-string function `{name}` must be \
                  `body: (...) -> baml.TaggedString`"
             ),
-            // A value that is only ever `null` has nothing to coalesce:
-            // it is a unit expression, written for its effect.
             Self::InterpolatedValueMaybeNull { ty: Ty::Null } => {
                 "cannot interpolate a value of type `null`; to run the expression without \
                  rendering it, end it with `;`"
@@ -2170,10 +1777,11 @@ impl TirTypeError {
                 "interface-qualified field `{field_name}` cannot be used in a class constructor; \
                  use class field `{qualified_name}`"
             ),
-            Self::InvalidInterfaceUpcastTarget { target } => format!(
-                "`.upcast<T>()` target must be an interface, got `{}`",
-                t(target)
-            ),
+            // Both spellings that write an interface qualifier report here:
+            // `x.upcast<T>()` and `(Base as T).item`.
+            Self::InvalidInterfaceUpcastTarget { target } => {
+                format!("expected an interface qualifier, got {}", t(target))
+            }
             Self::SelflessInstanceMember {
                 interface_name,
                 method_name,
@@ -2183,8 +1791,6 @@ impl TirTypeError {
                         format!(" on interface `{interface}`"),
                         format!("(SomeImplementor as {interface})"),
                     ),
-                    // No interface: a class-INHERENT static, whose spelling is the
-                    // owning type, not a qualifier.
                     None => (String::new(), "TypeName".to_string()),
                 };
                 format!(
@@ -2636,7 +2242,8 @@ impl TirTypeError {
                      and no order can satisfy a cycle"
                 )
             }
-        }
+        };
+        DiagnosticText::from(message)
     }
 }
 
@@ -2676,11 +2283,8 @@ pub enum DiagnosticSeverity {
 /// A location that may be in the current scope, another scope, or another file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelatedLocation<'db> {
-    /// Expression in the same scope's `ExprBody`.
     Expr(ExprId),
-    /// A function parameter (possibly in another file).
     Param(FunctionLoc<'db>, usize),
-    /// Any top-level item definition (class, enum, function, etc.).
     Item(Definition<'db>),
 }
 
@@ -2736,16 +2340,11 @@ pub fn similar_name_suggestions<'a>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticLocation {
     Expr(ExprId),
-    /// The member-name portion of a `MemberAccess` expression (after the dot).
     ExprMember(ExprId),
-    /// A lambda parameter name, keyed by its lambda expression and declaration index.
     LambdaParameter(ExprId, usize),
     Stmt(StmtId),
     /// A pattern's span.
     Pat(PatId),
-    /// A written body type reference, resolved through the owning body's
-    /// source map at render time. Declaration type-reference ids have a
-    /// distinct type and cannot inhabit this location.
     BodyTypeRef(BodyTypeRefId),
     /// The field-NAME portion of an object-literal entry:
     /// `(object_expr, field_value_expr)` resolves through
@@ -2778,16 +2377,11 @@ impl From<BodyTypeRefId> for DiagnosticLocation {
     }
 }
 
-/// A single type-check diagnostic with primary location and optional related spans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TirDiagnostic<'db> {
-    /// What went wrong.
     pub error: TirTypeError,
-    /// Severity level.
     pub severity: DiagnosticSeverity,
-    /// Primary location — where the error was detected.
     pub primary: DiagnosticLocation,
-    /// Related locations — secondary spans with explanatory messages.
     pub related: Vec<RelatedNote<'db>>,
 }
 
@@ -2814,8 +2408,8 @@ impl<'db> TirDiagnostic<'db> {
         self
     }
 
-    /// The message and source ranges of this diagnostic. The two maps are
-    /// those of the body it is about, when it is about one.
+    /// This diagnostic with its source ranges. The two maps are those of the
+    /// body it is about, when it is about one.
     pub fn render(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
@@ -2864,7 +2458,6 @@ impl<'db> TirDiagnostic<'db> {
 
         RenderedTirDiagnostic {
             error: self.error.clone(),
-            message: self.error.render(&Viewpoint::for_file(db, scope_file)),
             range: primary_range,
             severity: self.severity,
             related,
@@ -2895,27 +2488,16 @@ fn resolve_related_location<'db>(
             function.file(db).file_id(db),
             baml_compiler2_hir::item_data::function_source_map(db, *function).name_span,
         )),
-        RelatedLocation::Item(def) => {
-            let file = def.file(db);
-            let contributions = baml_compiler2_hir::file_symbol_contributions(db, file);
-            contributions
-                .types
-                .iter()
-                .chain(contributions.values.iter())
-                .find_map(|(_, contribution)| {
-                    (contribution.definition == *def)
-                        .then_some((file.file_id(db), contribution.name_span))
-                })
-        }
+        RelatedLocation::Item(def) => def
+            .contribution(db)
+            .map(|(_, contribution)| (def.file(db).file_id(db), contribution.name_span)),
     }
 }
 
-/// A fully rendered diagnostic — ready for display / LSP.
+/// A diagnostic whose locations are resolved to source ranges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedTirDiagnostic {
     pub error: TirTypeError,
-    /// Human-readable error message (e.g. "type mismatch: expected int, got string").
-    pub message: String,
     pub range: TextRange,
     pub severity: DiagnosticSeverity,
     pub related: Vec<RenderedRelatedInformation>,
@@ -2926,14 +2508,6 @@ pub struct RenderedRelatedInformation {
     pub file_id: FileId,
     pub range: TextRange,
     pub message: String,
-}
-
-impl fmt::Display for RenderedTirDiagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let start = u32::from(self.range.start());
-        let end = u32::from(self.range.end());
-        write!(f, "{start}..{end}: {}", self.message)
-    }
 }
 
 #[cfg(test)]

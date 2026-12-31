@@ -1,18 +1,8 @@
-//! Compiler-owned registry for built-in language constructs.
-//!
-//! This module contains semantic metadata shared by parsing, validation, and
-//! editor tooling. Human-readable documentation lives in `baml_builtins2` and
-//! is keyed by the stable names exposed here.
-
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// A `//rust:` directive on a rust function: how its Rust method is bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum RustDirective {
-    /// `//rust:async`: the Rust method is async and may suspend the task.
     Async,
-    /// `//rust:allow_object_writes`: the Rust method can create and change BAML
-    /// objects, which it gets as rooted handles.
     ObjectWrites,
 }
 
@@ -22,35 +12,26 @@ impl RustDirective {
     }
 }
 
-/// The set of [`RustDirective`]s written on a rust function.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct RustDirectives(u8);
 
 impl RustDirectives {
-    /// No directives.
     pub const NONE: Self = Self(0);
 
-    /// This set with `directive` in it.
     #[must_use]
     pub const fn with(self, directive: RustDirective) -> Self {
         Self(self.0 | directive.bit())
     }
 
-    /// Whether `directive` was written.
     pub const fn has(self, directive: RustDirective) -> bool {
         self.0 & directive.bit() != 0
     }
 }
 
-/// The kind of Rust-owned state a `rust class` keeps, one per runtime payload
-/// variant. A class's kind is looked up by its path ([`Self::of_class`]); a
-/// rust class with no kind of its own is [`Self::Foreign`].
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize,
 )]
 pub enum RustPayloadKind {
-    /// A value the VM cannot look inside, reached only through its `Arc`.
-    /// Transitional: the kind of every class that has no kind of its own yet.
     Foreign,
     DefaultHasher,
     Sha256,
@@ -60,68 +41,39 @@ pub enum RustPayloadKind {
     XChaCha20Poly1305,
     Regex,
     CsvRecord,
-    /// A `baml.sync.Semaphore`'s admission state: its slots and its queue.
     Semaphore,
     CancelToken,
     SpanId,
     TraceOptions,
     ReservedSpan,
-    /// A `baml.fs.File`: a platform's open file, reached through the
-    /// operations its resource trait declares.
     File,
-    /// A `baml.glob.Glob`: a platform's compiled pattern.
     Glob,
-    /// A `baml.net.TcpStream`: a platform's open connection.
     TcpStream,
-    /// A `baml.net.TcpListener`: a platform's bound listener.
     TcpListener,
-    /// A `baml.net.UdpSocket`: a platform's bound socket.
     UdpSocket,
-    /// A `baml.random.Xoshiro256PlusPlus`'s generator state.
     Xoshiro256PlusPlus,
-    /// A `baml.random.ChaCha20`'s generator state.
     ChaCha20,
-    /// A `reflect.interface.Implementation`'s witness, being built.
     InterfaceWitness,
-    /// A `baml.csv.Reader`'s state: its options, input and position.
     CsvReader,
-    /// A `baml.csv.Writer`'s state: its options, counts and buffer.
     CsvWriter,
-    /// A `reflect.class.Builder`'s state: the class it is defining.
     ClassBuilder,
-    /// A `baml.sys.Process`'s child: a platform's running process.
     ChildProcess,
-    /// A `baml.sys.ReadPipe`: a platform's pipe to read from.
     ReadPipe,
-    /// A `baml.sys.WritePipe`: a platform's pipe to write to.
     WritePipe,
-    /// A `baml.ws.WebSocket`: a platform's connected socket.
     WebSocket,
-    /// A `baml.http.Response`'s body: a platform's response body.
     HttpBody,
-    /// A `baml.http.SseStream`'s state: a platform's event stream.
     SseStream,
-    /// A `baml.http.Server`'s state: its bound listener.
     HttpServer,
-    /// A `baml.http.TlsConfig`'s certificate chain and private key.
     TlsKeys,
-    /// A `baml.host.Value`: a host's own value, held by its reference.
     HostValue,
-    /// An `ai.Prompt`: a rendered, provider-neutral prompt.
     Prompt,
-    /// An `ai.OutputFormat`: an output type's schema, ready to render.
     OutputFormat,
-    /// A `baml.fs.Lock`: a platform's held advisory lock.
     Lock,
-    /// A `baml.sync.Permit`: one slot of a semaphore, held or queued for.
     Permit,
-    /// A `baml.sync.Ticket`: a task's place in line for the keys a
-    /// `baml.sync.atomic` block waits on.
     Ticket,
 }
 
 impl RustPayloadKind {
-    /// Every kind, in declaration order.
     pub const ALL: [Self; 39] = [
         Self::Foreign,
         Self::DefaultHasher,
@@ -164,8 +116,6 @@ impl RustPayloadKind {
         Self::Ticket,
     ];
 
-    /// The name of the kind's payload type and runtime variant, or `None` for
-    /// [`Self::Foreign`].
     pub fn spelling(self) -> Option<&'static str> {
         match self {
             Self::Foreign => None,
@@ -210,8 +160,6 @@ impl RustPayloadKind {
         }
     }
 
-    /// The path of the standard-library `rust class` whose state is of this
-    /// kind, or `None` for [`Self::Foreign`], which many classes share.
     pub fn class_path(self) -> Option<&'static str> {
         match self {
             Self::Foreign => None,
@@ -256,8 +204,6 @@ impl RustPayloadKind {
         }
     }
 
-    /// The kind of the `rust class` at `path` (`baml.regex.Regex`):
-    /// [`Self::Foreign`] for a class with no kind of its own.
     pub fn of_class(path: &str) -> Self {
         Self::ALL
             .into_iter()
@@ -266,7 +212,6 @@ impl RustPayloadKind {
     }
 }
 
-/// What a schema attribute annotates: the declaration it is written before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttributePosition {
     ClassField,
@@ -275,12 +220,10 @@ pub enum AttributePosition {
     Class,
     Enum,
     Interface,
-    /// A function, method, or interface method signature.
     Function,
 }
 
 impl AttributePosition {
-    /// The position as a diagnostic reads it, article included.
     pub const fn describe(self) -> &'static str {
         match self {
             Self::ClassField => "a class field",

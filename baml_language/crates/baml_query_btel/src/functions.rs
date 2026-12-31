@@ -37,14 +37,9 @@ use serde::Serialize;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ValueLimits {
-    /// Decoded snapshots kept for the rest of the query.
     pub max_cached_blobs: usize,
-    /// Approximate encoded bytes of cached snapshots.
     pub max_cached_bytes: u64,
-    /// Navigation results kept for render/kind pairs and repeated paths.
-    /// All are forgotten when another would pass this or the byte limit.
     pub max_cached_results: usize,
-    /// Bytes of those results' handles and text.
     pub max_cached_result_bytes: usize,
     pub render: RenderLimits,
     pub comparison: equality::Limits,
@@ -62,7 +57,6 @@ impl Default for ValueLimits {
     }
 }
 
-/// Work done by value functions during one query.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ValueMetrics {
     pub value_evaluations: u64,
@@ -70,7 +64,6 @@ pub struct ValueMetrics {
     pub cas_bytes_read: u64,
     pub cas_cache_hits: u64,
     pub result_cache_hits: u64,
-    /// Distinct unavailable values by diagnostic code.
     pub unavailable: BTreeMap<String, u64>,
 }
 
@@ -83,7 +76,6 @@ struct CacheState {
     metrics: ValueMetrics,
 }
 
-/// One query's value-resolution state.
 pub struct QueryContext {
     cas: CasStore,
     limits: ValueLimits,
@@ -122,9 +114,6 @@ impl QueryContext {
         Ok(())
     }
 
-    /// The snapshot a handle reads and the path to follow in it, or the
-    /// code of why it is unavailable: its CAS blob or the inline one at its
-    /// own path, or for a network span's events, the list `events` builds.
     fn load_handle<'h>(&self, handle: &'h Handle) -> Loaded<'h> {
         if handle.kind == EVENTS {
             return self.events(handle);
@@ -172,7 +161,6 @@ impl QueryContext {
             CasId::from_bytes(hasher.digest128().to_le_bytes())
         };
         let mut path = handle.path.clone();
-        // A negative index counts from the end.
         if let Some(Segment::Index(index)) = path.first_mut()
             && *index < 0
         {
@@ -219,8 +207,6 @@ impl QueryContext {
         Ok((composer.finish(id, list), Cow::Owned(path)))
     }
 
-    /// Report `code` once per distinct `key` (a handle, or a handle plus an
-    /// operation marker).
     fn note(&self, key: &[u8], code: &str) {
         let mut state = self.state.lock().expect("value state");
         if state.unavailable_seen.insert(key.to_vec()) {
@@ -232,7 +218,6 @@ impl QueryContext {
         }
     }
 
-    /// What a handle names, or `None` with the reason reported.
     fn find(&self, handle: &[u8]) -> rusqlite::Result<Option<(Handle, Nav)>> {
         let parsed =
             Handle::decode(handle).ok_or_else(|| user_error("invalid BAML value handle"))?;
@@ -261,7 +246,6 @@ impl QueryContext {
         Ok(Some((parsed, nav)))
     }
 
-    /// Navigate a handle and present the result as a SQL scalar.
     fn resolve(&self, handle: &[u8]) -> rusqlite::Result<(Scalar, Kind)> {
         self.check_deadline()?;
         {
@@ -295,7 +279,6 @@ impl QueryContext {
                 Scalar::Null | Scalar::Integer(_) | Scalar::Real(_) => 0,
             };
         let mut state = self.state.lock().expect("value state");
-        // The newest result stays, so the kind asked next finds its rendering.
         if state.results.len() >= self.limits.max_cached_results
             || state.result_bytes.saturating_add(bytes) > self.limits.max_cached_result_bytes
         {
@@ -312,7 +295,6 @@ impl QueryContext {
         Ok(result)
     }
 
-    /// Navigate and hand the result to `f` (comparisons need the leaf).
     fn with_nav<T>(&self, handle: &[u8], f: impl FnOnce(&Nav) -> T) -> rusqlite::Result<Option<T>> {
         self.with_value(handle, |value| f(value.nav))
     }
@@ -385,16 +367,11 @@ impl BlobSource for QueryContext {
     }
 }
 
-/// Unavailable code of a capture whose announcement is not indexed yet.
 const PENDING: &str = "capture_pending";
 
-/// Structured ordering and opaque-value equality are unsupported.
 const COMPARISON_UNSUPPORTED: &str = "comparison_unsupported";
-/// Code of a rendering cut by its depth, node or text limit.
 const RENDER_LIMIT: &str = "render_limit";
 
-/// Compare two leaves; an unanswerable comparison involving a structured
-/// value is reported rather than left as an unexplained NULL.
 fn compare_reported(
     context: &QueryContext,
     handle: &[u8],
@@ -432,11 +409,8 @@ fn comparison_result(
     }
 }
 
-/// What a handle reads: a snapshot and the path to follow in it, or the
-/// code of why it is unavailable.
 type Loaded<'h> = Result<(Arc<DecodedBlob>, Cow<'h, [Segment]>), &'static str>;
 
-/// Where the functions find the current query's context.
 pub type ContextSlot = Arc<Mutex<Option<Arc<QueryContext>>>>;
 
 fn current(slot: &ContextSlot) -> rusqlite::Result<Arc<QueryContext>> {
@@ -464,7 +438,6 @@ pub struct Handle {
     /// Kind 4: the encoded snapshot itself; kind 7: the encoded events
     /// (`encode_events`). `cas` is unused.
     pub inline: Option<Vec<u8>>,
-    /// Argument slot names; `None` when not recorded.
     pub names: Option<ArgumentNames>,
     pub path: Vec<Segment>,
 }
@@ -572,8 +545,6 @@ impl Handle {
     }
 }
 
-/// Handle components come from recorded names and SQL literals, far below
-/// 4 GiB.
 fn component_len(len: usize) -> u32 {
     u32::try_from(len).expect("handle component fits u32")
 }
@@ -592,8 +563,6 @@ fn push_segment(out: &mut Vec<u8>, segment: &Segment) {
     }
 }
 
-/// One event of a network span, as an EVENTS handle carries it: the
-/// payload stays a CAS ID until a query reads it.
 #[derive(Clone, Debug, PartialEq)]
 struct Event {
     name: String,
@@ -691,7 +660,6 @@ fn opt_blob<'a>(ctx: &'a Context<'_>, index: usize) -> rusqlite::Result<Option<&
     }
 }
 
-/// Stored quantities are non-negative i64 by construction.
 fn ticks_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
@@ -770,7 +738,6 @@ impl Aggregate<Option<i64>, Option<i64>> for CheckedSum {
     }
 }
 
-/// Register every internal function on `conn`.
 pub fn register(conn: &Connection, slot: &ContextSlot) -> rusqlite::Result<()> {
     crate::outcomes::register(conn)?;
     let pure = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
@@ -817,7 +784,6 @@ pub fn register(conn: &Connection, slot: &ContextSlot) -> rusqlite::Result<()> {
             Err(state) => state.label(),
         })
     })?;
-    // `(ticks, multiplier, shift, status, epoch)` for accumulated totals.
     conn.create_scalar_function("__btel_total_ns", 5, pure, |ctx| {
         Ok(total_ns(clock_at(ctx, 1)?, opt_i64(ctx, 0)?))
     })?;
@@ -937,7 +903,6 @@ pub fn register(conn: &Connection, slot: &ContextSlot) -> rusqlite::Result<()> {
     let s = slot.clone();
     conn.create_scalar_function("__btel_is_null", 1, io, move |ctx| {
         let Some(handle) = opt_blob(ctx, 0)? else {
-            // No capture at all: null-like.
             return Ok(Some(true));
         };
         Ok(current(&s)?.with_nav(handle, value::is_null)?.flatten())
@@ -1038,7 +1003,6 @@ pub fn register(conn: &Connection, slot: &ContextSlot) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A stored usage entry as a column value's map.
 fn usage_inline(entry: &crate::usage::ModelUsage) -> Inline {
     let int = |n: Option<i64>| n.map_or(Inline::Null, Inline::Int);
     Inline::Map(vec![
@@ -1056,7 +1020,6 @@ fn usage_inline(entry: &crate::usage::ModelUsage) -> Inline {
     ])
 }
 
-/// A value the index builds rather than reads from the CAS.
 #[derive(Clone, Debug)]
 pub(crate) enum Inline {
     Null,
@@ -1066,8 +1029,6 @@ pub(crate) enum Inline {
     List(Vec<Inline>),
 }
 
-/// An inline value's handle: its snapshot travels inside the handle, which
-/// carries one blob, so the value is kept whole.
 pub(crate) fn inline_handle(value: &Inline) -> Vec<u8> {
     let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
     let mut builder = pool.try_acquire().expect("a fresh pool has a slot");
@@ -1090,7 +1051,6 @@ pub(crate) fn inline_handle(value: &Inline) -> Vec<u8> {
     .encode()
 }
 
-/// Children first: a container's items are written in one run.
 fn build_inline(b: &mut btel_snapshot::Builder, value: &Inline) -> btel_snapshot::SnapshotValue {
     use btel_snapshot::{BexStr, Limit, OwnedType, SnapshotValue};
     let object = match value {
@@ -1177,19 +1137,15 @@ fn utc_text(ns: Option<i64>) -> Option<String> {
 
 fn register_final_tables(conn: &Connection) -> rusqlite::Result<()> {
     let pure = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
-    // A node's public ID: 16 hex digits.
     conn.create_scalar_function("__btel_hex", 1, pure, |ctx| {
         Ok(opt_i64(ctx, 0)?.map(|n| format!("{:016x}", n.cast_unsigned())))
     })?;
-    // RFC 3339 from Unix nanoseconds.
     conn.create_scalar_function("__btel_ns_utc", 1, pure, |ctx| {
         Ok(utc_text(opt_i64(ctx, 0)?))
     })?;
     conn.create_scalar_function("__btel_empty_map", 0, pure, |_| {
         Ok(inline_handle(&Inline::Map(Vec::new())))
     })?;
-    // A stored usage list as a column value: one map per provider and model,
-    // in the stored order. NULL is the empty list.
     conn.create_scalar_function("__btel_usage_value", 1, pure, |ctx| {
         let usage = match ctx.get::<Option<String>>(0)? {
             Some(text) => crate::usage::parse(&text)
@@ -1200,7 +1156,6 @@ fn register_final_tables(conn: &Connection) -> rusqlite::Result<()> {
             usage.iter().map(usage_inline).collect(),
         )))
     })?;
-    // `(started_ns, final status or NULL, ended_ns)`: running, then the end.
     conn.create_scalar_function("__btel_status_history", 3, pure, |ctx| {
         let entry = |status: &str, ns: Option<i64>| {
             Inline::Map(vec![
@@ -1220,7 +1175,6 @@ fn register_final_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_aggregate_function("__btel_events", 5, pure, EventList)
 }
 
-/// `<recording hex>:<prefix><id>` for an INTEGER id or an 8-byte BLOB id.
 fn scoped_id(ctx: &Context<'_>) -> rusqlite::Result<Option<String>> {
     let Some(recording) = opt_blob(ctx, 0)? else {
         return Ok(None);
@@ -1238,9 +1192,6 @@ fn scoped_id(ctx: &Context<'_>) -> rusqlite::Result<Option<String>> {
     Ok(Some(format!("{}:{prefix}{id}", hex(recording))))
 }
 
-/// Clock for timing columns: `(multiplier, shift, status, epoch)` at `at`,
-/// `epoch` as in [`interval`]. A defined epoch with an unrepresentable
-/// multiplier is overflow.
 fn clock_at(ctx: &Context<'_>, at: usize) -> rusqlite::Result<Result<Clock, TimingState>> {
     Ok(epoch_clock(
         opt_i64(ctx, at)?,
@@ -1250,8 +1201,6 @@ fn clock_at(ctx: &Context<'_>, at: usize) -> rusqlite::Result<Result<Clock, Timi
     ))
 }
 
-/// The clock of an epoch's stored columns, where `epoch` is 0 for no usable
-/// definition, 1 for one definition, 2 for conflicting ones.
 pub(crate) fn epoch_clock(
     multiplier: Option<i64>,
     shift: Option<i64>,
@@ -1267,8 +1216,6 @@ pub(crate) fn epoch_clock(
     Ok(clock(multiplier, shift, status))
 }
 
-/// An accumulated tick total in nanoseconds, as `__btel_total_ns` computes
-/// it: `None` when the clock or total is unusable.
 pub(crate) fn total_ns(clock: Result<Clock, TimingState>, ticks: Option<i64>) -> Option<i64> {
     let ticks = ticks.and_then(|v| u64::try_from(v).ok());
     clock
@@ -1281,9 +1228,6 @@ pub(crate) fn total_ns(clock: Result<Clock, TimingState>, ticks: Option<i64>) ->
 fn register_identity_and_time(conn: &Connection) -> rusqlite::Result<()> {
     let pure = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("__btel_sid", 3, pure, scoped_id)?;
-    // A public id's stored parts, so a filter on an id column can use the
-    // indexes: the recording's id, and the key as its table stores it.
-    // NULL when the text is not an id of that kind.
     conn.create_scalar_function("__btel_key_recording", 1, pure, |ctx| {
         Ok(public_id(ctx.get_raw(0), "").map(|(recording, _)| recording))
     })?;
@@ -1301,7 +1245,6 @@ fn register_identity_and_time(conn: &Connection) -> rusqlite::Result<()> {
             }
         }))
     })?;
-    // Checked i64 addition: NULL on NULL input or overflow, never a float.
     conn.create_scalar_function("__btel_add", 2, pure, |ctx| {
         Ok(opt_i64(ctx, 0)?
             .zip(opt_i64(ctx, 1)?)

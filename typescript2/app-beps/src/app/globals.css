@@ -1,8 +1,3 @@
-/**
- * Theme Design System
- * Single source of truth for colors. All semantic tokens live here.
- * See docs/THEMING.md for usage and extension guidelines.
- */
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 @custom-variant dark (&:is(.dark *));
@@ -29,7 +24,6 @@
   --input: 214.3 31.8% 91.4%;
   --ring: 222.2 84% 4.9%;
   --radius: 0.5rem;
-  /* Code blocks: inline and block */
   --code-bg: 210 40% 96.1%;
   --code-fg: 222.2 84% 4.9%;
   --code-border: 214.3 31.8% 91.4%;
@@ -56,7 +50,6 @@
   --border: 217.2 32.6% 17.5%;
   --input: 217.2 32.6% 17.5%;
   --ring: 215 20% 75%;
-  /* Code blocks: higher contrast for readability in dark mode */
   --code-bg: 222.2 14% 9%;
   --code-fg: 210 40% 95%;
   --code-border: 217.2 32.6% 22%;
@@ -102,7 +95,6 @@ body {
   border-color: var(--color-border);
 }
 
-/* Shiki: dual-theme output. Dark variant uses github-dark-high-contrast (see lib/shiki-themes.ts). */
 .dark .shiki,
 .dark .shiki span {
   color: var(--shiki-dark) !important;
@@ -112,7 +104,6 @@ body {
   text-decoration: var(--shiki-dark-text-decoration) !important;
 }
 
-/* Code blocks: improve Unicode diagram alignment with robust mono fallbacks */
 .bep-shiki-code pre,
 .bep-shiki-code code {
   font-family:
@@ -132,13 +123,11 @@ body {
   white-space: pre;
 }
 
-/* MDX Editor: ensure content area uses semantic colors in dark mode */
 .dark .mdxeditor-root-contenteditable,
 .dark .mdxeditor-root-contenteditable [contenteditable="true"] {
   color: hsl(var(--foreground));
 }
 
-/* MDX Editor CodeMirror: use semantic code colors in dark mode (preview uses Shiki) */
 .dark .mdxeditor .cm-editor {
   background-color: hsl(var(--code-bg)) !important;
   color: hsl(var(--code-fg)) !important;
@@ -181,13 +170,11 @@ body {
   background-color: hsl(var(--code-border));
 }
 
-/* Override basicLight syntax colors (dark-on-light) for dark mode readability */
 .dark .mdxeditor .cm-editor .cm-content,
 .dark .mdxeditor .cm-editor .cm-content * {
   color: hsl(var(--code-fg)) !important;
 }
 
-/* Code block language picker: MDX editor uses --basePageBg (white) for toolbar/select */
 .dark .mdxeditor [class*="codeMirrorToolbar"],
 .dark .mdxeditor [class*="codeMirrorWrapper"] {
   --basePageBg: hsl(var(--code-bg));
@@ -201,7 +188,6 @@ body {
   --baseBase: hsl(var(--muted));
 }
 
-/* Tiptap Editor Styles */
 .ProseMirror {
   min-height: 200px;
 }
@@ -237,12 +223,10 @@ body {
   padding: 0;
 }
 
-/* Edit mode indicator */
 .edit-mode-active {
   box-shadow: inset 0 0 0 2px hsl(var(--primary) / 0.2);
 }
 
-/* Compact comment editor */
 .comment-editor [contenteditable] {
   min-height: 80px !important;
   max-height: 200px;

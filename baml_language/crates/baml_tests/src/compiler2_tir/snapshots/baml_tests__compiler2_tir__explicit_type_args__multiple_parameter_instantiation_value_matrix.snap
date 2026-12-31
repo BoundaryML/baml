@@ -18,5 +18,5 @@ function user.generic_apply_two_type_args_rejects_wrong_arg() -> string throws n
     let f = pair<...> : (a: int, b: string) -> string throws never
     f(1, 2) : string
   }
-  !! 360..361: type mismatch: expected string, got 2
+  !! 360..361: expected `string`, found `2`
 }

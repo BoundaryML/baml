@@ -1,6 +1,3 @@
-//! The dispatch decision: what a dispatch becomes, from the declared type
-//! of what it dispatches on and the frame of the body it is in.
-
 use baml_base::Name;
 use baml_compiler2_hir::loc::FunctionLoc;
 use baml_compiler2_hir_ty::extern_loc::FunctionRef;
@@ -11,11 +8,8 @@ use crate::{
     RuntimeLowering, TyTemplate, TyTemplateInterface,
 };
 
-/// What a dispatch becomes. See [`decide`].
 pub(crate) enum Decision<'db> {
-    /// The dispatch stays: the set of types it can meet is open.
     Stays,
-    /// A direct use of one function.
     Direct(Resolved<'db>),
     /// One arm per member of a union, in order. Every arm but the last tests
     /// its member; the last takes what is left. An arm is `Direct`, or
@@ -23,13 +17,11 @@ pub(crate) enum Decision<'db> {
     Split(Vec<Arm<'db>>),
 }
 
-/// A function and the instantiation of its owner frame.
 pub(crate) struct Resolved<'db> {
     pub(crate) func: FunctionRef<'db>,
     pub(crate) frame: Vec<Ty<DeclName>>,
 }
 
-/// One arm of a [`Decision::Split`].
 pub(crate) struct Arm<'db> {
     pub(crate) member: Ty<DeclName>,
     pub(crate) decision: Decision<'db>,
@@ -133,8 +125,6 @@ pub(crate) fn decide<'db>(
     Decision::Split(arms)
 }
 
-/// The members of `ty`, a union's flattened, each literal or enum variant
-/// as the type it is a value of, each once.
 fn collect_members(ty: &Ty<DeclName>, members: &mut Vec<Ty<DeclName>>) {
     let member = match ty {
         Ty::Union(parts) => {
@@ -154,7 +144,6 @@ fn collect_members(ty: &Ty<DeclName>, members: &mut Vec<Ty<DeclName>>) {
     }
 }
 
-/// [`decide`] for a type that is not a union, a literal or an enum variant.
 fn decide_member<'db>(
     db: &'db dyn crate::Db,
     params: &[ParamTy],
@@ -186,10 +175,6 @@ fn has_type_variable(ty: &Ty<DeclName>) -> bool {
     baml_type::contains_ty_where(ty, &|ty| matches!(ty, Ty::TypeVar(_)))
 }
 
-/// Whether `member`, a type that is not a union, a literal or an enum
-/// variant, is of a kind with one run-time type per realization of its type
-/// variables, each of which has a slot in `params`. The cases are listed at
-/// [`decide`].
 fn exact(params: &[ParamTy], member: &Ty<DeclName>) -> bool {
     let exact = match member {
         Ty::Int
@@ -331,20 +316,15 @@ fn resolve_interface_method<'db>(
     }
 }
 
-/// What [`resolve_interface_method`] selected, and how.
 struct Selection<'db> {
     resolved: Resolved<'db>,
     /// An explicit impl none of whose bounded parameters is bound to a type
     /// with type variables: it selects the same function for every
     /// realization of those variables.
     unbounded_explicit: bool,
-    /// Selected via `default implements<T> I for T` (or derived tuple `Compare`).
     is_default_impl: bool,
 }
 
-/// [`decide`] for the dispatch on `receiver` through `iface`'s `method` in
-/// `body`, with the receiver's declared type. `None` when no declaration
-/// states the operand's type (a capture), which nothing can judge.
 pub(crate) fn decide_dispatch<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],
@@ -358,7 +338,6 @@ pub(crate) fn decide_dispatch<'db>(
     Some((ty, decision))
 }
 
-/// [`decide`] for a type-keyed reference whose `Self` is `self_ty`.
 pub(crate) fn decide_type_keyed<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     params: &[ParamTy],

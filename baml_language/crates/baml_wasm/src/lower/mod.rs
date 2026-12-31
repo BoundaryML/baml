@@ -42,17 +42,13 @@ use crate::{
     module::ModuleBuilder,
 };
 
-/// Whether compiled code includes the runtime's extra checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RuntimeProfile {
-    /// Inline single-threaded wasm fast paths.
     #[default]
     Release,
-    /// Allocate every instance through the runtime (no inline bump allocation).
     Checked,
 }
 
-/// Options for compilation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent on/off options")]
 pub struct CompileOptions {
@@ -75,7 +71,6 @@ impl Default for CompileOptions {
     }
 }
 
-/// How a packed executable dispatches to the program's exported functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackMode {
     Single {
@@ -85,7 +80,6 @@ pub enum PackMode {
     Subcommands(Vec<PackTargetSpec>),
 }
 
-/// One subcommand of [`PackMode::Subcommands`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackTargetSpec {
     pub func_index: u32,
@@ -93,7 +87,6 @@ pub struct PackTargetSpec {
     pub subcommand_name: String,
 }
 
-/// A MIR construct the lowering does not support.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unsupported MIR in `{function}`: {construct}: {detail}")]
 pub struct UnsupportedMir {
@@ -102,7 +95,6 @@ pub struct UnsupportedMir {
     pub detail: String,
 }
 
-/// An error from compiling MIR to WebAssembly.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompileError {
     #[error(transparent)]
@@ -113,7 +105,6 @@ pub enum CompileError {
     Module(String),
 }
 
-/// One imported runtime function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedFunction {
     pub name: String,
@@ -126,13 +117,9 @@ pub struct ImportedFunction {
 pub struct WasmObject {
     /// Encoded `.o` bytes.
     pub bytes: Vec<u8>,
-    /// Number of safepoint sites emitted.
     pub site_count: u32,
-    /// Imported functions, in declaration order.
     pub imports: Vec<ImportedFunction>,
-    /// Rust crates whose `rust` functions the program calls.
     pub needed_rust_crates: BTreeSet<String>,
-    /// All reachable BEP-092 `rust "<crate>"` targets (stdlib and user crates).
     pub needed_rust_crate_targets: Vec<baml_native_plan::NeededRustCrate>,
     /// Reachable BEP-092 `rust` native C-ABI symbol names (populated for
     /// compile-enabled hosts so `baml-lld` exports them for dynamic modules).
@@ -140,15 +127,11 @@ pub struct WasmObject {
     /// Whether the program can reach `reflect.Package.compile`, and so needs the
     /// sidecar `compiler.wasm`.
     pub reaches_runtime_compile: bool,
-    /// Number of compiled BAML functions.
     pub functions: usize,
-    /// Total defined wasm functions (BAML functions, stubs, resume thunks).
     pub defined_functions: usize,
-    /// Number of static type objects.
     pub static_type_count: u32,
 }
 
-/// The worker layout of `bex2_abi`.
 pub fn worker_layout() -> WorkerLayout {
     WorkerLayout {
         stack_limit: u32_of(bex2_abi::OS_WORKER_STACK_LIMIT_OFFSET),
@@ -166,14 +149,12 @@ pub(crate) fn i32_of(v: usize) -> i32 {
     i32::try_from(v).expect("value fits i32")
 }
 
-/// Scion lowering state held in `ModCx` when compiling a dynamic `Scion`.
 pub(crate) struct ScionLowerState<'a> {
     pub(crate) plan: &'a DynamicPackagePlan<'a>,
     pub(crate) arena: ArenaDefinition<Infallible, HostSymbol>,
     pub(crate) baked: BakedScionArena,
 }
 
-/// Module-wide lowering state.
 pub(crate) struct ModCx<'a> {
     pub(crate) program: &'a LinkedMirProgram,
     pub(crate) reach: &'a ReachableSet,
@@ -206,8 +187,6 @@ impl ModCx<'_> {
     }
 }
 
-/// Compiles a linked program to a **relocatable `.o` object file** for Option A
-/// linking via `baml-lld -flavor wasm --gc-sections`.
 pub fn compile_object(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -305,7 +284,6 @@ pub fn compile_dynamic_scion(
     let stubs = stubs::declare_stubs_scion(&mut cx);
     cx.trampolines.clone_from(&stubs.trampolines);
 
-    // Reserve 0-based local table slots for every trampoline, class hook, and `$init`.
     let mut tramp_slots: FxHashMap<CompiledFuncId, u32> = FxHashMap::default();
     for (&cfid, &wasm_fn) in &stubs.trampolines {
         let slot = cx.mb.reserve_table_slot(wasm_fn)?;
@@ -325,7 +303,6 @@ pub fn compile_dynamic_scion(
         None => None,
     };
 
-    // Bake all own declarations, types, strings, and raw bytes into `ArenaDefinition`.
     let mut arena: ArenaDefinition<Infallible, HostSymbol> = ArenaDefinition::default();
     let baked = bake_dynamic_package_arena(
         plan,
@@ -341,7 +318,6 @@ pub fn compile_dynamic_scion(
     );
     cx.scion = Some(RefCell::new(ScionLowerState { plan, arena, baked }));
 
-    // Lower every local BAML function and stub against the baked scion arena.
     for (i, spec) in reach.funcs.iter().enumerate() {
         let f = func::lower_function(&mut cx, spec)?;
         cx.mb.define_function(cx.internal[i], &f)?;

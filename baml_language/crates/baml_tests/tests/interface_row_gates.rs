@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// The names that read a raw interface.
 const GATED: [&str; 4] = [
     "mounted_interface(",
     "package_interface(",
@@ -14,7 +13,6 @@ const GATED: [&str; 4] = [
     "ExportedType::",
 ];
 
-/// Paths under `crates/` allowed to name a gated symbol, and why.
 const ALLOWED: [(&str, &str); 13] = [
     (
         "baml_bcu/src/meta.rs",
@@ -127,8 +125,6 @@ fn interface_rows_are_read_by_identity_outside_hir_ty() {
     );
 }
 
-/// Every allowlist entry still names a gated symbol; one that no longer does
-/// is a stale exemption to delete.
 #[test]
 fn every_allowlist_entry_is_still_earning_its_place() {
     let sources = production_sources();

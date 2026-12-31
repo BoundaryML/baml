@@ -1,18 +1,9 @@
-//! Phase 2 tests for `baml_compiler2_hir`.
-//!
-//! Covers:
-//! - Multi-file `package_items` aggregation
-//! - Targeted unit tests: cross-file symbol merging
-//! - Early-cutoff: comment-only changes don't re-run `namespace_items`
-//! - Package namespace order, package-interface artifacts, and body-owner
-//!   dispatch
-
 #[cfg(test)]
 mod tests {
     use baml_base::Name;
     use baml_compiler2_hir::{
         file_semantic_index,
-        item_data::{elaborated_function_data, function_data},
+        item_data::{FunctionData, function_data},
         loc::FunctionLoc,
         namespace::NamespaceId,
         package::package_items,
@@ -23,9 +14,6 @@ mod tests {
 
     use crate::engine::TestDbExt;
 
-    // ── Helper ────────────────────────────────────────────────────────────────
-
-    /// Create a minimal test database with a project root at ".".
     fn make_db() -> ProjectDatabase {
         let mut db = ProjectDatabase::new();
         db.workspace(std::path::Path::new("."));
@@ -46,6 +34,12 @@ mod tests {
                     == name
             })
             .unwrap_or_else(|| panic!("missing function {name}"))
+    }
+
+    /// The type calls check the first parameter of `sig` against.
+    fn first_param_type(sig: &FunctionData) -> String {
+        let type_ref = sig.params[0].callable_type_ref().expect("annotated");
+        sig.type_refs.display(type_ref).to_string()
     }
 
     fn find_method_loc<'db>(
@@ -75,10 +69,6 @@ mod tests {
             .unwrap_or_else(|| panic!("missing method {class_name}.{method_name}"))
     }
 
-    // ── 1. Targeted unit test: multi-file package_items ──────────────────────
-
-    /// `user/a.baml` defines `class Foo`, `user/b.baml` defines `function bar` —
-    /// `package_items(db, user_pkg)` contains both.
     #[test]
     fn package_items_merges_multiple_files() {
         let mut db = make_db();
@@ -89,17 +79,14 @@ mod tests {
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
 
-        // Root namespace (empty path)
         let ns = items.namespaces.get(&vec![]).expect("user root namespace");
 
-        // Foo should be in the type namespace
         assert!(
             ns.types.contains_key(&Name::new("Foo")),
             "Expected 'Foo' in type namespace. Got: {:?}",
             ns.types.keys().collect::<Vec<_>>()
         );
 
-        // bar should be in the value namespace
         assert!(
             ns.values.contains_key(&Name::new("bar")),
             "Expected 'bar' in value namespace. Got: {:?}",
@@ -107,7 +94,6 @@ mod tests {
         );
     }
 
-    /// Enums and type aliases appear in the type namespace.
     #[test]
     fn package_items_includes_enum_and_type_alias() {
         let mut db = make_db();
@@ -130,7 +116,6 @@ mod tests {
         );
     }
 
-    /// Class methods are NOT contributed as top-level value symbols.
     #[test]
     fn class_methods_not_in_value_namespace() {
         let mut db = make_db();
@@ -143,19 +128,16 @@ mod tests {
         let items = package_items(&db, pkg_id);
         let ns = items.namespaces.get(&vec![]).unwrap();
 
-        // The class itself should be in types
         assert!(
             ns.types.contains_key(&Name::new("MyClass")),
             "Expected MyClass"
         );
-        // But the method should NOT be in the top-level value namespace
         assert!(
             !ns.values.contains_key(&Name::new("helper")),
             "helper() should NOT be a top-level value (it's a class method)"
         );
     }
 
-    /// lookup_type and lookup_value helpers work correctly.
     #[test]
     fn package_items_lookup_helpers() {
         let mut db = make_db();
@@ -178,7 +160,6 @@ mod tests {
         );
     }
 
-    /// The new (namespace, item) API correctly handles namespace-qualified lookups.
     #[test]
     fn lookup_type_namespace_item_api() {
         let mut db = make_db();
@@ -188,7 +169,6 @@ mod tests {
         let pkg_id = db.workspace_root().unwrap();
         let pkg_items = package_items(&db, pkg_id);
 
-        // Response is only in ["llm"] namespace
         let response_name = Name::new("Response");
         assert!(
             pkg_items
@@ -201,7 +181,6 @@ mod tests {
             "lookup_type([], 'Response') should not find it in root"
         );
 
-        // Config is only in root namespace
         let config_name = Name::new("Config");
         assert!(
             pkg_items.lookup_type(&[], &config_name).is_some(),
@@ -215,9 +194,6 @@ mod tests {
         );
     }
 
-    // ── 2. namespace_items query ──────────────────────────────────────────────
-
-    /// namespace_items for a specific NamespaceId returns the right symbols.
     #[test]
     fn namespace_items_for_user_root() {
         let mut db = make_db();
@@ -229,15 +205,11 @@ mod tests {
         assert!(ns.types.contains_key(&Name::new("Widget")));
     }
 
-    // ── 3. item-data firewall: function data + impl representation ─────────────
-
-    /// The enriched ItemTree stores function params and return types.
     #[test]
     fn item_tree_stores_function_data() {
         let mut db = make_db();
         let file = db.file("fn.baml", "function greet(name: string) -> string { `hi` }");
 
-        // Find the function via the firewall.
         let greet = *baml_compiler2_hir::item_data::file_functions(&db, file)
             .iter()
             .find(|&&loc| {
@@ -258,9 +230,6 @@ mod tests {
         );
     }
 
-    /// Every `implements` block, in either spelling, is one `ImplBlock` with a
-    /// for-target and an origin; a block for a class of its file is found
-    /// from the class, a blanket impl is not.
     #[test]
     fn impls_have_one_shape_with_an_origin() {
         let mut db = make_db();
@@ -296,8 +265,6 @@ mod tests {
             class_impls, file_classes, file_impls, impl_block_data, impl_enclosing_class,
         };
 
-        // One `ImplBlock` per block written, in source order, whatever its
-        // spelling: Dog's in-body block, `Show for Cat`, `Show<T> for Box<T>`.
         let impls = file_impls(&db, file);
         assert_eq!(impls.len(), 3);
         let origins: Vec<ImplOrigin> = impls
@@ -313,9 +280,6 @@ mod tests {
             ]
         );
 
-        // A block for a class of this file — written in its body, or
-        // out-of-body for exactly that class — is that class's; the blanket
-        // impl for `Box<T>` is nobody's.
         let classes = file_classes(&db, file);
         let per_class: Vec<usize> = classes.iter().map(|&c| class_impls(&db, c).len()).collect();
         assert_eq!(per_class, [1, 1, 0], "Dog, Cat, Box");
@@ -325,7 +289,6 @@ mod tests {
             .collect();
         assert_eq!(enclosing, [Some(classes[0]), Some(classes[1]), None]);
 
-        // Every impl carries its lowered method ids (here, `show`).
         for &block in file_impls(&db, file) {
             assert!(
                 !impl_block_data(&db, block).methods.is_empty(),
@@ -398,15 +361,11 @@ mod tests {
             baml_compiler2_hir_ty::impls::resolve_impl(&db, &ty, &loud).is_some()
         };
 
-        // H2: Widget implements Printable, so the bounded blanket
-        // `Loud for T extends Printable` applies.
         assert!(
             is_loud(&class_ty("Widget")),
             "Widget satisfies `T extends Printable`, so the blanket Loud impl applies"
         );
 
-        // H2: Plain does not implement Printable, so the bound fails and the
-        // blanket must not apply.
         assert!(
             !is_loud(&class_ty("Plain")),
             "Plain does not implement Printable, so the bounded blanket Loud impl is rejected"
@@ -427,10 +386,6 @@ mod tests {
         );
     }
 
-    // ── 4. scope_bindings via FileSemanticIndex ───────────────────────────────
-
-    /// Per-scope bindings are accessible from the FileSemanticIndex.
-    /// The pre-interned ScopeId can be used to call scope_bindings_query.
     #[test]
     fn scope_bindings_returns_params_from_index() {
         let mut db = make_db();
@@ -441,7 +396,6 @@ mod tests {
 
         let index = file_semantic_index(&db, file);
 
-        // Find the function scope index
         let func_scope_idx = index
             .scopes
             .iter()
@@ -449,31 +403,13 @@ mod tests {
             .find(|(_, s)| matches!(s.kind, baml_compiler2_hir::scope::ScopeKind::Function));
 
         if let Some((i, _)) = func_scope_idx {
-            // scope_bindings is directly accessible from the index (parallel vec)
             let bindings = &index.scope_bindings[i];
-            assert_eq!(bindings.params.len(), 2);
-            // params are in order: a=0, b=1
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("a") && *idx == 0)
-            );
-            assert!(
-                bindings
-                    .params
-                    .iter()
-                    .any(|(n, idx)| n == &Name::new("b") && *idx == 1)
-            );
+            assert_eq!(bindings.params, [Name::new("a"), Name::new("b")]);
         } else {
             panic!("No Function scope found in index");
         }
     }
 
-    // ── 5. Duplicate name detection ─────────────────────────────────────────
-
-    /// Two files defining `class Foo` in the same namespace produces a conflict.
-    /// The first file alphabetically wins for resolution.
     #[test]
     fn duplicate_type_name_across_files_produces_conflict() {
         let mut db = make_db();
@@ -483,10 +419,8 @@ mod tests {
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
 
-        // First wins (a.baml < b.baml alphabetically)
         assert!(ns.types.contains_key(&Name::new("Foo")));
 
-        // Exactly one conflict for "Foo"
         assert_eq!(
             ns.conflicts().len(),
             1,
@@ -497,7 +431,6 @@ mod tests {
         assert_eq!(ns.conflicts()[0].entries.len(), 2);
     }
 
-    /// Three files all defining the same function name.
     #[test]
     fn duplicate_value_name_three_files() {
         let mut db = make_db();
@@ -508,7 +441,6 @@ mod tests {
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
 
-        // First wins
         assert!(ns.values.contains_key(&Name::new("greet")));
 
         assert_eq!(ns.conflicts().len(), 1);
@@ -517,7 +449,6 @@ mod tests {
         }
     }
 
-    /// Different item kinds competing for the same type name (class vs enum).
     #[test]
     fn different_kinds_same_name_produces_conflict() {
         let mut db = make_db();
@@ -531,19 +462,15 @@ mod tests {
         let conflict = &ns.conflicts()[0];
         assert_eq!(conflict.name, Name::new("Thing"));
 
-        // First alphabetically is a.baml (class), second is b.baml (enum)
         assert_eq!(conflict.entries[0].definition.kind_name(), "class");
         assert_eq!(conflict.entries[1].definition.kind_name(), "enum");
 
-        // The resolved type should be the class (first wins)
         assert!(matches!(
             ns.types.get(&Name::new("Thing")),
             Some(baml_compiler2_hir::contributions::Definition::Class(_))
         ));
     }
 
-    /// Type and value lookup are separate implementation details; declarations
-    /// still share one BAML namespace and produce one complete diagnostic.
     #[test]
     fn mixed_declaration_kinds_across_files_produce_one_conflict() {
         let mut db = make_db();
@@ -621,7 +548,6 @@ mod tests {
         assert!(package_items(&db, package).conflicts().is_empty());
     }
 
-    /// No conflict when names are unique across files.
     #[test]
     fn no_conflict_for_unique_names() {
         let mut db = make_db();
@@ -634,7 +560,6 @@ mod tests {
         assert!(ns.conflicts().is_empty());
     }
 
-    /// Conflicts propagate to package_items.
     #[test]
     fn package_items_propagates_conflicts() {
         let mut db = make_db();
@@ -647,16 +572,13 @@ mod tests {
         assert_eq!(items.conflicts().len(), 1);
         assert_eq!(items.conflicts()[0].name, Name::new("Dup"));
 
-        // Resolution still works (first wins)
         let resolved = items.lookup_type(&[], &Name::new("Dup"));
         assert!(resolved.is_some());
     }
 
-    /// Alphabetical file ordering is deterministic: a.baml always wins over z.baml.
     #[test]
     fn alphabetical_ordering_is_deterministic() {
         let mut db = make_db();
-        // Add z.baml first, then a.baml — a.baml should still win
         let file_z = db.file("z.baml", "class Widget { z_field: string }");
         let file_a = db.file("a.baml", "class Widget { a_field: int }");
 
@@ -664,16 +586,13 @@ mod tests {
         let ns = baml_compiler2_hir::namespace::namespace_items(&db, ns_id);
 
         assert_eq!(ns.conflicts().len(), 1);
-        // The winner should be from a.baml
         let winner = ns.types.get(&Name::new("Widget")).unwrap();
         assert!(winner.file(&db) == file_a, "a.baml should win over z.baml");
 
-        // Verify the conflict definitions are ordered: a.baml first, z.baml second
         assert!(ns.conflicts()[0].entries[0].definition.file(&db) == file_a);
         assert!(ns.conflicts()[0].entries[1].definition.file(&db) == file_z);
     }
 
-    /// Same-file duplicates: enum Foo + class Foo in one file.
     #[test]
     fn same_file_duplicate_type_produces_conflict() {
         let mut db = make_db();
@@ -685,12 +604,10 @@ mod tests {
         assert_eq!(ns.conflicts().len(), 1);
         assert_eq!(ns.conflicts()[0].name, Name::new("Foo"));
         assert_eq!(ns.conflicts()[0].entries.len(), 2);
-        // enum appears first in source order
         assert_eq!(ns.conflicts()[0].entries[0].definition.kind_name(), "enum");
         assert_eq!(ns.conflicts()[0].entries[1].definition.kind_name(), "class");
     }
 
-    /// Duplicate methods within a class produce a DuplicateDefinition diagnostic.
     #[test]
     fn duplicate_method_in_class_produces_diagnostic() {
         use baml_compiler2_hir::{contributions::DefinitionKind, diagnostic::Hir2Diagnostic};
@@ -719,7 +636,6 @@ mod tests {
         assert!(sites.iter().all(|s| s.kind == DefinitionKind::Method));
     }
 
-    /// Duplicate fields within a class produce a DuplicateDefinition diagnostic.
     #[test]
     fn duplicate_field_in_class_produces_diagnostic() {
         use baml_compiler2_hir::{contributions::DefinitionKind, diagnostic::Hir2Diagnostic};
@@ -747,7 +663,6 @@ mod tests {
         assert!(sites.iter().all(|s| s.kind == DefinitionKind::Field));
     }
 
-    /// Duplicate variants within an enum produce a DuplicateDefinition diagnostic.
     #[test]
     fn duplicate_variant_in_enum_produces_diagnostic() {
         use baml_compiler2_hir::{contributions::DefinitionKind, diagnostic::Hir2Diagnostic};
@@ -772,9 +687,6 @@ mod tests {
         assert!(sites.iter().all(|s| s.kind == DefinitionKind::Variant));
     }
 
-    /// Duplicate parameter names within a function signature — across any
-    /// combination of positional and defaulted parameters — produce a
-    /// `DuplicateDefinition` diagnostic.
     #[test]
     fn duplicate_function_param_produces_diagnostic() {
         use baml_compiler2_hir::{contributions::DefinitionKind, diagnostic::Hir2Diagnostic};
@@ -1020,7 +932,6 @@ function foo(user: User) -> string {
 
         let index = file_semantic_index(&db, file);
 
-        // Locate the function scope.
         let function_scope = index
             .scopes
             .iter()
@@ -1031,7 +942,6 @@ function foo(user: User) -> string {
             })
             .expect("function scope");
 
-        // Find the offset of the inner `x = 99` token.
         let text = file.text(&db);
         let inner_x_decl = text.find("x = 99").expect("inner x decl");
         let inner_x_offset = TextSize::from(inner_x_decl as u32);
@@ -1042,8 +952,6 @@ function foo(user: User) -> string {
             "inner `let x = 99` inside while body must resolve to a non-function scope; got function scope"
         );
 
-        // The inner binding must register in some descendant of the function
-        // scope, not the function scope itself.
         let inner_bindings = index.scope_bindings[scope_at_inner.index() as usize]
             .bindings
             .iter()
@@ -1054,7 +962,6 @@ function foo(user: User) -> string {
             "inner scope must contain the inner `x` binding"
         );
 
-        // The outer `x = 1` binding must remain in the function scope.
         let outer_x_in_function = index.scope_bindings[function_scope.index() as usize]
             .bindings
             .iter()
@@ -1098,7 +1005,6 @@ function foo(user: User) -> string {
 
         let index = file_semantic_index(&db, file);
 
-        // Each kind must appear at least once.
         let kinds: Vec<&ScopeKind> = index.scopes.iter().map(|s| &s.kind).collect();
         let has_kind = |kind: ScopeKind| {
             kinds
@@ -1133,7 +1039,6 @@ function foo(user: User) -> string {
         );
     }
 
-    /// A field and a method with the same name in a class produce a cross-kind diagnostic.
     #[test]
     fn field_method_same_name_produces_cross_kind_diagnostic() {
         use baml_compiler2_hir::{contributions::DefinitionKind, diagnostic::Hir2Diagnostic};
@@ -1197,7 +1102,6 @@ builtin function intrinsic_fn() -> int
         let file_id = file.file_id(&db);
         let index = file_semantic_index(&db, file);
 
-        // `rust class` and `rust function` are unlocked in ordinary packages.
         assert!(
             !index.diagnostics().iter().any(|diag| matches!(
                 diag,
@@ -1208,7 +1112,6 @@ builtin function intrinsic_fn() -> int
             index.diagnostics()
         );
 
-        // Non-stdlib `rust class`es are forced to `RustPayloadKind::Foreign`.
         let handle_loc = *file_classes(&db, file)
             .iter()
             .find(|&&loc| class_data(&db, loc).name.as_str() == "ForeignHandle")
@@ -1218,7 +1121,6 @@ builtin function intrinsic_fn() -> int
             Some(RustPayloadKind::Foreign)
         );
 
-        // `builtin function` remains strictly stdlib-only.
         assert!(index.diagnostics().iter().any(|diag| matches!(
             diag,
             Hir2Diagnostic::BuiltinOnlySyntax { feature, .. } if feature == "builtin function"
@@ -1230,7 +1132,6 @@ builtin function intrinsic_fn() -> int
             .map(|d| d.to_diagnostic(file_id))
             .collect();
 
-        // `rust "baml_runtime"` is rejected with E0193 on both functions and classes.
         let baml_runtime_errors: Vec<_> = rendered
             .iter()
             .filter(|d| d.id == DiagnosticId::InvalidRustCrateName)
@@ -1247,7 +1148,6 @@ builtin function intrinsic_fn() -> int
             "{baml_runtime_errors:#?}"
         );
 
-        // Parameter defaults on user `rust function` remain rejected with E0191.
         assert!(
             rendered
                 .iter()
@@ -1255,7 +1155,6 @@ builtin function intrinsic_fn() -> int
             "expected E0191 on defaulted rust function param: {rendered:#?}"
         );
 
-        // Stdlib-only throws whitelist is lifted for user `rust function`s (`throws MyError`).
         assert!(
             !rendered
                 .iter()
@@ -1313,8 +1212,6 @@ builtin function intrinsic_fn() -> int
         );
     }
 
-    // ── Namespace derivation from folders ────────────────────────────────
-
     #[test]
     fn file_package_is_named_by_the_folders() {
         use baml_compiler2_hir::file_package::file_package;
@@ -1349,8 +1246,6 @@ builtin function intrinsic_fn() -> int
         }
     }
 
-    /// A folder is reported when no name can reach what is in it, and only
-    /// then: `root.<folder>.Thing` has to resolve for every accepted name.
     #[test]
     fn a_folder_is_misnamed_exactly_when_its_path_does_not_resolve() {
         use baml_compiler2_hir::folder_names::misnamed_folders;
@@ -1364,7 +1259,6 @@ builtin function intrinsic_fn() -> int
             .chain(["oauth", "Upper", "v2", "2v", "my-prompts"]);
         let mut refused = Vec::new();
         for word in words {
-            // `_` starts a folder that is no namespace.
             if word.starts_with('_') {
                 continue;
             }
@@ -1396,7 +1290,6 @@ builtin function intrinsic_fn() -> int
         );
     }
 
-    /// Files in llm/ are in a separate namespace from root files.
     #[test]
     fn namespace_items_separate_for_ns_folder() {
         let mut db = make_db();
@@ -1406,12 +1299,10 @@ builtin function intrinsic_fn() -> int
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
 
-        // Root namespace should have Config but not Response
         let root_ns = items.namespaces.get(&vec![]).expect("root namespace");
         assert!(root_ns.types.contains_key(&Name::new("Config")));
         assert!(!root_ns.types.contains_key(&Name::new("Response")));
 
-        // "llm" namespace should have Response but not Config
         let llm_ns = items
             .namespaces
             .get(&vec![Name::new("llm")])
@@ -1420,7 +1311,6 @@ builtin function intrinsic_fn() -> int
         assert!(!llm_ns.types.contains_key(&Name::new("Config")));
     }
 
-    /// Same symbol name in different namespaces does NOT conflict.
     #[test]
     fn same_name_different_namespaces_no_conflict() {
         let mut db = make_db();
@@ -1430,13 +1320,11 @@ builtin function intrinsic_fn() -> int
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
 
-        // No conflicts — different namespaces
         assert!(
             items.conflicts().is_empty(),
             "Same name in different namespaces should not conflict"
         );
 
-        // Both namespaces have their own Response
         let llm_ns = items
             .namespaces
             .get(&vec![Name::new("llm")])
@@ -1450,7 +1338,6 @@ builtin function intrinsic_fn() -> int
         assert!(http_ns.types.contains_key(&Name::new("Response")));
     }
 
-    /// Namespace name shadowing a root declaration is detected.
     #[test]
     fn namespace_shadows_root_declaration() {
         use baml_compiler2_hir::package::package_items;
@@ -1459,7 +1346,6 @@ builtin function intrinsic_fn() -> int
         let _root = db.file("main.baml", "class foo { x: int }");
         db.file("foo/stuff.baml", "class Bar { y: string }");
         db.file("foo/deeper/stuff.baml", "class Bar { y: string }");
-        // Its files belong to the root namespace, so there is no `foo` here.
         db.file("_foo/stuff.baml", "class Baz { y: string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
@@ -1478,7 +1364,6 @@ builtin function intrinsic_fn() -> int
         );
     }
 
-    /// No shadow when namespace name doesn't collide with root declarations.
     #[test]
     fn no_shadow_when_names_distinct() {
         use baml_compiler2_hir::package::package_items;
@@ -1495,8 +1380,6 @@ builtin function intrinsic_fn() -> int
             "No shadow expected when names are distinct"
         );
     }
-
-    // ── 9. Function signatures ──────────────────────────────────────────────
 
     #[test]
     fn function_signature_tracks_default_presence_not_default_expression() {
@@ -1546,8 +1429,6 @@ builtin function intrinsic_fn() -> int
         );
     }
 
-    // ── 10. Elaborated function signatures ──────────────────────────────────
-
     #[test]
     fn function_type_throws_immediate_callback_param_opens() {
         let mut db = make_db();
@@ -1556,15 +1437,15 @@ builtin function intrinsic_fn() -> int
             "function direct(cb: (value: int) -> string) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "direct"));
+        let sig = function_data(&db, find_function_loc(&db, file, "direct"));
 
-        assert!(sig.user_generic_params.is_empty());
+        assert!(sig.generic_params.is_empty());
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "(value: int) -> string throws __effect_param_0"
         );
     }
@@ -1580,21 +1461,19 @@ builtin function intrinsic_fn() -> int
             "function opt(cb: ((value: int) -> string)?) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "opt"));
+        let sig = function_data(&db, find_function_loc(&db, file, "opt"));
 
-        assert!(sig.user_generic_params.is_empty());
+        assert!(sig.generic_params.is_empty());
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "((value: int) -> string throws __effect_param_0)?"
         );
     }
 
-    /// `T | null` denotes the same type as `T?`, so the longhand spelling of
-    /// an optional callback opens identically.
     #[test]
     fn function_type_throws_null_union_callback_param_opens() {
         let mut db = make_db();
@@ -1603,14 +1482,14 @@ builtin function intrinsic_fn() -> int
             "function opt(cb: ((value: int) -> string) | null) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "opt"));
+        let sig = function_data(&db, find_function_loc(&db, file, "opt"));
 
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "((value: int) -> string throws __effect_param_0) | null"
         );
     }
@@ -1625,7 +1504,7 @@ builtin function intrinsic_fn() -> int
             "class Holder {\n  cb: ((value: int) -> string)?\n}\nfunction take(h: Holder) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "take"));
+        let sig = function_data(&db, find_function_loc(&db, file, "take"));
 
         assert!(sig.synthetic_effect_params.is_empty());
     }
@@ -1638,18 +1517,12 @@ builtin function intrinsic_fn() -> int
             "type Handler = (value: int) -> string throws never\nfunction use_alias(cb: Handler) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "use_alias"));
+        let sig = function_data(&db, find_function_loc(&db, file, "use_alias"));
 
         assert!(sig.synthetic_effect_params.is_empty());
-        assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
-            "Handler"
-        );
+        assert_eq!(first_param_type(sig), "Handler");
     }
 
-    /// A nested callback position is NOT opened to an effect parameter — only the
-    /// immediate parameter root is (rule 4). The nested omitted throws is left
-    /// unfilled; TIR lowering rejects it (`FunctionTypeMissingThrows`, E0151).
     #[test]
     fn function_type_throws_nested_callback_position_left_unfilled() {
         let mut db = make_db();
@@ -1658,20 +1531,18 @@ builtin function intrinsic_fn() -> int
             "function nested(cb: ((value: int) -> string) -> string) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "nested"));
+        let sig = function_data(&db, find_function_loc(&db, file, "nested"));
 
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "((value: int) -> string) -> string throws __effect_param_0"
         );
     }
 
-    /// Return position is not an argument position, so rule 4 does not apply: the
-    /// omitted throws is left unfilled for TIR to reject (rule 5, E0151).
     #[test]
     fn function_type_throws_return_position_left_unfilled() {
         let mut db = make_db();
@@ -1680,7 +1551,7 @@ builtin function intrinsic_fn() -> int
             "function returns_handler() -> (value: int) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "returns_handler"));
+        let sig = function_data(&db, find_function_loc(&db, file, "returns_handler"));
 
         assert!(sig.synthetic_effect_params.is_empty());
         assert_eq!(
@@ -1691,8 +1562,6 @@ builtin function intrinsic_fn() -> int
         );
     }
 
-    /// A returned function type's callback parameters do not open effect
-    /// parameters either — the whole return type passes through untouched.
     #[test]
     fn function_type_throws_return_position_callbacks_left_unfilled() {
         let mut db = make_db();
@@ -1701,7 +1570,7 @@ builtin function intrinsic_fn() -> int
             "function returns_wrapper() -> ((value: int) -> string) -> string { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(&db, find_function_loc(&db, file, "returns_wrapper"));
+        let sig = function_data(&db, find_function_loc(&db, file, "returns_wrapper"));
 
         assert!(sig.synthetic_effect_params.is_empty());
         assert_eq!(
@@ -1720,7 +1589,7 @@ builtin function intrinsic_fn() -> int
             "function returns_explicit_wrapper() -> ((value: int) -> string throws string) -> string throws never { return \"ok\"; }",
         );
 
-        let sig = elaborated_function_data(
+        let sig = function_data(
             &db,
             find_function_loc(&db, file, "returns_explicit_wrapper"),
         );
@@ -1742,20 +1611,18 @@ builtin function intrinsic_fn() -> int
             "class Box<T> {\n  value: T\n  function run(cb: (value: T) -> string) -> string { return \"ok\"; }\n}",
         );
 
-        let sig = elaborated_function_data(&db, find_method_loc(&db, file, "Box", "run"));
+        let sig = function_data(&db, find_method_loc(&db, file, "Box", "run"));
 
-        assert!(sig.user_generic_params.is_empty());
+        assert!(sig.generic_params.is_empty());
         assert_eq!(
             sig.synthetic_effect_params,
             vec![Name::new("__effect_param_0")]
         );
         assert_eq!(
-            sig.type_refs.display(sig.params[0].type_ref).to_string(),
+            first_param_type(sig),
             "(value: T) -> string throws __effect_param_0"
         );
     }
-
-    // ── 10. Early-cutoff: comment-only change ─────────────────────────────────
 
     /// Changing a comment in a file re-runs `file_semantic_index` (no_eq) and
     /// `namespace_items` (since it depends on file data), but because
@@ -1782,17 +1649,14 @@ builtin function intrinsic_fn() -> int
 
         let file = db.file("comment.baml", "class Foo {}");
 
-        // First run: prime all caches.
         {
             let pkg_id = db.workspace_root().unwrap();
             let _ = package_items(&db, pkg_id);
         }
 
-        // Add a comment — semantic symbol content unchanged.
         file.set_text(&mut db)
             .to("// a comment\nclass Foo {}".to_string());
 
-        // Second run: collect executed queries.
         events.lock().unwrap().clear();
         {
             let pkg_id = db.workspace_root().unwrap();
@@ -1815,17 +1679,12 @@ builtin function intrinsic_fn() -> int
                 .collect()
         };
 
-        // file_semantic_index must re-run (it's no_eq — always re-runs on change)
         assert!(
             executed.iter().any(|s| s.contains("file_semantic_index")),
             "file_semantic_index should re-run after file change. Got: {:?}",
             executed
         );
 
-        // namespace_items re-runs because it depends on file_semantic_index indirectly,
-        // but it produces the same result → triggers early-cutoff for dependents.
-
-        // package_items should NOT re-run — early-cutoff from namespace_items's PartialEq.
         assert!(
             !executed.iter().any(|s| s.contains("package_items")),
             "package_items should NOT re-run on comment-only change (early cutoff). Got: {:?}",
@@ -1888,10 +1747,6 @@ class Holder {
         );
     }
 
-    /// Every item kind's name span (and the config kinds' full spans) must
-    /// slice to exactly the identifier written in source, and the docstrings
-    /// added for type aliases and free `implements … for …` blocks must
-    /// survive lowering. Locks the item-tree source-map plumbing end to end.
     #[test]
     fn item_source_maps_carry_name_spans_and_docstrings() {
         use baml_compiler2_hir::item_data;
@@ -1924,7 +1779,6 @@ function target() -> int { 1 }
             &src[usize::from(range.start())..usize::from(range.end())]
         };
 
-        // Select by name so the assertions don't depend on enumeration order.
         let alias = *item_data::file_type_aliases(&db, file)
             .iter()
             .find(|&&a| item_data::type_alias_data(&db, a).name.as_str() == "MyAlias")
@@ -1974,7 +1828,6 @@ function target() -> int { 1 }
             "MyTemplate"
         );
 
-        // A global name span comes from the let source map.
         let find_let = |name: &str| {
             *item_data::file_lets(&db, file)
                 .iter()
@@ -1986,9 +1839,6 @@ function target() -> int { 1 }
             "MyClient"
         );
 
-        // The `implements … for …` block is for same-file `MyClass`, so the
-        // class finds it; written out-of-body, it keeps its docstring (the
-        // old class-merging fold dropped it).
         let class_impl = *item_data::class_impls(&db, class)
             .first()
             .expect("MyClass has an impl");
@@ -2086,7 +1936,6 @@ class PlainClass {
         assert_eq!(top_intrinsic.rust_crate, None);
         assert_eq!(top_intrinsic.directives, RustDirectives::NONE);
 
-        // Class -> method inheritance on `rust "http" class Response`
         let status = function_data(&db, find_method_loc(&db, file, "Response", "status"));
         assert_eq!(status.rust_crate.as_deref(), Some("http"));
 
@@ -2103,11 +1952,9 @@ class PlainClass {
         );
         assert_eq!(explicit_match.rust_crate.as_deref(), Some("http"));
 
-        // Plain BAML method inside a `rust "<crate>" class` must NOT inherit `rust_crate`.
         let baml_helper = function_data(&db, find_method_loc(&db, file, "Response", "baml_helper"));
         assert_eq!(baml_helper.rust_crate, None);
 
-        // Bare `rust class` methods
         assert_eq!(
             function_data(&db, find_method_loc(&db, file, "BareClass", "bare_self")).rust_crate,
             None
@@ -2131,7 +1978,6 @@ class PlainClass {
             Some("other")
         );
 
-        // Plain class with `rust "<crate>"` methods
         assert_eq!(
             function_data(&db, find_method_loc(&db, file, "PlainClass", "plain_self"))
                 .rust_crate
@@ -2143,8 +1989,6 @@ class PlainClass {
             None
         );
 
-        // Ensure NONE of the valid crate names or allowed self/static combinations emitted
-        // `InvalidRustCrateName` or `RustMethodCrateMismatch`.
         let file_id = file.file_id(&db);
         let index = file_semantic_index(&db, file);
         let crate_diags: Vec<_> = index
@@ -2253,8 +2097,6 @@ class PlainHost {
     }
 }
 
-/// Package aggregation order, package-interface artifacts, and the body-owner
-/// dispatch queries over the canonical item layer.
 #[cfg(test)]
 mod item_layer {
     use baml_artifact::ArtifactKind;
@@ -2283,8 +2125,6 @@ mod item_layer {
             .collect()
     }
 
-    /// The distinct namespaces of `files`, sorted: a root holds its files in
-    /// path order, and a namespace is first seen at its least file.
     fn path_namespace_order(files: &[&str]) -> Vec<Vec<String>> {
         let distinct: std::collections::BTreeSet<&str> = files.iter().copied().collect();
         distinct
@@ -2356,12 +2196,9 @@ mod item_layer {
         ));
     }
 
-    /// The unified body-owner queries (`body`/`body_source_map`/`body_scope`/
-    /// `file_body_owners`) must agree with the per-kind queries they dispatch
-    /// to.
     #[test]
     fn body_owner_queries_match_per_kind_queries() {
-        use baml_compiler2_hir::body::{BodyOwnerId, FunctionBody, OwnerBody};
+        use baml_compiler2_hir::body::{BodyOwnerId, FunctionBody};
 
         let mut db = ProjectDatabase::new();
         db.workspace(std::path::Path::new("."));
@@ -2380,18 +2217,10 @@ mod item_layer {
 
             let unified = baml_compiler2_hir::body::body(&db, owner);
             let direct = baml_compiler2_hir::body::function_body(&db, func_loc);
-            assert!(matches!(direct.as_ref(), FunctionBody::Expr(_)));
-            let OwnerBody::Function(unified_body) = &unified else {
-                panic!("function owner must dispatch to the function body query");
+            let FunctionBody::Expr(direct) = direct else {
+                panic!("the function has an expression body");
             };
-            assert_eq!(unified_body, &direct);
-            assert_eq!(
-                unified.expr_body(),
-                match direct.as_ref() {
-                    FunctionBody::Expr(body) => Some(body),
-                    _ => None,
-                }
-            );
+            assert_eq!(unified, Some(direct));
 
             assert_eq!(
                 baml_compiler2_hir::body::body_source_map(&db, owner),

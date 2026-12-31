@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// Action is the union Search | Calc | Finish.
 type Action interface{ action() }
 
 type Search struct {
@@ -44,7 +43,6 @@ type wireAction struct {
 
 var errNoVariant = errors.New("no Action variant matches")
 
-// decodeAction is the typed decode of one response into the Action union.
 func decodeAction(raw string) (Action, error) {
 	var w wireAction
 	if err := json.Unmarshal([]byte(raw), &w); err != nil {
@@ -150,9 +148,6 @@ func runConversation(turns []string) (*AgentState, error) {
 	return state, nil
 }
 
-// The recorded responses: 300 conversations of 2-7 tool calls ending in a
-// finish, with truncated JSON, unknown tools and missing fields mixed in,
-// built from a seeded LCG.
 type Rng struct {
 	seed int
 }

@@ -5,9 +5,6 @@ import { section } from './analytics';
 import { SIGNUP } from './links';
 import { Button } from './ui';
 
-/** The homepage and blog's closing link to early access. The blog uses the default copy. The
- *  homepage passes its own, which says what early access is, since its "why now" lines moved up
- *  the page. */
 export default function Book({
   body = (
     <>

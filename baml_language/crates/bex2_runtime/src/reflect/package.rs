@@ -1,6 +1,3 @@
-//! Native implementations for `reflect.Package.*` and `reflect._render_cause`
-//! (`baml_std/reflect/reflect.baml`).
-
 use std::ptr::NonNull;
 
 use baml_type::{RealizedTy, normalize::TypeContext, type_kind::TypeKind};
@@ -19,10 +16,6 @@ use super::{
     type_context::RuntimeTypeContext, value_concrete_ty, value_fits_ty,
 };
 use crate::ops::map_set;
-
-// ============================================================================
-// Package helpers
-// ============================================================================
 
 fn format_local_name(local: &LocalName) -> String {
     let ns: &str = &local.namespace;
@@ -161,12 +154,6 @@ fn reflect_class_union_type_obj(
     ))
 }
 
-// ============================================================================
-// C-ABI: `Rvalue::PackageConst`
-// ============================================================================
-
-/// Allocates a `reflect.Package` wrapper for static or grafted package `pkg_idx`
-/// (powers `reflect.Package.current()` via `Rvalue::PackageConst`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_current_package(
     worker: *mut OSWorker,
@@ -190,11 +177,6 @@ pub unsafe extern "C" fn baml_rt_current_package(
     unsafe { write_out(out, val) };
 }
 
-// ============================================================================
-// `reflect.Package.*` BEP-092 native methods
-// ============================================================================
-
-/// `reflect.Package.root() -> reflect.Package throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_4_root")]
 pub unsafe extern "C" fn reflect_package_root(
     worker: *mut OSWorker,
@@ -213,7 +195,6 @@ pub unsafe extern "C" fn reflect_package_root(
     unsafe { write_out(out, val) };
 }
 
-/// `reflect.Package.find_class(self, name: string) -> reflect.Class? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_find_uclass")]
 pub unsafe extern "C" fn reflect_package_find_class(
     worker: *mut OSWorker,
@@ -259,7 +240,6 @@ pub unsafe extern "C" fn reflect_package_find_class(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.find_enum(self, name: string) -> reflect.Enum? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_10_find_uenum")]
 pub unsafe extern "C" fn reflect_package_find_enum(
     worker: *mut OSWorker,
@@ -300,7 +280,6 @@ pub unsafe extern "C" fn reflect_package_find_enum(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.find_interface(self, name: string) -> reflect.Interface? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_15_find_uinterface")]
 pub unsafe extern "C" fn reflect_package_find_interface(
     worker: *mut OSWorker,
@@ -346,7 +325,6 @@ pub unsafe extern "C" fn reflect_package_find_interface(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.find_function<F>(self, name: string) -> F? throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_14_find_ufunction")]
 pub unsafe extern "C" fn reflect_package_find_function(
     worker: *mut OSWorker,
@@ -357,7 +335,7 @@ pub unsafe extern "C" fn reflect_package_find_function(
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
-    let expected_val = unsafe { arg_at(argv, 2) }; // type arg `F`
+    let expected_val = unsafe { arg_at(argv, 2) };
 
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
@@ -432,7 +410,6 @@ pub unsafe extern "C" fn reflect_package_find_function(
     unsafe { write_out(out, fn_val) };
 }
 
-/// `reflect.Package.classes(self) -> map<string, reflect.Class> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7_classes")]
 pub unsafe extern "C" fn reflect_package_classes(
     worker: *mut OSWorker,
@@ -490,7 +467,6 @@ pub unsafe extern "C" fn reflect_package_classes(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.enums(self) -> map<string, reflect.Enum> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_5_enums")]
 pub unsafe extern "C" fn reflect_package_enums(
     worker: *mut OSWorker,
@@ -541,7 +517,6 @@ pub unsafe extern "C" fn reflect_package_enums(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.interfaces(self) -> map<string, reflect.Interface> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_10_interfaces")]
 pub unsafe extern "C" fn reflect_package_interfaces(
     worker: *mut OSWorker,
@@ -599,7 +574,6 @@ pub unsafe extern "C" fn reflect_package_interfaces(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.functions(self) -> map<string, reflect.Function> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9_functions")]
 pub unsafe extern "C" fn reflect_package_functions(
     worker: *mut OSWorker,
@@ -648,7 +622,6 @@ pub unsafe extern "C" fn reflect_package_functions(
     unsafe { write_out(out, res) };
 }
 
-/// `reflect.Package.globals(self) -> map<string, unknown> throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7_globals")]
 pub unsafe extern "C" fn reflect_package_globals(
     worker: *mut OSWorker,
@@ -735,7 +708,6 @@ fn find_global_impl(
     Some(val)
 }
 
-/// `reflect.Package.get_global<T>(self, name: string) -> T throws NotFound | TypeMismatch`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_get_uglobal")]
 pub unsafe extern "C" fn reflect_package_get_global(
     worker: *mut OSWorker,
@@ -754,7 +726,6 @@ pub unsafe extern "C" fn reflect_package_get_global(
     }
 }
 
-/// `reflect.Package.find_global<T>(self, name: string) -> T? throws TypeMismatch`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_12_find_uglobal")]
 pub unsafe extern "C" fn reflect_package_find_global(
     worker: *mut OSWorker,
@@ -773,7 +744,6 @@ pub unsafe extern "C" fn reflect_package_find_global(
     }
 }
 
-/// `reflect.Package.diagnostics(self) -> reflect.Diagnostic[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_diagnostics")]
 pub unsafe extern "C" fn reflect_package_diagnostics(
     worker: *mut OSWorker,

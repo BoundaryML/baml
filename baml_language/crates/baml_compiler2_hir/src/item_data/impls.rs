@@ -24,41 +24,21 @@ pub struct ImplBlockData<'db> {
     pub for_target: TypeRefId,
     pub generics: Vec<GenericParamData>,
     pub origin: baml_compiler2_ast::ImplOrigin,
-    /// True when declared as `default implements<T> I for T { ... }` (BEP-104).
     pub is_default: bool,
-    /// Every type reference in this block's header — the for-target, its generic
-    /// bounds, the interface target, and any associated-type bindings.
     pub type_refs: TypeRefStore,
     pub interface_target: TypeRefId,
     pub field_links: Vec<InterfaceFieldLinkData>,
     pub associated_type_bindings: Vec<AssociatedTypeBindingData>,
     pub methods: Vec<FunctionLoc<'db>>,
-    /// Leading `///` docstring — populated for free `implements … for …`
-    /// blocks; in-body blocks carry none today.
     pub docstring: Option<String>,
 }
 
-/// Spans for an `ImplBlock`, parallel to [`ImplBlockData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplBlockSourceMap {
-    /// Full source span of the block.
     pub span: TextRange,
-    /// Spans for every node in [`ImplBlockData::type_refs`].
     pub type_refs: TypeRefSourceMap,
-    /// Parallel to [`ImplBlockData::field_links`].
     pub field_links: Vec<InterfaceFieldLinkSourceMap>,
-    /// Parallel to [`ImplBlockData::associated_type_bindings`].
     pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
-}
-
-/// The declared generic parameters scoping an impl block's methods, with the
-/// `TypeRefStore` their bound refs live in.
-pub fn impl_declared_generics<'db>(
-    db: &'db dyn crate::Db,
-    block: ImplLoc<'db>,
-) -> (&'db [GenericParamData], &'db crate::type_ref::TypeRefStore) {
-    let data = impl_block_data(db, block);
-    (&data.generics, &data.type_refs)
 }
 
 firewall_queries!("one `implements` block": ImplLoc => impl_block_data -> ImplBlockData<'db>, impl_block_source_map -> ImplBlockSourceMap);

@@ -1,6 +1,3 @@
-//! Shared helpers of the `bex2_boundary` end-to-end tests: pack a fixture
-//! with `baml pack --native --shared`, load it, call through the C
-//! functions, build and read bytes.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -71,13 +68,10 @@ pub fn lib() -> &'static Library {
 
 static FIXTURE: OnceLock<&'static str> = OnceLock::new();
 
-/// Chooses the fixture this test binary packs (before the first `Session`).
 pub fn use_fixture(name: &'static str) {
     let _ = FIXTURE.set(name);
 }
 
-/// Packs `tests/fixtures/<fixture>` once per process (one fixture per test
-/// binary: the library is a process-wide singleton) and loads it.
 pub fn lib_for(fixture_name: &str) -> &'static Library {
     static LIB: OnceLock<Library> = OnceLock::new();
     LIB.get_or_init(|| {
@@ -119,7 +113,6 @@ pub fn lib_for(fixture_name: &str) -> &'static Library {
     })
 }
 
-/// The library is one per process: tests take turns.
 pub fn serial() -> std::sync::MutexGuard<'static, ()> {
     static M: Mutex<()> = Mutex::new(());
     M.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -174,13 +167,10 @@ pub fn api() -> Api {
     }
 }
 
-/// A started library and its function ids.
 pub struct Session {
     pub api: Api,
     pub ids: std::collections::HashMap<String, u64>,
     pub describe: serde_json::Value,
-    /// Events a helper stepped over while waiting for another (drop notices
-    /// `call_async` skipped), in arrival order: `next_event` returns them first.
     pending: Mutex<std::collections::VecDeque<(LibEvent, Vec<u8>)>>,
 }
 
@@ -219,7 +209,6 @@ impl Session {
         self.ids[name]
     }
 
-    /// `call_sync`; returns `(rc, result, bytes)`.
     pub fn sync(&self, name: &str, args: &[u8]) -> (i32, LibResult, Vec<u8>) {
         let mut out = vec![0u8; 1 << 16];
         let mut r = LibResult::default();
@@ -245,7 +234,6 @@ impl Session {
         id
     }
 
-    /// Waits on the wake fd for the next event (at most `timeout`).
     pub fn next_event(&self, timeout: Duration) -> Option<(LibEvent, Vec<u8>)> {
         if let Some(ev) = self.pending.lock().unwrap().pop_front() {
             return Some(ev);
@@ -253,7 +241,6 @@ impl Session {
         self.next_library_event(timeout)
     }
 
-    /// The next event from the library itself (not the pending buffer).
     fn next_library_event(&self, timeout: Duration) -> Option<(LibEvent, Vec<u8>)> {
         let fd = unsafe { (self.api.wake_fd)() };
         assert!(fd >= 0);
@@ -280,9 +267,6 @@ impl Session {
         }
     }
 
-    /// Runs an async call to its FINISHED event (answering no host calls).
-    /// Drop notices (`HOST_FN_DROPPED`, `HOST_VALUE_DROPPED`) that arrive
-    /// first are stepped over and kept, in order, for `next_event`.
     pub fn call_async(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
         let id = self.start_call(name, args);
         loop {
@@ -306,8 +290,6 @@ impl Drop for Session {
     }
 }
 
-// ---- byte builders ----
-
 pub fn i64b(v: i64) -> Vec<u8> {
     v.to_le_bytes().to_vec()
 }
@@ -324,7 +306,6 @@ pub fn arg(v: Vec<u8>) -> Vec<u8> {
 pub fn cat(parts: &[Vec<u8>]) -> Vec<u8> {
     parts.concat()
 }
-/// `Outer { name, inner: Inner { label, n }, tags }` in the typed form.
 pub fn outer(name: &str, label: &str, n: i64, tags: &[&str]) -> Vec<u8> {
     let mut v = cat(&[strb(name), strb(label), i64b(n)]);
     v.extend((tags.len() as u32).to_le_bytes());

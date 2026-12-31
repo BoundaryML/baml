@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for `baml.random` (`SystemRandom`,
-//! `Xoshiro256PlusPlus`, and `ChaCha20`).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -24,7 +21,6 @@ extern crate bex2_runtime;
 
 pub struct Natives;
 
-/// Minimum seed length, in bytes, for the seedable PRNGs.
 const SEED_LEN: usize = 32;
 
 fn seed_array(seed: &[u8]) -> Result<[u8; SEED_LEN], String> {
@@ -339,7 +335,6 @@ mod tests {
                 "Rng.random: byte count must be non-negative, got -1".to_string()
             ))
         );
-        // Oversized allocation raises `AllocFailure` (consistent with ChaCha20/Xoshiro).
         let _ = block_on_ready(Natives::_random(Owned {}, i64::MAX));
         assert_eq!(
             baml_native_rt::take_deferred_panic(),

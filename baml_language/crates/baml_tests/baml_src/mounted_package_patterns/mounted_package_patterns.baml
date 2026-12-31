@@ -13,6 +13,12 @@ function shapes() -> reflect.Package throws unknown {
             implements Named {}
         }
 
+        interface Switch { on: bool }
+        class Lamp {
+            lit: bool,
+            implements Switch { on as lit }
+        }
+
         enum Color { Red, Green }
 
         //baml:tagged_string
@@ -107,6 +113,38 @@ test "an interface of another package can be taken apart" {
         `),
         "rextom1",
     );
+}
+
+test "an interface field of another package is read from the class field linked to it" {
+    assert.equal(
+        run_with_shapes(`
+            function state(lamp: shapes.Lamp) -> string {
+                match (lamp) {
+                    shapes.Switch { on: true } => "on",
+                    shapes.Switch { on: false } => "off",
+                }
+            }
+            function main() -> string {
+                let lamp = shapes.Lamp { lit: true };
+                let switch: shapes.Switch = lamp;
+                state(lamp) + " " + state(shapes.Lamp { lit: false }) + " " + switch.on.to_string()
+            }
+        `),
+        "on off true",
+    );
+    let found = errors_with_shapes(`
+        class Fan {
+            running: bool,
+            implements shapes.Switch { on as running }
+        }
+        function main() -> string {
+            let fan = Fan { on: true };
+            let lamp = shapes.Lamp { on: true };
+            ""
+        }
+    `).join(" ");
+    assert.is_true(found.includes("use class field `running`"));
+    assert.is_true(found.includes("use class field `lit`"));
 }
 
 test "a class of the standard library can be taken apart" {

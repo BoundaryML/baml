@@ -52,8 +52,6 @@ function capture(text: string) -> string {
 "#,
     );
     let tir = render_tir(&db, file);
-    // Only the deliberately non-null `plain_alias` has a needless-chain
-    // diagnostic; an alias to null must count as nullable too.
     assert_eq!(
         tir.matches("!!").count(),
         1,
@@ -84,7 +82,6 @@ function capture(text: string) -> string {
         expr_type_in_function(&db, file, "coalesce", "g ?? G { text: \"\" }"),
         "user.G"
     );
-    // Optional-chain boundary and link nodes share their display spelling.
     assert!(tir.contains("g?.text : string\n"), "{tir}");
     assert!(tir.contains("xs?.[key] : int\n"), "{tir}");
     assert!(tir.contains("xs?.length() : int | null\n"), "{tir}");
@@ -257,12 +254,10 @@ function f(xs: int[]) -> int {
 "#,
     );
     assert!(
-        tir.contains("type mismatch: expected Array<int>, got int[]"),
+        tir.contains("expected `Array<int>`, found `int[]`"),
         "expected nominal user.Array<T> to stay distinct from builtin int[], got:\n{tir}"
     );
 }
-
-// ── Optional call (?.()) type inference ──────────────────────────────────────
 
 #[test]
 fn optional_call_basic() {
@@ -336,7 +331,7 @@ function f(callback: ((x: int) -> int throws never)?) -> int? {
       { : never
         return callback?.("wrong") : int | null
       }
-      !! 87..94: type mismatch: expected int, got "wrong"
+      !! 87..94: expected `int`, found `"wrong"`
     }
     "#);
 }
@@ -364,7 +359,7 @@ function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int?
             }
         cb?.(risky) : int | null
       }
-      !! 172..177: type mismatch: expected (x: int) -> int throws never, got (x: int) -> int throws string
+      !! 172..177: expected `(x: int) -> int throws never`, found `(x: int) -> int throws string`
     }
     lambda user.demo {
     }
@@ -449,7 +444,7 @@ function f(cb: ((x: int) -> int throws never)?) -> int {
       { : never
         return cb?.(1) : int | null
       }
-      !! 69..76: type mismatch: expected int, got int | null
+      !! 69..76: expected `int`, found `int | null`
     }
     ");
 }
@@ -483,7 +478,7 @@ function f() -> null {
 "#,
     );
     assert!(
-        output.contains("unresolved name: unknown_name"),
+        output.contains("unresolved name: `unknown_name"),
         "Expected unresolved-name diagnostic from argument inference, got:\n{output}"
     );
 }
@@ -520,7 +515,7 @@ function f() -> int {
         let cb = null : null
         return cb?.(1) : null | !error
       }
-      !! 52..54: `never` is not a function — it cannot be called
+      !! 52..54: `never` is not a function and cannot be called
     }
     ");
 }
@@ -545,7 +540,7 @@ function f() -> null {
         xs.push("a") : int
         return null : null
       }
-      !! 70..73: type mismatch: expected int, got "a"
+      !! 70..73: expected `int`, found `"a"`
     }
     "#);
 }
@@ -568,7 +563,7 @@ function f() -> null {
     );
     // hir_ty keeps literal grain in mismatch payloads (ruled render family).
     assert!(
-        tir.contains("type mismatch: expected int, got \"hello\""),
+        tir.contains("expected `int`, found `\"hello\"`"),
         "expected `x.push(\"hello\")` to be rejected after `x = []`; got:\n{tir}"
     );
 }
@@ -609,7 +604,7 @@ class Money { cents: bigint }
 function pay(items: Money[] = [Money { cents: 1 }]) -> int { 0 }
 "#,
     );
-    let count = tir.matches("expected bigint, got 1").count();
+    let count = tir.matches("expected `bigint`, found `1`").count();
     assert_eq!(
         count, 1,
         "param-default element mismatch must be reported once; got {count}:\n{tir}"
@@ -711,7 +706,7 @@ function f() -> null {
         xs.push("a") : int
         return null : null
       }
-      !! 68..71: type mismatch: expected int, got "a"
+      !! 68..71: expected `int`, found `"a"`
     }
     "#);
 }
@@ -778,8 +773,6 @@ function f(xs: int[]?) -> int? {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "xs?.push"),
-        // hir_ty peels the chain null and binds the receiver on the callee
-        // value (the ruled chain-callee-peel family).
         "(item: int) -> int throws never"
     );
 }
@@ -803,9 +796,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // hir_ty instantiates value-refs at the reference (the S16 ruled
-        // "tir-uninstantiated" render family): the unused effect param
-        // solves to `never`.
         "(cb: (x: int) -> string throws never) -> string throws never"
     );
 }
@@ -829,7 +819,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // hir_ty instantiates the effect param at the value ref (ruled family).
         "(cb: (x: int) -> string throws never) -> string throws never"
     );
 }
@@ -882,8 +871,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // The catch-all discharges every fact, so the instantiated surface
-        // is `throws never` (hir_ty; more precise than TIR's symbolic form).
         "(cb: () -> int throws string) -> int throws never"
     );
 }
@@ -982,7 +969,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // Effect param instantiated at the value ref (ruled family).
         "(cb: (value: int) -> int throws never, values: int[]) -> int[] throws never"
     );
 }
@@ -1029,9 +1015,6 @@ function f() -> null {
 }
 "#,
     );
-    // FLIPPED: an INFERRED throws surface keeps literal grain (the
-    // spec's callback_effect_param_flows_through fixture pins it; TIR
-    // diverged by widening thrown literals at the surface).
     assert_eq!(
         expr_type_in_function(&db, file, "f", "risky"),
         "(x: int) -> int throws \"boom\""
@@ -1170,7 +1153,7 @@ function f(xs: int[]) -> string {
       { : never
         return xs.push(1) : int
       }
-      !! 46..56: type mismatch: expected string, got int
+      !! 46..56: expected `string`, found `int`
     }
     ");
 }
@@ -1189,7 +1172,7 @@ function f(xs: int[]?) -> string {
       { : never
         return xs?.push?.(1) : int | null
       }
-      !! 47..60: type mismatch: expected string, got int | null
+      !! 47..60: expected `string`, found `int | null`
     }
     ");
 }
@@ -1346,14 +1329,12 @@ function f() -> int {
 "#,
     );
 
-    // hir_ty types the evolving empty through inference vars - the binding
-    // solves straight to `int[]` (no separate evolving display).
     assert!(
         output.contains("let xs = [] : int[]"),
         "expected indexed assignment to sync the let binding type, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "did not expect indexed assignment establishment to produce a mismatch, got:\n{output}"
     );
 }
@@ -1375,13 +1356,12 @@ function f() -> int {
 "#,
     );
 
-    // hir_ty solves the parent's evolving empty to `int[]` directly.
     assert!(
         output.contains("let xs = [] : int[]"),
         "expected parent xs binding to be established by parent push, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "lambda-local container establishment should not affect parent xs, got:\n{output}"
     );
 }
@@ -1401,14 +1381,12 @@ function f() -> int {
 "#,
     );
 
-    // hir_ty solves the element from the FIRST establishment (string) and
-    // re-judges the later push at finalize with literal grain.
     assert!(
         output.contains("let xs = [] : string[]"),
         "expected xs to be established by the first push in the loop body, got:\n{output}"
     );
     assert!(
-        output.contains("type mismatch: expected string, got 1"),
+        output.contains("expected `string`, found `1`"),
         "post-loop push should be checked against the loop-established element type, got:\n{output}"
     );
 }
@@ -1454,7 +1432,7 @@ function f(value: A | B) -> int {
     );
 
     assert!(
-        output.contains("Or-pattern alternatives bind `x` with conflicting types"),
+        output.contains("or-pattern binding `x` has conflicting types"),
         "same or-pattern binding name with incompatible types should be rejected, got:\n{output}"
     );
 }
@@ -1484,7 +1462,7 @@ function f() -> int {
         "unknown let-pattern field should include typo suggestion, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: valeu"),
+        !output.contains("unresolved name: `valeu"),
         "unknown field pattern should not cascade into unresolved binding errors, got:\n{output}"
     );
 }
@@ -1517,7 +1495,6 @@ function f(p: Point) -> string {
     );
 }
 
-/// Ensures an unknown-field arm suppresses usefulness diagnostics.
 #[test]
 fn class_destructure_unknown_field_arm_does_not_emit_non_exhaustive_match() {
     let output = tir_of(
@@ -1575,7 +1552,7 @@ function f(items: Item[]) -> int {
         "unknown for-binding field should include typo suggestion, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: valeu"),
+        !output.contains("unresolved name: `valeu"),
         "for-binding unknown fields should not cascade into unresolved-name diagnostics, got:\n{output}"
     );
 }
@@ -1599,7 +1576,6 @@ function f() -> int {
 "#,
     );
 
-    // hir_ty's dump renders the call as written (no synthetic turbofish).
     assert!(
         output.contains("produce() : user.A"),
         "mixed OR should preserve the informative class branch as a partial expected type for generic return inference, got:\n{output}"
@@ -1762,7 +1738,6 @@ function stmt_type_mismatch() -> int {
         "mismatched `let _: int = \"nope\"` must report an int type-mismatch diagnostic, got:\n{tir_mismatch}"
     );
 
-    // Ensure `let _: int` does not introduce a binding named `_` into scope.
     let mut db2 = make_db();
     let f2 = db2.file(
         "no_bind.baml",
@@ -1812,7 +1787,6 @@ function main() -> int {
         "top-level `const set: int[] = [1, 2]; set.length()` should resolve to Array.length, got:\n{tir}"
     );
 
-    // Static constructors on the `set` alias still work when a global is named `set`.
     let mut db2 = make_db();
     let f2 = db2.file(
         "global_set_ctor.baml",
@@ -1884,7 +1858,6 @@ function classify(v: int | string) -> string {
         "captured local `v` must not narrow under `let _: T` match arm, got:\n{tir}"
     );
 
-    // Explicit rebinding on the same captured `v` is sound and compiles cleanly.
     let mut db2 = make_db();
     let f2 = db2.file(
         "captured_rebind_match.baml",

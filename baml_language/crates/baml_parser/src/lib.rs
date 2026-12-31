@@ -43,7 +43,6 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-/// A parsed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Parse {
@@ -51,7 +50,6 @@ pub struct Parse {
     pub errors: Vec<ParseError>,
 }
 
-/// Parse `text` completely.
 pub fn parse(text: &str) -> Parse {
     let input = cursor::Input::new(text);
     let mut arenas = Arenas::default();

@@ -271,13 +271,6 @@ class Array<T> {
         `
     }
 
-    // `sort()` is no longer a method of `Array<T>`: it is provided by the
-    // `Sortable` interface (`baml/sortable.baml`), blanket-implemented for
-    // `T[]` where `T implements baml.ops.Compare`. This makes `sort()` reject
-    // non-orderable element types at compile time (with a `sort_by` pointer)
-    // and infallible (`throws never`), instead of the old unconditional
-    // `throws InvalidArgument`. `sort_by`/`sort_by_key` remain here.
-
     /// Sorts the array in place using a comparator and returns `self` — the
     /// same array object, not a copy.
     ///
@@ -382,16 +375,13 @@ class Array<T> {
             return self;
         }
         let items = self.slice(0, n);
-        // Keep each computed key with its element, including nullable elements.
         let decorated: (U, T)[] = [];
         for (let item in items) {
             decorated.push((key(item), item));
         }
-        // `sort_by` is stable: equal keys retain their original element order.
         decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
             a.0.cmp(b.0)
         });
-        // Write back only after every key and comparison succeeds.
         self.clear();
         for (let pair in decorated) {
             self.push(pair.1);
@@ -474,8 +464,6 @@ class Array<T> {
         }
         out
     }
-
-    // ─── Predicate scans (callback-driven) ────────────────────────────────────
 
     /// Returns `true` if `predicate` returns true for any element.
     ///

@@ -189,9 +189,6 @@ pub(crate) enum Commands {
     )]
     Skill(crate::skill_command::SkillCommand),
 
-    #[command(subcommand, about = "Deprecated alias for `baml skill`", hide = true)]
-    Agent(crate::skill_command::AgentCommand),
-
     #[command(
         about = "Show or change BAML CLI telemetry preferences",
         after_long_help = "Examples:\n  Show the current setting:\n    baml telemetry\n\n  Opt out:\n    baml telemetry disable"
@@ -323,15 +320,11 @@ impl RuntimeCli {
         command
     }
 
-    /// Parse CLI arguments. On a parse failure this prints clap's error and
-    /// exits with status 2, matching normal CLI behavior.
     pub fn parse_from_smart(argv: Vec<String>) -> Self {
         use clap::FromArgMatches;
 
         let mut command = RuntimeCli::command();
 
-        // BEP-027 "`--` separator": clap already prints a helpful "to pass
-        // '<flag>' as a value, use '-- <flag>'" tip on an unknown argument.
         let matches = match command.try_get_matches_from_mut(argv) {
             Ok(matches) => matches,
             Err(err) => err.exit(),
@@ -342,8 +335,6 @@ impl RuntimeCli {
             Err(err) => err.exit(),
         };
 
-        // Record the invoked subcommand's clap name for telemetry, straight
-        // from the parsed matches so it always matches what clap registered.
         cli.invoked_subcommand = matches.subcommand_name().map(str::to_string);
 
         // Preserve whether global test-compatible options were supplied on the
@@ -383,7 +374,6 @@ impl RuntimeCli {
         if let Commands::FlushTelemetry(args) = &self.command {
             return args.run();
         }
-        // Resolve every output dial once, before any subcommand writes.
         crate::output::init(self.output)?;
         let cx = crate::output::context(self.output.format, self.global.project_dir.clone());
 
@@ -438,14 +428,10 @@ impl RuntimeCli {
             Commands::Logout(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
             Commands::Skill(crate::skill_command::SkillCommand::Add(args)) => run_command(args, cx),
-            Commands::Agent(crate::skill_command::AgentCommand::Install(args)) => {
-                run_command(&crate::skill_command::DeprecatedAgentInstall(args), cx)
-            }
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),
             Commands::Mir(args) => run_command(args, cx),
-            // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
             Commands::CompileUnit(args) => args.run(),
         }
@@ -453,7 +439,6 @@ impl RuntimeCli {
 }
 
 impl Commands {
-    /// Commands an agent runs while writing BAML need the matching skill.
     fn requires_agent_skill(&self) -> bool {
         matches!(
             self,
@@ -498,8 +483,6 @@ fn configure_help_hints(command: &mut clap::Command, path: &[String]) {
     }
 }
 
-/// Warn when the toolchain binary is run without the `baml` wrapper, which
-/// sets `BAML_CLI_ALLOW_DIRECT`.
 fn warn_if_direct_invocation() -> Result<(), baml_env::EnvError> {
     if baml_env::bool_var("BAML_CLI_ALLOW_DIRECT")? == Some(true) {
         return Ok(());
@@ -527,7 +510,6 @@ mod tests {
             .to_string()
     }
 
-    /// Every visible command path, depth first.
     fn public_command_paths() -> Vec<Vec<String>> {
         fn walk(command: &clap::Command, path: &[String], out: &mut Vec<Vec<String>>) {
             out.push(path.to_vec());
@@ -542,9 +524,6 @@ mod tests {
         paths
     }
 
-    /// The whole public surface: every command, positional, flag, value
-    /// name, default and env var. A change here is a change to the CLI's
-    /// contract and must be reviewed as one.
     #[test]
     fn surface_is_snapshot_tested() {
         fn walk(command: &clap::Command, path: &str, inherited: &[clap::Id], out: &mut String) {
@@ -626,8 +605,6 @@ mod tests {
         assert_eq!(release_version(), baml_version::CANONICAL_VERSION);
     }
 
-    /// `parse_from_smart` records the invoked subcommand's clap name for
-    /// telemetry, straight from the parsed matches.
     #[test]
     fn parse_records_invoked_subcommand_name() {
         assert_eq!(
@@ -703,8 +680,6 @@ mod tests {
         }
     }
 
-    /// `--project-dir` is always the local path; under `baml cloud`,
-    /// `--project` is always the cloud project.
     #[test]
     fn cloud_project_is_separate_from_the_local_project_dir() {
         let cli = parse(&[
@@ -731,7 +706,6 @@ mod tests {
         assert_eq!(cloud.scope.env.as_deref(), Some("staging"));
     }
 
-    /// The old spellings are gone, not deprecated.
     #[test]
     fn removed_spellings_do_not_parse() {
         for argv in [
@@ -757,7 +731,8 @@ mod tests {
             &["baml", "build", "main", "--output-format", "debug"],
             &["baml", "run", "main", "--output-format", "debug"],
             &["baml", "codequality", "--output-format", "table"],
-            &["baml", "agent", "install", "--dir", "x"],
+            &["baml", "agent", "install"],
+            &["baml", "build", "-e", "1 + 1"],
             &["baml", "skill", "add", "--dir", "x"],
             &["baml", "check", "--agent-skill-check", "off"],
             &["baml", "check", "--agent-skill-check=off"],
@@ -966,8 +941,6 @@ mod tests {
         }
     }
 
-    /// Every `baml ...` line in every command's help examples parses, and
-    /// none of them uses a shortcut (docs use the explicit commands).
     #[test]
     fn documented_examples_parse_and_avoid_shortcuts() {
         for path in public_command_paths() {
@@ -978,7 +951,6 @@ mod tests {
             };
             let examples = examples.split("\n\n\n").next().unwrap_or(examples);
             for line in examples.lines().map(str::trim) {
-                // Pipelines and elided values are illustrations, not argv.
                 if !line.starts_with("baml ") || line.contains('|') || line.contains("...") {
                     continue;
                 }
@@ -989,7 +961,6 @@ mod tests {
                 let is_shortcut_help =
                     matches!(path.first(), Some(&("query" | "login" | "logout")));
                 let shortcut = matches!(argv[1].as_str(), "query" | "login" | "logout");
-                // The one sanctioned mention: the query help shows its own shortcut.
                 let allowed = argv[1] == "query" && help.contains("Whichever you are set up for");
                 assert!(
                     is_shortcut_help || !shortcut || allowed,
@@ -1000,7 +971,6 @@ mod tests {
         }
     }
 
-    /// Splits an example line on whitespace, honoring single and double quotes.
     fn shell_words(line: &str) -> Vec<String> {
         let mut words = Vec::new();
         let mut word = String::new();
@@ -1032,7 +1002,6 @@ mod tests {
         words
     }
 
-    /// `run -e` accepts hyphen-prefixed values without consuming run flags.
     #[test]
     fn run_expression_accepts_hyphen_prefixed_value_and_preserves_run_flags() {
         let cli = parse(&["baml", "run", "-e", "-7 % 3", "--project-dir", "project"]);

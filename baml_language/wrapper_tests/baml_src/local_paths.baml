@@ -1,5 +1,3 @@
-// Local toolchain paths are resolved without release requests.
-
 testset "local toolchain paths" {
     let candidate = root.harness.Candidate.from_environment();
 

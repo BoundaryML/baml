@@ -35,18 +35,11 @@ use crate::ops::{
 
 const MAX_DEPTH: usize = 128;
 
-// ============================================================================
-// Zero-dependency RFC 8259 JSON parser & writer (`mini_json`)
-// ============================================================================
-
-/// Lightweight JSON tree with insertion-ordered objects (`Vec` instead of
-/// `BTreeMap`, zero `serde_json` dependency).
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsonVal {
     Null,
     Bool(bool),
     Int(i64),
-    /// Out-of-`i64`-range integer kept as exact decimal text (no `num_bigint`).
     BigInt(String),
     Float(f64),
     String(String),
@@ -100,8 +93,6 @@ impl JsonVal {
         }
     }
 
-    /// Converts into `serde_json::Value`. Only called by the optional full
-    /// resumable codec (dead-stripped by `wasm-ld --gc-sections` when unused).
     pub(crate) fn to_serde_value(&self) -> serde_json::Value {
         match self {
             Self::Null => serde_json::Value::Null,
@@ -126,7 +117,6 @@ impl JsonVal {
     }
 }
 
-/// Parses a UTF-8 JSON document into a [`JsonVal`].
 pub fn parse_json(input: &str) -> Result<JsonVal, String> {
     let mut p = Parser {
         bytes: input.as_bytes(),
@@ -140,13 +130,11 @@ pub fn parse_json(input: &str) -> Result<JsonVal, String> {
     Ok(val)
 }
 
-/// Parses a JSON byte slice into a [`JsonVal`].
 pub fn parse_json_bytes(input: &[u8]) -> Result<JsonVal, String> {
     let text = std::str::from_utf8(input).map_err(|e| format!("invalid UTF-8: {e}"))?;
     parse_json(text)
 }
 
-/// Appends a JSON-escaped string (including surrounding quotes) to `out`.
 pub fn write_escaped_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
@@ -218,7 +206,7 @@ impl Parser<'_> {
     }
 
     fn parse_string(&mut self) -> Result<String, String> {
-        self.pos += 1; // opening `"`
+        self.pos += 1;
         let mut out = String::new();
         let mut chunk_start = self.pos;
         while self.pos < self.bytes.len() {
@@ -366,7 +354,7 @@ impl Parser<'_> {
     }
 
     fn parse_array(&mut self, depth: usize) -> Result<JsonVal, String> {
-        self.pos += 1; // `[`
+        self.pos += 1;
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
@@ -388,7 +376,7 @@ impl Parser<'_> {
     }
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonVal, String> {
-        self.pos += 1; // `{`
+        self.pos += 1;
         let mut entries = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
@@ -421,12 +409,6 @@ impl Parser<'_> {
     }
 }
 
-// ============================================================================
-// Pure-Rust two's-complement BigInt decimal conversion (zero `num_bigint`)
-// ============================================================================
-
-/// Parses an ASCII base-10 integer string into canonical little-endian two's-
-/// complement `u64` limbs suitable for `OSWorker::alloc_bigint_val`.
 pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> {
     let (neg, digits) = match raw.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -456,7 +438,6 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
         }
         return Ok(mag);
     }
-    // Two's complement negate: invert bits and add 1.
     let mut carry = 1u128;
     for limb in &mut mag {
         let v = u128::from(!*limb) + carry;
@@ -466,7 +447,6 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
     if (*mag.last().unwrap() & (1u64 << 63)) == 0 {
         mag.push(u64::MAX);
     }
-    // Trim redundant sign-extension limbs.
     while mag.len() > 1 {
         let last = *mag.last().unwrap();
         let prev = mag[mag.len() - 2];
@@ -479,7 +459,6 @@ pub(crate) fn decimal_to_twos_comp_limbs(raw: &str) -> Result<Vec<u64>, String> 
     Ok(mag)
 }
 
-/// Formats canonical little-endian two's-complement `u64` limbs as base-10 text.
 pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
     const BASE: u128 = 1_000_000_000;
     if limbs.is_empty() || (limbs.len() == 1 && limbs[0] == 0) {
@@ -535,12 +514,6 @@ pub(crate) fn write_twos_comp_decimal(limbs: &[u64], out: &mut String) {
     }
 }
 
-// ============================================================================
-// Lean direct host-boundary decoder (`JsonVal` + `RealizedTy` -> `Value`)
-// ============================================================================
-
-/// Lightweight `TyTemplate` -> `RealizedTy` substitution without pulling
-/// `RuntimeTypeContext` or `baml_type::normalize`.
 fn subst_template(
     tt: &TyTemplate<TypeHead>,
     type_args: &[RealizedTy<TypeHead>],
@@ -690,7 +663,6 @@ fn decode_enum_str(head: TypeHead, raw: &str) -> Result<Value, String> {
     ))
 }
 
-/// Decodes a [`JsonVal`] into a BAML heap [`Value`] according to `ty`.
 pub(crate) fn decode_value_lean(
     w: &mut OSWorker,
     node: &JsonVal,
@@ -986,10 +958,6 @@ fn decode_dynamic_json(w: &mut OSWorker, node: &JsonVal, depth: usize) -> Result
     }
 }
 
-// ============================================================================
-// Lean direct host-boundary JSON encoder (`Value` -> JSON string)
-// ============================================================================
-
 fn field_json_key(field: &ClassField) -> &str {
     field.attrs.json_rename.as_deref().unwrap_or(&field.name)
 }
@@ -1028,8 +996,6 @@ fn encode_map_key_text(val: Value) -> Result<String, String> {
 const JSON_MAX_NODES: usize = 1_000_000;
 const JSON_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
-/// Encodes a live BAML [`Value`] directly into JSON text (no `resumable::Driver`,
-/// no `baml_type::normalize`, no `num_bigint`).
 pub(crate) unsafe fn encode_value_json_lean(
     w: &mut OSWorker,
     val: Value,
@@ -1293,13 +1259,7 @@ unsafe fn encode_value_json_depth(
     }
 }
 
-// ============================================================================
-// Lean direct Display formatter (`Value` -> plain text, zero `LoweringTy::fmt`)
-// ============================================================================
-
-/// Formats a live BAML [`Value`] for plain-text display / uncaught error
 /// rendering without pulling `ops::Formatter`, `LoweringTy::fmt`,
-/// or `num_bigint`.
 const DISPLAY_MAX_NODES: usize = 4_096;
 const DISPLAY_MAX_BYTES: usize = 256 * 1024;
 

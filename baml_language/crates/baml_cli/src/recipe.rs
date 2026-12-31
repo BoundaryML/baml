@@ -1,11 +1,3 @@
-//! Deployment and runtime recipes for `baml build --recipe`,
-//! `baml run --recipe`, and `baml test --recipe`.
-//!
-//! A recipe couples a compilation target (for example WebAssembly) with a
-//! platform-specific entrypoint and host adapter so BAML programs can be built,
-//! run, and tested directly in environments such as Cloudflare Workers or
-//! Node.js WebAssembly.
-
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -92,7 +84,6 @@ impl FromStr for Recipe {
     }
 }
 
-/// Outcome of building a recipe bundle.
 pub(crate) struct RecipeBuildOutcome {
     pub(crate) dest_dir: PathBuf,
     pub(crate) entrypoint: PathBuf,
@@ -102,8 +93,6 @@ pub(crate) struct RecipeBuildOutcome {
     pub(crate) size_bytes: u64,
 }
 
-/// Collects the functions exported by a recipe when no explicit `-f` / target
-/// list was supplied: all callable root-package user functions.
 pub(crate) fn collect_recipe_roots(
     linked: &LinkedMirProgram,
     recipe: Recipe,
@@ -159,7 +148,6 @@ pub(crate) fn collect_recipe_roots(
     })
 }
 
-/// Sanitize a package or project name into a Cloudflare Worker / filename stem.
 fn sanitize_worker_stem(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -177,16 +165,6 @@ fn sanitize_worker_stem(raw: &str) -> String {
     }
 }
 
-/// Build the `cloudflare-workers` recipe into `dest_dir`.
-///
-/// Always updates atomically:
-/// - `<stem>.wasm` — compiled WebAssembly module
-/// - `index.mjs` — pure Workers ESM runtime with static `import wasmModule from "./<stem>.wasm"`
-/// - `index.d.mts` — TypeScript declarations for exported BAML functions and `instantiate`
-///
-/// Created only when absent (preserving user customizations across rebuilds):
-/// - `worker.mjs` — Cloudflare Workers `export default { async fetch(request, env, ctx) { ... } }`
-/// - `wrangler.jsonc` — Wrangler config with `CompiledWasm` module rule
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_cloudflare_workers_recipe(
     db: &ProjectDatabase,
@@ -301,9 +279,6 @@ pub(crate) fn build_cloudflare_workers_recipe(
     })
 }
 
-/// Classifies a BAML parameter type into a compact query-string coercion kind
-/// for `index.mjs`. Returns `None` when the parameter should remain a verbatim
-/// string (e.g. `string`, enums, or unions containing `string`).
 fn query_param_kind(ty: &TyTemplate) -> Option<String> {
     match ty {
         TyTemplate::String
@@ -384,8 +359,6 @@ fn collect_query_param_schemas(
     schemas
 }
 
-/// Renders the pure Cloudflare Workers ESM module (`index.mjs`) with zero
-/// `node:*` imports and static `import wasmModule from "./<stem>.wasm"`.
 fn render_workers_index_mjs(
     wasm_filename: &str,
     exported_names: &[String],
@@ -713,18 +686,11 @@ fn render_starter_wrangler_jsonc(worker_name: &str) -> String {
     )
 }
 
-/// A compiled temporary Cloudflare Workers bundle + V8 isolate runner cleaned
-/// up on drop, shared by `baml run --recipe cloudflare-workers` and
-/// `baml test --recipe cloudflare-workers`.
 pub(crate) struct TempWorkersRun {
     _temp_dir: tempfile::TempDir,
     pub(crate) runner_mjs: PathBuf,
 }
 
-/// Compiles a temporary Cloudflare Workers recipe bundle (`Dev` profile) and
-/// writes the V8 isolate harness script (`_run_worker_isolate.mjs`) that
-/// executes `target_display_name` with `request_body` inside a Workers-shaped
-/// isolate (no `node:*`, no `fs`/`net`/`process`, no dynamic `WebAssembly.compile`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_cloudflare_workers_runner(
     prefix: &str,
@@ -1076,8 +1042,6 @@ pub(crate) fn run_cloudflare_workers_recipe(
     }
 }
 
-/// Convert `baml run --recipe cloudflare-workers <target> -- ...` arguments into
-/// a JSON request body object matching the target BAML function's parameters.
 fn parse_worker_cli_args(
     linked: &LinkedMirProgram,
     func_id: baml_bcu::FuncId,
@@ -1215,7 +1179,6 @@ mod tests {
             query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Int))).as_deref(),
             Some("list:int")
         );
-        // Container nullability (`int[]?`) is encoded separately from element nullability (`int?[]`).
         assert_eq!(
             query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Union(Box::new([
                 TyTemplate::Int,
@@ -1251,7 +1214,6 @@ mod tests {
             .as_deref(),
             Some("bool?")
         );
-        // Optional strings stay strings so `"123"` / `"null"` are never mangled.
         assert_eq!(
             query_param_kind(&TyTemplate::Union(Box::new([
                 TyTemplate::String,

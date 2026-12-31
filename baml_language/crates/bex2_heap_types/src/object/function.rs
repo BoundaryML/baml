@@ -65,18 +65,14 @@ pub struct FunctionSignatureMeta {
 pub struct RawFunctionObject {
     pub(crate) header: ObjectHeader,
     pub layout: CalleeLayout,
-    /// What a call through this object jumps to: the function itself.
     pub entry: EntryPoint,
     pub identity: FunctionIdentity,
     pub owner: ThinPtr<PackageObject>,
     pub namespace: Option<SharedStr>,
     pub docstring: Option<SharedStr>,
-    // TODO: telemetry stuff here
-    // TODO: debug info here
     pub type_args: ArenaList<RawFunctionTypeParam>,
     /// All positional args must come before all kwargs
     pub value_args: ArenaList<RawFunctionValueParam>,
-    /// Optional return/throws signature metadata (`None` when reflection is unused).
     pub signature: Option<ThinPtr<FunctionSignatureMeta>>,
     /// Typed `@` tags attached to the declaration, in declaration order.
     pub tags: ArenaList<TagEntry>,
@@ -171,7 +167,6 @@ pub enum FunctionIdentity {
         parent: ThinPtr<RawFunctionObject>,
         ordinal: u32,
     },
-    /// Package initializer
     Init,
     InitLet(LocalName),
     InitText,
@@ -182,7 +177,6 @@ pub enum FunctionIdentity {
 pub struct ClosureObject {
     pub(crate) header: ObjectHeader,
     pub layout: CalleeLayout,
-    /// The body of the function, which reads its captures from this object.
     pub entry: EntryPoint,
     pub function: ThinPtr<RawFunctionObject>,
     /// Lazily assigned unique identity id (`0` = unassigned) for GC-stable default hashing.
@@ -226,11 +220,9 @@ pub struct BoundMethodObject {
     pub(crate) header: ObjectHeader,
     /// Layout of the callee without its receiver
     pub layout: CalleeLayout,
-    /// A stub that passes `receiver` and `type_args` and calls the method.
     pub entry: EntryPoint,
     pub function: ThinPtr<RawFunctionObject>,
     pub receiver: Value,
-    /// Length is `function.type_args.len()`.
     pub type_args: [ThinPtr<TypeObject>],
 }
 const _: () = assert!(::core::mem::offset_of!(BoundMethodObject, entry) == 8);
@@ -246,16 +238,13 @@ unsafe impl ObjectTail for BoundMethodObject {
     }
 }
 
-/// A generic function with its type arguments given.
 #[derive(ThinAccess)]
 #[repr(C, align(16))]
 pub struct RealizedFunctionObject {
     pub(crate) header: ObjectHeader,
     pub layout: CalleeLayout,
-    /// A stub that passes `type_args` and calls the function.
     pub entry: EntryPoint,
     pub function: ThinPtr<RawFunctionObject>,
-    /// Length is `function.type_args.len()`.
     pub type_args: [ThinPtr<TypeObject>],
 }
 const _: () = assert!(::core::mem::offset_of!(RealizedFunctionObject, entry) == 8);
@@ -275,9 +264,7 @@ unsafe impl ObjectTail for RealizedFunctionObject {
 pub struct HostClosureObject {
     pub(crate) header: ObjectHeader,
     pub layout: CalleeLayout,
-    /// A stub that calls the host.
     pub entry: EntryPoint,
-    /// TODO: host value handles
     pub handle: ThinArc<()>,
     pub return_ty: ThinPtr<TypeObject>,
     pub throws_ty: ThinPtr<TypeObject>,

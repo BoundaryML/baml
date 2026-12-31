@@ -1,7 +1,5 @@
-//! Item-data pieces shared by more than one item kind.
-
 use baml_base::Name;
-use baml_compiler2_ast::{AssociatedTypeBindingDef, GenericParam, Param};
+use baml_compiler2_ast::{AssociatedTypeBindingDef, GenericParam};
 use text_size::TextRange;
 
 use crate::type_ref::{TypeRefBuilder, TypeRefId};
@@ -18,9 +16,6 @@ pub struct GenericParamData {
     pub bounds: Vec<TypeRefId>,
 }
 
-/// Lower a declaration's generic parameters into `type_refs`. Bounds are
-/// allocated in declaration order, so ids stay a pure function of the item's
-/// shape.
 pub(crate) fn lower_generic_params(
     params: &[GenericParam],
     type_refs: &mut TypeRefBuilder,
@@ -34,30 +29,6 @@ pub(crate) fn lower_generic_params(
                 .iter()
                 .map(|bound| type_refs.lower(bound))
                 .collect(),
-        })
-        .collect()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionParamData {
-    pub name: Name,
-    pub type_ref: Option<TypeRefId>,
-    /// Whether a default expression was supplied. The expression itself lives in
-    /// `signature::function_parameter_defaults`.
-    pub has_default: bool,
-}
-
-/// Lower a signature's parameters, in declaration order.
-pub(crate) fn lower_params(
-    params: &[Param],
-    type_refs: &mut TypeRefBuilder,
-) -> Vec<FunctionParamData> {
-    params
-        .iter()
-        .map(|param| FunctionParamData {
-            name: param.name.clone(),
-            type_ref: param.type_expr.as_ref().map(|te| type_refs.lower(te)),
-            has_default: param.default.is_some(),
         })
         .collect()
 }

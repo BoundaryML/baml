@@ -3,7 +3,6 @@
 //! below are parser implementation details shared by ordinary SAP and
 //! `ai.stream.Stream`; they are not prompt or transport concepts.
 
-/// (internal) Tag of a node in the jsonish syntax tree returned by `_jsonish_parse`.
 enum _JsonishKind {
     String,
     Number,
@@ -17,8 +16,6 @@ enum _JsonishKind {
     Error,
 }
 
-/// (internal) One node in the jsonish syntax tree produced by `_jsonish_parse`
-/// or lifted from an already-parsed `baml.json.json` value.
 class _JsonishValue {
     /// Unique per-tree node identifier used for cycle detection without pointer identity.
     id: int,
@@ -35,18 +32,14 @@ class _JsonishValue {
     items: _JsonishValue[],
 }
 
-/// (internal) Parses raw LLM output text into a jsonish syntax tree.
 //rust:allow_object_writes
 rust function _jsonish_parse(text: string, is_done: bool) -> _JsonishValue throws never
 
-/// (internal) Strips diacritics and expands common European ligatures for fuzzy matching.
 rust function _remove_accents(s: string) -> string throws never
 
-/// (internal) Cached type model used by incremental schema-aligned parsing.
 class _ParseCache<T> {
     _model: _ParseModel,
 
-    /// (internal) Final SAP operation shared by streams and public SAP.
     function _parse_final(self, json: string) -> T throws baml.errors.LlmClient {
         let parsed = _parse_text_with_model(self._model, json, true) catch (e) {
             baml.errors.LlmClient => {
@@ -68,7 +61,6 @@ class _ParseCache<T> {
         }
     }
 
-    /// (internal) Partial SAP operation used by `ai.stream.Stream`.
     function _parse_partial(self, json: string) -> T | _NoYield throws baml.errors.LlmClient {
         let parsed = _parse_text_with_model(self._model, json, false) catch (e) {
             baml.errors.LlmClient => {
@@ -87,7 +79,6 @@ class _ParseCache<T> {
     }
 }
 
-/// (internal) sentinel returned when an incremental parse needs more text.
 class _NoYield {}
 
 /// (internal) A shape value that `from_llm_output` refused, with the message
@@ -106,8 +97,6 @@ class _Rejected {
     }
 }
 
-/// (internal) Builds a parse cache for `T`, or throws `ParseError` for a `T`
-/// the parser cannot model.
 function _new_parse_cache<T>() -> _ParseCache<T> throws baml.errors.ParseError {
     let model = _build_model(reflect.Type.of<T>());
     _ParseCache<T> { _model: model }
@@ -197,7 +186,6 @@ function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError {
     }
 }
 
-/// (internal) Sequential node ID counter for lifting `baml.json.json` to `_JsonishValue`.
 class _IdGen {
     next: int,
 
@@ -208,7 +196,6 @@ class _IdGen {
     }
 }
 
-/// (internal) Converts an already-parsed `baml.json.json` into a complete `_JsonishValue` tree.
 function _json_to_jsonish(root_val: baml.json.json) -> _JsonishValue throws baml.errors.ParseError {
     let gen = _IdGen { next: 0 };
     _json_to_jsonish_rec(root_val, root_val, "", 0, gen)

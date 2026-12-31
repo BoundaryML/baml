@@ -88,6 +88,11 @@ pub(crate) fn collapse_self_assoc_projections(
 /// environment that read only one lane would judge an alias it cannot see as
 /// an opaque head, which the overlap engine takes to be disjoint from
 /// everything — a coherence hole.
+///
+/// Lowering leaves projections in an alias's value: `type X = Self.B`, filled
+/// in for an interface the alias names, is one. What they stand for is found
+/// here, so that a type which reads its aliases from this map holds none that
+/// is known.
 #[salsa::tracked(returns(ref))]
 pub fn package_resolved_aliases(
     db: &dyn baml_compiler2_hir::Db,
@@ -96,7 +101,15 @@ pub fn package_resolved_aliases(
     let dependencies = baml_compiler2_hir::package::package_dependency_closure(db, package);
     std::iter::once(&package)
         .chain(dependencies)
-        .flat_map(|&package| crate::lower::own_alias_values(db, package))
+        .flat_map(|&package| {
+            let facts = crate::facts::Facts::new(db, package);
+            crate::lower::own_alias_values(db, package)
+                .into_iter()
+                .map(move |(name, value)| {
+                    let value = crate::impls::reduce_alias_value(&facts, &name, &value);
+                    (name, value)
+                })
+        })
         .collect()
 }
 
@@ -118,8 +131,9 @@ pub fn normalized_alias_map(
 /// the interface `bound`. A bound is an *implements* relation, never the subset `is_subtype`: only
 /// concrete types implement interfaces, so a union/existential that passes a subtype check is not
 /// an implementor. A concrete type implements `bound` through its impls; a bounded type variable
-/// or associated-type projection is filled by a concrete type satisfying its own carried bound, so
-/// it satisfies `bound` iff one of those bounds is, or transitively requires, `bound`. An error
+/// or associated-type projection is filled by a concrete type satisfying its own carried bound
+/// (`type Item extends Container<Self.Key>` gives `T.Item` the bound `Container<T.Key>`), so it
+/// satisfies `bound` iff one of those bounds is, or transitively requires, `bound`. An error
 /// sentinel is treated as satisfying it (its own diagnostic covers it — no cascade).
 pub(crate) fn normalized_arg_implements_bound(
     ctx: &crate::facts::Facts<'_>,
@@ -131,9 +145,13 @@ pub(crate) fn normalized_arg_implements_bound(
         Ty::Error => return true,
         Ty::TypeVar(name) => ctx.type_var_bound(name),
         Ty::AssociatedTypeProjection {
-            interface, member, ..
-        } => ctx.associated_type_bound(interface, member.clone()),
-        // A concrete argument implements the bound directly through its impls.
+            base,
+            interface,
+            member,
+        } => crate::impls::realized_assoc_bound_plain(ctx.db, interface, base, member)
+            .and_then(|declared| declared.as_interface())
+            .into_iter()
+            .collect(),
         _ => return ctx.implements_interface(arg, bound),
     };
     carried_bounds
@@ -156,9 +174,6 @@ pub(crate) fn carried_bound_entails(
         .any(|have| carried_bound_satisfies(ctx, have, bound))
 }
 
-/// Whether a bound `have` carried by a type variable (or projection) discharges a
-/// required `bound`: same interface, equivalent generics, and `have` pins every
-/// associated type `bound` pins (it may pin more, never conflict).
 pub(crate) fn carried_bound_satisfies(
     ctx: &impl baml_type::normalize::TypeContext,
     have: &baml_type::Interface,
@@ -236,7 +251,8 @@ pub(crate) fn lower_impl_associated_binding<'db>(
     };
     let frame = crate::lower::impl_frame(db, block);
     let bounds = crate::lower::impl_generic_bounds(db, block);
-    let ctx = crate::lower::lower_ctx_for_file(db, block.file(db)).keeping_concrete_projections();
+    let ctx = crate::lower::lower_ctx_for_file(db, block.file(db))
+        .with_concrete_projections(crate::lower::ConcreteProjections::Keep);
     let ctx = if matches!(for_ty, Ty::TypeVar(_)) {
         let self_block = crate::facts::SelfBlock {
             self_param: decls.self_param.clone(),
@@ -304,53 +320,78 @@ fn blanket_self_ctx<'db>(
         .with_self_block(self_block)
 }
 
-/// `interface` with its omitted associated types filled from their defaults:
-/// the one type an existential spelling it denotes. `Self` in a default is
-/// that existential, with the members before it: each member is resolved
-/// against those, so `type Items = Self.Item[]` reads the `Item` already found.
-/// A member with neither a written type nor a default is left out.
+/// The associated types that `interface`, an existential, leaves out: each one
+/// with a default, in declaration order, and the names of the others.
+///
+/// `Self` in a default is that existential, with the pins it writes and the
+/// defaults found before this one: `type Items = Self.Item[]` is `int[]` for
+/// `I<Item = int>`, wherever `Item` is declared.
+pub(crate) fn omitted_associated_types(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: &baml_type::Interface,
+) -> (Vec<(Name, Ty)>, Vec<Name>) {
+    let (mut defaults, mut without_default) = (Vec::new(), Vec::new());
+    let mut pins = interface.associated_types.to_vec();
+    let is_pinned =
+        |pins: &[(Name, Ty)], member: &Name| pins.iter().any(|(name, _)| name == member);
+    let Some(declared) = crate::layout::interface_ref_of(db, &interface.name) else {
+        return (defaults, without_default);
+    };
+    // The defaults are lowered only where one may be needed.
+    if crate::layout::interface_assoc_names(db, declared)
+        .iter()
+        .all(|member| is_pinned(&pins, member))
+    {
+        return (defaults, without_default);
+    }
+    let decls = crate::layout::interface_assoc_decls(db, declared);
+    for (member, default) in decls.members {
+        if is_pinned(&pins, &member) {
+            continue;
+        }
+        let Some(default) = default else {
+            without_default.push(member);
+            continue;
+        };
+        let self_ty = Ty::Interface(
+            interface.name.clone(),
+            interface.generics.clone(),
+            pins.clone().into(),
+        );
+        let realized = realize_associated_default(
+            &default,
+            &decls.params,
+            &interface.generics,
+            &decls.self_param,
+            &self_ty,
+        );
+        let ty = collapse_self_assoc_projections(
+            &realized,
+            &[&self_ty],
+            &interface.name,
+            &interface.generics,
+            &pins,
+        );
+        pins.push((member.clone(), ty.clone()));
+        defaults.push((member, ty));
+    }
+    (defaults, without_default)
+}
+
+/// `interface` with the associated types it leaves out filled from their
+/// defaults: the one type an existential spelling it denotes. One without a
+/// default stays out.
 fn complete_associated_types(
     db: &dyn baml_compiler2_hir::Db,
     interface: baml_type::Interface,
 ) -> baml_type::Interface {
-    let Some(declared) = crate::layout::interface_ref_of(db, &interface.name) else {
-        return interface;
-    };
-    let decls = crate::layout::interface_assoc_decls(db, declared);
-    let baml_type::Interface {
-        name,
-        generics,
-        associated_types: written,
-    } = interface;
-    let self_var = Ty::TypeVar(decls.self_param.clone());
-    let mut resolved: Vec<(Name, Ty)> = Vec::new();
-    for (member, default) in &decls.members {
-        let self_ty = Ty::Interface(name.clone(), generics.clone(), resolved.clone().into());
-        let written = written.iter().find(|(name, _)| name == member);
-        let ty = match (written, default) {
-            (Some((_, ty)), _) => ty.clone(),
-            (None, Some(default)) => realize_associated_default(
-                default,
-                &decls.params,
-                &generics,
-                &decls.self_param,
-                &self_ty,
-            ),
-            (None, None) => continue,
-        };
-        let ty = collapse_self_assoc_projections(
-            &ty,
-            &[&self_var, &self_ty],
-            &name,
-            &generics,
-            &resolved,
-        );
-        resolved.push((member.clone(), ty));
-    }
+    let (defaults, _) = omitted_associated_types(db, &interface);
+    let mut pins = interface.associated_types.into_vec();
+    pins.extend(defaults);
+    pins.sort_by(|(a, _), (b, _)| a.cmp(b));
     baml_type::Interface {
-        name,
-        generics,
-        associated_types: resolved.into(),
+        associated_types: pins.into(),
+        ..interface
     }
 }
 
@@ -438,7 +479,7 @@ pub fn interface_associated_type_default<'db>(
     }
 
     let lowered = crate::lower::interface_lower_ctx(db, iface_loc)
-        .keeping_concrete_projections()
+        .with_concrete_projections(crate::lower::ConcreteProjections::Keep)
         .lower_type_ref(&iface.type_refs, default);
     Some(crate::lower::reject_holes(&lowered))
 }
@@ -463,9 +504,6 @@ pub fn resolve_interface_fields<'db>(
         .collect()
 }
 
-/// Realize an interface associated type's default (from [`interface_associated_type_default`])
-/// at a concrete receiver: substitute `self_ty` for the symbolic `Self` and `interface_args`
-/// for the interface's `generic_params`.
 pub fn realize_associated_default(
     default: &Ty,
     generic_params: &[ParamTy],
@@ -478,15 +516,14 @@ pub fn realize_associated_default(
     baml_type::unify::substitute_ty(default, &bindings)
 }
 
-/// The interface a written reference NAMES, whichever lane declares it —
-/// the head alone, through the aliases it goes by. Its arguments are not
+/// The interface a reference written in `file` NAMES, whichever lane declares
+/// it — the head alone, through the aliases it goes by. Its arguments are not
 /// looked at: what they mean can depend on this very answer.
-pub fn resolve_ref_to_interface_name(
+pub(crate) fn written_interface_head(
     db: &dyn baml_compiler2_hir::Db,
+    file: baml_base::SourceFile,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
     target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-    current_ns: &[Name],
 ) -> Option<DeclName> {
     use baml_compiler2_hir::contributions::Definition;
 
@@ -498,7 +535,7 @@ pub fn resolve_ref_to_interface_name(
     else {
         return None;
     };
-    let ctx = crate::lower::lower_ctx_for_package(db, pkg_items, current_ns.to_vec());
+    let ctx = crate::lower::lower_ctx_for_file(db, file);
     let head = ctx.type_path_head(path.origin(), path.segments());
     let mut alias = match ctx.resolve_type(head, path.segments())? {
         ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
@@ -525,7 +562,7 @@ pub fn resolve_ref_to_interface_name(
             Ty::TypeVar(param) => {
                 let index = template.params.iter().position(|other| *other == param)?;
                 let argument = *generic_args.get(index)?;
-                return resolve_ref_to_interface_name(db, store, argument, pkg_items, current_ns);
+                return written_interface_head(db, file, store, argument);
             }
             Ty::TypeAlias(next) => read.push(std::mem::replace(&mut alias, next)),
             _ => return None,
@@ -556,7 +593,6 @@ pub fn interface_requires_cycle<'db>(
             .collect::<Vec<_>>()
     };
     let root_name = iface_name(root);
-    // Frontier item: (interface to expand, the name chain from `root` to it).
     let mut frontier: Vec<(baml_compiler2_hir::loc::InterfaceLoc<'db>, Vec<Name>)> =
         required_locs(root)
             .into_iter()
@@ -579,19 +615,6 @@ pub fn interface_requires_cycle<'db>(
     None
 }
 
-// ── Written-type well-formedness: generic-argument bounds ──────────────────
-//
-// rustc's wfcheck for ADT instantiations in signatures, adapted to the
-// declaration walks: every `Class`/`Interface` head inside a WRITTEN type
-// must supply arguments satisfying the head's declared bounds. Judged with
-// the *implements* relation (never subset `is_subtype`) via
-// [`normalized_arg_implements_bound`]; a bounded type variable in the
-// enclosing scope discharges through its own carried bounds.
-
-/// Every generic-argument bound violation inside the written type `ty`.
-/// `scope_bounds` is the enclosing scope's param env (a `Box<T>` argument
-/// that is itself a bounded var judges through it). Aliases expand
-/// cycle-guarded; a cyclic alias is its own diagnostic elsewhere.
 pub fn type_generic_bound_errors(
     db: &dyn baml_compiler2_hir::Db,
     scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
@@ -849,31 +872,17 @@ fn declared_param_bounds(
 // concept and the item's namespace picks between a `ProjectionTy` and an
 // associated-fn `DefId`.
 
-/// Which namespace an item projection resolves its member in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberNamespace {
-    /// Associated types - `(T as I).Assoc`, written in type position.
     Type,
-    /// Fields and methods, `self`-less interface statics included -
-    /// `(T as I).item`, written in value position.
     Value,
 }
 
-/// The result of lowering a projection: the resolved plain [`Ty`] - the
-/// canonical triple when the interface is determined, otherwise `Ty::Error`
-/// - plus the diagnostics the caller surfaces.
 pub struct ProjectionLowering {
     pub ty: Ty,
     pub diagnostics: Vec<TirTypeError>,
 }
 
-/// The outcome of resolving which interface declares a projection's member.
-///
-/// Public because both namespaces consume it: the type namespace maps it to
-/// a `Ty` in [`lower_projection`], the value namespace to a resolved item.
-/// The variants carry no namespace-specific wording - each caller phrases
-/// its own diagnostics, since "no associated type `X`" and "no method `x`"
-/// are the same determination reported two ways.
 pub enum Determination {
     Determined(baml_type::Interface),
     Undeclared {
@@ -884,68 +893,37 @@ pub enum Determination {
         subject: Ty,
         qualifier: baml_type::Interface,
     },
+    QualifierNotInterface,
     InvalidBase,
     Poisoned,
 }
 
 /// Determine which interface declares `member` for `base`, in `ns` - the
-/// namespace-blind core both item-projection roads share. `scope_bounds` is
-/// the enclosing scope's PLAIN param env (a type variable base resolves
-/// through it).
+/// namespace-blind core both item-projection roads share. `facts` is the
+/// enclosing scope's (a type variable base resolves through its bounds).
+/// `viewer` is the asking package: the impls that can declare the member are
+/// the ones it can see.
 ///
 /// A written `explicit_interface` that is not an interface at all is rejected
-/// here, so callers never have to re-check the qualifier: the returned
-/// [`Determination::Poisoned`] carries the diagnostic (or none, when the
-/// qualifier was already an error type and must not double-report).
+/// here, so callers never have to re-check the qualifier.
 pub fn determine_member_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    viewer: baml_base::SourceRoot,
-    scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
-    base: &Ty,
-    explicit_interface: Option<Ty>,
-    member: &Name,
-    ns: MemberNamespace,
-) -> (Determination, Vec<TirTypeError>) {
-    let facts = crate::facts::Facts::with_bounds(db, viewer, scope_bounds.clone());
-    determine_member_interface_with_facts(viewer, &facts, base, explicit_interface, member, ns)
-}
-
-/// [`determine_member_interface`] against an ALREADY-BUILT fact oracle. A
-/// caller that holds one (inference does) reuses it rather than rebuilding
-/// the param env per projection. `viewer` is the asking package: the impls
-/// that can declare the member are the ones it can see.
-pub fn determine_member_interface_with_facts(
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     base: &Ty,
     explicit_interface: Option<Ty>,
     member: &Name,
     ns: MemberNamespace,
-) -> (Determination, Vec<TirTypeError>) {
-    let explicit = match explicit_interface {
+) -> Determination {
+    let explicit = match explicit_interface.map(|qualifier| facts.unfold_alias(qualifier)) {
         None => None,
-        Some(iface_ty) => {
-            let iface_ty = facts.unfold_alias(iface_ty);
-            match iface_ty.as_interface() {
-                Some(interface) => Some(interface),
-                // `unknown` is a real type and no interface: it is reported
-                // like any other qualifier that names none.
-                None if matches!(iface_ty, Ty::Error) => {
-                    return (Determination::Poisoned, Vec::new());
-                }
-                None => {
-                    return (
-                        Determination::Poisoned,
-                        vec![TirTypeError::NonInterfaceProjectionQualifier],
-                    );
-                }
-            }
-        }
+        // Reported where the qualifier was lowered.
+        Some(Ty::Error) => return Determination::Poisoned,
+        Some(qualifier) => match qualifier.as_interface() {
+            Some(interface) => Some(interface),
+            None => return Determination::QualifierNotInterface,
+        },
     };
-    (
-        determine_interface(viewer, facts, base, explicit, member, ns),
-        Vec::new(),
-    )
+    determine_interface(viewer, facts, base, explicit, member, ns)
 }
 
 /// Lower `base.member` or `(base as explicit).member` to its canonical
@@ -988,7 +966,7 @@ pub fn lower_projection(
     });
     let explicit_interface = header.as_ref().or(explicit_interface);
     let determine = |base: &Ty| {
-        determine_member_interface_with_facts(
+        determine_member_interface(
             viewer,
             facts,
             base,
@@ -997,24 +975,22 @@ pub fn lower_projection(
             MemberNamespace::Type,
         )
     };
-    let (mut determination, mut diagnostics) = determine(&base);
+    let mut determination = determine(&base);
     // `Q.A.B` with `Q.A` left as a projection: the bound `A` declares may not
     // say which interface has `B`, while the type `Q.A` stands for does.
     if matches!(base, Ty::AssociatedTypeProjection { .. })
         && !matches!(determination, Determination::Determined(_))
     {
-        let value = crate::impls::reduce_closed_projections(
-            facts,
-            &crate::impls::interned_ty(&base),
-            crate::infer::PROJECTION_FINALIZE_FUEL,
-        );
+        let value =
+            crate::impls::reduce_closed_projections(facts, &crate::impls::interned_ty(&base));
         if let Ok(value) = baml_type::interned::ClosedTy::try_from(&value)
             && let value = value.to_plain()
             && value != base
         {
-            (determination, diagnostics) = determine(&value);
+            determination = determine(&value);
         }
     }
+    let mut diagnostics = Vec::new();
     let ty = match determination {
         Determination::Determined(interface) => {
             if let Some(qualifier) = deferred_pins {
@@ -1069,8 +1045,10 @@ pub fn lower_projection(
             });
             Ty::Error
         }
-        // A subject that can declare no associated type at all (a primitive,
-        // a container, a function type): the member is unknown for it.
+        Determination::QualifierNotInterface => {
+            diagnostics.push(TirTypeError::NonInterfaceProjectionQualifier);
+            Ty::Error
+        }
         Determination::InvalidBase => {
             diagnostics.push(TirTypeError::UnknownAssociatedType {
                 member,
@@ -1078,7 +1056,6 @@ pub fn lower_projection(
             });
             Ty::Error
         }
-        // An already-poisoned subject was reported where it was lowered.
         Determination::Poisoned => Ty::Error,
     };
     ProjectionLowering { ty, diagnostics }
@@ -1255,10 +1232,6 @@ fn realize_qualifier_through_roots(
     })
 }
 
-/// Unqualified: search every root - a root that declares `member` directly
-/// shadows its own closure (the stdlib's `Iterator requires
-/// Iterable<Item = Self.Item>` pinning idiom depends on it); declarers
-/// dedupe by realized identity across the pool.
 fn resolve_through_roots(
     facts: &crate::facts::Facts<'_>,
     roots: Vec<baml_type::Interface>,
@@ -1424,10 +1397,6 @@ pub fn interface_declares_member(
     })
 }
 
-/// The interface a WRITTEN projection-base names without determining
-/// `member` - the invalid interface-as-base spelling (Rust's E0223). The
-/// one interface-headed base that CAN resolve is an alias of a fully-pinned
-/// existential whose spelling pins `member`; that shape passes (`None`).
 pub fn interface_base_without_member_pin(
     db: &dyn baml_compiler2_hir::Db,
     base_ty: &Ty,

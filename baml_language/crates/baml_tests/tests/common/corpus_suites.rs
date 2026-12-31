@@ -47,7 +47,6 @@ macro_rules! for_each_corpus_suite {
                     "type_kinds/function_types_to_baml.baml",
                     "type_kinds/union_view_members.baml",
                 ],
-                // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
                 excludes = [
                     "*runtime_package_*",
                     "*enum_rebuilt_from_reflected_rows_keeps_skip*",
@@ -65,7 +64,6 @@ macro_rules! for_each_corpus_suite {
                     "reflect_type_method/reflect_type_method.baml",
                     "reflect_type_method/models/models.baml",
                 ],
-                // Dynamic `Class.builder` test is deferred.
                 excludes = ["*class.Builder.type()*"],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -75,7 +73,6 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "reflect_instantiate",
                 files = ["reflect_instantiate/reflect_instantiate.baml"],
-                // Dynamic `Class.new` / `Enum.new` tests are deferred.
                 excludes = [
                     "*instantiate builds a class created at runtime*",
                     "*value_of works on an enum created at runtime*",
@@ -100,7 +97,6 @@ macro_rules! for_each_corpus_suite {
                     "tuples/reflection.baml",
                     "spec_support/spec_support.baml",
                 ],
-                // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
                 excludes = [
                     "*tuple_to_baml_spells_nested_runtime_classes*",
                     "*witness_*",
@@ -209,10 +205,6 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
-
-            // ================================================================
-            // Broad Type-System & Reflection Suites
-            // ================================================================
 
             e2e_baml_typesys_class_type_args_at_runtime:
                 root = "baml_src",
@@ -376,7 +368,6 @@ macro_rules! for_each_corpus_suite {
                     "scoped_type_bindings/scoped_type_bindings.baml",
                     "spec_support/spec_support.baml",
                 ],
-                // Dynamic `reflect.Class._new` test is deferred.
                 excludes = ["*an agent spec takes a scoped runtime type*"],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -395,7 +386,6 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "unit_type",
                 files = ["unit_type/unit_type.baml"],
-                // Dynamic `Package.compile` test is deferred.
                 excludes = [
                     "*a compiled package's tests are members of their declared type*",
                 ],
@@ -472,7 +462,6 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "let_type_bounds",
                 files = ["let_type_bounds/let_type_bounds.baml"],
-                // Dynamic `reflect.Class.new` (deferred Step 4)
                 excludes = [
                     "a runtime class extracts through a bounded generic function",
                 ],
@@ -488,7 +477,6 @@ macro_rules! for_each_corpus_suite {
                     "kind_views_as_types/kind_views_as_types.baml",
                     "kind_views_as_types/user_type_views.baml",
                 ],
-                // Dynamic `reflect.Class.new` / `reflect.Enum.new` / `reflect.Class.builder` / `reflect.Package.compile` (deferred Step 4)
                 excludes = [
                     "a class kind and an array of it are field types",
                     "a builder field and a pending union take kinds",
@@ -502,10 +490,6 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
-
-            // ================================================================
-            // Additional Static Type-System Suites
-            // ================================================================
 
             e2e_baml_typesys_alias_bounds:
                 root = "baml_src",
@@ -543,10 +527,6 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
-            // ================================================================
-            // Universal `baml.ops.Equals` (with `hash`) & Unbounded `map<K, V>`
-            // ================================================================
-
             e2e_baml_hash_runtime:
                 root = "baml_src",
                 suite = "hash_runtime",
@@ -564,10 +544,6 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
-
-            // ================================================================
-            // `baml.crypto` (SHA-256, HMAC-SHA256, RSA-SHA256)
-            // ================================================================
 
             e2e_baml_suite_crypto:
                 root = "baml_src",
@@ -591,10 +567,6 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
-            // ================================================================
-            // `ai.internal` Google Cloud OAuth2 / ADC Auth & Diagnostics
-            // ================================================================
-
             e2e_baml_suite_gcp_auth:
                 root = "baml_src",
                 suite = "gcp_auth",
@@ -604,10 +576,6 @@ macro_rules! for_each_corpus_suite {
                 // Loopback tests bind `baml.http.Server`, which is unavailable on WASM.
                 wasm_excludes = ["*loopback*"],
                 cranelift_envs = [];
-
-            // ================================================================
-            // Values, Dispatch, Reflection, and Core Language
-            // ================================================================
 
             e2e_baml_suite_values_and_dispatch:
                 root = "baml_src",
@@ -716,10 +684,6 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
-            // ================================================================
-            // Concurrency (multi-worker on Cranelift, stackless cooperative on WASM)
-            // ================================================================
-
             e2e_baml_suite_concurrency:
                 root = "baml_src",
                 suite = "concurrency",
@@ -755,7 +719,6 @@ macro_rules! for_each_corpus_suite {
                     "gc/stw_safepoint_tight_loop.baml",
                 ],
                 excludes = [
-                    // Dynamic reflection (`Interface.implementation`, `Class._extends`) is deferred.
                     "*reflection refuses a run-time baml.panics.Panic witness*",
                     "*reflection refuses a run-time witness for a user in_class_only interface*",
                     "*reflection refuses a dynamic class for an interface requiring baml.panics.Panic*",
@@ -772,10 +735,6 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [("BAML_WORKERS", "4")];
-
-            // ================================================================
-            // `native_baml_src` suites (shared across Cranelift and WASM AOT)
-            // ================================================================
 
             e2e_baml_suite_native_only:
                 root = "native_baml_src",
@@ -836,10 +795,6 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
-            // ================================================================
-            // Dynamic `reflect.Package.compile` Suites (Native + WASM)
-            // ================================================================
-
             e2e_baml_suite_compiled_package_identity:
                 root = "baml_src",
                 suite = "compiled_package_identity",
@@ -887,7 +842,6 @@ macro_rules! for_each_corpus_suite {
                     "spec_support/spec_support.baml",
                 ],
                 excludes = [
-                    // Uses `Package.with_types` / `Class.new` (deferred dynamic-type reflection).
                     "*finish refuses the base of the view*",
                     "*mounted runtime types do not leak into phantom stub diagnostics*",
                 ],

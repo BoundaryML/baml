@@ -45,14 +45,10 @@ use crate::{
     walk::bigint_limb_bytes,
 };
 
-/// The most items an arena indexed by `u32` holds.
 const ARENA_ITEMS: usize = u32::MAX as usize - 1;
 
-/// A capture being built.
 pub struct Builder(Lease);
 
-/// What converting one value needs: the capture's strings, names, bigints,
-/// types and object identities.
 pub struct Leaves<'b> {
     objects: &'b mut Arena<SnapshotObject>,
     strings: &'b mut Arena<BexStr>,
@@ -84,14 +80,12 @@ pub struct Carried {
     /// This stream's number, unique in the process. A stream that forgets
     /// what it carried takes a new one, so no group's marker names it.
     stream: u64,
-    /// [`LOSSES`] when this stream last started carrying from scratch.
     losses: u64,
     groups: FxHashSet<[u8; 16]>,
 }
 
 /// Stream numbers: unique in the process, never 0.
 static STREAMS: AtomicU64 = AtomicU64::new(1);
-/// How many times a writer may have lost a capture.
 static LOSSES: AtomicU64 = AtomicU64::new(0);
 
 /// Make every stream carry its groups again, because a writer may have lost
@@ -126,11 +120,8 @@ impl Carried {
         self.losses = LOSSES.load(Ordering::Relaxed);
         self.groups.clear();
     }
-    /// Whether `group` is carried already; otherwise mark it carried.
     #[inline]
     fn carries(&mut self, group: &DefinitionBlob) -> bool {
-        // The group remembers its last carrier: one load when it is this
-        // stream, the usual case.
         group.carried_by(self.stream) || self.carries_slow(group)
     }
     #[inline(never)]
@@ -163,9 +154,6 @@ impl Leaves<'_> {
     pub fn limits(&self) -> Limits {
         self.limits
     }
-    /// Hold a name by handle: an enum variant, a function, a MIME type, a URL
-    /// or a path. It is written wherever it is used. `None` when it is over
-    /// the leaf limit, or no more names can be numbered.
     pub fn label(&mut self, text: &BexStr) -> Option<LabelId> {
         if !self.limits.holds_leaf(text.byte_len()) || self.labels.len() >= ARENA_ITEMS {
             return None;
@@ -174,8 +162,6 @@ impl Leaves<'_> {
         self.labels.push(text.clone(), self.meter);
         Some(id)
     }
-    /// Hold content by handle: a string value, or a media value's text. `None`
-    /// when it is over the leaf limit, or no more strings can be numbered.
     pub fn string(&mut self, text: &BexStr) -> Option<StringId> {
         if !self.limits.holds_leaf(text.byte_len()) || self.strings.len() >= ARENA_ITEMS {
             return None;
@@ -184,15 +170,12 @@ impl Leaves<'_> {
         self.strings.push(text.clone(), self.meter);
         Some(id)
     }
-    /// A string as a value: truncated when it cannot be held.
     pub fn string_value(&mut self, text: &BexStr) -> SnapshotValue {
         self.string(text).map_or(
             SnapshotValue::Truncated(Limit::Bytes),
             SnapshotValue::String,
         )
     }
-    /// A bigint as a value, held by handle: truncated when it is over the
-    /// leaf limit, before any of it is hashed, or cannot be numbered.
     pub fn bigint(&mut self, value: &Arc<BigInt>) -> SnapshotValue {
         if !self.limits.holds_leaf(bigint_limb_bytes(value)) || self.bigints.len() >= ARENA_ITEMS {
             return SnapshotValue::Truncated(Limit::Bytes);
@@ -213,8 +196,6 @@ impl Leaves<'_> {
         let defined = names_definition(&ty);
         self.described(ty, defined)
     }
-    /// [`Self::ty`] for a caller that knows whether a head of `ty` names a
-    /// definition.
     pub fn described(&mut self, ty: OwnedType, defined: bool) -> TypeId {
         debug_assert_eq!(
             defined,
@@ -232,9 +213,6 @@ impl Leaves<'_> {
         );
         id
     }
-    /// How a type head or declaration names `definition`. The capture
-    /// carries its group, and every group that names which `carried` lacks,
-    /// when `carried` lacks it.
     #[inline]
     pub fn define(&mut self, definition: &Definition, carried: &mut Carried) -> DefinitionRef {
         if !carried.carries(&definition.group) {
@@ -242,8 +220,6 @@ impl Leaves<'_> {
         }
         crate::describe::definition_ref(definition)
     }
-    /// An object's identity, for what will hold it to name before its
-    /// content is known. `None` once the object limit is reached.
     pub fn reserve(&mut self) -> Option<Reserved> {
         self.object(SnapshotObject::Truncated(Limit::Objects))
             .map(Reserved)
@@ -255,8 +231,6 @@ impl Leaves<'_> {
     pub fn fill(&mut self, slot: Reserved, object: SnapshotObject) {
         self.objects[slot.0.0 as usize] = object;
     }
-    /// An object whose content is known already. `None` once the object
-    /// limit is reached.
     pub fn object(&mut self, object: SnapshotObject) -> Option<ObjectId> {
         if self.objects.len() >= self.limits.max_objects.unwrap_or(ARENA_ITEMS) {
             return None;
@@ -267,7 +241,6 @@ impl Leaves<'_> {
     }
 }
 
-/// Whether a head of `ty` names a recorded definition.
 fn names_definition(ty: &OwnedType) -> bool {
     let mut defined = false;
     ty.visit_heads(&mut |head| defined |= matches!(head, TypeIdentity::Defined(_)));
@@ -284,7 +257,6 @@ fn carry(
     meter: &Meter,
     group: &Arc<DefinitionBlob>,
 ) {
-    // A group and the next of its children to look at.
     let mut path = vec![(Arc::clone(group), 0)];
     while let Some((top, next)) = path.last_mut() {
         if let Some(child) = top.children().get(*next) {
@@ -356,14 +328,12 @@ impl Builder {
             meter,
         }
     }
-    /// The capture's leaves and identities, outside any container.
     pub fn leaves(&mut self) -> Leaves<'_> {
         self.parts().leaves
     }
     pub fn fill(&mut self, slot: Reserved, object: SnapshotObject) {
         self.leaves().fill(slot, object);
     }
-    /// One run of values: as many of `source` as the value limit allows.
     fn values<T>(
         &mut self,
         source: impl ExactSizeIterator<Item = T>,
@@ -437,7 +407,6 @@ impl Builder {
         }
         Range::new(start, entries.len() - start)
     }
-    /// A list of what `convert` makes of each item of `source`.
     pub fn list<T>(
         &mut self,
         element_type: TypeId,
@@ -487,7 +456,6 @@ impl Builder {
             original_len,
         }
     }
-    /// A map of the keys and values `convert` makes of each item of `source`.
     pub fn map<T>(
         &mut self,
         key_type: TypeId,
@@ -503,8 +471,6 @@ impl Builder {
             original_len,
         }
     }
-    /// An instance of `declaration`, with the fields `convert` makes of each
-    /// item of `source`.
     pub fn instance<T>(
         &mut self,
         declaration: ObjectId,
@@ -518,8 +484,6 @@ impl Builder {
         });
         self.described_instance(declaration, type_arguments, source, convert)
     }
-    /// [`Self::instance`] for a caller that knows, of each type argument,
-    /// whether a head names a definition (as [`Leaves::described`]).
     pub fn described_instance<T>(
         &mut self,
         declaration: ObjectId,
@@ -541,9 +505,6 @@ impl Builder {
             original_len,
         }
     }
-    /// A `uint8array`: its bytes, copied and hashed on the way, or only its
-    /// length when it is over the leaf limit or the arena cannot index them
-    /// all.
     pub fn bytes(&mut self, bytes: &[u8]) -> SnapshotObject {
         let Storage {
             graph,
@@ -572,7 +533,6 @@ impl Builder {
             },
         }
     }
-    /// [`Leaves::define`], outside any container.
     #[inline]
     pub fn define(&mut self, definition: &Definition, carried: &mut Carried) -> DefinitionRef {
         if !carried.carries(&definition.group) {
@@ -581,9 +541,6 @@ impl Builder {
         }
         crate::describe::definition_ref(definition)
     }
-    /// A class or enum declaration. Its name is held beside the objects.
-    /// With its recorded definition (from [`Leaves::define`]), the
-    /// declaration is identified by it rather than by its runtime tag.
     pub fn declaration(
         &mut self,
         name: &DeclarationName,
@@ -606,8 +563,6 @@ impl Builder {
             is_enum,
         }
     }
-    /// The arguments of a call as a capture's root: what `convert` makes of
-    /// each item of `source`, in callee parameter order.
     pub fn arguments<T>(
         &mut self,
         source: impl ExactSizeIterator<Item = T>,
@@ -618,7 +573,6 @@ impl Builder {
             slots: self.values(source, convert),
         })
     }
-    /// Shape the capture into blobs; the snapshot is immutable afterwards.
     pub fn finish(mut self, root: impl Into<SnapshotRoot>, shaper: &mut Shaper) -> Snapshot {
         shaper.shape(&mut self.0, root.into());
         // Charged for what it grew to; nothing grows it after this.

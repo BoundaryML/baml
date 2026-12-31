@@ -11,34 +11,22 @@ import {
 import { useReducedMotion } from '@/components/home/pinned';
 import { type SceneDef, ScenePlayer } from '@/components/home/scene-player';
 
-// How BAML works, the /how-baml-works page, for anyone who wants the detail: what
-// `baml generate` makes, where the runtime lives in each target and language, and what happens at
-// startup, when BAML throws, and at shutdown. Facts come from the SDK generators (sdks/*/sdkgen_*),
-// the bridges (crates/bridge_cffi, sdks/*), sys_native and sys_wasm, and baml.panics.
-
-/** Steps forward on a timer, looping, unless the reader prefers less motion. */
 export function useBeat(count: number, ms: number) {
   const reduce = useReducedMotion();
   const [beat, setBeat] = useState(0);
   useEffect(() => {
     if (reduce) return;
-    // A background tab doesn't advance: there's no one to see it.
     const timer = setInterval(() => {
       if (!document.hidden) setBeat((b) => (b + 1) % count);
     }, ms);
     return () => clearInterval(timer);
   }, [count, ms, reduce]);
-  // Under reduced motion, the last beat: every diagram's finished, fully shown state.
   return reduce ? count - 1 : beat;
 }
-
-// ---------- I: the architecture, with things drawn inside the things they live in ----------
 
 type SdkFile = { file: string; note: string; program?: boolean };
 type Step = {
   note?: string;
-  // Work that isn't repeated on later calls: once per process, or once per machine (a download
-  // that's cached).
   once?: 'machine' | 'process';
   sysops?: boolean;
   text: string;
@@ -47,13 +35,6 @@ type Step = {
 type Kind = 'bug' | 'expected' | 'panic' | 'unhandled';
 type Case = { kind: Kind; outcome: string; when: string };
 
-// How BAML lives inside an app in each language, in SDK_LANGS order. From the generators
-// (sdks/*/sdkgen_*), the bridges (sdks/*, crates/bridge_cffi) and each SDK's runtime and exit hook.
-// Every one loads the program through bridge_cffi's initialize_runtime_from_blob, which checks the
-// toolchain version and starts the baml-worker threads.
-// Toolchain check, then decode: prepare_runtime_from_blob checks the version first
-// (crates/bridge_cffi/src/lib.rs). The worker pool isn't started here; the first call builds it
-// (lib_native.rs shared_tokio_runtime), so Python's threads never start before a fork().
 const CHECK_STEP: Step = {
   once: 'process',
   text: 'Checks the toolchain version',
@@ -506,7 +487,6 @@ const HOSTS: {
   },
 ];
 
-// What the build side makes for each target: an SDK for an app, one binary for standalone.
 function buildFor(target: string, lang: number) {
   if (target === 'Standalone')
     return {
@@ -520,7 +500,6 @@ function buildFor(target: string, lang: number) {
       ],
       out: 'dist/',
     };
-  // The web SDK comes from the same TypeScript generator.
   const files = HOSTS[target === 'WebAssembly' ? 1 : lang].files;
   return { cmd: 'baml generate', files, out: 'baml_sdk/' };
 }
@@ -532,7 +511,6 @@ function Generate({
   beat: number;
   build: ReturnType<typeof buildFor>;
 }) {
-  // Beats 0-1 compile, 2 generates, then one file per beat, then a rest with everything shown.
   const files = Math.max(0, beat - 2);
   return (
     <div className="space-y-2">
@@ -578,7 +556,6 @@ function Generate({
   );
 }
 
-/** A box with a label in its top edge: something that contains other things. */
 function Box({
   children,
   icon,
@@ -587,10 +564,8 @@ function Box({
   tone = 'plain',
 }: {
   children?: ReactNode;
-  // A language's name in the label gets its logo here.
   icon?: string;
   label: string;
-  // Marks the box the generated SDK lands in, so the hand-off animation can find it.
   sdk?: boolean;
   tone?: 'plain' | 'baml' | 'host';
 }) {
@@ -616,7 +591,6 @@ function Box({
   );
 }
 
-// Your threads, per language, as the host would name them.
 const YOUR_THREADS: string[][] = [
   ['main thread', 'thread 2'],
   ['event loop'],
@@ -646,12 +620,9 @@ function Threads({ names, tone }: { names: string[]; tone: 'baml' | 'host' }) {
   );
 }
 
-// The runtime's thread pool: one worker per CPU core, every one named baml-worker. The last chip
-// stands for the rest, so the picture never implies a fixed count.
 const BAML_WORKERS = ['baml-worker', 'baml-worker', 'baml-worker', '…'];
 const WORKERS_LABEL = 'BAML runtime, one worker thread per CPU core';
 
-/** Where your side meets BAML's: a call goes across, its result comes back. */
 function Bridge({
   label,
   note = 'A call crosses to BAML’s workers. Its result crosses back.',
@@ -732,12 +703,6 @@ const TARGETS = [
   },
 ];
 
-// ---------- scenarios: what happens on startup, on a call, on an error, on shutdown ----------
-// Sources: sdks/python/src/baml_bridge/__init__.py (atexit shutdown, unhandled spawn errors),
-// sdks/python/rust/bridge_python/src/unhandled_spawn.rs (shutdown_runtime), crates/bridge_cffi
-// (initialize_runtime_from_blob, catch_unwind), crates/baml_pack_host (packed binary).
-
-/** A sequence, top to bottom: for startup and shutdown. */
 function Steps({ beat: driven, steps }: { beat?: number; steps: Step[] }) {
   const own = useBeat(steps.length + 2, 1100);
   const beat = driven ?? own;
@@ -814,8 +779,6 @@ const KIND: Record<Kind, { badge: string; box: string; label: string }> = {
   },
 };
 
-/** Where an exception ends up, sorted by kind: the ones you plan for, the ones nothing caught, and
- *  the ones that should never happen. */
 function Exceptions({ cases }: { cases: Case[] }) {
   return (
     <div
@@ -875,13 +838,7 @@ function Exceptions({ cases }: { cases: Case[] }) {
   );
 }
 
-// Where each sysop goes, in plain words: what BAML needs to do, and what it uses to do it.
-// Checked in the code: native hosts run BAML's own Rust (crates/sys_native) on the shared process,
-// so env vars, the working directory and exit are your process's; HTTP is BAML's own client
-// (reqwest), which reads the proxy env vars; your functions are reached through call_host_value.
-// The web build (crates/sys_wasm) takes fetch and readFileSync from JavaScript, plus the clock.
 type Via = 'baml' | 'none' | 'process' | 'yours';
-// `code` is the BAML that makes the call, so each row reads as a line you'd write.
 type Route = {
   code: string;
   need: string;
@@ -890,8 +847,6 @@ type Route = {
   via: Via;
 };
 
-// How your own code changes the env and the working directory, per language; Java can't change
-// either at run time.
 const SETTERS: { cwd: string; env: string }[] = [
   { cwd: 'os.chdir', env: 'os.environ' },
   { cwd: 'process.chdir', env: 'process.env' },
@@ -1002,7 +957,6 @@ function routesFor(target: string, lang: number): Route[] {
   ];
 }
 
-// BAML's own work in the accent color, your code in white, the shared process in grey.
 const VIA: Record<Via, string> = {
   baml: 'text-clover',
   none: 'text-[#ff9b94]',
@@ -1010,8 +964,6 @@ const VIA: Record<Via, string> = {
   yours: 'text-head',
 };
 
-/** What BAML uses when it needs the outside world, one row per need, lit in turn as the runtime
- *  sets its sysops up. */
 function Bindings({
   active,
   lang,
@@ -1087,9 +1039,6 @@ function Bindings({
   );
 }
 
-/** Startup's steps in two bands: what happens once per machine (the cached download, which can
- *  also happen ahead of time) and what happens once per process. The step that triggers it sits
- *  above them, and a last line says what every later call skips. */
 function StartupSteps({ beat, steps }: { beat: number; steps: Step[] }) {
   const lit = (i: number) => ({ opacity: i <= beat ? 1 : 0.3 });
   const row = (st: Step, i: number) => (
@@ -1153,7 +1102,6 @@ function StartupSteps({ beat, steps }: { beat: number; steps: Step[] }) {
   );
 }
 
-/** Startup's steps and the sysop wiring on one clock, so the wires draw while their step runs. */
 function Startup({
   lang = 0,
   steps,
@@ -1183,7 +1131,6 @@ function Startup({
 const SCENARIOS = ['Startup', 'A call', 'An exception', 'Shutdown'] as const;
 type Scenario = (typeof SCENARIOS)[number];
 
-/** What each target does in each scenario. A call reuses the nested picture of where things live. */
 const BEHAVIOR: Record<string, Record<Scenario, ReactNode>> = {
   Standalone: {
     'A call': null,
@@ -1314,7 +1261,6 @@ function behaviorFor(
   };
 }
 
-/** The finished SDK, carried from the build side into the box it lands in on the run side. */
 function useHandOff(beat: number, fly: number) {
   const wrap = useRef<HTMLDivElement>(null);
   const [flight, setFlight] = useState<{
@@ -1351,7 +1297,6 @@ function useHandOff(beat: number, fly: number) {
 function Architecture({ at, lang }: { at: number; lang: number }) {
   const target = TARGETS[at];
   const build = buildFor(target.name, lang);
-  // Two beats to compile, one to generate, one per file, then the hand-off and a rest.
   const fly = build.files.length + 3;
   const beat = useBeat(build.files.length + 6, 700);
   const { flight, wrap } = useHandOff(beat, fly);
@@ -1435,10 +1380,6 @@ function TargetPicker({
   );
 }
 
-// What ships to production, per target and language, and what to set so it runs the same there.
-// Sources: release/platforms.json, ENV_VARS.md (Bridges), the Go and Rust loaders
-// (sdks/go/baml_go/runtime_artifact.go, sdks/rust/bridge_rust/src/loader/mod.rs, which has
-// ensure_library_cached for warming the cache), crates/baml_cli/src/pack_command.rs.
 type Release = { ships: string; steps: { code?: string; text: string }[] };
 
 const RELEASE_APP: Release[] = [
@@ -1526,7 +1467,6 @@ const RELEASE_OTHER: Record<string, Release> = {
   },
 };
 
-/** What goes into the image for the picked target, then what holds for every target. */
 function ReleaseView({ at, lang }: { at: number; lang: number }) {
   const name = TARGETS[at].name;
   const r = name === 'In your app' ? RELEASE_APP[lang] : RELEASE_OTHER[name];
@@ -1582,13 +1522,6 @@ function ReleaseView({ at, lang }: { at: number; lang: number }) {
   );
 }
 
-// What happens when your code changes an environment variable, the clearest way to see sysops at
-// work. Sources: baml_std/baml/env/env.baml (env.X is a Ref holding the name, read at use time),
-// baml_std/ai/spec.baml (api_key = env.OPENAI_API_KEY is read per request), sys_native io_impls.rs
-// (env.get is std::env::var_os; the HTTP client is cached per HTTP_CLIENT_ENV values, so a proxy or
-// CA change applies to the next request), sys_wasm (no env on the web).
-// The same two calls in each language, with the key changed in between. null where the language
-// can't change its own environment.
 const ENV_DEMO: (string | null)[] = [
   'os.environ["OPENAI_API_KEY"] = "sk-old"\nawait classify_ticket(body)  # sends sk-old\n\nos.environ["OPENAI_API_KEY"] = "sk-new"\nawait classify_ticket(body)  # sends sk-new',
   'process.env.OPENAI_API_KEY = "sk-old";\nawait classify_ticket(body); // sends sk-old\n\nprocess.env.OPENAI_API_KEY = "sk-new";\nawait classify_ticket(body); // sends sk-new',
@@ -1602,14 +1535,11 @@ const ENV_DEMO: (string | null)[] = [
 const STANDALONE_DEMO =
   '$ OPENAI_API_KEY=sk-old ./triage classify-ticket "…"  # sends sk-old\n$ OPENAI_API_KEY=sk-new ./triage classify-ticket "…"  # sends sk-new';
 
-/** The before-and-after sample for a target and language, or null where there's nothing to change
- *  (Java, and the web). */
 function envDemo(target: string, lang: number): string | null {
   if (target === 'WebAssembly') return null;
   return target === 'Standalone' ? STANDALONE_DEMO : ENV_DEMO[lang];
 }
 
-/** One sample line, with its trailing comment in the accent color: the comment is the point. */
 function DemoLine({ line }: { line: string }) {
   const at = line.search(/ (#|\/\/) /);
   if (at < 0) return <span className="block min-h-[1lh]">{line}</span>;
@@ -1621,10 +1551,6 @@ function DemoLine({ line }: { line: string }) {
   );
 }
 
-/** The page's two choices: what BAML runs in, and for an app, its language. Pinned to the top so
- *  every diagram below follows it. */
-/** How far down a sticky bar has to sit to clear the site's own sticky nav, if the page has one,
- *  kept current as the nav's height changes (it's taller on some widths). */
 function useNavHeight() {
   const [height, setHeight] = useState(0);
   useEffect(() => {
@@ -1698,10 +1624,6 @@ function Section({
   );
 }
 
-// ---------- the life of a program, played: startup, a call, shutdown ----------
-
-// Standalone and WebAssembly have no host language, so their steps don't come from HOSTS. Same
-// sources as BEHAVIOR above.
 const STANDALONE_LIFE: Record<'call' | 'shutdown' | 'startup', Step[]> = {
   call: [
     { text: './triage classify-ticket "…"', tone: 'host' },
@@ -1757,7 +1679,6 @@ const WASM_LIFE: Record<'call' | 'shutdown' | 'startup', Step[]> = {
   ],
 };
 
-/** A program's life in the target and language picked: what starts it, one call, how it ends. */
 function lifeFor(target: string, lang: number) {
   if (target === 'Standalone') return STANDALONE_LIFE;
   if (target === 'WebAssembly') return WASM_LIFE;
@@ -1781,15 +1702,12 @@ function lifeFor(target: string, lang: number) {
   };
 }
 
-/** Who's on the left of the lanes: the program BAML runs inside. */
 function hostLabel(target: string, lang: number) {
   if (target === 'Standalone') return 'You';
   if (target === 'WebAssembly') return 'Your JavaScript';
   return `Your ${SDK_LANGS[lang].name} code`;
 }
 
-/** Steps in two lanes, the program's and BAML's, lit one at a time; an arrow marks each hand-off
- *  from one lane to the other. */
 function Lanes({
   host,
   say,
@@ -1874,7 +1792,6 @@ function Lanes({
   );
 }
 
-/** One moment of a program's life, startup, a call or shutdown, played for the target picked. */
 function Life({
   at,
   lang,
@@ -1915,15 +1832,6 @@ function Life({
   return <ScenePlayer key={`${target}-${lang}-${moment}`} scenes={scenes} />;
 }
 
-// ---------- a function crossing between your code and BAML ----------
-// Sources (an audit of the bridges): values are protobuf (crates/bridge_ctypes/types/baml_bridge/
-// cffi/v1/*.proto), data is copied (value_encode.rs) and functions, streams and resources go as
-// handles (handle_table.rs); a host function passed in becomes a HOST_VALUE_CALLABLE that BAML calls
-// through the call_host_value sysop and awaits (sys_native/src/host_impls.rs); where it runs is each
-// SDK's dispatch (sdks/*/host_value.*); the result is checked against the declared type, and an
-// undeclared throw becomes baml.panics.HostContractViolation (bex_engine land_host_outcome).
-
-// A small function in each language, in SDK_LANGS order, and where BAML's call to it runs.
 const CROSSING: { fn: string; runs: string }[] = [
   {
     fn: 'lambda name: name.upper()',
@@ -1964,7 +1872,6 @@ function crossingSteps(target: string, lang: number): Step[] {
   ];
 }
 
-/** Passing a function into BAML and getting values back, played in the two lanes. */
 function Crossing({ at, lang }: { at: number; lang: number }) {
   const target = TARGETS[at].name;
   if (target === 'Standalone')
@@ -1992,7 +1899,6 @@ function Crossing({ at, lang }: { at: number; lang: number }) {
   return <ScenePlayer key={`${target}-${lang}`} scenes={scenes} />;
 }
 
-// Every question the page answers, in order, for the list at the top.
 const QUESTIONS = [
   { id: 'build', title: 'What happens when you build?' },
   { id: 'release', title: 'What happens at release?' },
@@ -2007,8 +1913,6 @@ const QUESTIONS = [
   { id: 'docs', title: 'Where can I find the docs?' },
 ];
 
-/** The page as it would ship: the architecture first, then one diagram per moment in a program's
- *  life, all for the environment picked in the bar. */
 export function ArchitecturePage({ embedded }: { embedded?: boolean }) {
   const [at, setAt] = useState(0);
   const [lang, setLang] = usePinnedLang();
@@ -2026,7 +1930,6 @@ export function ArchitecturePage({ embedded }: { embedded?: boolean }) {
           sidecar, no server.
         </p>
       </header>
-      {/* The questions this page answers, each a link to its answer. */}
       <nav aria-label="Questions on this page" className="pb-10">
         <ol className="grid gap-px overflow-hidden rounded-xl border border-rule bg-rule sm:grid-cols-2">
           {QUESTIONS.map((q, i) => (
@@ -2082,7 +1985,6 @@ export function ArchitecturePage({ embedded }: { embedded?: boolean }) {
       >
         <Crossing at={at} lang={lang} />
       </Section>
-      {/* The question readers ask after a page like this one, answered plainly, and by the founder. */}
       <Section id="docs" title="Where can I find the docs?">
         <p className="max-w-[40rem] text-[17px] leading-relaxed text-ink-2">
           Start with the{' '}

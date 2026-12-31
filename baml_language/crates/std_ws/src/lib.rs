@@ -64,8 +64,6 @@ pub(crate) fn close_event(code: u16, reason: String) -> CloseEvent::Owned {
     }
 }
 
-/// Strips username/password/fragment from a parsed URL so diagnostic messages
-/// never expose credentials.
 pub(crate) fn redact_ws_url(parsed: &url::Url) -> String {
     let mut clean = parsed.clone();
     let _ = clean.set_username("");
@@ -74,8 +72,6 @@ pub(crate) fn redact_ws_url(parsed: &url::Url) -> String {
     clean.into()
 }
 
-/// Validates a WebSocket URL (`ws://` or `wss://` with a non-empty host),
-/// returning `(parsed, use_tls, host)`.
 pub(crate) fn validate_ws_url(url_str: &str) -> Result<(url::Url, bool, String), String> {
     let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid WebSocket URL: {e}"))?;
     let use_tls = match parsed.scheme() {
@@ -98,7 +94,6 @@ pub(crate) fn validate_ws_url(url_str: &str) -> Result<(url::Url, bool, String),
     Ok((parsed, use_tls, host))
 }
 
-/// `Basic <base64>` from percent-decoded URL userinfo, or `None` when absent.
 pub(crate) fn basic_auth_from_url(parsed: &url::Url) -> Option<String> {
     let (raw_user, raw_pass) = (parsed.username(), parsed.password());
     if raw_user.is_empty() && raw_pass.is_none() {
@@ -152,16 +147,12 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Validated WebSocket handshake headers split into origin headers and optional
-/// caller-supplied `Proxy-Authorization`.
 pub(crate) struct ValidatedWsHeaders {
     pub(crate) headers: Vec<(HeaderName, HeaderValue)>,
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) proxy_auth: Option<String>,
 }
 
-/// Validates and normalizes WebSocket request headers, applying URL userinfo as
-/// `Authorization: Basic ...` when the caller did not pass `Authorization`.
 pub(crate) fn validate_ws_headers(
     headers: &[(String, String)],
     parsed: &url::Url,
@@ -202,13 +193,11 @@ pub(crate) fn validate_ws_headers(
     })
 }
 
-/// Close codes an endpoint may send (RFC 6455 §7.4).
 pub(crate) fn sendable_close_code(code: i64) -> Option<u16> {
     let code = u16::try_from(code).ok()?;
     matches!(code, 1000..=1003 | 1007..=1013 | 3000..=4999).then_some(code)
 }
 
-/// Validates `close` arguments (RFC 6455 §7.4 & §5.5).
 pub(crate) fn check_close_args(code: i64, reason: &str) -> Result<u16, String> {
     let Some(close_code) = sendable_close_code(code) else {
         return Err(format!("{code} is not a valid WebSocket close code"));

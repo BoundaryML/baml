@@ -13,20 +13,15 @@
 // Every artifact must belong to exactly one family below. A new artifact fails
 // the gate until it is classified, so nothing ships unchecked by omission.
 
-/// A family whose native binaries must each carry the release commit.
 class Fingerprinted {
-    /// Archives in the artifact's top level to unpack before matching.
     unpack: string[],
-    /// Globs that must each match at least one binary.
     binaries: string[],
 }
 
-/// A family with no BAML-built native code.
 class Unfingerprinted {
     why: string,
 }
 
-/// The artifacts one build job uploads.
 class Family {
     /// The artifact name, or its prefix when it ends in `-` (one artifact per
     /// target or platform).
@@ -125,7 +120,6 @@ function is_commit_id(value: string) -> bool {
         && digits.every((digit) -> bool { hex.includes(digit) })
 }
 
-/// Files under `dir` matching `pattern`, as sorted absolute paths.
 function files(dir: string, pattern: string) -> string[] {
     let options = baml.glob.ScanOptions {
         cwd: dir,
@@ -138,7 +132,6 @@ function files(dir: string, pattern: string) -> string[] {
     baml.glob.new(pattern).scan(options).sort()
 }
 
-/// Unpacks `archive` next to itself, returning a problem if it cannot be.
 function unpack(archive: string) -> string? {
     let destination = `${archive}.unpacked`;
     baml.fs.mkdir(destination, baml.fs.MkdirOptions { recursive: true });
@@ -183,7 +176,6 @@ function fingerprint_problem(binary: string, commit: string) -> string? {
     `could not search ${binary} (grep exit ${result.exit_code})`
 }
 
-/// Every problem with one artifact of a fingerprinted family.
 function artifact_problems(dir: string, expectation: Fingerprinted, commit: string) -> string[] {
     let problems: string[] = [];
     for (let pattern in expectation.unpack) {

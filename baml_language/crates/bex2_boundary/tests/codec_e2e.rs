@@ -1,17 +1,3 @@
-//! The codec end to end. Packs `tests/fixtures/codec.baml` with
-//! `baml pack --native --shared` and drives it through the C functions:
-//! round trips of every value kind in both forms, the union rules,
-//! refusals, depth, bigints, enums, tuples, maps, thrown values and panics,
-//! handles and host values, through `tests/common` and its generic
-//! host-side decoder.
-//!
-//! Every call that the library accepts also runs the debug-build cross check
-//! in `decode.rs`: the scanner walks the same bytes and must find exactly
-//! the host value tokens, host function ids and handles the decoder read.
-//!
-//! Needs, built beforehand (see `tests/run-skeleton.sh`): `baml-cli`,
-//! `libbex2_boundary.a` (`--features library`) and the `libstd_*.a`
-//! archives.
 #![cfg(all(unix, not(target_env = "musl")))]
 #![cfg_attr(
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
@@ -47,7 +33,6 @@ fn session() -> (std::sync::MutexGuard<'static, ()>, Session) {
     (g, Session::start())
 }
 
-/// Byte writer (host → library).
 #[derive(Default, Clone)]
 struct W(Vec<u8>);
 
@@ -55,7 +40,6 @@ impl W {
     fn new() -> Self {
         Self::default()
     }
-    /// Presence byte before a top-level argument.
     fn arg(mut self) -> Self {
         self.0.push(1);
         self
@@ -92,7 +76,6 @@ impl W {
     fn str(self, s: &str) -> Self {
         self.blob(s.as_bytes())
     }
-    /// Bytes as they are (an encoded value).
     fn raw(mut self, b: &[u8]) -> Self {
         self.0.extend_from_slice(b);
         self
@@ -102,7 +85,6 @@ impl W {
     }
 }
 
-/// Byte reader (library → host). Panics on short input: the library is trusted here.
 struct Rd<'a> {
     b: &'a [u8],
     p: usize,
@@ -148,14 +130,11 @@ fn text(r: &(u32, Vec<u8>)) -> String {
     String::from_utf8_lossy(&r.1).into_owned()
 }
 
-/// The host side of the tests: calls by name, decodes results with the
-/// generic decoder driven by `describe`.
 struct H {
     s: Session,
 }
 
 impl H {
-    /// The next event that is not a drop notice (kinds 3 and 5).
     fn next_event(&self) -> (LibEvent, Vec<u8>) {
         loop {
             let (ev, bytes) = self
@@ -217,7 +196,6 @@ impl H {
         }
     }
 
-    /// Decodes a `Returned` result of `name` with the generic decoder.
     fn returned(&self, name: &str, (status, bytes): (u32, Vec<u8>)) -> Json {
         assert_eq!(
             status,
@@ -232,7 +210,6 @@ impl H {
         v
     }
 
-    /// Generic typed decoder (library → host), driven by `describe`.
     fn dec(&self, r: &mut Rd<'_>, ty: &Json) -> Json {
         match ty["kind"].as_str().unwrap() {
             "int" => json!(r.i64()),
@@ -314,7 +291,6 @@ impl H {
         Json::Object(obj)
     }
 
-    /// Generic self-describing decoder.
     fn dyn_dec(&self, r: &mut Rd<'_>) -> Json {
         match r.u8() {
             0 => Json::Null,
@@ -381,7 +357,6 @@ fn host() -> (std::sync::MutexGuard<'static, ()>, H) {
     (g, H { s })
 }
 
-/// Encodes `Person { name, age, tags, address { street, zip }, nick }`.
 fn person(
     w: W,
     name: &str,
@@ -417,7 +392,6 @@ fn person_json(
     })
 }
 
-/// Tag 16, a member index, then the member's typed form.
 fn member(m: u32, typed: W) -> Vec<u8> {
     let mut v = vec![16];
     v.extend(m.to_le_bytes());
@@ -425,7 +399,6 @@ fn member(m: u32, typed: W) -> Vec<u8> {
     v
 }
 
-/// A whole argument in the member form.
 fn member_arg(m: u32, typed: W) -> Vec<u8> {
     let mut w = W::new().arg();
     w.0.extend(member(m, typed));
@@ -439,10 +412,6 @@ fn dyn_map(w: W, entries: &[(&str, &str)]) -> W {
     }
     w
 }
-
-// ============================================================================
-// Values
-// ============================================================================
 
 #[test]
 fn describe_lists_functions_and_types() {
@@ -500,7 +469,6 @@ fn scalars_round_trip() {
     }
     let null = h.returned("echo_null", h.sync("echo_null", &W::new().arg().bytes()));
     assert_eq!(null, Json::Null);
-    // The same through the async path.
     let v = h.returned(
         "echo_string",
         h.run("echo_string", &W::new().arg().str("as").bytes()),
@@ -530,7 +498,6 @@ fn bigint_round_trip() {
         );
         assert_eq!(v, json!({ "neg": neg, "mag": mag }));
     }
-    // Non-canonical input (trailing zero bytes, negative zero) comes back canonical.
     let v = h.returned(
         "echo_bigint",
         h.sync(
@@ -551,7 +518,6 @@ fn bigint_round_trip() {
         ),
     );
     assert_eq!(v, json!({ "neg": false, "mag": [7] }));
-    // Arithmetic on the BAML side: 2^64 * 2 = 2^65.
     let v = h.returned(
         "bigint_double",
         h.sync(
@@ -646,7 +612,6 @@ fn classes_enums_and_containers() {
     );
     assert_eq!(v, json!([]));
 
-    // Maps keep insertion order; a repeated key keeps its first position and the last value.
     let w = W::new()
         .arg()
         .u32(3)
@@ -658,7 +623,6 @@ fn classes_enums_and_containers() {
         .i64(3);
     let v = h.returned("echo_map", h.sync("echo_map", &w.bytes()));
     assert_eq!(v, json!([["z", 3], ["a", 2]]));
-    // Enum keys.
     let w = W::new().arg().u32(2).u32(2).i64(20).u32(0).i64(1);
     let v = h.returned("echo_color_map", h.sync("echo_color_map", &w.bytes()));
     assert_eq!(v, json!([["Blue", 20], ["Red", 1]]));
@@ -668,7 +632,6 @@ fn classes_enums_and_containers() {
         h.sync("echo_tuple", &W::new().arg().i64(5).str("five").bytes()),
     );
     assert_eq!(v, json!([5, "five"]));
-    // Async.
     let v = h.returned(
         "echo_tuple",
         h.run("echo_tuple", &W::new().arg().i64(6).str("six").bytes()),
@@ -676,19 +639,15 @@ fn classes_enums_and_containers() {
     assert_eq!(v, json!([6, "six"]));
 }
 
-/// A tuple a host sends has the run-time type the program expects: its
-/// declared tuple type, or under `unknown` the types of its items.
 #[test]
 fn host_tuples_carry_their_types() {
     let (_g, h) = host();
-    // `(int | string, bool)`: member 0 of the union, then the bool.
     let w = W::new().arg().u8(16).u32(0).i64(1).u8(1);
     let v = h.returned(
         "tuple_has_declared_type",
         h.sync("tuple_has_declared_type", &w.bytes()),
     );
     assert_eq!(v, json!(true));
-    // Self-described: a tuple of an int and a string.
     let w = W::new().arg().u8(9).u32(2).u8(2).i64(7).u8(4).str("x");
     let v = h.returned(
         "unknown_tuple_has_item_types",
@@ -717,7 +676,6 @@ fn unions_and_unknown_values() {
         v,
         json!({ "member": 2, "value": person_json("Ada", 1, &[], "x", 2, None) })
     );
-    // A float is not a member: refused with a clear message.
     let r = h.sync("echo_union", &W::new().arg().u8(3).f64(1.0).bytes());
     assert_eq!(r.0, REFUSED);
     assert!(text(&r).contains("not one of the union"), "{}", text(&r));
@@ -727,8 +685,6 @@ fn unions_and_unknown_values() {
     let v = h.returned("pick", h.sync("pick", &W::new().arg().u8(0).bytes()));
     assert_eq!(v, json!({ "member": 1, "value": "one" }));
 
-    // `unknown` both ways: a list holding a map, a bigint, bytes, a tuple, an
-    // enum value and a class instance.
     let aid = h.type_id("Address");
     let cid = h.type_id("Color");
     let w = W::new()
@@ -778,10 +734,6 @@ fn unions_and_unknown_values() {
             { "class": "Address", "fields": { "street": "Main", "zip": 7 } }])
     );
 }
-
-// ============================================================================
-// Arguments the library must refuse
-// ============================================================================
 
 #[test]
 fn defaults_and_refused_arguments() {
@@ -872,7 +824,6 @@ fn defaults_and_refused_arguments() {
             text(&r)
         );
     }
-    // The argument is named.
     let r = h.sync(
         "echo_person",
         &W::new().arg().str("Ada").i64(1).u32(1).u8(9).bytes(),
@@ -883,12 +834,10 @@ fn defaults_and_refused_arguments() {
         "{}",
         text(&r)
     );
-    // The same through the async path.
     let r = h.run("echo_bool", &W::new().arg().u8(9).bytes());
     assert_eq!(r.0, REFUSED);
 }
 
-/// Deterministic xorshift for the fuzz test.
 struct Rng(u64);
 
 impl Rng {
@@ -1017,10 +966,6 @@ fn depth_limit_and_cycles() {
     assert!(text(&r).contains("cycle"), "{}", text(&r));
 }
 
-// ============================================================================
-// Thrown values and panics
-// ============================================================================
-
 #[test]
 fn throw_panic_and_exit() {
     let (_g, h) = host();
@@ -1056,10 +1001,6 @@ fn throw_panic_and_exit() {
     }
 }
 
-/// Runtime panics the native runtime raises as message strings marked as
-/// panics reach the host as instances of their `baml.panics` class, with
-/// their fields . Strings user code throws cross as
-/// thrown strings, whatever they say.
 #[test]
 fn runtime_panics_are_classes() {
     let (_g, h) = host();
@@ -1145,10 +1086,6 @@ fn thrown_values_in_the_member_form() {
     );
 }
 
-// ============================================================================
-// Unions
-// ============================================================================
-
 #[test]
 fn union_rule() {
     let (_g, h) = host();
@@ -1166,7 +1103,6 @@ fn union_rule() {
             "u_list_str",
             W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(2).i64(2)
         ),
-        // `int[] | string` numbers `string` 0, `int[]` 1 (canonical order).
         json!({ "member": 1, "value": [1, 2] })
     );
     assert_eq!(
@@ -1197,7 +1133,6 @@ fn union_rule() {
     );
     assert_eq!(
         one("u_color_int", W::new().arg().u8(4).str("Green")),
-        // `Color | int` numbers `int` 0, `Color` 1.
         json!({ "member": 1, "value": "Green" })
     );
     assert_eq!(one("u_opts", W::new().arg().u8(0))["value"], Json::Null);
@@ -1308,8 +1243,6 @@ fn union_rule_follows_the_sdk() {
         a.extend(w.bytes());
         a
     };
-    // Member numbers are canonical: the list member is 0 and the tuple 1 in
-    // both places, however they are written.
     for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 0, 1)] {
         assert_eq!(member_of(name, arg(seq(7, 2))), list, "{name}: [7, 8]");
         assert_eq!(member_of(name, arg(seq(9, 2))), tuple, "{name}: (7, 8)");
@@ -1344,14 +1277,11 @@ fn nested_unions_and_optionals_cross_flat() {
     let out = returned("opt_union", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7]));
     assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &i7]));
     assert_eq!(returned("opt_union", vec![1, 0]), vec![0]);
-    // `optional(union[int, string, bool])`, canonical numbers: bool 0, int
-    // 1, string 2.
     for f in ["union_opt_member", "alias_ou"] {
         assert_eq!(
             returned(f, cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &i7])),
             cat(&[&[1], &1u32.to_le_bytes(), &i7])
         );
-        // Self-describing.
         assert_eq!(
             returned(f, cat(&[&[1, 1, 2], &i7])),
             cat(&[&[1], &1u32.to_le_bytes(), &i7])
@@ -1407,13 +1337,10 @@ fn nested_unions_and_optionals_cross_flat() {
         &[0],
     ]);
     assert_eq!(returned("list_ou", args), expected);
-    // `(int | bool)? | bool` is `optional(union[int, bool])`: `bool` once
-    // (canonical numbers: bool 0, int 1).
     assert_eq!(
         returned("dup_member", vec![1, 1, 1, 1]),
         cat(&[&[1], &0u32.to_le_bytes(), &[1]])
     );
-    // `A1 | bool` (`union[int, bool]`, no null; bool 0, int 1).
     assert_eq!(
         returned("alias_dup", cat(&[&[1, 2], &i7])),
         cat(&[&1u32.to_le_bytes(), &i7])
@@ -1422,7 +1349,6 @@ fn nested_unions_and_optionals_cross_flat() {
         returned("alias_dup", vec![1, 1, 1]),
         cat(&[&0u32.to_le_bytes(), &[1]])
     );
-    // `((bool | null) | int) | bool` is `optional(union[bool, int])`.
     assert_eq!(
         returned("null_nested", vec![1, 1, 1, 1]),
         cat(&[&[1], &0u32.to_le_bytes(), &[1]])
@@ -1447,11 +1373,8 @@ fn union_member_index_form() {
         "{}",
         text(&r)
     );
-    // `string[] | int[]` numbers its members canonically: `int[]` 0,
-    // `string[]` 1.
     let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(0).u32(0).bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
-    // An empty `int[]` stays an `int[]`: the result names member 0.
     assert_eq!(r.1, [&0u32.to_le_bytes()[..], &0u32.to_le_bytes()].concat());
     let r = h.sync(
         "echo_lists",
@@ -1471,7 +1394,6 @@ fn union_member_index_form() {
     let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(5).u32(0).bytes());
     assert_eq!(r.0, REFUSED, "{}", text(&r));
     assert!(text(&r).contains("does not exist"), "{}", text(&r));
-    // Only where the declared type is a union.
     let r = h.sync("echo_unknown", &W::new().arg().u8(16).u32(0).i64(1).bytes());
     assert_eq!(r.0, REFUSED, "{}", text(&r));
 }
@@ -1487,8 +1409,6 @@ fn member_form_inside_a_union_member() {
     assert_eq!(h.sync("u_cm", &plain).1, r.1);
 }
 
-/// Lists and maps keep the element types they were built under, so a union
-/// result names the member of the value's run-time type.
 #[test]
 fn union_results_name_the_run_time_member() {
     let (_g, h) = host();
@@ -1578,11 +1498,6 @@ fn bigint_literal_types() {
     );
 }
 
-// ============================================================================
-// Handles
-// ============================================================================
-
-/// The shortest little-endian magnitude of `n`.
 fn mag(n: u64) -> Vec<u8> {
     let mut m = n.to_le_bytes().to_vec();
     while m.last() == Some(&0) {
@@ -1597,10 +1512,6 @@ fn handle_of(v: &Json) -> u64 {
         .unwrap_or_else(|| panic!("no handle in {v}"))
 }
 
-/// A Rust-backed object (`rust class`: a cancel token) crosses as a handle:
-/// a handle names the same object every time it is passed back, a released
-/// or stale handle is refused, a new object gets a new handle, ids are not
-/// reused.
 #[test]
 fn opaque_objects_cross_as_handles() {
     let (_g, h) = host();
@@ -1620,13 +1531,9 @@ fn opaque_objects_cross_as_handles() {
     for _ in 0..3 {
         assert_eq!(cancelled(d, "sync"), json!(false));
     }
-    // The same through the async path (bytes accepted, read on a worker).
     assert_eq!(cancelled(d, "async"), json!(false));
-    // Two returns of objects: two handles.
     let d2 = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_ne!(d, d2);
-    // Handles in a list result, each naming its own object (the odd ones
-    // are cancelled).
     let v = h.returned("toks", h.sync("toks", &W::new().arg().i64(3).bytes()));
     let hs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
     assert_eq!(hs.len(), 3);
@@ -1634,7 +1541,6 @@ fn opaque_objects_cross_as_handles() {
         assert_eq!(cancelled(x, "sync"), json!(i % 2 == 1), "token {i}");
         assert_eq!(h.release(x), OK);
     }
-    // Release: refused afterwards, and a second release is refused.
     assert_eq!(h.release(d2), OK);
     assert_eq!(h.release(d2), UNKNOWN_HANDLE);
     let r = h.sync("tok_cancelled", &W::new().arg().u64(d2).bytes());
@@ -1644,18 +1550,14 @@ fn opaque_objects_cross_as_handles() {
         "{}",
         text(&r)
     );
-    // A new object reuses the slot under a new id; the old id stays dead.
     let d3 = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_ne!(d3, d2);
     assert_eq!(
         h.sync("tok_cancelled", &W::new().arg().u64(d2).bytes()).0,
         REFUSED
     );
-    // A handle that names another class is refused.
     let r = h.sync("echo_person", &W::new().arg().u64(d3).bytes());
     assert_eq!(r.0, REFUSED);
-    // In `unknown`: tag 10 with the type id and the handle (a listed
-    // opaque class), and a tag 12 handle is taken back.
     let v = h.returned("token_unknown", h.sync("token_unknown", &[]));
     let d4 = handle_of(&v);
     assert_eq!(v["class"], "baml.spawn.CancelToken", "{v}");
@@ -1666,20 +1568,17 @@ fn opaque_objects_cross_as_handles() {
     let d5 = handle_of(&v);
     assert_eq!(d4, d5, "the same object comes back under the same id");
     assert_eq!(cancelled(d5, "sync"), json!(false));
-    // Two crossings of `d4`: two counts.
     for x in [d, d3, d4, d5] {
         assert_eq!(h.release(x), OK);
     }
     assert_eq!(h.stats()["handles"].as_u64().unwrap(), before);
 }
 
-/// Many handles at once survive collections (the table is a GC root).
 #[test]
 fn many_handles_survive_collections() {
     let (_g, h) = host();
     let v = h.returned("toks", h.sync("toks", &W::new().arg().i64(500).bytes()));
     let hs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
-    // Churn: allocations in between (more collections under GC stress).
     for i in 0..50 {
         let _ = h.sync("chain", &W::new().arg().i64(50 + i).bytes());
     }
@@ -1695,12 +1594,6 @@ fn many_handles_survive_collections() {
     }
 }
 
-// ============================================================================
-// Host values
-// ============================================================================
-
-/// A host value crosses as tag 17 and its token in every position, and the
-/// token the library hands back is the one the host sent.
 #[test]
 fn host_values_cross_in_every_position() {
     let (_g, h) = host();
@@ -1742,7 +1635,6 @@ fn host_values_cross_in_every_position() {
         &W::new().arg().u32(2).u8(17).u64(5).u8(17).u64(6).bytes(),
     );
     assert_eq!(r.1, 2i64.to_le_bytes());
-    // Inside `unknown`: tag 17 both ways.
     let r = h.sync(
         "echo_unknown",
         &W::new()
@@ -1760,10 +1652,8 @@ fn host_values_cross_in_every_position() {
         r.1,
         W::new().u8(7).u32(2).u8(17).u64(9).u8(2).i64(1).bytes()
     );
-    // Async.
     let r = h.run("hv_echo", &W::new().arg().u8(17).u64(78).bytes());
     assert_eq!(r.1, W::new().u8(17).u64(78).bytes());
-    // Refused: another tag where a host value is declared; tag 10 for the class.
     let r = h.sync("hv_echo", &W::new().arg().u8(2).i64(1).bytes());
     assert_eq!(r.0, REFUSED, "{}", text(&r));
     assert!(text(&r).contains("expected a host value"), "{}", text(&r));
@@ -1773,7 +1663,6 @@ fn host_values_cross_in_every_position() {
         &W::new().arg().u8(10).u32(hv).u64(1).bytes(),
     );
     assert_eq!(r.0, REFUSED, "{}", text(&r));
-    // Many host values across collections keep their tokens.
     let mut w = W::new().arg().u32(300);
     for t in 0..300u64 {
         w = w.u8(17).u64(1000 + t);
@@ -1786,12 +1675,6 @@ fn host_values_cross_in_every_position() {
     assert_eq!(r.1, want.bytes());
 }
 
-// ============================================================================
-// Generic class instances
-// ============================================================================
-
-/// A generic instance BAML built reaches a host through `unknown`, its
-/// fields self-describing.
 #[test]
 fn generic_instances_are_read() {
     let (_g, h) = host();
@@ -1799,9 +1682,6 @@ fn generic_instances_are_read() {
     assert_eq!(v["fields"], json!({ "value": 5 }), "{v}");
 }
 
-/// Scanner against decoder on mixed buffers: every accepted call runs the
-/// debug cross check; these put tokens and handles at every depth the
-/// self-describing form reaches.
 #[test]
 fn scanner_agrees_with_the_decoder() {
     let (_g, h) = host();
@@ -1834,7 +1714,6 @@ fn scanner_agrees_with_the_decoder() {
         .u64(4);
     let r = h.sync("echo_unknown", &w.bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
-    // Typed positions: a list of host values in a member form.
     let r = h.sync(
         "list_ou",
         &W::new().arg().u32(1).u8(1).u8(16).u32(2).str("x").bytes(),
@@ -1843,13 +1722,6 @@ fn scanner_agrees_with_the_decoder() {
     assert_eq!(h.release(d), OK);
 }
 
-// ============================================================================
-// Generic class instances with their type arguments
-// ============================================================================
-
-/// A generic instance as a whole result: its fields in the typed form
-/// (self-describing where the field's type is a parameter the skeleton's
-/// types erase).
 #[test]
 fn generic_instance_results() {
     let (_g, h) = host();
@@ -1858,8 +1730,6 @@ fn generic_instance_results() {
     assert!(r.1.ends_with(&5i64.to_le_bytes()), "{:?}", r.1);
 }
 
-/// A host builds a generic instance under an instantiated parameter type
-/// (`Box<int>`): the library allocates it with its type arguments.
 #[test]
 fn generic_instances_are_built_with_their_type_arguments() {
     let (_g, h) = host();
@@ -1870,18 +1740,11 @@ fn generic_instances_are_built_with_their_type_arguments() {
     assert_eq!(r.1, 5i64.to_le_bytes());
 }
 
-// ============================================================================
-// Host replies (host functions need task switching)
-// ============================================================================
-
-/// Starts `name(host fn 77, rest...)`, answers its one host call with
-/// `(status, reply)`, and returns how the call ended.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn one_host_call(h: &H, name: &str, rest: &[u8], status: u32, reply: &[u8]) -> (u32, Vec<u8>) {
     let mut args = W::new().arg().u8(1).u64(77).bytes();
     args.extend_from_slice(rest);
     let id = h.s.start_call(name, &args);
-    // Drop notices (kinds 3 and 5) of earlier calls can come first.
     let next = || loop {
         let (ev, bytes) =
             h.s.next_event(std::time::Duration::from_secs(10))
@@ -1904,17 +1767,13 @@ fn one_host_call(h: &H, name: &str, rest: &[u8], status: u32, reply: &[u8]) -> (
 fn host_reply_statuses() {
     let (_g, h) = host();
     let x = W::new().arg().i64(20).bytes();
-    // Returned.
     let r = one_host_call(&h, "cb_apply", &x, 0, &W::new().u8(2).i64(41).bytes());
     assert_eq!(r, (RETURNED, 41i64.to_le_bytes().to_vec()));
-    // A panic: a string, raised marked as a panic (no ordinary catch takes it).
     let boom = W::new().u8(4).str("boom").bytes();
     let r = one_host_call(&h, "cb_apply", &x, 3, &boom);
     assert_eq!(r, (PANICKED, boom.clone()));
     let r = one_host_call(&h, "cb_catch", &[], 3, &boom);
     assert_eq!(r.0, PANICKED, "{}", text(&r));
-    // A runtime panic in the tag 13 form the library reports it in passes
-    // back unchanged.
     let dbz = W::new()
         .u8(13)
         .str("baml.panics.DivisionByZero")
@@ -1934,14 +1793,10 @@ fn host_reply_statuses() {
         .i64(1)
         .bytes();
     let r = one_host_call(&h, "cb_apply", &x, 3, &oob);
-    // The class is listed (a program with function types keeps the
-    // `baml.panics` classes): it comes back as tag 10.
     let id = h.type_id("baml.panics.IndexOutOfBounds");
     assert_eq!(r, (PANICKED, W::new().u8(10).u32(id).i64(4).i64(1).bytes()));
     let r = one_host_call(&h, "cb_apply", &x, 3, &r.1);
     assert_eq!(r, (PANICKED, W::new().u8(10).u32(id).i64(4).i64(1).bytes()));
-    // A panic that is neither a string nor a `baml.panics` instance, an
-    // unknown status, or bytes that do not parse: never given to BAML code.
     let pid = h.type_id("Person");
     let p = person(W::new().u8(10).u32(pid), "A", 1, &[], "s", 1, None).bytes();
     let r = one_host_call(&h, "cb_apply", &x, 3, &p);
@@ -1957,14 +1812,10 @@ fn host_reply_statuses() {
     let r = one_host_call(&h, "cb_apply", &x, 0, &[2, 1]);
     assert_ne!(r.0, RETURNED);
     assert!(text(&r).contains("input ends early"), "{}", text(&r));
-    // Each ends the call Panicked, naming the host function.
     assert_eq!(r.0, PANICKED, "{}", text(&r));
     assert!(text(&r).contains("host function 77: "), "{}", text(&r));
 }
 
-/// A thrown reply reaches BAML code, which catches it. The skeleton's
-/// function types say `throws never` for a type written without a throws
-/// clause (it should be `unknown`), so the throw is a contract violation.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_reply_threw_is_caught() {
@@ -1973,10 +1824,6 @@ fn host_reply_threw_is_caught() {
     assert_eq!(r, (RETURNED, W::new().str("caught").bytes()));
 }
 
-/// A contract violation is a `baml.panics.HostContractViolation` instance.
-/// The class is in the binary only when pack keeps the `baml.panics`
-/// classes for a program with function types (the export plan);
-/// until then the library raises the violation as a panic string.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn contract_violations_are_instances() {
@@ -1996,11 +1843,6 @@ fn contract_violations_are_instances() {
     assert_eq!(v["fields"]["class_name"], Json::Null, "{v}");
 }
 
-/// Several tasks at once, each making repeated host calls and keeping every
-/// answer. While one task waits for its reply, the others allocate (under
-/// `BAML_GC_STRESS` every allocation collects), so the waiting task's
-/// compiled caller frame must be walked: its closure moves. Each call checks
-/// every value it got back.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn concurrent_host_calls_survive_collections() {
@@ -2019,7 +1861,6 @@ fn concurrent_host_calls_survive_collections() {
                 .expect("an event");
         match ev.kind {
             EVENT_HOST_CALL => {
-                // `u32` count 1, tag 2, the int.
                 let mut r = Rd::new(&bytes);
                 assert_eq!((r.u32(), r.u8()), (1, 2));
                 let x = r.i64();
@@ -2044,11 +1885,6 @@ fn concurrent_host_calls_survive_collections() {
     }
 }
 
-/// A Rust-backed object the runtime made (a `CancelToken`), not a host
-/// value, crosses as a handle: inside `unknown` (tag 10, its type id, the
-/// handle), and as a host function's argument and result, where the host
-/// sends the same object back. (Reading such an object as a host value
-/// crashed the library: a host value is decided by its class.)
 #[test]
 fn runtime_rust_objects_cross_as_handles() {
     let (_g, h) = host();
@@ -2069,7 +1905,6 @@ fn runtime_rust_objects_cross_as_handles() {
         let handle = r.u64();
         assert!(r.done());
         assert_eq!(tid, h.type_id("baml.spawn.CancelToken"));
-        // The same object back, by its handle.
         let reply = W::new().u8(10).u32(tid).u64(handle).bytes();
         let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
         assert_eq!(rc, OK);
@@ -2089,11 +1924,6 @@ fn runtime_rust_objects_cross_as_handles() {
     }
 }
 
-// ============================================================================
-// Depth: 256 levels on every path, never a crash
-// ============================================================================
-
-/// `k` self-describing lists around an int: `k + 1` levels.
 fn nested_list(k: usize) -> Vec<u8> {
     let mut w = W::new();
     for _ in 0..k {
@@ -2102,7 +1932,6 @@ fn nested_list(k: usize) -> Vec<u8> {
     w.u8(2).i64(1).bytes()
 }
 
-/// `k` self-describing maps (`{"k": ...}`) around an int: `k + 1` levels.
 fn nested_map(k: usize) -> Vec<u8> {
     let mut w = W::new();
     for _ in 0..k {
@@ -2111,8 +1940,6 @@ fn nested_map(k: usize) -> Vec<u8> {
     w.u8(2).i64(1).bytes()
 }
 
-/// A chain of `n` `Node`s in the typed form (each node is two levels: the
-/// instance and the inner value of its optional `next`).
 fn node_chain(n: usize) -> Vec<u8> {
     let mut w = W::new();
     for i in 0..n {
@@ -2132,10 +1959,6 @@ fn assert_deep_refused(r: &(u32, Vec<u8>), what: &str) {
     assert!(text(r).contains("deeper than 256"), "{what}: {}", text(r));
 }
 
-/// Arguments nested to the limit decode, one level more is refused with the
-/// depth message: on the inline sync path and on the async path (decoded on
-/// the call's task, whose stack is small), in every container kind, and the
-/// result as deep is encoded back.
 #[test]
 fn values_at_the_depth_limit_on_every_path() {
     let (_g, h) = host();
@@ -2149,8 +1972,6 @@ fn values_at_the_depth_limit_on_every_path() {
             [vec![10], nid.to_le_bytes().to_vec(), node_chain(129)].concat(),
         ),
         ("echo_node", node_chain(128), node_chain(129)),
-        // A union or optional in a typed position counts one level itself
-        // (README, Conventions): one list fewer reaches the limit.
         ("echo_tree", nested_list(254), nested_list(255)),
         (
             "echo_json",
@@ -2169,14 +1990,12 @@ fn values_at_the_depth_limit_on_every_path() {
             };
             let r = call(ok);
             assert_eq!(r.0, RETURNED, "{f} sync={sync}: {}", text(&r));
-            // The result is the same value, encoded as deep.
             if *f == "echo_unknown" || *f == "echo_node" {
                 assert_eq!(&r.1, ok, "{f} sync={sync}");
             }
             assert_deep_refused(&call(deep), &format!("{f} sync={sync}"));
         }
     }
-    // A result BAML built that deep: `deep(n)` is `n` lists around 0.
     for sync in [true, false] {
         let call = |n: i64| {
             let a = W::new().arg().i64(n).bytes();
@@ -2201,15 +2020,11 @@ fn values_at_the_depth_limit_on_every_path() {
     }
 }
 
-/// A host function's reply nested to the limit decodes on the waiting
-/// task's (small) stack, and the call's result as deep is encoded there;
-/// one level more is a contract violation naming the depth.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_replies_at_the_depth_limit() {
     let (_g, h) = host();
     for f in ["cb_unknown", "cb_json"] {
-        // `json` is an optional union: it counts one level itself.
         let limit = if f == "cb_json" { 254 } else { 255 };
         for (k, ok) in [(limit, true), (limit + 1, false), (limit - 1, true)] {
             for maps in [false, true] {
@@ -2229,11 +2044,6 @@ fn host_replies_at_the_depth_limit() {
     }
 }
 
-// ============================================================================
-// json: a value is checked against json at every depth
-// ============================================================================
-
-/// `v` (self-describing) inside `k` self-describing lists.
 fn in_lists(k: usize, v: &[u8]) -> Vec<u8> {
     let mut w = W::new();
     for _ in 0..k {
@@ -2244,7 +2054,6 @@ fn in_lists(k: usize, v: &[u8]) -> Vec<u8> {
     b
 }
 
-/// The json values that are accepted, self-describing.
 fn json_ok_values() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("null", vec![0]),
@@ -2261,7 +2070,6 @@ fn json_ok_values() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// Values that are not json, self-describing.
 fn json_bad_values(h: &H) -> Vec<(&'static str, Vec<u8>)> {
     let aid = h.type_id("Address");
     vec![
@@ -2279,8 +2087,6 @@ fn json_bad_values(h: &H) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// The typed form of a json argument: the presence byte of its optional,
-/// then the value self-describing (null is the absent optional).
 fn json_arg(v: &[u8]) -> Vec<u8> {
     if v == [0] {
         return vec![1, 0];
@@ -2303,7 +2109,6 @@ fn json_values_are_checked_at_every_depth() {
             assert_eq!(r.0, REFUSED, "{what} at depth {depth} was accepted");
         }
     }
-    // The message names what was wrong.
     let r = h.sync(
         "echo_json",
         &json_arg(&in_lists(1, &json_bad_values(&h)[1].1)),
@@ -2320,8 +2125,6 @@ fn json_values_are_checked_at_every_depth() {
     assert!(text(&r).contains("map key 0"), "{}", text(&r));
 }
 
-/// The same checks for a json value a function value receives (target
-/// kind 1) and, where tasks switch, for a host function's json result.
 #[test]
 fn json_values_are_checked_in_function_values_and_replies() {
     let (_g, h) = host();
@@ -2391,9 +2194,6 @@ fn json_values_are_checked_in_function_values_and_replies() {
     }
 }
 
-/// A function that surely reaches a `rust function` the native runtime does
-/// not implement is not exported: `describe`'s `not_exported` names the
-/// builtin. One that reaches an implemented rust function stays.
 #[test]
 fn functions_reaching_unimplemented_builtins_are_left_out() {
     let (_g, h) = host();
@@ -2410,9 +2210,6 @@ fn functions_reaching_unimplemented_builtins_are_left_out() {
     assert_eq!(left.len(), 1, "{}", h.s.describe["not_exported"]);
     let why = left[0]["reason"].as_str().unwrap();
     assert!(why.contains("reflect.Class.builder"), "{why}");
-    // `dur` calls `baml.time.Duration.from_milliseconds`, a rust function
-    // the runtime has; `kind_of` calls `reflect.Type.of_value`, which the
-    // runtime implements since `bex2-stdlib-complete`.
     assert!(h.s.ids.contains_key("dur"));
     assert!(h.s.ids.contains_key("kind_of"));
     // `logged` calls `log.info` and `called_any` calls `reflect.call_any`:
@@ -2431,7 +2228,6 @@ fn functions_reaching_unimplemented_builtins_are_left_out() {
 type InstFn =
     unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
 
-/// `baml_lib_instantiate`: `(rc, derived id, entry JSON or message)`.
 fn instantiate(h: &H, name: &str, type_args: &str) -> (i32, u64, String) {
     // SAFETY: the signature of `baml_lib.h`.
     let f: InstFn = unsafe { *lib().get(b"baml_lib_instantiate").unwrap() };
@@ -2454,7 +2250,6 @@ fn instantiate(h: &H, name: &str, type_args: &str) -> (i32, u64, String) {
     (rc, id, String::from_utf8_lossy(&out).into_owned())
 }
 
-/// `call_sync` of a derived id.
 fn sync_id(h: &H, id: u64, args: &[u8]) -> (u32, Vec<u8>) {
     let mut out = vec![0u8; 1 << 16];
     let mut r = LibResult::default();
@@ -2476,10 +2271,6 @@ fn sync_id(h: &H, id: u64, args: &[u8]) -> (u32, Vec<u8>) {
     (r.status, out)
 }
 
-/// A host's type argument naming a recursive alias (`{"kind": "alias"}`)
-/// goes through the alias: the derived function checks its values against
-/// json at every depth. The alias's describe form (unrolled once) is a
-/// different instantiation, and an unknown alias is refused.
 #[test]
 fn type_arguments_naming_a_recursive_alias_are_checked_at_every_depth() {
     let (_g, h) = host();
@@ -2489,10 +2280,8 @@ fn type_arguments_naming_a_recursive_alias_are_checked_at_every_depth() {
         r#"[{"kind": "alias", "qualified_name": "baml.json.json"}]"#,
     );
     assert_eq!(rc, OK, "{entry}");
-    // The short name works when one alias has it, and gives the same id.
     let (rc, again, _) = instantiate(&h, "ident", r#"[{"kind": "alias", "name": "json"}]"#);
     assert_eq!((rc, again), (OK, id));
-    // Its parameter reads like json's describe form.
     let entry: Json = serde_json::from_str(&entry).unwrap();
     assert_eq!(
         entry["params"][0]["type"],
@@ -2517,12 +2306,6 @@ fn type_arguments_naming_a_recursive_alias_are_checked_at_every_depth() {
     assert!(msg.contains("unknown recursive alias `nope`"), "{msg}");
 }
 
-/// Instantiated signatures: the scanner and the decoder substitute alike
-/// (the README's flat rules: `T?` with T = `int?` is one presence byte, `T |
-/// int` with T = `int` is `int`). Accepted calls run the debug cross check
-/// with a host value token after the instantiated value; a call refused at
-/// its first argument reports that token only if the scanner walked the
-/// instantiated value as the decoder would have.
 #[test]
 fn scanner_agrees_with_the_decoder_on_instantiated_signatures() {
     let (_g, h) = host();
@@ -2530,29 +2313,24 @@ fn scanner_agrees_with_the_decoder_on_instantiated_signatures() {
     let opt_int = r#"{"kind": "optional", "of": {"kind": "int"}}"#;
     let union = r#"{"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]}"#;
     let cases: Vec<(&str, String, Vec<u8>)> = vec![
-        // T? with T = int?: present, then absent.
         (
             "g_opt",
             format!("[{opt_int}]"),
             W::new().u8(1).i64(7).bytes(),
         ),
         ("g_opt", format!("[{opt_int}]"), vec![0]),
-        // T | int with T = int: a plain int.
         ("g_or_int", format!("[{int}]"), W::new().i64(9).bytes()),
-        // T[] with T = int | string: members self-describing.
         (
             "g_list",
             format!("[{union}]"),
             W::new().u32(2).u8(2).i64(1).u8(4).str("s").bytes(),
         ),
-        // Box<T> with T = int?: its field is one presence byte.
         (
             "g_box",
             format!("[{opt_int}]"),
             W::new().u8(1).i64(5).bytes(),
         ),
         ("g_box", format!("[{opt_int}]"), vec![0]),
-        // OptBox<T> (field `T?`) with T = int?: still one presence byte.
         (
             "g_optbox",
             format!("[{opt_int}]"),
@@ -2574,15 +2352,12 @@ fn scanner_agrees_with_the_decoder_on_instantiated_signatures() {
         };
         let r = sync_id(&h, id, &args(100 + i as u64, true));
         assert_eq!(r.0, RETURNED, "{name}{targs} case {i}: {}", text(&r));
-        // Results write a union member in the member-index form.
         let want = if name == "g_list" {
             W::new().u32(2).u32(0).i64(1).u32(1).str("s").bytes()
         } else {
             x.clone()
         };
         assert_eq!(r.1, want, "{name}{targs} case {i}: the value comes back");
-        // Refused at its first argument: the scanner finds the token after
-        // the instantiated value.
         let token = 200 + i as u64;
         let r = sync_id(&h, id, &args(token, false));
         assert_eq!(r.0, REFUSED, "{name}{targs} case {i}");
@@ -2600,9 +2375,6 @@ fn scanner_agrees_with_the_decoder_on_instantiated_signatures() {
     }
 }
 
-/// No optional of an optional or of null, and no optional, union or null as
-/// a union member, anywhere in a described type (README, Unions and
-/// optionals).
 fn assert_flat(ty: &Json, at: &str) {
     match ty {
         Json::Object(m) => {
@@ -2638,8 +2410,6 @@ fn assert_flat(ty: &Json, at: &str) {
     }
 }
 
-/// The flat form of a union, on described types (what a host does after it
-/// substitutes a generic class's fields).
 fn host_flatten(members: Vec<Json>) -> Json {
     fn collect(t: Json, out: &mut Vec<Json>, nullable: &mut bool) {
         match t["kind"].as_str().unwrap() {
@@ -2676,8 +2446,6 @@ fn host_flatten(members: Vec<Json>) -> Json {
     }
 }
 
-/// A generic class's declared field type with its arguments substituted,
-/// as a host computes it (README, Generic functions and methods).
 fn host_substitute(ty: &Json, args: &[Json]) -> Json {
     let s = |t: &Json| host_substitute(t, args);
     match ty["kind"].as_str().unwrap() {
@@ -2692,7 +2460,6 @@ fn host_substitute(ty: &Json, args: &[Json]) -> Json {
     }
 }
 
-/// The kind of a json-like test value as a member kind.
 fn value_kind(v: &Json) -> &'static str {
     match v {
         Json::Null => "null",
@@ -2704,7 +2471,6 @@ fn value_kind(v: &Json) -> &'static str {
     }
 }
 
-/// Writes a json-like value self-describing.
 fn enc_dyn(w: &mut Vec<u8>, v: &Json) {
     match v {
         Json::Null => w.push(0),
@@ -2730,8 +2496,6 @@ fn enc_dyn(w: &mut Vec<u8>, v: &Json) {
     }
 }
 
-/// Writes a json-like value in the typed form of described type `ty`, every
-/// union value as tag 16 with the member index `describe` lists.
 fn enc_typed(w: &mut Vec<u8>, ty: &Json, v: &Json) {
     match ty["kind"].as_str().unwrap() {
         "optional" if v.is_null() => w.push(0),
@@ -2772,7 +2536,6 @@ fn enc_typed(w: &mut Vec<u8>, ty: &Json, v: &Json) {
     }
 }
 
-/// Reads a json-like value self-describing.
 fn dec_dyn(r: &mut Rd<'_>) -> Json {
     match r.u8() {
         0 => Json::Null,
@@ -2794,7 +2557,6 @@ fn dec_dyn(r: &mut Rd<'_>) -> Json {
     }
 }
 
-/// Reads a json-like value in the typed form of described type `ty`.
 fn dec_typed(r: &mut Rd<'_>, ty: &Json) -> Json {
     match ty["kind"].as_str().unwrap() {
         "optional" => {
@@ -2832,7 +2594,6 @@ fn dec_typed(r: &mut Rd<'_>, ty: &Json) -> Json {
     }
 }
 
-/// Whether a kind-5 event carrying `token` arrives within ten seconds.
 fn token_reported(h: &H, token: u64) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
@@ -2846,11 +2607,6 @@ fn token_reported(h: &H, token: u64) -> bool {
     false
 }
 
-/// Sends `(n, x, h)` with `x` the `(type, value)` parts written one after
-/// the other in their typed forms (a class instance's fields, or one value),
-/// both directions: the call returns the same values read by the same types,
-/// and the same call without `n` is refused with the scanner finding the
-/// host value token after `x`.
 fn round_trip(h: &H, what: &str, id: u64, parts: &[(Json, Json)], token: u64) {
     let mut x = Vec::new();
     for (ty, v) in parts {
@@ -2880,7 +2636,6 @@ fn round_trip(h: &H, what: &str, id: u64, parts: &[(Json, Json)], token: u64) {
     );
 }
 
-/// A class instance's fields as `round_trip` parts.
 fn class_parts(field_tys: &[(String, Json)], fields: &Json) -> Vec<(Json, Json)> {
     field_tys
         .iter()
@@ -2888,8 +2643,6 @@ fn class_parts(field_tys: &[(String, Json)], fields: &Json) -> Vec<(Json, Json)>
         .collect()
 }
 
-/// The field types of class `name` as `describe` lists them, with `args`
-/// substituted as a host does.
 fn field_types(h: &H, name: &str, args: &[Json]) -> Vec<(String, Json)> {
     let def = h.type_def(u64::from(h.type_id(name)));
     def["fields"]
@@ -2904,11 +2657,6 @@ fn field_types(h: &H, name: &str, args: &[Json]) -> Vec<(String, Json)> {
         .collect()
 }
 
-/// json, json? and T? with T a recursive alias, and lists and maps of them:
-/// `describe` gives each flat (no optional of an optional), and the library
-/// takes and gives the member indexes `describe` lists, the map included,
-/// in a generic class (`JBox<T>` with T = json, `DeepTree`, `UJson`), in a
-/// plain class's fields, and as parameters and results.
 #[test]
 fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
     let (_g, h) = host();
@@ -2929,13 +2677,11 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
         json!(3),
         Json::Null,
     ];
-    // A plain json field reads the same as a json parameter.
     let jbox = h.type_def(u64::from(h.type_id("JBox")));
     assert_eq!(
         jbox["fields"][0]["type"],
         h.func("echo_json")["params"][0]["type"]
     );
-    // `json?` is `json` (null is already a member).
     assert_eq!(jbox["fields"][1]["type"], jbox["fields"][0]["type"]);
     let mut token = 1000;
     for (alias, samples) in [
@@ -2954,7 +2700,6 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
         let args = entry["type_args"].as_array().unwrap().clone();
         let tys = field_types(&h, "JBox", &args);
         for (i, s) in samples.iter().enumerate() {
-            // json fields take json values, T fields the alias's.
             let j = &json_values[i % json_values.len()];
             let fields = json!({
                 "plain": j,
@@ -2977,8 +2722,6 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
     }
     let id = h.s.id("echo_alias_hold");
     let tys = field_types(&h, "AliasHold", &[]);
-    // A plain class's `json?` is `json`; `DeepTree?` is an optional of
-    // DeepTree's two members.
     assert_eq!(tys[0].1, h.func("echo_json")["params"][0]["type"]);
     assert_eq!(
         tys[3].1["of"]["members"].as_array().map(Vec::len),
@@ -3001,7 +2744,6 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
         round_trip(&h, "AliasHold", id, &class_parts(&tys, &fields), token);
         token += 2;
     }
-    // As a parameter and a result: `x?`, `x?[]` and `map<string, x?>`.
     for (base, samples) in [
         ("json", &json_values[..]),
         ("tree", &tree_values[..]),
@@ -3032,11 +2774,6 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
     }
 }
 
-/// A projection whose base is pinned by its bound (`T.Item` with `T extends
-/// PSource<Item = string>`) is `string`: in the template's `describe`, in an
-/// instance's, and on the wire (the typed form), as a result and as a
-/// parameter. One whose base is not pinned is erased in the template and the
-/// implementor's binding in an instance (`T = PText`).
 #[test]
 fn pinned_projections_are_their_reduced_type() {
     let (_g, h) = host();
@@ -3070,8 +2807,6 @@ fn pinned_projections_are_their_reduced_type() {
     );
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(r.1, W::new().str("item").bytes());
-    // Not pinned: erased in the template, the implementor's binding in an
-    // instance whose base is known.
     let open = h.func("take_open");
     assert_eq!(open["returns"]["kind"], "erased", "{open}");
     let (rc, id, entry) = instantiate(&h, "take_open", &targs);
@@ -3083,9 +2818,6 @@ fn pinned_projections_are_their_reduced_type() {
     assert_eq!(r.1, W::new().str("open").bytes());
 }
 
-/// One union written in two orders has one numbering on the wire and in
-/// `describe` (the canonical order), and each place still matches a value
-/// that fits more than one member by its own written order.
 #[test]
 fn union_member_numbers_do_not_depend_on_the_order_written() {
     let (_g, h) = host();
@@ -3094,14 +2826,12 @@ fn union_member_numbers_do_not_depend_on_the_order_written() {
     for f in ["order_sb", "order_bs"] {
         assert_eq!(h.func(f)["params"][0]["type"], bool_string, "{f}");
         assert_eq!(h.func(f)["returns"], bool_string, "{f}");
-        // Member 0 is `bool`, member 1 `string`, in both.
         let r = h.sync(f, &W::new().arg().u8(16).u32(0).u8(1).bytes());
         assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
         assert_eq!(r.1, W::new().u32(0).u8(1).bytes(), "{f}");
         let r = h.sync(f, &W::new().arg().u8(16).u32(1).str("s").bytes());
         assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
         assert_eq!(r.1, W::new().u32(1).str("s").bytes(), "{f}");
-        // Self-describing: the same members.
         let r = h.sync(f, &W::new().arg().u8(4).str("t").bytes());
         assert_eq!(r.1, W::new().u32(1).str("t").bytes(), "{f}");
     }
@@ -3109,11 +2839,6 @@ fn union_member_numbers_do_not_depend_on_the_order_written() {
         assert_eq!(h.func(f)["params"][0]["type"], int_float, "{f}");
         assert_eq!(h.func(f)["returns"], int_float, "{f}");
     }
-    // The string "a" fits both `string` and the literal `"a"`, and a scalar
-    // has no run-time member: the first member written that takes it is
-    // chosen, the literal under `"a" | string` and `string` under `string
-    // | "a"`, each with its canonical number (`string` 0, `"a"` 1; a
-    // literal's typed form is empty).
     let string_a = json!({"kind": "union", "members": [
         {"kind": "string"}, {"kind": "literal", "value": "a"}]});
     assert_eq!(h.func("order_la")["returns"], string_a);
@@ -3130,7 +2855,6 @@ fn union_member_numbers_do_not_depend_on_the_order_written() {
     );
 }
 
-/// The handle id and count of a live handle: `(handles, handle_counts)`.
 fn handle_stats(h: &H) -> (u64, u64) {
     let st = h.stats();
     (
@@ -3139,10 +2863,6 @@ fn handle_stats(h: &H) -> (u64, u64) {
     )
 }
 
-/// One BAML object is one handle id while the host holds it: every crossing
-/// carries the same id and counts one more; each release gives one back; at
-/// zero the id is forgotten and a later crossing gets a new one. Passing a
-/// handle back does not change its count.
 #[test]
 fn one_object_crosses_as_one_handle() {
     let (_g, h) = host();
@@ -3150,17 +2870,13 @@ fn one_object_crosses_as_one_handle() {
     let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 1));
     let arg = W::new().arg().u64(d).bytes();
-    // The same object across several calls.
     for i in 0..3u64 {
         let v = h.returned("tok_echo", h.sync("tok_echo", &arg));
         assert_eq!(handle_of(&v), d);
         assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2 + i));
     }
-    // Passing it back without it crossing again changes nothing.
     let _ = h.sync("tok_cancelled", &arg);
     assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 4));
-    // Twice in one result: one id, two counts. In a field, a map value and
-    // a union member.
     let v = h.returned("tok_twice", h.sync("tok_twice", &arg));
     assert_eq!(
         v.as_array()
@@ -3178,7 +2894,6 @@ fn one_object_crosses_as_one_handle() {
     assert_eq!(handle_of(&v["value"]), d, "{v}");
     let counts = base.1 + 4 + 2 + 2 + 2 + 1;
     assert_eq!(handle_stats(&h), (base.0 + 1, counts));
-    // Release in any order: the id lives until the last count goes.
     for left in (1..counts - base.1).rev() {
         assert_eq!(h.release(d), OK);
         assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + left));
@@ -3188,11 +2903,9 @@ fn one_object_crosses_as_one_handle() {
     assert_eq!(handle_stats(&h), base);
     assert_eq!(h.release(d), UNKNOWN_HANDLE);
     assert_eq!(h.sync("tok_cancelled", &arg).0, REFUSED);
-    // After the last release a new crossing of a new object gets a new id.
     let e = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_ne!(e, d);
     assert_eq!(h.release(e), OK);
-    // A function value returned twice in one result: one id, two counts.
     let v = h.returned("fn_twice", h.sync("fn_twice", &[]));
     let fs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
     assert_eq!(fs[0], fs[1], "{v}");
@@ -3202,9 +2915,6 @@ fn one_object_crosses_as_one_handle() {
     assert_eq!(handle_stats(&h), base);
 }
 
-/// The same object survives collections between its crossings: the id is
-/// found again after the collector moved the object (more collections in
-/// gc mode).
 #[test]
 fn one_handle_survives_collections_between_crossings() {
     let (_g, h) = host();
@@ -3222,9 +2932,6 @@ fn one_handle_survives_collections_between_crossings() {
     assert_eq!(handle_stats(&h), base);
 }
 
-/// A crossing that races a release from another thread never frees an id
-/// the host is about to receive: whichever comes first, every id the host
-/// gets resolves, and the counts end at zero.
 #[test]
 fn a_crossing_racing_a_release_keeps_its_id() {
     let (_g, h) = host();
@@ -3239,9 +2946,6 @@ fn a_crossing_racing_a_release_keeps_its_id() {
         });
         assert_eq!(released, OK);
         if got.0 == RETURNED {
-            // The echo read the handle before the release: the object
-            // crossed back, under the same id while the host still held it,
-            // or under a new one after the release freed it.
             let back = handle_of(&h.returned("tok_echo", got));
             assert_eq!(
                 h.sync("tok_cancelled", &W::new().arg().u64(back).bytes()).0,
@@ -3255,9 +2959,6 @@ fn a_crossing_racing_a_release_keeps_its_id() {
     }
 }
 
-/// A host call's argument and a callback's return: the argument counts one
-/// more, the handle the callback passes back changes nothing, and the result
-/// counts one more, all under one id.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn one_handle_through_a_host_call() {
@@ -3282,8 +2983,6 @@ fn one_handle_through_a_host_call() {
         "the host call's argument carries the same id"
     );
     assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2));
-    // A callback's result is self-describing: tag 12, the handle, its kind
-    // (2: an object).
     let reply = W::new().u8(12).u64(d).u8(2).bytes();
     let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
     assert_eq!(rc, OK);
@@ -3302,11 +3001,6 @@ fn one_handle_through_a_host_call() {
     assert_eq!(handle_stats(&h), base);
 }
 
-/// A field whose name starts with `_` means nothing to the bridge: such a
-/// class is listed with all its fields in declaration order and crosses by
-/// them, built by the host and returned like any class. Only a `rust class`
-/// crosses as a handle; `baml.time.Duration` (a `_nanoseconds` field)
-/// crosses by its fields.
 #[test]
 fn a_class_with_an_underscore_field_crosses_by_its_fields() {
     let (_g, h) = host();

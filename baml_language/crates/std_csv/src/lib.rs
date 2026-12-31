@@ -72,10 +72,6 @@ pub mod csv {
     pub struct _WriterState(pub(crate) Mutex<WriterState>);
 }
 
-// =============================================================================
-// Plain-Rust CSV State Types
-// =============================================================================
-
 /// Plain-Rust mirror of `baml.csv.Error`, safe to retain in a reader's state
 /// without holding GC heap pointers.
 #[derive(Clone, Debug)]
@@ -124,14 +120,11 @@ impl ErrInfo {
     }
 }
 
-/// A CSV header row, shared by every record a reader produces after it.
 #[derive(Debug)]
 struct CsvHeader {
     names: Vec<String>,
-    /// First index per name.
     #[allow(dead_code)]
     index: HashMap<String, usize>,
-    /// Names appearing more than once.
     dup: HashSet<String>,
 }
 
@@ -150,14 +143,12 @@ impl CsvHeader {
     }
 }
 
-/// One cell of a record, with whether its text was quoted.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct CsvCell {
     text: String,
     quoted: bool,
 }
 
-/// One parsed record and where it was read.
 #[derive(Debug)]
 pub(crate) struct CsvRecord {
     cells: Vec<CsvCell>,
@@ -199,7 +190,6 @@ enum Ragged {
     Truncate,
 }
 
-/// The options a reader parses with, from its `baml.csv.ReaderOptions`.
 #[derive(Clone)]
 struct ReaderOpts {
     delimiter: u8,
@@ -254,7 +244,6 @@ enum QuoteStyle {
     Never,
 }
 
-/// The options a writer encodes with, from its `baml.csv.WriterOptions`.
 struct WriterOpts {
     delimiter: u8,
     quote: u8,
@@ -285,7 +274,6 @@ impl Default for WriterOpts {
     }
 }
 
-/// A reader's input, position, and kept errors.
 pub(crate) struct ReaderState {
     opts: ReaderOpts,
     buf: Vec<u8>,
@@ -297,7 +285,6 @@ pub(crate) struct ReaderState {
     header_done: bool,
     header_error: Option<ErrInfo>,
     expected_width: Option<usize>,
-    /// Position of the next unread byte/record.
     byte: i64,
     line: i64,
     record: i64,
@@ -340,8 +327,6 @@ impl ReaderState {
         }
     }
 
-    /// Consume `n` bytes (with `nl` line terminators among them) and drop the
-    /// consumed prefix once it grows large.
     fn consume(&mut self, n: usize, nl: i64) {
         self.pos += n;
         self.byte += i64::try_from(n).unwrap_or(i64::MAX);
@@ -358,7 +343,6 @@ pub(crate) struct WriterState {
     header_written: bool,
     records_written: i64,
     bytes_written: i64,
-    /// `Some` for buffer writers; file writers stream through `_emit`.
     buffer: Option<String>,
     bom_pending: bool,
     closed: bool,
@@ -378,10 +362,6 @@ impl WriterState {
         }
     }
 }
-
-// =============================================================================
-// Class Allocation & Heap Inspection Helpers
-// =============================================================================
 
 fn throw_info<'s>(gc: &mut Gc<'s>, info: &ErrInfo) -> GcThrow<'s, Root<'s, Error::Instance>> {
     GcThrow::Error(gc.alloc_owned(info.to_owned_error()))
@@ -468,10 +448,6 @@ fn writer_state_of<'s>(
     }
     Some(unsafe { __glue::share_rust_class::<crate::csv::_WriterState>(raw) })
 }
-
-// =============================================================================
-// Options Parsing
-// =============================================================================
 
 fn opt_field(inst: RawVal, name: &str) -> RawVal {
     read_instance_field_by_name(inst, name).unwrap_or(RawVal::NULL)
@@ -731,10 +707,6 @@ fn parse_writer_options(opts_val: RawVal) -> Result<WriterOpts, ErrInfo> {
     Ok(o)
 }
 
-// =============================================================================
-// Tokenizer & Reader State Machine
-// =============================================================================
-
 struct RawCell {
     bytes: Vec<u8>,
     quoted: bool,
@@ -743,7 +715,6 @@ struct RawCell {
 enum Scan {
     NeedData,
     Eof,
-    /// A non-data line (blank record or comment line).
     Skip {
         consumed: usize,
         lines: i64,
@@ -762,8 +733,6 @@ enum Scan {
     },
 }
 
-/// Find the end of a raw (not quote-aware) line starting at `start`.
-/// Returns `(consumed_including_terminator, terminator_count)`.
 fn find_raw_line_end(buf: &[u8], start: usize, eof: bool) -> Option<(usize, i64)> {
     let mut i = start;
     while i < buf.len() {
@@ -817,8 +786,6 @@ fn finish_cell(
     *after_close = false;
 }
 
-/// Scan one record starting at `start`, quote-aware. Does not mutate state;
-/// the caller consumes the reported byte count.
 fn scan_record(buf: &[u8], start: usize, eof: bool, o: &ReaderOpts, trim: bool) -> Scan {
     if start >= buf.len() {
         return if eof { Scan::Eof } else { Scan::NeedData };
@@ -1313,10 +1280,6 @@ fn poll_headers(s: &mut ReaderState) -> Result<HeadersPolled, ErrInfo> {
     }
 }
 
-// =============================================================================
-// Time Formatting Helpers (matching `baml.time`)
-// =============================================================================
-
 const UNIX_EPOCH_DATE: Date = date!(1970 - 01 - 01);
 
 const DATE_FORMAT: &[time::format_description::BorrowedFormatItem<'_>] =
@@ -1386,10 +1349,6 @@ fn class_display_name(cls: ThinPtr<ClassObject>) -> String {
     // SAFETY: `cls` points to a live `ClassObject`.
     strip_user_prefix(unsafe { cls.as_ref() }.name())
 }
-
-// =============================================================================
-// Type Inspection & Typed Cell Decoding
-// =============================================================================
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -2043,10 +2002,6 @@ fn cell_to_optional<'s>(
     }
 }
 
-// =============================================================================
-// Writer Encoding
-// =============================================================================
-
 const FORMULA_TRIGGERS: [char; 11] = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'];
 
 fn encode_cell_into(out: &mut String, cell: &str, o: &WriterOpts) -> Result<(), ErrInfo> {
@@ -2106,7 +2061,6 @@ fn encode_cell_into(out: &mut String, cell: &str, o: &WriterOpts) -> Result<(), 
     Ok(())
 }
 
-/// Encode one record line. Pure with respect to writer state.
 fn encode_line(o: &WriterOpts, cells: &[String]) -> Result<String, ErrInfo> {
     let mut out = String::new();
     for (i, cell) in cells.iter().enumerate() {
@@ -2294,7 +2248,6 @@ fn cell_text_err_info(e: CellTextErr, context: &str) -> ErrInfo {
     }
 }
 
-/// Field names and per-row field values for a typed row instance.
 #[allow(unsafe_code)]
 fn row_fields(row: RawVal) -> Result<(Vec<String>, Vec<RawVal>), ErrInfo> {
     if __glue::value_layout(row) != Some(ObjectLayout::Instance) {
@@ -2349,10 +2302,6 @@ fn encode_typed_row(
     out.push_str(&encode_line(o, &cells)?);
     Ok(())
 }
-
-// =============================================================================
-// Markdown Rendering & Structural JSON Fallback
-// =============================================================================
 
 fn md_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -2492,10 +2441,6 @@ fn render_markdown(headers: &[String], rows: &[Vec<String>], total_rows: usize) 
     }
     out
 }
-
-// =============================================================================
-// Trait Implementations
-// =============================================================================
 
 impl crate::bindings::csv::Rust for Natives {
     #[allow(unsafe_code)]

@@ -36,50 +36,26 @@ use baml_compiler2_hir::{
 };
 use text_size::TextRange;
 
-// ── OutlineItem ───────────────────────────────────────────────────────────────
-
-/// A single symbol in the file's outline, with optional children.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct OutlineItem {
-    /// The symbol's name as it appears in source.
     pub name: String,
-    /// Symbol kind (Class, Enum, Function, Field, Variant, …).
     pub kind: DefinitionKind,
-    /// Byte range of the whole item — declaration head and body
-    /// (`DocumentSymbol.range`). Always contains [`Self::name_span`]. Class
-    /// fields and enum variants have only their name token recorded in the
-    /// item tree, so for them this equals `name_span`.
     pub range: TextRange,
-    /// Span of the name token (`DocumentSymbol.selectionRange`).
     pub name_span: TextRange,
-    /// Nested symbols: class fields + methods, enum variants.
     pub children: Vec<OutlineItem>,
 }
 
-// ── file_outline ──────────────────────────────────────────────────────────────
-
-/// Hierarchical symbol outline for a single file.
-///
-/// Salsa tracked query — cached per file revision. Both `file_symbol_contributions`
-/// and the HIR item-data firewall queries are Salsa-cached, so this query is
-/// cheap to re-evaluate when the file hasn't changed.
-///
-/// Returns `Vec<OutlineItem>` in the order contributions appear (types first,
-/// then values, preserving declaration order within each group).
 #[salsa::tracked(returns(ref))]
 pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<OutlineItem> {
     let contribs = file_symbol_contributions(db, file);
 
     let mut items: Vec<OutlineItem> = Vec::new();
 
-    // ── Types: classes, enums, interfaces, type aliases ───────────────────────
     for (name, contrib) in &contribs.types {
         let children = match contrib.definition {
             Definition::Class(class_loc) => class_children(db, class_loc),
             Definition::Enum(enum_loc) => enum_children(db, enum_loc),
-            // Interfaces and type aliases contribute no outline children.
             Definition::Interface(_) | Definition::TypeAlias(_) => Vec::new(),
-            // Value-namespace kinds never appear in the type namespace.
             Definition::Function(_) | Definition::Let(_) => Vec::new(),
         };
 
@@ -92,29 +68,18 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
         });
     }
 
-    // ── Values: functions and top-level lets ──────────────────────────────────
     for (name, contrib) in &contribs.values {
-        // `Definition::is_language_internal` reads the raw HIR item tree,
-        // which re-runs on every keystroke; `function_data` carries the same
-        // metadata bit through the HIR firewall. Only functions can be
-        // language-internal (mirrors the `Definition` impl).
         let is_internal = match contrib.definition {
-            Definition::Function(loc) => function_data(db, loc).metadata.is_language_internal,
-            Definition::Class(_)
-            | Definition::Enum(_)
-            | Definition::Interface(_)
-            | Definition::TypeAlias(_) => false,
             Definition::Let(loc) => matches!(
                 let_data(db, loc).origin,
                 LetOrigin::TestFile | LetOrigin::TestList
             ),
+            definition => definition.is_language_internal(db),
         };
         if is_internal {
             continue;
         }
 
-        // Value-namespace items have no children in the outline. (Function
-        // params / return types could be surfaced as children later.)
         items.push(OutlineItem {
             name: name.to_string(),
             kind: contrib.definition.kind(),
@@ -127,13 +92,6 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
     items
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Full declaration span of a top-level definition, from its HIR source map.
-///
-/// The whole-item counterpart of [`crate::syntax::definition_span`] (which
-/// returns the *name* span): every item kind's `*_source_map` firewall query
-/// records the whole declaration's extent.
 fn definition_full_span<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     def: Definition<'db>,
@@ -148,7 +106,6 @@ fn definition_full_span<'db>(
     }
 }
 
-/// Children of a class outline item: fields first, then methods.
 fn class_children<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class_loc: ClassLoc<'db>,
@@ -161,8 +118,6 @@ fn class_children<'db>(
         "field name spans are parallel to fields"
     );
 
-    // Class fields — the item tree records only the field's name token, so
-    // the full range and the name span coincide.
     let mut children: Vec<OutlineItem> = class
         .fields
         .iter()
@@ -202,7 +157,6 @@ fn class_children<'db>(
     children
 }
 
-/// Children of an enum outline item: its variants.
 fn enum_children<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     enum_loc: EnumLoc<'db>,
@@ -215,7 +169,6 @@ fn enum_children<'db>(
         "variant name spans are parallel to variants"
     );
 
-    // Enum variants — like class fields, only the name token is recorded.
     enum_def
         .variants
         .iter()
@@ -303,7 +256,6 @@ function zero() -> int {
         for child in &point.children {
             assert_eq!(child.kind, DefinitionKind::Field);
             assert_eq!(span_text(text, child.name_span), child.name);
-            // Only the name token is recorded for fields.
             assert_eq!(child.range, child.name_span);
         }
 
@@ -366,9 +318,6 @@ function zero() -> int {
             .find(|child| child.name == "speak" && child.kind == DefinitionKind::Method)
             .expect("speak method should appear as a Dog outline child");
 
-        // The name span is the actual `speak` token of the definition inside
-        // the implements block — not a zero-width marker at the declaration
-        // start, and not the interface's signature.
         assert!(!speak.name_span.is_empty());
         assert_eq!(span_text(text, speak.name_span), "speak");
         let impl_start = text
@@ -376,7 +325,6 @@ function zero() -> int {
             .expect("fixture contains an implements block");
         assert!(usize::from(speak.name_span.start()) > impl_start);
 
-        // The full range covers the whole method declaration, body included.
         assert!(speak.range.contains_range(speak.name_span));
         let method_text = span_text(text, speak.range);
         assert!(method_text.starts_with("function speak"));

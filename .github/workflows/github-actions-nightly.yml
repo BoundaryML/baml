@@ -33,7 +33,6 @@ jobs:
   notify-slack:
     name: Notify Slack on failure
     needs: [test]
-    # Only main may use the release environment's Slack token.
     if: >-
       ${{
         always() &&
@@ -48,7 +47,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github/actions/setup-mise

@@ -1,26 +1,14 @@
-//! BEP-105 static analysis for `inline function`s:
-//! - Declaration validity (forbidding `inline` on interface methods, `implements`
-//!   methods, `rust function`, `builtin function`, and trace hooks).
-//! - Intra-package `inline` call graph construction, cycle detection (forbidding
-//!   direct or mutual recursion among `inline` functions), and topological order
-//!   for pre-flattening `inline -> inline` chains.
-//! - Automatic `uses_call_site: bool` propagation across local and cross-package
-//!   `inline` functions (scanning bodies, default parameters, and nested lambdas).
-//! - Bare value capture check for call-site-sensitive `inline` functions, with
-//!   synthesized closure suggestions.
-
 use baml_base::{SourceFile, SourceRoot, SourceRootKind};
 use baml_bcu::ExportedType;
 use baml_compiler2_ast::{
     BuiltinKind, Expr, ExprBody, ExprId, Literal, SiteToken, TemplateSegment, TemplateTag,
 };
 use baml_compiler2_hir::{
-    body::{BodyOwnerId, FunctionBody, body, body_source_map, function_body},
+    body::{BodyOwnerId, FunctionBody, body, body_source_map, file_inferred_owners, function_body},
     contributions::Definition,
     file_package::file_package,
     item_data::{
-        MethodOwner, class_data, file_classes, file_enums, file_functions, file_lets,
-        file_tagged_functions, function_data, function_source_map, method_owner,
+        MethodOwner, class_data, file_functions, function_data, function_source_map, method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -59,7 +47,7 @@ pub fn inline_target_violation<'db>(
         }
         Some(MethodOwner::Class(_)) | None => {}
     }
-    match function_body(db, function).as_ref() {
+    match function_body(db, function) {
         FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Io) => {
             return Some("`inline` is not allowed on `rust function` declarations");
         }
@@ -81,7 +69,6 @@ pub fn inline_target_violation<'db>(
     None
 }
 
-/// Whether `func` is a valid `inline function`.
 pub fn function_is_inline<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionRef<'db>,
@@ -94,7 +81,6 @@ pub fn function_is_inline<'db>(
     }
 }
 
-/// Whether `func` is a call-site-sensitive `inline function` (`uses_call_site == true`).
 pub fn function_uses_call_site<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionRef<'db>,
@@ -156,8 +142,6 @@ pub fn exported_inline_functions_in_row_order(
     exported
 }
 
-/// Look up the owning `SourceRoot` and `ExportedInline` metadata row for a
-/// foreign (source or `.bmeta`-mounted) `inline function`.
 pub fn lookup_exported_inline<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionRef<'db>,
@@ -191,24 +175,16 @@ pub fn lookup_exported_inline<'db>(
     }
 }
 
-/// Per-package `inline function` analysis result.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct PackageInlineAnalysis<'db> {
     /// Every valid local `inline` function, callee before caller. Around a
     /// cycle no such order exists; its members still appear, in a
     /// deterministic one.
     pub topo_order: Vec<FunctionLoc<'db>>,
-    /// Local `inline` functions that read a site token directly or transitively
-    /// through another `inline` call.
     pub uses_call_site: FxHashSet<FunctionLoc<'db>>,
-    /// Recursion cycles detected in the intra-package `inline` call graph:
-    /// each entry is the canonical list of functions forming the cycle (without
-    /// repeating the first element at the end).
     pub cycles: Vec<Vec<FunctionLoc<'db>>>,
 }
 
-/// Compute the intra-package `inline` call graph, recursion cycles, topological
-/// order, and `uses_call_site` set for `root`.
 #[salsa::tracked(returns(ref))]
 pub fn package_inline_analysis<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -230,8 +206,7 @@ pub fn package_inline_analysis<'db>(
             BodyOwnerId::Function(function),
             BodyOwnerId::ParameterDefaults(function),
         ] {
-            let owner_body = body(db, owner);
-            let Some(expr_body) = owner_body.expr_body() else {
+            let Some(expr_body) = body(db, owner) else {
                 continue;
             };
             // The arena holds the bodies of nested lambdas too. The file of a
@@ -314,17 +289,12 @@ fn visit_callees_first(
     finished.insert(node);
 }
 
-/// Collect all BEP-105 diagnostics for `file`:
-/// - `E0200` invalid `inline` target
-/// - `E0201` recursive `inline` cycle
-/// - `E0202` bare value capture of call-site-sensitive `inline` function
 pub fn file_inline_diagnostics(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
 ) -> Vec<(TirTypeError, TextRange)> {
     let mut out = Vec::new();
 
-    // 1. Declaration validity (E0200).
     for &function in file_functions(db, file) {
         if let Some(reason) = inline_target_violation(db, function) {
             out.push((
@@ -337,7 +307,6 @@ pub fn file_inline_diagnostics(
         }
     }
 
-    // 2. Recursion cycles anchored in this file (E0201).
     for cycle in &package_inline_analysis(db, file.source_root(db)).cycles {
         if let Some(&anchor) = cycle.first()
             && anchor.file(db) == file
@@ -355,29 +324,8 @@ pub fn file_inline_diagnostics(
         }
     }
 
-    // 3. Bare value capture of call-site-sensitive `inline` functions (E0202).
-    let functions = file_functions(db, file).iter().flat_map(|&function| {
-        [
-            BodyOwnerId::Function(function),
-            BodyOwnerId::ParameterDefaults(function),
-        ]
-    });
-    let lets = file_lets(db, file).iter().copied().map(BodyOwnerId::Let);
-    let classes = file_classes(db, file)
-        .iter()
-        .copied()
-        .map(BodyOwnerId::ClassTags);
-    let enums = file_enums(db, file)
-        .iter()
-        .copied()
-        .map(BodyOwnerId::EnumTags);
-    let tagged = file_tagged_functions(db, file)
-        .iter()
-        .copied()
-        .map(BodyOwnerId::FunctionTags);
-    for owner in (functions.chain(lets).chain(classes).chain(enums)).chain(tagged) {
-        let owner_body = body(db, owner);
-        let Some(expr_body) = owner_body.expr_body() else {
+    for owner in file_inferred_owners(db, file) {
+        let Some(expr_body) = body(db, owner) else {
             continue;
         };
         for reference in function_references(db, infer_body(db, owner), expr_body, false) {
@@ -448,9 +396,6 @@ fn function_references<'db>(
     references
 }
 
-/// Expressions that sit directly in the `callee` position of an `Expr::Call`,
-/// `Expr::OptionalCall`, or custom tagged template `` tag`...` `` (including
-/// the `base` of a called `Expr::GenericApply`).
 fn direct_callees(body: &ExprBody) -> FxHashSet<ExprId> {
     let mut callees = FxHashSet::default();
     for (_, expr) in body.exprs.iter() {

@@ -15,8 +15,6 @@ use crate::{
 /// still one word: `None` lives in the kind's spare values.
 const _: () = assert!(size_of::<Option<AnyNodeId>>() == 8);
 
-/// One pass over the tree: records each node's parent and each token's
-/// owner as it reaches them.
 struct Build {
     current: AnyNodeId,
     parents: Vec<Box<[Option<AnyNodeId>]>>,
@@ -39,7 +37,6 @@ impl Visitor for Build {
     fn missing(&mut self, _field: &'static str, _missing: Missing) {}
 }
 
-/// One node's child nodes, for the pre-order walk.
 struct Children<'c>(&'c mut Vec<AnyNodeId>);
 impl Visitor for Children<'_> {
     fn node(&mut self, _field: &'static str, id: AnyNodeId) {
@@ -50,18 +47,13 @@ impl Visitor for Children<'_> {
     fn missing(&mut self, _field: &'static str, _missing: Missing) {}
 }
 
-/// Parent and owner links over one [`FileTree`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeIndex {
-    /// `parents[kind][index]`: each node's parent; `None` for the root.
     parents: Box<[Box<[Option<AnyNodeId>]>]>,
-    /// Each token's owning node; `None` for trivia and for a token no node
-    /// owns (possible only in a parse with errors).
     token_owner: Box<[Option<AnyNodeId>]>,
 }
 
 impl TreeIndex {
-    /// Index `tree`: O(nodes + tokens), no recursion.
     pub fn build(tree: &FileTree) -> Self {
         let arenas = tree.arenas();
         let mut build = Build {
@@ -83,7 +75,6 @@ impl TreeIndex {
         }
     }
 
-    /// Bytes the index holds on the heap.
     pub fn heap_bytes(&self) -> usize {
         self.parents
             .iter()
@@ -92,8 +83,6 @@ impl TreeIndex {
             + size_of_val::<[Option<AnyNodeId>]>(&self.token_owner)
     }
 
-    /// Whether this index was built from a tree of `tree`'s shape — the guard
-    /// against reading one tree's index against another.
     pub fn is_for(&self, tree: &FileTree) -> bool {
         self.token_owner.len() == tree.tokens().len()
             && NodeKind::ALL.iter().all(|&kind| {
@@ -101,7 +90,6 @@ impl TreeIndex {
             })
     }
 
-    /// The node `id` is a field of; `None` for the root.
     pub fn parent(&self, id: AnyNodeId) -> Option<AnyNodeId> {
         self.parents
             .get(usize::from(id.kind().to_raw()))
@@ -110,13 +98,10 @@ impl TreeIndex {
             .unwrap_or_else(|| unreachable!("`id` is a node of the indexed tree"))
     }
 
-    /// `id`, its parent, and so on up to the root.
     pub fn ancestors(&self, id: AnyNodeId) -> impl Iterator<Item = AnyNodeId> + '_ {
         std::iter::successors(Some(id), move |&node| self.parent(node))
     }
 
-    /// The node owning `token`; `None` for trivia, and for a token no node
-    /// owns in a parse with errors.
     pub fn token_owner(&self, token: TokenIdx) -> Option<AnyNodeId> {
         *self
             .token_owner
@@ -144,8 +129,6 @@ impl TreeIndex {
         }
     }
 
-    /// The nearest ancestor `a` and `b` share (either one, when it is an
-    /// ancestor of the other).
     pub fn common_ancestor(&self, a: AnyNodeId, b: AnyNodeId) -> AnyNodeId {
         let above_a: Vec<AnyNodeId> = self.ancestors(a).collect();
         self.ancestors(b)
@@ -153,7 +136,6 @@ impl TreeIndex {
             .unwrap_or_else(|| unreachable!("every node descends from the one root"))
     }
 
-    /// The first owned token ending after `offset`.
     fn owned_at_or_after(&self, tokens: &Tokens, offset: text_size::TextSize) -> Option<TokenIdx> {
         let mut token = match tokens.token_at_offset(offset) {
             TokenAtOffset::None => return None,
@@ -165,14 +147,12 @@ impl TreeIndex {
         Some(token)
     }
 
-    /// The last owned token starting before `offset`.
     fn owned_at_or_before(&self, tokens: &Tokens, offset: text_size::TextSize) -> Option<TokenIdx> {
         let mut token = match tokens.token_at_offset(offset) {
             TokenAtOffset::None => TokenIdx(u32::try_from(tokens.len()).ok()?.checked_sub(1)?),
             TokenAtOffset::Between { left, .. } => left,
             TokenAtOffset::Single(token) => token,
         };
-        // `Single` at the first token's start: that token lies after `offset`.
         if tokens.range(token).start() >= offset {
             token = tokens.prev_significant(token)?;
         }
@@ -183,7 +163,6 @@ impl TreeIndex {
     }
 }
 
-/// `id` and every node under it, in source (pre-)order.
 pub fn descendants(tree: &FileTree, id: AnyNodeId) -> Descendants<'_> {
     Descendants {
         arenas: tree.arenas(),
@@ -192,11 +171,9 @@ pub fn descendants(tree: &FileTree, id: AnyNodeId) -> Descendants<'_> {
     }
 }
 
-/// See [`descendants`].
 pub struct Descendants<'t> {
     arenas: &'t Arenas,
     stack: Vec<AnyNodeId>,
-    /// Scratch for one node's children, reused across steps.
     children: Vec<AnyNodeId>,
 }
 

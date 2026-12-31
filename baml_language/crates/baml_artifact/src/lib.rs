@@ -21,10 +21,8 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// accepts its own version alone, so there is nothing to migrate and no number
 /// to reuse. Git has the history: `git log -G'FORMAT_VERSION: u32'` on this
 /// file lists each bump with the change that made it.
-pub const FORMAT_VERSION: u32 = 63;
+pub const FORMAT_VERSION: u32 = 64;
 
-/// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
-/// HEAD), or empty when neither was available.
 const BUILD_COMMIT: &str = env!("BAML_ARTIFACT_BUILD_COMMIT");
 
 /// Identity of the build that encodes and accepts artifacts: the Git commit
@@ -77,7 +75,6 @@ pub enum ArtifactKind {
     PackageInterface = 1,
     PackedProgram = 2,
     // reserved: 3 was `ProgramDescriptor`, which no artifact header carried.
-    /// A package's compiled MIR module (`.bcu`, `baml_bcu::BcuModule`).
     BcuModule = 4,
 }
 
@@ -153,12 +150,10 @@ pub enum Error {
     Decode { kind: ArtifactKind, message: String },
 }
 
-/// Serialize `value` and wrap it in a versioned artifact envelope.
 pub fn encode<T: BorshSerialize>(kind: ArtifactKind, value: &T) -> Result<Vec<u8>, Error> {
     encode_with_digest(kind, value).map(|(artifact, _)| artifact)
 }
 
-/// Encode an artifact and return its content digest, including authenticated metadata.
 pub fn encode_with_digest<T: BorshSerialize>(
     kind: ArtifactKind,
     value: &T,
@@ -170,7 +165,6 @@ pub fn encode_with_digest<T: BorshSerialize>(
     encode_payload_with_metadata(FORMAT_VERSION, BUILD_FINGERPRINT, kind, &payload)
 }
 
-/// Encode a value with an explicit artifact format for cross-crate skew tests.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn encode_with_format_for_test<T: BorshSerialize>(
@@ -250,12 +244,10 @@ fn authenticated_hash(
     Ok(hasher.finalize().into())
 }
 
-/// Validate and deserialize an artifact payload.
 pub fn decode<T: BorshDeserialize>(kind: ArtifactKind, bytes: &[u8]) -> Result<T, Error> {
     decode_with_digest(kind, bytes).map(|(value, _)| value)
 }
 
-/// Decode an artifact and return its validated content digest, including authenticated metadata.
 pub fn decode_with_digest<T: BorshDeserialize>(
     kind: ArtifactKind,
     bytes: &[u8],
@@ -278,7 +270,6 @@ pub fn payload_digest(kind: ArtifactKind, bytes: &[u8]) -> Result<[u8; 32], Erro
     Ok(Sha256::digest(payload).into())
 }
 
-/// Validate an artifact and borrow its raw payload.
 pub fn decode_payload(kind: ArtifactKind, bytes: &[u8]) -> Result<&[u8], Error> {
     decode_payload_with_digest(kind, bytes).map(|(payload, _)| payload)
 }
@@ -468,8 +459,6 @@ mod tests {
     #[test]
     fn rejects_kind_metadata_corruption() {
         let mut artifact = encode(ArtifactKind::Program, &7_u32).unwrap();
-        // The Borsh header starts with the fingerprint String, followed by the
-        // one-byte ArtifactKind discriminant.
         let kind_offset = PREFIX_LEN + size_of::<u32>() + BUILD_FINGERPRINT.len();
         artifact[kind_offset] = borsh::to_vec(&ArtifactKind::PackageInterface).unwrap()[0];
 

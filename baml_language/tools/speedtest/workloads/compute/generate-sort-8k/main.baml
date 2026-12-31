@@ -1,6 +1,3 @@
-// Generate and sort (from the native-bench generate_sort case): 8,192 numbers
-// from a multiplicative generator, sorted with the library sort and
-// serialized to JSON.
 function main() -> int {
   let a: int[] = [];
   let value = 42;

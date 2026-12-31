@@ -1,15 +1,8 @@
-//! Gate 1 exhaustive `loom` concurrency model checks for `bex2_netpoll`
-//! (`RUSTFLAGS="--cfg baml_loom" cargo test -p bex2_netpoll`).
-//!
-//! Proves formal race-, ABA-, leak-, and lost-wakeup-freedom for:
 //! 1. `PollDescriptor::poll_waker_ready` vs `notify` (zero lost wakeups).
 //! 2. `PollDescriptor::poll_waker_ready` + `clear_waker` vs `notify` (exactly-once claim, `active_waiters == 0`,
 //!    zero UAF, zero double-free, zero leaked `Waker`s).
 //! 3. `PollDescriptor::poll_waker_ready` vs concurrent `mark_closed` + `drain_on_close`
-//!    (proves a waiter can NEVER remain parked on a closed `PollDescriptor`).
 //! 4. Single-word packed `PollDescriptor::lifecycle` `[fd_generation: 39 | CLOSED: 1 | refs: 24]`
-//!    `try_acquire_ref(seq)` / `release_ref_raw` vs `mark_closed(seq)` (proves `libc::close(fd)` fires
-//!    exactly once, NEVER while a syscall is in flight, and stale `fd_generation` is rejected).
 //! 5. Full-duplex independence of `read` and `write` directions.
 //! 6. Multi-waiter fanout (`NB-51`): 2 concurrent waiters on the same direction are BOTH woken!
 
@@ -230,7 +223,6 @@ fn loom_lifecycle_in_flight_refcount_defers_close_until_zero() {
             1,
             "final close must execute exactly once"
         );
-        // Stale close and stale `try_acquire_ref` MUST both fail!
         assert_eq!(desc.mark_closed(seq), CloseOutcome::StaleOrAlreadyClosed);
         assert!(!desc.try_acquire_ref(seq));
     });

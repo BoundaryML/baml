@@ -225,9 +225,6 @@ jobs:
             --version "$VERSION" \
             --run-packed cross-packed
 
-  # Cross-compiling from Linux x86_64 to Linux x86_64 & aarch64 musl:
-  # runs the x86_64 static musl binaries immediately on this host and uploads
-  # the aarch64 musl binaries to execute on `ubuntu-24.04-arm`.
   cross-pack-linux-x64:
     name: Cross-pack --native (x86_64-linux-gnu -> linux-musl x86_64 & aarch64)
     runs-on: ubuntu-latest

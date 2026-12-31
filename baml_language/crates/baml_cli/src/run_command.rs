@@ -63,7 +63,6 @@ impl From<OutputFormat> for crate::output::OutputFormat {
     }
 }
 
-/// Metadata for one runnable function shown by `baml run --list`.
 #[derive(Clone, Debug)]
 struct ListedFunction {
     qualified_name: String,
@@ -154,36 +153,12 @@ fn listed_functions(linked: &baml_mir_linker::LinkedMirProgram) -> Vec<ListedFun
     out
 }
 
-// ============================================================================
-// Script expansion types
-// ============================================================================
-
-/// Parsed script body from `[scripts]` in `baml.toml`.
 #[derive(Debug, Clone)]
 struct ScriptExpansion {
-    /// --function value, if present in the script body.
     function: Option<String>,
-    /// Arguments after `--` in the script body.
     extra_args: Vec<String>,
 }
 
-/// Parse a script body (as pre-split tokens) into its components.
-///
-/// Tokens are `baml run` arguments without the `baml run` prefix.
-/// They come from the `[scripts]` section of `baml.toml`, which supports two
-/// forms (following the same convention as Cargo's `[alias]`):
-///
-/// **String form** — tokenized via `split_whitespace` (no shell-style quoting):
-/// ```toml
-/// [scripts]
-/// Backfill = "--function scripts.Backfill -- --verbose=true"
-/// ```
-///
-/// **Array form** — each element is one argument, so values with spaces work:
-/// ```toml
-/// [scripts]
-/// Backfill = ["--function", "scripts.Backfill", "--", "--name", "Ada Lovelace"]
-/// ```
 fn parse_script_body(tokens: &[String]) -> Result<ScriptExpansion> {
     let mut function = None;
     let mut extra_args = Vec::new();
@@ -192,10 +167,6 @@ fn parse_script_body(tokens: &[String]) -> Result<ScriptExpansion> {
 
     while i < tokens.len() {
         let token = tokens[i].as_str();
-        // BEP-027 §"Scripts in `baml.toml`": only the *first* `--` is the
-        // separator; subsequent literal `--` tokens pass through as
-        // ordinary post-`--` content so a script can legitimately pass a
-        // `--` token to the target if it wants.
         if token == "--" && !after_separator {
             after_separator = true;
             i += 1;
@@ -243,11 +214,6 @@ fn parse_script_body(tokens: &[String]) -> Result<ScriptExpansion> {
     })
 }
 
-// ============================================================================
-// CLI Args
-// ============================================================================
-
-/// The function `run` and `pack` use when no target is named.
 pub(crate) const ENTRY_POINT: &str = "main";
 
 /// Run a BAML function, script, or expression.
@@ -383,11 +349,6 @@ pub struct RunArgs {
     pub target_args: Vec<String>,
 }
 
-// ============================================================================
-// Main entry point
-// ============================================================================
-
-/// A standalone source loaded into its own workspace database.
 pub(crate) struct StandaloneSource {
     pub(crate) db: ProjectDatabase,
     pub(crate) package: SourceRoot,
@@ -398,15 +359,12 @@ pub(crate) struct StandaloneSource {
 }
 
 impl RunArgs {
-    /// Emit the "your code is unformatted" advisory. This is the one
-    /// user-facing warning `baml run` keeps on successful execution.
     fn emit_format_hint_if_needed(reporter: &Reporter, needs_format_hint: bool) {
         if needs_format_hint {
             reporter.warning(FORMAT_HINT);
         }
     }
 
-    /// Point `--project-dir` at the package `-p`, or the folder, stands for.
     fn choose_package(&mut self) -> Result<()> {
         let name = self.package.package.as_deref();
         if self.file.is_some() {
@@ -415,7 +373,6 @@ impl RunArgs {
             }
             return Ok(());
         }
-        // An expression that needs no package runs anywhere.
         if name.is_some() || self.expression.is_none() {
             self.project_dir = one_project_dir(self.project_dir.as_deref(), name, "baml run")?;
         }
@@ -423,8 +380,6 @@ impl RunArgs {
     }
 }
 
-/// `run` owns stdout: the program's own output passes through untouched, and
-/// the returned value follows it in the selected format.
 impl RawCommand for RunArgs {
     fn run(&self, cx: &CommandContext) -> Result<crate::ExitCode> {
         let mut args = self.clone();
@@ -442,8 +397,6 @@ impl RawCommand for RunArgs {
 
 impl RunArgs {
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        // Dispatch modes are mutually exclusive. Positional target /
-        // `-f` (one or many) / `-e` all replace each other.
         let dispatch_modes: &[(&str, bool)] = &[
             ("`<target>`", self.target.is_some()),
             ("`-f`", !self.functions.is_empty()),
@@ -460,9 +413,6 @@ impl RunArgs {
             );
         }
 
-        // `--file` is the standalone-source alternative to `--project-dir`. Both
-        // pointing at sources would be ambiguous (which one wins?), so
-        // reject an explicit combination up front.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
         self.native_flags.validate(true)?;
@@ -511,9 +461,6 @@ impl RunArgs {
             return Ok(crate::ExitCode::Success);
         }
 
-        // Helpful redirect when the user typed a path as the positional
-        // (e.g. `baml run baml_src/main.baml`). Positional `<TARGET>` is
-        // always a function name; for a `.baml` source use `--file`.
         if let Some(target) = &self.target
             && looks_like_path(target)
         {
@@ -531,10 +478,6 @@ impl RunArgs {
 
         self.run_native(reporter)
     }
-
-    // ========================================================================
-    // Recipe execution (`baml run --recipe cloudflare-workers`)
-    // ========================================================================
 
     fn run_recipe(
         &self,
@@ -688,10 +631,6 @@ impl RunArgs {
             }
         }
     }
-
-    // ========================================================================
-    // Native AOT execution (`baml run --native`)
-    // ========================================================================
 
     fn run_native(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
         let is_default = self.target.is_none() && self.functions.is_empty();
@@ -931,7 +870,6 @@ impl RunArgs {
             let st = cmd.status().with_context(|| {
                 format!("failed to execute native binary {}", exe.path.display())
             })?;
-            // Drop temporary directory before returning or exiting.
             drop(exe);
             st
         };
@@ -946,13 +884,6 @@ impl RunArgs {
         }
     }
 
-    /// Build the argv vector exposed to BAML via `baml.sys.argv()`.
-    ///
-    /// Per BEP-027 §"`baml.argv`":
-    ///   [0] = path to the `baml` executable
-    ///   [1] = entry path (`target`, `expr_body`, or `""` placeholder patched
-    ///         after subcommand parsing)
-    ///   [2+] = user tokens after `--`, verbatim
     fn build_argv(&self, entry: &str) -> Vec<String> {
         let executable = std::env::current_exe()
             .ok()
@@ -962,10 +893,6 @@ impl RunArgs {
         argv.extend(self.target_args.iter().cloned());
         argv
     }
-
-    // ========================================================================
-    // `[scripts]` parsing
-    // ========================================================================
 
     /// Parse `[scripts]` from raw `baml.toml` content.
     ///
@@ -991,7 +918,6 @@ impl RunArgs {
             .collect()
     }
 
-    /// The project root: the directory the package's root was added at.
     fn project_root(db: &ProjectDatabase, package: SourceRoot) -> PathBuf {
         db.root_directory(package).to_path_buf()
     }
@@ -1002,14 +928,6 @@ impl RunArgs {
         (toml_path, content)
     }
 
-    // ========================================================================
-    // --list
-    // ========================================================================
-
-    /// Just/npm-style flat list of runnable targets, grouped by kind
-    /// (scripts → namespaces → functions) under bold-purple section
-    /// headers. Auto-derived `to_json` / `from_json` and other compiler-synthesized helpers are hidden
-    /// by default — `--include-generated` shows them.
     fn write_list(
         out: &mut dyn Write,
         style: &Style,
@@ -1024,10 +942,6 @@ impl RunArgs {
 
         let header = |out: &mut dyn Write, s: &str| writeln!(out, "{}", style.accent(s));
 
-        // Visible by default: user-authored entries only. Pass
-        // `--include-generated` to expose compiler-synthesized helpers
-        // (autoderive `to_json` / `from_json` per class, internal
-        // `$init` etc).
         let visible: Vec<&ListedFunction> = if include_generated {
             functions.iter().collect()
         } else {
@@ -1037,10 +951,6 @@ impl RunArgs {
                 .collect()
         };
 
-        // BEP-027 §"Auto-CLI conventions" / `--list`: a namespace
-        // shows up here only when it has a `main`, since `baml run
-        // <ns>` runs `<ns>.main`. Plain namespaces with no `main`
-        // aren't directly runnable so we leave them out.
         let mut namespace_mains: Vec<&str> = visible
             .iter()
             .filter_map(|f| {
@@ -1104,8 +1014,6 @@ impl RunArgs {
             writeln!(out)?;
         }
 
-        // When the default filter hid everything, surface that fact
-        // rather than leaving the user staring at an empty section.
         if !include_generated && visible.is_empty() && !functions.is_empty() {
             writeln!(
                 out,
@@ -1119,13 +1027,6 @@ impl RunArgs {
         Ok(())
     }
 
-    /// The JSON shape of `--list`, split out so the
-    /// JSON shape (including the empty-targets case, per BEP-027 §`--list`)
-    /// can be unit-tested without capturing stdout. Always returns the
-    /// same three keys (`scripts`, `namespaces`, `functions`); when
-    /// every input is empty the arrays are empty — scripted callers must
-    /// still get a parseable document, never the human-readable "No
-    /// runnable targets found." text.
     fn build_list_json_value(
         functions: &[ListedFunction],
         scripts: &HashMap<String, Vec<String>>,
@@ -1169,9 +1070,6 @@ impl RunArgs {
                 .collect()
         };
 
-        // BEP-027 §"Auto-CLI conventions" / `--list` enumerates
-        // "namespace mains" — namespaces that have a `main` function and
-        // are therefore valid `baml run <name>` positional targets.
         let namespace_mains_items: Vec<serde_json::Value> = {
             let mut namespace_mains: Vec<String> = functions
                 .iter()
@@ -1201,8 +1099,6 @@ impl RunArgs {
         })
     }
 
-    /// Guidance for a `baml run` that found nothing to run. The command
-    /// failed, so stdout stays empty.
     fn print_run_help_to_stderr() {
         let mut command = crate::commands::RuntimeCli::command();
         command.build();
@@ -1214,10 +1110,6 @@ impl RunArgs {
     }
 }
 
-// ============================================================================
-// Reserved verbs & namespace helpers
-// ============================================================================
-
 pub(crate) const FORMAT_HINT: &str = "code is unformatted; run `baml fmt`";
 
 pub(crate) fn source_needs_format_hint(source: &str) -> bool {
@@ -1228,10 +1120,6 @@ pub(crate) fn source_needs_format_hint(source: &str) -> bool {
     }
 }
 
-/// Extract the set of namespace prefixes from the engine's function list.
-///
-/// A function named `foo.Bar` contributes namespace `foo`; `main` (no dot)
-/// contributes nothing.
 fn collect_namespaces(functions: &[ListedFunction]) -> HashSet<String> {
     functions
         .iter()
@@ -1243,20 +1131,10 @@ fn collect_namespaces(functions: &[ListedFunction]) -> HashSet<String> {
         .collect()
 }
 
-// ============================================================================
-// Script flag extraction (only path that still lives in run_command after
-// the rest of the auto-CLI / JSON coercion logic moved into `baml_exec`).
-// ============================================================================
-
-/// Heuristic: does the positional `<TARGET>` look like a filesystem
-/// path rather than a function name? See pack_command's twin helper —
-/// kept duplicated rather than hoisted so each command owns its own
-/// "redirect to --file" hint message.
 fn looks_like_path(target: &str) -> bool {
     target.contains('/') || target.contains('\\') || target.ends_with(".baml")
 }
 
-/// Load one standalone source into a fresh workspace database.
 pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSource> {
     let canonical = resolve_standalone_file(file_path)?;
 
@@ -1264,7 +1142,6 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSourc
         .with_context(|| format!("failed to read {}", canonical.display()))?;
     let needs_format_hint = source_needs_format_hint(&content);
 
-    // Project root is the file's parent so relative imports resolve.
     let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
 
     let (mut db, package) = workspace_db(parent);
@@ -1280,21 +1157,12 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSourc
     })
 }
 
-/// The database a `-e` expression compiles in, and the project root found
-/// for it, if any.
 pub(crate) struct ExpressionDb {
     pub(crate) db: ProjectDatabase,
     pub(crate) package: SourceRoot,
     pub(crate) discovered_root: Option<PathBuf>,
 }
 
-/// Loads `expr_body` as [`expression_source`] wraps it. An explicit `file` is
-/// compiled with the expression as its standalone context. Otherwise the
-/// expression is first compiled with only the standard library in scope, so
-/// unrelated project errors cannot block an independent probe; if that fails
-/// and a project is found, it is compiled in that project so it can refer to
-/// the project's declarations. A database whose expression does not compile is
-/// returned as it is, for the caller's check to report.
 pub(crate) fn expression_db(
     file: Option<&Path>,
     project_dir: Option<&Path>,
@@ -1336,8 +1204,6 @@ pub(crate) fn expression_db(
         &expression_path,
         expr_body,
     )?;
-    // The isolated compile's verdict decides whether the expression needs
-    // the surrounding project.
     let isolated = CheckedWorld::check(
         &ProjectDiagnostics::collect(&expression_db),
         expression_workspace,
@@ -1350,9 +1216,6 @@ pub(crate) fn expression_db(
             discovered_root,
         });
     }
-    // The expression may refer to project declarations. Preserve that
-    // existing behavior by retrying with the surrounding project only when
-    // the isolated compile proves it necessary.
     let mut project = ProjectSession::open_lenient(project_dir, None, "baml run")?;
     let files: Vec<PathBuf> = project
         .resolved
@@ -1372,7 +1235,6 @@ pub(crate) fn expression_db(
     })
 }
 
-/// Load expression source from -e argument: inline string, @file, or - for stdin.
 pub(crate) fn load_expression_source(source: &str) -> Result<String> {
     if source == "-" {
         std::io::read_to_string(std::io::stdin()).context("failed to read expression from stdin")
@@ -1384,8 +1246,6 @@ pub(crate) fn load_expression_source(source: &str) -> Result<String> {
     }
 }
 
-/// Choose a synthetic expression path that cannot replace a loaded source.
-/// The function a `-e` expression is compiled into.
 const EXPRESSION_ENTRY: &str = "baml_run_expr_main__";
 
 /// Writes the synthetic source for a `-e` expression to `path` and returns
@@ -1444,11 +1304,6 @@ fn synthetic_expression_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
     }
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
-
-/// `baml run --list`: scripts, runnable namespaces and functions.
 struct TargetList {
     functions: Vec<ListedFunction>,
     scripts: HashMap<String, Vec<String>>,
@@ -1555,11 +1410,6 @@ fn extract_wasm_output_format(
     Ok((output_override, forwarded))
 }
 
-/// Prepares CLI arguments for `baml run --wasm`:
-/// - For parameterless targets, bypasses typed CLI argument parsing (leaving raw
-///   tokens in `guest_argv` for `baml.sys.argv()`).
-/// - For typed targets, extracts target-level `--output-format` overrides and
-///   forwards the remaining parameter flags to the guest.
 fn prepare_cli_args(
     linked: &baml_mir_linker::LinkedMirProgram,
     pack_mode: &baml_cranelift::PackMode,
@@ -1649,14 +1499,9 @@ mod tests {
 
     #[test]
     fn format_hint_text_matches_ticket() {
-        // Pinned because the wording is user-facing copy: any change
-        // here is a deliberate UX call, not a casual refactor.
         assert_eq!(FORMAT_HINT, "code is unformatted; run `baml fmt`");
     }
 
-    // Tests that touch the filesystem build paths under $TMPDIR. Appending
-    // pid + a monotonic counter prevents collisions between parallel `cargo
-    // test` runs and stale files left behind by a crashed prior run.
     fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1664,7 +1509,6 @@ mod tests {
         std::env::temp_dir().join(format!("{prefix}_{}_{n}", std::process::id()))
     }
 
-    /// Helper: split a string the same way load_scripts does for string-form entries.
     fn tokens(s: &str) -> Vec<String> {
         s.split_whitespace().map(|t| t.to_string()).collect()
     }
@@ -1695,7 +1539,6 @@ mod tests {
 
     #[test]
     fn test_parse_script_array_form_with_spaces() {
-        // Array form: each element is one token, so values with spaces are preserved.
         let arr = vec![
             "--function".to_string(),
             "scripts.Greet".to_string(),
@@ -1708,8 +1551,6 @@ mod tests {
         assert_eq!(expansion.extra_args, vec!["--name", "Ada Lovelace"]);
     }
 
-    /// BEP-027 §"Scripts in `baml.toml`": the toml loader type-checks
-    /// script bodies. Unknown run-verb flags before `--` are rejected.
     #[test]
     fn test_parse_script_rejects_unknown_pre_separator_flag() {
         let err = parse_script_body(&tokens("--json-args @x.json")).unwrap_err();
@@ -1718,24 +1559,18 @@ mod tests {
         assert!(msg.contains("Only `--function"), "got: {msg}");
     }
 
-    /// Bare tokens before `--` are also rejected (script body grammar is
-    /// `[--function <name>] [-- <target-args>]`).
     #[test]
     fn test_parse_script_rejects_bare_pre_separator_token() {
         let err = parse_script_body(&tokens("random_word")).unwrap_err();
         assert!(format!("{err}").contains("unexpected token"));
     }
 
-    /// Only the *first* `--` is the separator; subsequent literal `--`
-    /// tokens in post-separator content pass through unchanged.
     #[test]
     fn test_parse_script_multiple_dash_dash_first_wins() {
         let expansion = parse_script_body(&tokens("--function F -- --x 1 -- --y 2")).unwrap();
         assert_eq!(expansion.function.as_deref(), Some("F"));
         assert_eq!(expansion.extra_args, vec!["--x", "1", "--", "--y", "2"]);
     }
-
-    // ── load_expression_source ─────────────────────────────────────
 
     #[test]
     fn test_load_expression_inline() {
@@ -1762,8 +1597,6 @@ mod tests {
         let result = load_expression_source("@/definitely/does/not/exist/expr.baml");
         assert!(result.is_err(), "missing @file must error");
     }
-
-    // ── Regression tests for recently-fixed BEP-027 behaviors ──────────
 
     #[test]
     fn test_run_help_presents_public_baml_command() {
@@ -1809,10 +1642,6 @@ mod tests {
         assert!(!help.contains("not compatible with `--file`"), "{help}");
     }
 
-    // ── Default-valued `RunArgs` fixture for behavior tests ───────────
-
-    /// Build a `RunArgs` with default everything; tests flip individual
-    /// fields. Keeps test bodies focused on the field under test.
     fn run_args() -> RunArgs {
         RunArgs {
             compiler: crate::commands::CompilerArgs::default(),
@@ -1833,9 +1662,6 @@ mod tests {
         }
     }
 
-    // ── Dispatch-mode mutex ───────────────────────────────────────────
-
-    /// `-f` and a positional target are mutually exclusive dispatch modes.
     #[test]
     fn test_run_rejects_target_plus_function() {
         let mut args = run_args();
@@ -1850,7 +1676,6 @@ mod tests {
         );
     }
 
-    /// `-e` and a positional target are mutually exclusive.
     #[test]
     fn test_run_rejects_target_plus_expression() {
         let mut args = run_args();
@@ -1865,7 +1690,6 @@ mod tests {
         );
     }
 
-    /// `-e` and `-f` are mutually exclusive.
     #[test]
     fn test_run_rejects_function_plus_expression() {
         let mut args = run_args();
@@ -1877,7 +1701,6 @@ mod tests {
         assert!(msg.contains("`-f`") && msg.contains("`-e`"), "got: {msg}");
     }
 
-    /// All three dispatch modes together → mutex error names all three.
     #[test]
     fn test_run_rejects_three_dispatch_modes() {
         let mut args = run_args();
@@ -1891,8 +1714,6 @@ mod tests {
         assert!(msg.contains("`-e`"));
     }
 
-    /// `-e` + `--list` is rejected — `--list` enumerates project
-    /// targets; expression mode has none.
     #[test]
     fn test_run_rejects_expression_plus_list() {
         let mut args = run_args();
@@ -1904,7 +1725,6 @@ mod tests {
         assert!(msg.contains("--list"), "got: {msg}");
     }
 
-    /// `--file` and `--project-dir` are mutually exclusive (both name a source).
     #[test]
     fn test_run_rejects_file_plus_explicit_from() {
         let mut args = run_args();
@@ -1917,7 +1737,6 @@ mod tests {
         assert!(msg.contains("--file"), "got: {msg}");
     }
 
-    /// `--file` with omitted `--project-dir` is fine.
     #[test]
     fn test_run_allows_file_with_omitted_from() {
         let mut args = run_args();
@@ -1926,11 +1745,6 @@ mod tests {
         validate_file_project_flags(args.file.as_deref(), args.project_dir.as_deref()).unwrap();
     }
 
-    // ── Clap derive parse tests ──────────────────────────────────────
-
-    /// `-f` is repeatable through the clap derive. Regression test for
-    /// the derive macro silently collapsing repeated short flags into
-    /// `Option<String>` instead of `Vec<String>`.
     #[test]
     fn test_run_dash_f_is_repeatable() {
         use clap::{CommandFactory, FromArgMatches, Parser};
@@ -1949,7 +1763,6 @@ mod tests {
         assert!(parsed.args.target.is_none());
     }
 
-    /// `--file` binds to the PathBuf field.
     #[test]
     fn test_run_file_flag_parses() {
         use clap::Parser;
@@ -1963,8 +1776,6 @@ mod tests {
         assert_eq!(parsed.args.file.as_deref(), Some(Path::new("x.baml")));
     }
 
-    /// Tokens after `--` land in `target_args` verbatim, not consumed by
-    /// any earlier flag.
     #[test]
     fn test_run_post_dash_dash_tokens_are_verbatim() {
         use clap::Parser;
@@ -1992,9 +1803,6 @@ mod tests {
         );
     }
 
-    /// The verb-level `--json-args` flag was removed. A user that types
-    /// it pre-`--` should hit clap's unknown-flag path, not silently
-    /// land it somewhere.
     #[test]
     fn test_run_rejects_verb_level_json_args() {
         use clap::{CommandFactory, Parser};
@@ -2015,14 +1823,6 @@ mod tests {
         );
     }
 
-    // ── `--list` empty-targets JSON shape (BEP-027 §`--list`) ──────────
-
-    /// Scripted consumers expect `--output-format json --list` to always
-    /// emit a parseable document. The pre-fix code short-circuited to
-    /// `println!("No runnable targets found.")` in the empty case
-    /// regardless of `--output-format`, breaking JSON readers. The
-    /// empty-targets path now still builds a JSON value with empty
-    /// arrays for `scripts`, `namespaces`, and `functions`.
     #[test]
     fn list_empty_json_shape_has_all_keys_with_empty_arrays() {
         let scripts: HashMap<String, Vec<String>> = HashMap::new();
@@ -2042,8 +1842,6 @@ mod tests {
         assert!(obj["namespaces"].as_array().unwrap().is_empty());
         assert!(obj["functions"].as_array().unwrap().is_empty());
 
-        // Round-trips through serde_json — the same property scripted
-        // consumers rely on.
         let s = serde_json::to_string(&value).unwrap();
         let _: serde_json::Value = serde_json::from_str(&s).expect("must parse");
     }
@@ -2074,11 +1872,6 @@ mod tests {
         assert_eq!(complete["functions"].as_array().unwrap().len(), 2);
     }
 
-    // ── `parse_scripts` warning behavior ───────────────────────────────
-
-    /// A malformed `baml.toml` should leave the scripts map empty (so
-    /// `baml run` can still execute a target) but warn so the user knows
-    /// their `[scripts]` table isn't being read.
     #[test]
     fn test_parse_scripts_malformed_toml_returns_empty() {
         let result = RunArgs::parse_scripts("[scripts\nbroken");
@@ -2088,8 +1881,6 @@ mod tests {
         );
     }
 
-    /// An empty `baml.toml` (no file) is the normal case — no warning,
-    /// empty scripts.
     #[test]
     fn test_parse_scripts_empty_input_no_warn_empty_result() {
         assert!(RunArgs::parse_scripts("").is_empty());

@@ -1136,3 +1136,61 @@ test "union_member_per_arm_generic_method_value_and_alias" {
     let get = y.get;
     assert.equal(get(), 7)
 }
+
+interface XpBin<K> {
+    function get(self, key: K) -> int throws never;
+}
+
+interface XpStore {
+    type Key;
+    type Item extends XpBin<Self.Key>;
+    function item(self) -> Self.Item throws never;
+    function key(self) -> Self.Key throws never;
+}
+
+class XpNamed {
+    values: map<string, int>,
+
+    implements XpBin<string> {
+        function get(self, key: string) -> int throws never {
+            self.values[key] ?? 0
+        }
+    }
+
+    implements XpStore {
+        type Key = string;
+        type Item = XpNamed;
+        function item(self) -> XpNamed throws never {
+            self
+        }
+        function key(self) -> string throws never {
+            "a"
+        }
+    }
+}
+
+function xp_get<K, B extends XpBin<K>>(bin: B, key: K) -> int throws never {
+    bin.get(key)
+}
+
+class XpPicked<K, B extends XpBin<K>> {
+    bin: B,
+    key: K,
+}
+
+function xp_picked<S extends XpStore>(store: S) -> XpPicked<S.Key, S.Item> throws never {
+    XpPicked {
+        bin: store.item(),
+        key: store.key(),
+    }
+}
+
+function xp_first<S extends XpStore>(store: S) -> int throws never {
+    xp_get(store.item(), store.key())
+}
+
+test "an associated type's bound names another associated type of its owner" {
+    let store = XpNamed { values: { "a": 7 } };
+    assert.equal(xp_first(store), 7);
+    assert.equal(xp_picked(store).bin.get("a"), 7)
+}

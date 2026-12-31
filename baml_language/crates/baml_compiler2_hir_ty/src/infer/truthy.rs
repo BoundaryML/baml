@@ -21,7 +21,7 @@ use super::{
     InferenceContext, PendingDiag, WorkingResult,
     flow::{CondFacts, TestPosition},
 };
-use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
+use crate::diagnostics::{TirDiagnostic, TirTypeError};
 
 /// The truthiness that every value of `ty`, a member of a resolved union, has,
 /// if there is one.
@@ -78,8 +78,6 @@ impl<'db> InferenceContext<'db> {
         accepts_no_args: bool,
     ) -> TirDiagnostic<'db> {
         let name = body.display_expr(expr);
-        // Only propose an exact replacement for expressions we can render as
-        // a callee, and functions that need no arguments.
         let suggestion = (accepts_no_args
             && matches!(
                 body.exprs[expr],
@@ -91,12 +89,10 @@ impl<'db> InferenceContext<'db> {
                     | Expr::Call { .. }
             ))
         .then(|| format!("{name}()"));
-        TirDiagnostic {
-            error: TirTypeError::UncalledFunctionInCondition { name, suggestion },
-            severity: DiagnosticSeverity::Warning,
-            primary: DiagnosticLocation::Expr(expr),
-            related: Vec::new(),
-        }
+        TirDiagnostic::warning(
+            expr,
+            TirTypeError::UncalledFunctionInCondition { name, suggestion },
+        )
     }
 
     /// Types a branch condition (`if`, `while`, a match guard) and returns

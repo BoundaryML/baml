@@ -43,17 +43,9 @@
 
 use super::support::tir_of;
 
-/// Stable prefix of the subset-rejection diagnostic. The full message is
-/// "rest pattern `..` can only carry a binding; write `..let name` or
-/// `..let name: T[]`".
 const REST_BINDING_ONLY: &str = "rest pattern `..` can only carry a binding";
 
-/// The old blanket-gate message. Must not appear anywhere once ungated.
 const OLD_GATE: &str = "rest pattern `..` cannot carry a sub-pattern";
-
-// ============================================================================
-// Positive: binding shapes that must compile clean
-// ============================================================================
 
 #[test]
 fn rest_binding_types_slice_as_element_list() {
@@ -97,7 +89,7 @@ function f(xs: (int | string)[]) -> int {
     );
 
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "narrowing the rest slice is statically dead; must be diagnosed, got:\n{output}"
     );
 }
@@ -117,14 +109,10 @@ function f<T>(xs: T[]) -> int {
 "#,
     );
     assert!(
-        output.contains("expected T[], got int[]"),
+        output.contains("expected `T[]`, found `int[]`"),
         "an ascription that only some `T[]` satisfy must be rejected, got:\n{output}"
     );
 }
-
-// ============================================================================
-// Or-patterns: rest bindings participate in the same-names rule
-// ============================================================================
 
 /// The same-names rule for or-patterns is a HIR diagnostic, so this test
 /// goes through `collect_diagnostics` rather than the TIR renderer.
@@ -152,10 +140,6 @@ function main() -> int { 0 }
     );
 }
 
-// ============================================================================
-// Refutability and exhaustiveness
-// ============================================================================
-
 #[test]
 fn rest_binding_with_prefix_is_refutable_in_let() {
     let output = tir_of(
@@ -172,10 +156,6 @@ function f(xs: int[]) -> int {
         "prefix requires length >= 1, so the let is refutable, got:\n{output}"
     );
 }
-
-// ============================================================================
-// Rejected shapes: targeted diagnostic, no cascades
-// ============================================================================
 
 #[test]
 fn rest_bare_type_pattern_is_rejected() {
@@ -195,7 +175,7 @@ function f(xs: int[]) -> int {
         "`..int` reads element-wise but would type-check against the slice; reject it, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "the shape rejection must preempt the slice-type mismatch cascade, got:\n{output}"
     );
 }
@@ -311,7 +291,7 @@ function f() -> int {
     );
 
     assert!(
-        output.contains("type mismatch: expected int[], got int"),
+        output.contains("expected `int[]`, found `int`"),
         "the rest slice is int[]; ascribing int is a plain mismatch, got:\n{output}"
     );
     assert!(
@@ -319,10 +299,6 @@ function f() -> int {
         "binding-shaped rests pass the shape check even when the ascription is wrong, got:\n{output}"
     );
 }
-
-// ============================================================================
-// Nested-rest torture: exactly one diagnostic, no crashes, no cascades
-// ============================================================================
 
 #[test]
 fn nested_bare_rest_is_rejected_once() {

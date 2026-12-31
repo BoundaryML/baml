@@ -17,10 +17,9 @@ use baml_compiler2_ast::{
 };
 use baml_compiler2_hir::{
     body::{self, BodyOwnerId},
-    file_package::file_package,
     item_data::{class_data, class_tags, enum_data, enum_tags, function_tags},
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc},
-    package::{lang_roots, path_head},
+    package::lang_roots,
 };
 use baml_type::{
     DeclName, FunctionParamTy, LoweringTy, Ty,
@@ -40,7 +39,6 @@ use crate::{
     package_interface::ExportedType,
 };
 
-/// Which declaration slot a tag is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagPosition {
     Class,
@@ -59,7 +57,6 @@ impl TagPosition {
         Self::Function,
     ];
 
-    /// Interface name inside the `reflect` package for this position.
     pub const fn interface_short_name(self) -> &'static str {
         match self {
             Self::Class => "ClassTag",
@@ -70,7 +67,6 @@ impl TagPosition {
         }
     }
 
-    /// Qualified display name (`reflect.ClassTag`, ...).
     pub const fn interface_display_name(self) -> &'static str {
         match self {
             Self::Class => "reflect.ClassTag",
@@ -82,23 +78,18 @@ impl TagPosition {
     }
 }
 
-/// One validated typed tag attachment ready for inference, MIR thunk synthesis,
-/// and compile-time consumers (`baml_sdkgen`, `json_attrs`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTag<'db> {
     /// Owning tag arena (`BodyOwnerId::ClassTags`, `BodyOwnerId::EnumTags`, or
     /// `BodyOwnerId::FunctionTags`).
     pub owner: BodyOwnerId<'db>,
-    /// Concrete tag class (`DeclName`, e.g. `baml.json.Rename` or `proto.Field`).
     pub tag_class: DeclName,
-    /// The `build_tag` method from `tag_class`'s `implements reflect.<Pos>Tag` block.
     pub build_tag: FunctionRef<'db>,
     /// One entry per parameter of `build_tag`, in parameter declaration order:
     /// `Some(expr_id)` when explicitly passed at the tag site (pointing into
     /// `owner`'s `TagExprs` arena), `None` when omitted (callee evaluates its
     /// default via `Constant::OmittedArg`).
     pub param_args: Vec<Option<ExprId>>,
-    /// Source span of the `@Path(...)` attachment.
     pub span: TextRange,
 }
 
@@ -125,8 +116,7 @@ impl<'db> ResolvedTag<'db> {
         };
         let (owner, expr) =
             resolve_static_const_expr(db, self.owner, expr_id, &mut FxHashSet::default())?;
-        let owner_body = body::body(db, owner);
-        let expr_body = owner_body.expr_body()?;
+        let expr_body = body::body(db, owner)?;
         match &expr_body.exprs[expr] {
             Expr::Literal(Literal::String(s)) => Some(s.clone()),
             Expr::Template {
@@ -155,8 +145,7 @@ fn resolve_static_const_expr<'db>(
     expr_id: ExprId,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
-    let owner_body = body::body(db, owner);
-    let expr_body = owner_body.expr_body()?;
+    let expr_body = body::body(db, owner)?;
     match &expr_body.exprs[expr_id] {
         Expr::Block {
             stmts,
@@ -171,7 +160,7 @@ fn resolve_static_const_expr<'db>(
                 return None;
             }
             let let_owner = BodyOwnerId::Let(let_loc);
-            let root_expr = body::body(db, let_owner).expr_body()?.root_expr?;
+            let root_expr = body::body(db, let_owner)?.root_expr?;
             let mut value = resolve_static_const_expr(db, let_owner, root_expr, visited_lets)?;
             for segment in &path[base.written_segments()..] {
                 value = resolve_object_field(db, value, segment, visited_lets)?;
@@ -197,8 +186,7 @@ fn resolve_object_field<'db>(
     field_name: &Name,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
-    let owner_body = body::body(db, owner);
-    let Expr::Object { members, .. } = &owner_body.expr_body()?.exprs[object] else {
+    let Expr::Object { members, .. } = &body::body(db, owner)?.exprs[object] else {
         return None;
     };
     members.iter().rev().find_map(|member| match member {
@@ -263,14 +251,10 @@ pub fn stdlib_tags<'db>(
     out
 }
 
-/// All validated typed tags on a class and its fields, plus any tag diagnostics.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CheckedClassTags<'db> {
     pub class_tags: Vec<ResolvedTag<'db>>,
-    /// Parallel to `ClassData::fields`.
     pub field_tags: Vec<Vec<ResolvedTag<'db>>>,
-    /// Tag argument expressions paired with their expected `build_tag`
-    /// parameter type, consumed by `infer_body(BodyOwnerId::ClassTags)`.
     pub(crate) arg_checks: Vec<(ExprId, Ty)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
@@ -279,14 +263,10 @@ pub struct CheckedClassTags<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CheckedClassTags<'_> {}
 
-/// All validated typed tags on an enum and its variants, plus any tag diagnostics.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CheckedEnumTags<'db> {
     pub enum_tags: Vec<ResolvedTag<'db>>,
-    /// Parallel to `EnumData::variants`.
     pub variant_tags: Vec<Vec<ResolvedTag<'db>>>,
-    /// Tag argument expressions paired with their expected `build_tag`
-    /// parameter type, consumed by `infer_body(BodyOwnerId::EnumTags)`.
     pub(crate) arg_checks: Vec<(ExprId, Ty)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
@@ -295,7 +275,6 @@ pub struct CheckedEnumTags<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CheckedEnumTags<'_> {}
 
-/// Validate and resolve all typed `@` tags on `class` and its fields.
 #[salsa::tracked(returns(ref))]
 pub fn checked_class_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -318,7 +297,6 @@ pub fn checked_class_tags<'db>(
     }
 }
 
-/// Validate and resolve all typed `@` tags on `enm` and its variants.
 #[salsa::tracked(returns(ref))]
 pub fn checked_enum_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -394,8 +372,6 @@ fn class_is_generic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     class_ref_of(db, head).is_some_and(|class| !class_generic_params(db, class).is_empty())
 }
 
-/// Returns `true` if concrete (non-generic) class `head` implements the
-/// `reflect.<Pos>Tag` interface for `position`.
 pub fn class_implements_tag(
     db: &dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -404,8 +380,6 @@ pub fn class_implements_tag(
     !class_is_generic(db, head) && tag_impl(db, head, position).is_some()
 }
 
-/// Returns `(namespace, class_name)` for every public, non-generic class in a
-/// mounted package interface `root` that implements `reflect.<position>Tag`.
 pub fn mounted_tag_classes(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
@@ -435,9 +409,8 @@ pub fn mounted_tag_classes(
     out
 }
 
-fn resolve_tag_class<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    owner: BodyOwnerId<'db>,
+fn resolve_tag_class(
+    db: &dyn baml_compiler2_hir::Db,
     ctx: &LowerCtx<'_>,
     tag: &TagAttr,
 ) -> Result<DeclName, Box<TirTypeError>> {
@@ -445,19 +418,19 @@ fn resolve_tag_class<'db>(
     if tag.path.is_empty() {
         return Err(Box::new(TirTypeError::UnknownTag { path }));
     }
-    let pkg = file_package(db, owner.file(db));
-    let head = path_head(db, pkg.root, &pkg.namespace_path, &tag.path);
-    Err(Box::new(match ctx.lower_type_path(head, &tag.path) {
-        LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
-            TirTypeError::TagGenericClassNotAllowed { tag: class }
-        }
-        LoweringTy::Class(class, _) => return Ok(class),
-        // The type `unknown` is one of the types that are no class.
-        LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
-            TirTypeError::UnknownTag { path }
-        }
-        _ => TirTypeError::TagNotAClass { path },
-    }))
+    Err(Box::new(
+        match ctx.lower_type_path(ctx.path_head(&tag.path), &tag.path) {
+            LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
+                TirTypeError::TagGenericClassNotAllowed { tag: class }
+            }
+            LoweringTy::Class(class, _) => return Ok(class),
+            // The type `unknown` is one of the types that are no class.
+            LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
+                TirTypeError::UnknownTag { path }
+            }
+            _ => TirTypeError::TagNotAClass { path },
+        },
+    ))
 }
 
 /// Checks the tag lists of one declaration, whose argument expressions share
@@ -502,7 +475,7 @@ impl<'a, 'db> TagChecker<'a, 'db> {
         let mut seen: FxHashSet<DeclName> = FxHashSet::default();
 
         for tag in raw_tags {
-            let tag_class = match resolve_tag_class(db, self.owner, &ctx, tag) {
+            let tag_class = match resolve_tag_class(db, &ctx, tag) {
                 Ok(class) => class,
                 Err(error) => {
                     self.diagnostics.push((tag.path_span, *error));
@@ -726,8 +699,7 @@ impl<'db> ConstCheck<'db> {
         }
         self.lets.insert(let_loc, false);
         let owner = BodyOwnerId::Let(let_loc);
-        let owner_body = body::body(self.db, owner);
-        let is_const = owner_body.expr_body().is_some_and(|body| {
+        let is_const = body::body(self.db, owner).is_some_and(|body| {
             body.root_expr.is_some_and(|root| {
                 let inference = infer_body(self.db, owner);
                 self.is_const(body, inference, baml_type::contains_error, root)

@@ -1,11 +1,10 @@
 [package]
 name = "cargo-stow"
-version = "0.1.0"
-edition = "2021"
-rust-version = "1.75"
+version = "0.2.0"
+edition = "2024"
 license = "MIT"
 publish = true
-description = "Workspace linting and structure validation for Rust monorepos"
+description = "Checks a Rust workspace's crate names, layout and dependencies"
 repository = "https://github.com/boundaryml/baml"
 documentation = "https://github.com/boundaryml/baml/tree/main/baml_language/crates/tools_stow"
 readme = "README.md"
@@ -20,12 +19,11 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-cargo_metadata = { workspace = true }
-clap = { workspace = true, features = [ "derive" ] }
+anyhow = { workspace = true }
+glob = { workspace = true }
 serde = { workspace = true, features = [ "derive" ] }
-taplo = { workspace = true }
-toml = { workspace = true }
-toml_edit = { workspace = true }
+serde_json = { workspace = true }
+toml_edit = { workspace = true, features = [ "serde" ] }
 
 [package.metadata.ci]
 wasm_support = false

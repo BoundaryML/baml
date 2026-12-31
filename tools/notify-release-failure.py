@@ -145,7 +145,6 @@ def notification_source_url(repository: str) -> str:
         .removeprefix(f"{repository}/")
         .rsplit("@", 1)[0]
     )
-    # GitHub code search follows the repository's default branch (main).
     query = f'repo:{repository} path:"{workflow_path}" "{Path(__file__).name}"'
     return f"https://github.com/search?{urlencode({'q': query, 'type': 'code'})}"
 
@@ -167,7 +166,6 @@ def current_oncall_mentions(slack_client: WebClient) -> list[str]:
 
 
 def wrapper_release_notice(repository: str) -> str | None:
-    """Report wrapper availability independently of the later language-release gates."""
     if os.environ.get("WRAPPER_CHANGED") != "true":
         return None
     version = os.environ.get("WRAPPER_VERSION") or "unknown version"
@@ -186,7 +184,6 @@ def wrapper_release_notice(repository: str) -> str | None:
 
 
 def main() -> int:
-    """Notify Slack of the current release result."""
     try:
         repository = required_env("GITHUB_REPOSITORY")
         run_id = required_env("GITHUB_RUN_ID")

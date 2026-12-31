@@ -315,10 +315,6 @@ impl<'db> InferenceContext<'db> {
         )
     }
 
-    /// A pattern test of `scrutinee` (`is`, `if let`, `while let`): types
-    /// both and returns what the match proves. A pattern provably disjoint
-    /// from the scrutinee is the dead-pattern error a match arm gets, unless
-    /// `silent`.
     pub(super) fn infer_pattern_test(
         &mut self,
         body: &ExprBody,
@@ -376,7 +372,6 @@ impl<'db> InferenceContext<'db> {
                 let informed = self.pattern_informative_ty(body, pattern);
                 let expectation = match informed.clone() {
                     Some(informed) => Expectation::has_type(informed),
-                    // `let _ = …` binds nothing: nobody reads the value.
                     None if matches!(body.patterns[pattern], Pattern::Wildcard) => {
                         Expectation::Discarded
                     }
@@ -650,9 +645,6 @@ impl<'db> InferenceContext<'db> {
             && self.provably_disjoint(scrut, tested)
     }
 
-    /// Whether the dead-pattern rule is quiet here: inside an or-pattern
-    /// alternative, under a silent `is` test or in a rejected rest's
-    /// subtree.
     fn dead_pattern_is_quiet(&self) -> bool {
         self.suppressed(Suppress::OrPattern)
             || self.suppressed(Suppress::SilentTest)
@@ -852,7 +844,7 @@ impl<'db> InferenceContext<'db> {
             } else {
                 self.report_error(
                     pat,
-                    TirTypeError::UnknownClassPatternField {
+                    TirTypeError::UnknownClassField {
                         class_name: name.clone(),
                         field_name: field_name.clone(),
                         suggestions: crate::diagnostics::similar_name_suggestions(
@@ -1276,8 +1268,6 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let element = if erroneous {
-            // The scrutinee's own error was reported; its elements are
-            // that error too, never a type of their own.
             Ty::error()
         } else if claimed.is_empty() {
             // No value of the scrutinee is a list: the pattern is dead. A
@@ -1322,9 +1312,6 @@ impl<'db> InferenceContext<'db> {
             let rest_ty = Ty::list(element.clone());
             if shape_ok {
                 let outcome = self.lower_pattern(body, rest_pat, &rest_ty);
-                // Coverage counts only the fixed elements, so a rest has to
-                // take any middle: `[..let r: int[]]` on a `T[]` would stand
-                // for every list. A disjoint type is reported already.
                 if !outcome.covers_type
                     && let Some(found) = outcome.recorded_ty
                     && !rest_ty.has_error()
@@ -1508,9 +1495,7 @@ impl<'db> InferenceContext<'db> {
     /// `int`): overlap and coverage need the type a field holds.
     fn reduced_for_pattern(&self, ty: &Ty) -> Ty {
         match ClosedTy::try_from(ty) {
-            Ok(closed) if closed.has_projection() => self
-                .reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                .into_ty(),
+            Ok(closed) if closed.has_projection() => self.reduce_projections(&closed).into_ty(),
             Ok(_) | Err(OpenTy) => ty.clone(),
         }
     }
@@ -1522,23 +1507,14 @@ impl<'db> InferenceContext<'db> {
     }
 }
 
-/// Whether `pat` binds without writing a type or a shape: the wildcard, a
-/// bare binding, a chain of bare bindings, or an or-pattern of these. Such a
-/// pattern asks nothing of its scrutinee's structure and takes every value
-/// that reaches it (`TYPE_SYSTEM.md`, Pattern Matching: "a pattern that
-/// writes no type of its own").
 fn binds_without_a_type(body: &ExprBody, pat: PatId) -> bool {
     catches_all(body, pat, true)
 }
 
-/// Whether `pat` takes every value that reaches it: a pattern that
-/// [`binds_without_a_type`], or an or-pattern one of whose alternatives
-/// does (`Panic | _`).
 pub(super) fn takes_every_value(body: &ExprBody, pat: PatId) -> bool {
     catches_all(body, pat, false)
 }
 
-/// [`binds_without_a_type`] (`every_alternative`) or [`takes_every_value`].
 fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
     match &body.patterns[pat] {
         Pattern::Wildcard => true,
@@ -1652,30 +1628,17 @@ impl PatCtx for InferenceContext<'_> {
         if class.has_error() {
             return None;
         }
-        let Some(Definition::Class(class_loc)) = self.facts.definition_of(class_name) else {
-            return None;
-        };
+        let class_ref = layout::class_ref_of(self.db, class_name)?;
         // The block for these arguments: a class may implement one interface
         // at several argument lists, each with field links of its own.
         let goal = InferInterface::new(name.clone(), args.clone(), pins.clone());
         let resolved = crate::impls::resolve_impl(self.db, class, &goal)?;
-        // An interface with fields is implemented in the class body, so in
-        // source.
-        let DeclRef::Source(block) = resolved.block else {
-            return None;
-        };
-        let links = &baml_compiler2_hir::item_data::impl_block_data(self.db, block).field_links;
-        let class_fields = &baml_compiler2_hir::item_data::class_data(self.db, class_loc).fields;
         self.interface_field_names(name)
             .iter()
             .map(|field| {
-                let supplied_by = links
-                    .iter()
-                    .find(|link| link.interface_field == *field)
-                    .map_or(field, |link| &link.class_field);
-                class_fields
-                    .iter()
-                    .position(|candidate| candidate.name == *supplied_by)
+                let supplied_by = layout::backing_field(self.db, resolved.block, field);
+                let slot = layout::class_field_index(self.db, class_ref, &supplied_by)?;
+                usize::try_from(slot).ok()
             })
             .collect()
     }
@@ -1689,8 +1652,6 @@ impl PatCtx for InferenceContext<'_> {
     }
 }
 
-/// Every `(name, recorded type)` bind under `pat` (or-alternative
-/// conflict detection walks each alternative's binds).
 fn collect_bind_types(
     ctx: &super::InferenceContext<'_>,
     body: &ExprBody,

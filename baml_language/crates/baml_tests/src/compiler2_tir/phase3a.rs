@@ -22,11 +22,10 @@ fn prompt_template_failures_have_good_diagnostics() {
     // `expect_substr` is asserted; the span column is checked to be non-`0..0`
     // for every emitted diagnostic.
     let cases = [
-        // (label, prompt, a phrase the diagnostic must contain)
         (
             "undef_var",
             "prompt`Hi ${nobody}!`",
-            "unresolved name: nobody",
+            "unresolved name: `nobody`",
         ),
         (
             "ctx_bad_field",
@@ -34,8 +33,6 @@ fn prompt_template_failures_have_good_diagnostics() {
             "has no member `nope`",
         ),
         ("arith_type_err", r#"prompt`${1 + "a"}`"#, "operator `+`"),
-        // `ctx.output_format_with` is removed surface: only `output_format`
-        // exists on the spec ctx, so this is a member error now.
         (
             "removed_ctx_method",
             "prompt`${ctx.output_format_with(5)}`",
@@ -144,8 +141,6 @@ fn nested_lambda_diagnostic_has_real_span() {
     );
 }
 
-// ── 3A-1. Union normalization ────────────────────────────────────────────
-
 #[test]
 fn union_normalization_deduplicates() {
     insta::assert_snapshot!(tir_of("function f(x: int | int) -> int { return x; }"), @"
@@ -166,12 +161,10 @@ fn union_normalization_alias() {
       { : never
         return x : user.A
       }
-      !! 58..59: type mismatch: expected string, got A
+      !! 58..59: expected `string`, found `A`
     }
     ");
 }
-
-// ── 3A-2. UnknownType diagnostic ─────────────────────────────────────────
 
 #[test]
 fn unknown_type_in_param() {
@@ -197,8 +190,6 @@ fn unknown_type_in_return() {
     ");
 }
 
-// ── 3A-3. UnresolvedName diagnostic ──────────────────────────────────────
-
 #[test]
 fn unresolved_variable() {
     insta::assert_snapshot!(tir_of("function f() -> int { return nonexistent_var; }"), @"
@@ -206,7 +197,7 @@ fn unresolved_variable() {
       { : never
         return nonexistent_var : !error
       }
-      !! 29..44: unresolved name: nonexistent_var
+      !! 29..44: unresolved name: `nonexistent_var`
     }
     ");
 }
@@ -219,7 +210,7 @@ fn unresolved_variable_in_let() {
         let x = unknown_thing : !error
         return x : !error
       }
-      !! 30..43: unresolved name: unknown_thing
+      !! 30..43: unresolved name: `unknown_thing`
     }
     ");
 }
@@ -242,7 +233,7 @@ function build(option: string) -> Config {
         "expected a shorthand-specific near-match diagnostic, got:\n{tir}"
     );
     assert!(
-        !tir.contains("unresolved name: options"),
+        !tir.contains("unresolved name: `options"),
         "shorthand should not fall back to the generic unresolved-name diagnostic:\n{tir}"
     );
 }
@@ -260,7 +251,7 @@ function build(v: string?) -> map<string, string> {
 "#,
     );
     assert!(
-        tir.contains("unresolved name: key"),
+        tir.contains("unresolved name: `key"),
         "a quoted entry with an unbound value is a plain unresolved name, got:\n{tir}"
     );
     assert!(
@@ -269,8 +260,6 @@ function build(v: string?) -> map<string, string> {
     );
 }
 
-/// Near-match candidates come from the EXPRESSION's scope, so a pattern
-/// binder is offered as the explicit-mapping suggestion.
 #[test]
 fn class_property_shorthand_suggests_a_pattern_binder() {
     let tir = tir_of(
@@ -342,7 +331,7 @@ function build() -> map<string, string> {
 "#,
     );
     assert!(
-        tir.contains("unresolved name: options"),
+        tir.contains("unresolved name: `options"),
         "expected the ordinary unresolved-name diagnostic, got:\n{tir}"
     );
     assert!(
@@ -369,7 +358,7 @@ function build(option: string) -> Config {
         "expected an exact-field-name shorthand diagnostic, got:\n{tir}"
     );
     assert!(
-        !tir.contains("unresolved name: option"),
+        !tir.contains("unresolved name: `option"),
         "the shorthand value resolves; only the class-field mismatch should be diagnosed:\n{tir}"
     );
 }
@@ -449,7 +438,7 @@ function Main() -> int {
       { : !error
         MissingFunction(1) : !error
       }
-      !! 28..43: unresolved name: MissingFunction
+      !! 28..43: unresolved name: `MissingFunction`
     }
     ");
 }
@@ -504,8 +493,6 @@ testset "invoice pipeline" {
         "unresolved name diagnostic should point at the missing callee name:\n{diagnostics:#?}"
     );
 }
-
-// ── Optional function parameters ─────────────────────────────────────────
 
 #[test]
 fn optional_params_accept_omission_and_named_override() {
@@ -615,7 +602,7 @@ function required_after_default(a: int = 1, b: int) -> int { b }
 "#,
     );
     insta::assert_snapshot!("optional_param_default_declaration_diagnostics", tir);
-    assert!(tir.contains("type mismatch: expected int, got \"bad\""));
+    assert!(tir.contains("expected `int`, found `\"bad\"`"));
     assert!(tir.contains("default for parameter `a` cannot reference later parameter `b`"));
     assert!(tir.contains("function user.forward_ref_in_match"));
     assert!(tir.contains("required parameter `b` cannot appear after a defaulted parameter"));
@@ -688,9 +675,12 @@ function whole_path() -> void { let x = nothing.at.all; }
 "#,
     );
     for name in ["missing", "absent", "nothing.at.all"] {
-        assert!(tir.contains(&format!("unresolved name: {name}\n")), "{tir}");
+        assert!(
+            tir.contains(&format!("unresolved name: `{name}`\n")),
+            "{tir}"
+        );
     }
-    assert!(!tir.contains("unresolved name: make"), "{tir}");
+    assert!(!tir.contains("unresolved name: `make"), "{tir}");
 }
 
 #[test]
@@ -708,12 +698,10 @@ class Counter {
     );
     assert_eq!(tir.matches("`self` cannot have a default value").count(), 1);
     assert!(
-        !tir.contains("type mismatch: expected user.Counter, got null"),
+        !tir.contains("expected `user.Counter`, found `null`"),
         "{tir}"
     );
 }
-
-// ── 3A-4. ArgumentCountMismatch diagnostic ───────────────────────────────
 
 #[test]
 fn too_many_args() {
@@ -755,8 +743,6 @@ fn too_few_args() {
     ");
 }
 
-// ── 3A-5. NotCallable diagnostic ─────────────────────────────────────────
-
 #[test]
 fn calling_non_function() {
     insta::assert_snapshot!(tir_of("function f() -> int { let x = 42; return x(1); }"), @"
@@ -765,7 +751,7 @@ fn calling_non_function() {
         let x = 42 : 42 -> int
         return x(1) : !error
       }
-      !! 41..42: `int` is not a function — it cannot be called
+      !! 41..42: `int` is not a function and cannot be called
     }
     ");
 }
@@ -781,12 +767,10 @@ fn calling_class_as_function() {
       { : never
         return Foo(1) : !error
       }
-      !! 56..59: unresolved name: Foo
+      !! 56..59: unresolved name: `Foo`
     }
     ");
 }
-
-// ── 3A-6. MissingReturnExpression diagnostic ─────────────────────────────
 
 #[test]
 fn missing_return() {
@@ -811,8 +795,6 @@ fn block_ending_in_stmt() {
     }
     "#);
 }
-
-// ── 3A-7. InvalidBinaryOp / InvalidUnaryOp diagnostics ──────────────────
 
 #[test]
 fn invalid_binary_op_string_minus_int() {
@@ -1110,8 +1092,6 @@ fn invalid_unary_op_neg_string() {
     "#);
 }
 
-// ── 3A-8. NotIndexable diagnostic ────────────────────────────────────────
-
 #[test]
 fn indexing_bool() {
     insta::assert_snapshot!(tir_of("function f(x: bool) -> int { return x[0]; }"), @"
@@ -1119,7 +1099,7 @@ fn indexing_bool() {
       { : never
         return x[0] : !error
       }
-      !! 36..40: type `bool` is not indexable
+      !! 36..40: cannot index into type `bool`
     }
     ");
 }
@@ -1131,12 +1111,10 @@ fn indexing_int() {
       { : never
         return x[0] : !error
       }
-      !! 35..39: type `int` is not indexable
+      !! 35..39: cannot index into type `int`
     }
     ");
 }
-
-// ── 3A-9. FloatLiteral in TypeExpr ───────────────────────────────────────
 
 #[test]
 fn float_literal_in_annotation() {
@@ -1148,8 +1126,6 @@ fn float_literal_in_annotation() {
     }
     ");
 }
-
-// ── 3A-10. if-without-else is the unit value, never Optional(T) ─────────
 
 #[test]
 fn if_without_else_is_refused_where_optional_is_expected() {
@@ -1188,8 +1164,6 @@ fn if_without_else_branch_cannot_produce_a_value() {
     }
     ");
 }
-
-// ── 3A-11. Match expression: pattern binding + scrutinee narrowing ───────
 
 #[test]
 fn match_enum_variants() {
@@ -1242,8 +1216,6 @@ fn match_catch_all() {
     }
     ");
 }
-
-// ── 3A-12. Union member field access ─────────────────────────────────────
 
 #[test]
 fn union_field_access_without_interface_is_rejected() {
@@ -1420,8 +1392,6 @@ function f(x: A | B | null) -> string { return x.name; }"#,
     ");
 }
 
-// ── Null coalescing operator (??) ──────────────────────────────────────────
-
 #[test]
 fn null_coalesce_unwraps_optional() {
     insta::assert_snapshot!(tir_of("function f(x: int?) -> int { x ?? 0 }"), @"
@@ -1457,8 +1427,6 @@ fn null_coalesce_with_string() {
     }
     "#);
 }
-
-// ── Optional chaining (?.) ─────────────────────────────────────────────────
 
 #[test]
 fn optional_field_access() {
@@ -1543,8 +1511,6 @@ function f(xs: MaybeInts) -> int? { xs?.[0] }
     );
     insta::assert_snapshot!(output);
 }
-
-// ── Void return type ───────────────────────────────────────────────────────
 
 #[test]
 fn void_function_basic() {
@@ -1643,7 +1609,7 @@ fn lambda_return_mismatch_uses_lambda_contract() {
             }
         true : true
       }
-      !! 52..59: type mismatch: expected int, got "wrong"
+      !! 52..59: expected `int`, found `"wrong"`
     }
     lambda user.f {
     }
@@ -1657,7 +1623,7 @@ fn void_function_return_value_error() {
       { : never
         return 42 : 42
       }
-      !! 30..32: type mismatch: expected null, got 42
+      !! 30..32: expected `null`, found `42`
     }
     ");
 }
@@ -1727,7 +1693,7 @@ function main() -> void {
 "#,
     );
     assert!(
-        !tir.contains("type mismatch"),
+        !tir.contains("`, found `"),
         "expected lambda alias checking without mismatches, got:\n{tir}"
     );
     assert!(
@@ -1756,7 +1722,7 @@ function main() -> int {
 "#,
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "heterogeneous pushes into `unknown[]` should type-check, got:\n{output}"
     );
     assert!(

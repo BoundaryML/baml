@@ -19,14 +19,10 @@ use crate::{FunctionParamMode, Name};
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct CallLayout(pub Vec<Option<Name>>);
 
-/// Why a caller's slots cannot be laid over a target's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutMismatch {
-    /// The target declares more required slots than the caller pushed.
     MissingRequired { expected: usize, got: usize },
-    /// The caller pushed more required slots than the target declares.
     ExtraRequired { expected: usize, got: usize },
-    /// The caller supplied an optional the target does not declare.
     UnknownOptional(Name),
 }
 
@@ -49,13 +45,10 @@ impl fmt::Display for LayoutMismatch {
 impl std::error::Error for LayoutMismatch {}
 
 impl CallLayout {
-    /// `count` required slots and nothing else.
     pub fn positional(count: usize) -> Self {
         Self(vec![None; count])
     }
 
-    /// The layout a declared parameter list reads. Optional parameters are
-    /// always named in a declaration.
     pub fn from_modes(params: impl IntoIterator<Item = (Option<Name>, FunctionParamMode)>) -> Self {
         Self(
             params

@@ -1,7 +1,3 @@
-//! Declarations: the file, items, their members, signatures, parameters,
-//! generics and attributes. Section order follows the rowan parser so the
-//! two read side by side.
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -34,8 +30,6 @@ use crate::{
     types::{MEMBER_NAME, any_type, eat_throws, is_at_type_start, reject_unmatched_greater},
 };
 
-/// A keyword that always starts a fresh item at module scope; inside a body
-/// it means a closing brace is missing.
 pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
@@ -87,8 +81,6 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
         && cur.kind(2).is_some_and(|kind| opener.contains(kind))
 }
 
-/// Whether an item can begin at the cursor: a token `item` dispatches on.
-/// Where a stray run of text ends.
 fn at_item_start(cur: Cursor<'_>) -> bool {
     const ITEM_START: KindSet = TOP_LEVEL_KEYWORD.union(KindSet::new(&[
         TokenKind::Type,
@@ -143,8 +135,6 @@ fn at_default_implements(cur: Cursor<'_>) -> bool {
         && (cur.nth_is(1, TokenKind::Implements) || cur.nth_is(1, TokenKind::Implement))
 }
 
-/// At `rust function`, `rust "<crate>" function`, or `builtin function`:
-/// `rust` and `builtin` are names anywhere else.
 fn at_function_modifier(cur: Cursor<'_>) -> bool {
     if cur.at(TokenKind::Rust) {
         cur.nth_is(1, TokenKind::Function)
@@ -154,15 +144,12 @@ fn at_function_modifier(cur: Cursor<'_>) -> bool {
     }
 }
 
-/// At `rust class` or `rust "<crate>" class`.
 fn at_rust_class(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Rust)
         && (cur.nth_is(1, TokenKind::Class)
             || (cur.nth_is(1, TokenKind::String) && cur.nth_is(2, TokenKind::Class)))
 }
 
-/// The optional `inline` and `rust` (with optional `"<crate>"`) or `builtin`
-/// prefixes before `function`.
 #[derive(Default)]
 struct FunctionPrefixes {
     macro_kw: Option<Token!["macro"]>,
@@ -171,8 +158,6 @@ struct FunctionPrefixes {
     rust_crate: Option<Id<StringLit>>,
 }
 
-/// The optional `inline` and `rust` (with optional `"<crate>"`) or `builtin`
-/// prefixes before `function`, if the cursor is at one.
 fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
     if at_macro_function(p.cur) {
         return FunctionPrefixes {
@@ -194,8 +179,6 @@ fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
     }
 }
 
-/// The `rust` (with optional `"<crate>"`) or `builtin` of a function with no
-/// body, if the cursor is at one.
 fn eat_function_modifier(
     p: &mut Parser<'_, '_>,
 ) -> (Option<Token![FunctionModifier]>, Option<Id<StringLit>>) {
@@ -211,8 +194,6 @@ fn eat_function_modifier(
     (modifier, rust_crate)
 }
 
-/// The `rust` (with optional `"<crate>"`) of a rust class, if the cursor is at
-/// one.
 fn eat_rust_class(p: &mut Parser<'_, '_>) -> (Option<Token!["rust"]>, Option<Id<StringLit>>) {
     if !at_rust_class(p.cur) {
         return (None, None);
@@ -226,7 +207,6 @@ fn eat_rust_class(p: &mut Parser<'_, '_>) -> (Option<Token!["rust"]>, Option<Id<
     (rust, rust_crate)
 }
 
-/// Where a function signature could resume after a missing name.
 const SIGNATURE_RESUME: KindSet = KindSet::new(&[
     TokenKind::LParen,
     TokenKind::Less,
@@ -235,8 +215,6 @@ const SIGNATURE_RESUME: KindSet = KindSet::new(&[
     TokenKind::FatArrow,
 ]);
 
-/// Where a misspelled `type Name = …` ends: a brace or the next declaration
-/// keyword the rowan parser stopped at.
 const INVALID_ALIAS_END: KindSet = KindSet::new(&[
     TokenKind::LBrace,
     TokenKind::RBrace,
@@ -246,14 +224,10 @@ const INVALID_ALIAS_END: KindSet = KindSet::new(&[
     TokenKind::Test,
 ]);
 
-// ----- names and strings ------------------------------------------------------------
-
-/// A `Name` from a word or contextual keyword, or a reported `Missing`.
 fn expect_name(p: &mut Parser<'_, '_>, expected: &str) -> Result<Id<Name>, Missing> {
     p.expect_name(Ident::KINDS, expected)
 }
 
-/// The name of a parameter. `$trace` gets a report of its own.
 pub(crate) fn eat_parameter_name(p: &mut Parser<'_, '_>) -> Option<Id<Name>> {
     if p.cur.text_at(0) == Some("$trace") {
         p.error_here(
@@ -264,19 +238,13 @@ pub(crate) fn eat_parameter_name(p: &mut Parser<'_, '_>) -> Option<Id<Name>> {
     p.eat_name(EXPR_NAME)
 }
 
-/// Where a string token is read: what is reported for it, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StringSite {
-    /// An expression: everything is reported, and an unknown escape's message
-    /// offers a raw string as the fix.
     Expr,
-    /// A type, a pattern or an attribute argument, where a raw string does
-    /// not parse: everything is reported, with no raw-string fix.
     Literal,
 }
 
 impl StringSite {
-    /// Whether an unknown escape's message offers `r"…"` as the fix.
     fn raw_string_fix(self) -> RawStringFix {
         match self {
             StringSite::Expr => RawStringFix::Offered,
@@ -285,16 +253,12 @@ impl StringSite {
     }
 }
 
-/// Whether an unknown escape's message offers a raw string: only where one
-/// would parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RawStringFix {
     Offered,
     Unavailable,
 }
 
-/// Report what the string token `idx` carries: an unclosed literal, or
-/// escape sequences that do not decode.
 pub(crate) fn string_token_diagnostics(p: &mut Parser<'_, '_>, idx: TokenIdx, site: StringSite) {
     match p.cur.tokens().kind(idx) {
         TokenKind::UnclosedString => p.unexpected("Unclosed string literal"),
@@ -331,7 +295,6 @@ fn report_escape_issues(p: &mut Parser<'_, '_>, idx: TokenIdx, fix: RawStringFix
     report_escape_issues_from(p, body_start, issues, fix);
 }
 
-/// Report `issues` found in literal text that begins at `body_start`.
 pub(crate) fn report_escape_issues_from(
     p: &mut Parser<'_, '_>,
     body_start: text_size::TextSize,
@@ -353,22 +316,17 @@ pub(crate) fn report_escape_issues_from(
     }
 }
 
-/// A string literal at the current token, with its diagnostics.
 pub(crate) fn string_lit(p: &mut Parser<'_, '_>, site: StringSite) -> Option<Id<StringLit>> {
     let token = p.cur.eat_in::<StringToken>()?;
     string_token_diagnostics(p, token.idx, site);
     Some(p.alloc(Mark::of(token), StringLit { token }))
 }
 
-// ----- attributes --------------------------------------------------------------------
-
-/// `name.segment(args)` after the `@` of an attribute.
 impl Parse for Attribute {
     type Head = Token!["@"];
     fn parse(p: &mut Parser<'_, '_>, at: Self::Head) -> Id<Self> {
         let mark = Mark::of(at);
         if p.cur.has_newline_ahead() {
-            // The name must share the `@`'s line.
             let range = p.cur.token_range(at.idx);
             let path = Err(p.missing_because("attribute is missing a name", range));
             return p.alloc(
@@ -439,8 +397,6 @@ fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<ArgList>> {
     p.cur.eat::<punct::LParen>().map(|l| ArgList::parse(p, l))
 }
 
-/// Skip the attribute at the cursor's `@`, its diagnostics included: one that
-/// covers all of it is the caller's to report.
 fn skip_attribute(p: &mut Parser<'_, '_>) {
     p.probe(|p| {
         if let Some(at) = p.cur.eat::<punct::At>() {
@@ -479,36 +435,28 @@ fn reject_trailing_attributes(p: &mut Parser<'_, '_>) {
 pub(crate) enum DocPart {
     Doc(Token![DocComment]),
     Directive(Token![DocToken], DirectiveKind),
-    /// A `//baml:` line naming no directive, or a malformed trace hook.
     Invalid(Token![DocToken], DocProblem),
-    /// `@name(args)`, read for its extent; parsed again for its node.
     Attribute(TokenRange),
     /// `#[name(args)]`, likewise.
     Macro(TokenRange),
 }
 
-/// Why a doc line is no directive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DocProblem {
-    /// `//baml:<name>` with a name no directive has.
     UnknownDirective,
     /// `baml:$trace` with no `=a.b.c` hook path after it.
     MalformedTraceHook,
 }
 
-/// What a run of docs belongs to: decides what its directives may be.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DocOwner<'a> {
     /// A function definition, named once its name has parsed: attributes and
     /// directives, with one trace hook at most.
-    Function { name: Option<&'a str> },
-    /// An interface definition: accepts `//baml:in_class_only`; function
-    /// directives are rejected. Its attributes are rejected by name later.
+    Function {
+        name: Option<&'a str>,
+    },
     Interface,
-    /// A class, an enum, a field or a variant: attributes and no directives.
     Data,
-    /// Any other declaration or member: no attributes or directives are
-    /// accepted.
     Other,
 }
 
@@ -528,9 +476,6 @@ impl DocPart {
     }
 }
 
-/// What precedes a declaration — `///` doc lines, `//baml:` directives and
-/// `@name(args)` attributes — in source order, read before anything decides
-/// what they belong to: the caller dispatches on the token after them.
 fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
     let mut parts = Vec::new();
     loop {
@@ -583,10 +528,6 @@ fn trace_hook(token: Token![DocToken], value: &str) -> DocPart {
     DocPart::Invalid(token, DocProblem::MalformedTraceHook)
 }
 
-/// The nodes of a declaration's docs, now that it owns them. A directive the
-/// owner cannot take, a second trace hook, or a line that is no directive is a
-/// `Bogus` with its error, so a `Directive` node is always one its owner
-/// accepts.
 fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -> Vec<AnyDoc> {
     let mut hook_seen = false;
     docs.into_iter()
@@ -702,8 +643,6 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
         .collect()
 }
 
-/// The node of the attribute read at `tokens`, now that it has an owner;
-/// reported when the owner takes none.
 fn alloc_attribute(
     p: &mut Parser<'_, '_>,
     tokens: TokenRange,
@@ -741,8 +680,6 @@ fn read_again<T>(
     node
 }
 
-/// Docs that precede nothing they can document: one `Bogus` over their lines,
-/// with the error; `None` when there are none.
 fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
     let tokens = TokenRange::new(docs.first()?.tokens().start(), docs.last()?.tokens().end());
     let range = p.cur.text_range(tokens);
@@ -767,15 +704,11 @@ fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
     Some(p.bogus_tokens(tokens, error))
 }
 
-/// Where a declaration with `docs` begins: at its first doc line, else at
-/// `token`.
 fn prefixed_mark<S: TokenSet>(docs: &[DocPart], token: baml_syntax::token::Token<S>) -> Mark {
     docs.first()
         .map_or(Mark::of(token), |doc| Mark::at(doc.tokens().start()))
 }
 
-/// `b.c` after the first name `head` of `a.b.c`, each later segment one of
-/// `segment`; a dot with no segment after it is reported as `expected`.
 pub(crate) fn dotted_name(
     p: &mut Parser<'_, '_>,
     head: Token![NameToken],
@@ -789,8 +722,6 @@ pub(crate) fn dotted_name(
     p.alloc(mark, DottedName { head, segments })
 }
 
-/// `.name` segments after a path head, for as long as a `.` follows. A dot
-/// with no name after it (`segment` says so with a `Missing`) ends the path.
 pub(crate) fn path_segments(
     p: &mut Parser<'_, '_>,
     mut segment: impl FnMut(&mut Parser<'_, '_>) -> Result<Id<Name>, Missing>,
@@ -807,9 +738,6 @@ pub(crate) fn path_segments(
     segments
 }
 
-// ----- generics and parameters ---------------------------------------------------------
-
-/// Declaration-site `T, U extends A & B>` after its `<`.
 impl Parse for GenericParamList {
     type Head = Token!["<"];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
@@ -832,7 +760,6 @@ fn generic_param(p: &mut Parser<'_, '_>) -> Option<Id<GenericParam>> {
     Some(p.alloc(mark, GenericParam { name, bounds }))
 }
 
-/// `A & B` after the `extends` of a generic parameter or a `let type` binding.
 impl Parse for GenericParamBounds {
     type Head = Token!["extends"];
     fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
@@ -849,7 +776,6 @@ impl Parse for GenericParamBounds {
         }
         let rest = p.out.alloc_list(rest);
         if p.cur.at(TokenKind::As) {
-            // Consumed for recovery and rejected; the tokens stay unowned.
             p.error_here("generic bound aliases are not supported; use `.upcast<Interface<...>>()` at call sites");
             p.cur.skip();
             if p.cur.at_ident() {
@@ -862,15 +788,12 @@ impl Parse for GenericParamBounds {
     }
 }
 
-/// Whether a parameter's type annotation is required (a declaration) or
-/// optional (a lambda, whose parameter types may be inferred).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Annotation {
     Required,
     Optional,
 }
 
-/// `a: A, b: B = default)` after the `(` of a declaration.
 impl Parse for ParamList {
     type Head = Token!["("];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
@@ -878,7 +801,6 @@ impl Parse for ParamList {
     }
 }
 
-/// `a: A, b = default)` after the `(`.
 pub(crate) fn param_list(
     p: &mut Parser<'_, '_>,
     l: Token!["("],
@@ -889,7 +811,6 @@ pub(crate) fn param_list(
     p.alloc(Mark::of(l), ParamList { l, params, r })
 }
 
-/// `name: T = default`; `self` takes no type.
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
     let is_self = p.cur.at(TokenKind::SelfValue);
@@ -925,15 +846,12 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     ))
 }
 
-/// `: T` after the name of a field or a parameter.
 fn colon_type(p: &mut Parser<'_, '_>) -> (Result<Token![":"], Missing>, Result<AnyType, Missing>) {
     let colon = p.expect::<punct::Colon>();
     let ty = colon.and_then(|_| any_type(p));
     reject_unmatched_greater(p);
     (colon, ty)
 }
-
-// ----- functions ------------------------------------------------------------------------
 
 /// The head every function-shaped member shares:
 /// `function name<G>(params) -> R throws E`. Its docs are not here: what
@@ -949,8 +867,6 @@ struct Signature {
 }
 
 impl Signature {
-    /// The docs of the definition this signature heads, reported by its
-    /// name where a trace hook is malformed or repeated.
     fn function_docs(&self, p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> List<AnyDoc> {
         let name = self
             .name
@@ -961,13 +877,11 @@ impl Signature {
     }
 }
 
-/// After `function`.
 fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
     let name = match p.eat_name(FUNCTION_NAME) {
         Some(name) => Ok(name),
         None => {
             let missing = p.missing("function name");
-            // Recovery: skip to where the signature could resume.
             p.cur.skip_until(SIGNATURE_RESUME);
             Err(missing)
         }
@@ -1004,10 +918,6 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
     }
 }
 
-/// `… { body }` after `function` — a function, method or default method,
-/// whose body is required — or the signature after `rust function` or
-/// `builtin function`, which has none. `mark` is where its docs began. A body
-/// after such a signature is read, and lowering reports it.
 fn function_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -1049,10 +959,6 @@ fn function_def(
     )
 }
 
-/// A method in an interface: a definition when a body follows the signature,
-/// otherwise a required signature (`;` optional). Decided by the token after
-/// the signature, not by a scan ahead of it. A `rust function` or `builtin
-/// function` is read as a definition, and lowering rejects it.
 fn interface_method(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -1086,7 +992,6 @@ fn interface_method(
             },
         ));
     }
-    // A required method is no definition: nothing reads a directive on it.
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
     reject_trailing_attributes(p);
@@ -1107,9 +1012,6 @@ fn interface_method(
     ))
 }
 
-// ----- enums ------------------------------------------------------------------------------
-
-/// After `enum`, with the docs already parsed; `mark` is where they began.
 fn enum_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -1174,7 +1076,6 @@ fn enum_def(
     }
 }
 
-/// A variant after its name.
 impl Parse for EnumVariant {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
@@ -1203,7 +1104,6 @@ impl Parse for EnumVariant {
                 )
         };
         if has_type_annotation {
-            // Parsed for its extent and its own diagnostics, then discarded.
             let ty_mark = p.cur.mark();
             p.discard(|p| {
                 let _ = any_type(p);
@@ -1212,15 +1112,11 @@ impl Parse for EnumVariant {
             p.error("enum variants cannot have type annotations", range);
         }
         reject_trailing_attributes(p);
-        // Commas are canonical; a semicolon is a slip the formatter repairs.
         let sep = p.cur.eat_in::<MemberSep>();
         p.alloc(mark, EnumVariant { docs, name, sep })
     }
 }
 
-// ----- classes -----------------------------------------------------------------------------
-
-/// After `class`, with the docs already parsed; `mark` is where they began.
 fn class_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -1285,7 +1181,6 @@ fn class_def(
                 members.push(AnyClassMember::Field(Field::parse(p, (docs, name))));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
-                // After trailing docs the body may be over: nothing to skip.
                 if p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
                     break;
                 }
@@ -1313,7 +1208,6 @@ fn class_def(
     }
 }
 
-/// `name: T,` after the name.
 impl Parse for Field {
     type Head = (Vec<DocPart>, Token![NameToken]);
     fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
@@ -1337,10 +1231,6 @@ impl Parse for Field {
     }
 }
 
-// ----- interfaces -----------------------------------------------------------------------------
-
-/// After `interface`, with the docs already parsed; `mark` is where they
-/// began.
 fn interface_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -1354,8 +1244,6 @@ fn interface_def(
             .cur
             .eat::<punct::Less>()
             .map(|l| GenericParamList::parse(p, l));
-        // Interfaces do not extend each other: `requires` says implementors
-        // must also implement the listed interfaces.
         let requires = p
             .cur
             .eat::<kw::Requires>()
@@ -1427,17 +1315,13 @@ fn interface_def(
     }
 }
 
-/// `I1, I2` after an interface's `requires`.
 impl Parse for RequiresClause {
     type Head = Token!["requires"];
     fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
         let mark = Mark::of(kw);
-        // `is_at_type_start` admits a `<` that `any_type` then rejects (no
-        // function type follows): a reported `Missing` either way.
         let types = if is_at_type_start(p.cur)
             && let Ok(first) = any_type(p)
         {
-            // A trailing comma before the body is allowed.
             Ok(p.sep1_list(first, |p| {
                 if p.cur.at(TokenKind::LBrace) {
                     None
@@ -1455,9 +1339,6 @@ impl Parse for RequiresClause {
     }
 }
 
-// ----- implementations -------------------------------------------------------------------------
-
-/// `I { … }` after the `implements` inside a class.
 impl Parse for ImplementsBlock {
     type Head = (Vec<DocPart>, Token![ImplementsKw]);
     fn parse(p: &mut Parser<'_, '_>, (docs, kw): Self::Head) -> Id<Self> {
@@ -1502,7 +1383,6 @@ impl Parse for ImplementsBlock {
     }
 }
 
-/// `<G> I for T { … }` after a top-level `[default] implements`.
 impl Parse for ImplementsFor {
     type Head = (
         Vec<DocPart>,
@@ -1572,7 +1452,6 @@ impl Parse for ImplementsFor {
     }
 }
 
-/// The members of an `implements` body, up to its `}`.
 fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
     let mut members = Vec::new();
     while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
@@ -1598,7 +1477,6 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
             } else if !at_top_level_keyword(p.cur)
                 && let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME)
             {
-                // `name as field` links an interface field; otherwise a field.
                 Ok(match p.cur.eat::<ctx::As>() {
                     Some(as_kw) => {
                         AnyImplMember::FieldLink(InterfaceFieldLink::parse(p, (docs, name, as_kw)))
@@ -1619,7 +1497,6 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
             Ok(member) => member,
             Err(error) => AnyImplMember::Bogus(p.bogus_since(member_mark, error)),
         });
-        // A member that consumed nothing must not be read again here.
         if p.cur.pos() == before && !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
             p.cur.skip();
         }
@@ -1627,7 +1504,6 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
     p.out.alloc_list(members)
 }
 
-/// `class_field,` after `interface_field as`.
 impl Parse for InterfaceFieldLink {
     type Head = (Vec<DocPart>, Token![NameToken], Token!["as"]);
     fn parse(p: &mut Parser<'_, '_>, (docs, iface_field, as_kw): Self::Head) -> Id<Self> {
@@ -1652,8 +1528,6 @@ impl Parse for InterfaceFieldLink {
     }
 }
 
-/// `type Item extends Bound = Default,` in an interface: bound and default
-/// optional.
 impl Parse for AssocTypeDecl {
     type Head = (Vec<DocPart>, Token!["type"]);
     fn parse(p: &mut Parser<'_, '_>, (docs, kw): Self::Head) -> Id<Self> {
@@ -1693,8 +1567,6 @@ impl Parse for AssocTypeDecl {
     }
 }
 
-/// `type Item = T,` in an implementation: the binding is required, and an
-/// interface-style `extends` bound is rejected.
 impl Parse for AssocTypeDef {
     type Head = (Vec<DocPart>, Token!["type"]);
     fn parse(p: &mut Parser<'_, '_>, (docs, kw): Self::Head) -> Id<Self> {
@@ -1703,8 +1575,6 @@ impl Parse for AssocTypeDef {
         let docs = p.out.alloc_list(docs);
         let name = expect_name(p, "associated type name");
         if p.cur.at(TokenKind::Extends) {
-            // Consumed for recovery and rejected: the tokens stay unowned and
-            // the bound's nodes are discarded; its diagnostics stay.
             p.error_here("associated type bounds are only allowed on interface declarations");
             p.discard(|p| {
                 p.cur.skip();
@@ -1745,9 +1615,6 @@ impl Parse for AssocTypeDef {
     }
 }
 
-// ----- type aliases ---------------------------------------------------------------
-
-/// `Name = T;` after a top-level `type`.
 impl Parse for TypeAliasDef {
     type Head = (Vec<DocPart>, Token!["type"]);
     fn parse(p: &mut Parser<'_, '_>, (docs, kw): Self::Head) -> Id<Self> {
@@ -1760,8 +1627,6 @@ impl Parse for TypeAliasDef {
             .eat::<punct::Less>()
             .map(|l| GenericParamList::parse(p, l));
         let eq = p.expect::<punct::Equals>();
-        // Runtime type atoms are accepted here too; the declaration checker
-        // reports that they have no lexical scope.
         let ty = any_type(p);
         reject_unmatched_greater(p);
         reject_trailing_attributes(p);
@@ -1781,9 +1646,6 @@ impl Parse for TypeAliasDef {
     }
 }
 
-// ----- recovery -------------------------------------------------------------------------------------
-
-/// `classs Foo { … }`: a misspelled keyword before a braced block.
 fn try_recover_invalid_block(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
     if !(p.cur.at_ident() && p.cur.nth_is_ident(1) && p.cur.nth_is(2, TokenKind::LBrace)) {
         return None;
@@ -1800,7 +1662,6 @@ fn try_recover_invalid_block(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
     Some(p.bogus_since(mark, error))
 }
 
-/// An unknown top-level introducer followed by a name and an assignment.
 fn try_recover_invalid_assignment_item(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
     if !(p.cur.at_ident() && p.cur.nth_is_ident(1) && p.cur.nth_is(2, TokenKind::Equals)) {
         return None;
@@ -1820,10 +1681,6 @@ fn try_recover_invalid_assignment_item(p: &mut Parser<'_, '_>) -> Option<Id<Bogu
     Some(p.bogus_since(mark, error))
 }
 
-// ----- lookahead -------------------------------------------------------------------------------------
-
-/// `interface Name … {` before any `}` or `;`, as opposed to a field named
-/// `interface`.
 fn looks_like_interface_declaration_start(cur: Cursor<'_>) -> bool {
     if !(cur.at(TokenKind::Interface) && cur.nth_is_ident(1)) {
         return false;
@@ -1839,8 +1696,6 @@ fn looks_like_interface_declaration_start(cur: Cursor<'_>) -> bool {
     false
 }
 
-// ----- tests ---------------------------------------------------------------------------------------------
-
 /// Where a `test`/`testset` is written: at the top level, or as a statement
 /// in a testset's body — where its name may be a computed expression, so
 /// only the item position reports a bare word as a mistaken unquoted name.
@@ -1850,7 +1705,6 @@ pub(crate) enum TestPosition {
     Stmt,
 }
 
-/// `"name" with runner { body }` after `test`/`testset`.
 pub(crate) fn test_def(
     p: &mut Parser<'_, '_>,
     docs: Vec<DocPart>,
@@ -1865,8 +1719,6 @@ pub(crate) fn test_def(
     } else {
         "testset"
     };
-    // A bare identifier can never resolve at the top level: report the fix
-    // instead of a downstream "unresolved name".
     if position == TestPosition::Item
         && p.cur.at_set(crate::lookahead::PLAIN_WORD)
         && (p.cur.nth_is(1, TokenKind::LBrace) || p.cur.nth_is(1, TokenKind::With))
@@ -1896,8 +1748,6 @@ pub(crate) fn test_def(
     )
 }
 
-// ----- the file ---------------------------------------------------------------------------------------
-
 pub(crate) fn source_file(p: &mut Parser<'_, '_>) -> Id<SourceFile> {
     let mark = p.cur.mark();
     let mut items = Vec::new();
@@ -1905,7 +1755,6 @@ pub(crate) fn source_file(p: &mut Parser<'_, '_>) -> Id<SourceFile> {
         items.push(item(p));
     }
     diagnose_unclosed_block_comments(p);
-    // The file starts where its first item does.
     let mark = items.first().map_or(mark, |item| p.mark_of_any(item));
     let items = p.out.alloc_list(items);
     p.alloc(mark, SourceFile { items })
@@ -1913,8 +1762,6 @@ pub(crate) fn source_file(p: &mut Parser<'_, '_>) -> Id<SourceFile> {
 
 fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     let mark = p.cur.mark();
-    // Docs first; the token after them says what they belong to, and docs
-    // with nothing to document become one `Bogus`.
     let item = p.attempt(|p| {
         let docs = leading_docs(p);
         let (rust, class_rust_crate) = eat_rust_class(p);
@@ -1951,9 +1798,6 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     }
 }
 
-/// An item at its first token, with the docs read before it. Docs before a form that cannot be documented (a `let type`,
-/// a recovery) are one `Bogus` item of their own, and the
-/// form is the next item.
 fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
     if at_default_implements(p.cur)
         && let Some(default_kw) = p.cur.eat::<ctx::Default>()
@@ -1979,16 +1823,12 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         && let Some(let_kw) = p.cur.eat::<kw::Let>()
         && let Some(type_kw) = p.cur.eat::<ctx::Type>()
     {
-        // Only a body can bind a runtime type; lowering reports it here.
         AnyItem::TypeBinding(TypeBindingStmt::parse(p, (let_kw, type_kw)))
     } else if let Some(bogus) = try_recover_invalid_block(p) {
         AnyItem::Bogus(bogus)
     } else if let Some(bogus) = try_recover_invalid_assignment_item(p) {
         AnyItem::Bogus(bogus)
     } else {
-        // Nothing an item begins with: one `Bogus` over everything up to the
-        // next item head or line-leading item keyword, reported once at its
-        // first token, so stray text is one diagnostic and not one per token.
         let mark = p.cur.mark();
         let error = p.unexpected_error("top-level declaration");
         p.cur.skip();
@@ -2029,7 +1869,6 @@ fn class_body_ends(cur: Cursor<'_>) -> bool {
         && !cur.at(TokenKind::Implement)
 }
 
-/// A file-scope `let`/`const` after its introducer, with its docs.
 fn let_item(
     p: &mut Parser<'_, '_>,
     docs: Vec<DocPart>,
@@ -2043,8 +1882,6 @@ fn let_item(
     p.alloc(mark, LetItem { docs, stmt })
 }
 
-/// A `/*` with no `*/` swallowed the rest of the file as a comment: trivia to
-/// the grammar, reported once here.
 fn diagnose_unclosed_block_comments(p: &mut Parser<'_, '_>) {
     let tokens = p.cur.tokens();
     let unclosed: Vec<TokenIdx> = tokens

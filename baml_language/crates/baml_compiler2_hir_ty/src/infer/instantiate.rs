@@ -1,10 +1,12 @@
 //! Fresh instantiation of generic callables and classes.
 
+use baml_type::interned::InterfaceVocabulary as _;
+
 use super::{
     Arc, BodyTypeRefId, CallTypeArgPlan, ExprId, FunctionRef, FxHashMap, InferInterface, InferTy,
     InferVarOrigin, InferenceContext, PathHead, TirTypeError, Ty, call_bound_purpose,
     callable_display_name, callable_generic_frame, callable_owner_type, effect_only_params,
-    obligations, substitute_interface_params, unify,
+    obligations, substitute_params, unify,
 };
 
 impl<'db> InferenceContext<'db> {
@@ -106,10 +108,8 @@ impl<'db> InferenceContext<'db> {
                 continue;
             };
             for bound in bounds {
-                let mut interface = substitute_interface_params(
-                    &InferInterface::from_constraint(bound),
-                    instantiation,
-                );
+                let mut interface = InferInterface::from_constraint(bound)
+                    .map_types(|ty| substitute_params(ty, instantiation));
                 if param.index() == 0
                     && let Some((iface_name, pins)) = self_pins
                     && interface.name == *iface_name
@@ -273,17 +273,26 @@ impl<'db> InferenceContext<'db> {
         names_value.then(|| name.clone())
     }
 
-    pub(super) fn is_reflect_package_function_lookup(&self, function: FunctionRef<'db>) -> bool {
-        let Some(qtn) = callable_owner_type(self.db, function) else {
-            return false;
-        };
-        self.lang().is(baml_base::LangPackage::Reflect, qtn.root())
-            && qtn.namespace().is_empty()
-            && qtn.name().as_str() == "Package"
-            && matches!(
-                callable_display_name(self.db, function).as_str(),
-                "get_function" | "find_function"
-            )
+    /// Where a written type argument of `function` stands:
+    /// [`crate::lower::TypePosition::ExtractionContract`] for the two `reflect.Package`
+    /// methods that take one.
+    pub(super) fn type_arg_position(
+        &self,
+        function: FunctionRef<'db>,
+    ) -> crate::lower::TypePosition {
+        let takes_contract = callable_owner_type(self.db, function).is_some_and(|qtn| {
+            self.lang().is(baml_base::LangPackage::Reflect, qtn.root())
+                && qtn.namespace().is_empty()
+                && qtn.name().as_str() == "Package"
+        }) && matches!(
+            callable_display_name(self.db, function).as_str(),
+            "get_function" | "find_function"
+        );
+        if takes_contract {
+            crate::lower::TypePosition::ExtractionContract
+        } else {
+            crate::lower::TypePosition::Existential
+        }
     }
 
     /// A fresh variable for one generic param at a use site. A synthetic

@@ -41,7 +41,6 @@ pub enum DeliveryError {
     InitialConnection(Box<DeliveryError>),
     Api(bcs_api::HttpFailure),
     Worker,
-    /// Shutdown stopped waiting: see [`DeliveryConfig::shutdown_timeout`].
     ShutdownTimeout,
 }
 
@@ -89,8 +88,6 @@ pub struct DeliveryConfig {
     /// Memory for what the admitted plans hold: their captures until their
     /// bodies are built, and each CAS body until it is uploaded.
     pub cas_reserved_bytes: usize,
-    /// CAS bodies uploaded at once, so that one long upload does not hold
-    /// the others back.
     pub max_cas_uploads: usize,
     /// Recordings uploaded at once. Their URLs' lifetimes are still reserved
     /// as if they went one by one, which refuses a URL sooner than the lanes
@@ -98,7 +95,6 @@ pub struct DeliveryConfig {
     pub max_recording_uploads: usize,
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
-    /// Blobs per plan.
     pub max_candidates: usize,
     pub max_targets: usize,
     pub max_recording_body_bytes: usize,
@@ -120,9 +116,6 @@ pub struct DeliveryConfig {
 }
 
 impl DeliveryConfig {
-    /// Configure a parsed BCS endpoint with default delivery limits. The contract's limits are
-    /// `btel-core`'s (`btel_core::upload::limits`), the ones a data plane enforces; the rest
-    /// is this publisher's own.
     pub fn new(prepare_base_url: Url) -> Self {
         Self {
             prepare_base_url,
@@ -157,7 +150,6 @@ impl DeliveryConfig {
         Ok(url)
     }
 
-    /// The time one PUT of `body_bytes` is given.
     pub(crate) fn put_timeout(&self, body_bytes: usize) -> Duration {
         let millis = (body_bytes as u128).saturating_mul(1000)
             / (self.min_upload_bytes_per_second as u128).max(1);
@@ -166,8 +158,6 @@ impl DeliveryConfig {
         ))
     }
 
-    /// The longest a body of `body_bytes` holds its lane: every attempt at
-    /// its full timeout, and the delays between them.
     pub(crate) fn put_window(&self, body_bytes: usize) -> Option<Duration> {
         self.put_timeout(body_bytes)
             .checked_mul(self.max_attempts)
@@ -178,7 +168,6 @@ impl DeliveryConfig {
             })
     }
 
-    /// The window of a request without a body to speak of.
     fn retry_window(&self) -> Result<Duration, DeliveryError> {
         self.put_window(0).ok_or(DeliveryError::InvalidConfig)
     }
@@ -238,14 +227,12 @@ struct State {
     failure: Option<DeliveryError>,
     last_error: Option<DeliveryError>,
     loss_count: u64,
-    /// Losses that may have dropped a definition group a capture carried.
     carried_resets: u64,
     metadata_replay_evictions: u64,
     progress: DeliveryProgress,
     recording_bytes: usize,
     cas: Budget,
     snapshots: usize,
-    /// Plans whose recording is not yet uploaded.
     plans: usize,
     /// The longest the admitted, unfinished bodies can keep a recording, or
     /// a CAS body, waiting for its turn to upload.
@@ -254,13 +241,10 @@ struct State {
     last_file: Option<([u8; 16], u64)>,
     finished: bool,
     authorization: InitialAuthorization,
-    /// The most held at once, under the `diagnostics` feature.
     #[cfg(feature = "diagnostics")]
     peaks: HeldPeaks,
 }
 
-/// The most delivery has held at once; a shutdown reading of what it holds
-/// is zero, so only the peaks show what the run cost.
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HeldPeaks {
@@ -287,11 +271,9 @@ pub enum InitialAuthorization {
 #[derive(Default)]
 struct Budget {
     used: usize,
-    /// Parts still held of the plan admitted beside the budget.
     oversize: usize,
 }
 
-/// One part of what a plan was admitted with, given back when the part ends.
 #[derive(Clone, Copy)]
 enum Share {
     Within(usize),
@@ -299,7 +281,6 @@ enum Share {
 }
 
 impl Budget {
-    /// Whether a plan whose parts total `total` may be admitted now.
     fn admits(&self, total: usize, limit: usize) -> bool {
         if total > limit {
             self.oversize == 0
@@ -309,7 +290,6 @@ impl Budget {
                 .is_some_and(|used| used <= limit)
         }
     }
-    /// A part of `bytes` of an admitted plan whose parts total `total`.
     fn take(&mut self, bytes: usize, total: usize, limit: usize) -> Share {
         if total > limit {
             self.oversize += 1;
@@ -339,7 +319,6 @@ struct Shared {
     heartbeat: Heartbeat,
     config: DeliveryConfig,
     cancel: watch::Sender<bool>,
-    /// Set once shutdown starts; the shutdown timeout runs from then.
     draining: watch::Sender<bool>,
     on_failure: Box<dyn Fn(DeliveryError) + Send + Sync>,
     #[cfg(feature = "diagnostics")]
@@ -348,9 +327,6 @@ struct Shared {
     puts: RequestTiming,
 }
 
-/// Every attempt of one kind of request: how many, how long they took in
-/// all and at most, and the bytes they carried. Measurement only, under the
-/// `diagnostics` feature.
 #[cfg(feature = "diagnostics")]
 #[derive(Default)]
 struct RequestTiming {
@@ -381,24 +357,19 @@ impl RequestTiming {
     }
 }
 
-/// What the `diagnostics` feature counted about one kind of request.
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequestDiagnostics {
-    /// Attempts, retries included.
     pub count: u64,
     pub total_nanos: u64,
     pub max_nanos: u64,
     pub bytes: u64,
 }
 
-/// What delivery holds and has done; see [`BcsDeliveryHandle::diagnostics`].
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DeliveryDiagnostics {
-    /// Plans admitted whose recording is not yet uploaded.
     pub pending_plans: usize,
-    /// Captures held by admitted plans until their bodies are built.
     pub pending_captures: usize,
     pub recording_reserved_used: usize,
     pub cas_reserved_used: usize,
@@ -500,7 +471,6 @@ struct Reservation {
     recording: usize,
     snapshots: usize,
     captures: Option<Share>,
-    /// The strings among the blobs placed with the recording.
     inline: Share,
     recording_window: Duration,
 }
@@ -531,8 +501,6 @@ impl Drop for Reservation {
     }
 }
 
-/// What one CAS body holds until its upload ends: its part of the budget,
-/// and the longest it may keep the bodies behind it waiting.
 struct BodyHold {
     shared: Arc<Shared>,
     share: Share,
@@ -540,7 +508,6 @@ struct BodyHold {
 }
 
 impl BodyHold {
-    /// The body turned out shorter: part of it is stored already.
     fn shorten(&mut self, window: Duration) {
         let window = window.min(self.window);
         let mut state = self.shared.state.lock().unwrap();
@@ -558,26 +525,17 @@ impl Drop for BodyHold {
     }
 }
 
-/// Where a candidate's bytes come from.
 pub(crate) enum Source {
-    /// A string blob, which holds its own content.
     Leaf(Leaf),
-    /// A blob written from one of the window's captures.
-    Kept {
-        /// Index into the window's owners.
-        owner: u32,
-        blob: BlobIndex,
-    },
+    Kept { owner: u32, blob: BlobIndex },
 }
 
-/// One blob offered with a file.
 pub(crate) struct Candidate {
     pub id: CasId,
     pub encoded_len: u64,
     pub source: Source,
 }
 impl Candidate {
-    /// How many of its bytes an upload body holds in a buffer of its own.
     pub(crate) fn buffered_len(&self) -> u64 {
         match &self.source {
             Source::Leaf(leaf) => body::buffered_len(Some(leaf), self.encoded_len),
@@ -592,15 +550,12 @@ impl Candidate {
 #[derive(Default)]
 pub(crate) struct Window {
     pub(crate) owners: Vec<Arc<Structure>>,
-    /// Each owner's retained memory, accounted once by the publisher.
     pub(crate) sizes: Vec<usize>,
-    /// Per owner: whether this window holds the last of its queued blobs.
     pub(crate) releases: Vec<bool>,
     pub(crate) candidates: Vec<Candidate>,
 }
 
 impl Window {
-    /// Every blob of every capture, in the captures' order, children first.
     fn whole(snapshots: Vec<Snapshot>) -> Result<Self, DeliveryError> {
         let mut window = Self::default();
         for snapshot in snapshots {
@@ -639,7 +594,6 @@ struct Work {
     window: Window,
     request: PrepareUploadsRequest,
     reservation: Reservation,
-    /// One per proposed CAS target, by its client target ID.
     holds: Vec<(u32, BodyHold)>,
 }
 
@@ -698,13 +652,10 @@ impl BcsDeliveryHandle {
         self.shared.state.lock().unwrap().loss_count
     }
 
-    /// Saturating count of losses that may have dropped a definition group,
-    /// each of which made every stream carry its groups again.
     pub fn carried_resets(&self) -> u64 {
         self.shared.state.lock().unwrap().carried_resets
     }
 
-    /// What delivery holds now and what its requests have cost so far.
     #[cfg(feature = "diagnostics")]
     pub fn diagnostics(&self) -> DeliveryDiagnostics {
         let state = self.shared.state.lock().unwrap();
@@ -732,7 +683,6 @@ impl BcsDeliveryHandle {
             .recording_acked_through
     }
 
-    /// Saturating count of definition segments evicted from bounded replay retention.
     pub fn metadata_replay_evictions(&self) -> u64 {
         self.shared.state.lock().unwrap().metadata_replay_evictions
     }
@@ -759,7 +709,6 @@ impl BcsDeliveryHandle {
             .lose_carrying(DeliveryError::Capacity, false, carried);
     }
 
-    /// Most recent loss, or the fatal lifecycle error if delivery was disabled.
     pub fn last_error(&self) -> Option<DeliveryError> {
         let state = self.shared.state.lock().unwrap();
         state.failure.clone().or_else(|| state.last_error.clone())
@@ -799,7 +748,6 @@ impl BcsDeliveryHandle {
         self.try_submit_window(file, window, proposed_uploads)
     }
 
-    /// The publisher accounts each capture once while building its window.
     pub(crate) fn try_submit_window(
         &self,
         file: SealedFile,
@@ -842,7 +790,6 @@ impl BcsDeliveryHandle {
             return Err(DeliveryError::Capacity);
         }
         let mut metadata = Vec::with_capacity(candidates.len());
-        // The captures, held until the plan's bodies are built.
         let mut captures = window
             .owners
             .capacity()
@@ -883,8 +830,6 @@ impl BcsDeliveryHandle {
             state: None,
         };
         validate_proposal(&request)?;
-        // Response JSON allocations and parsed strings are bounded
-        // conservatively as control bytes.
         let control = config
             .max_response_bytes
             .checked_mul(64)
@@ -923,7 +868,6 @@ impl BcsDeliveryHandle {
                     .ok_or(DeliveryError::Capacity)
             },
         )?;
-        // The file is held until its body, which copies it once, is built.
         let recording = config
             .max_recording_body_bytes
             .checked_add(file.retained_bytes())
@@ -1068,12 +1012,8 @@ impl BcsDeliveryHandle {
 /// still name it, and BCS has no row for it.
 const MAX_PENDING_BUILDS: usize = 16;
 
-/// Builds registering at once. Past it they wait in the queue, so a host
-/// that compiles faster than BCS answers holds a bounded number of requests
-/// and of the sources they carry.
 pub const MAX_ACTIVE_BUILDS: usize = 4;
 
-/// A runtime for one thread's requests and the client they share.
 pub(crate) fn runtime_and_client(
     config: &DeliveryConfig,
 ) -> Result<(tokio::runtime::Runtime, Client), DeliveryError> {
@@ -1232,13 +1172,8 @@ impl Drop for BcsDelivery {
     }
 }
 
-/// A blob's share of an upload envelope beyond its bytes: the object's
-/// identity, version, digest and lengths, and the envelope's plan and upload
-/// identifiers.
 const CAS_OBJECT_OVERHEAD_BYTES: usize = 512;
 
-/// The most the blobs at `indices` add to an upload body. `None` when that
-/// does not fit a `usize`.
 fn blob_bytes(candidates: &[Candidate], indices: &[u32]) -> Option<usize> {
     indices.iter().try_fold(0_usize, |sum, &index| {
         usize::try_from(candidates[index as usize].encoded_len)
@@ -1248,7 +1183,6 @@ fn blob_bytes(candidates: &[Candidate], indices: &[u32]) -> Option<usize> {
     })
 }
 
-/// As [`blob_bytes`], counting only what a body buffers.
 fn buffered_bytes(candidates: &[Candidate], indices: &[u32]) -> Option<usize> {
     indices.iter().try_fold(0_usize, |sum, &index| {
         usize::try_from(candidates[index as usize].buffered_len())
@@ -1258,8 +1192,6 @@ fn buffered_bytes(candidates: &[Candidate], indices: &[u32]) -> Option<usize> {
     })
 }
 
-/// What the strings among the blobs at `indices` retain: a body holds them
-/// until its upload ends.
 fn leaf_bytes(candidates: &[Candidate], indices: &[u32]) -> Option<usize> {
     indices.iter().try_fold(0_usize, |sum, &index| {
         match &candidates[index as usize].source {
@@ -1364,8 +1296,6 @@ async fn prepare(
             body,
         )
         .await;
-        // A prepare is answered once its plan has been read, not at its
-        // response headers.
         let answer = match answer {
             Ok(response) => {
                 shared.authorized();
@@ -1521,7 +1451,6 @@ async fn assemble(
     } = work;
     let response = prepare(client, config, &request, &reservation.shared).await?;
     let now = now_ms()?;
-    // When a lane that may be held for `held` is certainly free.
     let after = |held: Duration| {
         u64::try_from(held.as_millis())
             .ok()
@@ -1532,8 +1461,6 @@ async fn assemble(
     if response.expires_at_unix_ms <= after(config.retry_window()?)? {
         return Err(DeliveryError::Expired);
     }
-    // What the server already has is not uploaded: a body is as long as
-    // what is left of it, and one with nothing left holds nothing.
     let mut wanted = Vec::with_capacity(holds.len());
     for upload in &response.uploads {
         if upload.kind == UploadKind::Recording {
@@ -1560,8 +1487,6 @@ async fn assemble(
     let Window {
         owners, candidates, ..
     } = window;
-    // A candidate goes into at most one body; an available one into none,
-    // and a string the server has is let go here.
     let mut sources: Vec<Option<Source>> = Vec::with_capacity(candidates.len());
     let mut heads = Vec::with_capacity(candidates.len());
     for candidate in candidates {
@@ -1586,7 +1511,6 @@ async fn assemble(
             if target.expires_at_unix_ms <= horizon || response.expires_at_unix_ms <= horizon {
                 return Err(DeliveryError::Expired);
             }
-            // A CAS body is as long as its blobs, which admission reserved.
             let limit = match target.kind {
                 UploadKind::Recording => config.max_recording_body_bytes,
                 UploadKind::CasBatch | UploadKind::CasObject => usize::MAX,
@@ -1637,10 +1561,7 @@ async fn assemble(
             }
         }
     }
-    // A body that was not built holds nothing.
     drop(wanted);
-    // Every candidate is in a body or skipped: the captures can go. A long
-    // string stays with the body that sends it.
     drop(sources);
     drop(owners);
     let recording_sequence = file.sequence().get();
@@ -1655,11 +1576,6 @@ async fn assemble(
     })
 }
 
-/// Upload a plan's recording when one of the recording slots is free. The
-/// plan is pending until then. Its CAS bodies have been taken; they upload
-/// on their own. Recordings upload several at a time, in whatever order
-/// their uploads end: a stored file acknowledges the metadata it carries,
-/// which is everything retained when it was sealed.
 async fn upload_recording(
     client: &Client,
     config: &DeliveryConfig,
@@ -1691,8 +1607,6 @@ async fn upload_recording(
     }
 }
 
-/// Upload one CAS body, when one of the upload slots is free. It answers for
-/// itself: the plan it came with may be long done.
 async fn upload_body(
     client: &Client,
     config: &DeliveryConfig,
@@ -1798,7 +1712,6 @@ async fn run_cancellable(
     }
     let mut draining = shared.draining.subscribe();
     let out_of_time = async {
-        // `shared` holds the sender, so this returns only once draining starts.
         let _ = draining.wait_for(|draining| *draining).await;
         tokio::time::sleep(shared.config.shutdown_timeout).await;
         // Before the work is dropped, so a waiting submitter cannot take its place.
@@ -1838,15 +1751,11 @@ async fn run_worker(
     }
     let recording_slots = Arc::new(Semaphore::new(shared.config.max_recording_uploads));
     let cas_slots = Arc::new(Semaphore::new(shared.config.max_cas_uploads));
-    // One task per plan for its prepare, then one for its recording, and one
-    // per CAS body. Prepares run together, as many as admission lets in;
-    // recordings and bodies upload as their slots allow, in any order.
     let mut prepares: tokio::task::JoinSet<Result<Prepared, DeliveryError>> =
         tokio::task::JoinSet::new();
     let mut recordings = tokio::task::JoinSet::new();
     let mut bodies = tokio::task::JoinSet::new();
     let mut heartbeats = tokio::task::JoinSet::new();
-    // Builds register beside the recording, and nothing of it waits on them.
     let mut registrations = tokio::task::JoinSet::new();
     let mut heartbeat_started = false;
     let mut open = true;
@@ -1957,7 +1866,6 @@ async fn run_worker(
     }
     drop(receiver);
     drop(builds);
-    // Drain what was admitted, unless delivery failed.
     loop {
         if shared.state.lock().unwrap().failure.is_some() {
             prepares.abort_all();
@@ -2010,7 +1918,6 @@ mod tests {
                 delivery.initial_authorization(),
                 InitialAuthorization::Pending
             );
-            // No files were submitted. Finishing must still wait for authorization.
             let delivery = tokio::task::spawn_blocking(move || {
                 let result = delivery.finish();
                 (delivery.initial_authorization(), result)
@@ -2090,7 +1997,6 @@ mod tests {
                             "code": "AUTHORIZATION_STATE_PENDING", "retryable": true,
                         }))
                     } else {
-                        // Proxies may return no structured body: the header still applies.
                         pending
                     }
                 } else {
@@ -2105,7 +2011,6 @@ mod tests {
         let delivery = BcsDelivery::new(
             DeliveryConfig {
                 initial_recording_id: Some(btel_types::new_recording_id()),
-                // Finishing waits out the 5 s pending state below.
                 shutdown_timeout: Duration::from_secs(30),
                 ..DeliveryConfig::new(server.uri().parse().unwrap())
             },
@@ -2268,13 +2173,11 @@ mod tests {
         assert_eq!(config.put_timeout(0), Duration::from_secs(10));
         assert_eq!(config.put_timeout(8 << 20), Duration::from_secs(18));
         assert_eq!(config.put_timeout(1 << 30), Duration::from_secs(10 + 1024));
-        // Four attempts and the three delays between them.
         assert_eq!(config.retry_window(), Ok(Duration::from_millis(40_600)));
         assert_eq!(
             config.put_window(8 << 20),
             Some(Duration::from_millis(4 * 18_000 + 600))
         );
-        // A time too long to count saturates; it does not wrap.
         let slow = DeliveryConfig {
             min_upload_bytes_per_second: 1,
             ..config.clone()
@@ -2347,8 +2250,6 @@ mod tests {
         assert_eq!(handle.last_error(), None);
         handle.record_payload_loss(DeliveryError::Encoding, true);
         handle.record_payload_loss(DeliveryError::Capacity, false);
-        // Only the loss that may have dropped offered blobs makes the
-        // streams carry their definition groups again.
         assert_eq!(handle.carried_resets(), 1);
         handle.record_capture_loss(false);
         assert_eq!(handle.carried_resets(), 1);

@@ -1,11 +1,8 @@
-// Act 5: let's build one. Includes `mix` and `your-own` (moved here from 02-harness.js, where
-// "why own the loop?" is earned after Act 4), then `harness-needs` and `ts-vs-baml`.
 (() => {
   Deck.title("act-5", "talk", "Act 5", "Let's build one", [
     "Enough looking at other people's harnesses. Before we build our own: you don't have to build every piece from scratch — let's look at how the pieces fit together, and why owning the loop matters.",
   ]);
 
-  // ---- Fitting the pieces together (moved from 02-harness.js) ----
   const hxCss = `
     <style>
       .hx .kicker{position:absolute;left:140px;top:110px}
@@ -123,7 +120,6 @@
       </div>`,
   });
 
-  // ---- 75: five things a harness needs ----
   const needs = [
     ["compile", "reflect.Package.compile", "ch. 2, 5", ""],
     ["reflect", "reflect.signature", "ch. 7, 8", ""],
@@ -162,7 +158,6 @@
       </div>`,
   });
 
-  // ---- 76: the old deck's TypeScript vs BAML side by side, three tabs ----
   const tabs = [
     ["Describe a tool", "a6-describe-ts", "a6-describe-baml", "baml · reflection"],
     ["Compile and run", "a6-run-ts", "a6-run-baml", "baml · from the workshop's run_code (trimmed)"],

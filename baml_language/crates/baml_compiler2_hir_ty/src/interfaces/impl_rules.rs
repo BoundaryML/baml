@@ -27,17 +27,10 @@ use crate::{
 pub struct ImplData<'db> {
     /// The implemented interface, wherever it is declared.
     pub interface: InterfaceRef<'db>,
-    /// The interface's generic input args (`<int>` in `Container<int>`).
     pub interface_args: Box<[Ty]>,
-    /// The resolved implementor pattern (may carry `Ty::TypeVar`s).
     pub for_ty_pattern: Ty,
-    /// Generic params with their interface bounds (BEP-044).
     pub generic_params: Vec<(ParamTy, Vec<baml_type::Interface>)>,
-    /// Diagnostics produced while resolving this impl, each paired with the
-    /// span-free [`ImplDiagnosticLocation`] it originated from. Never dropped.
     pub diagnostics: Vec<(TirTypeError, ImplDiagnosticLocation)>,
-    /// Interface associated-type bindings supplied by this impl body
-    /// (`type Item = int`), resolved.
     pub associated_types: Vec<(Name, Ty)>,
 }
 
@@ -48,40 +41,17 @@ unsafe impl salsa::SalsaValue for ImplData<'_> {}
 
 /// Where in an `implements` block a diagnostic originated. Span-free
 /// (Salsa-stable); check.rs maps it to a source range via [`impl_diagnostic_spans`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub enum ImplDiagnosticLocation {
-    /// The interface-target type expr (`implement <here> for T`). Also covers
-    /// associated-type bindings, which are part of the interface reference.
     InterfaceTarget,
-    /// The for-target type expr (`implement I for <here>`). Absent for in-body
-    /// impls; falls back to the block.
     ForTarget,
-    /// A generic bound (`<T extends <here>>`). Bounds carry no source span, so
-    /// this resolves to the whole-block span.
     Bound,
     /// An override method in the block, by name: *every* override with that
     /// name.
     Method(Name),
-    /// The interface-field side of a `field as class_field` link, by
-    /// interface-field name.
     InterfaceFieldLink(Name),
-    /// The class-field side of a `field as class_field` link, by class-field name.
     ClassFieldLink(Name),
-    /// A `type Name = …` associated-type binding in the block, by binding name.
     AssociatedBinding(Name),
-}
-
-/// Why [`impl_data`] could not produce an [`ImplData`].
-#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
-pub enum ImplDataError {
-    /// The implements target does not name an interface. The diagnostics
-    /// lowered before the failure ride along so check.rs still surfaces them.
-    InterfaceUnresolved {
-        diagnostics: Vec<(TirTypeError, ImplDiagnosticLocation)>,
-    },
-    /// The impl header references its own resolution: **concrete projections in
-    /// an impl header are illegal** (the salsa cycle converges here).
-    CyclicHeader,
 }
 
 /// The names in `names`, each once and in order, with whether it occurs again.
@@ -96,24 +66,15 @@ fn distinct_names<'a>(names: impl IntoIterator<Item = &'a Name>) -> Vec<(&'a Nam
     distinct
 }
 
-/// The fallback for a self-referential [`impl_data`] computation.
-fn impl_data_cycle_result<'db>(
-    _db: &'db dyn baml_compiler2_hir::Db,
-    _id: salsa::Id,
-    _impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-) -> Result<ImplData<'db>, ImplDataError> {
-    Err(ImplDataError::CyclicHeader)
-}
-
 /// Resolve one `implements` block to its [`ImplData`]. All of this impl's
-/// diagnostics are owned here — in [`ImplData::diagnostics`] on success, or the
-/// `InterfaceUnresolved` payload on failure — and surfaced at the impl's span
-/// by check.rs.
-#[salsa::tracked(returns(ref), cycle_result = impl_data_cycle_result)]
+/// diagnostics are owned here — in [`ImplData::diagnostics`], or in the `Err` of
+/// a block whose target names no interface or whose header needs itself — and
+/// surfaced at the impl's span by check.rs.
+#[salsa::tracked(returns(ref))]
 pub fn impl_data<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-) -> Result<ImplData<'db>, ImplDataError> {
+) -> Result<ImplData<'db>, Vec<(TirTypeError, ImplDiagnosticLocation)>> {
     use baml_compiler2_hir::item_data::impl_block_data;
 
     // The lowering below answers a cycle through this block with an error of
@@ -122,13 +83,15 @@ pub fn impl_data<'db>(
         crate::impls::impl_facts(db, impl_loc),
         crate::impls::ImplHeaderResolution::Cyclic
     ) {
-        return Err(ImplDataError::CyclicHeader);
+        return Err(vec![(
+            TirTypeError::CyclicImplHeader,
+            ImplDiagnosticLocation::ForTarget,
+        )]);
     }
     let file = impl_loc.file(db);
     let block = impl_block_data(db, impl_loc);
 
     let mut bound_diags = Vec::new();
-    // `implements<T, T> …` — a duplicate impl generic is a declaration error.
     for (idx, generic) in block.generics.iter().enumerate() {
         let name = &generic.name;
         if block.generics[..idx].iter().any(|g| g.name == *name) {
@@ -151,8 +114,6 @@ pub fn impl_data<'db>(
                 &mut bound_diags,
             );
             match lowered {
-                // BEP-062: `reflect.AnyFunction` is legal only as a value type; as a
-                // bound it is rejected and contributes no constraint.
                 Ty::Interface(interface, ..) if is_any_function(db, &interface) => {
                     bound_diags.push(TirTypeError::BuiltinInterfaceNotABound { interface });
                 }
@@ -165,7 +126,6 @@ pub fn impl_data<'db>(
                 }
                 // Already diagnosed by lowering the bound itself.
                 Ty::Error => {}
-                // BEP-044 requires bounds to be interfaces (E0142).
                 bound => bound_diags.push(TirTypeError::GenericBoundNotInterface { bound }),
             }
         }
@@ -185,7 +145,6 @@ pub fn impl_data<'db>(
         &mut for_target_diags,
     );
 
-    // The target is a constraint head: it pins only its written inline bindings.
     let mut interface_target_diags = Vec::new();
     let lowered_interface = lower_reporting(
         &ctx,
@@ -211,11 +170,10 @@ pub fn impl_data<'db>(
             }],
             _ => interface_target_diags,
         };
-        let diagnostics = tagged(head_diags, ImplDiagnosticLocation::InterfaceTarget)
+        return Err(tagged(head_diags, ImplDiagnosticLocation::InterfaceTarget)
             .chain(tagged(for_target_diags, ImplDiagnosticLocation::ForTarget))
             .chain(tagged(bound_diags, ImplDiagnosticLocation::Bound))
-            .collect();
-        return Err(ImplDataError::InterfaceUnresolved { diagnostics });
+            .collect());
     };
 
     let decls = layout::interface_assoc_decls(db, interface);
@@ -288,8 +246,6 @@ fn membership_diagnostics<'db>(
     let fields = layout::interface_field_names(db, interface);
     let mut diags = Vec::new();
 
-    // BEP-062 (E0153): `reflect.AnyFunction`'s conformance is compiler-derived;
-    // a written impl is rejected outright.
     if is_any_function(db, name) {
         diags.push((
             TirTypeError::BuiltinInterfaceNotImplementable {
@@ -322,7 +278,6 @@ fn membership_diagnostics<'db>(
         }
     }
 
-    // E0113: a required method the impl neither provides nor the interface defaults.
     let overrides = distinct_names(
         block
             .methods
@@ -353,7 +308,6 @@ fn membership_diagnostics<'db>(
         }
     }
 
-    // Field-side conformance, in-body class impls only.
     if let Some(class) = class
         && (!block.field_links.is_empty() || !fields.is_empty())
     {
@@ -402,8 +356,6 @@ fn membership_diagnostics<'db>(
                 ));
             }
         }
-        // E0124: every interface field must be covered by a same-named class
-        // field or an explicit link.
         for field in &fields {
             if !links.iter().any(|link| link.interface_field == *field) && !is_class_field(field) {
                 diags.push((
@@ -467,8 +419,6 @@ fn membership_diagnostics<'db>(
             ));
         }
     }
-    // Bindings written on the `implements` target are rejected — the
-    // block's `type Name = …` is the only binding site.
     if let baml_compiler2_hir::type_ref::TypeRefKind::Path {
         associated_type_bindings,
         ..
@@ -634,17 +584,8 @@ pub fn validate_impl_signatures<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
-    let data = match impl_data(db, impl_loc) {
-        Ok(data) => data,
-        // A cyclic header can't carry its own diagnostic — re-detect and
-        // surface it here so the user's impl doesn't silently vanish.
-        Err(ImplDataError::CyclicHeader) => {
-            return vec![(
-                TirTypeError::CyclicImplHeader,
-                ImplDiagnosticLocation::ForTarget,
-            )];
-        }
-        Err(ImplDataError::InterfaceUnresolved { .. }) => return Vec::new(),
+    let Ok(data) = impl_data(db, impl_loc) else {
+        return Vec::new();
     };
     let mut diags = Vec::new();
     let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
@@ -667,20 +608,14 @@ pub fn validate_impl_signatures<'db>(
             .into_iter()
             .enumerate()
         {
-            // The satisfying class field: explicit link, else same name. Absent → E0124.
-            let class_field = block
-                .field_links
-                .iter()
-                .find(|link| link.interface_field == field)
-                .map_or(&field, |link| &link.class_field);
-            let Some((_, got)) = class_fields.iter().find(|(name, _)| name == class_field) else {
+            let class_field = layout::backing_field(db, DeclRef::Source(impl_loc), &field);
+            let Some((_, got)) = class_fields.iter().find(|(name, _)| *name == class_field) else {
                 continue;
             };
             let Some(declared) = layout::interface_field_ty(db, data.interface, index) else {
                 continue;
             };
             let expected = substitute_ty(&declared, &realization);
-            // Field types are invariant — the class field must be the same type.
             if !baml_type::normalize::equivalent(&expected, got, &ctx) {
                 diags.push((
                     TirTypeError::InterfaceFieldTypeMismatch {
@@ -719,7 +654,6 @@ pub fn validate_impl_signatures<'db>(
             _ => {}
         }
         if block.is_default {
-            // BEP-104 Rule 1: owner-only (orphan rule).
             if interface.root() != current_package {
                 diags.push((
                     TirTypeError::DefaultImplOrphan {
@@ -954,8 +888,6 @@ fn missing_required_interfaces(
         .collect()
 }
 
-/// Associated-type binding bound satisfaction: an explicit `type Name = V`
-/// binding must *implement* the interface's declared bound for `Name`.
 fn associated_binding_violations(
     ctx: &crate::facts::Facts<'_>,
     bindings: &[baml_compiler2_hir::item_data::AssociatedTypeBindingData],
@@ -1047,8 +979,6 @@ mod tests {
 
     #[test]
     fn orphan_uncovered_param_before_local_type_is_violation() {
-        // `implement<T> dep.I<me.C> for T`: the bare param precedes the
-        // first local type (RFC-2451's covered rule).
         assert!(matches!(
             orphan_violation(
                 crate::test_heads::root("me"),
@@ -1065,8 +995,6 @@ mod tests {
 
     #[test]
     fn orphan_local_type_in_interface_args_is_ok() {
-        // `implement dep.I<me.C> for int`: the local type may appear in the
-        // interface args, not only the for-type.
         assert!(
             orphan_violation(
                 crate::test_heads::root("me"),

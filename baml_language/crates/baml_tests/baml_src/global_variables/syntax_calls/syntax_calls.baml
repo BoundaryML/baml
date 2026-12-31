@@ -200,6 +200,24 @@ function optional_index(money: Money?) -> int throws never {
 class Grow<T> { held: T, tail: Grow<(T, T)>? }
 class Swap<A, B> { held: A, next: Swap<B, A>? }
 
+// `T` is the type of no field, so a `Quoter` is never printed.
+class Phantom<T> { next: Phantom<Quoter>? }
+class Quoter {
+    implements baml.ToString {
+        function to_string(self) -> string throws never { PHANTOM_TEXT }
+    }
+}
+
+// Only the inner `Node` holds a type whose method reads a global.
+class Cell<T> { held: T }
+class Node<T> { cell: Cell<T>, next: Node<bool>? }
+implement baml.ToString for Cell<bool> {
+    function to_string(self) -> string throws never { LABEL }
+}
+
+// A `Cell` in a `Cell`, the inner one of a larger type.
+class Nest { cell: Cell<Tag[]> }
+
 function is_absent(x: Unasked?) -> bool throws never {
     x == null
 }
@@ -225,6 +243,9 @@ const ADOPTED_TEXT: string = `${Adopts { held: Tag {} }}`;
 const SHOWN_TEXT: string = `${Shown { quiet: Quiet {} }}`;
 const GROWN_TEXT: string = `${Grow<Tag> { held: Tag {}, tail: null }}`;
 const SWAPPED_TEXT: string = `${Swap<int, Tag> { held: 1, next: Swap<Tag, int> { held: Tag {}, next: null } }}`;
+const PHANTOM_TEXT: string = `${Phantom<int> { next: null }}`;
+const NODE_TEXT: string = `${Node<int> { cell: Cell<int> { held: 1 }, next: Node<bool> { cell: Cell<bool> { held: true }, next: null } }}`;
+const NEST_TEXT: string = `${Cell<Nest> { held: Nest { cell: Cell<Tag[]> { held: [Tag {}] } } }}`;
 const ABSENT: bool = is_absent(null);
 const CALLED: int = (() -> int { Money { n: 3 } + Money { n: 4 } })();
 
@@ -257,7 +278,18 @@ testset "globals read by methods that syntax calls" {
         assert.equal(SHOWN_TEXT, "shown");
         assert.equal(GROWN_TEXT, "Grow { held: MONEY, tail: null }");
         assert.equal(SWAPPED_TEXT, "Swap { held: 1, next: Swap { held: MONEY, next: null } }");
+        assert.equal(PHANTOM_TEXT, "Phantom { next: null }");
+        assert.equal(NODE_TEXT, "Node { cell: Cell { held: 1 }, next: Node { cell: MONEY, next: null } }");
+        assert.equal(NEST_TEXT, "Cell { held: Nest { cell: Cell { held: [MONEY] } } }");
         assert.is_true(ABSENT);
         assert.equal(CALLED, 107)
     }
+}
+
+// `a` has no type wherever it is read, so the cycle is the only error.
+test "a global that needs itself is reported once, whoever reads it" {
+    let globals = "const a = [f];\nfunction f() -> int { let n: string = a.length(); 1 }\n";
+    let reader = "function aa_reader() -> int { a.length() }\n";
+    assert.equal(root.compiler.CompileDiagnostics({ "main.baml": globals }).length(), 1);
+    assert.equal(root.compiler.CompileDiagnostics({ "main.baml": globals + reader }).length(), 1)
 }

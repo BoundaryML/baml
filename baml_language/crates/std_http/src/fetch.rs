@@ -43,7 +43,6 @@ use crate::{
     duration_to_owned, optional_timeout_from_le_bytes,
 };
 
-/// RFC 9110 HTTP token byte (`tchar`).
 const fn is_http_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
@@ -78,7 +77,6 @@ fn parse_fetch_method(method: &str) -> Result<&str, String> {
     Ok(method)
 }
 
-/// Validates HTTP header names and values per RFC 9110 without pulling `::http`.
 fn validate_fetch_headers(headers: &[(String, String)]) -> Result<(), String> {
     for (k, v) in headers {
         if k.is_empty() || !k.bytes().all(is_http_tchar) {
@@ -146,7 +144,6 @@ fn validate_fetch_url(url_str: &str) -> Result<String, String> {
         .find(['/', '?', '#'])
         .unwrap_or(after_slashes.len());
     let authority = &after_slashes[..auth_end];
-    // Strip optional userinfo (`user:pass@`).
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     if hostport.is_empty() {
         return Err(format!(
@@ -192,7 +189,6 @@ fn validate_fetch_url(url_str: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-/// This backend's implementation of the `baml.http` natives.
 pub struct Natives;
 
 pub mod http {
@@ -200,8 +196,6 @@ pub mod http {
 
     use super::{BodyState, SseInner};
 
-    /// Body of a response: a live host stream, a buffered body built by
-    /// `Response.new`, or consumed.
     pub struct _ResponseBody {
         pub(crate) state: Arc<Mutex<BodyState>>,
     }
@@ -214,16 +208,12 @@ pub mod http {
         }
     }
 
-    /// An open server-sent-events stream.
     pub struct _SseState {
         pub(crate) inner: Arc<Mutex<SseInner>>,
     }
 
-    /// Never constructed: `Server.bind` raises `HostUnavailable`.
     pub struct _ServerState;
-    /// Never constructed: `TlsConfig` raises `HostUnavailable`.
     pub struct _TlsKeys;
-    /// Never constructed: `Server.serve` raises `HostUnavailable`.
     pub struct _Upgraded;
 }
 
@@ -735,8 +725,6 @@ fn body_message_error(msg: &Message, total_timeout: Option<Duration>) -> Option<
     }
 }
 
-/// Reads the whole body, issuing pull credits so the host streams bounded chunks.
-/// Returns the bytes and whether they were buffered (`Response.new`) rather than received.
 pub(crate) async fn consume_response_bytes(
     state_arc: Arc<Mutex<BodyState>>,
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
@@ -813,8 +801,6 @@ pub(crate) async fn consume_response_preview(
                     break;
                 }
                 if body.len() == max_bytes {
-                    // One more pull only if we haven't seen End yet, or stop immediately
-                    // to avoid pulling an extra chunk past the diagnostic budget.
                     truncated = true;
                     break;
                 }
@@ -825,21 +811,14 @@ pub(crate) async fn consume_response_preview(
     }
 }
 
-// ── Server-sent events ──────────────────────────────────────────────────────
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SsePhase {
-    /// Live host stream still open (not yet at EOF).
     Live { pulled: bool, has_more: bool },
-    /// Host reached EOF (or buffered body), still draining paused batches.
     DrainingEof,
-    /// All events parsed; `next()` returns `pending`, then `error`, then `None`.
     Done,
-    /// Explicitly closed by caller; `next()` immediately returns `None`.
     Closed,
 }
 
-/// State behind `_SseState`.
 pub(crate) struct SseInner {
     op: Option<HostOp>,
     total_timeout: Option<Duration>,
@@ -962,8 +941,6 @@ impl SseInner {
     }
 }
 
-/// Waits for the next batch of events. `Ok(None)` once the stream is done
-/// or closed; events received before an error are returned before it.
 pub(crate) async fn next_sse_batch(
     inner: &Arc<Mutex<SseInner>>,
 ) -> Result<Option<String>, HttpRequestError> {
@@ -1013,8 +990,6 @@ pub(crate) async fn next_sse_batch(
     })
     .await
 }
-
-// ── GC-side glue ────────────────────────────────────────────────────────────
 
 #[cfg(any(target_family = "wasm", test))]
 mod gc_glue {
@@ -1091,7 +1066,6 @@ mod gc_glue {
         }
     }
 
-    /// Reads the request and limits out of the GC heap.
     fn decode_request<'s>(
         cx: &mut AsyncCx<'s>,
         request: &AsyncRoot<'s, Request::Instance>,
@@ -1226,8 +1200,6 @@ mod gc_glue {
         }
     }
 
-    /// Sends the request for an event stream. A non-2xx response is an `Io`
-    /// error carrying the response body, as in the VM.
     pub(crate) async fn open_sse(
         method: impl AsRef<str>,
         url: String,

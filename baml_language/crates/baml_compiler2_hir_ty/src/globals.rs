@@ -62,24 +62,33 @@ use crate::{
 /// The type every reader of global `binding` sees: its annotation when it has
 /// one, else its initializer's type widened as at any binding site (`let n =
 /// 5` is an `int`, not the literal `5`). `None` when the initializer is
-/// missing or was not typed.
+/// missing or was not typed, and when its type depends on itself: only what
+/// the initializer refers to can lead back to it, so [`let_init_cycle_diagnostics`]
+/// reports that. Every global on such a cycle has none, whichever is asked
+/// for first.
 ///
 /// The one definition of a global's type: the checker's reads within the
 /// package and the package interface's export both take it from here.
-pub fn global_value_type(
-    db: &dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'_>,
+#[salsa::tracked(returns(clone), cycle_result = global_type_needs_itself)]
+pub fn global_value_type<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
 ) -> Option<baml_type::Ty> {
     if let Some(declared) = crate::lower::let_declared_type(db, binding) {
         return Some(declared.clone());
     }
-    let body = baml_compiler2_hir::body::let_body(db, binding);
-    let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref() else {
-        return None;
-    };
+    let body = baml_compiler2_hir::body::let_body(db, binding)?;
     let inference = infer_body(db, BodyOwnerId::Let(binding));
     let root_ty = inference.type_of_expr.get(&body.root_expr?)?;
     Some(root_ty.clone().widen_fresh())
+}
+
+fn global_type_needs_itself<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _binding: LetLoc<'db>,
+) -> Option<baml_type::Ty> {
+    None
 }
 
 /// One same-package declaration a body refers to that can matter to
@@ -146,7 +155,7 @@ fn init_refs<'db>(
                 refer(expr, global.file(db), InitTarget::Global(global));
             }
         }
-        if let Some(body) = baml_compiler2_hir::body::body(db, owner).expr_body() {
+        if let Some(body) = baml_compiler2_hir::body::body(db, owner) {
             for (expr, method) in syntax_callees(db, body, inference) {
                 refer(expr, method.file(db), InitTarget::Function(method));
             }
@@ -267,15 +276,16 @@ fn syntax_callees<'db>(
 /// `structural`, an interface and its method, those of what a tuple, list or map
 /// holds, and of the fields of a class with no such method of its own.
 ///
-/// `within` holds the classes whose fields are being read. A field that leads
-/// back to one of them, maybe at a larger type each time, adds only the types
-/// it is written with: the class's own fields are already being read.
+/// `within` holds the classes whose fields are being read, each with the size
+/// of its type. At a larger type of one of them, which is what
+/// `class Grow<T> { tail: Grow<(T, T)>? }` leads to at every step, the walk
+/// reads the type arguments in place of the fields.
 fn collect_operands(
     db: &dyn baml_compiler2_hir::Db,
     facts: &AliasOnlyFacts<'_>,
     ty: &Ty,
     structural: Option<&(InferInterface, Name)>,
-    within: &mut Vec<baml_type::DeclName>,
+    within: &mut Vec<(baml_type::DeclName, usize)>,
     types: &mut Vec<Ty>,
 ) {
     /// Ends the walk of an alias that names a larger type at every step.
@@ -285,7 +295,6 @@ fn collect_operands(
         return;
     }
     types.push(ty.clone());
-    let recurs = matches!(ty.kind(), InferTy::Class(name, _) if within.contains(name));
     let mut collect = |ty: &Ty| collect_operands(db, facts, ty, structural, within, types);
     match (ty.kind(), structural) {
         (InferTy::Union(members), _) => members.iter().for_each(collect),
@@ -295,15 +304,24 @@ fn collect_operands(
             collect(key);
             collect(value);
         }
-        (InferTy::Class(_, args), Some(_)) if recurs => args.iter().for_each(collect),
         (InferTy::Class(name, args), Some((interface, method)))
             if resolve_impl(db, &ty, interface)
                 .is_none_or(|own| own.provided_method(db, method).is_none()) =>
         {
+            let size = node_count(&ty);
+            if within
+                .iter()
+                .any(|(outer, outer_size)| outer == name && *outer_size < size)
+            {
+                for arg in args {
+                    collect_operands(db, facts, arg, structural, within, types);
+                }
+                return;
+            }
             let fields = layout::class_ref_of(db, name)
                 .map(|class| layout::class_fields(db, class))
                 .unwrap_or_default();
-            within.push(name.clone());
+            within.push((name.clone(), size));
             for (_, field) in fields {
                 if let Some(field) = try_interned_ty(&field) {
                     let field = substitute_params(&field, args);
@@ -316,7 +334,12 @@ fn collect_operands(
     }
 }
 
-/// What a global's initializer refers to.
+fn node_count(ty: &Ty) -> usize {
+    let mut count = 1;
+    baml_type::interned::for_each_child(ty.kind(), |child| count += node_count(child));
+    count
+}
+
 #[salsa::tracked(returns(ref))]
 fn let_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -347,15 +370,10 @@ fn function_init_refs<'db>(
     }
 }
 
-/// One global another global's initializer needs, and how it is reached.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 struct GlobalDep<'db> {
     global: LetLoc<'db>,
-    /// The expression in the DEPENDENT initializer the path starts at: the
-    /// global's own read, or the call/reference of the first function.
     anchor: ExprId,
-    /// The functions the path passes through, in call order (empty when the
-    /// initializer reads the global directly).
     via: Vec<FunctionLoc<'db>>,
 }
 
@@ -403,15 +421,10 @@ fn global_init_deps<'db>(
     deps
 }
 
-/// One initialization cycle, reported at its first global in source order.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct GlobalCycle<'db> {
-    /// The global the cycle is reported at.
     pub global: LetLoc<'db>,
-    /// Where in that global's initializer the cycle starts.
     pub anchor: ExprId,
-    /// The cycle as names, starting and ending at `global`, with every
-    /// function it passes through.
     pub chain: Vec<Name>,
 }
 
@@ -425,7 +438,6 @@ pub struct GlobalInitPlan<'db> {
     pub cycles: Vec<GlobalCycle<'db>>,
 }
 
-/// The initialization plan for every global of `root` (the package `$init`).
 #[salsa::tracked(returns(ref))]
 pub fn package_global_init_plan<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -469,8 +481,6 @@ pub fn package_global_init_plan<'db>(
         members[first] = component;
     }
 
-    // Kahn's algorithm over the condensation, always taking the ready
-    // component whose first member comes first in source order.
     let mut unmet = vec![0usize; globals.len()];
     let mut needed_by = vec![Vec::new(); globals.len()];
     for (from, targets) in edges.iter().enumerate() {
@@ -522,7 +532,6 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         if index_of[start] != UNSEEN {
             continue;
         }
-        // (node, next edge to visit)
         let mut work = vec![(start, 0usize)];
         while let Some(&mut (node, ref mut edge)) = work.last_mut() {
             if index_of[node] == UNSEEN {
@@ -613,8 +622,6 @@ fn describe_cycle<'db>(
     }
 }
 
-/// A function as a reader finds it in source: `name`, or `Owner.name` for a
-/// method.
 fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<'_>) -> Name {
     let name = &item_data::function_data(db, function).name;
     let owner = match item_data::method_owner(db, function) {
@@ -634,8 +641,6 @@ fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<
     Name::new(format!("{owner}.{name}"))
 }
 
-/// E0181 for one global: the initialization cycle it is the reported member
-/// of, if any.
 pub fn let_init_cycle_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,

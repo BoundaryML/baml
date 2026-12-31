@@ -89,10 +89,10 @@ implement Conv<int> for Holder<Silent> {}
 "#,
     );
     let expected = [
-        "expected Show, got string",
+        "expected `Show`, found `string`",
         "type argument `int | bool` is not concrete",
-        "expected Show, got T",
-        "expected Show, got Silent",
+        "expected `Show`, found `T`",
+        "expected `Show`, found `Silent`",
     ];
     assert_eq!(messages.len(), expected.len(), "{messages:#?}");
     for text in expected {
@@ -325,7 +325,7 @@ function call<T extends Only<{other}>>(x: T, other: {other}) -> bool throws neve
     let rejected = messages(&source("int"));
     assert_eq!(rejected.len(), 1, "{rejected:#?}");
     assert!(
-        rejected[0].contains("expected Cmp<C>, got int"),
+        rejected[0].contains("expected `Cmp<C>`, found `int`"),
         "{rejected:#?}"
     );
 }

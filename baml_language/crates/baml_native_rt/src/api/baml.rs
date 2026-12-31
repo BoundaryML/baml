@@ -1,5 +1,3 @@
-//! Creating and changing objects.
-
 use std::{
     fmt,
     marker::PhantomData,
@@ -163,10 +161,8 @@ impl<'s> Baml<'s> {
     }
 }
 
-/// Releases the entries that were added since it began, also on a panic.
 struct Scope {
     roots: Roots,
-    /// What was there before, as the runtime describes it.
     outer: usize,
 }
 
@@ -205,7 +201,6 @@ impl<'s, T> RefMut<'_, 's, T> {
         self.baml.get(&Handle::new(self.slot))
     }
 
-    /// Gives `f` the root table and the object's index on the worker's stack.
     fn with_slot<R>(&mut self, f: impl FnOnce(Roots, usize) -> R) -> R {
         let roots = self.baml.roots;
         // SAFETY: `slot` came from a handle that is still valid.
@@ -237,7 +232,6 @@ pub(super) unsafe fn check_key(ctx: *mut BamlCtx) {
     );
 }
 
-/// The type that the list or map at `slot` has for a `T` inside it.
 unsafe fn inside<T: BamlType>(roots: Roots, slot: usize, part: Part) -> Expected {
     if T::EXACT {
         return Expected::UNKNOWN;
@@ -397,7 +391,6 @@ impl<T: Class> RefMut<'_, '_, T> {
 /// Only code with a [`Baml`] can look at it.
 #[derive(Clone, Copy)]
 pub struct Type<'s> {
-    /// `None` in a function without `baml`.
     slot: Option<u32>,
     _scope: PhantomData<&'s ()>,
 }
@@ -429,7 +422,6 @@ impl<'s> Type<'s> {
         unsafe { baml.roots.with_worker_slot(slot, f) }
     }
 
-    /// Reads the types that `find` put on the worker's stack.
     fn parts<const N: usize>(
         self,
         baml: &Baml<'s>,
