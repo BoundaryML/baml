@@ -13,15 +13,13 @@
 //! [`definition_of`]: a root served from its interface has rows, not items,
 //! whatever files it happens to carry.
 
-use baml_base::{Name, SourceFile, SourceRoot};
+use baml_base::{Name, SourceRoot};
 use baml_compiler2_ast::ImplOrigin;
 use baml_compiler2_hir::{
     contributions::Definition,
-    file_package::file_package,
     item_data::{self, MethodOwner},
     loc::{ClassLoc, DeclRef, FunctionLoc, ImplLoc},
     package::{is_served_from_interface, package_items},
-    type_ref::{TypeRefId, TypeRefStore},
 };
 use baml_type::{DeclName, Interface, ParamTy, Ty};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -143,23 +141,6 @@ pub fn interface_head<'db>(
         DeclRef::Source(interface) => crate::lower::interface_qualified_name(db, interface),
         DeclRef::External(interface) => interface.head(db).clone(),
     }
-}
-
-/// The interface a constraint written in `file` names.
-pub(crate) fn written_interface_head(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    type_refs: &TypeRefStore,
-    target: TypeRefId,
-) -> Option<DeclName> {
-    let package = file_package(db, file);
-    crate::interfaces::resolve_ref_to_interface_name(
-        db,
-        type_refs,
-        target,
-        package_items(db, package.root),
-        &package.namespace_path,
-    )
 }
 
 // ── Enumerators ──────────────────────────────────────────────────────────────
@@ -383,7 +364,12 @@ fn impl_block_head<'db>(
     block: ImplLoc<'db>,
 ) -> Option<DeclName> {
     let data = item_data::impl_block_data(db, block);
-    written_interface_head(db, block.file(db), &data.type_refs, data.interface_target)
+    crate::interfaces::written_interface_head(
+        db,
+        block.file(db),
+        &data.type_refs,
+        data.interface_target,
+    )
 }
 
 /// Find the in-body `implements <interface_head>` block declared directly inside
@@ -842,7 +828,14 @@ fn source_required_heads<'db>(
     let data = item_data::interface_data(db, interface);
     data.requires
         .iter()
-        .map(|&target| written_interface_head(db, interface.file(db), &data.type_refs, target))
+        .map(|&target| {
+            crate::interfaces::written_interface_head(
+                db,
+                interface.file(db),
+                &data.type_refs,
+                target,
+            )
+        })
         .collect()
 }
 

@@ -522,15 +522,14 @@ pub fn realize_associated_default(
     baml_type::unify::substitute_ty(default, &bindings)
 }
 
-/// The interface a written reference NAMES, whichever lane declares it —
-/// the head alone, through the aliases it goes by. Its arguments are not
+/// The interface a reference written in `file` NAMES, whichever lane declares
+/// it — the head alone, through the aliases it goes by. Its arguments are not
 /// looked at: what they mean can depend on this very answer.
-pub fn resolve_ref_to_interface_name(
+pub(crate) fn written_interface_head(
     db: &dyn baml_compiler2_hir::Db,
+    file: baml_base::SourceFile,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
     target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-    current_ns: &[Name],
 ) -> Option<DeclName> {
     use baml_compiler2_hir::contributions::Definition;
 
@@ -542,7 +541,7 @@ pub fn resolve_ref_to_interface_name(
     else {
         return None;
     };
-    let ctx = crate::lower::lower_ctx_for_package(db, pkg_items, current_ns.to_vec());
+    let ctx = crate::lower::lower_ctx_for_file(db, file);
     let head = ctx.type_path_head(path.origin(), path.segments());
     let mut alias = match ctx.resolve_type(head, path.segments())? {
         ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
@@ -569,7 +568,7 @@ pub fn resolve_ref_to_interface_name(
             Ty::TypeVar(param) => {
                 let index = template.params.iter().position(|other| *other == param)?;
                 let argument = *generic_args.get(index)?;
-                return resolve_ref_to_interface_name(db, store, argument, pkg_items, current_ns);
+                return written_interface_head(db, file, store, argument);
             }
             Ty::TypeAlias(next) => read.push(std::mem::replace(&mut alias, next)),
             _ => return None,
