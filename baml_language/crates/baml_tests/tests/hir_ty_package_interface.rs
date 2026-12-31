@@ -20,8 +20,7 @@ use baml_compiler2_hir_ty::{
     package_interface::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
         ExportedType, ExportedValue, PackageInterface, ReExport, ResolvedValue, export_interface,
-        exported_takes_self, import_interface, interface_digest, package_interface,
-        reduce_ground_projections,
+        import_interface, interface_digest, package_interface, reduce_ground_projections,
     },
     render::Viewpoint,
 };
@@ -2473,7 +2472,7 @@ fn extern_signature_is_the_source_signature_after_export_reduction() {
 }
 
 #[test]
-fn callable_takes_self_agrees_across_lanes_and_with_the_export_predicate() {
+fn callable_takes_self_agrees_across_lanes() {
     let (db, file) = library_db_and_file();
     let app = app_root(&db);
     let (mut seen_instance, mut seen_static) = (false, false);
@@ -2486,10 +2485,6 @@ fn callable_takes_self_agrees_across_lanes_and_with_the_export_predicate() {
         let takes_self = callable_takes_self(&db, DeclRef::Source(function));
         assert_eq!(takes_self, declared);
         assert_eq!(takes_self, callable_takes_self(&db, DeclRef::External(loc)));
-        assert_eq!(
-            takes_self,
-            exported_takes_self(extern_function_row(&db, loc))
-        );
         if takes_self {
             seen_instance = true;
         } else {

@@ -64,20 +64,6 @@ pub enum ResolvedValue<'db> {
     ExternalLet(ExternLetLoc<'db>),
 }
 
-/// Whether an exported function declares a `self` receiver, and is therefore
-/// an instance method rather than a static one.
-///
-/// The receiver is an ordinary first parameter named `self` (there is no
-/// separate receiver slot), so this is the whole test — the row-side twin of
-/// [`crate::callable::callable_takes_self`], for readers holding a row.
-pub fn exported_takes_self(function: &ExportedFunction) -> bool {
-    function
-        .params
-        .first()
-        .and_then(|param| param.name.as_ref())
-        .is_some_and(|name| name.as_str() == "self")
-}
-
 /// The type row `root` exports at `namespace.item`: its own row, or — for
 /// a re-export — the defining package's, followed to the end of the chain
 /// (rustc resolves `pub use` to the original `DefId`). The row's own head
