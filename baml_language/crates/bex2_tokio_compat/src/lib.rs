@@ -173,17 +173,12 @@ mod imp {
         fn baml_rt_current_wake_gate() -> *const c_void;
         fn baml_rt_drop_wake_gate(gate: *const c_void);
         fn baml_rt_arm_native_timer_cancellable(
-            worker: *mut c_void,
-            wake_gate: *const c_void,
+            gate: *const c_void,
             deadline_ns: u64,
             cb: unsafe extern "C" fn(*mut c_void),
             ctx: *mut c_void,
         ) -> u64;
-        fn baml_rt_cancel_native_timer(
-            worker: *mut c_void,
-            wake_gate: *const c_void,
-            handle: u64,
-        ) -> u8;
+        fn baml_rt_cancel_native_timer(gate: *const c_void, handle: u64) -> u8;
     }
 
     static CACHED_RT: AtomicPtr<tokio::runtime::Runtime> = AtomicPtr::new(ptr::null_mut());
@@ -456,7 +451,6 @@ mod imp {
                 // SAFETY: Arms a cancellable native timer on the active scheduler/gate.
                 let handle = unsafe {
                     baml_rt_arm_native_timer_cancellable(
-                        ptr::null_mut(),
                         gate,
                         self.deadline_ns,
                         sleep_timer_cb,
@@ -483,9 +477,8 @@ mod imp {
         fn drop(&mut self) {
             if self.timer_handle != 0 && !self.state.fired.load(Ordering::Acquire) {
                 // SAFETY: Cancels the timer if it has not fired yet.
-                let cancelled = unsafe {
-                    baml_rt_cancel_native_timer(ptr::null_mut(), self.wake_gate, self.timer_handle)
-                };
+                let cancelled =
+                    unsafe { baml_rt_cancel_native_timer(self.wake_gate, self.timer_handle) };
                 if cancelled != 0 {
                     // Reclaim the `Arc<SleepState>` owned by the cancelled timer entry.
                     // SAFETY: `cancel_native_timer` returned 1 so `sleep_timer_cb` will never run.

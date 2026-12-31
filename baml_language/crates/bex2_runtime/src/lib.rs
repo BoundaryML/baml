@@ -58,7 +58,7 @@ pub use bex2_scheduler::{
     baml_rt_register_external_pump, baml_rt_semaphore_active_count, baml_rt_semaphore_admit_permit,
     baml_rt_semaphore_admitted, baml_rt_semaphore_capacity, baml_rt_semaphore_new,
     baml_rt_semaphore_queued_count, baml_rt_semaphore_wait_permit, baml_rt_shield_enter,
-    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed, baml_rt_spawn_native_future,
+    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure_typed,
     baml_rt_spawn_native_future_on_gate, baml_rt_spawn_plan_direct, baml_rt_sync_atomic_wait,
     baml_rt_sync_enter, baml_rt_sync_exit, baml_rt_sync_held, baml_rt_task_id_current,
     baml_rt_task_id_eq, baml_rt_task_id_hash, baml_rt_task_id_to_string, baml_rt_yield,

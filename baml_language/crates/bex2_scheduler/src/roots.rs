@@ -9,7 +9,7 @@ use bex2_heap_types::{FUTURE_CANCELLED, FUTURE_READY, Value};
 use crate::{
     future::{future_read_settled, future_status, value_as_future},
     pkg_init::InitEntry,
-    scheduler::BexScheduler,
+    scheduler::{BexScheduler, SpawnOptions},
     task::{BexTask, BexTaskRef, BootSlots, RootCall, RootCallEnd, RunItem},
 };
 
@@ -188,7 +188,7 @@ impl BexScheduler {
         let mut task = 0;
         // SAFETY: Forwarded from the caller.
         let future = unsafe {
-            self.spawn_child(worker, Value::NULL, |_, child| {
+            self.spawn_child(worker, Value::NULL, SpawnOptions::default(), |_, child| {
                 init.install(child);
                 child.is_package_init = true;
                 task = child.handle();

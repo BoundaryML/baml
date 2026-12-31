@@ -56,6 +56,7 @@ pub use hooks::{
     register_io_poller_raw, register_native_async_ops, set_diagnostic_writer,
 };
 use hooks::{GLOBAL_NATIVE_ASYNC_OPS, LIVE_SCHEDULERS};
+pub(crate) use spawn::SpawnOptions;
 #[cfg(not(stackless))]
 use stackful as backend;
 #[cfg(stackless)]
@@ -63,10 +64,12 @@ use stackless as backend;
 use wait::StepNext;
 pub use wait::{wait_until, wake_waiting};
 #[cfg(not(stackless))]
+use worker::CurrentWorkerGuard;
+use worker::WorkerSlot;
+#[cfg(stackless)]
+pub use worker::active_worker;
+#[cfg(not(stackless))]
 pub(crate) use worker::current_thread_has_running_pinned_mutator;
-use worker::{
-    ACTIVE_PINNED_WORKER, ActiveOsWorkerGuard, CURRENT_WORKER_SLOT, WorkerSlot, WorkerSlotGuard,
-};
 pub use worker::{current_scheduler, with_active_os_worker, with_worker_in_native_if_running};
 
 /// Lets one [`BexTask`] run at a time, in the order they ask: a task that yields
@@ -342,15 +345,6 @@ impl BexScheduler {
             // SAFETY: `runtime.scheduler` is cleared before `BexScheduler::drop`.
             Some(unsafe { &*ptr.cast::<Self>() })
         }
-    }
-
-    #[inline]
-    pub fn current_worker_slot(&self) -> Option<usize> {
-        let self_ptr = ptr::from_ref(self);
-        CURRENT_WORKER_SLOT.with(|c| match c.get() {
-            Some((s, Some(slot))) if s == self_ptr => Some(slot),
-            _ => None,
-        })
     }
 
     pub unsafe fn set_task_failed_hook(&self, hook: Option<(TaskFailedHook, *const c_void)>) {
@@ -672,13 +666,6 @@ impl BexScheduler {
                 }
             }
         }
-        struct ActivePinnedWorkerGuard(*const OSWorker);
-        impl Drop for ActivePinnedWorkerGuard {
-            fn drop(&mut self) {
-                ACTIVE_PINNED_WORKER.with(|c| c.set(self.0));
-            }
-        }
-
         // Fence with `shutdown_background_workers` / `detach` so we never execute
         // a BAML slice after GC root visitors or `runtime.scheduler` are torn down.
         self.backend
@@ -692,7 +679,6 @@ impl BexScheduler {
             return;
         }
 
-        let _slot_guard = WorkerSlotGuard::enter_pinned(ptr::from_ref(&**self));
         let mut worker = OSWorker::new(Arc::clone(&self.runtime));
         // Register `worker.stack_limit()` BEFORE running so `shutdown_background_workers`
         // can interrupt tight non-allocating loops; dropped BEFORE `worker` (reverse order).
@@ -712,9 +698,8 @@ impl BexScheduler {
                 addr: limit_addr,
             }
         };
-        let prev_worker = ACTIVE_PINNED_WORKER.with(|c| c.replace(ptr::from_ref(&*worker)));
-        let _active_worker_guard = ActivePinnedWorkerGuard(prev_worker);
-        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(&*worker));
+        let _current =
+            CurrentWorkerGuard::enter(Arc::as_ptr(self), None, ptr::from_mut(&mut *worker));
 
         self.run_task_step(None, &mut worker, task);
         if !self.runtime.heap.user_drops.is_empty() {
