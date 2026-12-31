@@ -5,6 +5,7 @@ from interp import Interp, Bad
 T = 'implements baml.Drop { function drop(last self) -> void throws never { print(self.id); } } }\n'
 PRE = ('class A { id: int\n ' + T + 'class Two { first: A\n second: A }\nclass Out { id: int\n first: A\n second: A\n ' + T
        + 'class Deep { mut one: Out\n two: A }\n')
+BOOM = 'function boom(n: int) -> void { throw A { id: n }; }\n'
 A = lambda n: 'A { id: %d }' % n
 CASES = {
     'the object, then its fields': (f'own o = Out {{ id: 0, first: {A(1)}, second: {A(2)} }};\ndrop o;', [0, 1, 2]),
@@ -24,6 +25,10 @@ CASES = {
     'what a list pattern skips': (f'match ([{A(1)}, {A(2)}, {A(3)}]) {{ own [a, ..] => {{ drop a; }}, _ => {{ }} }}\nown p = {A(4)};', [2, 3, 1, 4]),
     'a value nobody kept': (f'[{A(1)}, {A(2)}];\nown p = {A(3)};', [1, 2, 3]),
     'a value nobody kept, then a throw': (f'function f(a: A) -> void {{ throw "a"; }}\n{{ own q = {A(2)}; f({A(1)}); }} catch {{ own p = {A(3)}; }}', [1, 2, 3]),
+    'a defer that fails': (BOOM + f'{{ own q = {A(1)}; defer {{ boom(9); }} own r = {A(2)}; }} catch {{ own p = {A(3)}; }}', [2, 1, 3, 9]),
+    'a defer that fails during an error': (BOOM + f'{{ own q = {A(1)}; defer {{ boom(9); }} own r = {A(2)}; throw {A(8)}; }} catch {{ own p = {A(3)}; }}', [2, 1, 3, 8, 9]),
+    'a returned value, when cleanup fails': (BOOM + f'function f() -> A {{ own q = {A(1)}; defer {{ boom(9); }} return {A(2)}; }}\n{{ own r = f(); print(r); }} catch {{ own p = {A(3)}; }}', [1, 2, 3, 9]),
+    'a returned value, when a task fails': (f'function f() -> A {{ own q = {A(1)}; scope {{ spawn {{ throw "t"; }}; return {A(2)}; }} }}\n{{ own r = f(); print(r); }} catch {{ own p = {A(3)}; }}', [2, 1, 3]),
     'under borrow': (f'borrow o = Two {{ second: {A(2)}, first: {A(1)} }};\ndrop o;', [1, 2]),
 }
 
