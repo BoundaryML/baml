@@ -1511,8 +1511,8 @@ function files_in_new_folders() -> string {
   return names.join(",") + "|" + baml.fs.read("/out/dir/x.txt");
 }
 
-function read_archived(data: uint8array) -> string {
-    `${baml.archive.read_file(data, "tar.gz", "a").length()}`
+function read_archived(data: string) -> string {
+    `${baml.archive.read_file(uint8array.from_base64(data), "tar.gz", "a").length()}`
         catch (e) { baml.errors.Io => e.message }
 }
 
@@ -1792,7 +1792,7 @@ const {{ createNodeFs }} = await import(pathToFileURL({run_node_json}).href);
     tar.write("ustar\x0000", 257);
     const sum = tar.subarray(0, 512).reduce((a, b) => a + b, 0);
     tar.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
-    return new Uint8Array(gzipSync(tar));
+    return gzipSync(tar).toString("base64");
   }};
   const rt = await mod.instantiate({{ maxHeapBytes: 16 * 1024 * 1024 }});
   try {{
