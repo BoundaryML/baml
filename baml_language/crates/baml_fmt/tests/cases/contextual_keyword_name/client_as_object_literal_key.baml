@@ -3,6 +3,6 @@ class Agent {
 }
 
 function make(client: string?) -> Agent {
-    let a = Agent { client: client };
+    own a = Agent { client: client };
     a
 }

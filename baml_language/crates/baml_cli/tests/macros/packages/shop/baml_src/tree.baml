@@ -26,7 +26,7 @@ macro function uses_new_price(f: ast.Function) -> ast.Item[] {
 
 #[uses_new_price]
 function prices(n: int) -> int {
-    let old = old_price(n); // stays
+    own old = old_price(n); // stays
     if (n > 1) {
         old + old_price(2)
     } else {
@@ -38,7 +38,7 @@ macro function doubles_returns(f: ast.Function) -> ast.Item[] {
     [
         f.with_body(f.body.map(
             (n) -> {
-                let value: ast.Node = n.get("value") else {
+                own value: ast.Node = n.get("value") else {
                     return n;
                 };
                 if (n.kind == "ReturnExpr") {
@@ -54,7 +54,7 @@ macro function doubles_returns(f: ast.Function) -> ast.Item[] {
 
 #[doubles_returns]
 function sum(a: int, b: int) -> int {
-    let inner = () -> int {
+    own inner = () -> int {
         return 100;
     };
     if (a == 0) {
@@ -64,7 +64,7 @@ function sum(a: int, b: int) -> int {
 }
 
 macro function counts_lines(f: ast.Function) -> ast.Item[] {
-    let steps = f.params[0].name;
+    own steps = f.params[0].name;
     [
         f.with_body(f.body.with_lines(
             f.body.lines().flat_map((line) -> ast.Code[] {
@@ -81,7 +81,7 @@ macro function counts_lines(f: ast.Function) -> ast.Item[] {
 
 #[counts_lines]
 function counted(steps: string[]) -> int {
-    let a = 1;
+    own a = 1;
     a + 1
 }
 
@@ -100,15 +100,15 @@ macro function without_logs(f: ast.Function) -> ast.Item[] {
 #[without_logs]
 function quiet(calls: string[]) -> int {
     calls.push("start");
-    let n = 1;
+    own n = 1;
     calls.push("end");
     n
 }
 
 /// The text of a body after each of many changes.
 macro function shows_changes(f: ast.Function) -> ast.Item[] {
-    let block = (text: string) -> ast.Node { ast.Expr.new(text).node() };
-    let swap = (text: string, from: string, to: ast.Code) -> string {
+    own block = (text: string) -> ast.Node { ast.Expr.new(text).node() };
+    own swap = (text: string, from: string, to: ast.Code) -> string {
         block(text)
             .map((n) -> {
                 if (n.kind == "PathExpr" && n.to_string() == from) {
@@ -119,17 +119,17 @@ macro function shows_changes(f: ast.Function) -> ast.Item[] {
             })
             .to_string()
     };
-    let caught = (f: () -> string throws unknown) -> string {
+    own caught = (f: () -> string throws unknown) -> string {
         { f() } catch_all_panics (e) {
-            let panic: baml.panics.UserPanic => panic.message,
+            own panic: baml.panics.UserPanic => panic.message,
             _ => `${e}`,
         }
     };
-    let calls = f.body
+    own calls = f.body
         .all("CallExpr")
         .map((n) -> { n.to_string() })
         .join(" ");
-    let texts = [
+    own texts = [
         swap("a * b", "a", ast.Expr.new("x - y")),
         swap("[a, /* two */ b]", "a", ast.Expr.new("x")),
         block("f() + g(a, b)")
@@ -146,7 +146,7 @@ macro function shows_changes(f: ast.Function) -> ast.Item[] {
         caught(() -> { block("a +").to_string() }),
         calls,
     ];
-    let parts = texts.map((text) -> { ast.Expr.new(baml.json.stringify(text)) });
+    own parts = texts.map((text) -> { ast.Expr.new(baml.json.stringify(text)) });
     [
         f,
         f
@@ -159,20 +159,20 @@ macro function shows_changes(f: ast.Function) -> ast.Item[] {
 
 #[shows_changes]
 function shown(n: int) -> int {
-    let other = same((n) -> { n + 1 });
+    own other = same((n) -> { n + 1 });
     other(n) // last
 }
 
 macro function with_total(c: ast.Class) -> ast.Item[] {
-    let int_type = ast.Type.new("int");
-    let more = ast.Name.new("more");
-    let total = ast.Function.new(
+    own int_type = ast.Type.new("int");
+    own more = ast.Name.new("more");
+    own total = ast.Function.new(
         "total",
         [ast.Param.new("self", null), ast.Param.new(more, int_type)],
         int_type,
         quote { self.price + $more },
     );
-    let to_string = ast.Function.new(
+    own to_string = ast.Function.new(
         "to_string",
         [ast.Param.new("self", null)],
         ast.Type.new("string"),
@@ -186,7 +186,7 @@ macro function with_total(c: ast.Class) -> ast.Item[] {
             [to_string],
         ),
         ast.TypeAlias.new("ThingAlias", ast.Type.new(c.name.to_string())),
-        ast.Let.new("THING_COUNT", int_type, ast.Expr.new("3")),
+        ast.Global.new("THING_COUNT", int_type, ast.Expr.new("3")),
         ast.Test.new("a test that a macro made", quote {
             assert.equal(1 + 1, 2);
         }),
@@ -205,8 +205,8 @@ class Thing {
 
 /// A method knows its class, so that a macro can call another method of it.
 macro function calls_twin(f: ast.Function) -> ast.Item[] {
-    let twin = `inner_${f.name}`;
-    let call = ast.Expr.new(`${f.class_name ?? "none"}.${twin}`);
+    own twin = `inner_${f.name}`;
+    own call = ast.Expr.new(`${f.class_name ?? "none"}.${twin}`);
     [f.with_name(twin), f.with_body(quote { $call() })]
 }
 
@@ -215,7 +215,7 @@ test "a macro changes parts of a body" {
     assert.equal(prices(1), 10);
     assert.equal(sum(0, 3), 6);
     assert.equal(sum(1, 2), 206);
-    let calls: string[] = [];
+    own calls: string[] = [];
     assert.equal(quiet(calls), 1);
     assert.equal(calls, []);
 }
@@ -225,8 +225,8 @@ test "changed code means what it says" {
         "(x - y) * b",
         "[x, /* two */ b]",
         "f(ctx) + g(ctx, a, b)",
-        "{\n    let other = same((n) -> { n + 1 });\n    other(count) // last\n}",
-        "cannot rename `n` to `other`: `let other = same((n) -> { n + 1 })` would mean something else",
+        "{\n    own other = same((n) -> { n + 1 });\n    other(count) // last\n}",
+        "cannot rename `n` to `other`: `own other = same((n) -> { n + 1 })` would mean something else",
         "`a +` is not an expression: expected expression, found the end",
         "same((n) -> { n + 1 }) other(n)",
     ]);
@@ -238,10 +238,10 @@ function starred(text: string) -> string {
 
 /// Puts other code in the places of a template.
 macro function stars(f: ast.Function) -> ast.Item[] {
-    let nothing: ast.Expr[] = [];
-    let first = f.body.map((n) -> {
+    own nothing: ast.Expr[] = [];
+    own first = f.body.map((n) -> {
         if (n.kind == "TemplateInterp") {
-            let value = n.get("tail")?.to_expr() ?? ast.Expr.new("0");
+            own value = n.get("tail")?.to_expr() ?? ast.Expr.new("0");
             quote { starred($value) }
         } else if (n.kind == "BacktickString") {
             n.with("parts", [
@@ -252,10 +252,10 @@ macro function stars(f: ast.Function) -> ast.Item[] {
             n
         }
     });
-    let looped = f.body.map((n) -> {
+    own looped = f.body.map((n) -> {
         if (n.kind == "PathExpr") {
             quote {
-                for (let _ in [1]) {}
+                for (own _ in [1]) {}
                 $n
             }
         } else {
@@ -265,7 +265,7 @@ macro function stars(f: ast.Function) -> ast.Item[] {
     [
         f.with_body(quote {
             if (true) {
-                let _ = 1;
+                own _ = 1;
             }
             $first + $looped
         }),
@@ -282,18 +282,18 @@ test "a macro changes the parts of a template" {
 }
 
 test "a macro makes every kind of declaration" {
-    let thing: ThingAlias = Thing.make();
+    own thing: ThingAlias = Thing.make();
     assert.equal(thing.total(THING_COUNT), 10);
     assert.equal(`${thing}`, "costs 7");
 }
 
 /// The usual wrapper of a function, which has the type that the function returns.
 macro function wrapped(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
-    let returns = f.returns;
+    own body = f.body;
+    own returns = f.returns;
     [
         f.with_body(quote {
-            let result: $returns = $body;
+            own result: $returns = $body;
             result
         }),
     ]

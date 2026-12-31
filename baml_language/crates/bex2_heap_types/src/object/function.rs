@@ -168,7 +168,7 @@ pub enum FunctionIdentity {
         ordinal: u32,
     },
     Init,
-    InitLet(LocalName),
+    InitGlobal(LocalName),
     InitText,
 }
 

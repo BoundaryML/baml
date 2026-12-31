@@ -1,5 +1,5 @@
 function empty_tuple_value() -> int {
-    let e = ();
+    own e = ();
     0
 }
 
@@ -19,7 +19,7 @@ function labeled_elements(p: (x: int, y: string)) -> int {
 }
 
 function labeled_pattern() -> int {
-    let q: (x: int, y: string) = (1, "a");
+    own q: (x: int, y: string) = (1, "a");
     0
 }
 
@@ -29,15 +29,15 @@ function labeled_function_type(f: (x: int, y: string) -> bool) -> bool {
 
 function rest_pattern(t: (int, int, int)) -> int {
     match (t) {
-        (let a, ..) => a,
+        own (a, ..) => a,
     }
 }
 
 function postfix_annotation(t: (int, int)) -> int {
-    let (let a, let b): (int, int) = t;
+    own (a, b): (int, int) = t;
     a + b
 }
 
-function destructured_parameter((let a, let b): (int, int)) -> int {
+function destructured_parameter((own a, own b): (int, int)) -> int {
     0
 }

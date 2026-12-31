@@ -5,7 +5,7 @@
 // `true | false`. (TIR's dedup-only `join_types` gets this wrong too; the
 // hir_ty join accumulator is canonicalizing by construction.)
 function f(c: bool) -> bool {
-    let v = if c { true } else { false };
+    own v = if c { true } else { false };
     //      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ bool
     v
 }

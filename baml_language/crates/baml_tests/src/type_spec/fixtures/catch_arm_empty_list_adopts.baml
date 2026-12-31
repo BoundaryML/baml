@@ -15,7 +15,7 @@ function docs() -> int[] throws root.Io {
 }
 
 function use_catch() -> int[] throws never {
-    let r = docs() catch_all (e) { _ => [] };
+    own r = docs() catch_all (e) { _ => [] };
      // ^ int[]
     r
 }

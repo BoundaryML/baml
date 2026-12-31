@@ -15,9 +15,9 @@ function cost_cents(tokens: int, price_cents_per_mtok: int) -> int {
 
 // docs:start main
 function main() -> string {
-    let transcript = "user: Where is my order?\nagent: It shipped on Tuesday.";
-    let prose = estimate_tokens(transcript);
-    let dense = estimate_tokens(transcript, chars_per_token = 3);
+    own transcript = "user: Where is my order?\nagent: It shipped on Tuesday.";
+    own prose = estimate_tokens(transcript);
+    own dense = estimate_tokens(transcript, chars_per_token = 3);
     `between ${prose} and ${dense} tokens`
 }
 // docs:end main

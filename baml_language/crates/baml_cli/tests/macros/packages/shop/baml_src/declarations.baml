@@ -3,7 +3,7 @@
 /// Makes each declaration again from its parts, with all that is in it.
 macro function again(item: ast.Item) -> ast.Item[] {
     match (item) {
-        let i: ast.Interface => [
+        own i: ast.Interface => [
             i
                 .with_name(i.name)
                 .with_generics(i.generics)
@@ -12,7 +12,7 @@ macro function again(item: ast.Item) -> ast.Item[] {
                 .with_fields(i.fields)
                 .with_methods(i.methods),
         ],
-        let i: ast.Implements => [
+        own i: ast.Implements => [
             i
                 .with_interface_type(i.interface_type)
                 .with_target(i.target)
@@ -21,15 +21,15 @@ macro function again(item: ast.Item) -> ast.Item[] {
                 .with_links(i.links)
                 .with_methods(i.methods),
         ],
-        let t: ast.TypeAlias => [t.with_generics(t.generics).with_type(t.type)],
-        let l: ast.Let => [l.with_type(l.type).with_value(l.value)],
-        let t: ast.Test => [
+        own t: ast.TypeAlias => [t.with_generics(t.generics).with_type(t.type)],
+        own g: ast.Global => [g.with_type(g.type).with_value(g.value)],
+        own t: ast.Test => [
             t
                 .with_name(t.name)
                 .with_runners(t.runners)
                 .with_body(t.body),
         ],
-        let f: ast.Function => [f.with_generics(f.generics)],
+        own f: ast.Function => [f.with_generics(f.generics)],
         _ => [item],
     }
 }
@@ -37,15 +37,15 @@ macro function again(item: ast.Item) -> ast.Item[] {
 /// Works on any declaration.
 macro function described(item: ast.Item, text: string) -> ast.Item[] {
     match (item) {
-        let f: ast.Function => [f.with_docs(text)],
-        let c: ast.Class => [c.with_docs(text)],
-        let e: ast.Enum => [e.with_docs(text)],
-        let i: ast.Interface => [i.with_docs(text)],
-        let i: ast.Implements => [i.with_docs(text)],
-        let t: ast.TypeAlias => [t.with_docs(text)],
-        let l: ast.Let => [l.with_docs(text)],
-        let t: ast.Test => [t.with_docs(text)],
-        let a: ast.AssocType => [a.with_docs(text)],
+        own f: ast.Function => [f.with_docs(text)],
+        own c: ast.Class => [c.with_docs(text)],
+        own e: ast.Enum => [e.with_docs(text)],
+        own i: ast.Interface => [i.with_docs(text)],
+        own i: ast.Implements => [i.with_docs(text)],
+        own t: ast.TypeAlias => [t.with_docs(text)],
+        own g: ast.Global => [g.with_docs(text)],
+        own t: ast.Test => [t.with_docs(text)],
+        own a: ast.AssocType => [a.with_docs(text)],
     }
 }
 
@@ -124,7 +124,7 @@ type Listed<T> = T[];
 
 #[described("A constant.")]
 #[again]
-const START: int = 1;
+global START: int = 1;
 
 #[described("Generic too.")]
 #[again]
@@ -137,7 +137,7 @@ function read<R extends Readable<int>>(one: R) -> string {
 }
 
 test "declarations are the same with other docs and when they are made again" {
-    let novel = Novel {
+    own novel = Novel {
         name: "Emma",
         pages: ["a", "b"],
         length: 2,
@@ -158,15 +158,15 @@ testset "tests with a runner" with testing.Sequential() {
 
 /// What an interface asks for, as text.
 macro function described_parts(i: ast.Interface) -> ast.Item[] {
-    let methods = i.methods.map((m) -> {
-        let kind = if (m.body.to_string() == "") {
+    own methods = i.methods.map((m) -> {
+        own kind = if (m.body.to_string() == "") {
             "must"
         } else {
             "can"
         };
         `${kind} ${m.name}`
     });
-    let lines = [
+    own lines = [
         i.generics
             .map((g) -> { `${g.name}: ${g.bounds.join(" & ")}` })
             .join(", "),
@@ -179,7 +179,7 @@ macro function described_parts(i: ast.Interface) -> ast.Item[] {
     ];
     [
         i,
-        ast.Let.new("PARTS", ast.Type.new("string[]"), ast.Expr.new("[]")).with_value(
+        ast.Global.new("PARTS", ast.Type.new("string[]"), ast.Expr.new("[]")).with_value(
             ast.Expr.new(baml.json.stringify(lines)),
         ),
     ]
@@ -211,28 +211,28 @@ test "the parts of an interface can be read" {
 
 /// Makes an interface with all that the class has, and implements it.
 macro function with_interface(c: ast.Class) -> ast.Item[] {
-    let int_type = ast.Type.new("int");
-    let name = `Any${c.name}`;
-    let value = ast.Name.new("value");
-    let self_param = ast.Param.new("self", null);
-    let size =
+    own int_type = ast.Type.new("int");
+    own name = `Any${c.name}`;
+    own value = ast.Name.new("value");
+    own self_param = ast.Param.new("self", null);
+    own size =
         ast.Function.new("size", [self_param], int_type, null).with_throws(ast.Type.new("never"));
-    let generic = ast.Generic.new("X", []).with_name("T").with_bounds([
+    own generic = ast.Generic.new("X", []).with_name("T").with_bounds([
         ast.Type.new("baml.ToString"),
     ]);
-    let same = ast.Function.new(
+    own same = ast.Function.new(
         `same_${c.name}`,
         [ast.Param.new(value, ast.Type.new("T"))],
         ast.Type.new("T"),
         quote { $value },
     )
     .with_generics([generic]);
-    let made = ast.Interface.new(name, [size])
+    own made = ast.Interface.new(name, [size])
         .with_generics([generic])
         .with_parents([ast.Type.new("Titled")])
         .with_types([ast.AssocType.new("Extra", null)])
         .with_fields([ast.Field.new("amount", int_type)]);
-    let block = ast.Implements.new(ast.Type.new("Titled"), null, [
+    own block = ast.Implements.new(ast.Type.new("Titled"), null, [
         size.with_body(quote { self.total }),
     ])
     .with_interface_type(ast.Type.new(`${name}<string>`))
@@ -243,11 +243,11 @@ macro function with_interface(c: ast.Class) -> ast.Item[] {
             .with_class_field("total")
             .with_docs("The total."),
     ]);
-    let counted = ast.Implements.new(ast.Type.new("Counted"), null, [
+    own counted = ast.Implements.new(ast.Type.new("Counted"), null, [
         size.with_name("count").with_body(quote { self.total }),
     ])
     .with_target(ast.Type.new(c.name.to_string()));
-    let tag = ast.Tag.new("old", []).with_name("sap.Alias").with_args([
+    own tag = ast.Tag.new("old", []).with_name("sap.Alias").with_args([
         ast.TagArg.new("x", ast.Expr.new("1"))
             .with_name("name")
             .with_value(ast.Expr.new("\"sum\"")),
@@ -287,14 +287,14 @@ function amount_of<B extends AnyBill<string>>(bill: B) -> int {
 }
 
 test "a macro can make an interface and what implements it" {
-    let bill = Bill {
+    own bill = Bill {
         title: "Food",
         total: 4,
     };
     assert.equal(amount_of(bill), 8);
     assert.equal(bill.count(), 4);
     assert.equal(same_Bill("a"), "a");
-    let many: ManyOf<int> = [1];
+    own many: ManyOf<int> = [1];
     assert.equal(many.length(), 1);
     assert.equal(
         sap.parse<Bill>("{\"title\": \"Food\", \"sum\": 4}").total,

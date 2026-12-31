@@ -1,6 +1,6 @@
 // Regression tests for string character access and iteration.
 //
-// Tests that use locals (`let` bindings, compound assignment, `for` loops)
+// Tests that use locals (`own` bindings, compound assignment, `for` loops)
 // go through a top-level helper function to avoid the test-block local-boxing
 // VM bug.
 
@@ -9,14 +9,14 @@
 // split("") on a multi-byte string must yield exactly one entry per character,
 // with no empty-string padding at the ends.
 function strregr_split_empty_delimiter() -> string {
-    let chars = "aé😀".split("");
+    own chars = "aé😀".split("");
     baml.json.stringify(chars.length()) + ":" + chars[0] + chars[1] + chars[2]
 }
 
 // Strings iterate by character (not byte), including multi-byte code points.
 function strregr_iterate_by_character() -> string {
-    let out = "";
-    for (let c in "aé😀") {
+    own out = "";
+    for (own c in "aé😀") {
         out += "[" + c + "]";
     }
     out
@@ -24,7 +24,7 @@ function strregr_iterate_by_character() -> string {
 
 // .chars() returns one array element per character.
 function strregr_chars_array() -> string {
-    let chars = "aé😀".chars();
+    own chars = "aé😀".chars();
     baml.json.stringify(chars.length()) + ":" + chars[0] + chars[1] + chars[2]
 }
 

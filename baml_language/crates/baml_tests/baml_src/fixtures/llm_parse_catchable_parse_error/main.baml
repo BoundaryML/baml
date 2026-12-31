@@ -9,7 +9,7 @@
 // (shared with the network/streaming path), so the documented
 // `catch (baml.errors.ParseError)` pattern was flagged E0063 `unreachable arm`.
 //
-const GPT4o = openai.ResponsesClient.new(
+global GPT4o = openai.ResponsesClient.new(
     model = "gpt-4o",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -48,6 +48,6 @@ function ExtractInvoice_parse(json: string) -> Invoice {
 // on a parse error. The `baml.errors.ParseError` arm must be reachable.
 function TryExtract(json: string) -> Invoice? {
     ExtractInvoice_parse(json) catch (_) {
-        baml.errors.ParseError { message } => null,
+        own baml.errors.ParseError { message } => null,
     }
 }

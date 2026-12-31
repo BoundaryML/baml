@@ -19,7 +19,7 @@
 ///
 /// ```baml
 /// function fetch_all(urls: string[]) -> string[] {
-///     let provider = baml.sync.Semaphore.new(8);   // at most 8 fetches at once
+///     own provider = baml.sync.Semaphore.new(8);   // at most 8 fetches at once
 ///     await baml.future.all(urls.map((url) -> {
 ///         spawn with provider { baml.http.fetch(url).text() }
 ///     }))
@@ -81,15 +81,15 @@ rust "baml_runtime" class Semaphore {
     /// Release it with `defer` right away, so every exit releases it:
     ///
     /// ```baml
-    /// let permit = semaphore.acquire();
+    /// own permit = semaphore.acquire();
     /// defer { permit.release() }
     /// ```
     ///
     /// Waiting is a cancellation checkpoint; taking a free slot is not. A task
     /// cancelled while waiting holds no slot.
     function acquire(self) -> Permit throws never {
-        let permit = self._admit();
-        let acquired = false;
+        own permit = self._admit();
+        own acquired = false;
         // Armed before the wait, so a wait that ends in cancellation leaves
         // the queue, or gives back a slot that raced it.
         defer {
@@ -113,7 +113,7 @@ rust "baml_runtime" class Semaphore {
     ///
     /// Whatever `fn` throws, after releasing the slot.
     function with<R, E>(self, fn: () -> R throws E) -> R throws E {
-        let permit = self._admit();
+        own permit = self._admit();
         defer { permit.release() }
         if (!_admitted(permit)) {
             _wait_permit(permit);
@@ -228,7 +228,7 @@ class ChannelEmpty {
 
 /// A FIFO multi-producer, multi-consumer channel supporting bounded,
 /// rendezvous (`capacity == 0`), and unbounded modes with cooperative
-/// backpressure, timeouts, cancellation checkpoints, and `for (let x in ch)`
+/// backpressure, timeouts, cancellation checkpoints, and `for (own x in ch)`
 /// iteration.
 ///
 /// Like [`Semaphore`], `Channel<T>` is an opaque handle: `baml.deep_copy(ch)`
@@ -287,7 +287,7 @@ rust "baml_runtime" class Channel<T> {
     /// - `ChannelFull` if the buffer is full (or no receiver is waiting on a
     ///   rendezvous channel).
     function try_send(self, value: T) -> void throws ChannelFull | ChannelClosed {
-        let st = self._try_send_raw(value);
+        own st = self._try_send_raw(value);
         if (st == 2) {
             throw ChannelClosed {
                 message: "channel is closed",
@@ -314,7 +314,7 @@ rust "baml_runtime" class Channel<T> {
     function send_timeout(self, value: T, timeout: root.time.Duration) -> void
         throws root.errors.Timeout | ChannelClosed
     {
-        let st = self._send_raw(value, timeout.to_nanoseconds());
+        own st = self._send_raw(value, timeout.to_nanoseconds());
         if (st == 2) {
             throw ChannelClosed {
                 message: "channel is closed",
@@ -449,7 +449,7 @@ rust "baml_runtime" class Channel<T> {
     function is_full(self) -> bool throws never {
         match (self.capacity()) {
             null => false,
-            let cap: int => self.len() >= cap,
+            own cap: int => self.len() >= cap,
         }
     }
 

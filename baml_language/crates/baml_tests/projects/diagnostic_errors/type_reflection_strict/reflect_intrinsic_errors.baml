@@ -9,7 +9,7 @@ class User { name: string }
 // to a non-`type` slot. Validates Phase 2's strictness all the way through
 // Phase 4's `LoadType` lowering.
 function reflect_type_to_int() -> int {
-    let x: int = reflect.Type.of<User>();
+    own x: int = reflect.Type.of<User>();
     return x;
 }
 

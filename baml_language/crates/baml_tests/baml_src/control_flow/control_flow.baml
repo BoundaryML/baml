@@ -1,5 +1,5 @@
-// Control-flow interplay: match-arm break/continue/return inside loops, if-let
-// expressions and statements, and let-else bindings.
+// Control-flow interplay: match-arm break/continue/return inside loops, if own
+// expressions and statements, and own … else bindings.
 //
 // Converted from crates/bex_engine/tests/control_flow.rs. Each Rust test's
 // `function main()` body keeps its helper function(s); the test block calls the
@@ -27,7 +27,7 @@ class NoMatch {}
 // ─── match-arm control transfer inside loops ──────────────────────────────────
 
 function break_loop(x: int) -> int {
-    let result = 0;
+    own result = 0;
     while (true) {
         match (x) {
             1 => {
@@ -45,7 +45,7 @@ function break_loop(x: int) -> int {
 }
 
 function continue_loop(x: int) -> int {
-    let i = 0;
+    own i = 0;
     while (i < 3) {
         match (x) {
             1 => {
@@ -89,10 +89,10 @@ test "match_arm_return_returns_without_falling_through" {
     assert.equal(return_from_match(1) + return_from_match(2), 42)
 }
 
-// ─── if-let ───────────────────────────────────────────────────────────────────
+// ─── if own ───────────────────────────────────────────────────────────────────
 
 function describe_then_default(r: Ok | Err) -> string {
-    if let o: Ok = r {
+    if own o: Ok = r {
         o.value
     } else {
         "no match"
@@ -100,15 +100,15 @@ function describe_then_default(r: Ok | Err) -> string {
 }
 
 function describe_else_message(r: Ok | Err) -> string {
-    if let o: Ok = r {
+    if own o: Ok = r {
         o.value
     } else {
         r.message
     }
 }
 
-function greet_if_let(u: User | Admin) -> string {
-    if let User { name, age } = u {
+function greet_if_own(u: User | Admin) -> string {
+    if own User { name, age } = u {
         name
     } else {
         "admin"
@@ -116,9 +116,9 @@ function greet_if_let(u: User | Admin) -> string {
 }
 
 function pick_ok_err_empty(r: Ok | Err | Empty) -> string {
-    if let o: Ok = r {
+    if own o: Ok = r {
         o.value
-    } else if let e: Err = r {
+    } else if own e: Err = r {
         e.message
     } else {
         "empty"
@@ -126,7 +126,7 @@ function pick_ok_err_empty(r: Ok | Err | Empty) -> string {
 }
 
 function describe_or_pattern(r: Ok | Warn | Err) -> string {
-    if let s: Ok | Warn = r {
+    if own s: Ok | Warn = r {
         s.value
     } else {
         r.message
@@ -134,8 +134,8 @@ function describe_or_pattern(r: Ok | Warn | Err) -> string {
 }
 
 function pick_nested(outer: Wrapper, inner: Wrapper | Other) -> string {
-    if let w: Wrapper = outer {
-        if let w: Wrapper = inner {
+    if own w: Wrapper = outer {
+        if own w: Wrapper = inner {
             w.payload
         } else {
             w.payload
@@ -149,8 +149,8 @@ function maybe_ok() -> Ok | Err {
     Ok { value: "from call" }
 }
 
-function if_let_call() -> string {
-    if let o: Ok = maybe_ok() {
+function if_own_call() -> string {
+    if own o: Ok = maybe_ok() {
         o.value
     } else {
         "no match"
@@ -158,7 +158,7 @@ function if_let_call() -> string {
 }
 
 function pick_optional(item: Item?) -> string {
-    if let i: Item = item {
+    if own i: Item = item {
         i.name
     } else {
         "none"
@@ -166,81 +166,81 @@ function pick_optional(item: Item?) -> string {
 }
 
 function first_value_statement(r: Ok | Err) -> string {
-    if let o: Ok = r {
+    if own o: Ok = r {
         return o.value;
     }
     "fell through"
 }
 
-test "if_let_takes_then_branch_when_pattern_matches" {
+test "if_own_takes_then_branch_when_pattern_matches" {
     assert.equal(describe_then_default(Ok { value: "hit" }), "hit")
 }
 
-test "if_let_takes_else_branch_when_pattern_does_not_match" {
+test "if_own_takes_else_branch_when_pattern_does_not_match" {
     assert.equal(describe_else_message(Err { message: "boom" }), "boom")
 }
 
-test "if_let_destructure_binds_fields_at_runtime" {
-    assert.equal(greet_if_let(User { name: "alice", age: 30 }), "alice")
+test "if_own_destructure_binds_fields_at_runtime" {
+    assert.equal(greet_if_own(User { name: "alice", age: 30 }), "alice")
 }
 
-test "if_let_else_if_let_chain_runs_correct_arm" {
+test "if_own_else_if_own_chain_runs_correct_arm" {
     assert.equal(pick_ok_err_empty(Err { message: "second" }), "second")
 }
 
-test "if_let_chain_falls_through_to_final_else" {
+test "if_own_chain_falls_through_to_final_else" {
     assert.equal(pick_ok_err_empty(Empty {}), "empty")
 }
 
-test "if_let_or_pattern_dispatches_to_either_alternative" {
+test "if_own_or_pattern_dispatches_to_either_alternative" {
     assert.equal(describe_or_pattern(Ok { value: "ok!" }), "ok!");
     assert.equal(describe_or_pattern(Warn { value: "warn!" }), "warn!");
     assert.equal(describe_or_pattern(Err { message: "boom" }), "boom")
 }
 
-test "if_let_nested_shadowing_restores_outer_binding" {
+test "if_own_nested_shadowing_restores_outer_binding" {
     assert.equal(pick_nested(Wrapper { payload: "outer" }, Other {}), "outer")
 }
 
-test "if_let_composite_scrutinee_binds_call_result" {
-    assert.equal(if_let_call(), "from call")
+test "if_own_composite_scrutinee_binds_call_result" {
+    assert.equal(if_own_call(), "from call")
 }
 
-test "if_let_optional_scrutinee_some" {
+test "if_own_optional_scrutinee_some" {
     assert.equal(pick_optional(Item { name: "alice" }), "alice")
 }
 
-test "if_let_optional_scrutinee_null" {
+test "if_own_optional_scrutinee_null" {
     assert.equal(pick_optional(null), "none")
 }
 
-test "if_let_statement_form_with_return_in_then" {
+test "if_own_statement_form_with_return_in_then" {
     assert.equal(first_value_statement(Err { message: "ignored" }), "fell through")
 }
 
-// ─── let-else ───────────────────────────────────────────────────────────────
+// ─── own … else ───────────────────────────────────────────────────────────────
 
 function get_value_or_fallback(r: Ok | Err) -> string {
-    let o: Ok = r else { return "fallback"; };
+    own o: Ok = r else { return "fallback"; };
     o.value
 }
 
-function greet_let_else(u: User | Admin) -> string {
-    let User { name, age } = u else { return "admin"; };
+function greet_own_else(u: User | Admin) -> string {
+    own User { name, age } = u else { return "admin"; };
     name
 }
 
-function pick_let_else(r: Ok | Warn | Err) -> string {
-    let s: Ok | Warn = r else { return "err"; };
+function pick_own_else(r: Ok | Warn | Err) -> string {
+    own s: Ok | Warn = r else { return "err"; };
     s.value
 }
 
 function pick_first_ok(items: (Ok | Err)[]) -> string {
-    let result = "no-ok";
-    let i = 0;
+    own result = "no-ok";
+    own i = 0;
     while (i < 3) {
-        let item = items[i];
-        let o: Ok = item else { break; };
+        own item = items[i];
+        own o: Ok = item else { break; };
         result = o.value;
         i += 1;
     }
@@ -248,25 +248,25 @@ function pick_first_ok(items: (Ok | Err)[]) -> string {
 }
 
 function concat_oks(items: (Ok | Err)[]) -> string {
-    let acc = "";
-    let i = 0;
+    own acc = "";
+    own i = 0;
     while (i < 3) {
-        let item = items[i];
+        own item = items[i];
         i += 1;
-        let o: Ok = item else { continue; };
+        own o: Ok = item else { continue; };
         acc = acc + o.value;
     }
     acc
 }
 
 function chain_two(a: Ok | Err, b: Ok | Err) -> string {
-    let oa: Ok = a else { return "a-failed"; };
-    let ob: Ok = b else { return "b-failed"; };
+    own oa: Ok = a else { return "a-failed"; };
+    own ob: Ok = b else { return "b-failed"; };
     oa.value + "-" + ob.value
 }
 
 function inner_throws(r: Ok | Err) -> string throws NoMatch {
-    let o: Ok = r else { throw NoMatch {}; };
+    own o: Ok = r else { throw NoMatch {}; };
     o.value
 }
 
@@ -276,46 +276,46 @@ function main_caught() -> string {
     }
 }
 
-test "let_else_binds_when_pattern_matches" {
+test "own_else_binds_when_pattern_matches" {
     assert.equal(get_value_or_fallback(Ok { value: "hit" }), "hit")
 }
 
-test "let_else_takes_else_branch_when_pattern_does_not_match" {
+test "own_else_takes_else_branch_when_pattern_does_not_match" {
     assert.equal(get_value_or_fallback(Err { message: "ignored" }), "fallback")
 }
 
-test "let_else_destructure_binds_fields_at_runtime" {
-    assert.equal(greet_let_else(User { name: "alice", age: 30 }), "alice")
+test "own_else_destructure_binds_fields_at_runtime" {
+    assert.equal(greet_own_else(User { name: "alice", age: 30 }), "alice")
 }
 
-test "let_else_or_pattern_matches_either_alternative" {
-    assert.equal(pick_let_else(Warn { value: "warn-val" }), "warn-val")
+test "own_else_or_pattern_matches_either_alternative" {
+    assert.equal(pick_own_else(Warn { value: "warn-val" }), "warn-val")
 }
 
-test "let_else_break_in_else_inside_loop" {
+test "own_else_break_in_else_inside_loop" {
     assert.equal(
         pick_first_ok([Ok { value: "first" }, Err { message: "stop" }, Ok { value: "third" }]),
         "first",
     )
 }
 
-test "let_else_continue_in_else_inside_loop" {
+test "own_else_continue_in_else_inside_loop" {
     assert.equal(concat_oks([Ok { value: "a" }, Err { message: "skip" }, Ok { value: "c" }]), "ac")
 }
 
-test "let_else_multiple_consecutive_bindings" {
+test "own_else_multiple_consecutive_bindings" {
     assert.equal(chain_two(Ok { value: "x" }, Ok { value: "y" }), "x-y")
 }
 
-test "let_else_second_miss_skips_first_binding" {
+test "own_else_second_miss_skips_first_binding" {
     assert.equal(chain_two(Ok { value: "x" }, Err { message: "boom" }), "b-failed")
 }
 
-test "let_else_throw_in_else_is_caught_by_outer_catch" {
+test "own_else_throw_in_else_is_caught_by_outer_catch" {
     assert.equal(main_caught(), "caught")
 }
 
-test "let_else_throw_in_else_propagates_when_uncaught" {
+test "own_else_throw_in_else_propagates_when_uncaught" {
     {
         inner_throws(Err { message: "boom" });
         baml.sys.panic("expected NoMatch throw")

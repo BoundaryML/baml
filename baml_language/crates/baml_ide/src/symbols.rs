@@ -1,6 +1,6 @@
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{function_data, let_data},
+    item_data::{function_data, global_data},
 };
 use baml_db::Name;
 
@@ -41,15 +41,15 @@ pub(crate) fn surface_of(
         | Definition::Enum(_)
         | Definition::Interface(_)
         | Definition::TypeAlias(_)
-        | Definition::Let(_) => None,
+        | Definition::Global(_) => None,
     };
     if metadata.is_some_and(|metadata| metadata.is_language_internal) {
         return Surface::LanguageInternal;
     }
-    if let Definition::Let(binding) = def
+    if let Definition::Global(binding) = def
         && matches!(
-            let_data(db, binding).origin,
-            baml_compiler2_ast::LetOrigin::TestFile | baml_compiler2_ast::LetOrigin::TestList
+            global_data(db, binding).origin,
+            baml_compiler2_ast::GlobalOrigin::TestFile | baml_compiler2_ast::GlobalOrigin::TestList
         )
     {
         return Surface::LanguageInternal;

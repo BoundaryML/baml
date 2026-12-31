@@ -11,8 +11,8 @@ interface Named { name: string }
 interface Tagged { tag: string }
 
 function caller(t: reflect.Type) -> bool {
-    let type R = t;
-    let type S extends Named & Tagged = t else { return false };
+    type R = t;
+    type S extends Named & Tagged = t else { return false };
     true
 }
 "#,
@@ -20,20 +20,20 @@ function caller(t: reflect.Type) -> bool {
 
     let tir = render_tir(&db, file);
     assert!(
-        tir.contains("let type R = t : reflect.Type"),
+        tir.contains("type R = t : reflect.Type"),
         "typed rendering lost the runtime operand:\n{tir}"
     );
     assert!(
-        tir.contains("let type S extends Named & Tagged = t : reflect.Type"),
+        tir.contains("type S extends Named & Tagged = t : reflect.Type"),
         "typed rendering lost the bounds:\n{tir}"
     );
     let hir = render_hir(&db, file);
     assert!(
-        hir.contains("let type R = t"),
+        hir.contains("type R = t"),
         "HIR rendering lost the runtime operand:\n{hir}"
     );
     assert!(
-        hir.contains("let type S extends Named & Tagged = t else { return false }"),
+        hir.contains("type S extends Named & Tagged = t else { return false }"),
         "HIR rendering lost the bounds or the else block:\n{hir}"
     );
 }
@@ -89,25 +89,25 @@ function identity<T>(x: T) -> T { x }
 
 // generic_apply_value_is_specialized
 function generic_apply_value_is_specialized() -> string {
-    let f = identity<int>
+    own f = identity<int>
     "ok"
 }
 
 // generic_apply_value_rejects_wrong_arg
 function generic_apply_value_rejects_wrong_arg() -> int {
-    let f = identity<int>
+    own f = identity<int>
     f("string")
 }
 
 // generic_apply_value_accepts_right_arg
 function generic_apply_value_accepts_right_arg() -> int {
-    let f = identity<int>
+    own f = identity<int>
     f(1)
 }
 
 // generic_apply_value_arity_mismatch
 function generic_apply_value_arity_mismatch() -> string {
-    let f = identity<int, string>
+    own f = identity<int, string>
     "ok"
 }
 "#,
@@ -125,13 +125,13 @@ function pair<A, B>(a: A, b: B) -> string { "ok" }
 
 // generic_apply_two_type_args_specialized
 function generic_apply_two_type_args_specialized() -> string {
-    let f = pair<int, string>
+    own f = pair<int, string>
     "done"
 }
 
 // generic_apply_two_type_args_rejects_wrong_arg
 function generic_apply_two_type_args_rejects_wrong_arg() -> string {
-    let f = pair<int, string>
+    own f = pair<int, string>
     f(1, 2)
 }
 "#,
@@ -150,7 +150,7 @@ function identity<T>(x: T) -> T { x }
 // generic_apply_through_parenthesized_receiver: AST lowering owns the primary
 // diagnostic; TIR must recover a concrete instantiation without a cascade.
 function generic_apply_through_parenthesized_receiver() -> string {
-    let f = (identity)<int>
+    own f = (identity)<int>
     "ok"
 }
 "#,
@@ -168,20 +168,20 @@ function identity<T>(x: T) -> T { x }
 
 // instantiation_value_call_keeps_ambient_typevar_rigid
 function instantiation_value_call_keeps_ambient_typevar_rigid<T>(y: T) -> int {
-    let f = identity<T>
+    own f = identity<T>
     f(1)
 }
 
 // instantiation_value_call_preserves_valid_inference: matching rigid argument.
 function instantiation_value_call_preserves_valid_inference<T>(y: T) -> T {
-    let f = identity<T>
+    own f = identity<T>
     f(y)
 }
 
 // The original companion also pinned the diagnostic for storing a bare,
 // unrealized generic function before a later call.
 function bare_generic_reference_requires_specialization() -> int {
-    let g = identity
+    own g = identity
     g(5)
 }
 "#,
@@ -197,7 +197,7 @@ fn generic_lambda_instantiation_recovery() {
         r#"
 // paren_generic_lambda_instantiation
 function paren_generic_lambda_instantiation() -> int {
-    let f = (<T>(x: T) -> T { x })<int>
+    own f = (<T>(x: T) -> T { x })<int>
     f("string")
 }
 "#,

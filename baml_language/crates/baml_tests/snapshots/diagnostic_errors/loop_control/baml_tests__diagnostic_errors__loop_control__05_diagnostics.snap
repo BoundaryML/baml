@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[loop_control.baml:27:18]
- 27 │     let u: int = x;
+ 27 │     own u: int = x;
     ·                  ┬
     ·                  ╰── expected `int`, found `int | Tag`
     ╰────
@@ -21,9 +21,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0188
 
-  × `break` cannot appear in a `while let` scrutinee; a loop is left from its body - move the `break` there
+  × `break` cannot appear in the value a `while` takes apart; a loop is left from its body - move the `break` there
     ╭─[loop_control.baml:41:39]
- 41 │     while let v: int = { if (n > a) { break; } n } {
+ 41 │     while own v: int = { if (n > a) { break; } n } {
     ·                                       ──────
     ╰────
 
@@ -31,7 +31,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `break` cannot appear in a `for` loop's update expression; a loop is left from its body - move the `break` there
     ╭─[loop_control.baml:49:47]
- 49 │     for (let j = 0; i < 3; i = { if (a > 0) { break; } i + 1 }) {}
+ 49 │     for (own j = 0; i < 3; i = { if (a > 0) { break; } i + 1 }) {}
     ·                                               ──────
     ╰────
 
@@ -63,7 +63,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `break` cannot leave a loop from inside a template interpolation
     ╭─[loop_control.baml:89:42]
- 89 │         let s = sql`hi ${ { if (a > 0) { break; } 1 } }`;
+ 89 │         own s = sql`hi ${ { if (a > 0) { break; } 1 } }`;
     ·                                          ──────
     ╰────
 
@@ -71,7 +71,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `break` cannot leave a loop from inside a template interpolation
      ╭─[loop_control.baml:100:46]
- 100 │             let s = sql`hi ${ { if (a > 0) { break; } 1 } }`;
+ 100 │             own s = sql`hi ${ { if (a > 0) { break; } 1 } }`;
      ·                                              ──────
      ╰────
 
@@ -118,9 +118,9 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0187
 
   × `break` outside of a loop
-     ╭─[loop_control.baml:144:46]
- 144 │ const break_in_a_global_initializer: int = { break; 1 };
-     ·                                              ──────
+     ╭─[loop_control.baml:144:47]
+ 144 │ global break_in_a_global_initializer: int = { break; 1 };
+     ·                                               ──────
      ╰────
 
   [type] E0146

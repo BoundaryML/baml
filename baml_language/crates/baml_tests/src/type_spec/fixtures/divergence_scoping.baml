@@ -19,10 +19,10 @@ function thrower(a: int) -> int throws string {
 }
 
 function or_right_operand_divergence_is_scoped(a: int, s: string, xs: int[]) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    for let v in xs {
-        let ok = v < 5 || { return 0; };
+    for own v in xs {
+        own ok = v < 5 || { return 0; };
         x = s;
     }
     x
@@ -30,10 +30,10 @@ function or_right_operand_divergence_is_scoped(a: int, s: string, xs: int[]) -> 
 }
 
 function null_coalesce_fallback_divergence_is_scoped(a: int, s: string, o: int?, xs: int[]) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    for let v in xs {
-        let w = o ?? { return 0; };
+    for own v in xs {
+        own w = o ?? { return 0; };
         x = s;
     }
     x
@@ -41,10 +41,10 @@ function null_coalesce_fallback_divergence_is_scoped(a: int, s: string, o: int?,
 }
 
 function catch_arm_divergence_is_scoped(a: int, s: string, xs: int[]) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    for let v in xs {
-        let r = thrower(v) catch (e) { _ => { return 0; } };
+    for own v in xs {
+        own r = thrower(v) catch (e) { _ => { return 0; } };
         x = s;
     }
     x
@@ -52,21 +52,21 @@ function catch_arm_divergence_is_scoped(a: int, s: string, xs: int[]) -> int | s
 }
 
 function if_branch_divergence_is_scoped(a: int, s: string, o: int?) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
     if (a > 0) {
         x = s;
-        let w = o ?? { return 0; };
+        own w = o ?? { return 0; };
     }
     x
 //  ^ int | string
 }
 
 function and_right_operand_divergence_is_scoped(a: int, s: string) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
     if (a > 0) {
-        let ok = a < 5 && { return 0; };
+        own ok = a < 5 && { return 0; };
         x = s;
     }
     x
@@ -74,10 +74,10 @@ function and_right_operand_divergence_is_scoped(a: int, s: string) -> int | stri
 }
 
 function optional_call_argument_divergence_is_scoped(a: int, s: string, b: Box?) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
     if (a > 0) {
-        let r = b?.m({ return 0; });
+        own r = b?.m({ return 0; });
         x = s;
     }
     x
@@ -86,51 +86,51 @@ function optional_call_argument_divergence_is_scoped(a: int, s: string, b: Box?)
 
 // A write inside a skipped operand is a maybe-write: the paths join.
 function null_coalesce_fallback_write_joins(a: int, s: string, o: int?) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    let w = o ?? { x = s; 0 };
+    own w = o ?? { x = s; 0 };
     x
 //  ^ int | string
 }
 
 function optional_call_argument_write_joins(a: int, s: string, b: Box?) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    let r = b?.m({ x = s; 1 });
+    own r = b?.m({ x = s; 1 });
     x
 //  ^ int | string
 }
 
 function optional_index_write_joins(a: int, s: string, xs: int[]?) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    let r = xs?.[{ x = s; 0 }];
+    own r = xs?.[{ x = s; 0 }];
     x
 //  ^ int | string
 }
 
 function optional_call_of_a_value_write_joins(a: int, s: string, f: ((v: int) -> int)?) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    let r = f?.({ x = s; 1 });
+    own r = f?.({ x = s; 1 });
     x
 //  ^ int | string
 }
 
 // The base of the first `?.` link always runs: its write is not a maybe-write.
 function chain_prefix_write_holds(a: int, s: string, b: Box?) -> string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    let r = ({ x = s; b })?.m(1);
+    own r = ({ x = s; b })?.m(1);
     x
 //  ^ string
 }
 
 // A skipped operand that diverged is not a path that reaches the join.
 function diverging_fallback_write_does_not_join(a: int, s: string, o: int?) -> int {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    let w = o ?? { x = s; return 0; };
+    own w = o ?? { x = s; return 0; };
     x
 //  ^ int
 }

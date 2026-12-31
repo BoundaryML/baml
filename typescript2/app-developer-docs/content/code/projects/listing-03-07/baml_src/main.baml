@@ -4,7 +4,7 @@
 /// This is a rough estimate, not a model-specific tokenizer.
 function estimate_tokens(text: string, chars_per_token: int = 4) -> int {
     //# Count the characters
-    let chars = text.trim().length();
+    own chars = text.trim().length();
     //# Divide by the average token width
     chars / chars_per_token
 }

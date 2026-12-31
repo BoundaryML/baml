@@ -153,7 +153,7 @@ test "rejects a lambda unknown bound when its body does not throw" {
         {
             "case.baml": `
                 function run() -> int {
-                    let callback = () -> int throws unknown { 1 };
+                    own callback = () -> int throws unknown { 1 };
                     1
                 }
             `,
@@ -171,7 +171,7 @@ test "rejects an aliased lambda unknown bound with narrower throws" {
             "case.baml": `
                 type OpenErrors = unknown
                 function run() -> int {
-                    let callback = () -> int throws OpenErrors { throw 1 };
+                    own callback = () -> int throws OpenErrors { throw 1 };
                     1
                 }
             `,
@@ -188,8 +188,8 @@ test "nested lambda throws do not cover their enclosing lambda contract" {
         {
             "case.baml": `
                 function run(value: unknown) -> int {
-                    let outer = () -> int throws unknown {
-                        let inner = () -> int throws unknown { throw value };
+                    own outer = () -> int throws unknown {
+                        own inner = () -> int throws unknown { throw value };
                         1
                     };
                     1
@@ -222,9 +222,9 @@ test "a lambda unknown union is precise when unknown escapes" {
             "case.baml": `
                 type OpenErrors = unknown
                 function run(value: unknown) -> int {
-                    let direct = () -> int throws unknown { throw value };
-                    let aliased = () -> int throws OpenErrors { throw value };
-                    let mixed = () -> int throws string | unknown { throw value };
+                    own direct = () -> int throws unknown { throw value };
+                    own aliased = () -> int throws OpenErrors { throw value };
+                    own mixed = () -> int throws string | unknown { throw value };
                     1
                 }
             `,
@@ -240,7 +240,7 @@ test "lambda coverage uses finalized callback effects" {
                     callback()
                 }
                 function run(value: unknown) -> int {
-                    let callback = () -> int throws unknown {
+                    own callback = () -> int throws unknown {
                         invoke(() -> int { throw value })
                     };
                     1
@@ -255,7 +255,7 @@ test "open lambda clauses do not require named member coverage" {
         {
             "case.baml": `
                 function run() -> int {
-                    let callback = () -> int throws string | _ { throw 1 };
+                    own callback = () -> int throws string | _ { throw 1 };
                     1
                 }
             `,

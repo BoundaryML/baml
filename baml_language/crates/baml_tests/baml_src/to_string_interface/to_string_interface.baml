@@ -144,7 +144,7 @@ test "override_and_structural_siblings_stay_aligned" {
 }
 
 function nov_map_render() -> string {
-    let m: map<string, OvrPoint> = { "a": OvrPoint { x: 1, y: 2 } };
+    own m: map<string, OvrPoint> = { "a": OvrPoint { x: 1, y: 2 } };
     string.from(m)
 }
 
@@ -176,7 +176,7 @@ class DmcGreeter {
 }
 
 function dmc_render() -> string {
-    let g = DmcGreeter { name: "world" };
+    own g = DmcGreeter { name: "world" };
     g.to_string()
 }
 
@@ -249,15 +249,15 @@ function MedDescribe(pair: MedPair, client: ai.Client? = null, on_event: ((ai.ev
 test "an_override_after_a_media_value_is_still_used" {
     // A `baml.media` value shows as its class alone: the `uint8array` it
     // holds is not rendered, so it takes no override's place.
-    let image = baml.media.Image.from_bytes("hi".to_utf8(), null);
-    let marker = MedMarker { n: 1 };
+    own image = baml.media.Image.from_bytes("hi".to_utf8(), null);
+    own marker = MedMarker { n: 1 };
     assert.equal(string.from([image, marker]), "[Image, MARKER]");
     assert.equal(string.from([marker, image]), "[MARKER, Image]");
 }
 
 test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
     // A prompt renders any media value as a part of its own.
-    let pair = MedPair {
+    own pair = MedPair {
         picture: MedPicture {
             _url: null,
             _bytes: "hi".to_utf8(),
@@ -267,8 +267,8 @@ test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
         },
         marker: MedMarker { n: 1 },
     };
-    let spec = MedDescribe_spec(pair);
-    let request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
+    own spec = MedDescribe_spec(pair);
+    own request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: spec.tools(),

@@ -389,19 +389,18 @@ impl<'t, 'a> Parser<'t, 'a> {
     /// required there ("',' or '}' after …"), reported unless `close`
     /// follows; after the report one token is skipped unless a member can
     /// begin at it (`resume`). A member that cannot start (`None`, after its
-    /// own diagnostic) skips one token the same way. A token in `boundary`
-    /// (a statement keyword) or the `#[` of a macro ends the body early: its
-    /// closer was forgotten.
+    /// own diagnostic) skips one token the same way. What `boundary` accepts
+    /// (the start of a statement) or the `#[` of a macro ends the body early:
+    /// its closer was forgotten.
     pub(crate) fn members<T>(
         &mut self,
         close: TokenKind,
-        boundary: KindSet,
+        boundary: fn(Cursor<'_>) -> bool,
         resume: KindSet,
         mut member: impl FnMut(&mut Self) -> Option<(T, Option<&'static str>)>,
     ) -> Vec<T> {
-        let at_boundary = |cur: Cursor<'_>| {
-            cur.at_set(boundary) || at_implements_head(cur) || at_macro_attribute(cur)
-        };
+        let at_boundary =
+            |cur: Cursor<'_>| boundary(cur) || at_implements_head(cur) || at_macro_attribute(cur);
         let mut items = Vec::new();
         while !self.cur.at(close) && !self.cur.at_end() && !at_boundary(self.cur) {
             let before = self.cur.pos();

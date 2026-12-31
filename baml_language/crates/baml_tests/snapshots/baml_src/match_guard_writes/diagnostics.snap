@@ -6,7 +6,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
     ╭─[guard_writes.baml:8:26]
-  8 │ ╭─▶         let s: string if {
+  8 │ ╭─▶         own s: string if {
   9 │ │               v = 7;
  10 │ │               false
  11 │ ╰─▶         } =>
@@ -19,7 +19,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
     ╭─[guard_writes.baml:22:26]
- 22 │ ╭─▶         let s: string if {
+ 22 │ ╭─▶         own s: string if {
  23 │ │               v = 7;
  24 │ │               false
  25 │ ╰─▶         } =>
@@ -32,7 +32,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
     ╭─[guard_writes.baml:47:30]
- 47 │ ╭─▶             let s: string if {
+ 47 │ ╭─▶             own s: string if {
  48 │ │                   v = 7;
  49 │ │                   false
  50 │ ╰─▶             } =>

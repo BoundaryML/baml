@@ -454,10 +454,10 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
-            e2e_baml_typesys_let_type_bounds:
+            e2e_baml_typesys_type_binding_bounds:
                 root = "baml_src",
-                suite = "let_type_bounds",
-                files = ["let_type_bounds/let_type_bounds.baml"],
+                suite = "type_binding_bounds",
+                files = ["type_binding_bounds/type_binding_bounds.baml"],
                 excludes = [
                     "a runtime class extracts through a bounded generic function",
                 ],
@@ -639,7 +639,7 @@ macro_rules! for_each_corpus_suite {
                     "reflect_lookups/package_lookups_and_async_call_any/package_lookups_and_async_call_any.baml",
                     "reflect_type_of/equality_and_of_value/equality_and_of_value.baml",
                     "reflect_type_of_generic/type_args_through_values_and_dispatch/type_args_through_values_and_dispatch.baml",
-                    "scoped_type_bindings/bound_method_let_type/bound_method_let_type.baml",
+                    "scoped_type_bindings/bound_method_type_binding/bound_method_type_binding.baml",
                     "type_kinds/adversarial_edge_cases/adversarial_edge_cases.baml",
                     "type_kinds/forged_receivers/forged_receivers.baml",
                     "type_kinds/implements_and_renderable/implements_and_renderable.baml",

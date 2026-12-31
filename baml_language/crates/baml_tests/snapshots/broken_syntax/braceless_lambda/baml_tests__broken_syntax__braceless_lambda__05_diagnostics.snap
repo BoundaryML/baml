@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: x
    ╭─[braceless_lambda.baml:8:26]
- 8 │   let add1 = (x: int) => x + 1;
+ 8 │   own add1 = (x: int) => x + 1;
    ·                          ─
    ╰────
 
@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[braceless_lambda.baml:8:28]
- 8 │   let add1 = (x: int) => x + 1;
+ 8 │   own add1 = (x: int) => x + 1;
    ·                            ┬
    ·                            ╰── expected `lambda body '{'`, found `'+'`
    ╰────
@@ -23,7 +23,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: x
     ╭─[braceless_lambda.baml:15:26]
- 15 │   let add1 = (x: int) => x + ;
+ 15 │   own add1 = (x: int) => x + ;
     ·                          ─
     ╰────
 
@@ -31,7 +31,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[braceless_lambda.baml:15:28]
- 15 │   let add1 = (x: int) => x + ;
+ 15 │   own add1 = (x: int) => x + ;
     ·                            ┬
     ·                            ╰── expected `lambda body '{'`, found `'+'`
     ╰────
@@ -40,7 +40,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
     ╭─[braceless_lambda.baml:15:30]
- 15 │   let add1 = (x: int) => x + ;
+ 15 │   own add1 = (x: int) => x + ;
     ·                              ┬
     ·                              ╰── expected `expression`, found `';'`
     ╰────

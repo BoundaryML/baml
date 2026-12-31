@@ -59,7 +59,7 @@ fn kind_style(kind: DefinitionKind) -> Style {
         K::Field => T::Property,
         K::Variant => T::EnumMember,
         K::Parameter => T::Parameter,
-        K::Let | K::Binding => T::Variable,
+        K::Global | K::Binding => T::Variable,
     })
 }
 
@@ -620,7 +620,7 @@ mod tests {
         let src = r#"/// Doc.
 class Point { x: int }
 function make(v: int) -> Point {
-  let p = Point { x: v };
+  own p = Point { x: v };
   return p
 }
 "#;
@@ -665,7 +665,7 @@ function make(v: int) -> Point {
 
     #[test]
     fn fragment_with_unresolved_names_stays_neutral() {
-        let out = highlight_str("let x = SomeUnknownClass { field: rcv.member() };");
+        let out = highlight_str("global x = SomeUnknownClass { field: rcv.member() };");
         assert!(out.contains("SomeUnknownClass"), "text preserved: {out:?}");
         assert!(
             effects_at(&out, "SomeUnknownClass").contains(&YELLOW),

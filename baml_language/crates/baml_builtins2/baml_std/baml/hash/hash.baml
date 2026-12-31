@@ -26,9 +26,9 @@ interface Hasher {
 /// References share state. Use separate instances for independent hashes.
 ///
 /// ```baml
-/// let state = baml.hash.DefaultHasher.new();
+/// own state = baml.hash.DefaultHasher.new();
 /// "hello".hash(state)
-/// let result = state.finish();
+/// own result = state.finish();
 /// ```
 rust "std_core" class DefaultHasher {
     //rust:allow_object_writes

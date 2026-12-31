@@ -102,7 +102,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `Color` expects 0 type argument(s), got 1
     ╭─[main.baml:42:12]
- 42 │     let c: Color<int> = Color.Red
+ 42 │     own c: Color<int> = Color.Red
     ·            ──────────
     ╰────
 
@@ -110,6 +110,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `T` expects 0 type argument(s), got 1
     ╭─[main.baml:43:15]
- 43 │     let same: T<int> = t
+ 43 │     own same: T<int> = t
     ·               ──────
     ╰────

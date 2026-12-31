@@ -5,7 +5,7 @@ class WrapperInvocation {
     project: string,
 
     function selection(self) -> Selection {
-        let active = self.selection_impl() catch (error) {
+        own active = self.selection_impl() catch (error) {
             _ => {
                 record_wrapper_error("selection", wrapper_error_category(error), "propagated");
                 telemetry_event(self.telemetry, "wrapper_resolution", fields = {
@@ -14,7 +14,7 @@ class WrapperInvocation {
                 throw error;
             },
         };
-        let source = if (active.source == "$BAML_TOOLCHAIN") {
+        own source = if (active.source == "$BAML_TOOLCHAIN") {
             "environment"
         } else if (active.source == "default canary") {
             "fallback"
@@ -34,16 +34,16 @@ class WrapperInvocation {
     }
 
     function selection_impl(self) -> Selection {
-        let env = (baml.env.get("BAML_TOOLCHAIN") ?? "").trim();
+        own env = (baml.env.get("BAML_TOOLCHAIN") ?? "").trim();
         if (env) {
             validate_selector(env);
             return Selection.new(normalized(env, self.directory), "$BAML_TOOLCHAIN");
         }
-        for (let path in project_manifests(start = self.project)) {
-            let doc = document(path);
-            if let toolchain: baml.toml.Table = table_at(doc, "toolchain", path) {
-                for (let key in ["version", "channel", "path"]) {
-                    if let value: string = string_at(toolchain, key, `${path}: toolchain`) {
+        for (own path in project_manifests(start = self.project)) {
+            own doc = document(path);
+            if own toolchain: baml.toml.Table = table_at(doc, "toolchain", path) {
+                for (own key in ["version", "channel", "path"]) {
+                    if own value: string = string_at(toolchain, key, `${path}: toolchain`) {
                         value = value.trim();
                         if (key == "version") {
                             version(value);
@@ -66,9 +66,9 @@ class WrapperInvocation {
                 }
             }
         }
-        let config = document(config_path());
-        if let defaults: baml.toml.Table = table_at(config, "default", config_path()) {
-            if let value: string = string_at(defaults, "selector", config_path()) {
+        own config = document(config_path());
+        if own defaults: baml.toml.Table = table_at(config, "default", config_path()) {
+            if own value: string = string_at(defaults, "selector", config_path()) {
                 if (value.trim()) {
                     validate_selector(value.trim());
                     return Selection.new(normalized(value.trim(), self.directory), config_path());
@@ -79,10 +79,10 @@ class WrapperInvocation {
     }
 
     function resolve(self, install_missing: bool) -> ToolchainResolution {
-        let active = self.selection();
-        let concrete: string? = null;
-        let binary = active.selector.to_string();
-        let installed = true;
+        own active = self.selection();
+        own concrete: string? = null;
+        own binary = active.selector.to_string();
+        own installed = true;
         if (is_path(active.selector.to_string())) {
             verify_local(binary, active.source);
         } else {
@@ -98,7 +98,7 @@ class WrapperInvocation {
             } else {
                 active.selector.to_string()
             };
-            let value = concrete
+            own value = concrete
                 ?? fail(
                     "no active channel version is recorded; run baml toolchain status --install",
                 );
@@ -141,19 +141,19 @@ class WrapperInvocation {
     }
 
     function use_toolchain_impl(self, value: string, global: bool) -> null {
-        let path = if (global) {
+        own path = if (global) {
             config_path()
         } else {
             selection_manifest(self.project)
         };
-        let original = read_text(path);
+        own original = read_text(path);
         if (global) {
             UserConfiguration.new(original);
         } else {
             ProjectConfiguration.new(path, original);
         }
-        let previous = previous_selector(original, global);
-        let selected = normalized(value.trim(), if (global) {
+        own previous = previous_selector(original, global);
+        own selected = normalized(value.trim(), if (global) {
             self.directory
         } else {
             parent(path)
@@ -164,7 +164,7 @@ class WrapperInvocation {
             if (!ChannelState.new().source_matches(selected)) {
                 ChannelState.new().validate();
             } else {
-                let current = ChannelState.new().recorded(selected);
+                own current = ChannelState.new().recorded(selected);
                 if (current == null || !installation_present(current ?? "")) {
                     ChannelState.new().validate();
                 }
@@ -175,7 +175,7 @@ class WrapperInvocation {
         } else {
             Selection.new(selected, path).ensure_installed(telemetry = self.telemetry);
         }
-        let updated = selection_document(path, read_text(path), selected, global);
+        own updated = selection_document(path, read_text(path), selected, global);
         write_atomic(path, updated);
         baml.io.eprintln(
             `selected BAML toolchain ${describe_selector(selected)} in ${path} (previous: ${previous})`,
@@ -205,7 +205,7 @@ class WrapperInvocation {
 
     function status(self, install_missing: bool, format: OutputFormat) -> null {
         if (!install_missing) {
-            let active = self.selection();
+            own active = self.selection();
             if (!is_path(active.selector.to_string())) {
                 active.ensure_installed(telemetry = self.telemetry) catch (error) {
                     WrapperFailure => {
@@ -222,15 +222,15 @@ class WrapperInvocation {
                 };
             }
         }
-        let result = self.resolve(install_missing);
+        own result = self.resolve(install_missing);
         if (result.managed) {
-            let channels = if (channel(result.selector)) {
+            own channels = if (channel(result.selector)) {
                 [result.selector]
             } else {
                 ["canary", "nightly"]
             };
-            for (let name in channels) {
-                let release = ReleaseStore.new().manifest(name, true);
+            for (own name in channels) {
+                own release = ReleaseStore.new().manifest(name, true);
                 result.available_releases[name] = release.version;
             }
         }
@@ -247,7 +247,7 @@ class WrapperInvocation {
             return null;
         }
         baml.io.println(`selected version: ${result.version ?? "unknown"}`);
-        for (let name in result.available_releases.keys().collect().sort()) {
+        for (own name in result.available_releases.keys().collect().sort()) {
             baml.io.println(`latest ${name}: ${result.available_releases[name]}`);
         }
         if (channel(result.selector)) {
@@ -265,7 +265,7 @@ class WrapperInvocation {
     }
 
     function list_toolchains(self, format: OutputFormat) -> null {
-        let inventory = ToolchainInventory.read(self.selection());
+        own inventory = ToolchainInventory.read(self.selection());
         baml.io.println(match (format) {
             OutputFormat.Json => baml.json.stringify(inventory),
             OutputFormat.Text => inventory.to_string(),
@@ -275,7 +275,7 @@ class WrapperInvocation {
 
     function print_version(self, flag: string) -> null {
         baml.io.println(`baml wrapper ${wrapper_version()}`);
-        let exit_code = self.run_cli_version(flag) catch (error) {
+        own exit_code = self.run_cli_version(flag) catch (error) {
             WrapperFailure => {
                 record_wrapper_error("version", wrapper_error_category(error), "recovered");
                 baml.io.eprintln(
@@ -288,11 +288,11 @@ class WrapperInvocation {
     }
 
     function run_cli_version(self, flag: string) -> int {
-        let binary = self
+        own binary = self
             .selection()
             .ensure_installed(telemetry = self.telemetry);
         WrapperTelemetry.finish(self.telemetry);
-        let result = run_toolchain(binary, [flag]);
+        own result = run_toolchain(binary, [flag]);
         result.exit_code
     }
 
@@ -312,17 +312,17 @@ class WrapperInvocation {
     }
 
     function launch(self, forwarded: string[]) -> never {
-        let active = self.selection();
-        let binary = active.ensure_installed(telemetry = self.telemetry);
-        let warned = active.warn_if_outdated();
-        let wrapper_warned = WrapperFreshness.warn_if_outdated();
-        let refresh = spawn { active.refresh_channel() };
-        let wrapper_refresh = spawn { WrapperFreshness.refresh() };
+        own active = self.selection();
+        own binary = active.ensure_installed(telemetry = self.telemetry);
+        own warned = active.warn_if_outdated();
+        own wrapper_warned = WrapperFreshness.warn_if_outdated();
+        own refresh = spawn { active.refresh_channel() };
+        own wrapper_refresh = spawn { WrapperFreshness.refresh() };
         WrapperTelemetry.finish(self.telemetry);
-        let result = run_toolchain(binary, forwarded);
+        own result = run_toolchain(binary, forwarded);
         if (result.signal != null) {
-            let _ = refresh.cancel();
-            let _ = wrapper_refresh.cancel();
+            own _ = refresh.cancel();
+            own _ = wrapper_refresh.cancel();
             baml.sys.exit(result.exit_code);
         }
         await refresh;
@@ -337,7 +337,7 @@ class WrapperInvocation {
     }
 
     function parse(raw: string[]) -> WrapperInvocation | root.clap.Error {
-        let matches = WrapperCli.command().try_get_matches_from(raw) catch (error) {
+        own matches = WrapperCli.command().try_get_matches_from(raw) catch (error) {
             root.clap.Error => {
                 if (error.use_stderr()) {
                     throw error;
@@ -345,14 +345,14 @@ class WrapperInvocation {
                 return error;
             },
         };
-        let project = matches.get_one(PROJECT_DIR);
+        own project = matches.get_one(PROJECT_DIR);
         ensure(project != "", `--${PROJECT_DIR} requires a path`);
-        let cwd = baml.sys.current_dir();
+        own cwd = baml.sys.current_dir();
         ensure(
             baml.fs.exists(cwd) && baml.fs.metadata(cwd).is_dir,
             `directory does not exist or is not a directory: ${cwd}`,
         );
-        let start = absolute(project ?? cwd, cwd);
+        own start = absolute(project ?? cwd, cwd);
         ensure(
             baml.fs.exists(start),
             `project path does not exist: ${start}`,
@@ -377,12 +377,12 @@ class ToolchainInventory {
     installed: string[],
 
     function read(active: Selection) -> ToolchainInventory {
-        let config = document(config_path());
-        let defaults = match (table_at(config, "default", config_path())) {
+        own config = document(config_path());
+        own defaults = match (table_at(config, "default", config_path())) {
             null => null,
-            let table: baml.toml.Table => string_at(table, "selector", config_path()),
+            own table: baml.toml.Table => string_at(table, "selector", config_path()),
         };
-        let configured = (defaults ?? "").trim();
+        own configured = (defaults ?? "").trim();
         ToolchainInventory {
             schema_version: 1,
             default_selector: if (configured) { configured } else { "canary" },
@@ -394,12 +394,12 @@ class ToolchainInventory {
     }
 
     function recorded_channels() -> map<string, string> {
-        let recorded: map<string, string> = {};
-        let state = document(state_path());
-        if let channels: baml.toml.Table = table_at(state, "channels", state_path()) {
-            for (let name in channels.items.keys().collect().sort()) {
-                if let entry: baml.toml.Table = table_at(channels, name, state_path()) {
-                    let concrete = string_at(entry, "active_version", state_path()) ?? "";
+        own recorded: map<string, string> = {};
+        own state = document(state_path());
+        if own channels: baml.toml.Table = table_at(state, "channels", state_path()) {
+            for (own name in channels.items.keys().collect().sort()) {
+                if own entry: baml.toml.Table = table_at(channels, name, state_path()) {
+                    own concrete = string_at(entry, "active_version", state_path()) ?? "";
                     version(concrete);
                     recorded.set(name, concrete);
                 }
@@ -423,7 +423,7 @@ class ToolchainInventory {
 
     implements baml.ToString {
         function to_string(self) -> string {
-            let installed = if (self.installed) {
+            own installed = if (self.installed) {
                 ["installed toolchains:"].concat(
                     self.installed.map((value) -> string { `  ${value}` }),
                 )
@@ -451,10 +451,10 @@ class ToolchainInventory {
 // top of the workspace, so that every package in it uses the same one, else the
 // closest baml.toml.
 function selection_manifest(project: string) -> string {
-    let manifests = project_manifests(start = project);
-    for (let path in manifests) {
-        if let toolchain: baml.toml.Table = table_at(document(path), "toolchain", path) {
-            for (let key in ["version", "channel", "path"]) {
+    own manifests = project_manifests(start = project);
+    for (own path in manifests) {
+        if own toolchain: baml.toml.Table = table_at(document(path), "toolchain", path) {
+            for (own key in ["version", "channel", "path"]) {
                 if (toolchain.items.get(key) != null) {
                     return path;
                 }

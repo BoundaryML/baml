@@ -1,6 +1,6 @@
-let x = 1;
+global x = 1;
 
-let y = {
-    let b = 2;
+global y = {
+    own b = 2;
     [1,2,3]
 };

@@ -99,7 +99,7 @@ function CatchAllMissingString(ok: bool) -> string {
 function UnreachableTailStillChecked() -> string {
     {
         throw "error"
-        let x = 123;
+        own x = 123;
         x.missing
     }
 }

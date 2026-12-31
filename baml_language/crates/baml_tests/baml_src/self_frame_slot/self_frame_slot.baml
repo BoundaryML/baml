@@ -29,7 +29,7 @@ interface Kinded {
     /// Match-arm dispatch on `Self` (possible-but-not-covering: `_` required).
     function match_kind(self, other: unknown) -> string throws never {
         match (other) {
-            let s: Self => "self",
+            own s: Self => "self",
             _ => "other",
         }
     }
@@ -61,7 +61,7 @@ implements<T> Kinded for T[] {}
 // ─── Concrete receivers ───────────────────────────────────────────────────────
 
 function dog_same_kind_dog_fn() -> bool {
-    let d = Dog {};
+    own d = Dog {};
     d.same_kind(Dog {})
 }
 
@@ -70,7 +70,7 @@ test "self_is_true_for_same_concrete_type" {
 }
 
 function dog_same_kind_cat_fn() -> bool {
-    let d = Dog {};
+    own d = Dog {};
     d.same_kind(Cat {})
 }
 
@@ -79,7 +79,7 @@ test "self_is_false_for_other_implementor" {
 }
 
 function dog_same_kind_int_fn() -> bool {
-    let d = Dog {};
+    own d = Dog {};
     d.same_kind(42)
 }
 
@@ -88,8 +88,8 @@ test "self_is_false_for_non_implementor" {
 }
 
 function dog_same_kind_of_dog_fn() -> bool {
-    let d = Dog {};
-    let other: Kinded = Dog {};
+    own d = Dog {};
+    own other: Kinded = Dog {};
     d.same_kind_of(other)
 }
 
@@ -98,8 +98,8 @@ test "self_is_true_over_existential_scrutinee" {
 }
 
 function dog_same_kind_of_cat_fn() -> bool {
-    let d = Dog {};
-    let other: Kinded = Cat {};
+    own d = Dog {};
+    own other: Kinded = Cat {};
     d.same_kind_of(other)
 }
 
@@ -108,7 +108,7 @@ test "self_is_false_over_existential_scrutinee" {
 }
 
 function dog_match_kind_dog_fn() -> string {
-    let d = Dog {};
+    own d = Dog {};
     d.match_kind(Dog {})
 }
 
@@ -117,7 +117,7 @@ test "self_match_arm_takes_same_concrete_type" {
 }
 
 function dog_match_kind_cat_fn() -> string {
-    let d = Dog {};
+    own d = Dog {};
     d.match_kind(Cat {})
 }
 
@@ -126,7 +126,7 @@ test "self_match_arm_rejects_other_implementor" {
 }
 
 function dog_kind_name_fn() -> string {
-    let d = Dog {};
+    own d = Dog {};
     d.kind_name()
 }
 
@@ -137,8 +137,8 @@ test "self_reflects_concrete_implementor" {
 // ─── Generic (blanket) implementor: structural Self at slot 0 ─────────────────
 
 function int_list_same_kind_int_list_fn() -> bool {
-    let xs: int[] = [1, 2, 3];
-    let more: int[] = [4];
+    own xs: int[] = [1, 2, 3];
+    own more: int[] = [4];
     xs.same_kind(more)
 }
 
@@ -147,8 +147,8 @@ test "blanket_self_is_true_for_same_instantiation" {
 }
 
 function int_list_same_kind_string_list_fn() -> bool {
-    let xs: int[] = [1, 2, 3];
-    let ys: string[] = ["a"];
+    own xs: int[] = [1, 2, 3];
+    own ys: string[] = ["a"];
     xs.same_kind(ys)
 }
 
@@ -157,7 +157,7 @@ test "blanket_self_is_false_for_other_instantiation" {
 }
 
 function int_list_kind_name_fn() -> string {
-    let xs: int[] = [1, 2, 3];
+    own xs: int[] = [1, 2, 3];
     xs.kind_name()
 }
 
@@ -168,7 +168,7 @@ test "blanket_self_reflects_structural_receiver" {
 // ─── Existential dispatch, bound methods, closures ────────────────────────────
 
 function existential_kind_name_fn() -> string {
-    let k: Kinded = Dog {};
+    own k: Kinded = Dog {};
     k.kind_name()
 }
 
@@ -177,8 +177,8 @@ test "existential_dispatch_seeds_self_slot" {
 }
 
 function bound_method_kind_name_fn() -> string {
-    let d = Dog {};
-    let bm = d.kind_name;
+    own d = Dog {};
+    own bm = d.kind_name;
     bm()
 }
 
@@ -187,8 +187,8 @@ test "bound_method_materializes_self_slot" {
 }
 
 function closure_kind_name_fn() -> string {
-    let c = Cat {};
-    let f = c.kind_namer();
+    own c = Cat {};
+    own f = c.kind_namer();
     f()
 }
 
@@ -197,8 +197,8 @@ test "default_body_closure_captures_self_slot" {
 }
 
 function blanket_closure_kind_name_fn() -> string {
-    let xs: string[] = ["a"];
-    let f = xs.kind_namer();
+    own xs: string[] = ["a"];
+    own f = xs.kind_namer();
     f()
 }
 
@@ -239,7 +239,7 @@ class FloatBin {
 }
 
 function shelf_describe_fn() -> string {
-    let shelf = IntShelf {};
+    own shelf = IntShelf {};
     shelf.describe()
 }
 
@@ -248,7 +248,7 @@ test "default_bypass_seeds_self_generic_and_assoc" {
 }
 
 function bin_describe_fn() -> string {
-    let bin = FloatBin {};
+    own bin = FloatBin {};
     bin.describe()
 }
 
@@ -324,7 +324,7 @@ class Crate<T> {
 }
 
 function free_impl_concrete_self_fn() -> bool {
-    let n = 5;
+    own n = 5;
     n.is_self(7) && !n.is_self("s")
 }
 
@@ -333,7 +333,7 @@ test "free_impl_self_is_static_concrete_type" {
 }
 
 function free_impl_concrete_self_name_fn() -> string {
-    let n = 5;
+    own n = 5;
     n.type_name()
 }
 
@@ -342,9 +342,9 @@ test "free_impl_self_reflects_static_concrete_type" {
 }
 
 function free_impl_generic_self_fn() -> bool {
-    let xs: int[] = [1];
-    let ys: string[] = ["a"];
-    let more: int[] = [2, 3];
+    own xs: int[] = [1];
+    own ys: string[] = ["a"];
+    own more: int[] = [2, 3];
     xs.is_self(more) && !xs.is_self(ys)
 }
 
@@ -353,7 +353,7 @@ test "free_impl_self_is_static_generic_pattern" {
 }
 
 function free_impl_generic_self_name_fn() -> string {
-    let xs: int[] = [1];
+    own xs: int[] = [1];
     xs.type_name()
 }
 
@@ -362,7 +362,7 @@ test "free_impl_self_reflects_static_generic_pattern" {
 }
 
 function in_body_self_fn() -> bool {
-    let c = Croc {};
+    own c = Croc {};
     c.is_self(Croc {}) && !c.is_self(1)
 }
 
@@ -371,8 +371,8 @@ test "in_body_impl_self_is_static_class" {
 }
 
 function in_body_generic_self_fn() -> bool {
-    let ci: Crate<int> = Crate { v: 1 };
-    let cs: Crate<string> = Crate { v: "s" };
+    own ci: Crate<int> = Crate { v: 1 };
+    own cs: Crate<string> = Crate { v: "s" };
     ci.is_self(Crate { v: 2 }) && !ci.is_self(cs) && !ci.is_self(1)
 }
 
@@ -381,7 +381,7 @@ test "in_body_impl_self_is_static_class_at_own_params" {
 }
 
 function in_body_generic_self_name_fn() -> string {
-    let ci: Crate<int> = Crate { v: 1 };
+    own ci: Crate<int> = Crate { v: 1 };
     ci.type_name()
 }
 

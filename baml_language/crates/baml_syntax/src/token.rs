@@ -101,6 +101,7 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("while")]
     While,
+    /// Not a BAML word: read as the start of a binding, and reported.
     #[group(keyword)]
     #[token("let")]
     Let,
@@ -168,9 +169,6 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("type")]
     Type,
-    #[group(contextual)]
-    #[token("const")]
-    Const,
     #[group(contextual)]
     #[token("with")]
     With,
@@ -608,7 +606,8 @@ pub mod sets {
 
     token_set! {
         MemberSep = Comma | Semicolon;
-        LetIntroducer = Let | Const;
+        /// The word that starts a binding, or `Let` where someone wrote `own`.
+        BindingWord = Own | Global | Let;
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
         FunctionModifier = Rust | Builtin;

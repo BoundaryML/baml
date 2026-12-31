@@ -122,7 +122,7 @@ class GeminiClient {
     /// `ai.errors.normalize` wrapper below, so an unset variable would take the
     /// process down instead of surfacing as an `ai.errors.Failure`.
     function resolved_api_key(self) -> string {
-        if let k: string = ai.wire.resolve_credential(self.api_key, "GOOGLE_API_KEY") {
+        if own k: string = ai.wire.resolve_credential(self.api_key, "GOOGLE_API_KEY") {
             return k;
         }
         throw ai.errors.InvalidRequest {

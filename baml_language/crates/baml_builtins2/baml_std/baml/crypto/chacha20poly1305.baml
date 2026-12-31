@@ -8,13 +8,13 @@
 /// WireGuard, `age`).
 ///
 /// ```
-/// let rng = baml.random.SystemRandom.get();
-/// let key = baml.crypto.ChaCha20Poly1305.random_key(rng);
-/// let cipher = baml.crypto.ChaCha20Poly1305.new(key);
+/// own rng = baml.random.SystemRandom.get();
+/// own key = baml.crypto.ChaCha20Poly1305.random_key(rng);
+/// own cipher = baml.crypto.ChaCha20Poly1305.new(key);
 ///
-/// let nonce = rng.random(12);
-/// let sealed = cipher.encrypt(nonce, plaintext, aad);
-/// let opened = cipher.decrypt(nonce, sealed, aad);
+/// own nonce = rng.random(12);
+/// own sealed = cipher.encrypt(nonce, plaintext, aad);
+/// own opened = cipher.decrypt(nonce, sealed, aad);
 /// ```
 ///
 /// ## Never reuse a nonce
@@ -126,13 +126,13 @@ rust "std_crypto" class ChaCha20Poly1305 {
 /// you control:
 ///
 /// ```
-/// let rng = baml.random.SystemRandom.get();
-/// let key = baml.crypto.XChaCha20Poly1305.random_key(rng);
-/// let cipher = baml.crypto.XChaCha20Poly1305.new(key);
+/// own rng = baml.random.SystemRandom.get();
+/// own key = baml.crypto.XChaCha20Poly1305.random_key(rng);
+/// own cipher = baml.crypto.XChaCha20Poly1305.new(key);
 ///
-/// let nonce = rng.random(24);
-/// let sealed = cipher.encrypt(nonce, plaintext, aad);
-/// let opened = cipher.decrypt(nonce, sealed, aad);
+/// own nonce = rng.random(24);
+/// own sealed = cipher.encrypt(nonce, plaintext, aad);
+/// own opened = cipher.decrypt(nonce, sealed, aad);
 /// ```
 ///
 /// A deliberately reused nonce still costs exactly what it costs for

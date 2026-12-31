@@ -123,21 +123,21 @@ function collect(
     path: string[],
     values: map<string, string[]>,
 ) -> null {
-    for (let id in matches.args.keys()) {
+    for (own id in matches.args.keys()) {
         values.set(`${path.join(" ")}/${id}`, matches.get_many(id));
     }
-    if let sub: root.clap.SubCommand = matches.sub {
+    if own sub: root.clap.SubCommand = matches.sub {
         collect(sub.matches, path.concat([sub.name]), values);
     }
     null
 }
 
 function outcome(name: string, args: string[]) -> Outcome {
-    let parsed = command(name).try_get_matches_from(args) catch (error) {
+    own parsed = command(name).try_get_matches_from(args) catch (error) {
         root.clap.Error => error,
     };
     match (parsed) {
-        let error: root.clap.Error => {
+        own error: root.clap.Error => {
             Outcome {
                 kind: error.kind.to_string(),
                 path: error.command_path,
@@ -145,8 +145,8 @@ function outcome(name: string, args: string[]) -> Outcome {
                 text: error.message,
             }
         },
-        let matches: root.clap.ArgMatches => {
-            let values: map<string, string[]> = {};
+        own matches: root.clap.ArgMatches => {
+            own values: map<string, string[]> = {};
             collect(matches, [], values);
             Outcome { kind: "ok", path: matches.subcommand_path(), values: values, text: "" }
         },
@@ -156,7 +156,7 @@ function outcome(name: string, args: string[]) -> Outcome {
 // Parses every command line in `cases_path` with the command `name`
 // and writes the outcomes, in order, to `out_path`.
 function conformance(name: string, cases_path: string, out_path: string) -> int {
-    let cases = baml.json.decode<string[][]>(baml.fs.read(cases_path));
+    own cases = baml.json.decode<string[][]>(baml.fs.read(cases_path));
     baml.fs.write(
         out_path,
         baml.json.stringify(

@@ -919,9 +919,9 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
             f.with_comments(id, if_chain(f, IfHead::If(id), true)),
             Some(f.with_comments(id, if_chain(f, IfHead::If(id), false))),
         ),
-        AnyExpr::IfLet(id) => (
-            f.with_comments(id, if_chain(f, IfHead::IfLet(id), true)),
-            Some(f.with_comments(id, if_chain(f, IfHead::IfLet(id), false))),
+        AnyExpr::IfBinding(id) => (
+            f.with_comments(id, if_chain(f, IfHead::IfBinding(id), true)),
+            Some(f.with_comments(id, if_chain(f, IfHead::IfBinding(id), false))),
         ),
         AnyExpr::Block(id) => {
             let (flat, broken) = f.block_forms(id);

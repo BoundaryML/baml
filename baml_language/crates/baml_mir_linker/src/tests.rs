@@ -1013,7 +1013,7 @@ fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
 }
 
 #[test]
-fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
+fn p0_compacted_effect_param_and_scoped_type_substitution() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
@@ -1094,7 +1094,7 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     );
     assert!(
         calls(body, FuncId::new(1)),
-        "scoped let-type callee must remain a Call"
+        "scoped type-binding callee must remain a Call"
     );
 }
 

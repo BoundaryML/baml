@@ -50,7 +50,7 @@ function ReadOpaqueField(options: trace.Options) -> unknown {
 }
 
 function DestructureOpaqueField(options: trace.Options) -> unknown {
-    let trace.Options { _handle } = options;
+    own trace.Options { _handle } = options;
     _handle
 }
 

@@ -15,7 +15,7 @@ function cc_lookup(n: int) -> int {
 }
 
 function cc_index_panic() -> int {
-    let xs = [1];
+    own xs = [1];
     xs[5]
 }
 
@@ -104,7 +104,7 @@ test "catch_all after a partial catch covers the residual" {
 
 // `catch_all_panics` covering its panics with a named alias arm.
 function cc_catch_all_panics_named(n: int) -> string throws never {
-    let r = {
+    own r = {
         cc_lookup(n);
         cc_index_panic()
     } catch_all_panics (e) {
@@ -123,7 +123,7 @@ test "catch_all_panics with a named panic arm" {
 
 // A bare name or literal as the protected expression.
 function cc_bare_name_base() -> int {
-    let x = 1;
+    own x = 1;
     x catch (e) {
         _ => 2,
     }
@@ -148,9 +148,9 @@ function cc_wildcard_binding_is_a_panic() -> string {
         _ => "unused",
     };
     cc_index_panic().to_string() catch_all_panics (e) {
-        let p => {
+        own p => {
             match (p) {
-                let oob: baml.panics.IndexOutOfBounds => "index " + oob.index.to_string(),
+                own oob: baml.panics.IndexOutOfBounds => "index " + oob.index.to_string(),
                 _ => "other panic",
             }
         },
@@ -331,7 +331,7 @@ function cc_timeout_rethrow(events: string[]) -> string throws never {
     } catch (second, second_context) {
         ChainedTimeout => {
             events.push("timeout handler 2");
-            let before = first_line_for_timeout(second_context);
+            own before = first_line_for_timeout(second_context);
             if (second_context.cause != null) {
                 "unexpected cause"
             } else {
@@ -342,8 +342,8 @@ function cc_timeout_rethrow(events: string[]) -> string throws never {
 }
 
 function first_line_for_timeout(ctx: baml.errors.Context) -> string {
-    let frames = ctx.stack_trace.frames;
-    let origin = frames[frames.length() - 1];
+    own frames = ctx.stack_trace.frames;
+    own origin = frames[frames.length() - 1];
     if (origin.function_name.includes("cc_timeout_source")) {
         "timeout error"
     } else {
@@ -352,8 +352,8 @@ function first_line_for_timeout(ctx: baml.errors.Context) -> string {
 }
 
 function cc_timeout_log() -> string {
-    let events: string[] = [];
-    let result = cc_timeout_rethrow(events);
+    own events: string[] = [];
+    own result = cc_timeout_rethrow(events);
     events.join("|") + ";" + result
 }
 
@@ -366,13 +366,13 @@ function cc_panic_in_arm() -> string {
         throw "original"
     } catch (e) {
         string => {
-            let xs = [1];
+            own xs = [1];
             xs[5].to_string()
         },
     } catch_all_panics (panic, context) {
         baml.panics.IndexOutOfBounds => {
             match (context.cause) {
-                let cause: baml.errors.Context => cause.error.to_string(),
+                own cause: baml.errors.Context => cause.error.to_string(),
                 _ => "missing cause",
             }
         },
@@ -389,7 +389,7 @@ function cc_lambda_in_arm() -> string throws never {
         throw "original"
     } catch (first) {
         string => {
-            let fail = () -> string throws bool {
+            own fail = () -> string throws bool {
                 throw true
             };
             fail()
@@ -454,7 +454,7 @@ test "three chained handlers catch each preceding handler's errors" {
 }
 
 function cc_captured_first_binding() -> string {
-    let remembered: (() -> string throws never)? = null;
+    own remembered: (() -> string throws never)? = null;
     {
         throw "first"
     } catch (first) {
@@ -469,7 +469,7 @@ function cc_captured_first_binding() -> string {
         int => 0,
     };
     match (remembered) {
-        let read: () -> string throws never => read(),
+        own read: () -> string throws never => read(),
         _ => "missing captured binding",
     }
 }
@@ -479,7 +479,7 @@ test "captured earlier clause bindings survive a later handler landing" {
 }
 
 function cc_arm_defer_before_next_handler() -> string {
-    let events: string[] = [];
+    own events: string[] = [];
     {
         throw "original"
     } catch (first) {
@@ -567,31 +567,31 @@ function cc_fail(n: int) -> int throws int | string | int[] | (int, int) | CcFai
 function cc_last_class_arm(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
     cc_fail(n) catch (e) {
         1 => 10,
-        let failure: CcFailure { code: 404 } => failure.code,
+        own failure: CcFailure { code: 404 } => failure.code,
     }
 }
 
 function cc_last_list_arm(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
     cc_fail(n) catch (e) {
         1 => 10,
-        let xs: [1, ..] => xs.length(),
+        own xs: [1, ..] => xs.length(),
     }
 }
 
 function cc_last_tuple_arm(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
     cc_fail(n) catch (e) {
         1 => 10,
-        (let first, 2) => 40 + first,
+        own (first, 2) => 40 + first,
     }
 }
 
 function cc_escaping(run: () -> int throws unknown) -> string {
     run().to_string() catch (e) {
-        let failure: CcFailure => `failure ${failure.code}`,
-        let n: int => `int ${n}`,
-        let s: string => s,
-        let xs: int[] => `list ${xs.length()}`,
-        let pair: (int, int) => `pair ${pair.1}`,
+        own failure: CcFailure => `failure ${failure.code}`,
+        own n: int => `int ${n}`,
+        own s: string => s,
+        own xs: int[] => `list ${xs.length()}`,
+        own pair: (int, int) => `pair ${pair.1}`,
         _ => "unknown",
     }
 }
@@ -622,7 +622,7 @@ function cc_index_or_error(fail: bool) -> int throws int {
 function cc_last_bound_or_pattern(fail: bool) -> int throws never {
     cc_index_or_error(fail) catch (e) {
         2 => 10,
-        let caught: (baml.panics.IndexOutOfBounds | _) => 20,
+        own caught: (baml.panics.IndexOutOfBounds | _) => 20,
     }
 }
 

@@ -34,8 +34,8 @@ function identity<T>(x: T) -> T throws never { x }
 function nothing_of<T>() -> T? throws never { null }
 
 function repeat<T>(x: T, n: int) -> T[] throws never {
-    let out: T[] = [];
-    let i = 0;
+    own out: T[] = [];
+    own i = 0;
     while (i < n) {
         out.push(x);
         i += 1;
@@ -118,7 +118,7 @@ class Two<A, B> {
     implements Bag {
         type Item = map<string, B>
         function item(self) -> map<string, B> throws never {
-            let m: map<string, B> = { "b": self.b };
+            own m: map<string, B> = { "b": self.b };
             m
         }
     }
@@ -147,8 +147,8 @@ function bag_item<T extends Bag>(b: T) -> T.Item throws never {
 }
 
 function bag_items<T extends Bag>(bs: T[]) -> T.Item[] throws never {
-    let out: T.Item[] = [];
-    for (let b in bs) {
+    own out: T.Item[] = [];
+    for (own b in bs) {
         out.push(b.item());
     }
     out

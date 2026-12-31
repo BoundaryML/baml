@@ -9,10 +9,10 @@ function ord_semaphore(capacity: int) -> baml.sync.Semaphore {
 }
 
 function ord_opposite_orders() -> int {
-    let s1 = ord_semaphore(1);
-    let s2 = ord_semaphore(1);
-    let tasks: baml.future.Future<int, never>[] = [];
-    let j = 0;
+    own s1 = ord_semaphore(1);
+    own s2 = ord_semaphore(1);
+    own tasks: baml.future.Future<int, never>[] = [];
+    own j = 0;
     while (j < 8) {
         if (j % 2 == 0) {
             tasks.push(spawn with s1, s2 {
@@ -27,9 +27,9 @@ function ord_opposite_orders() -> int {
         }
         j += 1;
     }
-    let values = await baml.future.all(tasks);
-    let total = 0;
-    for (let v in values) {
+    own values = await baml.future.all(tasks);
+    own total = 0;
+    for (own v in values) {
         total += v;
     }
     total

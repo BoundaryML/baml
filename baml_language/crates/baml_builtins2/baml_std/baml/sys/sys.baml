@@ -69,19 +69,19 @@ class ReadPipeLines {
 
         /// Wait for and return the next line, or `Done` at EOF.
         function next(self) -> string | root.iter.Done throws root.errors.Io {
-            let line: string | root.iter.Done = root.iter.Done {};
-            let framing = true;
+            own line: string | root.iter.Done = root.iter.Done {};
+            own framing = true;
             while (framing) {
                 match (self._pending.index_of(10)) {
-                    let index: int => {
-                        let bytes = self._pending.slice(0, index);
+                    own index: int => {
+                        own bytes = self._pending.slice(0, index);
                         self._pending = self._pending.slice(index + 1, self._pending.length());
                         line = _strip_carriage_return(bytes).to_string();
                         framing = false;
                     },
                     null => {
                         match (self.pipe.read(65536)) {
-                            let chunk: uint8array => {
+                            own chunk: uint8array => {
                                 self._pending = self._pending.concat(chunk);
                             },
                             null => {
@@ -242,7 +242,7 @@ function run(
     capture_output: bool = false,
     forward_signals: bool = false,
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-    let options = _ProcessOptions {
+    own options = _ProcessOptions {
         cwd: cwd,
         env: env,
         inherit_env: inherit_env,
@@ -286,7 +286,7 @@ function shell(
     capture_output: bool = false,
     forward_signals: bool = false,
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-    let options = _ProcessOptions {
+    own options = _ProcessOptions {
         cwd: cwd,
         env: env,
         inherit_env: inherit_env,

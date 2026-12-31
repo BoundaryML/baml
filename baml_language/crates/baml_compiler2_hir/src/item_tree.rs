@@ -16,7 +16,7 @@ use rustc_hash::FxBuildHasher;
 use crate::{
     Db,
     item_data::ScopeOwner,
-    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, GlobalLoc, ImplLoc, InterfaceLoc, TypeAliasLoc},
     scope::FileScopeId,
 };
 
@@ -92,7 +92,7 @@ ast_definitions! {
     EnumLoc(Enum) -> EnumDef,
     InterfaceLoc(Interface) -> InterfaceDef,
     TypeAliasLoc(TypeAlias) -> TypeAliasDef,
-    LetLoc(Let) -> LetDef,
+    GlobalLoc(Global) -> GlobalDef,
     ImplLoc(ImplementsFor) -> ImplementsForDef,
 }
 

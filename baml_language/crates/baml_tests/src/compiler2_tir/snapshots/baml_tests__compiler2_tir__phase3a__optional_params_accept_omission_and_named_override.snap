@@ -9,7 +9,7 @@ function user.search(query: string, max: int = 10) -> string throws never {
 }
 function user.f() -> string throws never {
   { : never
-    let a = search("cats") : string
+    own a = search("cats") : string
     return search("dogs", max = 5) : string
   }
 }

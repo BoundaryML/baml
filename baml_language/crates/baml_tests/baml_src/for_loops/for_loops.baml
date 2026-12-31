@@ -13,9 +13,9 @@
 // ── for_loop_sum ──────────────────────────────────────────────────────────────
 
 function for_loops_sum(xs: int[]) -> int {
-    let result = 0;
+    own result = 0;
 
-    for (let x in xs) {
+    for (own x in xs) {
         result += x;
     }
 
@@ -29,9 +29,9 @@ test "for_loop_sum" {
 // ── for_loop_with_break ───────────────────────────────────────────────────────
 
 function for_loops_for_with_break(xs: int[]) -> int {
-    let result = 0;
+    own result = 0;
 
-    for (let x in xs) {
+    for (own x in xs) {
         if (x > 10) {
             break;
         }
@@ -48,9 +48,9 @@ test "for_loop_with_break" {
 // ── for_loop_with_continue ────────────────────────────────────────────────────
 
 function for_loops_for_with_continue(xs: int[]) -> int {
-    let result = 0;
+    own result = 0;
 
-    for (let x in xs) {
+    for (own x in xs) {
         if (x > 10) {
             continue;
         }
@@ -67,10 +67,10 @@ test "for_loop_with_continue" {
 // ── for_loop_nested ───────────────────────────────────────────────────────────
 
 function for_loops_nested_for(arr_a: int[], arr_b: int[]) -> int {
-    let result = 0;
+    own result = 0;
 
-    for (let a in arr_a) {
-        for (let b in arr_b) {
+    for (own a in arr_a) {
+        for (own b in arr_b) {
             result += a * b;
         }
     }
@@ -85,9 +85,9 @@ test "for_loop_nested" {
 // ── c_for_sum_to_ten ──────────────────────────────────────────────────────────
 
 function for_loops_c_for_sum_to_ten() -> int {
-    let s = 0;
+    own s = 0;
 
-    for (let i = 1; i <= 10; i += 1) {
+    for (own i = 1; i <= 10; i += 1) {
         s += i;
     }
 
@@ -105,12 +105,12 @@ test "c_for_sum_to_ten" {
 // is lowered as `baml.sys.panic("parse error")`.
 //
 // function c_for_with_break_continue() -> int {
-//     let s = 0;
+//     own s = 0;
 //
-//     for (let i = 0; ; s += i) {
+//     for (own i = 0; ; s += i) {
 //         i += 1;
 //         if (i > 10) {
-//             let x = 0;
+//             own x = 0;
 //             break;
 //         }
 //         if (i == 5) {
@@ -131,7 +131,7 @@ test "c_for_sum_to_ten" {
 // (`for (; cond;)`) throws UserPanic("missing statement") at runtime.
 //
 // function c_for_only_condition() -> int {
-//     let s = 0;
+//     own s = 0;
 //
 //     for (; false;) {
 //     }
@@ -149,7 +149,7 @@ test "c_for_sum_to_ten" {
 // (`for (;;)`) throws UserPanic("missing statement") at runtime.
 //
 // function c_for_endless_break() -> int {
-//     let s = 0;
+//     own s = 0;
 //
 //     for (;;) {
 //         break;
@@ -162,44 +162,44 @@ test "c_for_sum_to_ten" {
 //     assert.equal(c_for_endless_break(), 0)
 // }
 
-// ── for_loop_over_let_variable ────────────────────────────────────────────────
+// ── for_loop_over_own_variable ────────────────────────────────────────────────
 
-function for_loops_sum_let_var() -> int {
-    let xs = [1, 2, 3];
-    let sum = 0;
+function for_loops_sum_own_var() -> int {
+    own xs = [1, 2, 3];
+    own sum = 0;
 
-    for (let x in xs) {
+    for (own x in xs) {
         sum += x;
     }
 
     sum
 }
 
-test "for_loop_over_let_variable" {
-    assert.equal(for_loops_sum_let_var(), 6)
+test "for_loop_over_own_variable" {
+    assert.equal(for_loops_sum_own_var(), 6)
 }
 
-// ── for_loop_over_let_variable_no_parens ──────────────────────────────────────
+// ── for_loop_over_own_variable_no_parens ──────────────────────────────────────
 
-function for_loops_sum_let_var_no_parens() -> int {
-    let xs = [10, 20, 30];
-    let sum = 0;
+function for_loops_sum_own_var_no_parens() -> int {
+    own xs = [10, 20, 30];
+    own sum = 0;
 
-    for let x in xs {
+    for own x in xs {
         sum += x;
     }
 
     sum
 }
 
-test "for_loop_over_let_variable_no_parens" {
-    assert.equal(for_loops_sum_let_var_no_parens(), 60)
+test "for_loop_over_own_variable_no_parens" {
+    assert.equal(for_loops_sum_own_var_no_parens(), 60)
 }
 
 // ── for_loop_final_if_without_semicolon_can_return ────────────────────────────
 
 function for_loops_first_even(xs: int[]) -> int {
-    for (let x in xs) {
+    for (own x in xs) {
         if (x % 2 == 0) {
             return x;
         }
@@ -215,9 +215,9 @@ test "for_loop_final_if_without_semicolon_can_return" {
 // ── for_loop_final_if_else_without_semicolon_can_mutate ──────────────────────
 
 function for_loops_render(xs: string[]) -> string {
-    let result = "";
+    own result = "";
 
-    for (let x in xs) {
+    for (own x in xs) {
         if (x == "") {
             result += ".";
         } else {
@@ -235,8 +235,8 @@ test "for_loop_final_if_else_without_semicolon_can_mutate" {
 // ── nested_for_loop_final_if_without_semicolon_can_return ────────────────────
 
 function for_loops_has_empty_cell(grid: string[][]) -> bool {
-    for (let row in grid) {
-        for (let cell in row) {
+    for (own row in grid) {
+        for (own cell in row) {
             if (cell == "") {
                 return true;
             }
@@ -261,16 +261,16 @@ test "nested_for_loop_final_if_without_semicolon_can_return" {
 // `int`, not a leftover projection.
 
 function for_loops_joined_map_arm(xs: int[], b: bool) -> int {
-    let ys = if (b) {
+    own ys = if (b) {
         [0]
     } else {
         xs.map((x: int) -> int {
             x + 1
         })
     };
-    let n = 0;
+    own n = 0;
 
-    for (let y in ys) {
+    for (own y in ys) {
         n = n + y;
     }
 
@@ -288,16 +288,16 @@ test "for_loop_joined_map_arm_map_branch" {
 // Arm order flipped: the map arm joins first, the ground arm second.
 
 function for_loops_joined_map_arm_first(xs: int[], b: bool) -> int {
-    let ys = if (b) {
+    own ys = if (b) {
         xs.map((x: int) -> int {
             x + 1
         })
     } else {
         [0]
     };
-    let n = 0;
+    own n = 0;
 
-    for (let y in ys) {
+    for (own y in ys) {
         n = n + y;
     }
 
@@ -311,7 +311,7 @@ test "for_loop_joined_map_arm_first" {
 // Both arms are map lambdas: two element vars join, neither ground.
 
 function for_loops_joined_both_map_arms(xs: int[], b: bool) -> int {
-    let ys = if (b) {
+    own ys = if (b) {
         xs.map((x: int) -> int {
             x * 2
         })
@@ -320,9 +320,9 @@ function for_loops_joined_both_map_arms(xs: int[], b: bool) -> int {
             x + 1
         })
     };
-    let n = 0;
+    own n = 0;
 
-    for (let y in ys) {
+    for (own y in ys) {
         n = n + y;
     }
 
@@ -341,9 +341,9 @@ test "for_loop_joined_both_map_arms" {
 // erased to an error for being irreducible at compile time.
 
 function for_loops_count_bounded<T extends baml.iter.Iterable>(c: T) -> int {
-    let n = 0;
+    own n = 0;
 
-    for (let y in c) {
+    for (own y in c) {
         n = n + 1;
     }
 
@@ -360,17 +360,17 @@ test "for_loop_generic_iterable_bound_over_string" {
 
 // ── C-style header bindings are per-iteration ─────────────────────────────────
 //
-// `for (let i = …; cond; step)` gives `i` a fresh cell at the top of the step,
+// `for (own i = …; cond; step)` gives `i` a fresh cell at the top of the step,
 // carrying its value: a closure made in one iteration keeps that iteration's
 // `i` while the step advances the next one's (JS and Go semantics).
 
 function for_loops_c_style_header_capture() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i = 1; i <= 3; i += 1) {
+    own fs: (() -> int throws never)[] = [];
+    for (own i = 1; i <= 3; i += 1) {
         fs.push(() -> int { i })
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
@@ -380,13 +380,13 @@ test "c_for_header_binding_per_iteration" {
 
 // `continue` targets the step, so a skipped tail still gets its own cell.
 function for_loops_c_style_header_capture_continue() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i = 1; i <= 4; i += 1) {
+    own fs: (() -> int throws never)[] = [];
+    for (own i = 1; i <= 4; i += 1) {
         if (i == 2) { continue }
         fs.push(() -> int { i })
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
@@ -397,13 +397,13 @@ test "c_for_header_binding_per_iteration_continue" {
 // A write in the body lands in the current iteration's cell; the step then
 // advances the next iteration's copy. Closures see 1, 3, 5, as in JS.
 function for_loops_c_style_header_capture_body_writes() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i = 0; i < 6; i += 1) {
+    own fs: (() -> int throws never)[] = [];
+    for (own i = 0; i < 6; i += 1) {
         fs.push(() -> int { i });
         i += 1
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (own f in fs) { out.push(f()) }
     out
 }
 
@@ -417,19 +417,19 @@ function for_loops_pick(b: bool) -> int[] | string[] {
 }
 
 function for_loops_count_union(b: bool) -> int {
-    let n = 0;
-    for (let x in for_loops_pick(b)) {
+    own n = 0;
+    for (own x in for_loops_pick(b)) {
         n += 1;
     }
     n
 }
 
 function for_loops_render_union(b: bool) -> string {
-    let out = "";
-    for (let x in for_loops_pick(b)) {
+    own out = "";
+    for (own x in for_loops_pick(b)) {
         match (x) {
-            let i: int => { out = out + "i" + i.to_string(); }
-            let s: string => { out = out + "s" + s; }
+            own i: int => { out = out + "i" + i.to_string(); }
+            own s: string => { out = out + "s" + s; }
             _ => { out = out + "?"; }
         }
     }
@@ -457,10 +457,10 @@ class ForLoopsPair<T> {
 type ForLoopsSource = ForLoopsPair<string> | string[];
 
 function for_loops_join_alias(source: ForLoopsSource) -> string {
-    let out = "";
-    for (let s in source) {
+    own out = "";
+    for (own s in source) {
         match (s) {
-            let s: string => { out = out + s; }
+            own s: string => { out = out + s; }
             _ => { out = out + "?"; }
         }
     }
@@ -473,11 +473,11 @@ test "for_loop_over_an_aliased_union_of_a_class_and_an_array" {
 }
 
 function list_or_set(b: bool) -> int[] | baml.Set<int> {
-  if (b) { [1, 2] } else { let s = baml.Set.new<int>(); s.add(5); s }
+  if (b) { [1, 2] } else { own s = baml.Set.new<int>(); s.add(5); s }
 }
 function count_list_or_set(b: bool) -> int {
-  let n = 0;
-  for (let x in list_or_set(b)) { n += 1; }
+  own n = 0;
+  for (own x in list_or_set(b)) { n += 1; }
   n
 }
 test "for_loop_over_a_union_of_a_list_and_a_set" {
@@ -494,15 +494,15 @@ function for_loops_call(source: () -> int[] throws never) -> int[] { source() }
 function for_loops_first(source: () -> int[] throws never) -> int { source()[0] }
 
 function for_loops_collection_names_shadowed_function() -> int {
-    let sum = 0;
-    for (let rows in for_loops_call(rows)) {
+    own sum = 0;
+    for (own rows in for_loops_call(rows)) {
         sum += rows
     }
     sum
 }
 
-function for_loops_while_let_names_shadowed_function() -> int {
-    while let rows: int = for_loops_first(rows) {
+function for_loops_while_own_names_shadowed_function() -> int {
+    while own rows: int = for_loops_first(rows) {
         return rows
     }
     0
@@ -512,6 +512,6 @@ test "for_collection_names_shadowed_function" {
     assert.equal(for_loops_collection_names_shadowed_function(), 6)
 }
 
-test "while_let_scrutinee_names_shadowed_function" {
-    assert.equal(for_loops_while_let_names_shadowed_function(), 1)
+test "while_own_scrutinee_names_shadowed_function" {
+    assert.equal(for_loops_while_own_names_shadowed_function(), 1)
 }

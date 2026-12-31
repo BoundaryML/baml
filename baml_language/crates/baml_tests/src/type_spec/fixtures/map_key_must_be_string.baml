@@ -10,9 +10,9 @@
 // string and stay; symbolic keys (the stdlib's own `Map<K, V>` scope)
 // stay fail-safe.
 function f() -> int throws never {
-    let m: map<int, int> = {};
+    own m: map<int, int> = {};
      // ^ map<int, int>
-    let k: map<"a" | "b", int> = {};
+    own k: map<"a" | "b", int> = {};
      // ^ map<"a" | "b", int>
     0
 }

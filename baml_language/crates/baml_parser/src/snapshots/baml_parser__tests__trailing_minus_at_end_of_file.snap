@@ -1,19 +1,19 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"let x = 1\\n-\")"
+expression: "tree(\"global x = 1\\n-\")"
 ---
-SourceFile@0..11
-  items: LetItem@0..11
-    stmt: LetStmt@0..11
-      introducer: Let "let" @0..3
-      pattern: BindingPattern@4..5
-        name: Name@4..5
-          token: Word "x" @4..5
-      eq: Equals "=" @6..7
-      init: BinaryExpr@8..11
-        lhs: LiteralExpr@8..9
-          token: Integer "1" @8..9
-        op: Minus "-" @10..11
-        rhs: <missing @11>
+SourceFile@0..14
+  items: GlobalItem@0..14
+    stmt: BindingStmt@0..14
+      introducer: Global "global" @0..6
+      pattern: BindingPattern@7..8
+        name: Name@7..8
+          token: Word "x" @7..8
+      eq: Equals "=" @9..10
+      init: BinaryExpr@11..14
+        lhs: LiteralExpr@11..12
+          token: Integer "1" @11..12
+        op: Minus "-" @13..14
+        rhs: <missing @14>
 ---
-UnexpectedEof { expected: "expression", range: 11..11 }
+UnexpectedEof { expected: "expression", range: 14..14 }

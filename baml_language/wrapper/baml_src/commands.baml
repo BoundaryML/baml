@@ -23,13 +23,13 @@ class InstallCommand {
 
     implements ManagementCommand {
         function preflight(self, invocation: WrapperInvocation) -> null {
-            if let requested: string = self.selector {
+            if own requested: string = self.selector {
                 validate_selector(requested);
             }
             null
         }
         function execute(self, invocation: WrapperInvocation) -> null {
-            let requested = self.selector ?? invocation.selection().selector.to_string();
+            own requested = self.selector ?? invocation.selection().selector.to_string();
             if (channel(requested)) {
                 requested = ChannelState.new().recorded(requested) ?? requested;
             }
@@ -97,7 +97,7 @@ class UninstallCommand {
         }
 
         function execute(self, invocation: WrapperInvocation) -> null {
-            let path = `${toolchains()}/${self.version}`;
+            own path = `${toolchains()}/${self.version}`;
             ensure(
                 baml.fs.exists(path),
                 `toolchain ${self.version} is not installed`,

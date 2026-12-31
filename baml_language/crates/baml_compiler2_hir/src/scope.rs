@@ -55,7 +55,7 @@ pub enum ScopeKind {
     MatchArm,
     CatchClause,
     CatchArm,
-    Let,
+    Global,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

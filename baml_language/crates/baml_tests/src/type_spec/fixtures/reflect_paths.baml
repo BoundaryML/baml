@@ -3,7 +3,7 @@
 // live on `class reflect.Type`, now a receiver-class table row, so
 // `reflect.Type.of<T>().to_string()` types end to end.
 function f() -> string throws never {
-    let s = reflect.Type.of<int>().to_string();
+    own s = reflect.Type.of<int>().to_string();
      // ^ string
     s
 }

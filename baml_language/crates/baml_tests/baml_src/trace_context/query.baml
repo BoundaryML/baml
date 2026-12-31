@@ -13,10 +13,10 @@ function query_context_leaf(n: int) -> int {
 function query_context_main(n: int) -> int {
     (
         () -> {
-            let options = trace.context(
+            own options = trace.context(
                 metadata = { "phase": "entry", "count": 42, "ratio": 1.5, "enabled": true },
             ).span();
-            let child = spawn {
+            own child = spawn {
                 query_context_leaf(n, $trace = options)
             };
             query_context_leaf(n, $trace = options) + (await child)
@@ -44,8 +44,8 @@ function launch_context_leaf() -> int {
 }
 
 function launch_context_main() -> int {
-    let child = spawn { launch_context_leaf() };
-    let result = launch_context_leaf() + query_context_main(7) + (await child);
+    own child = spawn { launch_context_leaf() };
+    own result = launch_context_leaf() + query_context_main(7) + (await child);
     assert.equal(trace.current_context().distinct_id, "launch-user");
     assert.equal(trace.current_context().metadata["root"], "launch");
     result

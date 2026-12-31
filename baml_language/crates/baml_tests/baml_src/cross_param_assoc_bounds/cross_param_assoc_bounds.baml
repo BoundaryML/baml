@@ -55,7 +55,7 @@ function drive<D extends Driver, W extends Writer<D.Session.Action, D.Session.St
 ) -> string throws never {
     assert.equal(reflect.Type.of<D.Session.Action>(), int.type());
     assert.equal(reflect.Type.of<D.Session.State>(), bool.type());
-    let s = driver.session();
+    own s = driver.session();
     writer.write(s.state(), s.action())
 }
 
@@ -179,47 +179,47 @@ class IntSink {
 }
 
 test "run with projection in generic interface args (inferred and explicit)" {
-    let s = MySession { act: 5, st: true };
-    let w = MyWriter { tag: "run" };
+    own s = MySession { act: 5, st: true };
+    own w = MyWriter { tag: "run" };
     assert.equal(run(s, w), "run:5:true");
     assert.equal(run<MySession, MyWriter>(s, w), "run:5:true");
 }
 
 test "zip_same with projection in associated type pin (inferred and explicit)" {
-    let a = IntIterA { v: 10 };
-    let b = IntIterB { v: 20 };
+    own a = IntIterA { v: 10 };
+    own b = IntIterB { v: 20 };
     assert.equal(zip_same(a, b), [10, 20]);
     assert.equal(zip_same<IntIterA, IntIterB>(a, b), [10, 20]);
 }
 
 test "drive with chained projection through bounded associated type (inferred and explicit)" {
-    let d = MyDriver {
+    own d = MyDriver {
         sess: MySession { act: 9, st: false },
     };
-    let w = MyWriter { tag: "drv" };
+    own w = MyWriter { tag: "drv" };
     assert.equal(drive(d, w), "drv:9:false");
     assert.equal(drive<MyDriver, MyWriter>(d, w), "drv:9:false");
 }
 
 test "run_rev with reverse parameter order (inferred and explicit)" {
-    let s = MySession { act: 3, st: true };
-    let w = MyWriter { tag: "rev" };
+    own s = MySession { act: 3, st: true };
+    own w = MyWriter { tag: "rev" };
     assert.equal(run_rev(w, s), "rev:3:true");
     assert.equal(run_rev<MyWriter, MySession>(w, s), "rev:3:true");
 }
 
 test "pipe with qualified disambiguation (inferred and explicit)" {
-    let dual = DualSource { n: 77, s: "hello" };
-    let sink = IntSink { label: "sink" };
+    own dual = DualSource { n: 77, s: "hello" };
+    own sink = IntSink { label: "sink" };
     assert.equal(pipe(dual, sink), "sink:77");
     assert.equal(pipe<DualSource, IntSink>(dual, sink), "sink:77");
 }
 
 test "enclosing class scope to method scope (inferred and explicit)" {
-    let h = Harness {
+    own h = Harness {
         session: MySession { act: 8, st: true },
     };
-    let w = MyWriter { tag: "har" };
+    own w = MyWriter { tag: "har" };
     assert.equal(h.attach(w), "har:8:true");
     assert.equal(h.attach<MyWriter>(w), "har:8:true");
 }

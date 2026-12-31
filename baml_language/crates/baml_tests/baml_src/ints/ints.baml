@@ -218,12 +218,12 @@ test "int_parse_round_trip_via_to_string" {
 // All must be in [0, 10) AND both 0 and 9 must appear.
 // P(missing endpoint) = (9/10)^1000 ≈ 1.7e-46.
 function int_random_in_range_and_covers_endpoints() -> bool {
-    let ok = true;
-    let saw_lo = false;
-    let saw_hi = false;
-    let i = 0;
+    own ok = true;
+    own saw_lo = false;
+    own saw_hi = false;
+    own i = 0;
     while (i < 1000) {
-        let r = int.random(0, 10);
+        own r = int.random(0, 10);
         if (r < 0 || r >= 10) {
             ok = false
         } else {
@@ -250,10 +250,10 @@ test "int_random_in_range_and_covers_endpoints" {
 
 // int_random_negative_range: 200 samples from [-5, 5). All must be in [-5, 5).
 function int_random_negative_range() -> bool {
-    let ok = true;
-    let i = 0;
+    own ok = true;
+    own i = 0;
     while (i < 200) {
-        let r = int.random(-5, 5);
+        own r = int.random(-5, 5);
         if (r < -5 || r >= 5) {
             ok = false
         } else {
@@ -271,10 +271,10 @@ test "int_random_negative_range" {
 // int_random_single_element_range: [0, 1) has only one outcome: 0.
 // 50 samples, all must equal 0.
 function int_random_single_element_range() -> bool {
-    let ok = true;
-    let i = 0;
+    own ok = true;
+    own i = 0;
     while (i < 50) {
-        let r = int.random(0, 1);
+        own r = int.random(0, 1);
         if (r != 0) {
             ok = false
         } else {
@@ -292,7 +292,7 @@ test "int_random_single_element_range" {
 // One call spanning the widest representable half-open int range. Just verify
 // that the call succeeds and excludes the upper endpoint.
 function int_random_widest_range_returns_some_int() -> bool {
-    let r = int.random(int.min_value(), int.max_value());
+    own r = int.random(int.min_value(), int.max_value());
     r >= int.min_value() && r < int.max_value()
 }
 
@@ -305,11 +305,11 @@ test "int_random_widest_range_returns_some_int" {
 // uniform samples over 1000 values, the expected range is ~989 (order statistics
 // E[max] ≈ 990, E[min] ≈ 10). P(range < 500) is negligibly small.
 function int_random_distinct_values_in_wide_range() -> bool {
-    let min_seen = 1000;
-    let max_seen = 0;
-    let i = 0;
+    own min_seen = 1000;
+    own max_seen = 0;
+    own i = 0;
     while (i < 100) {
-        let r = int.random(0, 1000);
+        own r = int.random(0, 1000);
         if (r < min_seen) {
             min_seen = r
         } else {
@@ -342,11 +342,11 @@ class FixedBytesRng {
 // `random_int` reads the 8 drawn bytes as one big-endian int, so it spans
 // every int.
 test "random_int_maps_64_bits" {
-    let all_ones = FixedBytesRng { draw: b"\xff\xff\xff\xff\xff\xff\xff\xff" };
-    let all_zeros = FixedBytesRng { draw: b"\x00\x00\x00\x00\x00\x00\x00\x00" };
-    let low_bit = FixedBytesRng { draw: b"\x00\x00\x00\x00\x00\x00\x00\x01" };
-    let sign_only = FixedBytesRng { draw: b"\x80\x00\x00\x00\x00\x00\x00\x00" };
-    let max = FixedBytesRng { draw: b"\x7f\xff\xff\xff\xff\xff\xff\xff" };
+    own all_ones = FixedBytesRng { draw: b"\xff\xff\xff\xff\xff\xff\xff\xff" };
+    own all_zeros = FixedBytesRng { draw: b"\x00\x00\x00\x00\x00\x00\x00\x00" };
+    own low_bit = FixedBytesRng { draw: b"\x00\x00\x00\x00\x00\x00\x00\x01" };
+    own sign_only = FixedBytesRng { draw: b"\x80\x00\x00\x00\x00\x00\x00\x00" };
+    own max = FixedBytesRng { draw: b"\x7f\xff\xff\xff\xff\xff\xff\xff" };
     assert.equal(all_ones.random_int(), -1);
     assert.equal(all_zeros.random_int(), 0);
     assert.equal(low_bit.random_int(), 1);
@@ -359,7 +359,7 @@ class RejectionThenAcceptedRng {
 
     implements baml.random.Rng {
         function random(self, bytes: int) -> uint8array {
-            let empty = b"";
+            own empty = b"";
             empty
         }
 
@@ -379,7 +379,7 @@ class RejectionThenAcceptedRng {
 }
 
 test "int_random_rejection_boundary" {
-    let rng = RejectionThenAcceptedRng { calls: 0 };
+    own rng = RejectionThenAcceptedRng { calls: 0 };
     assert.equal(int.random(0, 5, rng = rng), 4);
     assert.equal(rng.calls, 2)
 }
@@ -611,8 +611,8 @@ test "int_trailing_zeros_one" {
 // Runtime loop helper so `int.trailing_zeros()` runs the VM `IntCtz` opcode
 // rather than being completely constant-folded away across literal-only tests.
 function sum_trailing_zeros(xs: int[]) -> int {
-    let total = 0;
-    for (let n in xs) {
+    own total = 0;
+    for (own n in xs) {
         total += n.trailing_zeros();
     }
     total
@@ -666,8 +666,8 @@ function count_zeros_plus_ones(n: int) -> int {
 // Runtime loop helper so `int.count_ones()` runs the VM `IntPopcnt` opcode
 // rather than being completely constant-folded away across literal-only tests.
 function sum_count_ones(xs: int[]) -> int {
-    let total = 0;
-    for (let n in xs) {
+    own total = 0;
+    for (own n in xs) {
         total += n.count_ones();
     }
     total
@@ -680,10 +680,10 @@ test "int_count_zeros_plus_count_ones_equals_64" {
 }
 
 test "int_bit_ops_runtime_not_constant_folded" {
-    let inputs = [0, 1, 8, 51966, -1];
-    let expected_tz = [64, 0, 3, 1, 0];
-    let expected_ones = [0, 1, 1, 11, 64];
-    for (let i = 0; i < inputs.length(); i += 1) {
+    own inputs = [0, 1, 8, 51966, -1];
+    own expected_tz = [64, 0, 3, 1, 0];
+    own expected_ones = [0, 1, 1, 11, 64];
+    for (own i = 0; i < inputs.length(); i += 1) {
         assert.equal(inputs[i].trailing_zeros(), expected_tz[i]);
         assert.equal(inputs[i].count_ones(), expected_ones[i]);
     }
@@ -814,8 +814,8 @@ test "int_min_literal" {
 }
 
 test "int_arithmetic_across_the_inline_boundary" {
-    let below = 4611686018427387903;
-    let above = int_add_(below, 1);
+    own below = 4611686018427387903;
+    own above = int_add_(below, 1);
     assert.equal(above, 4611686018427387904);
     assert.equal(int_sub_(above, 1), below);
     assert.equal(int_mul_(above, -2), int.min_value());
@@ -825,22 +825,22 @@ test "int_arithmetic_across_the_inline_boundary" {
 }
 
 test "int_boxed_values_compare_and_hash_by_value" {
-    let a = int_add_(int.max_value() - 10, 5);
-    let b = int_sub_(int.max_value(), 5);
+    own a = int_add_(int.max_value() - 10, 5);
+    own b = int_sub_(int.max_value(), 5);
     assert.is_true(a == b);
     assert.is_true(!(a != b));
     assert.is_true(a < int.max_value());
     assert.is_true(int.min_value() < a);
     assert.is_true(int_add_(a, 1) > b);
-    let first = baml.hash.DefaultHasher.new();
+    own first = baml.hash.DefaultHasher.new();
     a.hash(first);
-    let second = baml.hash.DefaultHasher.new();
+    own second = baml.hash.DefaultHasher.new();
     b.hash(second);
     assert.equal(first.finish(), second.finish())
 }
 
 test "int_boxed_values_as_map_keys" {
-    let m: map<int, string> = { 9223372036854775807: "max", -9223372036854775808: "min" };
+    own m: map<int, string> = { 9223372036854775807: "max", -9223372036854775808: "min" };
     assert.equal(m[int_sub_(int.max_value(), 0)], "max");
     assert.equal(m[int_add_(int.min_value(), 0)], "min");
     m[int_add_(4611686018427387903, 1)] = "boundary";
@@ -849,7 +849,7 @@ test "int_boxed_values_as_map_keys" {
 }
 
 test "int_boxed_values_sort" {
-    let xs = [int.max_value(), 1, int.min_value(), int_add_(4611686018427387903, 1), -1];
+    own xs = [int.max_value(), 1, int.min_value(), int_add_(4611686018427387903, 1), -1];
     assert.equal(xs.sort(), [int.min_value(), -1, 1, 4611686018427387904, int.max_value()])
 }
 

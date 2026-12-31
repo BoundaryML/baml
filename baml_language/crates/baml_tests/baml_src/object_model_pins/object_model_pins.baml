@@ -39,8 +39,8 @@ function pin_add_one(x: int) -> int {
 
 // A copied function value is equal to the original and still runs.
 function pin_function_copy() -> bool[] {
-    let f = pin_add_one;
-    let g = baml.deep_copy(f);
+    own f = pin_add_one;
+    own g = baml.deep_copy(f);
     baml.sys.collect_garbage();
     [f == g, g(1) == 2]
 }
@@ -51,11 +51,11 @@ test "deep_copy of a function is equal to it and still runs" {
 
 // Closures compare by reference too; the copy shares the captured variable.
 function pin_closure_copy() -> int[] {
-    let x = 10;
-    let bump = () -> int { x += 1; x };
-    let copy = baml.deep_copy(bump);
+    own x = 10;
+    own bump = () -> int { x += 1; x };
+    own copy = baml.deep_copy(bump);
     baml.sys.collect_garbage();
-    let same = if (copy == bump) { 1 } else { 0 };
+    own same = if (copy == bump) { 1 } else { 0 };
     bump();
     copy();
     [same, x]
@@ -67,12 +67,12 @@ test "deep_copy of a closure is a new closure over the same variables" {
 
 // A bound method compares by function and receiver; the copy keeps both.
 function pin_bound_method_copy() -> int[] {
-    let c = PinCounter { n: 5 };
-    let m = c.add;
-    let copy = baml.deep_copy(m);
+    own c = PinCounter { n: 5 };
+    own m = c.add;
+    own copy = baml.deep_copy(m);
     baml.sys.collect_garbage();
     c.n = 7;
-    let same = if (copy == m) { 1 } else { 0 };
+    own same = if (copy == m) { 1 } else { 0 };
     [same, copy(1)]
 }
 
@@ -81,8 +81,8 @@ test "deep_copy of a bound method keeps its receiver" {
 }
 
 function pin_variant_copy() -> bool[] {
-    let red = PinColor.Red;
-    let copy = baml.deep_copy(red);
+    own red = PinColor.Red;
+    own copy = baml.deep_copy(red);
     baml.sys.collect_garbage();
     [copy == red, copy == PinColor.Green]
 }
@@ -95,9 +95,9 @@ test "deep_copy of an enum value is equal to it" {
 
 // Two references to one box stay one box in the copy, apart from the original.
 function pin_copy_keeps_sharing() -> int[] {
-    let shared = PinBox { items: [1] };
-    let pair = [shared, shared];
-    let copy = baml.deep_copy(pair);
+    own shared = PinBox { items: [1] };
+    own pair = [shared, shared];
+    own copy = baml.deep_copy(pair);
     baml.sys.collect_garbage();
     copy[0].items.push(2);
     [copy[1].items.length(), pair[0].items.length()]
@@ -108,8 +108,8 @@ test "deep_copy keeps shared references shared" {
 }
 
 function pin_copy_mixed_fields() -> string {
-    let m = PinMixed { name: "a", count: 3, ratio: 0.5, ok: true, tags: ["x"] };
-    let copy = baml.deep_copy(m);
+    own m = PinMixed { name: "a", count: 3, ratio: 0.5, ok: true, tags: ["x"] };
+    own copy = baml.deep_copy(m);
     m.tags.push("y");
     m.ratio = 2.5;
     baml.sys.collect_garbage();
@@ -123,13 +123,13 @@ test "deep_copy of an instance keeps field order and values" {
 // ── maps keep insertion order through deletes, copies and collections ───────
 
 function pin_map_order() -> string[][] {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m["c"] = 1;
     m["a"] = 2;
     m["b"] = 3;
     m.delete("a");
     m["a"] = 4;
-    let copy = baml.deep_copy(m);
+    own copy = baml.deep_copy(m);
     baml.sys.collect_garbage();
     [m.keys().collect(), copy.keys().collect()]
 }
@@ -141,9 +141,9 @@ test "map key order survives delete, re-insert, deep_copy and gc" {
 // ── floats ──────────────────────────────────────────────────────────────────
 
 function pin_float_values() -> bool[] {
-    let nan = float.nan();
-    let values: float[] = [0.1, 0.2, nan];
-    let held: map<string, float> = { "x": 1.5 };
+    own nan = float.nan();
+    own values: float[] = [0.1, 0.2, nan];
+    own held: map<string, float> = { "x": 1.5 };
     baml.sys.collect_garbage();
     [values[0] + values[1] == 0.30000000000000004, values[2] == values[2], nan == nan, held["x"] == 1.5]
 }
@@ -153,8 +153,8 @@ test "floats keep their value and equality through collections" {
 }
 
 function pin_float_captured() -> float {
-    let total = 0.25;
-    let add = (d: float) -> float { total += d; total };
+    own total = 0.25;
+    own add = (d: float) -> float { total += d; total };
     add(0.5);
     baml.sys.collect_garbage();
     add(1.0)

@@ -75,10 +75,10 @@ class Int {
         }
         // Start from a power of two strictly >= sqrt(self), so Newton's
         // iteration descends monotonically and never overflows `i64`.
-        let shift = (65 - self.leading_zeros()) / 2;
-        let x = 1 << shift;
+        own shift = (65 - self.leading_zeros()) / 2;
+        own x = 1 << shift;
         while (true) {
-            let y = (x + self / x) / 2;
+            own y = (x + self / x) / 2;
             if (y >= x) {
                 return x;
             }
@@ -117,7 +117,7 @@ class Int {
         if (self == -1) {
             return if ((exp & 1) == 0) { 1 } else { -1 };
         }
-        let saturated = if (self > 0 || (exp & 1) == 0) {
+        own saturated = if (self > 0 || (exp & 1) == 0) {
             int.max_value()
         } else {
             int.min_value()
@@ -125,12 +125,12 @@ class Int {
         if (exp >= 64) {
             return saturated;
         }
-        let acc = 1;
-        let base = self;
-        let e = exp;
+        own acc = 1;
+        own base = self;
+        own e = exp;
         while (e > 0) {
             if ((e & 1) == 1) {
-                let next = acc * base;
+                own next = acc * base;
                 if ((acc == -1 && base == int.min_value()) || next / acc != base) {
                     return saturated;
                 }
@@ -138,7 +138,7 @@ class Int {
             }
             e = e >> 1;
             if (e > 0) {
-                let next_base = base * base;
+                own next_base = base * base;
                 if (next_base / base != base) {
                     return saturated;
                 }
@@ -178,8 +178,8 @@ class Int {
         if (base == 2) {
             return 63 - self.leading_zeros();
         }
-        let n = self;
-        let count = 0;
+        own n = self;
+        own count = 0;
         while (n >= base) {
             n = n / base;
             count += 1;
@@ -329,7 +329,7 @@ class Int {
     /// int.random(10, 0)         // throws — lower > upper
     ///
     /// // Reproducible: the same seed replays the same values.
-    /// let rng = baml.random.Xoshiro256PlusPlus.new(seed = my_seed);
+    /// own rng = baml.random.Xoshiro256PlusPlus.new(seed = my_seed);
     /// int.random(0, 10, rng = rng)
     /// ```
     function random(
@@ -344,15 +344,15 @@ class Int {
         }
         // Draws span all 2^64 ints; reject the remainder above the largest
         // multiple of `range` so every value in `[lower, upper)` is uniform.
-        let span = 1n << 64n;
-        let lower_big = 0n + lower;
-        let range = 0n + upper - lower_big;
-        let zone = span / range * range;
-        let min_big = 0n + int.min_value();
+        own span = 1n << 64n;
+        own lower_big = 0n + lower;
+        own range = 0n + upper - lower_big;
+        own zone = span / range * range;
+        own min_big = 0n + int.min_value();
         while (true) {
-            let u = 0n + rng.random_int() - min_big;
+            own u = 0n + rng.random_int() - min_big;
             if (u < zone) {
-                let value = lower_big + (u % range);
+                own value = lower_big + (u % range);
                 return value.to_int() catch (_) {
                     root.errors.InvalidArgument => lower,
                 };

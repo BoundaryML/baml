@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f() -> int {
-    let t = (
+    own t = (
         some_function_with_a_very_long_name(
             first_argument_value,
             second_argument_value,

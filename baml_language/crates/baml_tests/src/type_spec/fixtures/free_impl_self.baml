@@ -14,7 +14,7 @@ interface PFirst {
 
 implements<T extends PNamed> PFirst for T[] {
     function pfirst(self) -> string {
-        let x = self[0];
+        own x = self[0];
          // ^ T
         self[0].pname()
     }

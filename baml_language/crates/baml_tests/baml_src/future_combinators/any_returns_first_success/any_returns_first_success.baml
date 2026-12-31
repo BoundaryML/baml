@@ -14,9 +14,9 @@ function good() -> int throws string {
 }
 
 function main() -> int {
-    let fs = [spawn { bad() }, spawn { good() }];
+    own fs = [spawn { bad() }, spawn { good() }];
     await baml.future.any(fs) catch (e) {
-        let e => -1
+        own e => -1
     }
 }
 

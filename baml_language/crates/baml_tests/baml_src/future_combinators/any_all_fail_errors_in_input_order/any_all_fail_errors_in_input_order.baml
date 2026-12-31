@@ -12,9 +12,9 @@ function bad_fast() -> int throws string {
 }
 
 function main() -> int {
-    let fs = [spawn { bad_slow() }, spawn { bad_fast() }];
+    own fs = [spawn { bad_slow() }, spawn { bad_fast() }];
     await baml.future.any(fs) catch (e) {
-        let e: baml.future.AllFailed<string> => {
+        own e: baml.future.AllFailed<string> => {
             if (e.errors.length() == 2 && e.errors[0] == "a" && e.errors[1] == "b") {
                 1
             } else {

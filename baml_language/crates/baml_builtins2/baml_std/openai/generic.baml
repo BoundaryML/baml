@@ -104,7 +104,7 @@ class GenericClient {
     /// here too, so it reports the same clear configuration error rather than a
     /// mystery request to nowhere.
     function resolved_base_url(self) -> string {
-        if let explicit: string = ai.wire.resolve_credential(self.base_url, null) {
+        if own explicit: string = ai.wire.resolve_credential(self.base_url, null) {
             return explicit;
         }
         throw root.internal._reject(

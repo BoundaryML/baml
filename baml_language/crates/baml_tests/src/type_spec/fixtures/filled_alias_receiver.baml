@@ -6,9 +6,9 @@
 // index base / method receiver here) commits the occurs-guarded alias
 // too - `grid[0]` is `row`'s list and `push` resolves mid-walk.
 function filled_alias() -> int[][] throws never {
-    let row = baml.Array.filled(2, 0);
-    let grid = baml.Array.filled(3, row);
-    let n = grid[0].push(99);
+    own row = baml.Array.filled(2, 0);
+    own grid = baml.Array.filled(3, row);
+    own n = grid[0].push(99);
      // ^ int
     grid
 }

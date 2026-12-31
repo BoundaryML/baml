@@ -15,7 +15,7 @@ use crate::infer::InferenceResult;
 
 /// The body + source map of the scope that owns a scope's expressions, with
 /// the scope-local root: a lambda's body expression, or the whole body's root
-/// for a function / `let`. Walking `body` flatly instead would visit the
+/// for a function / `global`. Walking `body` flatly instead would visit the
 /// entire enclosing function.
 pub struct ScopeBody<'db> {
     pub owner: BodyOwnerId<'db>,
@@ -35,12 +35,12 @@ pub fn owner_for_scope<'db>(
         .find(|scope| {
             matches!(
                 index.scopes[scope.index() as usize].kind,
-                ScopeKind::Function | ScopeKind::Let
+                ScopeKind::Function | ScopeKind::Global
             )
         })?;
     match index.scopes[owner_scope.index() as usize].owner? {
         ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
-        ScopeOwner::Let(let_binding) => Some(BodyOwnerId::Let(let_binding)),
+        ScopeOwner::Global(global) => Some(BodyOwnerId::Global(global)),
         _ => None,
     }
 }

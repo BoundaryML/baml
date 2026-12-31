@@ -24,18 +24,18 @@ function call_slot() -> int {
 }
 
 function method_slot() -> int {
-    let p = Picker {};
+    own p = Picker {};
     p.pick()
 }
 
 function ctor_slot() -> string {
-    let t = Tag { name: "x" };
+    own t = Tag { name: "x" };
     t.name
 }
 
 function method_value_slot() -> int {
-    let p = Picker {};
-    let f = p.pick;
+    own p = Picker {};
+    own f = p.pick;
     f()
 }
 
@@ -57,7 +57,7 @@ function pick<T>(a: T, b: T) -> T {
 }
 
 function conflicting_arguments() -> int {
-    let r = pick(1, "s");
+    own r = pick(1, "s");
     0
 }
 
@@ -96,15 +96,15 @@ function missing_argument_control() -> int {
 }
 
 function receiver_control() -> int {
-    let x = none()?.length();
+    own x = none()?.length();
     0
 }
 
 // The operator's operand is reported where its type comes from, even when
 // the operator's result flows back into the same container.
 function operator_flow_back() -> int {
-    let xs = [];
-    let y = xs[0] + 1;
+    own xs = [];
+    own y = xs[0] + 1;
     xs.push(y);
     0
 }
@@ -118,7 +118,7 @@ function take_either(x: int | string) -> int {
 }
 
 function decided_then_operated() -> int {
-    let p = pick(1, "s");
+    own p = pick(1, "s");
     take_either(p);
     p + 1
 }
@@ -128,7 +128,7 @@ function pick_compared<T extends baml.ops.Compare>(a: T, b: T) -> T {
 }
 
 function decided_then_bounded() -> int {
-    let r: int | string = pick_compared("s", 1);
+    own r: int | string = pick_compared("s", 1);
     0
 }
 
@@ -169,6 +169,6 @@ function needs_maker<V extends Maker>(v: V) -> int throws never {
 }
 
 function value_with_a_failing_bound() -> int {
-    let f: (string) -> int throws never = needs_maker;
+    own f: (string) -> int throws never = needs_maker;
     f("x")
 }

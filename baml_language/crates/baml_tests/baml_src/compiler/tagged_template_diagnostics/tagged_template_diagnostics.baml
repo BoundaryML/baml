@@ -45,7 +45,7 @@ test "non-function tagged-string target is rejected" {
         {
             "main.baml": `
                 function Demo() -> string {
-                  let sql = 3
+                  own sql = 3
                   sql\`hi \${1}\`
                 }
             `,
@@ -104,7 +104,7 @@ test "tagged for binding is out of scope after endfor" {
         {
             "main.baml": role_tag()
                 + `
-                    function Demo(items: int[]) -> string { chat\`\${for (let x in items)}a\${endfor}\${x}\` }
+                    function Demo(items: int[]) -> string { chat\`\${for (own x in items)}a\${endfor}\${x}\` }
                 `,
         },
         "unresolved name: `x`",
@@ -116,7 +116,7 @@ test "tagged for rejects a non-iterable collection" {
         {
             "main.baml": role_tag()
                 + `
-                    function Demo(n: int) -> string { chat\`\${for (let x in n)}a\${endfor}\` }
+                    function Demo(n: int) -> string { chat\`\${for (own x in n)}a\${endfor}\` }
                 `,
         },
         "cannot iterate over type",
@@ -129,7 +129,7 @@ test "tagged body parameter does not leak after template" {
             "main.baml": role_tag()
                 + `
                     function Demo() -> string {
-                      let r = chat\`hi \${role}\`
+                      own r = chat\`hi \${role}\`
                       role
                     }
                 `,

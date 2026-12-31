@@ -3,6 +3,6 @@
 
 function recurse(n: int) -> int throws never { if (n == 0) { 0 } else { recurse(n - 1) + 1 } }
 
-const D = recurse(1000000);
+global D = recurse(1000000);
 
 function get_d() -> int throws never { D }

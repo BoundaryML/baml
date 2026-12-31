@@ -625,7 +625,7 @@ impl MirBuilder {
     }
 
     pub(crate) fn build_body(self) -> MirFunctionBody {
-        assert!(!self.blocks.is_empty(), "let body has no blocks");
+        assert!(!self.blocks.is_empty(), "body has no blocks");
         self.assert_regions_closed();
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");

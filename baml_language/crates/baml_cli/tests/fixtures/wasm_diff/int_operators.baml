@@ -67,40 +67,40 @@ function op15(a: int, b: int) -> string {
 }
 
 function main() -> string {
-  let vs = vals();
-  let out = "";
+  own vs = vals();
+  own out = "";
   out = out + "op +\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op0(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op0(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op -\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op1(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op1(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op *\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op2(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op2(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op /\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op3(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op3(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op %\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op4(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op4(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op &\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op5(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op5(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op |\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op6(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op6(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op ^\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op7(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op7(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op <<\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op8(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op8(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op >>\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op9(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op9(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op ==\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op10(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op10(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op !=\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op11(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op11(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op <\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op12(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op12(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op <=\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op13(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op13(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op >\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op14(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op14(a, b) + " "; } out = out + row + "\n"; }
   out = out + "op >=\n";
-  for (let a in vs) { let row = ""; for (let b in vs) { row = row + op15(a, b) + " "; } out = out + row + "\n"; }
+  for (own a in vs) { own row = ""; for (own b in vs) { row = row + op15(a, b) + " "; } out = out + row + "\n"; }
   out = out + "c int.min_value() / -1 = " + ({`${int.min_value() / -1}` catch_all_panics (e) { _ => "P" }}) + "\n";
   out = out + "c -7 / 2 = " + ({`${-7 / 2}` catch_all_panics (e) { _ => "P" }}) + "\n";
   out = out + "c 7 / -2 = " + ({`${7 / -2}` catch_all_panics (e) { _ => "P" }}) + "\n";
@@ -149,6 +149,6 @@ function main() -> string {
   out = out + "c -1 - 63 = " + ({`${-1 - 63}` catch_all_panics (e) { _ => "P" }}) + "\n";
   out = out + "c -8 - 64 = " + ({`${-8 - 64}` catch_all_panics (e) { _ => "P" }}) + "\n";
   out = out + "c 5 - 0 = " + ({`${5 - 0}` catch_all_panics (e) { _ => "P" }}) + "\n";
-  for (let a in vs) { out = out + `neg ${-a} abs ${a.abs()} ` + "\n"; }
+  for (own a in vs) { out = out + `neg ${-a} abs ${a.abs()} ` + "\n"; }
   out
 }

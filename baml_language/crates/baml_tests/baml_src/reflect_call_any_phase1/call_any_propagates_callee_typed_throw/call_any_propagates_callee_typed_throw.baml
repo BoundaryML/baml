@@ -7,7 +7,7 @@ function fail_search(q: string) -> string throws ToolError {
 }
 
 function main() -> string throws never {
-    let f: reflect.AnyFunction<Returns = string, Throws = ToolError> = fail_search;
+    own f: reflect.AnyFunction<Returns = string, Throws = ToolError> = fail_search;
     // Exhaustive without a wildcard: all declared channels are named.
     return reflect.call_any(f, { "q": "cats" }) catch (e) {
         ToolError => e.message,

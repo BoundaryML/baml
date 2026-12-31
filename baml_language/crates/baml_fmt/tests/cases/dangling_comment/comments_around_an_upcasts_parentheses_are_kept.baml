@@ -1,8 +1,8 @@
 function f(a: Outer) -> int {
-    let x = a.upcast<Show>(/* inside */).show();
-    let y = a.upcast<Show> /* before */ ().show();
-    let z = a.upcast<Show>() /* after */ .show();
-    let w = a.upcast<Show>( // line
+    own x = a.upcast<Show>(/* inside */).show();
+    own y = a.upcast<Show> /* before */ ().show();
+    own z = a.upcast<Show>() /* after */ .show();
+    own w = a.upcast<Show>( // line
     ).show();
     x
 }

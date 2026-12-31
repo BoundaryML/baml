@@ -20,7 +20,7 @@ class Window {
       if (self.pos >= self.end) {
         return baml.iter.Done {};
       }
-      let v = self.values[self.pos];
+      own v = self.values[self.pos];
       self.pos += 1;
       v
     }
@@ -28,20 +28,20 @@ class Window {
 }
 
 function main() -> int {
-  let xs: int[] = [];
-  let seed = 5;
-  for (let i = 0; i < 2000; i += 1) {
+  own xs: int[] = [];
+  own seed = 5;
+  for (own i = 0; i < 2000; i += 1) {
     seed = seed * 16807 % 2147483647;
     xs.push(seed % 1000);
   }
-  let acc = 0;
-  for (let round = 0; round < 10; round += 1) {
-    let skip = round % 3;
+  own acc = 0;
+  for (own round = 0; round < 10; round += 1) {
+    own skip = round % 3;
     acc += xs.iter()
       .filter((x: int) -> bool { x % 3 != skip })
       .map((x: int) -> int { x * 2 + skip })
       .reduce((a: int, x: int) -> int { a + x }, 0);
-    for (let v in Window { values: xs, pos: round * 100, end: round * 100 + 1000 }) {
+    for (own v in Window { values: xs, pos: round * 100, end: round * 100 + 1000 }) {
       acc += v % 17;
     }
   }

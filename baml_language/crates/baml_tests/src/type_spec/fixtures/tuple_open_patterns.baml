@@ -1,7 +1,7 @@
 function top_generic<T>(value: T) -> unknown throws never {
     match value {
-        (let a, let b) => {
-            let first = a;
+        own (a, b) => {
+            own first = a;
              // ^^^^^ unknown
             first
         },
@@ -11,10 +11,10 @@ function top_generic<T>(value: T) -> unknown throws never {
 
 function generic_union<T>(value: T | (int, bool)) -> unknown throws never {
     match value {
-        (let a, let b) => {
-            let first = a;
+        own (a, b) => {
+            own first = a;
              // ^^^^^ unknown
-            let second = b;
+            own second = b;
              // ^^^^^^ unknown
             first
         },
@@ -24,8 +24,8 @@ function generic_union<T>(value: T | (int, bool)) -> unknown throws never {
 
 function generic_typed_slot<T>(value: T | (int, bool)) -> int throws never {
     match value {
-        (let n: int, _) => {
-            let number = n;
+        own (n: int, _) => {
+            own number = n;
              // ^^^^^^ int
             number
         },
@@ -35,8 +35,8 @@ function generic_typed_slot<T>(value: T | (int, bool)) -> int throws never {
 
 function nested_generic<T>(value: (T, string)) -> unknown throws never {
     match value {
-        ((let a, _), _) => {
-            let first = a;
+        own ((a, _), _) => {
+            own first = a;
              // ^^^^^ unknown
             first
         },

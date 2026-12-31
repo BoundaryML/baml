@@ -5,13 +5,13 @@ class Fact {
 }
 
 function parse_subject_file(content: string, subject_id: string) -> Fact[] {
-    let facts: Fact[] = [];
-    let current_section = "";
-    let in_scope = false;
-    for (let raw_line in content.lines()) {
-        let line = raw_line.trim();
+    own facts: Fact[] = [];
+    own current_section = "";
+    own in_scope = false;
+    for (own raw_line in content.lines()) {
+        own line = raw_line.trim();
         if (line.starts_with("## ")) {
-            let heading = line.slice(3, line.length());
+            own heading = line.slice(3, line.length());
             in_scope = heading != "One-Sentence Takeaway" && heading != "References & Rabbit Holes";
             current_section = heading;
         } else if (in_scope && line.starts_with("- ")) {
@@ -28,7 +28,7 @@ function parse_subject_file(content: string, subject_id: string) -> Fact[] {
 }
 
 test "multiple outer reassignments with array push" {
-    let content = `
+    own content = `
         # Created Pipeline (Marketing)
 
         ---
@@ -45,7 +45,7 @@ test "multiple outer reassignments with array push" {
 
         - Bullet two here.
     `;
-    let facts = parse_subject_file(content, "x");
+    own facts = parse_subject_file(content, "x");
     assert.equal(
         `${facts[0].section}:${facts[0].text}|${facts[1].section}:${facts[1].text}`,
         "1. First Idea:Bullet one here.|2. Second Idea:Bullet two here.",

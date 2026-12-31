@@ -354,8 +354,8 @@ map<string, int | string | bool | float | null> /* 21 trailing */
 
 // ===== Expression function with multiple statements =====
 function MultiStatement(a: int, b: int) -> int {
-    let x = a + b;
-    let y = x * 2;
+    own x = a + b;
+    own y = x * 2;
     if (y > 10) {
         return y;
     }
@@ -372,7 +372,7 @@ function DeeplyNestedBody(a: int, b: int, c: int) -> int {
     if (a > 0) {
         if (b > 0) {
             if (c > 0) {
-                let x = a + b + c;
+                own x = a + b + c;
                 if (x > 100) {
                     return x * 2;
                 } else {
@@ -393,17 +393,17 @@ function DeeplyNestedBody(a: int, b: int, c: int) -> int {
     }
 }
 
-// ===== Many nested let bindings with if/match/block =====
+// ===== Many nested own bindings with if/match/block =====
 function ManyNestedExprs(items: int[]) -> int {
-    let a = items[0];
-    let b = items[1];
-    let c = if (a > b) { a } else { b };
-    let d = match (c) {
+    own a = items[0];
+    own b = items[1];
+    own c = if (a > b) { a } else { b };
+    own d = match (c) {
         0 => 1,
         _ => c * 2
     };
-    let e = {
-        let inner = d + a;
+    own e = {
+        own inner = d + a;
         inner * inner
     };
     e + d + c + b + a
@@ -411,16 +411,16 @@ function ManyNestedExprs(items: int[]) -> int {
 
 // ===== Deeply nested loops with breaks/continues =====
 function NestedLoops(matrix: int[][]) -> int {
-    let total = 0;
-    for (let row in matrix) {
-        for (let val in row) {
+    own total = 0;
+    for (own row in matrix) {
+        for (own val in row) {
             if (val < 0) {
                 continue;
             }
             if (val > 1000) {
                 break;
             }
-            let processed = match (val % 3) {
+            own processed = match (val % 3) {
                 0 => val * 2,
                 1 => val + 1,
                 _ => val

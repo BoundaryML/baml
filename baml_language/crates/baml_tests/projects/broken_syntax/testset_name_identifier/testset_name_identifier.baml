@@ -16,7 +16,7 @@ test my_test {
 // Quoted names are fine, and identifiers remain legal in nested position
 // where a loop variable is in scope.
 testset "quoted" {
-    for (let n in ["a", "b"]) {
+    for (own n in ["a", "b"]) {
         test n {
             assert.is_true(true)
         }

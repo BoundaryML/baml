@@ -28,7 +28,7 @@ interface Shape {
 }
 
 /// baml:$trace=hook
-const global = 1;
+global global = 1;
 
 /// baml:$trace=hook
 /// baml:$trace=hook

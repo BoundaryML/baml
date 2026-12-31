@@ -23,7 +23,7 @@ test "expression-position wildcard holes are rejected cleanly" {
         {
             "generic_apply.baml": `
                 function id<T>(x: T) -> T { x }
-                function main() -> int { let f = id<_>; f(5) }
+                function main() -> int { own f = id<_>; f(5) }
             `,
         },
         "E0147",
@@ -39,8 +39,8 @@ test "expression-position wildcard holes are rejected cleanly" {
                     }
                 }
                 function main() -> int {
-                    let c = C { v: 5 };
-                    let s = c.upcast<Show<_>>();
+                    own c = C { v: 5 };
+                    own s = c.upcast<Show<_>>();
                     0
                 }
             `,
@@ -116,7 +116,7 @@ test "future wildcard inference preserves its precise contracts" {
             "not_erased.baml": with_slow(
                 `
                     function main() -> int throws never {
-                      let fs: baml.future.Future<int, _>[] = [spawn { slow(1) }];
+                      own fs: baml.future.Future<int, _>[] = [spawn { slow(1) }];
                       await fs[0]
                     }
                 `,
@@ -129,7 +129,7 @@ test "future wildcard inference preserves its precise contracts" {
             "never.baml": with_slow(
                 `
                     function main() -> int {
-                      let fs: baml.future.Future<int, never>[] = [spawn { slow(1) }];
+                      own fs: baml.future.Future<int, never>[] = [spawn { slow(1) }];
                       await fs[0]
                     }
                 `,
@@ -142,7 +142,7 @@ test "future wildcard inference preserves its precise contracts" {
             "wrong_value.baml": with_slow(
                 `
                     function main() -> int {
-                      let fs: baml.future.Future<string, _>[] = [spawn { slow(1) }];
+                      own fs: baml.future.Future<string, _>[] = [spawn { slow(1) }];
                       0
                     }
                 `,
@@ -153,10 +153,10 @@ test "future wildcard inference preserves its precise contracts" {
 }
 
 test "throws wildcard is open to inferred errors while plain throws remains exhaustive" {
-    let open_source = `
+    own open_source = `
         class BadInput { msg: string }
         function parse(s: string) -> int throws BadInput | _ {
-            let v: json = baml.json.decode(s);
+            own v: json = baml.json.decode(s);
             throw BadInput { msg: "nope" };
         }
         function caller(s: string) -> int throws never { parse(s) }
@@ -164,10 +164,10 @@ test "throws wildcard is open to inferred errors while plain throws remains exha
     `;
     root.compiler.AssertHasMessage({ "open.baml": open_source }, "ParseError");
 
-    let closed_source = `
+    own closed_source = `
         class BadInput { msg: string }
         function parse(s: string) -> int throws BadInput {
-            let v: json = baml.json.decode(s);
+            own v: json = baml.json.decode(s);
             throw BadInput { msg: "nope" };
         }
         function main() -> int { 0 }

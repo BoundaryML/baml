@@ -23,13 +23,13 @@ interface Bounded<U extends Holds<Self.Item>> requires Through {
 }
 
 function beside<T extends Beside>(t: T) -> null throws never {
-    let held = t.held();
+    own held = t.held();
      // ^^^^ (T as user.Source).Item
     null
 }
 
 function through<T extends Through>(t: T) -> null throws never {
-    let batch = t.batch();
+    own batch = t.batch();
      // ^^^^^ (T as user.Source).Item[]
     null
 }

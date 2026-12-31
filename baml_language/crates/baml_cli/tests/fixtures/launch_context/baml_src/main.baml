@@ -8,7 +8,7 @@ function Check(value: string) -> string {
     assert.equal(Initialize(), "pipe-user");
     assert.equal(trace.current_context().distinct_id, "pipe-user");
     assert.equal(trace.current_context().metadata["phase"], "launch");
-    let child = spawn {
+    own child = spawn {
         assert.equal(trace.current_context().distinct_id, "pipe-user");
         value
     };

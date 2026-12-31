@@ -6,9 +6,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[main.baml:19:9]
- 19 │         Rock { weight } => weight,
-    ·         ───────┬───────
-    ·                ╰── expected `Dog`, found `Rock`
+ 19 │         own Rock { weight } => weight,
+    ·         ─────────┬─────────
+    ·                  ╰── expected `Dog`, found `Rock`
     ╰────
 
   [type] E0001
@@ -24,9 +24,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[main.baml:33:9]
- 33 │         Box<string> { v } => 1,
-    ·         ────────┬────────
-    ·                 ╰── expected `Box<int>`, found `Box<string>`
+ 33 │         own Box<string> { v } => 1,
+    ·         ──────────┬──────────
+    ·                   ╰── expected `Box<int>`, found `Box<string>`
     ╰────
 
   [type] E0001
@@ -42,7 +42,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[main.baml:42:12]
- 42 │     if let Rock { weight } = x {
+ 42 │     if own Rock { weight } = x {
     ·            ───────┬───────
     ·                   ╰── expected `Dog | null`, found `Rock`
     ╰────

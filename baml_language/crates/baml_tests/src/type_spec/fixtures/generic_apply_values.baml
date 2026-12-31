@@ -1,6 +1,6 @@
 // R4: generic instantiation values (value-position turbofish)
 //
-// `let f = identity<int>` is rustc's `let f = identity::<i32>`: the
+// `own f = identity<int>` is rustc's `own f = identity::<i32>`: the
 // base callable resolved through the same ladder a call's callee
 // takes, its generics instantiated from the WRITTEN args (remaining
 // slots fresh), yielding the specialized function VALUE. A method
@@ -23,26 +23,26 @@ class GivBox {
 }
 
 function giv_direct() -> int throws never {
-    let f = giv_id<int>;
+    own f = giv_id<int>;
      // ^ (x: int) -> int throws never
     f(5)
 }
 
 function giv_multi() -> string throws never {
-    let f = giv_pair<int, string>;
+    own f = giv_pair<int, string>;
      // ^ (a: int, b: string) -> string throws never
     f(1, "hello")
 }
 
 function giv_dependent<T>(x: T) -> T throws never {
-    let f = giv_id<T>;
+    own f = giv_id<T>;
      // ^ (x: T) -> T throws never
     f(x)
 }
 
 function giv_bound() -> int throws never {
-    let p = GivBox { v: 1 };
-    let f = p.pick<int>;
+    own p = GivBox { v: 1 };
+    own f = p.pick<int>;
      // ^ (x: int) -> int throws never
     f(7)
 }

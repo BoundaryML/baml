@@ -11,13 +11,13 @@ class Link {
 }
 
 function cyclic_map() -> map<string, json> {
-    let m: map<string, json> = { "a": 1 };
+    own m: map<string, json> = { "a": 1 };
     m["self"] = m;
     m
 }
 
 function cyclic_link() -> Link {
-    let link = Link { name: "a", next: null };
+    own link = Link { name: "a", next: null };
     link.next = link;
     link
 }
@@ -29,7 +29,7 @@ function stringify_refusal(value: unknown) -> string {
 }
 
 function from_refusal(value: unknown) -> string {
-    let j = baml.json.from(value) catch (e) {
+    own j = baml.json.from(value) catch (e) {
         baml.json.SerializationError => {
             return e.reason + " at " + e.path;
         },
@@ -51,13 +51,13 @@ test "from_refuses_a_value_that_contains_itself" {
 }
 
 test "a_value_reached_twice_without_a_cycle_is_written_twice" {
-    let shared: json = [1, 2];
-    let twice: json = { "a": shared, "b": shared };
+    own shared: json = [1, 2];
+    own twice: json = { "a": shared, "b": shared };
     assert.equal(baml.json.stringify(twice), `{"a":[1,2],"b":[1,2]}`)
 }
 
 function to_refusal(j: json) -> string {
-    let copy = baml.json.to<json>(j) catch (e) {
+    own copy = baml.json.to<json>(j) catch (e) {
         baml.json.DecodeError => {
             return e.message + " at " + e.path;
         },
@@ -75,8 +75,8 @@ test "to_refuses_a_value_that_contains_itself" {
 // ─── A value nested very deeply ───────────────────────────────────────────────
 
 function deep_list(depth: int) -> json {
-    let j: json = 1;
-    for (let i = 0; i < depth; i += 1) {
+    own j: json = 1;
+    for (own i = 0; i < depth; i += 1) {
         j = [j];
     }
     j
@@ -87,14 +87,14 @@ test "stringify_writes_a_value_nested_100000_deep" {
 }
 
 test "from_and_to_copy_a_value_nested_100000_deep" {
-    let copy = baml.json.to<json>(baml.json.from(deep_list(100000)));
+    own copy = baml.json.to<json>(baml.json.from(deep_list(100000)));
     assert.equal(baml.json.stringify(copy).length(), 200001)
 }
 
 type Nest = Nest[] | int;
 
 function nest_refusal(j: json) -> string {
-    let nest = baml.json.to<Nest>(j) catch (e) {
+    own nest = baml.json.to<Nest>(j) catch (e) {
         baml.json.DecodeError => {
             return e.message;
         },
@@ -108,7 +108,7 @@ test "to_refuses_a_recursive_alias_nested_past_its_limit" {
 }
 
 function parse_refusal(text: string) -> string {
-    let j = baml.json.parse(text) catch (e) {
+    own j = baml.json.parse(text) catch (e) {
         baml.json.ParseError => {
             return e.message;
         },
@@ -133,7 +133,7 @@ class Event {
 }
 
 function decode_event(text: string) -> string {
-    let event = baml.json.decode<Event>(text) catch (e) {
+    own event = baml.json.decode<Event>(text) catch (e) {
         baml.json.ParseError => {
             return "ParseError: " + e.message;
         },
@@ -210,7 +210,7 @@ function station() -> Station {
     }
 }
 
-const STATION_JSON = `{"name":"north","current":{"c":1.5},"history":[{"c":2.5},{"c":3.5}],"by_hour":{"9":{"c":4.5}},"peak":null}`;
+global STATION_JSON = `{"name":"north","current":{"c":1.5},"history":[{"c":2.5},{"c":3.5}],"by_hour":{"9":{"c":4.5}},"peak":null}`;
 
 test "stringify_runs_overrides_in_fields_lists_and_maps" {
     assert.equal(baml.json.stringify(station()), STATION_JSON)
@@ -221,7 +221,7 @@ test "from_runs_overrides_in_fields_lists_and_maps" {
 }
 
 function degrees(s: Station) -> string {
-    let total = s.current.degrees + s.history[0].degrees + s.history[1].degrees;
+    own total = s.current.degrees + s.history[0].degrees + s.history[1].degrees;
     total = total + (s.by_hour.get("9")?.degrees ?? 0.0) + (s.peak?.degrees ?? 0.0);
     total.to_string()
 }
@@ -235,7 +235,7 @@ test "to_runs_overrides_in_fields_lists_and_maps" {
 }
 
 test "decode_runs_an_override_under_an_optional" {
-    let s = baml.json.decode<Station>(
+    own s = baml.json.decode<Station>(
         `{"name":"n","current":{"c":1},"history":[],"by_hour":{},"peak":{"c":7.5}}`,
     );
     assert.equal(s.peak?.degrees ?? 0.0, 7.5)
@@ -250,7 +250,7 @@ test "parse_error_names_the_line_and_column" {
 
 // ─── path<T> selectors ────────────────────────────────────────────────────────
 
-const PATH_DOC: json = {
+global PATH_DOC: json = {
     "name": "Ada",
     "list": [10, 20],
     "n": 5,
@@ -261,7 +261,7 @@ const PATH_DOC: json = {
 };
 
 function path_result(selector: string) -> string {
-    let selected = baml.json.path<json>(PATH_DOC, selector) catch (e) {
+    own selected = baml.json.path<json>(PATH_DOC, selector) catch (e) {
         baml.json.PathError => {
             return "PathError: " + e.message + " | " + e.selector;
         },
@@ -321,7 +321,7 @@ test "path_reports_each_kind_of_bad_selector" {
 }
 
 function path_leaf(selector: string) -> string {
-    let n = baml.json.path<int>(PATH_DOC, selector) catch (e) {
+    own n = baml.json.path<int>(PATH_DOC, selector) catch (e) {
         baml.json.PathError => {
             return "PathError: " + e.message + " | " + e.selector;
         },
@@ -367,9 +367,9 @@ class ReachY {
 
 function nested_reach_z(decoded: ReachX) -> int {
     match (decoded.y) {
-        let y: ReachY => {
+        own y: ReachY => {
             match (y.x) {
-                let x: ReachX => x.z.v,
+                own x: ReachX => x.z.v,
                 null => -1,
             }
         },
@@ -378,7 +378,7 @@ function nested_reach_z(decoded: ReachX) -> int {
 }
 
 test "an override behind a cycle is found inside a union member" {
-    let text = `{"y": {"x": {"y": "leaf", "z": {"v": 1}}}, "z": {"v": 1}}`;
+    own text = `{"y": {"x": {"y": "leaf", "z": {"v": 1}}}, "z": {"v": 1}}`;
     assert.equal(nested_reach_z(baml.json.decode<ReachX>(text)), 42);
     assert.equal(nested_reach_z(baml.json.to<ReachX>(baml.json.parse(text))), 42)
 }
@@ -568,6 +568,6 @@ class ChainLink29 {
 }
 
 test "a long chain of recursive classes decodes in one pass over its types" {
-    let decoded = baml.json.decode<ChainLink0>(`{"a": {"b": {}}, "back": {}}`);
+    own decoded = baml.json.decode<ChainLink0>(`{"a": {"b": {}}, "back": {}}`);
     assert.equal(decoded.b, null)
 }

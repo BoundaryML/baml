@@ -9,26 +9,26 @@ function user.identity<T>(x: T) -> T throws never {
 }
 function user.generic_apply_value_is_specialized() -> string throws never {
   { : "ok"
-    let f = identity<...> : (x: int) -> int throws never
+    own f = identity<...> : (x: int) -> int throws never
     "ok" : "ok"
   }
 }
 function user.generic_apply_value_rejects_wrong_arg() -> int throws never {
   { : int
-    let f = identity<...> : (x: int) -> int throws never
+    own f = identity<...> : (x: int) -> int throws never
     f("string") : int
   }
   !! 305..313: expected `int`, found `"string"`
 }
 function user.generic_apply_value_accepts_right_arg() -> int throws never {
   { : int
-    let f = identity<...> : (x: int) -> int throws never
+    own f = identity<...> : (x: int) -> int throws never
     f(1) : int
   }
 }
 function user.generic_apply_value_arity_mismatch() -> string throws never {
   { : "ok"
-    let f = identity<...> : (x: int) -> int throws never
+    own f = identity<...> : (x: int) -> int throws never
     "ok" : "ok"
   }
   !! 563..584: function `identity` expects 1 type argument(s), got 2

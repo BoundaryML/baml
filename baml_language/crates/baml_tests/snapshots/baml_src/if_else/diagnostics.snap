@@ -75,7 +75,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always truthy: a value of type `true` can never be falsy
      ╭─[if_else.baml:189:17]
- 189 │     let x = if (true) { 42 } else { 0 };
+ 189 │     own x = if (true) { 42 } else { 0 };
      ·                 ────              ──┬──
      ·                   │                 ╰── this branch is unreachable
      ╰────
@@ -84,7 +84,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always truthy: a value of type `true` can never be falsy
      ╭─[if_else.baml:195:22]
- 195 │     assert.equal(if (true) { let a = 1; a } else { let b = 2; b }, 1)
+ 195 │     assert.equal(if (true) { own a = 1; a } else { own b = 2; b }, 1)
      ·                      ────                        ────────┬───────
      ·                        │                                 ╰── this branch is unreachable
      ╰────
@@ -183,7 +183,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
      ╭─[if_else.baml:289:19]
- 289 │     let tmp = if (false) { 10 } else { 20 };
+ 289 │     own tmp = if (false) { 10 } else { 20 };
      ·                   ─────  ───┬──
      ·                     │       ╰── this branch is unreachable
      ╰────

@@ -10,13 +10,13 @@ function note(name: string, calls: string[]) -> void {
 
 /// Adds the name of the function to its last parameter.
 macro function counted(f: ast.Function, times: int = 1) -> ast.Item[] {
-    let name = f.name;
-    let label = name.to_string();
-    let body = f.body;
-    let calls = f.params.at(f.params.length() - 1)?.name ?? name;
+    own name = f.name;
+    own label = name.to_string();
+    own body = f.body;
+    own calls = f.params.at(f.params.length() - 1)?.name ?? name;
     [
         f.with_body(quote {
-            for (let i = 0; i < $times; i += 1) {
+            for (own i = 0; i < $times; i += 1) {
                 note($label, $calls);
             }
             root.inner.nested($calls);
@@ -27,7 +27,7 @@ macro function counted(f: ast.Function, times: int = 1) -> ast.Item[] {
 
 /// Adds a class that holds a list of this one.
 macro function listed(c: ast.Class) -> ast.Item[] {
-    let field = ast.Field.new("items", ast.Type.new(`${c.name}[]`));
+    own field = ast.Field.new("items", ast.Type.new(`${c.name}[]`));
     [c, ast.Class.new(_plural(c.name.to_string()), [field])]
 }
 
@@ -46,14 +46,14 @@ class Entry {
 
 /// Uses a type of this package in a signature.
 macro function lists(f: ast.Function) -> ast.Item[] {
-    let name = f.name.to_string();
+    own name = f.name.to_string();
     [
         f,
         ast.Function.new(
             `${name}_entries`,
             [],
             ast.Type.of(quote {
-                let _: Entry[] = [];
+                own _: Entry[] = [];
             }),
             quote { [Entry { name: $name }] },
         ),

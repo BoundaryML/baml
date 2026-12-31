@@ -12,7 +12,7 @@ class DmvG {
     implements DmvGreeter {
         function greet(self) -> string throws never { "over" }
         function go(self) -> string throws never {
-            let f = default.greet;
+            own f = default.greet;
             f()
         }
     }
@@ -35,7 +35,7 @@ class DmvBox<T> {
     implements DmvShower {
         function show(self) -> string throws never { "override" }
         function run(self) -> string throws never {
-            let f = default.show;
+            own f = default.show;
             f()
         }
     }
@@ -58,7 +58,7 @@ class DmvIntMaker {
         function make(self) -> int throws never { 7 }
         function made(self) -> int throws never { 0 }
         function via(self) -> int throws never {
-            let f = default.made;
+            own f = default.made;
             dmv_apply(f)
         }
     }
@@ -95,7 +95,7 @@ class DmvKeyed<T> {
             default.pair<float>(key, 1.5)
         }
         function as_value(self, key: string) -> string throws never {
-            let f: (string, int) -> string throws never = default.pair;
+            own f: (string, int) -> string throws never = default.pair;
             f(key, 1)
         }
     }
@@ -106,7 +106,7 @@ function dmv_expected<S, V>() -> string {
 }
 
 test "a generic default method through default gets its own type arguments" {
-    let k = DmvKeyed { v: 1 };
+    own k = DmvKeyed { v: 1 };
     assert.equal(k.inferred("k"), dmv_expected<DmvKeyed<int>, bool>());
     assert.equal(k.written("k"), dmv_expected<DmvKeyed<int>, float>());
     assert.equal(k.as_value("k"), dmv_expected<DmvKeyed<int>, int>())
@@ -164,9 +164,9 @@ class DmvLinked {
         tag as n
         at as point
         function label(self) -> string throws never {
-            let outer = () -> string {
-                let inner = () -> string {
-                    let m = default.label;
+            own outer = () -> string {
+                own inner = () -> string {
+                    own m = default.label;
                     m() + ", " + default.label() + ", " + default.tag
                 };
                 inner()
@@ -174,14 +174,14 @@ class DmvLinked {
             outer()
         }
         function place(self) -> string throws never {
-            let x = () -> int { default.at.x };
+            own x = () -> int { default.at.x };
             `${x()} ${default.at.x} ${default.at.ys.length()} ${default.tag}`
         }
     }
 }
 
 test "default in a nested lambda delegates and reads interface fields" {
-    let l = DmvLinked { n: "n", tag: 1, point: DmvPoint { x: 4, ys: [1] } };
+    own l = DmvLinked { n: "n", tag: 1, point: DmvPoint { x: 4, ys: [1] } };
     assert.equal(l.label(), "default n, default n, n");
     assert.equal(l.place(), "4 4 1 n")
 }
@@ -197,7 +197,7 @@ class DmvShadowed {
     shown: string
     implements DmvShown {
         function same(self) -> bool throws never {
-            let f = default.shown;
+            own f = default.shown;
             default.shown.to_string() == f.to_string() && f() == "default"
         }
     }

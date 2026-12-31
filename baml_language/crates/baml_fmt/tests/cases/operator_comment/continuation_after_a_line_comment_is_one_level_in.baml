@@ -2,7 +2,7 @@ type T = // c
     int | string;
 function f(a: int) -> // c
     string {
-    let x = // c
+    own x = // c
         value;
     x = // c
         4;

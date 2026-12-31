@@ -1,5 +1,5 @@
 function f(x: bool) -> bool {
-    let a = !!x;
-    let b = !(!x);
+    own a = !!x;
+    own b = !(!x);
     a && b
 }

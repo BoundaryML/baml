@@ -28,25 +28,25 @@ function takes_ints(xs: int[]) -> int {
 }
 
 function annotated_result() -> int {
-    let n: int = id("s");
+    own n: int = id("s");
     n
 }
 
 // The map's value type is `int | T` while `T` is still open, and the
 // annotation demands exactly `int`.
 function open_map_member() -> int {
-    let m = { "a": 1, "b": id("s") };
-    let n: map<string, int> = m;
+    own m = { "a": 1, "b": id("s") };
+    own n: map<string, int> = m;
     0
 }
 
 function open_list_member() -> int {
-    let xs = [1, id("s")];
+    own xs = [1, id("s")];
     takes_ints(xs)
 }
 
 function open_branch_member(flag: bool) -> int {
-    let b = if (flag) { make(1) } else { make(id("s")) };
+    own b = if (flag) { make(1) } else { make(id("s")) };
     take(b)
 }
 
@@ -56,9 +56,9 @@ function whole_container(b: Box<int | string>) -> int {
 
 // Accepted: the open member's values meet the demand.
 function accepted(b: Box<int>) -> int {
-    let n: int = id(1);
-    let m = { "a": 1, "b": id(2) };
-    let k: map<string, int> = m;
-    let xs = [1, id(2)];
+    own n: int = id(1);
+    own m = { "a": 1, "b": id(2) };
+    own k: map<string, int> = m;
+    own xs = [1, id(2)];
     take(id(b)) + takes_ints(xs) + n
 }

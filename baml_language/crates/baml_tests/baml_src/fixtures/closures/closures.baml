@@ -44,14 +44,14 @@ class Calculator {
 
 // Test 1: Bound formatter as mapper
 function test_bound_mapper() -> string[] {
-  let fmt = Formatter { prefix: ">> " };
-  let transform = fmt.format;
+  own fmt = Formatter { prefix: ">> " };
+  own transform = fmt.format;
   ["hello", "world"].map(transform)
 }
 
 // Test 2: Unbound method in map
 function test_unbound_in_map() -> string[] {
-  let employees = [
+  own employees = [
     Employee { first: "Alice", last: "Smith" },
     Employee { first: "Bob", last: "Jones" },
   ];
@@ -60,14 +60,14 @@ function test_unbound_in_map() -> string[] {
 
 // Test 3: Bound validator mapped over data
 function test_bound_validator() -> bool[] {
-  let valid = RangeCheck { min: 10, max: 50 };
-  let check = valid.is_valid;
+  own valid = RangeCheck { min: 10, max: 50 };
+  own check = valid.is_valid;
   [5, 15, 25, 75].map(check)
 }
 
 // Test 4: Bound through chained field access
 function test_field_chain_bind(cfg: Config) -> string {
-  let enc = cfg.encoder.encode;
+  own enc = cfg.encoder.encode;
   enc("payload")
 }
 
@@ -75,10 +75,10 @@ function test_field_chain_bind(cfg: Config) -> string {
 function apply(f: (int, int) -> int, a: int, b: int) -> int { f(a, b) }
 
 function test_strategy() -> int[] {
-  let add_calc = Calculator { op: "add" };
-  let mul_calc = Calculator { op: "mul" };
-  let do_add = add_calc.compute;
-  let do_mul = mul_calc.compute;
+  own add_calc = Calculator { op: "add" };
+  own mul_calc = Calculator { op: "mul" };
+  own do_add = add_calc.compute;
+  own do_mul = mul_calc.compute;
   [apply(do_add, 3, 4), apply(do_mul, 3, 4)]
 }
 
@@ -88,37 +88,37 @@ function apply_to_each(items: Employee[], f: (Employee) -> string) -> string[] {
 }
 
 function test_unbound_higher_order() -> string[] {
-  let employees = [Employee { first: "Alice", last: "Smith" }];
+  own employees = [Employee { first: "Alice", last: "Smith" }];
   apply_to_each(employees, Employee.full_name)
 }
 
 // Test 7: Mutation after bind — capture-by-reference
 function test_mutation_after_bind() -> int {
-  let c = Counter { value: 0 };
-  let inc = c.increment;
+  own c = Counter { value: 0 };
+  own inc = c.increment;
   c.value = 100;
   inc()
 }
 
 // Test 8: Generic class — type params flow through bind
 function test_generic_bind() -> int {
-  let b = Box { value: 42 };
-  let get = b.unwrap;
+  own b = Box { value: 42 };
+  own get = b.unwrap;
   get()
 }
 
 // Test 9: Bound method returned from a lambda
 function test_bound_in_lambda() -> string {
-  let emp = Employee { first: "Alice", last: "Smith" };
-  let make_greeter = () -> { emp.greet };
-  let greeter = make_greeter();
+  own emp = Employee { first: "Alice", last: "Smith" };
+  own make_greeter = () -> { emp.greet };
+  own greeter = make_greeter();
   greeter("Hello")
 }
 
 // Test 10: Repeated calls on same bound ref
 function test_repeated_bound_calls() -> int {
-  let c = Counter { value: 0 };
-  let inc = c.increment;
+  own c = Counter { value: 0 };
+  own inc = c.increment;
   inc();
   inc();
   inc()

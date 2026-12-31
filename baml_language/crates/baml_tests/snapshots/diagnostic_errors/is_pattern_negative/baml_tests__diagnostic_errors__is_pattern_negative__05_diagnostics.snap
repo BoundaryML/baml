@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved name: `x`
     ╭─[main.baml:17:28]
- 17 │     if (v is let x: int) { x } else { 0 }
+ 17 │     if (v is own x: int) { x } else { 0 }
     ·                            ─
     ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern binding `x` has conflicting types: int and string
     ╭─[main.baml:23:18]
- 23 │     let _ = v is (let x: int) | (let x: string)
+ 23 │     own _ = v is (own x: int) | (own x: string)
     ·                  ──────────────────────────────
     ╰────
 
@@ -38,8 +38,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Frobnitz
     ╭─[main.baml:30:10]
- 30 │     v is Frobnitz { x }
-    ·          ──────────────
+ 30 │     v is own Frobnitz { x }
+    ·          ──────────────────
     ╰────
 
   [type] E0002

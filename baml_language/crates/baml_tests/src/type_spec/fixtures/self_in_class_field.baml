@@ -5,7 +5,7 @@ class SicfNode<T> {
 }
 
 function sicf_rest(n: SicfNode<int>) -> int throws never {
-    let next = n.next;
+    own next = n.next;
      // ^^^^ user.SicfNode<int> | null
     if (next != null) { next.value } else { 0 }
 }

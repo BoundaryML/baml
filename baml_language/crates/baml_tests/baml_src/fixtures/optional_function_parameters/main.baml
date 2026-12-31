@@ -1,7 +1,7 @@
 type Searcher = (query: string, max_results?: int) -> int throws never
 type NarrowSearcher = (query: string, filter?: string?) -> string[] throws never
 
-const TestClient = openai.ResponsesClient.new();
+global TestClient = openai.ResponsesClient.new();
 
 function DefaultFilter() -> string {
   "none"
@@ -33,7 +33,7 @@ function UseRequiredByName() -> string[] {
 }
 
 function UseOptionalDropping() -> string[] {
-  let narrowed: NarrowSearcher = SearchDocs
+  own narrowed: NarrowSearcher = SearchDocs
   narrowed("cats", filter = "recent")
 }
 

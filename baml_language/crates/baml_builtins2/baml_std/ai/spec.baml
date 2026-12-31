@@ -80,8 +80,8 @@ class Prompt {
 
     /// Render the prompt as readable text. Message roles are emitted as headers.
     function text(self) -> string throws never {
-        let blocks: string[] = [];
-        for (let msg in self._messages) {
+        own blocks: string[] = [];
+        for (own msg in self._messages) {
             if (msg.role == "") {
                 blocks.push(msg.content);
             } else {
@@ -93,8 +93,8 @@ class Prompt {
 
     /// Return the ordered chat messages used by provider request builders.
     function messages(self) -> PromptMessage[] throws never {
-        let out: PromptMessage[] = [];
-        for (let msg in self._messages) {
+        own out: PromptMessage[] = [];
+        for (own msg in self._messages) {
             out.push(root.internal._clone_prompt_message(msg));
         }
         out
@@ -118,8 +118,8 @@ function prompt(
         ctx: root.Context,
     ) -> baml.TaggedString,
 ) -> (root.Context) -> Prompt throws root.errors.PromptRenderError {
-    let render = (ctx: root.Context) -> {
-        let tagged = body(root.internal.make_role, ctx) catch_all (e) {
+    own render = (ctx: root.Context) -> {
+        own tagged = body(root.internal.make_role, ctx) catch_all (e) {
             _ => {
                 throw root.errors.PromptRenderError {
                     message: "prompt template rendering threw",
@@ -164,7 +164,7 @@ class FunctionSpec<Out> {
     /// Builds the provider HTTP request shape for this spec without invoking
     /// the model. `client` overrides the spec's default; null uses the default.
     function build_request(self, client: Client? = null) -> baml.http.Request {
-        let selected = client ?? self.default_client;
+        own selected = client ?? self.default_client;
         selected.render(ModelTurnInput {
             prompt: self.prompt_template,
             journal: Journal.new(self),
@@ -186,7 +186,7 @@ class FunctionSpec<Out> {
     }
 
     function output_type(self) -> reflect.Type throws reflect.errors.CompilationError {
-        let output_type = reflect.Type.of<Out>();
+        own output_type = reflect.Type.of<Out>();
         root.internal.validate_output_type(output_type);
         output_type
     }

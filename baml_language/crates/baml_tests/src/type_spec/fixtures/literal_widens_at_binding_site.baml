@@ -1,5 +1,5 @@
 function f() -> int {
-    let x = 1;
+    own x = 1;
      // ^ int
     x
  // ^ int

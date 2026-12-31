@@ -22,7 +22,7 @@ function need_all<T extends Root>(xs: T[]) -> int throws never {
 }
 
 function bounded<T extends R9>(c: T) -> int throws never {
-    let n = need_all([c]) + need(c);
+    own n = need_all([c]) + need(c);
      // ^ int
     n
 }

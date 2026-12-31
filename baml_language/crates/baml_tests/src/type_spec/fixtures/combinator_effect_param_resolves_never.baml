@@ -10,7 +10,7 @@ function aggregate(xs: string[]) -> string[] {
 }
 
 function caller(xs: string[]) -> string[] throws never {
-    let r = aggregate(xs);
+    own r = aggregate(xs);
      // ^ string[]
     r
 }

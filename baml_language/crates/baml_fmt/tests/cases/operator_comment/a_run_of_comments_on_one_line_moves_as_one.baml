@@ -1,17 +1,17 @@
 function f(x: int, y: int) -> int {
-    let a = x - /* a */
+    own a = x - /* a */
         /* b */ /* c */ y;
-    let b = x
+    own b = x
         /* a */ /* b */
         /* c */ - y;
-    let c = x /* a */
+    own c = x /* a */
         /* b */ /* c */
         + y;
-    let d = -
+    own d = -
         /* c */ /* d */ x;
-    let e = x - // a
+    own e = x - // a
         /* b */ /* c */ y;
-    let g = x -
+    own g = x -
         /* a */ /* b */
         /* c */ y;
     a + b + c + d + e + g

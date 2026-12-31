@@ -4,25 +4,25 @@ class Person {
 }
 
 function string_last(person: Person) -> int {
-    let Person {
-        age: let item,
-        name: let item,
+    own Person {
+        age: item,
+        name: item,
     } = person;
     item
 }
 
 function int_last(person: Person) -> string {
-    let Person {
-        name: let item,
-        age: let item,
+    own Person {
+        name: item,
+        age: item,
     } = person;
     item
 }
 
-function if_let_string_last(person: Person | null) -> int {
-    if let Person {
-        age: let item,
-        name: let item,
+function if_own_string_last(person: Person | null) -> int {
+    if own Person {
+        age: item,
+        name: item,
     } = person {
         item
     } else {
@@ -30,10 +30,10 @@ function if_let_string_last(person: Person | null) -> int {
     }
 }
 
-function if_let_int_last(person: Person | null) -> string {
-    if let Person {
-        name: let item,
-        age: let item,
+function if_own_int_last(person: Person | null) -> string {
+    if own Person {
+        name: item,
+        age: item,
     } = person {
         item
     } else {

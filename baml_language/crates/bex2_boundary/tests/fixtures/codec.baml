@@ -73,8 +73,8 @@ function pick(flag: bool) -> int | string throws never {
 }
 function echo_unknown(x: unknown) -> unknown throws never { x }
 function make_unknown() -> unknown throws never {
-    let m: map<string, unknown> = { "n": 1, "s": "two", "c": Color.Blue };
-    let xs: unknown[] = [1, 2.5, true, null, "x", m, Address { street: "Main", zip: 7 }];
+    own m: map<string, unknown> = { "n": 1, "s": "two", "c": Color.Blue };
+    own xs: unknown[] = [1, 2.5, true, null, "x", m, Address { street: "Main", zip: 7 }];
     xs
 }
 function with_default(a: int, b: int = 10) -> int throws never { a + b }
@@ -91,23 +91,23 @@ function exits(code: int) -> int {
     baml.sys.exit(code)
 }
 function deep(n: int) -> unknown {
-    let v: unknown = 0;
-    let i = 0;
+    own v: unknown = 0;
+    own i = 0;
     while (i < n) {
-        let next: unknown[] = [v];
+        own next: unknown[] = [v];
         v = next;
         i += 1;
     }
     v
 }
 function cyclic() -> unknown {
-    let xs: unknown[] = [];
+    own xs: unknown[] = [];
     xs.push(xs);
     xs
 }
 function chain(n: int) -> Node {
-    let head = Node { label: "0", next: null };
-    let i = 1;
+    own head = Node { label: "0", next: null };
+    own i = 1;
     while (i < n) {
         head = Node { label: `${i}`, next: head };
         i += 1;
@@ -164,12 +164,12 @@ function pick_big(flag: bool) -> 1n | 2n throws never {
     if (flag) { 1n } else { 2n }
 }
 function oob(i: int) -> int {
-    let a = [1, 2, 3];
+    own a = [1, 2, 3];
     a[i]
 }
 function throw_str(s: string) -> int { throw s }
 function missing_key(k: string) -> int {
-    let m: map<string, int> = { "a": 1 };
+    own m: map<string, int> = { "a": 1 };
     m[k]
 }
 
@@ -189,7 +189,7 @@ function null_nested(x: ((bool | null) | int) | bool) -> ((bool | null) | int) |
 function throw_ou(x: (int | string)? | bool) -> int throws (int | string)? | bool { throw x }
 function throw_lists(flag: bool) -> int throws string[] | int[] {
     if (flag) {
-        let xs: int[] = [];
+        own xs: int[] = [];
         throw xs
     } else {
         throw ["a"]
@@ -200,7 +200,7 @@ function throw_lists(flag: bool) -> int throws string[] | int[] {
 function rt_lists(x: int[] | (int?)[]) -> int[] | (int?)[] throws never { x }
 function rt_maps(x: map<string, int> | map<string, int?>) -> map<string, int> | map<string, int?> throws never { x }
 function rt_built() -> int[] | (int?)[] throws never {
-    let xs: (int?)[] = [1, 2];
+    own xs: (int?)[] = [1, 2];
     xs
 }
 
@@ -210,8 +210,8 @@ function dur(ms: int) -> baml.time.Duration throws never {
 }
 function dur_ns(d: baml.time.Duration) -> bigint throws never { d.to_nanoseconds() }
 function durs(n: int) -> baml.time.Duration[] throws never {
-    let out: baml.time.Duration[] = [];
-    let i = 0;
+    own out: baml.time.Duration[] = [];
+    own i = 0;
     while (i < n) {
         out.push(baml.time.Duration.from_milliseconds(i));
         i += 1;
@@ -219,7 +219,7 @@ function durs(n: int) -> baml.time.Duration[] throws never {
     out
 }
 function dur_unknown(ms: int) -> unknown throws never {
-    let d: unknown = baml.time.Duration.from_milliseconds(ms);
+    own d: unknown = baml.time.Duration.from_milliseconds(ms);
     d
 }
 
@@ -234,7 +234,7 @@ class Box<T> {
     value: T,
 }
 function box_int(n: int) -> unknown throws never {
-    let b: unknown = Box<int> { value: n };
+    own b: unknown = Box<int> { value: n };
     b
 }
 
@@ -245,8 +245,8 @@ function unbox(b: Box<int>) -> int throws never { b.value }
 // Host functions: what a reply turns into.
 function cb_apply(f: (int) -> int, x: int) -> int { f(x) }
 function cb_catch(f: (int) -> int) -> string {
-    let r = {
-        let _ = f(1);
+    own r = {
+        own _ = f(1);
         "no"
     } catch (e) {
         _ => "caught",
@@ -257,8 +257,8 @@ function cb_catch(f: (int) -> int) -> string {
 // Repeated host calls from one task, every answer kept (GC stress moves the
 // closure in the caller's frame while the task waits).
 function cb_many(f: (int) -> int, n: int) -> int[] {
-    let out: int[] = [];
-    let i = 0;
+    own out: int[] = [];
+    own i = 0;
     while (i < n) {
         out.push(f(i));
         i += 1;
@@ -269,13 +269,13 @@ function cb_many(f: (int) -> int, n: int) -> int[] {
 // Runtime Rust-backed objects (not made by the library) cross as handles:
 // as a host function's argument and result, and inside `unknown`.
 function cb_token(f: (baml.spawn.CancelToken) -> baml.spawn.CancelToken) -> bool {
-    let t = baml.spawn.CancelToken.new();
-    let back = f(t);
-    let _ = back.cancel();
+    own t = baml.spawn.CancelToken.new();
+    own back = f(t);
+    own _ = back.cancel();
     t.is_cancelled()
 }
 function token_unknown() -> unknown throws never {
-    let t: unknown = baml.spawn.CancelToken.new();
+    own t: unknown = baml.spawn.CancelToken.new();
     t
 }
 
@@ -295,13 +295,13 @@ function make_jfn() -> (json) -> json throws never {
 // Reaches a builtin the native runtime implements now (reflection):
 // exported.
 function kind_of(x: unknown) -> bool throws never {
-    let t = reflect.Type.of_value(x);
+    own t = reflect.Type.of_value(x);
     true
 }
 
 // Reaches a builtin the native runtime does not implement: not exported.
 function span_now() -> bool throws never {
-    let _ = reflect.Class.builder("Probe");
+    own _ = reflect.Class.builder("Probe");
     true
 }
 
@@ -405,12 +405,12 @@ function tok() -> baml.spawn.CancelToken throws never { baml.spawn.CancelToken.n
 function tok_cancelled(t: baml.spawn.CancelToken) -> bool throws never { t.is_cancelled() }
 // `n` tokens, the odd ones cancelled (so each handle can be told apart).
 function toks(n: int) -> baml.spawn.CancelToken[] throws never {
-    let out: baml.spawn.CancelToken[] = [];
-    let i = 0;
+    own out: baml.spawn.CancelToken[] = [];
+    own i = 0;
     while (i < n) {
-        let t = baml.spawn.CancelToken.new();
+        own t = baml.spawn.CancelToken.new();
         if (i % 2 == 1) {
-            let _ = t.cancel();
+            own _ = t.cancel();
         }
         out.push(t);
         i += 1;
@@ -427,7 +427,7 @@ function tok_pair(t: baml.spawn.CancelToken) -> TokPair throws never { TokPair {
 function tok_map(t: baml.spawn.CancelToken) -> map<string, baml.spawn.CancelToken> throws never { { "x": t, "y": t } }
 function tok_or_int(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken | int throws never { t }
 function fn_twice() -> ((int) -> int throws never)[] throws never {
-    let f = (x: int) -> int throws never { x + 1 };
+    own f = (x: int) -> int throws never { x + 1 };
     [f, f]
 }
 function cb_tok(f: (baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never, t: baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never { f(t) }

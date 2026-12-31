@@ -19,15 +19,15 @@ function wrap<T>(x: T) -> T[] throws never {
 }
 
 function from_alias(xs: Ints, ys: MaybeInts) -> null throws never {
-    let a = count(xs);
+    own a = count(xs);
      // ^ int | null
-    let b = count_maybe(ys);
+    own b = count_maybe(ys);
      // ^ int | null
     null
 }
 
 function into_recursive_alias() -> Tree throws never {
-    let t: Tree = wrap(1);
+    own t: Tree = wrap(1);
      // ^ user.Tree
     t
 }

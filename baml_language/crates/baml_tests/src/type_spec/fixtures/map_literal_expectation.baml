@@ -6,7 +6,7 @@
 // IS `map<string, unknown>` - not a synthesized `map<string, string>`
 // tripping the invariance rule.
 function ml_args(input: string) -> map<string, unknown> throws never {
-    let m: map<string, unknown> = {"input": input};
+    own m: map<string, unknown> = {"input": input};
      // ^ map<string, unknown>
     m
 }

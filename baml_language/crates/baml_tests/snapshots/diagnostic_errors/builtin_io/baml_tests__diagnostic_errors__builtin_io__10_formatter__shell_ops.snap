@@ -8,13 +8,13 @@ function RunCommand() -> string {
 }
 
 function RunCommandWithVar() -> string {
-    let cmd = "ls -la";
+    own cmd = "ls -la";
     baml.sys.shell(cmd, capture_output = true).stdout
 }
 
 function ChainCommands() -> string {
-    let result1 = baml.sys.shell("pwd", capture_output = true);
-    let result2 = baml.sys.shell("whoami", capture_output = true);
+    own result1 = baml.sys.shell("pwd", capture_output = true);
+    own result2 = baml.sys.shell("whoami", capture_output = true);
     result1.stdout + " - " + result2.stdout
 }
 

@@ -47,7 +47,7 @@ function make_boxer<T>(x: T) -> () -> Box<T> throws never {
 function opt_nullable(a: int, b: int? = 5) -> int throws never {
     match (b) {
         null => -100,
-        let n: int => a + n,
+        own n: int => a + n,
     }
 }
 
@@ -57,8 +57,8 @@ function takes_float(x: float) -> float throws never {
 
 function accepts_int_or_str(x: int | string) -> int throws never {
     match (x) {
-        let n: int => n,
-        let s: string => s.length(),
+        own n: int => n,
+        own s: string => s.length(),
     }
 }
 
@@ -72,15 +72,15 @@ function own(name: string) -> string {
 }
 
 test "a closure over a generic T has the instantiated function type" {
-    let boxer = make_boxer<int>(42);
+    own boxer = make_boxer<int>(42);
     assert.is_true(reflect.Type.of_value(boxer) == reflect.Type.of<IntBoxerFn>())
     assert.is_true(reflect.Type.of_value(boxer) != reflect.Type.of<StrBoxerFn>())
-    let sig = reflect.signature(boxer);
+    own sig = reflect.signature(boxer);
     assert.equal(sig.name, null)
     assert.equal(sig.args.length(), 0)
     assert.is_true(sig.returns == reflect.Type.of<Box<int>>())
     assert.is_true(sig.errors == reflect.Type.of<never>())
-    let called = reflect.call_any<Box<int>, never>(boxer, {}) catch (e) {
+    own called = reflect.call_any<Box<int>, never>(boxer, {}) catch (e) {
         reflect.InvalidArgumentError => Box<int> { value: -1 },
         reflect.errors.CompilationError => Box<int> { value: -2 },
     };
@@ -91,8 +91,8 @@ test "equal mutually recursive aliases are equal types and render" {
     assert.is_true(reflect.Type.of<MutA>() == reflect.Type.of<MutA2>())
     assert.is_true(reflect.Type.of<MutB>() == reflect.Type.of<MutB2>())
     assert.is_true(reflect.Type.of<MutA>() != reflect.Type.of<MutB>())
-    let renders = {
-        let _ = reflect.Type.of<MutA>().to_baml();
+    own renders = {
+        own _ = reflect.Type.of<MutA>().to_baml();
         true
     } catch (e) {
         reflect.errors.CompilationError => false,
@@ -101,10 +101,10 @@ test "equal mutually recursive aliases are equal types and render" {
 }
 
 test "a cyclic object reflects without looping" {
-    let n1 = CycleNode { id: 1, next: null };
+    own n1 = CycleNode { id: 1, next: null };
     n1.next = n1;
     assert.is_true(reflect.Type.of_value(n1) == reflect.Type.of<CycleNode>())
-    let node: reflect.AnyClass = n1;
+    own node: reflect.AnyClass = n1;
     assert.equal(node.list_fields().length(), 2)
 }
 
@@ -118,8 +118,8 @@ test "call_any tells an omitted default from an explicit null" {
 // argument.
 test "call_any widens an int to float only when exact" {
     assert.is_true(reflect.call_any<float, never>(takes_float, { "x": 9007199254740992 }) == 9007199254740992.0)
-    let lossy_rejected = {
-        let _ = reflect.call_any<float, never>(takes_float, { "x": 9007199254740993 });
+    own lossy_rejected = {
+        own _ = reflect.call_any<float, never>(takes_float, { "x": 9007199254740993 });
         false
     } catch (e) {
         reflect.InvalidArgumentError => true,
@@ -129,8 +129,8 @@ test "call_any widens an int to float only when exact" {
 }
 
 test "skipped fields are reflected" {
-    let cls = reflect.Type.of<User>().as_class() ?? throw "user";
-    let fields = cls.fields();
+    own cls = reflect.Type.of<User>().as_class() ?? throw "user";
+    own fields = cls.fields();
     assert.equal(fields.length(), 2)
     assert.is_true(!fields[0].has_tag<sap.Skip>())
     assert.equal(fields[1].name, "secret")
@@ -138,8 +138,8 @@ test "skipped fields are reflected" {
 }
 
 test "skipped enum values are reflected" {
-    let en = reflect.Type.of<Status>().as_enum() ?? throw "status";
-    let vals = en.values();
+    own en = reflect.Type.of<Status>().as_enum() ?? throw "status";
+    own vals = en.values();
     assert.equal(vals.length(), 2)
     assert.is_true(!vals[0].has_tag<sap.Skip>())
     assert.equal(vals[1].name, "Hidden")
@@ -157,8 +157,8 @@ test "special types have primitive views and Duration is a class" {
 }
 
 test "instantiate rejects a runtime-backed class" {
-    let rejected = {
-        let _ = reflect.Class.instantiate<baml.time.Duration>({});
+    own rejected = {
+        own _ = reflect.Class.instantiate<baml.time.Duration>({});
         false
     } catch (e) {
         reflect.errors.InvalidArgument => true,
@@ -176,13 +176,13 @@ test "nested blanket impls apply transitively and only to concrete types" {
 // A function taking `int | string` and returning `int` is usable as
 // `(int) -> int | string`, but not as `(bool) -> int`.
 test "find_function accepts a variant-compatible signature only" {
-    let pkg = reflect.Package.current();
-    let compatible = pkg.find_function<NarrowArgWideRet>(own("accepts_int_or_str")) catch (e) {
+    own pkg = reflect.Package.current();
+    own compatible = pkg.find_function<NarrowArgWideRet>(own("accepts_int_or_str")) catch (e) {
         reflect.errors.CompilationError => null,
     };
     assert.is_true(compatible != null)
-    let incompatible = {
-        let _ = pkg.find_function<IncompatibleArg>(own("accepts_int_or_str"));
+    own incompatible = {
+        own _ = pkg.find_function<IncompatibleArg>(own("accepts_int_or_str"));
         false
     } catch (e) {
         reflect.errors.CompilationError => true,

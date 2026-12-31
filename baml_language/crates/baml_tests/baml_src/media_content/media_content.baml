@@ -12,7 +12,7 @@ class MediaServer {
 
     function answer(self) -> baml.http.Response {
         self.hits += 1;
-        let hit = self.hits;
+        own hit = self.hits;
         if (hit == 1) {
             self.arrived.send(hit);
             self.open.recv();
@@ -33,8 +33,8 @@ function media_server(later_status: int) -> MediaServer {
 
 /// Runs `body` with an image whose URL is answered by `state`.
 function with_served_image<R, E>(state: MediaServer, body: (image) -> R throws E) -> R {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let serving = spawn {
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own serving = spawn {
         server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
             state.answer() catch (_) {
                 baml.sync.ChannelClosed => baml.http.Response.new(500, { }, "closed".to_utf8()),
@@ -46,7 +46,7 @@ function with_served_image<R, E>(state: MediaServer, body: (image) -> R throws E
 }
 
 test "content is fetched once and kept" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
     with_served_image(state, (img: image) -> void {
         assert.equal(string.from_utf8(img.bytes()), "v1");
@@ -57,12 +57,12 @@ test "content is fetched once and kept" {
 }
 
 test "each call to bytes returns its own copy" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
     with_served_image(state, (img: image) -> void {
-        let first = img.bytes();
+        own first = img.bytes();
         first[0] = 120;
-        let second = img.bytes();
+        own second = img.bytes();
         assert.equal(string.from_utf8(second), "v1");
         second[0] = 120;
         assert.equal(string.from_utf8(img.bytes()), "v1");
@@ -70,7 +70,7 @@ test "each call to bytes returns its own copy" {
 }
 
 test "refresh replaces the bytes and the base64 text" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
     with_served_image(state, (img: image) -> void {
         assert.equal(img.base64(), "v1".to_utf8().to_base64());
@@ -84,11 +84,11 @@ test "refresh replaces the bytes and the base64 text" {
 }
 
 test "a refresh that fails keeps the old content" {
-    let state = media_server(500);
+    own state = media_server(500);
     state.open.send(1);
     with_served_image(state, (img: image) -> void {
         assert.equal(string.from_utf8(img.bytes()), "v1");
-        let failed = {
+        own failed = {
             img.refresh();
             false
         } catch (e) {
@@ -100,9 +100,9 @@ test "a refresh that fails keeps the old content" {
 }
 
 test "a fetch that ends after a refresh does not bring the old content back" {
-    let state = media_server(200);
+    own state = media_server(200);
     with_served_image(state, (img: image) -> void {
-        let slow = spawn { string.from_utf8(img.bytes()) };
+        own slow = spawn { string.from_utf8(img.bytes()) };
         state.arrived.recv();
         img.refresh();
         assert.equal(string.from_utf8(img.bytes()), "v2");
@@ -115,20 +115,20 @@ test "a fetch that ends after a refresh does not bring the old content back" {
 }
 
 test "tasks that read and refresh one value at once always see whole content" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
     with_served_image(state, (img: image) -> void {
-        let readers: baml.future.Future<bool, unknown>[] = [];
-        for (let n = 0; n < 20; n += 1) {
+        own readers: baml.future.Future<bool, unknown>[] = [];
+        for (own n = 0; n < 20; n += 1) {
             readers.push(spawn {
                 if (n % 5 == 0) {
                     img.refresh();
                 }
-                let text = string.from_utf8(img.bytes());
+                own text = string.from_utf8(img.bytes());
                 text.starts_with("v") && text.length() >= 2
             });
         }
-        for (let reader in readers) {
+        for (own reader in readers) {
             assert.is_true(await reader);
         }
     });

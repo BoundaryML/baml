@@ -3,9 +3,9 @@
 // TIR: infer_bitwise). Decision 3B routes them through dispatch_operator
 // once the interfaces land.
 function bits(a: int, b: int) -> int {
-    let masked = a & b;
+    own masked = a & b;
      // ^^^^^^ int
-    let shifted = a << 2;
+    own shifted = a << 2;
      // ^^^^^^^ int
     masked | shifted
  // ^^^^^^^^^^^^^^^^ int

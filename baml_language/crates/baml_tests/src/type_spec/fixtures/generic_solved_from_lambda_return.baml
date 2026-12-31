@@ -7,7 +7,7 @@ function build<T>(f: (x: int) -> T) -> T[] {
 }
 
 function g() -> string[] {
-    let r = build((x) -> { "s" });
+    own r = build((x) -> { "s" });
      // ^ string[]
     r
 }

@@ -34,7 +34,7 @@ const isShowcase = (name: string) =>
 const SNAPSHOT_FIXTURES = new Set([
   'showcase__golden_sample.baml', // declarations, prompts, match, lambdas, tests
   'showcase__sentiment__sentiment.baml', // client values and a prompt template
-  'baml_tests__const_let_else_defer.baml', // statements: const/let/defer/for/while
+  'baml_tests__own_else_defer.baml', // statements: own/defer/for/while
 ]);
 
 function fixturePaths(dir = fixturesDir): string[] {
@@ -72,8 +72,8 @@ describe('BAML highlight.js language', () => {
     // Lexer Word forms: `Foo$bar` segments and the `$`-prefixed `$stream`.
     const code = [
       'function ExtractResume$render_prompt(x: string) -> string {',
-      '  let for$each = $stream;',
-      '  let is$match = if$else;',
+      '  own for$each = $stream;',
+      '  own is$match = if$else;',
       '  for$each',
       '}',
     ].join('\n');
@@ -94,7 +94,52 @@ describe('BAML highlight.js language', () => {
     ]
       .map((m) => m[1])
       .sort();
-    expect(keywordSpans).toEqual(['function', 'let', 'let']);
+    expect(keywordSpans).toEqual(['function', 'own', 'own']);
+  });
+
+  it('reads `own`, `global` and `type` as keywords only where they bind', () => {
+    const keywords = (code: string) =>
+      [
+        ...hljs
+          .highlight(code, { language: 'baml' })
+          .value.matchAll(/<span class="hljs-keyword">([^<]*)<\/span>/g),
+      ]
+        .map((m) => m[1])
+        .filter((word) => /^(?:own|global|type|let|const)$/.test(word));
+
+    for (const code of [
+      'own x = 1;',
+      'own\n  x = 1;',
+      'own as = 1;',
+      'own (a, (b, _)) = p;',
+      'own (\n  a,\n  b,\n) = p;',
+      'own [a, ..rest]: string[] = xs else { return 0 };',
+      'own n.C<int> { a, b: (x, y) } = c;',
+      'for (own (a, b) in xs) { }',
+      'match (c) { own (a, 1) | (1, a) => a }',
+      'match (c) { x: (own (a, b)) => a }',
+      '`${own x = 1; x}`',
+    ]) {
+      expect(keywords(code), code).toEqual(['own']);
+    }
+    expect(keywords('global x: int = 1;')).toEqual(['global']);
+    expect(keywords('type T = t;')).toEqual(['type']);
+
+    for (const code of [
+      'own + own * own',
+      'own.x + own.m() + own?.y',
+      'own(1); own(1, 2) == own[0]',
+      'own = 2; own += 1; own',
+      'own as B; own is int',
+      'own-price = 1',
+      'match (c) { own => 1, own[] => 2, own.X => 3 }',
+      'function f(own: int, global: C, type: own) -> own { 1 }',
+      'type = 2; type + type.x; type(1); type is int',
+      'global = 2; global + global.x + global(1)',
+      'const = 2; const + 1; let + 1',
+    ]) {
+      expect(keywords(code), code).toEqual([]);
+    }
   });
 
   it('treats tuple slots as member names, not numbers', () => {
@@ -128,20 +173,20 @@ describe('BAML highlight.js language', () => {
     ]);
     expect(escapes(String.raw`b"\xFF\u{E9}"`)).toEqual([String.raw`\xFF`]);
     // Raw strings have no escapes, and `\"` does not close them.
-    const raw = hljs.highlight(String.raw`let p = r"\d\"x"; p`, {
+    const raw = hljs.highlight(String.raw`own p = r"\d\"x"; p`, {
       language: 'baml',
     });
     expect(raw.value).toContain(
       '<span class="hljs-string">r&quot;\\d\\&quot;x&quot;</span>',
     );
     // The same holds for raw and byte strings inside an interpolation.
-    expect(escapes(String.raw`let s = ` + '`${r"\\n"} ${b"\\xFF"}`;')).toEqual([
+    expect(escapes(String.raw`own s = ` + '`${r"\\n"} ${b"\\xFF"}`;')).toEqual([
       String.raw`\xFF`,
     ]);
   });
 
   it('tracks nested braces inside backtick ${...} interpolation', () => {
-    const code = 'let msg = `result: ${if ok { "yes" } else { "no" }} done`;';
+    const code = 'own msg = `result: ${if ok { "yes" } else { "no" }} done`;';
 
     const { value, illegal } = hljs.highlight(code, { language: 'baml' });
     expect(illegal).toBe(false);

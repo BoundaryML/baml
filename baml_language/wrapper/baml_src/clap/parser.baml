@@ -65,12 +65,12 @@ class Parser {
     function parse(self, matcher: ArgMatcher, raw: RawArgs, cursor: ArgCursor) -> null
         throws Error
     {
-        let progress = _Progress.start();
-        let subcommand: Command? = null;
-        while let arg_os: ParsedArg = raw.next(cursor) {
+        own progress = _Progress.start();
+        own subcommand: Command? = null;
+        while own arg_os: ParsedArg = raw.next(cursor) {
             if (!progress.trailing_values) {
                 if (progress.state is ValuesDone) {
-                    if let sub: Command = self.cmd.find_subcommand(arg_os.inner) {
+                    if own sub: Command = self.cmd.find_subcommand(arg_os.inner) {
                         if (sub._is_builtin_help(self.cmd)) {
                             self.parse_help_subcommand(raw.remaining(cursor));
                         }
@@ -87,11 +87,11 @@ class Parser {
             }
         }
 
-        if let unknown: string = progress.deferred.at(0) {
+        if own unknown: string = progress.deferred.at(0) {
             self._ignore_errors_of_pending(matcher);
             throw self.unknown_argument(unknown, [], matcher);
         }
-        if let sub: Command = subcommand {
+        if own sub: Command = subcommand {
             self.parse_subcommand(sub, matcher, raw, cursor);
         }
         null
@@ -112,15 +112,15 @@ class Parser {
             }
         } else {
             match (self._parse_flag(matcher, arg_os, progress)) {
-                let done: ValuesDone => {
+                own done: ValuesDone => {
                     progress.state = done;
                     return true;
                 },
-                let opt: Opt => {
+                own opt: Opt => {
                     progress.state = opt;
                     return true;
                 },
-                let unknown: NoMatchingArg => {
+                own unknown: NoMatchingArg => {
                     self._ignore_errors_of_pending(matcher);
                     if (!self.cmd.passes_externals_through) {
                         throw self.unknown_argument(unknown.arg, raw.remaining(cursor), matcher);
@@ -128,8 +128,8 @@ class Parser {
                     progress.deferred.push(unknown.arg);
                     return true;
                 },
-                let unneeded: UnneededAttachedValue => {
-                    let used = self
+                own unneeded: UnneededAttachedValue => {
+                    own used = self
                         ._given(matcher)
                         .filter((arg: Arg) -> bool { !arg.is_required })
                         .concat([unneeded.arg])
@@ -141,7 +141,7 @@ class Parser {
             }
         }
         match (progress.state) {
-            let opt: Opt => {
+            own opt: Opt => {
                 matcher.pending_values(opt.id, null).push(arg_os.inner);
                 progress.state = ValuesDone {};
                 true
@@ -157,11 +157,11 @@ class Parser {
         progress: _Progress,
     ) -> ParseResult throws Error {
         match (arg_os.to_long()) {
-            let long: LongFlag => {
+            own long: LongFlag => {
                 self.parse_long_arg(matcher, long, progress.state, progress.pos_counter)
             },
             null => match (arg_os.to_short()) {
-                let shorts: ShortFlags => {
+                own shorts: ShortFlags => {
                     self.parse_short_arg(matcher, shorts, progress.state, progress.pos_counter)
                 },
                 null => NoArg {},
@@ -178,7 +178,7 @@ class Parser {
         progress: _Progress,
     ) -> bool throws Error {
         match (self.cmd.positional_at(progress.pos_counter)) {
-            let arg: Arg => {
+            own arg: Arg => {
                 if (matcher.pending_id() != arg.id || !arg.is_multiple()) {
                     self.resolve_pending(matcher);
                 }
@@ -217,9 +217,9 @@ class Parser {
     }
 
     function _pending_allows_hyphen(self, state: ParseState) -> bool {
-        let id = match (state) {
-            let opt: Opt => opt.id,
-            let pos: Pos => pos.id,
+        own id = match (state) {
+            own opt: Opt => opt.id,
+            own pos: Pos => pos.id,
             ValuesDone => {
                 return false;
             },
@@ -244,12 +244,12 @@ class Parser {
             return MaybeHyphenValue {};
         }
         match (self.cmd.find_long(long.name)) {
-            let arg: Arg => {
+            own arg: Arg => {
                 if (arg.takes_value()) {
                     return self.parse_opt_value(Identifier.Long, long.value, arg, matcher);
                 }
                 match (long.value) {
-                    let rest: string => UnneededAttachedValue {
+                    own rest: string => UnneededAttachedValue {
                         rest: rest,
                         arg: arg,
                     },
@@ -284,19 +284,19 @@ class Parser {
         ) {
             return MaybeHyphenValue {};
         }
-        let result: ParseResult = NoArg {};
-        while let flag: string = shorts.next_flag() {
+        own result: ParseResult = NoArg {};
+        while own flag: string = shorts.next_flag() {
             match (self.cmd.find_short(flag)) {
                 null => {
                     return NoMatchingArg { arg: `-${flag}` };
                 },
-                let arg: Arg => {
+                own arg: Arg => {
                     if (arg.takes_value()) {
-                        let attached = match (shorts.next_value()) {
-                            let value: string if value.starts_with("=") => {
+                        own attached = match (shorts.next_value()) {
+                            own value: string if value.starts_with("=") => {
                                 value.slice(1, value.length())
                             },
-                            let value: string? => value,
+                            own value: string? => value,
                         };
                         return self.parse_opt_value(Identifier.Short, attached, arg, matcher);
                     }
@@ -320,7 +320,7 @@ class Parser {
         matcher: ArgMatcher,
     ) -> ParseResult throws Error {
         match (attached) {
-            let value: string => self.react(ident, ValueSource.CommandLine, arg, [value], matcher),
+            own value: string => self.react(ident, ValueSource.CommandLine, arg, [value], matcher),
             null => {
                 self.resolve_pending(matcher);
                 matcher.pending_values(arg.id, ident);
@@ -330,8 +330,8 @@ class Parser {
     }
 
     function resolve_pending(self, matcher: ArgMatcher) -> null throws Error {
-        if let pending: PendingArg = matcher.take_pending() {
-            if let arg: Arg = self.cmd.find_arg(pending.id) {
+        if own pending: PendingArg = matcher.take_pending() {
+            if own arg: Arg = self.cmd.find_arg(pending.id) {
                 self.react(
                     pending.ident,
                     ValueSource.CommandLine,
@@ -370,7 +370,7 @@ class Parser {
                 if (matcher.remove(arg.id)) {
                     throw Error.argument_repeated(self.cmd, arg);
                 }
-                let vals = if (raw_vals) { raw_vals } else { ["true"] };
+                own vals = if (raw_vals) { raw_vals } else { ["true"] };
                 self.push_arg_values(arg, vals, source, matcher);
             },
             ArgAction.Help => throw self.help_err(),
@@ -393,7 +393,7 @@ class Parser {
         matcher: ArgMatcher,
     ) -> null throws Error {
         matcher.start_arg(arg.id, source);
-        for (let value in raw_vals) {
+        for (own value in raw_vals) {
             if (arg.possible && !arg.possible.includes(value)) {
                 throw Error.invalid_value(self.cmd, arg, value);
             }
@@ -403,13 +403,13 @@ class Parser {
     }
 
     function add_defaults(self, matcher: ArgMatcher) -> null throws Error {
-        for (let arg in self.cmd.arg_list) {
+        for (own arg in self.cmd.arg_list) {
             if (!matcher.contains(arg.id)) {
-                let fallback = match (arg.get_action()) {
+                own fallback = match (arg.get_action()) {
                     ArgAction.SetTrue => arg.default_text ?? "false",
                     _ => arg.default_text,
                 };
-                if let value: string = fallback {
+                if own value: string = fallback {
                     self.react(null, ValueSource.DefaultValue, arg, [value], matcher);
                 }
             }
@@ -418,7 +418,7 @@ class Parser {
     }
 
     function parse_help_subcommand(self, names: string[]) -> never throws Error {
-        let target = names.reduce(
+        own target = names.reduce(
             (cmd: Command, name: string) -> Command throws Error {
                 cmd.find_subcommand(name) ?? throw Error.unrecognized_subcommand(cmd, name)
             },
@@ -438,7 +438,7 @@ class Parser {
         raw: RawArgs,
         cursor: ArgCursor,
     ) -> null throws Error {
-        let sub_matcher = ArgMatcher.new();
+        own sub_matcher = ArgMatcher.new();
         Parser.new(sub).get_matches_with(sub_matcher, raw, cursor);
         matcher.subcommand(SubCommand {
             name: sub.name,
@@ -449,9 +449,9 @@ class Parser {
     function external_subcommand(self, name: string, args: string[], escaped: bool) -> SubCommand
         throws Error
     {
-        let sub_matcher = ArgMatcher.new();
+        own sub_matcher = ArgMatcher.new();
         sub_matcher.start_arg(EXTERNAL_ID, ValueSource.CommandLine);
-        for (let arg in args) {
+        for (own arg in args) {
             sub_matcher.add_val_to(EXTERNAL_ID, arg);
         }
         if (self.cmd.passes_externals_through && !escaped) {
@@ -472,32 +472,32 @@ class Parser {
     // levels, so a global given again is a deeper one: the last wins, and
     // a repeat at one level is the external program's to reject.
     function _read_globals(self, matcher: ArgMatcher, raw: RawArgs) -> null throws Error {
-        let cursor = raw.cursor();
-        let order: string[] = [];
-        let hits: map<string, _GlobalHit> = {};
-        let given: map<string, string[]> = {};
-        while let arg_os: ParsedArg = raw.next(cursor) {
+        own cursor = raw.cursor();
+        own order: string[] = [];
+        own hits: map<string, _GlobalHit> = {};
+        own given: map<string, string[]> = {};
+        while own arg_os: ParsedArg = raw.next(cursor) {
             if (arg_os.is_escape()) {
                 break;
             }
-            let found = match (arg_os.to_long()) {
-                let long: LongFlag => _GlobalHit.of(self.cmd.find_long(long.name), long.value),
+            own found = match (arg_os.to_long()) {
+                own long: LongFlag => _GlobalHit.of(self.cmd.find_long(long.name), long.value),
                 null => match (arg_os.to_short()) {
                     null => null,
-                    let shorts: ShortFlags => {
-                        let arg = self.cmd.find_short(shorts.next_flag() ?? "");
-                        let attached = match (shorts.next_value()) {
-                            let value: string if value.starts_with("=") => {
+                    own shorts: ShortFlags => {
+                        own arg = self.cmd.find_short(shorts.next_flag() ?? "");
+                        own attached = match (shorts.next_value()) {
+                            own value: string if value.starts_with("=") => {
                                 value.slice(1, value.length())
                             },
-                            let value: string? => value,
+                            own value: string? => value,
                         };
                         _GlobalHit.of(arg, attached)
                     },
                 },
             };
-            if let hit: _GlobalHit = found {
-                let vals = if (!hit.arg.takes_value()) {
+            if own hit: _GlobalHit = found {
+                own vals = if (!hit.arg.takes_value()) {
                     []
                 } else {
                     [hit.attached ?? self._next_value(hit.arg, raw, cursor)]
@@ -509,7 +509,7 @@ class Parser {
                 given[hit.arg.id] = vals;
             }
         }
-        for (let id in order) {
+        for (own id in order) {
             self.react(
                 null,
                 ValueSource.CommandLine,
@@ -523,7 +523,7 @@ class Parser {
 
     function _next_value(self, arg: Arg, raw: RawArgs, cursor: ArgCursor) -> string throws Error {
         match (raw.peek(cursor)) {
-            let next: ParsedArg if arg.hyphen_values_allowed || next.is_value() => {
+            own next: ParsedArg if arg.hyphen_values_allowed || next.is_value() => {
                 raw.next(cursor);
                 next.inner
             },
@@ -545,19 +545,19 @@ class Parser {
                 Usage.of(self.cmd),
             );
         }
-        let name = arg.slice(2, arg.length());
-        let similar = self.cmd.find_long(
+        own name = arg.slice(2, arg.length());
+        own similar = self.cmd.find_long(
             Suggestions.did_you_mean(name, Parser._longs(self.cmd)).at(-1) ?? "",
         );
-        let used = self
+        own used = self
             ._given(matcher)
             .map((arg: Arg) -> string { arg.id })
             .concat(match (similar) {
-                let arg: Arg => [arg.id],
+                own arg: Arg => [arg.id],
                 null => [],
             });
-        let tips: string[] = match (self._similar_flag_tip(similar, name, remaining)) {
-            let tip: string => [tip],
+        own tips: string[] = match (self._similar_flag_tip(similar, name, remaining)) {
+            own tip: string => [tip],
             null => self._as_value_tip(arg),
         };
         Error.unknown_argument(
@@ -577,16 +577,16 @@ class Parser {
     }
 
     function _similar_flag_tip(self, similar: Arg?, name: string, remaining: string[]) -> string? {
-        if let arg: Arg = similar {
+        if own arg: Arg = similar {
             return `a similar argument exists: '--${arg.long_name ?? ""}'`;
         }
-        let nearest: _SubcommandFlag? = null;
-        for (let sub in self.cmd.subcommand_list) {
-            if let position: int = remaining.index_of(sub.name) {
-                if let flag: string = Suggestions.did_you_mean(name, Parser._longs(sub)).at(-1) {
-                    let closer = match (nearest) {
+        own nearest: _SubcommandFlag? = null;
+        for (own sub in self.cmd.subcommand_list) {
+            if own position: int = remaining.index_of(sub.name) {
+                if own flag: string = Suggestions.did_you_mean(name, Parser._longs(sub)).at(-1) {
+                    own closer = match (nearest) {
                         null => true,
-                        let current: _SubcommandFlag => position < current.position,
+                        own current: _SubcommandFlag => position < current.position,
                     };
                     if (closer) {
                         nearest = _SubcommandFlag {
@@ -600,7 +600,7 @@ class Parser {
         }
         match (nearest) {
             null => null,
-            let found: _SubcommandFlag => `'${found.subcommand} --${found.flag}' exists`,
+            own found: _SubcommandFlag => `'${found.subcommand} --${found.flag}' exists`,
         }
     }
 
@@ -620,7 +620,7 @@ class Parser {
             );
         }
         if (self.cmd.has_subcommands()) {
-            let similar = Suggestions.did_you_mean(
+            own similar = Suggestions.did_you_mean(
                 arg_os.inner,
                 self.cmd.subcommand_list.map((sub: Command) -> string { sub.name }),
             );
@@ -641,7 +641,7 @@ class _GlobalHit {
 
     function of(found: Arg?, attached: string?) -> _GlobalHit? {
         match (found) {
-            let arg: Arg if arg.is_global => _GlobalHit {
+            own arg: Arg if arg.is_global => _GlobalHit {
                 arg: arg,
                 attached: attached,
             },

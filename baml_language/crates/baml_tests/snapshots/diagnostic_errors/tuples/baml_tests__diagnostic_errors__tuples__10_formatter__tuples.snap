@@ -31,14 +31,14 @@ function tuple_is_not_list() -> int[] {
 
 function non_exhaustive(a: bool, b: bool) -> int {
     match (a, b) {
-        (true, let _b: true) => 1,
+        own (true, _b: true) => 1,
         (false, _) => 2,
     }
 }
 
 function wrong_arity_pattern(t: (int, int)) -> int {
     match (t) {
-        (let a, let b, let c) => a,
+        own (a, b, c) => a,
         _ => 0,
     }
 }
@@ -47,13 +47,13 @@ function non_exhaustive_nested(t: (bool, (bool, int?))) -> int {
     match (t) {
         (true, _) => 1,
         (false, (true, _)) => 2,
-        (false, (false, let _n: null)) => 3,
+        own (false, (false, _n: null)) => 3,
     }
 }
 
 function existing_tuple_not_widened() -> (int?, string) {
-    let t: (int, string) = (1, "a");
-    let fresh: (int?, string) = (1, "a");
+    own t: (int, string) = (1, "a");
+    own fresh: (int?, string) = (1, "a");
     t
 }
 
@@ -82,26 +82,26 @@ function product_union_invariant(
 }
 
 function ambiguous_same_arity_literal() -> int {
-    let a: (int?, string) | int = (1, "a");
-    let b: (int?, string) | (string, int) = (1, "a");
-    let c: (int?, string) | (int, string) = (1, "a");
-    let first: (int?, string) = (1, "a");
-    let d: (int?, string) | (string, int) = first;
+    own a: (int?, string) | int = (1, "a");
+    own b: (int?, string) | (string, int) = (1, "a");
+    own c: (int?, string) | (int, string) = (1, "a");
+    own first: (int?, string) = (1, "a");
+    own d: (int?, string) | (string, int) = first;
     0
 }
 
 type TpZeroPair = (0, 0);
 
 function type_test_never_matches(t: (int, int), u: (int, int)) -> bool {
-    let nested = match ((t, 1)) {
+    own nested = match ((t, 1)) {
         ((0, 0), _) => true,
         _ => false,
     };
-    let held = (t, 1);
+    own held = (t, 1);
     match (t) {
         (0, 0) => true,
-        let z: (0, 0) => true,
-        let a: TpZeroPair => true,
+        own z: (0, 0) => true,
+        own a: TpZeroPair => true,
         _ => nested || held.0 is (0, 0) || u is (int?, int),
     }
 }
@@ -130,35 +130,35 @@ function tp_takes_narrow(t: (int, bool)) -> int {
 
 function type_test_narrows(t: (int?, bool) | (int, bool)) -> int {
     match (t) {
-        let r: (int?, bool) => tp_takes_wide(r),
-        let r: (int, bool) => tp_takes_narrow(r),
+        own r: (int?, bool) => tp_takes_wide(r),
+        own r: (int, bool) => tp_takes_narrow(r),
     }
 }
 
 function arm_eliminated(t: (int, bool) | (string, bool)) -> int {
     match (t) {
-        (let n: int, _) => tp_takes_narrow(t),
+        own (n: int, _) => tp_takes_narrow(t),
         _ => 0,
     }
 }
 
 function arm_overlaps(t: (int?, bool) | (int, bool)) -> int {
     match (t) {
-        (let n: int, _) => tp_takes_narrow(t),
+        own (n: int, _) => tp_takes_narrow(t),
         _ => 0,
     }
 }
 
 function arm_open<T>(t: (T, bool) | (int, bool)) -> int {
     match (t) {
-        (let n: int, _) => tp_takes_narrow(t),
+        own (n: int, _) => tp_takes_narrow(t),
         _ => 0,
     }
 }
 
 function single_tuple_not_refined(t: (int | string, bool)) -> int {
     match (t) {
-        (let n: int, _) => tp_takes_narrow(t),
+        own (n: int, _) => tp_takes_narrow(t),
         _ => 0,
     }
 }
@@ -169,7 +169,7 @@ function tp_takes_unknowns(pair: (unknown, unknown)) -> int {
 
 function unknown_not_narrowed(v: unknown) -> int {
     match (v) {
-        (let a, let b) => tp_takes_unknowns(v),
+        own (a, b) => tp_takes_unknowns(v),
         _ => 1,
     }
 }
@@ -180,7 +180,7 @@ function non_exhaustive_recursive_alias(bits: TpBits?) -> int {
     match (bits) {
         null => 0,
         (true, _) => 1,
-        (false, let _rest: null) => 2,
+        own (false, _rest: null) => 2,
     }
 }
 
@@ -189,13 +189,15 @@ class TpHolder {
 }
 
 function destructuring_assignment(pair: (int, int)) -> int {
-    let a = 0;
-    let b = 0;
+    own a = 0;
+    own b = 0;
     (a, b) = pair;
     a + b
 }
 
 function bare_name_elements(pair: (int, int)) -> int {
-    let (a, b) = pair;
-    0
+    match (pair) {
+        (a, b) => 0,
+        _ => 1,
+    }
 }

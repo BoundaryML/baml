@@ -1,6 +1,6 @@
 // docs:start all
 // docs:start client
-const Fast = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = env.OPENAI_API_KEY);
+global Fast = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = env.OPENAI_API_KEY);
 
 // docs:end client
 
@@ -57,7 +57,7 @@ function cost_cents(tokens: int, price_cents_per_mtok: int) -> int {
 
 // docs:start main
 function main() -> string {
-    let transcript = "user: Where is my order?\nagent: It shipped on Tuesday.";
+    own transcript = "user: Where is my order?\nagent: It shipped on Tuesday.";
     log.info(estimate_tokens(transcript));
     sap.parse<string>("The user asked where their order was; it shipped Tuesday.")
 }

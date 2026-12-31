@@ -4,7 +4,7 @@
 // runtime (the former `paren_assign_must_error` baml_src test).
 
 function assignment_in_expression_position() -> int {
-    let x = 10;
-    let y = (x = 5);
+    own x = 10;
+    own y = (x = 5);
     y
 }

@@ -14,9 +14,9 @@ function bad2() -> int throws string {
 }
 
 function main() -> int {
-    let fs = [spawn { bad1() }, spawn { bad2() }];
+    own fs = [spawn { bad1() }, spawn { bad2() }];
     await baml.future.any(fs) catch (e) {
-        let e: baml.future.AllFailed<string> => e.errors.length()
+        own e: baml.future.AllFailed<string> => e.errors.length()
     }
 }
 

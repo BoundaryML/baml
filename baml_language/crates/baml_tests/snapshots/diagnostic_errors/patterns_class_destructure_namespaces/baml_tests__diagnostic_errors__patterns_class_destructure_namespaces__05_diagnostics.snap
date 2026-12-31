@@ -30,6 +30,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × class `root.llm.openai.Response` has no field `missing`
     ╭─[main.baml:22:9]
- 22 │         root.llm.openai.Response { missing } => 1,
-    ·         ────────────────────────────────────
+ 22 │         own root.llm.openai.Response { missing } => 1,
+    ·         ────────────────────────────────────────
     ╰────

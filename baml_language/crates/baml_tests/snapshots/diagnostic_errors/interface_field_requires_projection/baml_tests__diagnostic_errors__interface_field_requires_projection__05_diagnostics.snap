@@ -14,6 +14,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × field `name` is an interface field on `Named`, not a concrete field on class `Linked`; use obj.upcast<Named>().name
     ╭─[interface_field_requires_projection.baml:20:21]
- 20 │     let s: string = l.name;
+ 20 │     own s: string = l.name;
     ·                     ──────
     ╰────

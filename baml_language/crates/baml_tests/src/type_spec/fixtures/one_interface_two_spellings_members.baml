@@ -11,9 +11,9 @@ interface IsPinned requires IsBase<Item = int> {}
 interface IsOpen requires IsBase {}
 
 function is_pin_from_one_bound<T extends IsPinned & IsOpen>(c: T) -> int throws never {
-    let n = c.m();
+    own n = c.m();
      // ^ int
-    let i = c.item();
+    own i = c.item();
      // ^ int
     n + i
 }
@@ -24,7 +24,7 @@ interface IsOver requires IsBase {
 }
 
 function is_root_wins<T extends IsOver & IsBase<Item = int>>(c: T) -> string throws never {
-    let s = c.m();
+    own s = c.m();
      // ^ string
     s
 }
@@ -38,7 +38,7 @@ class IsC {
 }
 
 function is_union<T extends IsBase<Item = int>>(c: IsC | T) -> int throws never {
-    let n = c.m();
+    own n = c.m();
      // ^ int
     n
 }

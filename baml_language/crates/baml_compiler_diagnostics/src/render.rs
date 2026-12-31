@@ -1682,7 +1682,7 @@ mod tests {
     #[test]
     fn agent_render_uses_character_columns_for_utf8() {
         let name = "caf\u{e9}";
-        let source = format!("let {name} = 1");
+        let source = format!("global {name} = 1");
         let start = source.find(name).unwrap();
         let end = start + name.len();
         let span = Span {
@@ -1699,6 +1699,9 @@ mod tests {
 
         let output = render_diagnostic(&diag, &sources, &make_file_paths(), &RenderConfig::agent());
 
-        assert_eq!(output, format!("test.baml:1:5-1:9 error[E0003]: {message}"));
+        assert_eq!(
+            output,
+            format!("test.baml:1:8-1:12 error[E0003]: {message}")
+        );
     }
 }

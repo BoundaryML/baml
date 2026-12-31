@@ -39,14 +39,14 @@ implements<T extends RbeEntity> RbeSummarizes for RbeBox<T> {
     }
 
     function summary(self) -> string {
-        let tag = self.value.name + ":" + self.key()
+        own tag = self.value.name + ":" + self.key()
          // ^^^ string
         tag
     }
 }
 function rbe_main() -> string throws never {
-    let boxed = RbeBox<RbeUser> { value: RbeUser { id: "u1", name: "Ada" } }
-    let s = boxed.summary()
+    own boxed = RbeBox<RbeUser> { value: RbeUser { id: "u1", name: "Ada" } }
+    own s = boxed.summary()
      // ^ string
     s
 }

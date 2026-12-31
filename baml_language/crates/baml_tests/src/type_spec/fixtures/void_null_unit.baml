@@ -8,7 +8,7 @@ function g() -> void throws never {
 }
 
 function f() -> int throws never {
-    let v: void = null;
+    own v: void = null;
      // ^ null
     0
 }

@@ -25,7 +25,6 @@ const IDENT = String.raw`\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)
 const ACCESSOR = String.raw`\s*\.\s*`;
 const DOTTED_IDENT = String.raw`${IDENT}(?:${ACCESSOR}${IDENT})*`;
 const TYPE_ARGS_BEFORE_BLOCK = String.raw`(?:<[^{}=;\r\n]*>\s*)?`;
-const BINDING_INTRO = String.raw`(?:let|const)`;
 
 // What follows `upcast` in the interface view `x.upcast<T>()`: a type-argument
 // list that closes on the line, then `(`. Anything else after `.upcast` leaves
@@ -57,6 +56,74 @@ const BUILTIN_NAMESPACES = ['root', 'baml'];
 
 const oneOf = (words: string[]) => `(?:${words.join('|')})`;
 
+// --- Bindings ----------------------------------------------------------------
+//
+// `own`, `global` and `type` are names wherever they don't start a binding, so
+// every rule for them looks at what follows (baml_parser/src/lookahead.rs).
+
+// The words that can't be a name. Every other word can, `as` included.
+const RESERVED_WORDS = [
+  'class',
+  'enum',
+  'interface',
+  'implement',
+  'extends',
+  'requires',
+  'function',
+  'test',
+  'testset',
+  'if',
+  'else',
+  'for',
+  'while',
+  'let',
+  'in',
+  'break',
+  'continue',
+  'return',
+  'throw',
+  'match',
+  'catch',
+  'catch_all',
+  'spawn',
+  'await',
+  'defer',
+  'is',
+];
+
+// `\b` alone would end a word at the `-` of `own-price`.
+const WORD_START = String.raw`(?<![\w$-])`;
+const WORD_END = String.raw`(?![\w$-])`;
+const NAME = String.raw`(?!${oneOf(RESERVED_WORDS)}${WORD_END})${IDENT}`;
+
+// The text of a group up to its close, with up to three groups in it.
+function groupTail(open: string, close: string): string {
+  const other = String.raw`[^${open}${close}\r\n]`;
+  let inner = `${other}*`;
+  for (let depth = 0; depth < 3; depth++) {
+    inner = `(?:${other}|${open}${inner}${close})*`;
+  }
+  return inner + close;
+}
+const PAREN_TAIL = groupTail(String.raw`\(`, String.raw`\)`);
+const BRACKET_TAIL = groupTail(String.raw`\[`, String.raw`\]`);
+const AFTER_BOUND = String.raw`\s*(?::|in\b|=(?![=>]))`;
+
+// `own` where an expression could stand too. `own x` binds, `own + 1` and
+// `own as T` read a variable. `own (…)` and `own […]` bind when `:`, `in` or
+// `=` follows the close. A close on a later line can't be seen from here: then
+// `own (` binds and `own(` calls, which is how the formatter writes them.
+const OWN_BINDING = String.raw`${WORD_START}own${WORD_END}(?=${[
+  String.raw`\s+(?!(?:as|catch_all_panics)${WORD_END})${NAME}`,
+  String.raw`\s+(?:as|catch_all_panics)${AFTER_BOUND}`,
+  String.raw`\s*(?:\(${PAREN_TAIL}|\[${BRACKET_TAIL})${AFTER_BOUND}`,
+  String.raw`\s+\((?!${PAREN_TAIL})`,
+  String.raw`\s+\[(?!${BRACKET_TAIL})`,
+].join('|')})`;
+
+// `global NAME`, outside a function.
+const GLOBAL_BINDING = String.raw`global\s+${NAME}`;
+
 const TOP_LEVEL_ITEMS = [
   'class',
   'enum',
@@ -69,7 +136,7 @@ const TOP_LEVEL_ITEMS = [
   'type',
 ];
 
-const TOP_LEVEL_ITEM_START = String.raw`^\s*(?:${oneOf(TOP_LEVEL_ITEMS)}\b|macro\s+function\b|#\[)`;
+const TOP_LEVEL_ITEM_START = String.raw`^\s*(?:${oneOf(TOP_LEVEL_ITEMS)}\b|macro\s+function\b|${GLOBAL_BINDING}|#\[)`;
 const STATEMENT_START = String.raw`(?:^\s*|\G\s*|(?<=[{;}])\s*)`;
 
 // `root` / `baml` are reserved root namespaces; when one leads a path it is a
@@ -1108,10 +1175,11 @@ const wildcardPattern: Rule = {
   match: String.raw`\b_\b`,
 };
 
+// `own` and one name. A type after its colon is left to the rules around it.
 const wildcardBindingPattern: Rule = {
   key: 'wildcard-binding-pattern',
   scope: 'meta.pattern.wildcard.baml',
-  match: String.raw`\b(${BINDING_INTRO})\s+(_)\b`,
+  match: String.raw`${WORD_START}(own)\s+(_)\b`,
   captures: {
     '1': { scope: 'keyword.declaration.binding.baml' },
     '2': { scope: 'variable.language.wildcard.baml' },
@@ -1121,7 +1189,7 @@ const wildcardBindingPattern: Rule = {
 const typedBindingPattern: Rule = {
   key: 'typed-binding-pattern',
   scope: 'meta.pattern.binding.baml',
-  match: String.raw`\b(${BINDING_INTRO})\s+(${IDENT})\b\s*(:)`,
+  match: String.raw`${WORD_START}(own)\s+(${NAME})\b\s*(:)`,
   captures: {
     '1': { scope: 'keyword.declaration.binding.baml' },
     '2': { scope: 'variable.other.binding.baml' },
@@ -1132,97 +1200,184 @@ const typedBindingPattern: Rule = {
 const bareBindingPattern: Rule = {
   key: 'bare-binding-pattern',
   scope: 'meta.pattern.binding.baml',
-  match: String.raw`\b(${BINDING_INTRO})\s+(${IDENT})\b`,
+  match: String.raw`${WORD_START}(own)\s+(${NAME})\b`,
   captures: {
     '1': { scope: 'keyword.declaration.binding.baml' },
     '2': { scope: 'variable.other.binding.baml' },
   },
 };
 
-const classDestructurePattern: Rule = {
-  key: 'class-destructure-pattern',
-  scope: 'meta.pattern.destructure.class.baml',
-  begin: String.raw`\b(?:(${BINDING_INTRO})\s+)?(${DOTTED_IDENT})\b\s*(?=${TYPE_ARGS_BEFORE_BLOCK}\{)`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.binding.baml' },
-    '2': { patterns: [typeReference] },
-  },
-  end: String.raw`(?<=\})`,
-  patterns: [
-    comments,
-    typeExpression,
-    {
-      key: 'class-destructure-body',
-      scope: 'meta.pattern.destructure.class.body.baml',
-      begin: String.raw`\{`,
-      beginCaptures: caps0(
-        'punctuation.definition.pattern.destructure.begin.baml',
-      ),
-      end: String.raw`\}`,
-      endCaptures: caps0('punctuation.definition.pattern.destructure.end.baml'),
-      patterns: [
-        comments,
-        {
-          key: 'class-destructure-field',
-          scope: 'meta.pattern.destructure.class.field.baml',
-          begin: String.raw`\b(${IDENT})\b\s*(:)?`,
-          beginCaptures: {
-            '1': { scope: 'variable.other.property.baml' },
-            '2': { scope: 'punctuation.separator.colon.baml' },
+const CLASS_PATTERN_HEAD = String.raw`${DOTTED_IDENT}\b\s*(?=${TYPE_ARGS_BEFORE_BLOCK}\{)`;
+
+// The destructures come in two kinds: with `own` in front of the whole pattern
+// a bare word in them is a new variable, without it a type to check. `inner`
+// says which.
+function classDestructure(prefix: string, inner: Rule): Rule {
+  return {
+    key: `${prefix}class-destructure-pattern`,
+    scope: 'meta.pattern.destructure.class.baml',
+    begin: String.raw`\b(${CLASS_PATTERN_HEAD})`,
+    beginCaptures: { '1': { patterns: [typeReference] } },
+    end: String.raw`(?<=\})`,
+    patterns: [
+      comments,
+      typeExpression,
+      {
+        key: `${prefix}class-destructure-body`,
+        scope: 'meta.pattern.destructure.class.body.baml',
+        begin: String.raw`\{`,
+        beginCaptures: caps0(
+          'punctuation.definition.pattern.destructure.begin.baml',
+        ),
+        end: String.raw`\}`,
+        endCaptures: caps0(
+          'punctuation.definition.pattern.destructure.end.baml',
+        ),
+        patterns: [
+          comments,
+          {
+            key: `${prefix}class-destructure-field`,
+            scope: 'meta.pattern.destructure.class.field.baml',
+            begin: String.raw`\b(${IDENT})\b\s*(:)?`,
+            beginCaptures: {
+              '1': { scope: 'variable.other.property.baml' },
+              '2': { scope: 'punctuation.separator.colon.baml' },
+            },
+            end: String.raw`(?=,|\})`,
+            patterns: [comments, inner],
           },
-          end: String.raw`(?=,|\})`,
-          patterns: [comments, pattern],
-        },
-        comma,
-      ],
-    },
-  ],
+          comma,
+        ],
+      },
+    ],
+  };
+}
+
+const arrayRestOperator: Rule = {
+  key: 'array-destructure-rest-operator',
+  scope: 'keyword.operator.rest.baml',
+  match: String.raw`\.\.`,
 };
 
-const arrayDestructurePattern: Rule = {
-  key: 'array-destructure-pattern',
-  scope: 'meta.pattern.destructure.array.baml',
-  begin: String.raw`(?:\b(${BINDING_INTRO})\b\s*)?(\[)`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.binding.baml' },
-    '2': { scope: 'punctuation.definition.array.begin.baml' },
-  },
-  end: String.raw`(\])(?:\s*(:)\s*((?:(?!\s*(?:in\b|if\b|=>|=|[,}\)])).)+))?`,
-  endCaptures: {
-    '1': { scope: 'punctuation.definition.array.end.baml' },
-    '2': { scope: 'punctuation.separator.colon.baml' },
-    '3': { patterns: [comments, typeExpression] },
-  },
-  patterns: [
-    comments,
-    {
-      key: 'array-destructure-rest-operator',
-      scope: 'keyword.operator.rest.baml',
-      match: String.raw`\.\.`,
+function arrayDestructure(prefix: string, inner: Rule): Rule {
+  return {
+    key: `${prefix}array-destructure-pattern`,
+    scope: 'meta.pattern.destructure.array.baml',
+    begin: String.raw`\[`,
+    beginCaptures: caps0('punctuation.definition.array.begin.baml'),
+    end: String.raw`(\])(?:\s*(:)\s*((?:(?!\s*(?:in\b|if\b|=>|=|[,}\)])).)+))?`,
+    endCaptures: {
+      '1': { scope: 'punctuation.definition.array.end.baml' },
+      '2': { scope: 'punctuation.separator.colon.baml' },
+      '3': { patterns: [comments, typeExpression] },
     },
-    pattern,
-    comma,
-  ],
+    patterns: [comments, arrayRestOperator, inner, comma],
+  };
+}
+
+function tupleDestructure(prefix: string, begin: string, inner: Rule): Rule {
+  return {
+    key: `${prefix}tuple-destructure-pattern`,
+    scope: 'meta.pattern.destructure.tuple.baml',
+    begin,
+    beginCaptures: caps0('punctuation.definition.group.begin.baml'),
+    end: String.raw`\)`,
+    endCaptures: caps0('punctuation.definition.group.end.baml'),
+    patterns: [comments, inner, comma],
+  };
+}
+
+const classDestructurePattern = classDestructure('', pattern);
+const arrayDestructurePattern = arrayDestructure('', pattern);
+// `(own a, own b)`, `(0, own s)`, `(A | B)`. A group followed by `->`, `[` or
+// `?` is a type (`(int) -> int`, `(A | B)[]`), as in the parser's pattern
+// lookahead, and so is a projection `(T as I).Assoc`.
+const tupleDestructurePattern = tupleDestructure(
+  '',
+  String.raw`\((?![^)"'\x60\r\n]*\bas\b[^)\r\n]*\)\s*\.)(?!(?:[^()]|\([^()]*\))*\)\s*(?:->|[\[?]))`,
+  pattern,
+);
+
+// What stands inside `own ( … )`, `own [ … ]` and `own C { … }`.
+const boundPattern: IncludeRule = {
+  key: 'bound-pattern',
+  patterns: [],
 };
 
-// `(let a, let b)`, `const (const a, _)`, `(0, let s)`, `(A | B)`. A group
-// followed by `->`, `[` or `?` is a type (`(int) -> int`, `(A | B)[]`), as in
-// the parser's pattern lookahead, and so is a projection `(T as I).Assoc`.
-const tupleDestructurePattern: Rule = {
-  key: 'tuple-destructure-pattern',
-  scope: 'meta.pattern.destructure.tuple.baml',
-  begin: String.raw`(?:\b(${BINDING_INTRO})\b\s*)?(\()(?![^)"'\x60\r\n]*\bas\b[^)\r\n]*\)\s*\.)(?!(?:[^()]|\([^()]*\))*\)\s*(?:->|[\[?]))`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.binding.baml' },
-    '2': { scope: 'punctuation.definition.group.begin.baml' },
-  },
-  end: String.raw`\)`,
-  endCaptures: caps0('punctuation.definition.group.end.baml'),
-  patterns: [comments, pattern, comma],
+const boundNamePattern: Rule = {
+  key: 'bound-name-pattern',
+  scope: 'variable.other.binding.baml',
+  // `Color.Red` and `Box<int>` are types to check.
+  match: String.raw`\b${NAME}${WORD_END}(?!\s*[.<])`,
 };
+
+const boundAnnotationTypeArguments: Rule = typeArgumentsRule(
+  'bound-annotation-type-arguments',
+  '',
+);
+boundAnnotationTypeArguments.patterns = [
+  comments,
+  boundAnnotationTypeArguments,
+  typeExpression,
+];
+
+// The type after a colon. Names in it are types again, up to the comma or the
+// close that ends it.
+function boundAnnotation(prefix: string, end: string): Rule {
+  return {
+    key: `${prefix}bound-annotation`,
+    begin: ':',
+    beginCaptures: caps0('punctuation.separator.colon.baml'),
+    end,
+    patterns: [comments, boundAnnotationTypeArguments, pattern],
+  };
+}
+
+const boundClassDestructurePattern = classDestructure('bound-', boundPattern);
+const boundPatterns: Rule[] = [
+  comments,
+  wildcardPattern,
+  boundClassDestructurePattern,
+  arrayDestructure('bound-', boundPattern),
+  tupleDestructure('bound-', String.raw`\(`, boundPattern),
+  typeLiteral,
+  boundNamePattern,
+  typeExpression,
+];
+boundPattern.patterns = [
+  boundAnnotation('', String.raw`(?=[,)\]}])`),
+  ...boundPatterns,
+];
+
+const PATTERN_END = String.raw`(?=\s*(?:=|&&|\|\||[,;)\]}]|\b(?:if|in)\b|$))`;
+
+// `own` in front of a whole destructure, with every `|` alternative after it.
+function ownPatternRule(
+  prefix: string,
+  head: string,
+  end: string,
+  patterns: Rule[],
+): Rule {
+  return {
+    key: `${prefix}own-pattern`,
+    scope: 'meta.pattern.binding.baml',
+    begin: String.raw`${WORD_START}(own)${WORD_END}(?=\s*\(|\s*\[(?!\s*\](?!${AFTER_BOUND}))|\s+${head})`,
+    beginCaptures: { '1': { scope: 'keyword.declaration.binding.baml' } },
+    end,
+    patterns: [boundAnnotation(`${prefix}own-`, end), ...patterns],
+  };
+}
+
+const ownPattern: Rule = ownPatternRule(
+  '',
+  String.raw`${NAME}(?:${ACCESSOR}${IDENT})*\s*(?:${TYPE_ARGS_BEFORE_BLOCK}\{|\|(?!\|))`,
+  PATTERN_END,
+  boundPatterns,
+);
 
 pattern.patterns = [
   comments,
+  ownPattern,
   wildcardBindingPattern,
   typedBindingPattern,
   classDestructurePattern,
@@ -1259,9 +1414,15 @@ const conditionPattern: IncludeRule = {
   key: 'condition-pattern',
   patterns: [],
 };
-conditionPattern.patterns = pattern.patterns.filter(
-  (rule) => rule !== classDestructurePattern,
+const conditionOwnPattern: Rule = ownPatternRule(
+  'condition-',
+  String.raw`${NAME}\s*\|(?!\|)`,
+  String.raw`(?=\{)|${PATTERN_END}`,
+  boundPatterns.filter((rule) => rule !== boundClassDestructurePattern),
 );
+conditionPattern.patterns = pattern.patterns
+  .filter((rule) => rule !== classDestructurePattern)
+  .map((rule) => (rule === ownPattern ? conditionOwnPattern : rule));
 
 const conditionIsPatternExpression: Rule = isPatternRule(
   'condition-is-pattern-expression',
@@ -1272,14 +1433,12 @@ const conditionIsPatternExpression: Rule = isPatternRule(
 function bindingPatternRule(
   key: string,
   scope: BamlScope,
-  requireIntro: boolean,
+  requireOwn: boolean,
 ): Rule {
   return {
     key,
     scope,
-    begin: requireIntro
-      ? String.raw`\G\s*(?=${BINDING_INTRO}\b)`
-      : String.raw`\G\s*`,
+    begin: requireOwn ? String.raw`\G\s*(?=${OWN_BINDING})` : String.raw`\G\s*`,
     end: String.raw`(?=\s*=)`,
     patterns: [comments, pattern],
   };
@@ -1326,7 +1485,11 @@ const elseClause: Rule = {
 
 ifExpression.patterns = [
   comments,
-  bindingPatternRule('if-let-pattern', 'meta.pattern.if-let.baml', true),
+  bindingPatternRule(
+    'if-binding-pattern',
+    'meta.pattern.if-binding.baml',
+    true,
+  ),
   assignmentOperator,
   ifConditionPattern(
     'if-condition',
@@ -1469,8 +1632,8 @@ const whileStatement: Rule = {
   patterns: [
     comments,
     bindingPatternRule(
-      'while-let-pattern',
-      'meta.pattern.while-let.baml',
+      'while-binding-pattern',
+      'meta.pattern.while-binding.baml',
       true,
     ),
     assignmentOperator,
@@ -1483,9 +1646,9 @@ const whileStatement: Rule = {
   ],
 };
 
-const letElseClause: Rule = {
-  key: 'let-else-clause',
-  scope: 'meta.statement.let.else.baml',
+const bindingElseClause: Rule = {
+  key: 'binding-else-clause',
+  scope: 'meta.statement.binding.else.baml',
   begin: String.raw`\b(else)\b(?=\s*\{)`,
   beginCaptures: {
     '1': { scope: 'keyword.control.conditional.else.baml' },
@@ -1497,7 +1660,7 @@ const letElseClause: Rule = {
 const forInPattern: Rule = {
   key: 'for-in-pattern',
   scope: 'meta.pattern.for-in.baml',
-  begin: String.raw`(?=${BINDING_INTRO}\b)`,
+  begin: String.raw`(?=${OWN_BINDING})`,
   end: String.raw`(?=\s+in\b)`,
   patterns: [comments, pattern],
 };
@@ -1517,7 +1680,7 @@ function forHeaderPatterns(
     {
       key: `${keyPrefix}-parenthesized-in-header`,
       scope: 'meta.for.header.baml',
-      begin: String.raw`\G\s*(\()(?=\s*${BINDING_INTRO}\b(?:(?![=;]).)*\bin\b)`,
+      begin: String.raw`\G\s*(\()(?=\s*${OWN_BINDING}(?:(?![=;]).)*\bin\b)`,
       beginCaptures: {
         '1': { scope: 'punctuation.definition.for-header.begin.baml' },
       },
@@ -1537,11 +1700,11 @@ function forHeaderPatterns(
       patterns: [
         comments,
         {
-          key: `${keyPrefix}-c-style-let-initializer`,
+          key: `${keyPrefix}-c-style-binding-initializer`,
           scope: 'meta.for.initializer.baml',
-          begin: String.raw`(?=${BINDING_INTRO}\b)`,
+          begin: String.raw`(?=${OWN_BINDING})`,
           end: String.raw`(?=;)`,
-          patterns: [comments, pattern, letElseClause, expression],
+          patterns: [comments, pattern, bindingElseClause, expression],
         },
         semicolon,
         expression,
@@ -1550,7 +1713,7 @@ function forHeaderPatterns(
     {
       key: `${keyPrefix}-unparenthesized-header`,
       scope: 'meta.for.header.baml',
-      begin: String.raw`\G\s*(?=${BINDING_INTRO}\b)`,
+      begin: String.raw`\G\s*(?=${OWN_BINDING})`,
       end: unparenthesizedEnd,
       patterns: [comments, forInPattern, forInKeyword, conditionExpression],
     },
@@ -1679,14 +1842,14 @@ backtickInterpolation.patterns = [
     patterns: [
       comments,
       {
-        key: 'backtick-interpolation-let-statement',
-        scope: 'meta.statement.let.baml',
-        begin: String.raw`(?=${BINDING_INTRO}\b)`,
+        key: 'backtick-interpolation-binding-statement',
+        scope: 'meta.statement.binding.baml',
+        begin: String.raw`(?=${OWN_BINDING})`,
         end: String.raw`(?=;|\})`,
         patterns: [
           comments,
           bindingPatternRule(
-            'backtick-interpolation-let-pattern',
+            'backtick-interpolation-binding-pattern',
             'meta.pattern.statement.baml',
             false,
           ),
@@ -1973,41 +2136,65 @@ const deferStatement: Rule = keywordStatement(
   String.raw`(?<=\})`,
 );
 
-const letStatement: Rule = {
-  key: 'let-statement',
-  scope: 'meta.statement.let.baml',
-  begin: String.raw`${STATEMENT_START}(?=${BINDING_INTRO}\b)`,
+const bindingStatement: Rule = {
+  key: 'binding-statement',
+  scope: 'meta.statement.binding.baml',
+  begin: String.raw`${STATEMENT_START}(?=${OWN_BINDING})`,
   end: STATEMENT_END,
   patterns: [
     comments,
     bindingPatternRule(
-      'let-statement-pattern',
+      'binding-statement-pattern',
       'meta.pattern.statement.baml',
       false,
     ),
     assignmentOperator,
-    letElseClause,
+    bindingElseClause,
     expression,
   ],
 };
 
-// `let type T extends I & J = expr else { ... };` binds a type parameter for
-// the rest of the block. Sits before `letStatement`, which would read `type`
-// as the bound name and `T` as its annotation.
-const letTypeStatement: Rule = {
-  key: 'let-type-statement',
-  scope: 'meta.statement.let-type.baml',
-  begin: String.raw`${STATEMENT_START}(let)\s+(type)\s+(${IDENT})\b`,
+// `global NAME: T = value;` outside a function. A global has one name, never a
+// destructure.
+const globalStatement: Rule = {
+  key: 'global-statement',
+  scope: 'meta.statement.global.baml',
+  begin: String.raw`${STATEMENT_START}(?=${GLOBAL_BINDING})`,
+  end: STATEMENT_END,
+  patterns: [
+    comments,
+    {
+      key: 'global-statement-name',
+      scope: 'meta.pattern.binding.baml',
+      begin: String.raw`\G(global)\s+(${IDENT})\b\s*(:)?`,
+      beginCaptures: {
+        '1': { scope: 'keyword.declaration.binding.baml' },
+        '2': { scope: 'variable.other.binding.baml' },
+        '3': { scope: 'punctuation.separator.colon.baml' },
+      },
+      end: String.raw`(?=\s*=|[;}]|$)`,
+      patterns: [comments, typeExpression],
+    },
+    assignmentOperator,
+    expression,
+  ],
+};
+
+// `type T extends I & J = expr else { ... };` binds a type parameter for the
+// rest of the block. `type` is a name unless another name follows it.
+const typeBindingStatement: Rule = {
+  key: 'type-binding-statement',
+  scope: 'meta.statement.type-binding.baml',
+  begin: String.raw`${STATEMENT_START}(type)\s+(${NAME})\b`,
   beginCaptures: {
-    '1': { scope: 'keyword.declaration.binding.baml' },
-    '2': { scope: 'keyword.declaration.type-binding.baml' },
-    '3': { scope: 'entity.name.type.parameter.baml' },
+    '1': { scope: 'keyword.declaration.type-binding.baml' },
+    '2': { scope: 'entity.name.type.parameter.baml' },
   },
   end: STATEMENT_END,
   patterns: [
     comments,
     {
-      key: 'let-type-bounds',
+      key: 'type-binding-bounds',
       scope: 'meta.type-parameter.bounds.baml',
       begin: String.raw`\b(extends)\b`,
       beginCaptures: {
@@ -2017,7 +2204,7 @@ const letTypeStatement: Rule = {
       patterns: [
         comments,
         {
-          key: 'let-type-bound-intersection',
+          key: 'type-binding-bound-intersection',
           scope: 'keyword.operator.type.baml',
           match: String.raw`&`,
         },
@@ -2025,7 +2212,7 @@ const letTypeStatement: Rule = {
       ],
     },
     assignmentOperator,
-    letElseClause,
+    bindingElseClause,
     expression,
   ],
 };
@@ -2136,8 +2323,8 @@ blockContents.patterns = [
   comments,
   testsetItem,
   testItem,
-  letTypeStatement,
-  letStatement,
+  typeBindingStatement,
+  bindingStatement,
   returnStatement,
   breakStatement,
   continueStatement,
@@ -2384,9 +2571,8 @@ const classItem: Rule = {
 // `asdf: Box<int>`, a field's `name: string`, a variant's `Active: Status`)
 // or a bare owner/receiver type alone on a line (`T[]`, `map<K, V>`,
 // `user.util.Widget<T>`). Neither is valid top-level BAML, but colorizing
-// them keeps hover fences rendered like source — the same friendliness rule
-// as the top-level `let` below. Both sit last in the root pattern list so
-// every real declaration keyword wins first. (Deliberately not mirrored into
+// them keeps hover fences rendered like source. Both sit last in the root
+// pattern list so every real declaration keyword wins first. (Deliberately not mirrored into
 // the KDE syntax: Kate highlights files, not hover fences.)
 const memberFragment: Rule = {
   key: 'member-fragment',
@@ -2434,10 +2620,10 @@ export const baml: Grammar = {
     functionItem,
     testsetItem,
     testItem,
-    // Top-level `let` / `const` bindings are not valid BAML, but highlighting
-    // them (rather than leaving them as bare text) is friendlier while editing.
-    // `semicolon` is their statement terminator, mirroring `blockContents`.
-    letStatement,
+    globalStatement,
+    // `own` is an error outside a function, but the hover of a local variable
+    // (`own turns: int`) and a snippet in a document start with one.
+    bindingStatement,
     semicolon,
     // `associated-type` re-used at root covers the hover fence for an
     // associated-type declaration (`type Assoc extends Iface`) — the

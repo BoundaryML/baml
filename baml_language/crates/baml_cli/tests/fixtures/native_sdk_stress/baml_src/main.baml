@@ -138,11 +138,11 @@ function lit_bigs_or_string(x: 1n | 2n | string) -> string { "ok" }
 
 // Runtime panics surface as today's back end reports them.
 function panic_index(i: int) -> int {
-  let a = [1, 2, 3];
+  own a = [1, 2, 3];
   a[i]
 }
 function panic_map_key(k: string) -> int {
-  let m = {"a": 1};
+  own m = {"a": 1};
   m[k]
 }
 function panic_divide(d: int) -> int { 10 / d }

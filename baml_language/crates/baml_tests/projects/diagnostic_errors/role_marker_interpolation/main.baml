@@ -6,7 +6,7 @@
 
 // The reported bug: building turns with `.map` inside a prompt.
 function map_inside_prompt(past: string[], ctx: ai.Context) -> string {
-    let render = prompt`
+    own render = prompt`
         ${role("system")}
         You are a helpful assistant.
 
@@ -44,11 +44,11 @@ function role_alias(r: RoleOrText) -> string {
 
 // Allowed: `${for}` keeps each marker in the prompt template itself.
 function for_inside_prompt(past: string[], ctx: ai.Context) -> string {
-    let render = prompt`
+    own render = prompt`
         ${role("system")}
         You are a helpful assistant.
 
-        ${for (let p in past)}
+        ${for (own p in past)}
             ${role("user")}
             ${p}
         ${endfor}

@@ -264,7 +264,7 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            let iana => iana ?? "",
+            own iana => iana ?? "",
         }
     }
 
@@ -288,11 +288,11 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            let iana => match (_tz_offset_at(iana ?? "", self._nanoseconds)) {
+            own iana => match (_tz_offset_at(iana ?? "", self._nanoseconds)) {
                 null => throw UnknownTimezoneError {
                     timezone: iana ?? "",
                 },
-                let offset => TimeZoneOffset {
+                own offset => TimeZoneOffset {
                     _nanoseconds: offset ?? 0,
                 },
             },
@@ -378,7 +378,7 @@ class ZonedDateTime {
             match (j) {
                 string => {
                     ZonedDateTime.parse(j) catch (_) {
-                        root.errors.ParseError { message } => {
+                        own root.errors.ParseError { message } => {
                             throw root.json.DecodeError {
                                 message: message,
                                 path: "",
@@ -416,14 +416,14 @@ class ZonedDateTime {
                 self.timezone_offset()._nanoseconds,
                 self._iana,
             ) catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     throw root.json.SerializationError {
                         message: message,
                         path: "",
                         reason: "unserializable",
                     };
                 },
-                UnknownTimezoneError { timezone } => {
+                own UnknownTimezoneError { timezone } => {
                     throw root.json.SerializationError {
                         message: "unknown timezone: " + timezone,
                         path: "",
@@ -460,25 +460,25 @@ class ZonedDateTime {
 function _format_zoned(epoch_ns: bigint, offset_ns: int, iana: string?) -> string
     throws root.errors.InvalidArgument
 {
-    let civil = epoch_ns + offset_ns;
-    let (let days, let time_ns) = _split_civil_nanos(civil, "ZonedDateTime.to_string");
-    let date_time = _format_date(days, "ZonedDateTime.to_string") + "T" + _format_clock(time_ns);
-    let offset_str = if (offset_ns == 0 && iana == null) {
+    own civil = epoch_ns + offset_ns;
+    own (days, time_ns) = _split_civil_nanos(civil, "ZonedDateTime.to_string");
+    own date_time = _format_date(days, "ZonedDateTime.to_string") + "T" + _format_clock(time_ns);
+    own offset_str = if (offset_ns == 0 && iana == null) {
         "Z"
     } else {
-        let sign = if (offset_ns < 0) { "-" } else { "+" };
-        let abs_ns = if (offset_ns < 0) {
+        own sign = if (offset_ns < 0) { "-" } else { "+" };
+        own abs_ns = if (offset_ns < 0) {
             -offset_ns
         } else {
             offset_ns
         };
-        let hours = abs_ns / 3600000000000;
-        let minutes = abs_ns / 60000000000 % 60;
+        own hours = abs_ns / 3600000000000;
+        own minutes = abs_ns / 60000000000 % 60;
         `${sign}${_pad2(hours)}:${_pad2(minutes)}`
     };
     match (iana) {
         null => date_time + offset_str,
-        let tz: string => `${date_time}${offset_str}[${tz}]`,
+        own tz: string => `${date_time}${offset_str}[${tz}]`,
     }
 }
 

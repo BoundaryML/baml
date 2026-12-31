@@ -1,6 +1,6 @@
 // Interactive demo: uses baml.io.input — run from the playground, not headless CI.
 function generate_famous_person_name(previous_names: string[]) -> string {
-    let client = CustomHaiku;
+    own client = CustomHaiku;
     run(client, prompt`
         ${_.role("user")}
         You are a famous person generator for a "Heads Up" guessing game.
@@ -38,7 +38,7 @@ function take_guess(
     famous_person_name: string,
     history: Message[],
 ) -> GuessResponse {
-    let client = CustomHaiku;
+    own client = CustomHaiku;
     run(client, prompt`
         You are a helpful game assistant for a "Heads Up" guessing game.
 
@@ -77,7 +77,7 @@ function take_guess(
 }
 
 function simulate_human_guess(history: Message[]) -> string {
-    let client = CustomHaiku;
+    own client = CustomHaiku;
     run(client, prompt`
         You are playing a "Heads Up" guessing game. Given the conversation history,
         you must take a guess at the famous person's name or ask a question about them.
@@ -105,18 +105,18 @@ function test_image() -> image {
 
 function GuessGameAgent() -> GuessResponse {
     // comments
-    let history: Message[] = [];
+    own history: Message[] = [];
     //# set up system
-    let famous_person_name = generate_famous_person_name([]);
+    own famous_person_name = generate_famous_person_name([]);
 
-    let user_input = baml.io.input("What is your guess?");
+    own user_input = baml.io.input("What is your guess?");
 
-    let guess_response = take_guess(user_input, famous_person_name, history);
+    own guess_response = take_guess(user_input, famous_person_name, history);
     //# update history
     history.push(Message { role: "user", content: user_input });
     history.push(Message { role: "assistant", content: guess_response.text });
 
-    let max_guesses = 10;
+    own max_guesses = 10;
     //## Nested thing
     while (!guess_response.game_won && max_guesses > 0) {
         if (guess_response.game_won) {
@@ -145,11 +145,11 @@ function GuessGameAgent() -> GuessResponse {
 }
 
 function BinarySearch(array: int[], target: int) -> int {
-    let left = 0;
-    let right = array.length() - 1;
+    own left = 0;
+    own right = array.length() - 1;
 
     while (left <= right) {
-        let mid = (left + right) / 2;
+        own mid = (left + right) / 2;
         if (array[mid] == target) {
             return mid;
         }
@@ -169,22 +169,22 @@ function print_number(number: int) -> int {
 
 testset "game_llm" {
     test "generates famous person" {
-        let name = generate_famous_person_name(["George Orwell", "Albert Einstein"]);
+        own name = generate_famous_person_name(["George Orwell", "Albert Einstein"]);
         assert.is_true(name.trim().length() > 0);
     }
 
     test "take_guess responds to a question" {
-        let r = take_guess("Was this person a scientist?", "Marie Curie", []);
+        own r = take_guess("Was this person a scientist?", "Marie Curie", []);
         assert.is_true(r.text.trim().length() > 0);
     }
 
     test "take_guess can recognize a correct guess" {
-        let r = take_guess("Is it Marie Curie?", "Marie Curie", []);
+        own r = take_guess("Is it Marie Curie?", "Marie Curie", []);
         assert.is_true(r.game_won);
     }
 
     test "simulates human guess" {
-        let guess = simulate_human_guess(
+        own guess = simulate_human_guess(
             [
                 Message { role: "assistant", content: "Yes, this person was a scientist." },
                 Message { role: "assistant", content: "No, this person was not American." },
@@ -196,7 +196,7 @@ testset "game_llm" {
 
 testset "binary_search_logic" {
     test "finds_target_in_longer_array" {
-        let idx = BinarySearch(
+        own idx = BinarySearch(
             [
                 12,
                 34,
@@ -265,15 +265,15 @@ testset "binary_search_logic" {
         assert.equal(idx, 1);
     }
 
-    for (let i = 0; i < 10; i += 1) {
+    for (own i = 0; i < 10; i += 1) {
         test "finds_present_target" + baml.unstable.string(i) {
-            let idx = BinarySearch([1, 2, 3, 4, 5], 3);
+            own idx = BinarySearch([1, 2, 3, 4, 5], 3);
             assert.equal(idx, 2);
         }
     }
 
     test "returns_negative_one_when_missing" {
-        let idx = BinarySearch([1, 2, 3], 99);
+        own idx = BinarySearch([1, 2, 3], 99);
         assert.equal(idx, -1);
     }
 }

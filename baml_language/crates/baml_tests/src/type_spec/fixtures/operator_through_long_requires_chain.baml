@@ -13,6 +13,6 @@ interface OrLink9 requires OrLink8 {}
 interface OrLink10 requires OrLink9 {}
 
 function or_add(x: OrLink10) -> void {
-    let sum = x + 1;
+    own sum = x + 1;
      // ^^^ int
 }

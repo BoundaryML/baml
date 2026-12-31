@@ -47,7 +47,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[numeric_invariance.baml:31:46]
  31 │ ╭─▶ function IntArrayToBigintArray() -> bigint[] {
- 32 │ │       let a = [1, 2];
+ 32 │ │       own a = [1, 2];
  33 │ │       a
  34 │ ├─▶ }
     · ╰──── expected `bigint[]`, found `int[]`
@@ -76,7 +76,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[numeric_invariance.baml:43:44]
  43 │ ╭─▶ function IntArrayToFloatArray() -> float[] {
- 44 │ │       let a = [1, 2];
+ 44 │ │       own a = [1, 2];
  45 │ │       a
  46 │ ├─▶ }
     · ╰──── expected `float[]`, found `int[]`
@@ -105,7 +105,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[numeric_invariance.baml:54:53]
  54 │ ╭─▶ function IntMapToBigintMap() -> map<string, bigint> {
- 55 │ │       let m = {"a": 1};
+ 55 │ │       own m = {"a": 1};
  56 │ │       m
  57 │ ├─▶ }
     · ╰──── expected `map<string, bigint>`, found `map<string, int>`

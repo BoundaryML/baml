@@ -17,7 +17,7 @@ function read_on_concrete(l: Linked) -> string {
 }
 
 function bind_on_concrete(l: Linked) -> string {
-    let s: string = l.name;
+    own s: string = l.name;
     s
 }
 

@@ -54,8 +54,8 @@ class PlainDateTime {
         microsecond: int = 0,
         nanosecond: int = 0,
     ) -> PlainDateTime throws root.errors.InvalidArgument {
-        let date = PlainDate.from_components(year, month, day);
-        let time_ns = _clock_nanos(hour, minute, second, millisecond, microsecond, nanosecond);
+        own date = PlainDate.from_components(year, month, day);
+        own time_ns = _clock_nanos(hour, minute, second, millisecond, microsecond, nanosecond);
         PlainDateTime {
             _nanoseconds: (0n + date._days) * 86400000000000n + time_ns,
         }
@@ -75,19 +75,19 @@ class PlainDateTime {
     /// - `baml.errors.ParseError` if `s` is not a zoneless ISO 8601 datetime,
     ///   or names a component out of range.
     function parse(s: string) -> PlainDateTime throws root.errors.ParseError {
-        let sep: int = s.index_of("T") else {
+        own sep: int = s.index_of("T") else {
             throw root.errors.ParseError {
                 message: `PlainDateTime.parse: cannot parse "${s}" as a zoneless ISO 8601 datetime`,
             };
         };
-        let date_str = s.slice(0, sep);
-        let time_str = s.slice(sep + 1, s.length());
-        let days: int = _parse_date_days(date_str) else {
+        own date_str = s.slice(0, sep);
+        own time_str = s.slice(sep + 1, s.length());
+        own days: int = _parse_date_days(date_str) else {
             throw root.errors.ParseError {
                 message: `PlainDateTime.parse: cannot parse "${s}" as a zoneless ISO 8601 datetime`,
             };
         };
-        let time_ns: int = _parse_time_nanos(time_str) else {
+        own time_ns: int = _parse_time_nanos(time_str) else {
             throw root.errors.ParseError {
                 message: `PlainDateTime.parse: cannot parse "${s}" as a zoneless ISO 8601 datetime`,
             };
@@ -113,7 +113,7 @@ class PlainDateTime {
         ///   propagated.
         function to_string(self) -> string throws never {
             self._to_string_impl() catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     root.sys.panic("PlainDateTime.to_string: " + message)
                 },
             }
@@ -121,7 +121,7 @@ class PlainDateTime {
     }
 
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        let (let days, let time_ns) =
+        own (days, time_ns) =
             _split_civil_nanos(self._nanoseconds, "PlainDateTime.to_string");
         _format_date(days, "PlainDateTime.to_string") + "T" + _format_clock(time_ns)
     }
@@ -188,10 +188,10 @@ class PlainDateTime {
                     // gap/overlap and require them to agree.
                     match (_tz_to_instant(timezone, self._nanoseconds, "earlier")) {
                         null => throw UnknownTimezoneError { timezone: timezone },
-                        let earlier => {
+                        own earlier => {
                             match (_tz_to_instant(timezone, self._nanoseconds, "later")) {
                                 null => throw UnknownTimezoneError { timezone: timezone },
-                                let later => {
+                                own later => {
                                     if (earlier == later) {
                                         ZonedDateTime {
                                             _nanoseconds: earlier ?? 0n,
@@ -211,7 +211,7 @@ class PlainDateTime {
                 } else {
                     match (_tz_to_instant(timezone, self._nanoseconds, disambiguation)) {
                         null => throw UnknownTimezoneError { timezone: timezone },
-                        let resolved => {
+                        own resolved => {
                             ZonedDateTime {
                                 _nanoseconds: resolved ?? 0n,
                                 _offset_ns: null,
@@ -259,14 +259,14 @@ class PlainDateTime {
     /// - `baml.errors.InvalidArgument` if the reading is too far from the epoch
     ///   for its day count to be computed.
     function to_plain_date(self) -> PlainDate throws root.errors.InvalidArgument {
-        let day_ns = 86400000000000n;
-        let rem = self._nanoseconds % day_ns;
-        let days_big = if (rem < 0n) {
+        own day_ns = 86400000000000n;
+        own rem = self._nanoseconds % day_ns;
+        own days_big = if (rem < 0n) {
             self._nanoseconds / day_ns - 1n
         } else {
             self._nanoseconds / day_ns
         };
-        let days = days_big.to_int() catch (_) {
+        own days = days_big.to_int() catch (_) {
             root.errors.InvalidArgument => {
                 throw root.errors.InvalidArgument {
                     message: "PlainDateTime.to_plain_date: value is outside the supported year range",
@@ -293,8 +293,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function year(self) -> int throws root.errors.InvalidArgument {
-        let (let days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.year");
-        let (let y, _, _) = _civil_from_days(days, "PlainDateTime.year");
+        own (days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.year");
+        own (y, _, _) = _civil_from_days(days, "PlainDateTime.year");
         y
     }
     /// The calendar month, in `[1, 12]`. January is 1, not 0.
@@ -303,8 +303,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function month(self) -> int throws root.errors.InvalidArgument {
-        let (let days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.month");
-        let (_, let m, _) = _civil_from_days(days, "PlainDateTime.month");
+        own (days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.month");
+        own (_, m, _) = _civil_from_days(days, "PlainDateTime.month");
         m
     }
     /// The day of the month, in `[1, 31]`.
@@ -313,8 +313,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function day(self) -> int throws root.errors.InvalidArgument {
-        let (let days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.day");
-        let (_, _, let d) = _civil_from_days(days, "PlainDateTime.day");
+        own (days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.day");
+        own (_, _, d) = _civil_from_days(days, "PlainDateTime.day");
         d
     }
     /// The hour of the day, in `[0, 23]`. A 24-hour clock.
@@ -323,7 +323,7 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function hour(self) -> int throws root.errors.InvalidArgument {
-        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.hour");
+        own (_, time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.hour");
         time_ns / 3600000000000
     }
     /// The minute of the hour, in `[0, 59]`.
@@ -332,7 +332,7 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function minute(self) -> int throws root.errors.InvalidArgument {
-        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.minute");
+        own (_, time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.minute");
         time_ns / 60000000000 % 60
     }
     /// The second of the minute, in `[0, 59]`.
@@ -341,7 +341,7 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function second(self) -> int throws root.errors.InvalidArgument {
-        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.second");
+        own (_, time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.second");
         time_ns / 1000000000 % 60
     }
     /// The millisecond of the second, in `[0, 999]`.
@@ -353,7 +353,7 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function millisecond(self) -> int throws root.errors.InvalidArgument {
-        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.millisecond");
+        own (_, time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.millisecond");
         time_ns / 1000000 % 1000
     }
 
@@ -370,7 +370,7 @@ class PlainDateTime {
             match (j) {
                 string => {
                     PlainDateTime.parse(j) catch (_) {
-                        root.errors.ParseError { message } => {
+                        own root.errors.ParseError { message } => {
                             throw root.json.DecodeError {
                                 message: message,
                                 path: "",
@@ -398,7 +398,7 @@ class PlainDateTime {
         ///   caller standing by to react, so it gets the error channel.
         function to_json(self) -> root.json.json throws root.json.SerializationError {
             self._to_string_impl() catch (_) {
-                root.errors.InvalidArgument { message } => {
+                own root.errors.InvalidArgument { message } => {
                     throw root.json.SerializationError {
                         message: message,
                         path: "",
@@ -457,16 +457,16 @@ implement root.ops.Subtract<PlainDateTime> for PlainDateTime {
 function _split_civil_nanos(civil_ns: bigint, what: string) -> (int, int)
     throws root.errors.InvalidArgument
 {
-    let day_ns = 86400000000000n;
-    let rem = civil_ns % day_ns;
-    let days_big = civil_ns / day_ns;
-    let time_big = if (rem < 0n) {
+    own day_ns = 86400000000000n;
+    own rem = civil_ns % day_ns;
+    own days_big = civil_ns / day_ns;
+    own time_big = if (rem < 0n) {
         days_big = days_big - 1n;
         rem + day_ns
     } else {
         rem
     };
-    let days = days_big.to_int() catch (_) {
+    own days = days_big.to_int() catch (_) {
         root.errors.InvalidArgument => {
             throw root.errors.InvalidArgument {
                 message: `${what}: value is outside the supported year range`,
@@ -478,7 +478,7 @@ function _split_civil_nanos(civil_ns: bigint, what: string) -> (int, int)
             message: `${what}: value is outside the supported year range`,
         };
     }
-    let time_ns = time_big.to_int() catch (_) {
+    own time_ns = time_big.to_int() catch (_) {
         root.errors.InvalidArgument => 0,
     };
     (days, time_ns)

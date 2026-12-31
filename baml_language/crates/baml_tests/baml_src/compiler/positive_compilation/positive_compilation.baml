@@ -10,7 +10,7 @@ test "rest_binding_list_ascription_is_valid" {
         {
             "test.baml": `
                 function f() -> int {
-                    let [..let rest: int[]] = [1, 2]
+                    own [..own rest: int[]] = [1, 2]
                     return rest[0]
                 }
             `,
@@ -24,7 +24,7 @@ test "rest_binding_union_element_type" {
             "test.baml": `
                 function f(xs: (int | string)[]) -> int {
                     match (xs) {
-                        [..let r] => r.length()
+                        [..own r] => r.length()
                     }
                 }
             `,
@@ -37,10 +37,10 @@ test "rest_binding_evolving_list_scrutinee" {
         {
             "test.baml": `
                 function f() -> int {
-                    let xs = [];
+                    own xs = [];
                     xs.push(1);
                     match (xs) {
-                        [..let r] => r.length()
+                        [..own r] => r.length()
                     }
                 }
             `,
@@ -55,7 +55,7 @@ test "match_with_rest_binding_arm_is_exhaustive" {
                 function f(xs: int[]) -> int {
                     match (xs) {
                         [] => 0,
-                        [let x, ..let r] => x
+                        [own x, ..own r] => x
                     }
                 }
             `,
@@ -158,7 +158,7 @@ test "defer_inner_loop_break_is_allowed" {
             "test.baml": `
                 function f() -> int {
                   defer {
-                    for (let x in [1, 2]) {
+                    for (own x in [1, 2]) {
                       break
                     }
                   }
@@ -175,7 +175,7 @@ test "optional_param_default_forward_reference_is_scope_aware" {
     root.compiler.AssertCompiles(
         {
             "test.baml": `
-                function shadow_later_param(a: int = { let b = 1; b }, b: int = 2) -> int { a }
+                function shadow_later_param(a: int = { own b = 1; b }, b: int = 2) -> int { a }
             `,
         },
     )
@@ -188,8 +188,8 @@ test "array_filled_with_variable_bound_mutable_value_does_not_warn" {
         {
             "test.baml": `
                 function f() -> int {
-                  let x = [0]
-                  let rows = baml.Array.filled(3, x)
+                  own x = [0]
+                  own rows = baml.Array.filled(3, x)
                   return rows.length()
                 }
             `,
@@ -205,9 +205,9 @@ test "unannotated_inner_shadow_masks_outer_declared_type" {
         {
             "test.baml": `
                 function f() -> int {
-                  let x: int = 1;
+                  own x: int = 1;
                   {
-                    let x = "shadow";
+                    own x = "shadow";
                     x = "updated";
                   };
                   return x;
@@ -240,7 +240,7 @@ test "empty_array_local_still_evolves_via_reassignment" {
         {
             "test.baml": `
                 function main() -> int {
-                    let a = [];
+                    own a = [];
                     a = [1, 2, 3];
                     return 0;
                 }
@@ -254,9 +254,9 @@ test "well_typed_index_access_is_accepted" {
         {
             "test.baml": `
                 function main() -> int {
-                    let x = [];
+                    own x = [];
                     x[0] = 1;
-                    let m = {};
+                    own m = {};
                     m["k"] = 2;
                     return x[0] + m["k"];
                 }
@@ -271,8 +271,8 @@ test "narrowed_nullable_index_is_accepted" {
         {
             "test.baml": `
                 function main() -> int {
-                    let arr = [1, 2, 3];
-                    let i: int? = 0;
+                    own arr = [1, 2, 3];
+                    own i: int? = 0;
                     if i != null {
                         return arr[i];
                     }

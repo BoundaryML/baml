@@ -17,13 +17,13 @@ interface Pinned requires Parent<Item = bool> {
 }
 
 function open(x: Child) -> null throws never {
-    let item = x.parent();
+    own item = x.parent();
      // ^^^^ (user.Child<Item = string> as user.Parent).Item
     null
 }
 
 function pinned(x: Pinned) -> bool throws never {
-    let own = x.pinned();
+    own own = x.pinned();
      // ^^^ string
     x.parent()
 }

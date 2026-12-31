@@ -21,7 +21,7 @@ function judge(
 }
 
 function literals() -> int {
-    let joined = [
+    own joined = [
         first_element,
         second_element,
         third_element,
@@ -30,14 +30,14 @@ function literals() -> int {
     ]
     .join(", ")
     .length();
-    let field = Config {
+    own field = Config {
         first_field: first_value,
         second_field: second_value,
     }.first_field
         .length();
-    let result = baml.future
+    own result = baml.future
         .with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
-            let input = 1;
+            own input = 1;
             input
         }) catch (e) {
             baml.errors.Timeout => 0,

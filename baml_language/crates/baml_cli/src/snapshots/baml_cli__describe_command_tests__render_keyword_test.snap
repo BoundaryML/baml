@@ -6,7 +6,7 @@ test — Defines a named executable test using ordinary BAML expressions.
 
 Syntax:
   test "extracts a resume" {
-    let resume = ExtractResume("John Doe, Software Engineer")
+    own resume = ExtractResume("John Doe, Software Engineer")
     assert.equal(resume.name, "John Doe")
   }
 

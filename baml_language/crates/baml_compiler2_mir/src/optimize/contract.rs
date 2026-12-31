@@ -14,7 +14,7 @@
 use std::{convert::Infallible, ops::ControlFlow};
 
 use baml_bcu::mir::visit::MirVisitor;
-use baml_compiler2_hir::loc::{DeclRef, LetLoc};
+use baml_compiler2_hir::loc::{DeclRef, GlobalLoc};
 use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_type::{DeclName, Literal, Ty, normalize::TypeContext};
 
@@ -882,7 +882,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    fn initializer_type(&mut self, body: &MirFunctionBody, binding: LetLoc<'db>) {
+    fn initializer_type(&mut self, body: &MirFunctionBody, binding: GlobalLoc<'db>) {
         if !self.wants(Rule::InitializerType) {
             return;
         }
@@ -2315,7 +2315,7 @@ fn for_each_terminator_operand<'o>(terminator: &'o Terminator, f: &mut impl FnMu
 #[cfg(test)]
 pub(crate) mod tests {
     use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
-    use baml_compiler2_hir::{item_data::file_lets, loc::DeclRef};
+    use baml_compiler2_hir::{item_data::file_globals, loc::DeclRef};
     use salsa::Setter;
 
     use super::*;
@@ -2479,7 +2479,7 @@ pub(crate) mod tests {
                         self.db,
                         binding.file(self.db),
                     );
-                    let data = baml_compiler2_hir::item_data::let_data(self.db, *binding);
+                    let data = baml_compiler2_hir::item_data::global_data(self.db, *binding);
                     Some(DeclName::in_root(
                         pkg.root,
                         pkg.namespace_path,
@@ -2925,8 +2925,8 @@ pub(crate) mod tests {
 
     #[test]
     fn an_initializer_returning_another_type_than_its_global_is_rejected() {
-        let (db, file) = db_with("const G = 1;\n");
-        let binding = file_lets(&db, file)[0];
+        let (db, file) = db_with("global G = 1;\n");
+        let binding = file_globals(&db, file)[0];
         let mut lookup = TestLookup::new(&db, file.source_root(&db));
         let init_id = lookup.push_func(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
         let initializer = function(
@@ -2943,8 +2943,8 @@ pub(crate) mod tests {
 
     #[test]
     fn an_initializer_called_outside_init_is_rejected() {
-        let (db, file) = db_with("const G = 1;\n");
-        let binding = file_lets(&db, file)[0];
+        let (db, file) = db_with("global G = 1;\n");
+        let binding = file_globals(&db, file)[0];
         let mut lookup = TestLookup::new(&db, file.source_root(&db));
         let init_id = lookup.push_func(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
         let mut caller = function(vec![local(RuntimeTy::Int)], Vec::new());
@@ -2970,8 +2970,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_global_store_outside_init_is_rejected() {
-        let (db, file) = db_with("const G = 1;\n");
-        let binding = file_lets(&db, file)[0];
+        let (db, file) = db_with("global G = 1;\n");
+        let binding = file_globals(&db, file)[0];
         let mut lookup = TestLookup::new(&db, file.source_root(&db));
         let init_id = lookup.push_func(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
         let global_id = lookup.push_global(DeclRef::Source(binding));
@@ -2994,8 +2994,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_global_read_in_init_is_rejected() {
-        let (db, file) = db_with("const G = 1;\n");
-        let binding = file_lets(&db, file)[0];
+        let (db, file) = db_with("global G = 1;\n");
+        let binding = file_globals(&db, file)[0];
         let mut lookup = TestLookup::new(&db, file.source_root(&db));
         let global_id = lookup.push_global(DeclRef::Source(binding));
         let init = function(

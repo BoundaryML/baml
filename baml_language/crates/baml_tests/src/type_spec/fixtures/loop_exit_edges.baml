@@ -4,7 +4,7 @@
 // is entered from the end of the body and from every `continue`.
 //
 // `loop_narrowing_does_not_escape` pins the zero-iteration half (B-735);
-// these pin the break, continue and step edges and a `for let`'s `continue`
+// these pin the break, continue and step edges and a `for own`'s `continue`
 // exits.
 
 class Bag {
@@ -12,7 +12,7 @@ class Bag {
 }
 
 function while_break_edge_joins(a: int, s: string) -> int | string {
-    let x: int | string = s;
+    own x: int | string = s;
     while ({ x = a; a > 0 }) {
         x = s;
         break;
@@ -22,7 +22,7 @@ function while_break_edge_joins(a: int, s: string) -> int | string {
 }
 
 function while_false_edge_keeps_the_condition_write(a: int, s: string) -> int {
-    let x: int | string = s;
+    own x: int | string = s;
     while ({ x = a; a > 0 }) {
         x = s;
     }
@@ -31,7 +31,7 @@ function while_false_edge_keeps_the_condition_write(a: int, s: string) -> int {
 }
 
 function while_is_test_exits_with_the_residual(a: int, s: string) -> string {
-    let x: int | string = a;
+    own x: int | string = a;
     while (x is int) {
         x = s;
         break;
@@ -41,7 +41,7 @@ function while_is_test_exits_with_the_residual(a: int, s: string) -> string {
 }
 
 function break_is_the_only_exit(a: int) -> int {
-    let x: int? = null;
+    own x: int? = null;
     while (true) {
         x = a;
         break;
@@ -51,7 +51,7 @@ function break_is_the_only_exit(a: int) -> int {
 }
 
 function defer_runs_on_the_break_edge(a: int, s: string) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     while (true) {
         defer {
             x = s;
@@ -64,7 +64,7 @@ function defer_runs_on_the_break_edge(a: int, s: string) -> int | string {
 }
 
 function inner_break_binds_to_the_inner_loop(a: int, s: string) -> int {
-    let x: int | string = s;
+    own x: int | string = s;
     while ({ x = a; a > 0 }) {
         while (true) {
             x = s;
@@ -76,10 +76,10 @@ function inner_break_binds_to_the_inner_loop(a: int, s: string) -> int {
 }
 
 function condition_write_is_dropped_before_the_condition(a: int, s: string) -> string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
     while ({
-        let seen = x;
+        own seen = x;
         //  ^^^^ int | string
         x = s;
         a > 0
@@ -89,9 +89,9 @@ function condition_write_is_dropped_before_the_condition(a: int, s: string) -> s
 }
 
 function step_slot_merges_body_end_and_continue(a: int, s: string, n: int) -> int | string {
-    let x: int | string = a;
-    let i = 0;
-    for (let j = 0; i < n; x = x) {
+    own x: int | string = a;
+    own i = 0;
+    for (own j = 0; i < n; x = x) {
     //                         ^ int | string
         i += 1;
         if (i == 1) {
@@ -105,8 +105,8 @@ function step_slot_merges_body_end_and_continue(a: int, s: string, n: int) -> in
 }
 
 function for_in_collection_runs_once(a: int, s: string, xs: int[]) -> int | string {
-    let x: int | string = s;
-    for let i in { x = a; xs } {
+    own x: int | string = s;
+    for own i in { x = a; xs } {
         x = s;
     }
     x
@@ -114,9 +114,9 @@ function for_in_collection_runs_once(a: int, s: string, xs: int[]) -> int | stri
 }
 
 function for_in_last_iteration_edge(a: int, s: string, xs: int[]) -> int | string {
-    let x: int | string = s;
+    own x: int | string = s;
     x = a;
-    for let i in xs {
+    for own i in xs {
         x = s;
     }
     x
@@ -127,8 +127,8 @@ function for_in_collection_is_typed_in_the_entry_flow(bag: Bag?) -> int {
     if (bag == null) {
         return 0;
     }
-    let total = 0;
-    for let v in bag.items {
+    own total = 0;
+    for own v in bag.items {
     //           ^^^^^^^^^ int[]
         total += v;
         bag = null;
@@ -136,9 +136,9 @@ function for_in_collection_is_typed_in_the_entry_flow(bag: Bag?) -> int {
     total
 }
 
-function while_let_miss_edge_keeps_the_residual(a: int, s: string) -> string {
-    let x: int | string = a;
-    while let v: int = x {
+function while_own_miss_edge_keeps_the_residual(a: int, s: string) -> string {
+    own x: int | string = a;
+    while own v: int = x {
         x = s;
     }
     x
@@ -146,9 +146,9 @@ function while_let_miss_edge_keeps_the_residual(a: int, s: string) -> string {
 }
 
 function for_in_continue_is_an_exit_edge(a: int, s: string, xs: int[]) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    for let v in xs {
+    for own v in xs {
         if (v > 0) {
             x = s;
             continue;
@@ -163,9 +163,9 @@ function for_in_continue_is_an_exit_edge(a: int, s: string, xs: int[]) -> int | 
 
 // The defers armed inside the loop run on a `continue` edge too.
 function defer_runs_on_the_continue_edge(a: int, s: string, xs: int[]) -> int | string {
-    let x: int | string = a;
+    own x: int | string = a;
     x = a;
-    for let v in xs {
+    for own v in xs {
         defer {
             x = s;
         }
@@ -178,17 +178,17 @@ function defer_runs_on_the_continue_edge(a: int, s: string, xs: int[]) -> int | 
 
 // A `continue` in a loop nested inside the update slot binds to that loop.
 function nested_loop_in_the_update_slot_may_continue(a: int) -> int {
-    let i = 0;
-    for (let j = 0; i < 3; i = { for let k in [1] { continue; } i + 1 }) {}
+    own i = 0;
+    for (own j = 0; i < 3; i = { for own k in [1] { continue; } i + 1 }) {}
     i
 //  ^ int
 }
 
 // A pattern refutable by structure alone leaves no residual on the miss edge.
-function while_let_non_consuming_miss_edge_keeps_the_type(a: int, b: Bag) -> int | Bag {
-    let x: int | Bag = a;
+function while_own_non_consuming_miss_edge_keeps_the_type(a: int, b: Bag) -> int | Bag {
+    own x: int | Bag = a;
     x = b;
-    while let Bag { items: [] } = x {
+    while own Bag { items: [] } = x {
         x = a;
         break;
     }

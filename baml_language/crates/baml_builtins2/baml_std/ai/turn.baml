@@ -27,12 +27,12 @@ class ModelTurn {
 
     /// Every call behind this turn: its own, then each child's, oldest first.
     function all_calls(self) -> root.events.ModelCall[] {
-        let out: root.events.ModelCall[] = [];
-        for (let call in self.calls) {
+        own out: root.events.ModelCall[] = [];
+        for (own call in self.calls) {
             out.push(call);
         }
-        for (let child in self.child_turns) {
-            for (let call in child.all_calls()) {
+        for (own child in self.child_turns) {
+            for (own call in child.all_calls()) {
                 out.push(call);
             }
         }
@@ -41,9 +41,9 @@ class ModelTurn {
 
     /// The terminal Text block — the final candidate the runner parses.
     function terminal_text(self) -> string? {
-        let out: string? = null;
-        for (let b in self.content) {
-            if let t: root.content.Text = b {
+        own out: string? = null;
+        for (own b in self.content) {
+            if own t: root.content.Text = b {
                 out = t.text;
             }
         }
@@ -53,9 +53,9 @@ class ModelTurn {
     /// The media payloads the turn produced, in order. A media-shaped output
     /// type is built from these instead of from the terminal text.
     function media(self) -> MediaPart[] {
-        let out: MediaPart[] = [];
-        for (let b in self.content) {
-            if let m: root.content.Media = b {
+        own out: MediaPart[] = [];
+        for (own b in self.content) {
+            if own m: root.content.Media = b {
                 out.push(m.media);
             }
         }
@@ -64,9 +64,9 @@ class ModelTurn {
 
     /// The ToolUse blocks of the turn, in order.
     function tool_uses(self) -> root.content.ToolUse[] {
-        let out: root.content.ToolUse[] = [];
-        for (let b in self.content) {
-            if let u: root.content.ToolUse = b {
+        own out: root.content.ToolUse[] = [];
+        for (own b in self.content) {
+            if own u: root.content.ToolUse = b {
                 out.push(u);
             }
         }

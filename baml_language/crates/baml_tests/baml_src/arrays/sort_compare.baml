@@ -14,17 +14,17 @@
 // comparison op rejects the box. Receiver-position locals unbox fine.
 
 test "compare_int_cmp" {
-    let five: int = 5;
-    let three: int = 3;
+    own five: int = 5;
+    own three: int = 3;
     assert.is_true(five.cmp(3) == baml.ops.Ordering.Greater);
     assert.is_true(three.cmp(5) == baml.ops.Ordering.Less);
     assert.is_true(three.cmp(3) == baml.ops.Ordering.Equal)
 }
 
 test "compare_string_cmp" {
-    let a: string = "a";
-    let b: string = "b";
-    let aa: string = "aa";
+    own a: string = "a";
+    own b: string = "b";
+    own aa: string = "aa";
     assert.is_true(a.cmp("b") == baml.ops.Ordering.Less);
     assert.is_true(b.cmp("a") == baml.ops.Ordering.Greater);
     assert.is_true(aa.cmp("a") == baml.ops.Ordering.Greater);
@@ -32,16 +32,16 @@ test "compare_string_cmp" {
 }
 
 test "compare_bigint_cmp" {
-    let one: bigint = 1n;
-    let two: bigint = 2n;
+    own one: bigint = 1n;
+    own two: bigint = 2n;
     assert.is_true(two.cmp(1n) == baml.ops.Ordering.Greater);
     assert.is_true(one.cmp(2n) == baml.ops.Ordering.Less);
     assert.is_true(two.cmp(2n) == baml.ops.Ordering.Equal)
 }
 
 test "compare_float_cmp" {
-    let lo: float = 1.5;
-    let hi: float = 2.5;
+    own lo: float = 1.5;
+    own hi: float = 2.5;
     assert.is_true(hi.cmp(1.5) == baml.ops.Ordering.Greater);
     assert.is_true(lo.cmp(2.5) == baml.ops.Ordering.Less);
     assert.is_true(lo.cmp(1.5) == baml.ops.Ordering.Equal)
@@ -50,7 +50,7 @@ test "compare_float_cmp" {
 // Float comparison never fails on NaN: BAML's total float order puts NaN after
 // +inf (`… < +inf < NaN`) and equal to itself.
 test "compare_float_nan_total_order" {
-    let one: float = 1.0;
+    own one: float = 1.0;
     assert.is_true(one.cmp(float.nan()) == baml.ops.Ordering.Less);
     assert.is_true(float.nan().cmp(1.0) == baml.ops.Ordering.Greater);
     assert.is_true(float.nan().cmp(float.inf()) == baml.ops.Ordering.Greater);
@@ -64,7 +64,7 @@ test "compare_float_nan_total_order" {
 // two-`Self`-param interface method (`cmp(self, other: Self)`) panics the VM
 // with "unreachable code executed". The same calls work from ordinary
 // functions. Workaround used throughout: construct instances at the call
-// boundary (inline arguments), never via test-block `let`.
+// boundary (inline arguments), never via test-block `own`.
 //
 // `Compare requires Equals`, so an ordered user type implements both.
 
@@ -105,7 +105,7 @@ test "compare_user_class_cmp_is_infallible" {
 // These exercise `sort()` on *local* array receivers (`xs.sort()`).
 //
 // NB: these run the sort on a *local* receiver rather than through a
-// `sort_ints(xs)` helper. Passing a test-block `let` local to a function
+// `sort_ints(xs)` helper. Passing a test-block `own` local to a function
 // delivers it as `Null` inside the callee — a pre-existing VM quirk of `test`
 // blocks (see the `arrays.baml` header note), unrelated to sort. Param-receiver
 // dispatch itself works in real functions (Rust `phase3_*` tests). The helper
@@ -117,39 +117,39 @@ function sort_strings(xs: string[]) -> string[] throws never { xs.sort() }
 function sort_bigints(xs: bigint[]) -> bigint[] throws never { xs.sort() }
 
 test "sort_ints_in_place_returns_self" {
-    let xs = [3, 1, 2];
-    let result = xs.sort();
-    let expected = [1, 2, 3];
+    own xs = [3, 1, 2];
+    own result = xs.sort();
+    own expected = [1, 2, 3];
     assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
 test "sort_empty_is_noop" {
-    let xs: int[] = [];
-    let result = xs.sort();
-    let expected: int[] = [];
+    own xs: int[] = [];
+    own result = xs.sort();
+    own expected: int[] = [];
     assert.is_true(result == xs);
     assert.equal(xs, expected)
 }
 
 test "sort_duplicates" {
-    let xs = [3, 1, 2, 1, 3];
+    own xs = [3, 1, 2, 1, 3];
     xs.sort();
-    let expected = [1, 1, 2, 3, 3];
+    own expected = [1, 1, 2, 3, 3];
     assert.equal(xs, expected)
 }
 
 test "sort_strings_match_sort" {
-    let xs = ["b", "a", "aa"];
+    own xs = ["b", "a", "aa"];
     xs.sort();
-    let expected = ["a", "aa", "b"];
+    own expected = ["a", "aa", "b"];
     assert.equal(xs, expected)
 }
 
 test "sort_bigints_match_sort" {
-    let xs = [3n, 1n, 2n];
+    own xs = [3n, 1n, 2n];
     xs.sort();
-    let expected = [1n, 2n, 3n];
+    own expected = [1n, 2n, 3n];
     assert.equal(xs, expected)
 }
 
@@ -158,24 +158,24 @@ function sort_floats(xs: float[]) -> float[] throws never {
 }
 
 test "sort_floats_match_sort" {
-    let xs = [2.5, 0.5, 1.5];
+    own xs = [2.5, 0.5, 1.5];
     xs.sort();
-    let expected = [0.5, 1.5, 2.5];
+    own expected = [0.5, 1.5, 2.5];
     assert.equal(xs, expected)
 }
 
 // NaN never throws — BAML's float order is total, so NaN sorts deterministically
 // after +inf.
 test "sort_floats_nan_sorts_last" {
-    let xs = [1.0, float.nan(), 0.5];
+    own xs = [1.0, float.nan(), 0.5];
     xs.sort();
     assert.equal(xs.length(), 3);
     assert.equal(xs.at(0), 0.5);
     assert.equal(xs.at(1), 1.0);
-    let last = xs.at(2);
+    own last = xs.at(2);
     match (last) {
         null => assert.is_true(false)
-        let f: float => assert.is_true(f.is_nan())
+        own f: float => assert.is_true(f.is_nan())
     }
 }
 
@@ -204,28 +204,28 @@ function sort_items(xs: SortableItem[]) -> SortableItem[] throws never {
 }
 
 test "sort_user_class_sorts_by_cmp" {
-    let xs = [
+    own xs = [
         SortableItem { rank: 3, label: "c" },
         SortableItem { rank: 1, label: "a" },
         SortableItem { rank: 2, label: "b" }
     ];
-    let result = xs.sort();
+    own result = xs.sort();
     assert.is_true(result == xs);
-    let labels = xs.map((x: SortableItem) -> string { x.label });
-    let expected = ["a", "b", "c"];
+    own labels = xs.map((x: SortableItem) -> string { x.label });
+    own expected = ["a", "b", "c"];
     assert.equal(labels, expected)
 }
 
 test "sort_user_class_is_stable" {
-    let xs = [
+    own xs = [
         SortableItem { rank: 2, label: "a" },
         SortableItem { rank: 1, label: "b" },
         SortableItem { rank: 2, label: "c" },
         SortableItem { rank: 1, label: "d" }
     ];
     xs.sort();
-    let labels = xs.map((x: SortableItem) -> string { x.label });
-    let expected = ["b", "d", "a", "c"];
+    own labels = xs.map((x: SortableItem) -> string { x.label });
+    own expected = ["b", "d", "a", "c"];
     assert.equal(labels, expected)
 }
 
@@ -244,8 +244,8 @@ class Flaky {
 }
 
 function flaky_cmp(a: Flaky, b: Flaky) -> baml.ops.Ordering throws SortCompareError {
-    if let x: int = a.value {
-        if let y: int = b.value {
+    if own x: int = a.value {
+        if own y: int = b.value {
             return x.cmp(y)
         }
     }
@@ -257,12 +257,12 @@ function sort_flaky(xs: Flaky[]) -> Flaky[] throws SortCompareError {
 }
 
 test "sort_by_throwing_comparator_rolls_back" {
-    let xs = [
+    own xs = [
         Flaky { value: 3 },
         Flaky { value: null },
         Flaky { value: 1 }
     ];
-    let msg = {
+    own msg = {
         sort_flaky(xs);
         "no throw"
     } catch (e) {
@@ -270,21 +270,21 @@ test "sort_by_throwing_comparator_rolls_back" {
     };
     assert.is_true(msg.includes("cannot compare null"));
     // rollback: original order intact
-    let vals = xs.map((x: Flaky) -> int {
-        if let v: int = x.value { v } else { -1 }
+    own vals = xs.map((x: Flaky) -> int {
+        if own v: int = x.value { v } else { -1 }
     });
-    let expected = [3, -1, 1];
+    own expected = [3, -1, 1];
     assert.equal(vals, expected)
 }
 
 test "sort_by_throwing_comparator_happy_path" {
-    let xs = [
+    own xs = [
         Flaky { value: 3 },
         Flaky { value: 1 },
         Flaky { value: 2 }
     ];
     // No-throw contract: all values present, so the comparator never fails.
-    // Asserted inline — a catch result stored in a test-block `let` stays
+    // Asserted inline — a catch result stored in a test-block `own` stays
     // boxed (same VM quirk as above) and `== false` would reject the box.
     assert.is_true(({
         sort_flaky(xs);
@@ -292,10 +292,10 @@ test "sort_by_throwing_comparator_happy_path" {
     } catch (e) {
         SortCompareError => true
     }) == false);
-    let vals = xs.map((x: Flaky) -> int {
-        if let v: int = x.value { v } else { -1 }
+    own vals = xs.map((x: Flaky) -> int {
+        if own v: int = x.value { v } else { -1 }
     });
-    let expected = [1, 2, 3];
+    own expected = [1, 2, 3];
     assert.equal(vals, expected)
 }
 
@@ -309,13 +309,13 @@ function sort_generic<U extends baml.ops.Compare>(xs: U[]) -> U[] throws never {
 }
 
 function run_sort_generic_ints() -> int[] throws never {
-    let xs = [3, 1, 2];
+    own xs = [3, 1, 2];
     sort_generic(xs)
 }
 
 test "sort_generic_propagation" {
-    let result = run_sort_generic_ints();
-    let expected = [1, 2, 3];
+    own result = run_sort_generic_ints();
+    own expected = [1, 2, 3];
     assert.equal(result, expected)
 }
 
@@ -340,13 +340,13 @@ implements baml.ops.Compare for OutOfBodyScore {
 }
 
 test "sort_user_class_out_of_body_impl" {
-    let xs = [
+    own xs = [
         OutOfBodyScore { points: 3 },
         OutOfBodyScore { points: 1 },
         OutOfBodyScore { points: 2 }
     ];
     xs.sort();
-    let pts = xs.map((x: OutOfBodyScore) -> int { x.points });
-    let expected = [1, 2, 3];
+    own pts = xs.map((x: OutOfBodyScore) -> int { x.points });
+    own expected = [1, 2, 3];
     assert.equal(pts, expected)
 }

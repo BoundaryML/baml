@@ -1,8 +1,8 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"class C {\\n  x: int @a(\\\"x\\\") @b,\\n  y: int @c\\n  z: int\\n}\\nenum E {\\n  A @d\\n  B\\n}\\ntype T = int @e\\ninterface I {\\n  function f(self) -> int @g\\n  y: int\\n}\\nlet g = 1 @f\\nclass D {}\\n\")"
+expression: "tree(\"class C {\\n  x: int @a(\\\"x\\\") @b,\\n  y: int @c\\n  z: int\\n}\\nenum E {\\n  A @d\\n  B\\n}\\ntype T = int @e\\ninterface I {\\n  function f(self) -> int @g\\n  y: int\\n}\\nglobal g = 1 @f\\nclass D {}\\n\")"
 ---
-SourceFile@0..169
+SourceFile@0..172
   items: ClassDef@0..53
     kw: Class "class" @0..5
     name: Name@6..7
@@ -79,25 +79,25 @@ SourceFile@0..169
         head: Name@140..143
           token: Word "int" @140..143
     r: RBrace "}" @144..145
-  items: LetItem@146..158
-    stmt: LetStmt@146..155
-      introducer: Let "let" @146..149
-      pattern: BindingPattern@150..151
-        name: Name@150..151
-          token: Word "g" @150..151
-      eq: Equals "=" @152..153
-      init: LiteralExpr@154..155
-        token: Integer "1" @154..155
-  items: ClassDef@159..169
-    kw: Class "class" @159..164
-    name: Name@165..166
-      token: Word "D" @165..166
-    l: LBrace "{" @167..168
-    r: RBrace "}" @168..169
+  items: GlobalItem@146..161
+    stmt: BindingStmt@146..158
+      introducer: Global "global" @146..152
+      pattern: BindingPattern@153..154
+        name: Name@153..154
+          token: Word "g" @153..154
+      eq: Equals "=" @155..156
+      init: LiteralExpr@157..158
+        token: Integer "1" @157..158
+  items: ClassDef@162..172
+    kw: Class "class" @162..167
+    name: Name@168..169
+      token: Word "D" @168..169
+    l: LBrace "{" @170..171
+    r: RBrace "}" @171..172
 ---
 InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 19..29 }
 InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 40..42 }
 InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 67..69 }
 InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 89..91 }
 InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 132..134 }
-InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 156..158 }
+InvalidSyntax { message: "attributes are written before the declaration they annotate: move this one in front of it, or, if it belongs to the next declaration, start a new line", range: 159..161 }

@@ -14,22 +14,22 @@ class JdcPoint {
 }
 
 test "warm_decodes_keep_each_naming_apart" {
-    let aliased = baml.json.Naming.Aliased;
-    let total = 0;
-    for (let i = 0; i < 50; i += 1) {
+    own aliased = baml.json.Naming.Aliased;
+    own total = 0;
+    for (own i = 0; i < 50; i += 1) {
         total += baml.json.decode<JdcPoint>("{\"x\": 1, \"y\": 2}").x;
         total += baml.json.decode<JdcPoint>("{\"ex\": 10, \"y\": 2}", naming = aliased).x;
         total += baml.json.to<JdcPoint>({ "x": 100, "y": 2 }).x;
     }
     assert.equal(total, 50 * 111);
     // The aliased key is unknown under declared names, and the reverse.
-    let declared_misses = baml.json.decode<JdcPoint>("{\"ex\": 1, \"y\": 2}") catch (e) {
+    own declared_misses = baml.json.decode<JdcPoint>("{\"ex\": 1, \"y\": 2}") catch (e) {
         baml.json.DecodeError => {
             e.message
         }
     };
     assert.equal(declared_misses, "missing required field `x`");
-    let aliased_misses = baml.json.decode<JdcPoint>("{\"x\": 1, \"y\": 2}", naming = aliased) catch (e) {
+    own aliased_misses = baml.json.decode<JdcPoint>("{\"x\": 1, \"y\": 2}", naming = aliased) catch (e) {
         baml.json.DecodeError => {
             e.message
         }
@@ -42,12 +42,12 @@ test "warm_decodes_keep_each_naming_apart" {
 // Decode `n` badges as a freshly minted class; each round trips to the same
 // text, and the ranks sum to 0 + 1 + ... + (n - 1).
 function jdc_decode_minted(label: string, n: int) -> int {
-    let minted = reflect.Class.new("Badge", { "label": string.type(), "rank": int.type() });
-    let type Badge = minted;
-    let total = 0;
-    for (let i = 0; i < n; i += 1) {
-        let text = "{\"label\":\"" + label + "\",\"rank\":" + i.to_string() + "}";
-        let badge: Badge = baml.json.decode<Badge>(text);
+    own minted = reflect.Class.new("Badge", { "label": string.type(), "rank": int.type() });
+    type Badge = minted;
+    own total = 0;
+    for (own i = 0; i < n; i += 1) {
+        own text = "{\"label\":\"" + label + "\",\"rank\":" + i.to_string() + "}";
+        own badge: Badge = baml.json.decode<Badge>(text);
         if (baml.json.stringify(badge) != text) {
             throw "decoded " + baml.json.stringify(badge) + " from " + text;
         }
@@ -57,9 +57,9 @@ function jdc_decode_minted(label: string, n: int) -> int {
 }
 
 function jdc_churn_and_collect() -> null {
-    for (let round = 0; round < 3; round += 1) {
-        let garbage: string[][] = [];
-        for (let i = 0; i < 2000; i += 1) {
+    for (own round = 0; round < 3; round += 1) {
+        own garbage: string[][] = [];
+        for (own i = 0; i < 2000; i += 1) {
             garbage.push(["x", "y", "z"]);
         }
         baml.sys.collect_garbage();
@@ -73,9 +73,9 @@ test "warm_decodes_of_runtime_classes_survive_collection" {
     // A class minted after the collection, with the same name, decodes by its
     // own fields.
     assert.equal(jdc_decode_minted("tin", 20), 190);
-    let other = reflect.Class.new("Badge", { "label": int.type() });
-    let type Other = other;
-    let refused = baml.json.decode<Other>("{\"label\": \"tin\"}") catch (e) {
+    own other = reflect.Class.new("Badge", { "label": int.type() });
+    type Other = other;
+    own refused = baml.json.decode<Other>("{\"label\": \"tin\"}") catch (e) {
         baml.json.DecodeError => {
             e.path + ": " + e.message
         }
@@ -87,16 +87,16 @@ test "warm_decodes_of_runtime_classes_survive_collection" {
 // class stays in use (the collection moves it), then decoded again: the warm
 // answers were dropped and are worked out anew at its new address.
 function jdc_decode_across_collection(label: string) -> string {
-    let kept = reflect.Class.new("Badge", { "label": string.type(), "rank": int.type() });
-    let type Kept = kept;
-    let before: Kept[] = [];
-    for (let i = 0; i < 10; i += 1) {
+    own kept = reflect.Class.new("Badge", { "label": string.type(), "rank": int.type() });
+    type Kept = kept;
+    own before: Kept[] = [];
+    for (own i = 0; i < 10; i += 1) {
         before.push(
             baml.json.decode<Kept>("{\"label\":\"" + label + "\",\"rank\":" + i.to_string() + "}"),
         );
     }
     jdc_churn_and_collect();
-    let after: Kept = baml.json.decode<Kept>("{\"rank\":10,\"label\":\"" + label + "\"}");
+    own after: Kept = baml.json.decode<Kept>("{\"rank\":10,\"label\":\"" + label + "\"}");
     baml.json.stringify(before[9]) + " " + baml.json.stringify(after)
 }
 
@@ -114,7 +114,7 @@ class JdcCelsius {
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
             // A decode of its own while the outer decode waits for this one.
-            let reading = baml.json.to<JdcReading>(j);
+            own reading = baml.json.to<JdcReading>(j);
             JdcCelsius { degrees: reading.value * 2.0 }
         }
     }
@@ -130,12 +130,12 @@ class JdcStation {
 }
 
 test "decodes_nested_in_a_from_json_share_warm_answers" {
-    let total = 0.0;
-    for (let i = 0; i < 30; i += 1) {
-        let station = baml.json.decode<JdcStation>(
+    own total = 0.0;
+    for (own i = 0; i < 30; i += 1) {
+        own station = baml.json.decode<JdcStation>(
             "{\"name\": \"north\", \"temps\": [{\"value\": 1.5}, {\"value\": 2.0}]}",
         );
-        for (let t in station.temps) {
+        for (own t in station.temps) {
             total += t.degrees;
         }
     }
@@ -153,7 +153,7 @@ class JdcRight {
 }
 
 function jdc_union_message(text: string) -> string {
-    let decoded = baml.json.decode<JdcLeft | JdcRight | uint8array>(text) catch (e) {
+    own decoded = baml.json.decode<JdcLeft | JdcRight | uint8array>(text) catch (e) {
         baml.json.DecodeError => {
             return e.message;
         }
@@ -162,8 +162,8 @@ function jdc_union_message(text: string) -> string {
 }
 
 test "a_warm_failing_union_reports_the_same_message" {
-    let first = jdc_union_message("{\"left\": \"x\"}");
-    for (let i = 0; i < 20; i += 1) {
+    own first = jdc_union_message("{\"left\": \"x\"}");
+    for (own i = 0; i < 20; i += 1) {
         assert.equal(jdc_union_message("{\"left\": \"x\"}"), first)
     }
     assert.is_true(first.includes("`uint8array` is not possible here"));

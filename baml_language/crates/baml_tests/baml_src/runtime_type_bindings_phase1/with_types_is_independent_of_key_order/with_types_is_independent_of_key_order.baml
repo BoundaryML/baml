@@ -5,8 +5,8 @@
 // first. A name given to two DIFFERENT declarations is refused either way.
 
 function person_and_address() -> reflect.Class[] {
-    let address = reflect.Class.new("Address", { "city": string.type() });
-    let person = reflect.Class.new("Person", { "home": address });
+    own address = reflect.Class.new("Address", { "city": string.type() });
+    own person = reflect.Class.new("Person", { "home": address });
     [person, address]
 }
 
@@ -30,26 +30,26 @@ function consumer_of(view: reflect.Package) -> reflect.Package {
 }
 
 test "a key may name a declaration an earlier key reached" {
-    let types = person_and_address();
-    let view = empty_base().with_types({ "Person": types[0], "Address": types[1] });
+    own types = person_and_address();
+    own view = empty_base().with_types({ "Person": types[0], "Address": types[1] });
     assert.equal(view.classes().keys().collect().join("|"), "root.Person|root.Address");
-    let same = consumer_of(view).get_function<() -> bool>("root.same");
+    own same = consumer_of(view).get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
 
 test "a key may name a declaration a later key reaches" {
-    let types = person_and_address();
-    let view = empty_base().with_types({ "Address": types[1], "Person": types[0] });
+    own types = person_and_address();
+    own view = empty_base().with_types({ "Address": types[1], "Person": types[0] });
     assert.equal(view.classes().keys().collect().join("|"), "root.Address|root.Person");
-    let same = consumer_of(view).get_function<() -> bool>("root.same");
+    own same = consumer_of(view).get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
 
 test "the reaching key alone exports both" {
-    let types = person_and_address();
-    let view = empty_base().with_types({ "Person": types[0] });
+    own types = person_and_address();
+    own view = empty_base().with_types({ "Person": types[0] });
     assert.equal(view.classes().keys().collect().join("|"), "root.Person|root.Address");
-    let same = consumer_of(view).get_function<() -> bool>("root.same");
+    own same = consumer_of(view).get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
 
@@ -58,7 +58,7 @@ function refused_on(
     base: reflect.Package,
     types: map<string, reflect.Type | reflect.TypeView>,
 ) -> string {
-    let view = base.with_types(types) catch (e) {
+    own view = base.with_types(types) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + " " + e.diagnostics[0].message
     };
     if (view is string) {
@@ -71,8 +71,8 @@ function refused_on(
 // Another class that calls itself `Address`: the name `Address` cannot be
 // both the one `Person` reaches and this one.
 test "a name given to two declarations is refused in either order" {
-    let types = person_and_address();
-    let other = reflect.Class.new("Address", { "street": string.type() });
+    own types = person_and_address();
+    own other = reflect.Class.new("Address", { "street": string.type() });
     assert.equal(
         refused_on(empty_base(), { "Person": types[0], "Address": other }),
         "E0011 duplicate exported type name `Address`",
@@ -87,8 +87,8 @@ test "a name given to two declarations is refused in either order" {
 // a name the base already exports, even as the same declaration, in either
 // order.
 test "a key is refused for a name the base exports in either order" {
-    let types = person_and_address();
-    let base = empty_base().with_types({ "Address": types[1] });
+    own types = person_and_address();
+    own base = empty_base().with_types({ "Address": types[1] });
     assert.equal(
         refused_on(base, { "Person": types[0], "Address": types[1] }),
         "E0011 duplicate exported type name `Address`",
@@ -99,6 +99,6 @@ test "a key is refused for a name the base exports in either order" {
     );
     // Reaching it is no restatement: `Person` alone mounts over the base,
     // and adds only itself.
-    let view = base.with_types({ "Person": types[0] });
+    own view = base.with_types({ "Person": types[0] });
     assert.equal(view.classes().keys().collect().join("|"), "root.Person|root.Address")
 }

@@ -76,7 +76,7 @@ function pb_earlier<I extends PbEarlier<PbBag, PbAddOne>>(i: I) -> int throws ne
 }
 
 test "an interface parameter bound projects through its sibling parameters" {
-    let i = PbImpl {};
+    own i = PbImpl {};
     assert.equal(pb_earlier(i), 5);
     assert.equal(i.later(PbBag { n: 6 }, PbAddOne {}), 7);
     assert.equal(i.through_self(PbAddOne {}), 11);

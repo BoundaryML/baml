@@ -76,9 +76,9 @@ impl InferenceContext<'_> {
     }
 
     /// Lower a body type reference at `position`, through the lexical
-    /// `let type T = …` overlay so that a scoped name resolves to its rigid
+    /// `type T = …` overlay so that a scoped name resolves to its rigid
     /// parameter. `holes` says whether the position has something to infer a
-    /// `_` from (a `let` annotation does, a `let type T extends I = …` bound
+    /// `_` from (an `own` annotation does, a `type T extends I = …` bound
     /// does not).
     pub(super) fn lower_body_type_ref_at(
         &self,
@@ -104,7 +104,7 @@ impl InferenceContext<'_> {
             .lower_type_path_with_overlay(head, segments, &self.scoped_type_params())
     }
 
-    /// One body-position annotation (a `let` ascription, a lambda signature
+    /// One body-position annotation (an `own` ascription, a lambda signature
     /// slot, a pattern), lowered and hole-instantiated. Turbofish goes through
     /// `instantiation_args` instead.
     pub(super) fn lower_body_annotation(&mut self, type_ref: BodyTypeRefId) -> Ty {

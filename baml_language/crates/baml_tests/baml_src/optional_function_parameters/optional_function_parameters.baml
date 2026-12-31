@@ -15,7 +15,7 @@ function score(
   filter: string? = null,
   chunk_size: int = query.length(),
 ) -> int {
-  let filter_bonus = if (filter == null) { 0 } else { 100 }
+  own filter_bonus = if (filter == null) { 0 } else { 100 }
   max_results + chunk_size + filter_bonus
 }
 
@@ -53,7 +53,7 @@ function combine(x: int, a: int = 10, b: int = 100) -> int {
 }
 
 function ofp_optional_dropping_adapter_uses_defaults_for_hidden_params() -> int {
-  let f: (x: int, b?: int) -> int throws never = combine
+  own f: (x: int, b?: int) -> int throws never = combine
   f(1, b = 5)
 }
 

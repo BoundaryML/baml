@@ -12,9 +12,9 @@
 // ── 1. The value type discriminates ───────────────────────────────────────────
 
 function int_future_is_int_future_fn() -> bool throws never {
-    let f = spawn { 1 };
-    let observed = f is baml.future.Future<int, never>;
-    let _ = await f;
+    own f = spawn { 1 };
+    own observed = f is baml.future.Future<int, never>;
+    own _ = await f;
     observed
 }
 
@@ -23,9 +23,9 @@ test "int_future_is_int_future" {
 }
 
 function int_future_is_string_future_fn() -> bool throws never {
-    let f = spawn { 1 };
-    let observed = f is baml.future.Future<string, never>;
-    let _ = await f;
+    own f = spawn { 1 };
+    own observed = f is baml.future.Future<string, never>;
+    own _ = await f;
     observed
 }
 
@@ -42,9 +42,9 @@ function fail_io() -> int throws baml.errors.Io {
 // Same value type as `spawn { 1 }`, different error type: the future must not
 // pass a `Future<int, never>` test.
 function throwing_future_is_non_throwing_future_fn() -> bool throws never {
-    let f = spawn { fail_io() };
-    let observed = f is baml.future.Future<int, never>;
-    let _ = (await f) catch (e) { baml.errors.Io => 0 };
+    own f = spawn { fail_io() };
+    own observed = f is baml.future.Future<int, never>;
+    own _ = (await f) catch (e) { baml.errors.Io => 0 };
     observed
 }
 
@@ -58,10 +58,10 @@ test "throwing_future_is_not_non_throwing_future" {
 // capture cell rather than a literal in the body. The future's type is still the
 // body's type, not the cell's.
 function captured_local_future_is_int_future_fn() -> bool throws never {
-    let v: int = 1;
-    let f = spawn { v };
-    let observed = f is baml.future.Future<int, never>;
-    let _ = await f;
+    own v: int = 1;
+    own f = spawn { v };
+    own observed = f is baml.future.Future<int, never>;
+    own _ = await f;
     observed
 }
 
@@ -76,15 +76,15 @@ test "captured_local_future_is_int_future" {
 // of this function. The spawn lowers `T` to a frame reference that the
 // runtime resolves against the caller-supplied type args.
 function spawn_is_int_future<T>(v: T) -> bool throws never {
-    let f = spawn { v };
-    let observed = f is baml.future.Future<int, never>;
-    let _ = await f;
+    own f = spawn { v };
+    own observed = f is baml.future.Future<int, never>;
+    own _ = await f;
     observed
 }
 
 // Explicit type args at the call site.
 function generic_spawn_at_int_fn() -> bool throws never {
-    let v: int = 1;
+    own v: int = 1;
     spawn_is_int_future<int>(v)
 }
 
@@ -93,7 +93,7 @@ test "generic_spawn_at_int_is_int_future" {
 }
 
 function generic_spawn_at_string_fn() -> bool throws never {
-    let v: string = "a";
+    own v: string = "a";
     spawn_is_int_future<string>(v)
 }
 
@@ -105,7 +105,7 @@ test "generic_spawn_at_string_is_not_int_future" {
 // the case that used to report `unknown`, so it is worth pinning separately from
 // the explicit form above.
 function inferred_generic_spawn_at_int_fn() -> bool throws never {
-    let v: int = 1;
+    own v: int = 1;
     spawn_is_int_future(v)
 }
 
@@ -114,7 +114,7 @@ test "inferred_generic_spawn_at_int_is_int_future" {
 }
 
 function inferred_generic_spawn_at_string_fn() -> bool throws never {
-    let v: string = "a";
+    own v: string = "a";
     spawn_is_int_future(v)
 }
 
@@ -132,15 +132,15 @@ function classify_future(
     f: baml.future.Future<int, never> | baml.future.Future<string, never>,
 ) -> string throws never {
     match (f) {
-        let a: baml.future.Future<int, never> => "int",
-        let b: baml.future.Future<string, never> => "string",
+        own a: baml.future.Future<int, never> => "int",
+        own b: baml.future.Future<string, never> => "string",
     }
 }
 
 function classify_int_future_fn() -> string throws never {
-    let f = spawn { 1 };
-    let observed = classify_future(f);
-    let _ = await f;
+    own f = spawn { 1 };
+    own observed = classify_future(f);
+    own _ = await f;
     observed
 }
 
@@ -149,9 +149,9 @@ test "match_picks_int_future_arm" {
 }
 
 function classify_string_future_fn() -> string throws never {
-    let f = spawn { "a" };
-    let observed = classify_future(f);
-    let _ = await f;
+    own f = spawn { "a" };
+    own observed = classify_future(f);
+    own _ = await f;
     observed
 }
 
@@ -165,7 +165,7 @@ test "match_picks_string_future_arm" {
 // rather than the sequential chain. Every `Future<T, E>` carries the single
 // FUTURE tag, so without a tag-sufficiency guard the two future arms dedup onto
 // one slot and the first swallows the second — a `Future<string, never>` value
-// would answer "int-future". Both conditions are load-bearing: `let a: T` arms
+// would answer "int-future". Both conditions are load-bearing: `own a: T` arms
 // encode as a chain, and fewer than four tags skips the table.
 function classify_tagged(
     v: baml.future.Future<int, never> | baml.future.Future<string, never> | int | string | bool,
@@ -180,9 +180,9 @@ function classify_tagged(
 }
 
 function tagged_string_future_fn() -> string throws never {
-    let f = spawn { "a" };
-    let observed = classify_tagged(f);
-    let _ = await f;
+    own f = spawn { "a" };
+    own observed = classify_tagged(f);
+    own _ = await f;
     observed
 }
 
@@ -191,9 +191,9 @@ test "jump_table_picks_string_future_arm" {
 }
 
 function tagged_int_future_fn() -> string throws never {
-    let f = spawn { 1 };
-    let observed = classify_tagged(f);
-    let _ = await f;
+    own f = spawn { 1 };
+    own observed = classify_tagged(f);
+    own _ = await f;
     observed
 }
 
@@ -207,9 +207,9 @@ test "jump_table_picks_int_future_arm" {
 // (`baml.future.all(futures)`), so the element type has to keep
 // discriminating once it is a future.
 function future_array_matches_fn() -> bool throws never {
-    let fs: baml.future.Future<int, never>[] = [spawn { 1 }];
-    let observed = fs is baml.future.Future<int, never>[];
-    let _ = await fs[0];
+    own fs: baml.future.Future<int, never>[] = [spawn { 1 }];
+    own observed = fs is baml.future.Future<int, never>[];
+    own _ = await fs[0];
     observed
 }
 
@@ -218,9 +218,9 @@ test "future_array_matches_element_type" {
 }
 
 function wrong_future_array_fn() -> bool throws never {
-    let fs: baml.future.Future<string, never>[] = [spawn { "a" }];
-    let observed = fs is baml.future.Future<int, never>[];
-    let _ = await fs[0];
+    own fs: baml.future.Future<string, never>[] = [spawn { "a" }];
+    own observed = fs is baml.future.Future<int, never>[];
+    own _ = await fs[0];
     observed
 }
 

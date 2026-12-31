@@ -2,17 +2,17 @@
 // first time, zero once the token is already cancelled.
 
 function ctc_cancel_twice() -> int[] {
-    let tok = baml.spawn.CancelToken.new();
-    let first = tok.cancel();
-    let second = tok.cancel();
+    own tok = baml.spawn.CancelToken.new();
+    own first = tok.cancel();
+    own second = tok.cancel();
     [first, second]
 }
 
 function ctc_composite_state() -> bool[] {
-    let t1 = baml.spawn.CancelToken.new();
-    let t2 = baml.spawn.CancelToken.new();
-    let either = baml.spawn.CancelToken.any([t1, t2]);
-    let _ = t2.cancel();
+    own t1 = baml.spawn.CancelToken.new();
+    own t2 = baml.spawn.CancelToken.new();
+    own either = baml.spawn.CancelToken.any([t1, t2]);
+    own _ = t2.cancel();
     [either.is_cancelled(), !t1.is_cancelled()]
 }
 

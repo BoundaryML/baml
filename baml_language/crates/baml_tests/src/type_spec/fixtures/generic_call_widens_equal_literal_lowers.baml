@@ -8,7 +8,7 @@ function pair<T>(a: T, b: T) -> T[] {
 }
 
 function f() -> int[] {
-    let p = pair(1, 2);
+    own p = pair(1, 2);
      // ^ int[]
     p
 }

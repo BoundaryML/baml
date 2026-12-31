@@ -1,0 +1,201 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== main.baml ===
+SourceFile@261..787
+  items: GlobalItem@261..279
+    stmt: BindingStmt@261..279
+      introducer: Own "own" @261..264
+      pattern: BindingPattern@265..273
+        name: Name@265..273
+          token: Word "WITH_OWN" @265..273
+      eq: Equals "=" @274..275
+      init: LiteralExpr@276..278
+        token: Integer "13" @276..278
+      semi: Semicolon ";" @278..279
+  items: GlobalItem@280..298
+    stmt: BindingStmt@280..298
+      introducer: Let "let" @280..283
+      pattern: BindingPattern@284..292
+        name: Name@284..292
+          token: Word "WITH_LET" @284..292
+      eq: Equals "=" @293..294
+      init: LiteralExpr@295..297
+        token: Integer "14" @295..297
+      semi: Semicolon ";" @297..298
+  items: FunctionDef@300..356
+    kw: Function "function" @300..308
+    name: Name@309..319
+      token: Word "reads_both" @309..319
+    params: ParamList@319..321
+      l: LParen "(" @319..320
+      r: RParen ")" @320..321
+    ret: ReturnType@322..328
+      arrow: Arrow "->" @322..324
+      ty: PathType@325..328
+        head: Name@325..328
+          token: Word "int" @325..328
+    body: Block@329..356
+      l: LBrace "{" @329..330
+      tail: BinaryExpr@335..354
+        lhs: PathExpr@335..343
+          head: Name@335..343
+            token: Word "WITH_OWN" @335..343
+        op: Plus "+" @344..345
+        rhs: PathExpr@346..354
+          head: Name@346..354
+            token: Word "WITH_LET" @346..354
+      r: RBrace "}" @355..356
+  items: FunctionDef@566..787
+    kw: Function "function" @566..574
+    name: Name@575..584
+      token: Word "in_a_body" @575..584
+    params: ParamList@584..602
+      l: LParen "(" @584..585
+      params: Param@585..601
+        name: Name@585..589
+          token: Word "pair" @585..589
+        ascription: TypeAscription@589..601
+          colon: Colon ":" @589..590
+          ty: TupleType@591..601
+            l: LParen "(" @591..592
+            elements: PathType@592..595
+              head: Name@592..595
+                token: Word "int" @592..595
+            elements: Comma "," @595..596
+            elements: PathType@597..600
+              head: Name@597..600
+                token: Word "int" @597..600
+            r: RParen ")" @600..601
+      r: RParen ")" @601..602
+    ret: ReturnType@603..609
+      arrow: Arrow "->" @603..605
+      ty: PathType@606..609
+        head: Name@606..609
+          token: Word "int" @606..609
+    body: Block@610..787
+      l: LBrace "{" @610..611
+      stmts: BindingStmt@616..626
+        introducer: Let "let" @616..619
+        pattern: BindingPattern@620..621
+          name: Name@620..621
+            token: Word "a" @620..621
+        eq: Equals "=" @622..623
+        init: LiteralExpr@624..625
+          token: Integer "1" @624..625
+        semi: Semicolon ";" @625..626
+      stmts: BindingStmt@631..644
+        introducer: Global "global" @631..637
+        pattern: BindingPattern@638..639
+          name: Name@638..639
+            token: Word "b" @638..639
+        eq: Equals "=" @640..641
+        init: LiteralExpr@642..643
+          token: Integer "2" @642..643
+        semi: Semicolon ";" @643..644
+      stmts: BindingStmt@649..667
+        introducer: Let "let" @649..652
+        pattern: TuplePattern@653..659
+          l: LParen "(" @653..654
+          elements: BindingPattern@654..655
+            name: Name@654..655
+              token: Word "c" @654..655
+          elements: Comma "," @655..656
+          elements: BindingPattern@657..658
+            name: Name@657..658
+              token: Word "d" @657..658
+          r: RParen ")" @658..659
+        eq: Equals "=" @660..661
+        init: PathExpr@662..666
+          head: Name@662..666
+            token: Word "pair" @662..666
+        semi: Semicolon ";" @666..667
+      stmts: ForStmt@672..726
+        kw: For "for" @672..675
+        header: CForHeader@676..702
+          l: LParen "(" @676..677
+          init: BindingStmt@677..686
+            introducer: Let "let" @677..680
+            pattern: BindingPattern@681..682
+              name: Name@681..682
+                token: Word "i" @681..682
+            eq: Equals "=" @683..684
+            init: LiteralExpr@685..686
+              token: Integer "0" @685..686
+          semi1: Semicolon ";" @686..687
+          cond: BinaryExpr@688..693
+            lhs: PathExpr@688..689
+              head: Name@688..689
+                token: Word "i" @688..689
+            op: Less "<" @690..691
+            rhs: LiteralExpr@692..693
+              token: Integer "3" @692..693
+          semi2: Semicolon ";" @693..694
+          step: AssignStmt@695..701
+            target: PathExpr@695..696
+              head: Name@695..696
+                token: Word "i" @695..696
+            op: PlusEquals "+=" @697..699
+            value: LiteralExpr@700..701
+              token: Integer "1" @700..701
+          r: RParen ")" @701..702
+        body: Block@703..726
+          l: LBrace "{" @703..704
+          stmts: AssignStmt@713..720
+            target: PathExpr@713..714
+              head: Name@713..714
+                token: Word "a" @713..714
+            op: PlusEquals "+=" @715..717
+            value: PathExpr@718..719
+              head: Name@718..719
+                token: Word "i" @718..719
+            semi: Semicolon ";" @719..720
+          r: RBrace "}" @725..726
+      tail: MatchExpr@731..785
+        kw: Match "match" @731..736
+        scrutinee: MatchParen@737..740
+          l: LParen "(" @737..738
+          expr: PathExpr@738..739
+            head: Name@738..739
+              token: Word "a" @738..739
+          r: RParen ")" @739..740
+        l: LBrace "{" @741..742
+        arms: MatchArm@751..779
+          pattern: BindingPattern@751..761
+            introducer: Let "let" @751..754
+            name: Name@755..756
+              token: Word "e" @755..756
+            colon: Colon ":" @756..757
+            pattern: TypePattern@758..761
+              ty: PathType@758..761
+                head: Name@758..761
+                  token: Word "int" @758..761
+          arrow: FatArrow "=>" @762..764
+          body: BinaryExpr@765..778
+            lhs: BinaryExpr@765..774
+              lhs: BinaryExpr@765..770
+                lhs: PathExpr@765..766
+                  head: Name@765..766
+                    token: Word "b" @765..766
+                op: Plus "+" @767..768
+                rhs: PathExpr@769..770
+                  head: Name@769..770
+                    token: Word "c" @769..770
+              op: Plus "+" @771..772
+              rhs: PathExpr@773..774
+                head: Name@773..774
+                  token: Word "d" @773..774
+            op: Plus "+" @775..776
+            rhs: PathExpr@777..778
+              head: Name@777..778
+                token: Word "e" @777..778
+          comma: Comma "," @778..779
+        r: RBrace "}" @784..785
+      r: RBrace "}" @786..787
+error @261..264: a variable outside a function starts with `global`: `global NAME = value;`
+error @280..283: a variable outside a function starts with `global`: `global NAME = value;`
+error @616..619: write `own` instead of `let`
+error @631..637: `global` is only allowed outside a function; write `own` here
+error @649..652: write `own` instead of `let`
+error @677..680: write `own` instead of `let`
+error @751..754: write `own` instead of `let`

@@ -1,4 +1,4 @@
-const initial_metadata_len = trace.current_context().metadata.length();
+global initial_metadata_len = trace.current_context().metadata.length();
 
 class Counts {
     hooks: int,
@@ -45,7 +45,7 @@ function defaulted(counts: Counts, value: int = resolved_default(counts)) -> int
 }
 
 test "declared hooks bind defaults once and isolate context" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
     (
         () -> {
             assert.equal(
@@ -106,7 +106,7 @@ function cycle_helper(counts: Counts) -> void {
 }
 
 test "hook suppression is transitive but ordinary target recursion selects again" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
     assert.equal(recursive(counts, 3), 3);
     assert.equal(counts.hooks, 4);
     assert.equal(counts.bodies, 8);
@@ -136,7 +136,7 @@ function after_exit(counts: Counts) -> int {
 }
 
 test "panic and exit hooks fall back and restore selection" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
     assert.equal(after_panic(counts), 11);
     assert.equal(after_exit(counts), 12);
     assert.equal(after_panic(counts), 11);
@@ -186,14 +186,14 @@ function generic_target<T>(counts: Counts, value: T) -> T {
 
 test "zero all default generic and indirect hooks execute" {
     assert.equal(zero_target(), 1);
-    let indirect = zero_target;
+    own indirect = zero_target;
     assert.equal(indirect(), 1);
     assert.equal(all_default_target(), 2);
     assert.equal(optional_target(), 3);
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
     assert.equal(generic_target(counts, "text"), "text");
     assert.equal(generic_target(counts, 42), 42);
-    let typed = generic_target<string>;
+    own typed = generic_target<string>;
     assert.equal(typed(counts, "indirect"), "indirect");
     assert.equal(counts.hooks, 3);
     assert.equal(counts.bodies, 3);
@@ -239,10 +239,10 @@ function through_generic<T extends Worker>(worker: T) -> int {
 }
 
 test "receiver interface virtual and native callback calls execute one hook" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
-    let desk = Desk { counts };
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own desk = Desk { counts };
     assert.equal(desk.direct(1), 1);
-    let bound = desk.direct;
+    own bound = desk.direct;
     assert.equal(bound(2), 2);
     assert.equal(through_interface(desk), 3);
     assert.equal(through_generic(desk), 4);
@@ -267,11 +267,11 @@ function delayed_child(state: SpawnState) -> void {
 
 function async_hook(state: SpawnState, settings: trace.Settings) -> trace.Options? throws never {
     state.counts.hooks += 1;
-    let awaited = spawn {
+    own awaited = spawn {
         cycle_helper(state.counts);
     };
     await awaited;
-    let detached = spawn {
+    own detached = spawn {
         delayed_child(state);
     };
     null
@@ -288,10 +288,10 @@ function async_target(state: SpawnState) -> int {
 }
 
 test "hook suppression survives await and children outliving the hook" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
-    let state = SpawnState { counts, release: false, done: false };
-    let unrelated_counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
-    let unrelated = spawn { recursive(unrelated_counts, 0) };
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own state = SpawnState { counts, release: false, done: false };
+    own unrelated_counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own unrelated = spawn { recursive(unrelated_counts, 0) };
     assert.equal(async_target(state), 19);
     assert.equal(await unrelated, 0);
     assert.equal(counts.hooks, 1);
@@ -321,25 +321,25 @@ function with_initial_metadata(
     initial: map<string, string | int | float | bool>,
     values: map<string, string | int | float | bool>,
 ) -> map<string, string | int | float | bool> {
-    let expected: map<string, string | int | float | bool> = {};
-    for (let key in initial.keys()) {
+    own expected: map<string, string | int | float | bool> = {};
+    for (own key in initial.keys()) {
         expected[key] = initial[key];
     }
-    for (let key in values.keys()) {
+    for (own key in values.keys()) {
         expected[key] = values[key];
     }
     expected
 }
 
 test "hook options preserve caller context and reservation context wins" {
-    let initial = trace.current_context().metadata;
+    own initial = trace.current_context().metadata;
     (
         () -> {
-            let caller = trace.span(inputs = true).context(
+            own caller = trace.span(inputs = true).context(
                 distinct_id = "caller",
                 metadata = { "winner": "caller", "caller": true },
             );
-            let ordinary = context_target("options", $trace = caller);
+            own ordinary = context_target("options", $trace = caller);
             assert.equal(ordinary.distinct_id, "hook");
             assert.equal(
                 ordinary.metadata,
@@ -353,7 +353,7 @@ test "hook options preserve caller context and reservation context wins" {
                     },
                 ),
             );
-            let unchanged = context_target("null", $trace = caller);
+            own unchanged = context_target("null", $trace = caller);
             assert.equal(unchanged.distinct_id, "caller");
             assert.equal(
                 unchanged.metadata,
@@ -367,7 +367,7 @@ test "hook options preserve caller context and reservation context wins" {
                     },
                 ),
             );
-            let reserved = context_target("options", $trace = caller.reserve());
+            own reserved = context_target("options", $trace = caller.reserve());
             assert.equal(reserved.distinct_id, "caller");
             assert.equal(
                 reserved.metadata,
@@ -406,8 +406,8 @@ function failing_target(counts: Counts, value: int = failing_default(counts)) ->
 }
 
 test "failed argument defaults do not execute a hook or target body" {
-    let counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
-    let result = failing_target(counts) catch (error) {
+    own counts = Counts { hooks: 0, bodies: 0, defaults: 0 };
+    own result = failing_target(counts) catch (error) {
         string => 99
     };
     assert.equal(result, 99);

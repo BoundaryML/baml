@@ -78,7 +78,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × type annotations needed
   │ full type: `!error[]`
     ╭─[throw_context.baml:28:27]
- 28 │     let f = () -> { throw []; };
+ 28 │     own f = () -> { throw []; };
     ·                           ──
     ╰────
 

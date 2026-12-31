@@ -3,12 +3,12 @@ class MyClass {
     b: string
 }
 
-let x = MyClass { a: 1, b: "2" };
+global x = MyClass { a: 1, b: "2" };
 
-let y = MyClass { a: 1, ...x };
+global y = MyClass { a: 1, ...x };
 
 
-let default_person = Person {
+global default_person = Person {
     name: "John Doe",
     age: 20,
     poem: "Never was there a man more plain."

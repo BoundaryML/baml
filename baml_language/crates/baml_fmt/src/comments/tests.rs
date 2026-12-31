@@ -61,10 +61,10 @@ fn print(root: Doc<'_>) -> String {
 #[test]
 fn own_line_comments_lead_the_following_child() {
     assert_eq!(
-        attachments("// top\nfunction f() -> int {\n    // before a\n    let a = 1;\n    a\n}\n"),
+        attachments("// top\nfunction f() -> int {\n    // before a\n    own a = 1;\n    a\n}\n"),
         [
             "// top -> Leading FunctionDef [OwnLine]",
-            "// before a -> Leading LetStmt [OwnLine]",
+            "// before a -> Leading BindingStmt [OwnLine]",
         ]
     );
 }
@@ -73,10 +73,10 @@ fn own_line_comments_lead_the_following_child() {
 fn end_of_line_comments_follow_the_separator_or_child_before_them() {
     assert_eq!(
         attachments(
-            "function f() -> int {\n    let a = 1; // same line\n    // own line\n    a\n}\n"
+            "function f() -> int {\n    own a = 1; // same line\n    // own line\n    a\n}\n"
         ),
         [
-            "// same line -> Dangling(after \";\") LetStmt [EndOfLine]",
+            "// same line -> Dangling(after \";\") BindingStmt [EndOfLine]",
             "// own line -> Leading PathExpr [OwnLine]",
         ]
     );
@@ -117,7 +117,7 @@ fn a_comment_never_crosses_a_token_of_the_enclosing_node() {
         ["// c -> Dangling(after \"return\") ReturnExpr [EndOfLine]"]
     );
     assert_eq!(
-        attachments("function f() -> int {\n    let x = /* v */ 2;\n    x\n}\n"),
+        attachments("function f() -> int {\n    own x = /* v */ 2;\n    x\n}\n"),
         ["/* v */ -> Leading LiteralExpr [SameLine]"]
     );
 }
@@ -159,7 +159,7 @@ fn a_comment_after_an_opening_bracket_dangles_after_it_unless_on_its_own_line() 
 fn same_line_block_comments_attach_to_the_child_they_touch_or_the_separator_before_them() {
     assert_eq!(
         attachments(
-            "function f(a: int, b: int) -> int[] {\n    let x = 2;\n    [a /* p */, b, /* q */ x, /* r */]\n}\n"
+            "function f(a: int, b: int) -> int[] {\n    own x = 2;\n    [a /* p */, b, /* q */ x, /* r */]\n}\n"
         ),
         [
             "/* p */ -> Trailing PathExpr [SameLine]",
@@ -308,7 +308,7 @@ fn leading_and_trailing_comments_print_where_they_were_written() {
 #[test]
 fn a_leading_comment_on_its_own_line_starts_one_wherever_the_rule_is() {
     let (tree, index) =
-        parse("function f() -> int {\n    let x =\n        // c\n        5;\n    x\n}\n");
+        parse("function f() -> int {\n    own x =\n        // c\n        5;\n    x\n}\n");
     let comments = Comments::from_tree(&tree, &index);
     let five = comment_named(&tree, &comments, "// c");
     assert_eq!(five.position, Position::Leading);
@@ -318,8 +318,8 @@ fn a_leading_comment_on_its_own_line_starts_one_wherever_the_rule_is() {
         docs::leading(d, &tree, comments.leading(five.node)),
         d.text("5"),
     ]));
-    let root = d.concat([d.text("let x ="), Doc::SPACE, rhs, d.text(";")]);
-    assert_eq!(print(root), "let x =\n    // c\n    5;");
+    let root = d.concat([d.text("global x ="), Doc::SPACE, rhs, d.text(";")]);
+    assert_eq!(print(root), "global x =\n    // c\n    5;");
 }
 
 #[test]

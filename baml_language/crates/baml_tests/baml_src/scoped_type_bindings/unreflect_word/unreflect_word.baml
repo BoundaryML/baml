@@ -8,6 +8,6 @@ function unreflect_of(value: int) -> unreflect throws never {
 }
 
 test "unreflect is an ordinary class and binding name" {
-    let unreflect = unreflect_of(3)
+    own unreflect = unreflect_of(3)
     assert.equal(unreflect.value, 3)
 }

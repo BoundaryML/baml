@@ -21,8 +21,8 @@ enum Status { Active, Inactive }
 
 function classify(x: Color | Status) -> string {
     match (x) {
-        let c: Color => "color",
-        let s: Status => "status",
+        own c: Color => "color",
+        own s: Status => "status",
     }
 }
 
@@ -35,7 +35,7 @@ test "match_enum_type_status" { assert.equal(classify_status_fn(), "status") }
 // ─── 2. `is` enum-type test ───────────────────────────────────────────────────
 
 function status_is_color_fn() -> bool {
-    let x: Color | Status = Status.Active;
+    own x: Color | Status = Status.Active;
     x is Color
 }
 test "is_status_is_not_color" { assert.is_true(!status_is_color_fn()) }
@@ -48,11 +48,11 @@ test "is_status_is_not_color" { assert.is_true(!status_is_color_fn()) }
 
 function classify_switch(x: Color | Status | int | string | bool) -> string {
     match (x) {
-        let c: Color => "color",
-        let s: Status => "status",
-        let n: int => "int",
-        let st: string => "string",
-        let b: bool => "bool",
+        own c: Color => "color",
+        own s: Status => "status",
+        own n: int => "int",
+        own st: string => "string",
+        own b: bool => "bool",
     }
 }
 
@@ -68,10 +68,10 @@ test "match_switch_enum_prims_still_dispatch" { assert.equal(classify_switch_int
 
 function classify_one_enum(x: Color | int | string | bool) -> string {
     match (x) {
-        let c: Color => "color",
-        let n: int => "int",
-        let st: string => "string",
-        let b: bool => "bool",
+        own c: Color => "color",
+        own n: int => "int",
+        own st: string => "string",
+        own b: bool => "bool",
     }
 }
 

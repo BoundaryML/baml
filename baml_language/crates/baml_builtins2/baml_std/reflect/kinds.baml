@@ -70,7 +70,7 @@ class Class {
     ///
     /// `T` is a class, or a generic class with its type arguments, such as
     /// `Box<int>`. It may be a class built at runtime and named with
-    /// `let type`. Keys are the declared field names: `@alias` and `@skip`
+    /// `type`. Keys are the declared field names: `@alias` and `@skip`
     /// do not apply. Each value is stored as given, not copied or converted:
     /// an enum value stays an enum value, and a string with the same text
     /// stays a string. A field left out of `fields` holds `null` when its
@@ -79,7 +79,7 @@ class Class {
     /// A list or map value must already have its field's type. A literal
     /// written inside `fields` is typed by its own elements: `[1, 2]` is
     /// `int[]`, and `[]` fits no typed list. Build such a value with the
-    /// field's type first, as in `let tags: string[] = [];`.
+    /// field's type first, as in `own tags: string[] = [];`.
     ///
     /// # Parameters
     ///
@@ -103,13 +103,13 @@ class Class {
     /// # Examples
     ///
     /// ```baml
-    /// let ticket = reflect.Class.instantiate<Ticket>({ "team": Team.Technical, "urgent": true });
+    /// own ticket = reflect.Class.instantiate<Ticket>({ "team": Team.Technical, "urgent": true });
     ///
-    /// let tags: string[] = [];  // typed first: `[]` written inside `fields` would be `unknown[]`
-    /// let post = reflect.Class.instantiate<Post>({ "tags": tags });
+    /// own tags: string[] = [];  // typed first: `[]` written inside `fields` would be `unknown[]`
+    /// own post = reflect.Class.instantiate<Post>({ "tags": tags });
     ///
-    /// let type T = ty;  // `ty` is a class held as a `reflect.Type`
-    /// let value = reflect.Class.instantiate<T>(fields);
+    /// type T = ty;  // `ty` is a class held as a `reflect.Type`
+    /// own value = reflect.Class.instantiate<T>(fields);
     /// ```
     //rust:allow_object_writes
     rust function instantiate<T>(fields: map<string, unknown>) -> T
@@ -140,7 +140,7 @@ class Class {
     rust function _tag_builders(self) -> (() -> root.ClassTag throws never)[] throws never
     /// Returns a fresh instance of tag `T` attached to this class, or `null`.
     function tag<T extends root.ClassTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -148,9 +148,9 @@ class Class {
     }
     /// Returns fresh instances of all tags attached to this class, in declaration order.
     function tags(self) -> root.ClassTag[] throws never {
-        let builders = self._tag_builders();
-        let out: root.ClassTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: root.ClassTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out
@@ -218,7 +218,7 @@ class GenericClass {
     rust function _tag_builders(self) -> (() -> root.ClassTag throws never)[] throws never
     /// Returns a fresh instance of tag `T` attached to this class, or `null`.
     function tag<T extends root.ClassTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -226,9 +226,9 @@ class GenericClass {
     }
     /// Returns fresh instances of all tags attached to this class, in declaration order.
     function tags(self) -> root.ClassTag[] throws never {
-        let builders = self._tag_builders();
-        let out: root.ClassTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: root.ClassTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out
@@ -315,7 +315,7 @@ class Enum {
     rust function _tag_builders(self) -> (() -> root.EnumTag throws never)[] throws never
     /// Returns a fresh instance of tag `T` attached to this enum, or `null`.
     function tag<T extends root.EnumTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -323,9 +323,9 @@ class Enum {
     }
     /// Returns fresh instances of all tags attached to this enum, in declaration order.
     function tags(self) -> root.EnumTag[] throws never {
-        let builders = self._tag_builders();
-        let out: root.EnumTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: root.EnumTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out

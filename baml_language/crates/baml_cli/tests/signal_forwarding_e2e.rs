@@ -113,7 +113,7 @@ fn source(operation: &str, after: &str) -> String {
     format!(
         r#"
 function main() -> void {{
-    let result = {operation};
+    own result = {operation};
     baml.fs.write("parent-finished", "yes");
     {after}
     baml.sys.exit(result.exit_code);
@@ -204,7 +204,7 @@ fn shell_forwards_signals_to_its_shell() {
 fn subprocess_keeps_forwarding_after_handle_close() {
     assert_forwarding(
         r#"{
-        let child = baml.sys.subprocess("/bin/sh", args = ["child.sh"], forward_signals = true);
+        own child = baml.sys.subprocess("/bin/sh", args = ["child.sh"], forward_signals = true);
         child.close();
         child.wait()
     }"#,
@@ -218,7 +218,7 @@ fn child_exit_restores_root_signal_cancellation() {
         r#"baml.sys.run("/bin/sh", args = ["-c", "exit 0"], forward_signals = true)"#,
         r#"
         defer { baml.fs.write("root-cleanup", "yes"); }
-        let server = baml.http.Server.bind("127.0.0.1:0");
+        own server = baml.http.Server.bind("127.0.0.1:0");
         baml.fs.write("waiting", "yes");
         server.serve((req) -> { baml.http.Response.new(200, {}, b"ok") });
         "#,

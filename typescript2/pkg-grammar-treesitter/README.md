@@ -55,8 +55,9 @@ When the language changes, update the grammar against (in priority order):
 - Statements are `;`-optional (the real parser is newline-tolerant);
   ambiguities this creates are resolved with GLR conflicts plus dynamic
   precedence (constructor literals, config entries in test bodies).
-- `const` is contextual (the real lexer has no `const` token), so
-  `let const = x; const` parses.
+- `own`, `global` and `type` are contextual: `own x = 1; own(x)` binds `x` and
+  then calls a function named `own`. The grammar sees no line ends, so
+  `type` on one line and `T = x` on the next read as `type T = x`.
 - `is`-expression patterns suppress top-level destructures, mirroring the
   real parser's condition-position rule (`if r is Empty { … }`).
 

@@ -38,32 +38,32 @@ class WireCallBox {
 // ─── test 8: capture_wire gating on the unary path ───────────────────────────
 
 function _wire_unary_run(capture: bool) -> string {
-    let canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
+    own canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let box = WireCallBox { call: null };
-            let cb = (e: ai.events.Event) -> void {
-                if let c: ai.events.ModelCall = e {
+            own box = WireCallBox { call: null };
+            own cb = (e: ai.events.Event) -> void {
+                if own c: ai.events.ModelCall = e {
                     box.call = c;
                 };
             };
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 query_params = { "key": "abc" },
                 capture_wire = capture,
             );
-            let value = WireEcho("Say pong.", client = cl, on_event = cb);
-            let call = box.call ?? baml.sys.panic("no ModelCall was delivered");
-            let resp = call.http_response ?? baml.sys.panic("no http_response on the record");
-            let req_state = match (call.http_request) {
-                let req: baml.http.Request => {
+            own value = WireEcho("Say pong.", client = cl, on_event = cb);
+            own call = box.call ?? baml.sys.panic("no ModelCall was delivered");
+            own resp = call.http_response ?? baml.sys.panic("no http_response on the record");
+            own req_state = match (call.http_request) {
+                own req: baml.http.Request => {
                     // Redaction scrubs the query-param value but keeps the rest
                     // of the URL; the request body rides along verbatim.
-                    let redacted = req.url.includes("key=REDACTED") && !req.url.includes("abc");
-                    let body_kept = req.body.includes("gpt-4o-mini");
+                    own redacted = req.url.includes("key=REDACTED") && !req.url.includes("abc");
+                    own body_kept = req.body.includes("gpt-4o-mini");
                     `req=${if (redacted) { "redacted" } else { req.url }},${if (body_kept) { "body" } else { "no-body" }}`
                 },
                 null => "req=null",
@@ -73,7 +73,7 @@ function _wire_unary_run(capture: bool) -> string {
                 req_state,
                 `status=${resp.status}`,
                 match (resp.body) {
-                    let text: string => if (text.includes("pong")) { "respbody=set" } else { "respbody=wrong" },
+                    own text: string => if (text.includes("pong")) { "respbody=set" } else { "respbody=wrong" },
                     null => "respbody=null",
                 },
                 if (call.sse_responses == null) { "sse=null" } else { "sse=set" },
@@ -101,7 +101,7 @@ test "wire_capture_on_unary" {
 // ─── test 9: the streaming settle record ─────────────────────────────────────
 
 function _wire_stream_run(capture: bool) -> string {
-    let completed = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}}`;
+    own completed = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}}`;
     root.llm_mock.mock_sse_serve(
         [
             root.llm_mock.sse_data(`{"type":"response.output_text.delta","item_id":"msg_1","delta":"po"}`),
@@ -109,28 +109,28 @@ function _wire_stream_run(capture: bool) -> string {
             root.llm_mock.sse_data(completed),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let box = WireCallBox { call: null };
-            let cb = (e: ai.events.Event) -> void {
-                if let c: ai.events.ModelCall = e {
+            own box = WireCallBox { call: null };
+            own cb = (e: ai.events.Event) -> void {
+                if own c: ai.events.ModelCall = e {
                     box.call = c;
                 };
             };
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 capture_wire = capture,
             );
-            let stream = ai.stream.from_spec<string>(
+            own stream = ai.stream.from_spec<string>(
                 WireEcho_spec("Say pong."),
                 client = cl,
                 on_event = cb,
             );
-            let value = stream.final();
-            let call = box.call ?? baml.sys.panic("settle delivered no ModelCall");
-            let resp = call.http_response ?? baml.sys.panic("no http_response on the stream record");
-            let sse_state = match (call.sse_responses) {
-                let records: ai.events.SseEventRecord[] => {
+            own value = stream.final();
+            own call = box.call ?? baml.sys.panic("settle delivered no ModelCall");
+            own resp = call.http_response ?? baml.sys.panic("no http_response on the stream record");
+            own sse_state = match (call.sse_responses) {
+                own records: ai.events.SseEventRecord[] => {
                     if (records.length() > 0) { "sse=set" } else { "sse=empty" }
                 },
                 null => "sse=null",

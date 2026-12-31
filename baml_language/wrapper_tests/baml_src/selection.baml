@@ -1,11 +1,11 @@
 testset "toolchain selection" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "missing home environment keeps parent project discovery" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let environment: map<string, string> = {};
-        for (let key in fixture.env.keys()) {
+        own environment: map<string, string> = {};
+        for (own key in fixture.env.keys()) {
             if (key != "HOME" && key != "USERPROFILE") {
                 environment[key] = fixture.env[key];
             }
@@ -18,13 +18,13 @@ testset "toolchain selection" {
     }
 
     test "global version is used without project selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.check_installed_selection(candidate, BASE_VERSION);
     }
 
     test "global canary uses its recorded version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
@@ -32,7 +32,7 @@ testset "toolchain selection" {
     }
 
     test "global nightly uses its recorded version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("nightly");
 
@@ -40,7 +40,7 @@ testset "toolchain selection" {
     }
 
     test "global selector is trimmed before validation" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config(" \tcanary\n");
 
@@ -48,7 +48,7 @@ testset "toolchain selection" {
     }
 
     test "project version overrides global default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
 
@@ -56,7 +56,7 @@ testset "toolchain selection" {
     }
 
     test "environment version overrides project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = NEXT_VERSION;
@@ -65,7 +65,7 @@ testset "toolchain selection" {
     }
 
     test "environment channel overrides project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = "nightly";
@@ -74,7 +74,7 @@ testset "toolchain selection" {
     }
 
     test "environment path overrides project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
@@ -83,7 +83,7 @@ testset "toolchain selection" {
     }
 
     test "empty environment falls back to project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = "";
@@ -92,7 +92,7 @@ testset "toolchain selection" {
     }
 
     test "whitespace environment falls back to project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = " \t ";
@@ -101,7 +101,7 @@ testset "toolchain selection" {
     }
 
     test "environment selector is trimmed" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = ` ${NEXT_VERSION} \n`;
@@ -110,7 +110,7 @@ testset "toolchain selection" {
     }
 
     test "project is discovered from nested directory" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
         fixture.cwd = `${fixture.root}/project/nested/deep`;
@@ -119,7 +119,7 @@ testset "toolchain selection" {
     }
 
     test "closest project selector wins" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -136,7 +136,7 @@ testset "toolchain selection" {
     }
 
     test "unpinned closest project uses global default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -153,7 +153,7 @@ testset "toolchain selection" {
     }
 
     test "workspace version applies inside its packages" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.workspace(NEXT_VERSION);
@@ -170,7 +170,7 @@ testset "toolchain selection" {
     }
 
     test "workspace version applies at its top" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.workspace(NEXT_VERSION);
         fixture.cwd = `${fixture.root}/project/desk`;
@@ -179,7 +179,7 @@ testset "toolchain selection" {
     }
 
     test "unpinned workspace ignores a project above it" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.desk();
@@ -190,7 +190,7 @@ testset "toolchain selection" {
     }
 
     test "package version overrides its workspace" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.workspace(BASE_VERSION);
         fixture.write(
@@ -206,7 +206,7 @@ testset "toolchain selection" {
     }
 
     test "absent global default falls back to canary" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
 
@@ -221,7 +221,7 @@ testset "toolchain selection" {
     }
 
     test "malformed project syntax rejects launch" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(PROJECT_MANIFEST_FILE, "[invalid");
         fixture.failed_check(candidate, diagnostic = "baml.toml");
@@ -229,7 +229,7 @@ testset "toolchain selection" {
     }
 
     test "malformed project selector rejects launch" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             PROJECT_MANIFEST_FILE,
@@ -243,7 +243,7 @@ testset "toolchain selection" {
     }
 
     test "version takes priority over other selectors" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             PROJECT_MANIFEST_FILE,
@@ -258,7 +258,7 @@ testset "toolchain selection" {
     }
 
     test "unused project selectors are not validated" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             PROJECT_MANIFEST_FILE,
@@ -273,7 +273,7 @@ testset "toolchain selection" {
     }
 
     test "environment bypasses malformed project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(PROJECT_MANIFEST_FILE, "[invalid");
         fixture.env["BAML_TOOLCHAIN"] = NEXT_VERSION;
@@ -281,7 +281,7 @@ testset "toolchain selection" {
     }
 
     test "selection is rediscovered after changing directory" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.check(candidate, BASE_VERSION);
@@ -297,7 +297,7 @@ testset "toolchain selection" {
     }
 
     test "unpinned closest project uses default canary" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -329,7 +329,7 @@ testset "toolchain selection" {
     }
 
     test "project prefix selects another project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -341,14 +341,14 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["--project-dir", "../outside", "check"];
+        own args = ["--project-dir", "../outside", "check"];
 
         fixture.behavior(NEXT_VERSION, `${NEXT_VERSION}\n`, args = args);
         fixture.check(candidate, NEXT_VERSION, args = args);
     }
 
     test "a project option given before and after the command takes the later one" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -360,23 +360,23 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["--project-dir", ".", "check", "--project-dir", "../outside"];
+        own args = ["--project-dir", ".", "check", "--project-dir", "../outside"];
 
         fixture.behavior(NEXT_VERSION, `${NEXT_VERSION}\n`, args = args);
         fixture.check(candidate, NEXT_VERSION, args = args);
     }
 
     test "a project option given twice in one place is a usage error" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         for (
-            let args in [
+            own args in [
                 ["--project-dir", ".", "--project-dir", ".", "check"],
                 ["toolchain", "list", "--project-dir", ".", "--project-dir", "."],
             ]
         ) {
-            let result = fixture.run(candidate, args);
+            own result = fixture.run(candidate, args);
             root.harness.require(
                 result.exit_code == 2 && result.stderr.to_string().includes("--project-dir"),
                 `${args.join(" ")} exited ${result.exit_code}: ${result.stderr.to_string()}`,
@@ -386,7 +386,7 @@ testset "toolchain selection" {
     }
 
     test "inline project option selects another project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -398,14 +398,14 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["check", "--project-dir=../outside"];
+        own args = ["check", "--project-dir=../outside"];
 
         fixture.behavior(NEXT_VERSION, `${NEXT_VERSION}\n`, args = args);
         fixture.check(candidate, NEXT_VERSION, args = args);
     }
 
     test "removed directory flag is forwarded without changing the selected project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -417,14 +417,14 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["--directory", "../outside", "check"];
+        own args = ["--directory", "../outside", "check"];
 
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
         fixture.check(candidate, BASE_VERSION, args = args);
     }
 
     test "environment overrides explicit project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -436,7 +436,7 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["--project-dir", "../outside", "check"];
+        own args = ["--project-dir", "../outside", "check"];
         fixture.env["BAML_TOOLCHAIN"] = BASE_VERSION;
 
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
@@ -444,7 +444,7 @@ testset "toolchain selection" {
     }
 
     test "project option after separator is forwarded" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -456,14 +456,14 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["run", "main", "--", "--project-dir", "../outside"];
+        own args = ["run", "main", "--", "--project-dir", "../outside"];
 
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
         fixture.check(candidate, BASE_VERSION, args = args);
     }
 
     test "query project argument does not select local project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -475,24 +475,24 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["cloud", "recordings", "query", "--project", "org/cloud-project"];
+        own args = ["cloud", "recordings", "query", "--project", "org/cloud-project"];
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
         fixture.check(candidate, BASE_VERSION, args = args);
     }
 
     test "filesystem project before query is independent of its cloud project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write("outside/baml.toml", `[toolchain]\nversion = "${NEXT_VERSION}"\n`);
-        let args = ["--project-dir", "../outside", "cloud", "recordings", "query", "--project", "org/cloud-project"];
+        own args = ["--project-dir", "../outside", "cloud", "recordings", "query", "--project", "org/cloud-project"];
         fixture.behavior(NEXT_VERSION, `${NEXT_VERSION}\n`, args = args);
         fixture.check(candidate, NEXT_VERSION, args = args);
         root.harness.require(!fixture.requests(), "installed query selection used the network");
     }
 
     test "project option is independent of forwarded directory" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -505,13 +505,13 @@ testset "toolchain selection" {
             `,
         );
 
-        let args = ["--directory=../outside", "--project-dir=../project", "check"];
+        own args = ["--directory=../outside", "--project-dir=../project", "check"];
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
         fixture.check(candidate, BASE_VERSION, args = args);
     }
 
     test "use updates the explicit project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -523,7 +523,7 @@ testset "toolchain selection" {
                 version = "${NEXT_VERSION}"\n
             `,
         );
-        let args = ["--project-dir", "../outside", "check"];
+        own args = ["--project-dir", "../outside", "check"];
 
         fixture.manage(candidate, ["--project-dir", "../outside", "toolchain", "use", LATEST_VERSION]);
         root.harness.require(fixture.read(PROJECT_MANIFEST_FILE).includes(BASE_VERSION), "use changed cwd project");
@@ -532,7 +532,7 @@ testset "toolchain selection" {
     }
 
     test "query project is forwarded after global options" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -545,13 +545,13 @@ testset "toolchain selection" {
             `,
         );
 
-        let args = ["--output-preset", "agent", "cloud", "recordings", "query", "--project", "org/cloud-project"];
+        own args = ["--output-preset", "agent", "cloud", "recordings", "query", "--project", "org/cloud-project"];
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
         fixture.check(candidate, BASE_VERSION, args = args);
     }
 
     test "removed directory flag does not rebase an environment path" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.write(
@@ -564,14 +564,14 @@ testset "toolchain selection" {
             `,
         );
 
-        let args = ["--directory", "../outside", "check"];
+        own args = ["--directory", "../outside", "check"];
         fixture.env["BAML_TOOLCHAIN"] = "./build/baml-cli";
         fixture.behavior(PROJECT_TOOLCHAIN_IDENTITY, `${PROJECT_TOOLCHAIN_IDENTITY}\n`, args = args);
         fixture.check(candidate, PROJECT_TOOLCHAIN_IDENTITY, args = args);
     }
 
     test "project search stops at home directory" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             "baml.toml",
@@ -587,18 +587,18 @@ testset "toolchain selection" {
             fixture.env["USERPROFILE"] = fixture.env["HOME"];
         }
         fixture.check(candidate, BASE_VERSION);
-        let before = fixture.read("baml.toml");
+        own before = fixture.read("baml.toml");
         fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION], success = false);
         root.harness.require(fixture.read("baml.toml") == before, "use crossed the home-directory boundary");
         root.harness.require(fixture.requests().length() == 0, "home boundary check used network");
     }
 
     test "explicit unpinned project uses global default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
         fixture.write("outside/baml.toml", `[package]\nname = "outside"\n`);
-        let args = ["--project-dir", "../outside", "check"];
+        own args = ["--project-dir", "../outside", "check"];
         fixture.behavior(BASE_VERSION, `${BASE_VERSION}\n`, args = args);
         fixture.check(candidate, BASE_VERSION, args = args);
         root.harness.require(!fixture.requests(), "installed explicit project used the network");

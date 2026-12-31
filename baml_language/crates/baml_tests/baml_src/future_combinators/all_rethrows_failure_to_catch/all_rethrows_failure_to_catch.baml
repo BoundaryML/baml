@@ -15,9 +15,9 @@ function main() -> int {
     // Future's error param is invariant, so both spawns must produce the
     // SAME error type; `ok` declares (without using) the same `throws
     // string` as `bad` to keep the array element type homogeneous.
-    let fs = [spawn { ok() }, spawn { bad() }];
-    let r = await baml.future.all(fs) catch (e) {
-        let e => [99]
+    own fs = [spawn { ok() }, spawn { bad() }];
+    own r = await baml.future.all(fs) catch (e) {
+        own e => [99]
     };
     r[0]
 }

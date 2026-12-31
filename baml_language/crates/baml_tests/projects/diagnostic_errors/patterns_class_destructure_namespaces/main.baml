@@ -19,7 +19,7 @@ function namespaced_non_generic_class_type_pattern_rejects_type_args(response: r
 
 function namespaced_class_destructure_unknown_field(response: root.llm.openai.Response) -> int {
     match (response) {
-        root.llm.openai.Response { missing } => 1,
+        own root.llm.openai.Response { missing } => 1,
         _ => 0
     }
 }

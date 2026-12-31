@@ -8,7 +8,7 @@
 //! - `catch`: the protected expression plus each handler, like `try`.
 //! - `a ?? b`: either side, like a ternary.
 //! - `?.` access and call: the full path plus the short-circuit.
-//! - `let ... else`: the binding's paths times (match, or the else branch).
+//! - `own ... else`: the binding's paths times (match, or the else branch).
 //! - Template `if` / `for`: as their statement counterparts.
 //!
 //! Lambda bodies are separate functions and contribute one path, as nested
@@ -41,7 +41,7 @@ impl NPath<'_> {
                     + else_branch.map_or_else(one, |e| self.expr(e))
                     + self.boolean_complexity(*condition)
             }
-            Expr::IfLet {
+            Expr::IfBinding {
                 then_branch,
                 else_branch,
                 ..
@@ -91,8 +91,8 @@ impl NPath<'_> {
             Stmt::While {
                 condition, body, ..
             } => self.expr(*body) + self.boolean_complexity(*condition) + 1u32,
-            Stmt::WhileLet { body, .. } | Stmt::For { body, .. } => self.expr(*body) + 1u32,
-            Stmt::Let {
+            Stmt::WhileBinding { body, .. } | Stmt::For { body, .. } => self.expr(*body) + 1u32,
+            Stmt::Binding {
                 initializer,
                 else_branch: Some(else_branch),
                 ..

@@ -23,12 +23,12 @@ function current_time() -> string throws never {
 }
 
 function bare_and_pinned() -> int throws never {
-    let f: reflect.AnyFunction = web_search
-    let g: reflect.AnyFunction<Returns = Doc[] | string, Throws = ToolError> = web_search
+    own f: reflect.AnyFunction = web_search
+    own g: reflect.AnyFunction<Returns = Doc[] | string, Throws = ToolError> = web_search
     // Covariant pins: a narrower existential fits a wider one, and every
     // existential fits the bare (unknown-pinned) form.
-    let widened: reflect.AnyFunction<Returns = Doc[] | string | int, Throws = ToolError> = g
-    let bare: reflect.AnyFunction = g
+    own widened: reflect.AnyFunction<Returns = Doc[] | string | int, Throws = ToolError> = g
+    own bare: reflect.AnyFunction = g
     return 0
 }
 
@@ -42,15 +42,15 @@ function heterogeneous_tool_map() -> map<string, reflect.AnyFunction<Returns = D
 }
 
 function signature_access(f: reflect.AnyFunction) -> string throws never {
-    let sig = reflect.signature(f)
+    own sig = reflect.signature(f)
     // The error channel field is `errors` (no keyword-named fields),
     // and `type` is an ordinary member name on `reflect.Arg`.
-    let parts = sig.returns.to_string() + sig.errors.to_string() + sig.args.length().to_string()
-    for (let arg in sig.args) {
+    own parts = sig.returns.to_string() + sig.errors.to_string() + sig.args.length().to_string()
+    for (own arg in sig.args) {
         parts = parts + arg.name + arg.type.to_string()
     }
-    for (let key in sig.opts.keys()) {
-        let opt = sig.opts.get(key)
+    for (own key in sig.opts.keys()) {
+        own opt = sig.opts.get(key)
         if opt != null {
             parts = parts + key + opt.type.to_string()
         }
@@ -59,8 +59,8 @@ function signature_access(f: reflect.AnyFunction) -> string throws never {
 }
 
 function typed_dispatch(name: string, args: map<string, unknown>) -> Doc[] | string throws never {
-    let tools = heterogeneous_tool_map()
-    let f = tools.get(name)
+    own tools = heterogeneous_tool_map()
+    own f = tools.get(name)
     if f is null {
         return "no-such-tool"
     }
@@ -77,7 +77,7 @@ function typed_dispatch(name: string, args: map<string, unknown>) -> Doc[] | str
 // A runtime enum, bound as a scoped type, is a legal type argument for the
 // parsing and prompt helpers of a spec. This compile model pins the public surface while the
 // executable scenarios in `reflect_call_any.rs` prove rendering and SAP landing.
-const RuntimeEnumClient = openai.ResponsesClient.new(
+global RuntimeEnumClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
 );
@@ -106,12 +106,12 @@ function RuntimeClassify_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function runtime_enum_spec_helpers_compile() -> string {
-    let category = reflect.Enum.new("Category", [
+    own category = reflect.Enum.new("Category", [
         reflect.Enum.value("RED"),
         "BLUE",
     ])
-    let type Category = category;
-    let prompt = RuntimeClassify_render_prompt<Category>("sample").text()
-    let parsed = RuntimeClassify_parse<Category>(`"RED"`)
+    type Category = category;
+    own prompt = RuntimeClassify_render_prompt<Category>("sample").text()
+    own parsed = RuntimeClassify_parse<Category>(`"RED"`)
     return prompt + reflect.Enum.get_value(parsed)
 }

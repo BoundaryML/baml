@@ -8,7 +8,7 @@ function tap<T>(v: T, f: (x: T) -> T) -> T {
 }
 
 function g() -> int {
-    let r = tap(1, (x) -> { x });
+    own r = tap(1, (x) -> { x });
      // ^ int
     r
 }

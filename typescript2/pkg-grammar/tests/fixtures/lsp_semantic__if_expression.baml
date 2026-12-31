@@ -7,7 +7,7 @@ function Abs(x: int) -> int {
 }
 
 function Clamp(x: int) -> int {
-  let result = if (x < 0) {
+  own result = if (x < 0) {
     0
   } else if (x > 100) {
     100

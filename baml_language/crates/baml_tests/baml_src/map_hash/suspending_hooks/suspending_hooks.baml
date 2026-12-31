@@ -35,10 +35,10 @@ class SuspendingKey {
 
 // Returns "hashes,eqs,value" for the overwrite of an existing key.
 function overwrite_counts() -> string {
-    let ctr = Counter { hashes: 0, eqs: 0 };
-    let m: map<SuspendingKey, int> = {};
-    let k1 = SuspendingKey { id: 7, ctr: ctr };
-    let k2 = SuspendingKey { id: 7, ctr: ctr };
+    own ctr = Counter { hashes: 0, eqs: 0 };
+    own m: map<SuspendingKey, int> = {};
+    own k1 = SuspendingKey { id: 7, ctr: ctr };
+    own k2 = SuspendingKey { id: 7, ctr: ctr };
     m[k1] = 10;
     ctr.hashes = 0;
     ctr.eqs = 0;
@@ -51,6 +51,6 @@ test "overwriting a key with suspending hooks hashes once and compares once" {
 }
 
 test "a suspending to_string hook renders in interpolation" {
-    let k = SuspendingKey { id: 7, ctr: Counter { hashes: 0, eqs: 0 } };
+    own k = SuspendingKey { id: 7, ctr: Counter { hashes: 0, eqs: 0 } };
     assert.equal(`${k}`, "SK(7)")
 }

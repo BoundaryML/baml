@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -28,8 +28,8 @@ function RoundTrip_render_prompt<T>() -> ai.Prompt {
 }
 
 function main() -> bool {
-    let scores_t = reflect.Map.new(string.type(), int.type().optional());
-    let original = reflect.Class.new(
+    own scores_t = reflect.Map.new(string.type(), int.type().optional());
+    own original = reflect.Class.new(
         "RoundTripRecord",
         {
             "kind": reflect.Literal.new("visit"),
@@ -37,20 +37,20 @@ function main() -> bool {
             "scores": scores_t,
         },
     );
-    let source = original.to_baml();
-    let package = reflect.Package.compile({ "round_trip.baml": source });
-    let compiled = package.get_class("root.RoundTripRecord");
-    let document = `
+    own source = original.to_baml();
+    own package = reflect.Package.compile({ "round_trip.baml": source });
+    own compiled = package.get_class("root.RoundTripRecord");
+    own document = `
         {
                         "kind": "visit",
                         "tags": ["urgent", "review"],
                         "scores": {"priority": 7, "followup": null}
                     }
     `;
-    let type Original = original;
-    let type Compiled = compiled;
-    let original_value = RoundTrip_parse<Original>(document);
-    let compiled_value = RoundTrip_parse<Compiled>(document);
+    type Original = original;
+    type Compiled = compiled;
+    own original_value = RoundTrip_parse<Original>(document);
+    own compiled_value = RoundTrip_parse<Compiled>(document);
 
     return original.as_type() != compiled.as_type()
         && source == compiled.to_baml()

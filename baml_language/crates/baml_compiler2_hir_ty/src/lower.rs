@@ -25,11 +25,13 @@ use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{
         AssociatedTypeData, GenericParamData, MethodOwner, class_data, class_source_map, enum_data,
-        function_data, function_source_map, impl_block_data, impl_enclosing_class, interface_data,
-        interface_source_map, let_data, let_source_map, method_owner, type_alias_data,
+        function_data, function_source_map, global_data, global_source_map, impl_block_data,
+        impl_enclosing_class, interface_data, interface_source_map, method_owner, type_alias_data,
         type_alias_source_map,
     },
-    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{
+        ClassLoc, DeclRef, EnumLoc, FunctionLoc, GlobalLoc, ImplLoc, InterfaceLoc, TypeAliasLoc,
+    },
     package::{PathHead, is_served_from_interface, lang_roots},
     type_ref::{TypeRefId, TypeRefKind, TypeRefSourceMap, TypeRefStore},
 };
@@ -588,9 +590,9 @@ impl<'db> LowerCtx<'db> {
                     return Some(ResolvedValue::External(function));
                 }
                 if let Some(binding) =
-                    crate::extern_loc::mounted_let_named(self.db, package, namespace, item)
+                    crate::extern_loc::mounted_global_named(self.db, package, namespace, item)
                 {
-                    return Some(ResolvedValue::ExternalLet(binding));
+                    return Some(ResolvedValue::ExternalGlobal(binding));
                 }
             } else if let Some(def) = self.source_items(package).lookup_value(namespace, item)
                 && (!cross_package || !def.is_language_internal(self.db))
@@ -1204,7 +1206,7 @@ impl Lowering<'_, '_> {
                         let params = type_alias_generic_frame(db, alias);
                         self.lower_type_alias_use(qtn, short, &params, args, bindings, position)
                     }
-                    Definition::Function(_) | Definition::Let(_) => LoweringTy::error(),
+                    Definition::Function(_) | Definition::Global(_) => LoweringTy::error(),
                 }
             }
             ResolvedTypeDefinition::Exported(row) => match row {
@@ -1614,7 +1616,7 @@ pub fn declaration_self_ty<'db>(
         Definition::Interface(_)
         | Definition::TypeAlias(_)
         | Definition::Function(_)
-        | Definition::Let(_) => None,
+        | Definition::Global(_) => None,
     }
 }
 
@@ -2237,7 +2239,7 @@ pub fn resolve_class_fields<'db>(
         .collect()
 }
 
-/// The declared type of a top-level `let`: its written `: T`, or `None` for
+/// The declared type of a top-level `global`: its written `: T`, or `None` for
 /// an unannotated binding, whose type is its initializer's.
 ///
 /// Lowered in the file's namespace with an empty generic frame — a global is
@@ -2246,11 +2248,11 @@ pub fn resolve_class_fields<'db>(
 /// initializer. That independence is what lets an annotated global break a
 /// cycle through its own initializer. Holes were refused at AST lowering.
 #[salsa::tracked(returns(ref))]
-pub fn let_declared_type<'db>(
+pub fn global_declared_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> Option<baml_type::Ty> {
-    let data = let_data(db, binding);
+    let data = global_data(db, binding);
     let annotation = data.annotation?;
     let ctx = lower_ctx_for_file(db, binding.file(db));
     Some(reject_holes(
@@ -2476,7 +2478,7 @@ pub(crate) fn unreported_bound_errors(
 /// as a bound) and the violations. A head with a violating pin still
 /// constrains, so the mistake is reported once, at the bound.
 ///
-/// Declared bounds and the bounds of a body's `let type T extends I = …` both
+/// Declared bounds and the bounds of a body's `type T extends I = …` both
 /// judge here.
 pub(crate) fn judge_lowered_constraint_head(
     db: &dyn baml_compiler2_hir::Db,
@@ -2652,17 +2654,17 @@ pub fn class_lowering_diagnostics<'db>(
 }
 
 /// The check layer's walk over a global's annotation.
-pub fn let_lowering_diagnostics<'db>(
+pub fn global_lowering_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> SpannedErrors {
-    let data = let_data(db, binding);
+    let data = global_data(db, binding);
     let mut out = Vec::new();
     if let Some(annotation) = data.annotation {
         DeclCheck {
             ctx: &lower_ctx_for_file(db, binding.file(db)),
             store: &data.type_refs,
-            spans: &let_source_map(db, binding).type_refs,
+            spans: &global_source_map(db, binding).type_refs,
             out: &mut out,
         }
         .annotation(annotation);

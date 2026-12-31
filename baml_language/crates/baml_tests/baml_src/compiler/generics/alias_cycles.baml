@@ -2,18 +2,18 @@
 // wherever that alias is declared. One that recurs through a list does.
 
 test "an alias cycle through a generic alias is an error" {
-    let lib = "type Id<T> = T\ntype Wrap<T> = T[]";
-    let packages = { "app": root.compiler.CompileFixturePackage({ "main.baml": lib }) };
-    let message = "recursive type alias cycle: Bad";
+    own lib = "type Id<T> = T\ntype Wrap<T> = T[]";
+    own packages = { "app": root.compiler.CompileFixturePackage({ "main.baml": lib }) };
+    own message = "recursive type alias cycle: Bad";
     root.compiler.AssertHasMessage({ "main.baml": lib + "\ntype Bad = Id<Bad>" }, message);
     root.compiler.AssertHasMessage({ "main.baml": "type Bad = app.Id<Bad>" }, message, packages = packages);
     root.compiler.AssertCompiles({ "main.baml": "type Good = int | app.Wrap<Good>" }, packages = packages)
 }
 
 test "an alias that has to be read to find out what it is is an error" {
-    let lib = "interface I<T> { type Out }\nclass Y { n: int }\n";
-    let alias = "type A = null | (Y as I<A>).Out";
-    let message = "recursive type alias cycle: A";
+    own lib = "interface I<T> { type Out }\nclass Y { n: int }\n";
+    own alias = "type A = null | (Y as I<A>).Out";
+    own message = "recursive type alias cycle: A";
     root.compiler.AssertHasMessage({ "main.baml": lib + "implement I<int> for Y { type Out = string }\n" + alias }, message);
     root.compiler.AssertHasMessage({ "main.baml": lib + "implement<T> I<T> for Y { type Out = T[] }\n" + alias }, message)
 }
@@ -42,15 +42,15 @@ type Shelves = Shelf | Shelves[]
 
 function first_of(value: ShelfOrInt) -> int throws never {
     match (value) {
-        let n: int => n,
-        let shelf: Shelf => shelf.first()
+        own n: int => n,
+        own shelf: Shelf => shelf.first()
     }
 }
 
 function count(value: Shelves) -> int throws never {
     match (value) {
-        let many: Shelves[] => many.length(),
-        let shelf: Shelf => shelf.first()
+        own many: Shelves[] => many.length(),
+        own shelf: Shelf => shelf.first()
     }
 }
 

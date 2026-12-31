@@ -604,7 +604,7 @@ fn splice_inline_call<'db>(
     }
 
     // 1b. Collect every `IntrinsicOp::BindType { slot, param }` in `callee_body`
-    //     (a function's own `let type` bindings live in `BindType` statements,
+    //     (a function's own `type` bindings live in `BindType` statements,
     //     while `MirFunction::scoped_type_params` holds inherited bindings on
     //     lambdas) and allocate fresh slots & param IDs above every fixed slot,
     //     inherited scoped slot, and existing `BindType` slot in `caller_body`.
@@ -828,7 +828,7 @@ fn splice_inline_call<'db>(
         // Rebase any scoped type params inherited by or introduced inside the
         // lambda, keeping `lam.scoped_type_params` densely aligned by exact
         // frame slot order (`caller_fixed_slots + i`) including caller's own
-        // `let type` bindings.
+        // `type` bindings.
         let mut lam_slot_remap = scoped_slot_remap.clone();
         let mut lam_param_remap = scoped_param_remap.clone();
         let mut lam_slot_params = caller_slot_params.clone();

@@ -192,14 +192,14 @@ function explicit_type_arg_fn() -> string? {
     holder(true)?.value<int>()
 }
 
-function explicit_type_arg_let_else_fn() -> string {
-    let h: Holder = holder(true) else { return "none" }
+function explicit_type_arg_own_else_fn() -> string {
+    own h: Holder = holder(true) else { return "none" }
     h.value<int>()
 }
 
-test "explicit_type_arg_matches_let_else" {
+test "explicit_type_arg_matches_own_else" {
     assert.equal(explicit_type_arg_fn(), "int")
-    assert.equal(explicit_type_arg_let_else_fn(), "int")
+    assert.equal(explicit_type_arg_own_else_fn(), "int")
 }
 
 function explicit_type_arg_null_receiver_fn() -> string? {
@@ -326,18 +326,18 @@ function optional_file(path: string) -> baml.fs.File? {
 }
 
 function sys_op_optional_receiver_fn() -> string {
-    let path = optional_chain_tmp_path("sysop_optional")
+    own path = optional_chain_tmp_path("sysop_optional")
     baml.fs.write(path, "sys-op text")
-    let text = optional_file(path)?.text()
+    own text = optional_file(path)?.text()
     baml.fs.remove(path)
     text ?? "null"
 }
 
 function sys_op_plain_receiver_fn() -> string {
-    let path = optional_chain_tmp_path("sysop_plain")
+    own path = optional_chain_tmp_path("sysop_plain")
     baml.fs.write(path, "sys-op text")
-    let file = baml.fs.open(path, "r")
-    let text = file.text()
+    own file = baml.fs.open(path, "r")
+    own text = file.text()
     baml.fs.remove(path)
     text
 }
@@ -350,22 +350,22 @@ test "sys_op_method_through_optional_chain_matches_plain_call" {
 // ─── Receiver evaluation count ────────────────────────────────────────────────
 
 function callable_field_eval_count_fn() -> string {
-    let c = EvalCounter { n: 0 }
-    let out = (counted(c)?.describe)?.(1)
+    own c = EvalCounter { n: 0 }
+    own out = (counted(c)?.describe)?.(1)
     `${out ?? "null"}/${c.n}`
 }
 
 function method_eval_count_fn() -> string {
-    let c = EvalCounter { n: 0 }
-    let out = counted(c)?.method(1)
+    own c = EvalCounter { n: 0 }
+    own out = counted(c)?.method(1)
     `${out ?? "null"}/${c.n}`
 }
 
 /// A second evaluation would read a member off the null this receiver starts
 /// returning.
 function callable_field_null_after_one_fn() -> string {
-    let c = EvalCounter { n: 0 }
-    let out = (counted_null_after_one(c)?.describe)?.(1)
+    own c = EvalCounter { n: 0 }
+    own out = (counted_null_after_one(c)?.describe)?.(1)
     `${out ?? "null"}/${c.n}`
 }
 
@@ -393,12 +393,12 @@ test "non_generic_optional_calls_unchanged" {
 // ─── The reflection shape the bug was found on ────────────────────────────────
 
 function reflected_field_read_fn() -> int? throws reflect.errors.TypeMismatch {
-    let value: reflect.AnyClass = Point { x: 7, label: "a" } else { return null }
+    own value: reflect.AnyClass = Point { x: 7, label: "a" } else { return null }
     value.find_field("x")?.value<int>()
 }
 
 function reflected_missing_field_fn() -> int? throws reflect.errors.TypeMismatch {
-    let value: reflect.AnyClass = Point { x: 7, label: "a" } else { return null }
+    own value: reflect.AnyClass = Point { x: 7, label: "a" } else { return null }
     value.find_field("absent")?.value<int>()
 }
 
@@ -410,9 +410,9 @@ test "reflected_field_read_through_optional_chain" {
 /// A type arg the value does not fit is still a domain error
 /// (`reflect.errors.TypeMismatch`), not a frame-layout failure.
 function reflected_field_wrong_type_arg_fn() -> string {
-    let value: reflect.AnyClass = Point { x: 7, label: "a" } else { return "no-class" }
-    let read = value.find_field("x")?.value<string>() catch (e) {
-        reflect.errors.TypeMismatch { message } => { return "type-mismatch" }
+    own value: reflect.AnyClass = Point { x: 7, label: "a" } else { return "no-class" }
+    own read = value.find_field("x")?.value<string>() catch (e) {
+        own reflect.errors.TypeMismatch { message } => { return "type-mismatch" }
     }
     read ?? "null"
 }

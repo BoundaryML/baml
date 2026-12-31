@@ -12,7 +12,7 @@ function _naming_shows(naming: Naming, skip: bool) -> bool throws never {
 function _naming_key(naming: Naming, name: string, alias: string?, rename: string?) -> string
     throws never
 {
-    if let renamed: string = rename {
+    if own renamed: string = rename {
         return renamed;
     }
     match (naming) {
@@ -26,15 +26,15 @@ function _json_pointer_escape(value: string) -> string throws never {
 }
 
 function _join_docs(first: string?, second: string?, separator: string) -> string? throws never {
-    let parts: string[] = [];
-    if let a: string = first {
-        let trimmed = a.trim();
+    own parts: string[] = [];
+    if own a: string = first {
+        own trimmed = a.trim();
         if (!trimmed.is_empty()) {
             parts.push(trimmed);
         }
     }
-    if let b: string = second {
-        let trimmed = b.trim();
+    if own b: string = second {
+        own trimmed = b.trim();
         if (!trimmed.is_empty()) {
             parts.push(trimmed);
         }
@@ -55,11 +55,11 @@ function _variant_documentation(description: string?, docstring: string?) -> str
 
 function _llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
     match (ty.kind()) {
-        let _: reflect.Class => ty.associated_type(
+        own _: reflect.Class => ty.associated_type(
             reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(),
             "Shape",
         ),
-        let _: reflect.Enum => ty.associated_type(
+        own _: reflect.Enum => ty.associated_type(
             reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(),
             "Shape",
         ),
@@ -68,13 +68,13 @@ function _llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
 }
 
 function _llm_shape_hint(ty: reflect.Type) -> string? throws never {
-    let desc_tag: sap.Description? = match (ty.kind()) {
-        let cls: reflect.Class => cls.tag<sap.Description>(),
-        let enm: reflect.Enum => enm.tag<sap.Description>(),
+    own desc_tag: sap.Description? = match (ty.kind()) {
+        own cls: reflect.Class => cls.tag<sap.Description>(),
+        own enm: reflect.Enum => enm.tag<sap.Description>(),
         _ => null,
     };
-    if let tag: sap.Description = desc_tag {
-        let trimmed = tag.text.trim();
+    if own tag: sap.Description = desc_tag {
+        own trimmed = tag.text.trim();
         if (!trimmed.is_empty()) {
             return trimmed;
         }
@@ -107,7 +107,7 @@ function _is_runtime_owned_class(cls: reflect.Class) -> bool throws never {
 
 function _is_null_type(ty: reflect.Type) -> bool throws never {
     match (ty.kind()) {
-        let prim: reflect.Primitive => match (prim.kind()) {
+        own prim: reflect.Primitive => match (prim.kind()) {
             reflect.primitive.Kind.Null => true,
             _ => false,
         },
@@ -117,8 +117,8 @@ function _is_null_type(ty: reflect.Type) -> bool throws never {
 
 function _flatten_union(ty: reflect.Type, out: reflect.Type[]) -> void throws never {
     match (ty.kind()) {
-        let u: reflect.Union => {
-            for (let member in u.member_types()) {
+        own u: reflect.Union => {
+            for (own member in u.member_types()) {
                 _flatten_union(member, out);
             }
         },
@@ -133,7 +133,7 @@ function _flatten_union(ty: reflect.Type, out: reflect.Type[]) -> void throws ne
 function _alias_stack_contains(within: reflect.TypeAlias[], alias: reflect.TypeAlias) -> bool
     throws never
 {
-    for (let seen in within) {
+    for (own seen in within) {
         if (alias.same_declaration(seen)) {
             return true;
         }
@@ -148,7 +148,7 @@ class _MapKeyConstraint {
 }
 
 function _push_unique_str(list: string[], value: string) -> void throws never {
-    for (let existing in list) {
+    for (own existing in list) {
         if (existing == value) {
             return;
         }
@@ -165,12 +165,12 @@ function _unsupported_map_key(root_key: reflect.Type) -> root.errors.Unsupported
 function _map_keys(key: reflect.Type, naming: Naming) -> _MapKeyConstraint
     throws root.errors.Unsupported
 {
-    let out = _MapKeyConstraint {
+    own out = _MapKeyConstraint {
         any_string: false,
         int_pattern: false,
         literals: [],
     };
-    let within: reflect.TypeAlias[] = [];
+    own within: reflect.TypeAlias[] = [];
     _map_keys_walk(key, key, naming, within, out);
     out
 }
@@ -183,24 +183,24 @@ function _map_keys_walk(
     out: _MapKeyConstraint,
 ) -> void throws root.errors.Unsupported {
     match (ty.kind()) {
-        let u: reflect.Union => {
-            let members = u.member_types();
+        own u: reflect.Union => {
+            own members = u.member_types();
             if (members.is_empty()) {
                 throw _unsupported_map_key(root_key);
             }
-            for (let member in members) {
+            for (own member in members) {
                 _map_keys_walk(root_key, member, naming, within, out);
             }
         },
-        let alias: reflect.TypeAlias => {
+        own alias: reflect.TypeAlias => {
             if (_alias_stack_contains(within, alias)) {
                 throw _unsupported_map_key(root_key);
             }
             within.push(alias);
             _map_keys_walk(root_key, alias.target(), naming, within, out);
-            let _ = within.pop();
+            own _ = within.pop();
         },
-        let prim: reflect.Primitive => match (prim.kind()) {
+        own prim: reflect.Primitive => match (prim.kind()) {
             reflect.primitive.Kind.String | reflect.primitive.Kind.Unknown => {
                 out.any_string = true;
             },
@@ -216,36 +216,36 @@ function _map_keys_walk(
                 throw _unsupported_map_key(root_key);
             },
         },
-        let lit: reflect.Literal => match (lit.value()) {
-            let s: string => {
+        own lit: reflect.Literal => match (lit.value()) {
+            own s: string => {
                 _push_unique_str(out.literals, s);
             },
-            let i: int => {
+            own i: int => {
                 _push_unique_str(out.literals, i.to_string());
             },
-            let bi: bigint => {
+            own bi: bigint => {
                 _push_unique_str(out.literals, bi.to_string());
             },
-            let b: bool => {
+            own b: bool => {
                 _push_unique_str(out.literals, if (b) { "true" } else { "false" });
             },
             _ => {
                 throw _unsupported_map_key(root_key);
             },
         },
-        let enm: reflect.Enum => {
-            for (let v in enm.values()) {
+        own enm: reflect.Enum => {
+            for (own v in enm.values()) {
                 if (!_naming_shows(naming, v.has_tag<sap.Skip>())) {
                     continue;
                 }
-                let alias_tag = v.tag<sap.Alias>();
-                let alias_name: string? = if let tag: sap.Alias = alias_tag {
+                own alias_tag = v.tag<sap.Alias>();
+                own alias_name: string? = if own tag: sap.Alias = alias_tag {
                     tag.name
                 } else {
                     null
                 };
-                let rename_tag = v.tag<Rename>();
-                let rename_key: string? = if let tag: Rename = rename_tag {
+                own rename_tag = v.tag<Rename>();
+                own rename_key: string? = if own tag: Rename = rename_tag {
                     tag.key
                 } else {
                     null
@@ -256,17 +256,17 @@ function _map_keys_walk(
                 );
             }
         },
-        let ev: reflect.EnumVariant => {
-            let v = ev.value();
+        own ev: reflect.EnumVariant => {
+            own v = ev.value();
             if (_naming_shows(naming, v.has_tag<sap.Skip>())) {
-                let alias_tag = v.tag<sap.Alias>();
-                let alias_name: string? = if let tag: sap.Alias = alias_tag {
+                own alias_tag = v.tag<sap.Alias>();
+                own alias_name: string? = if own tag: sap.Alias = alias_tag {
                     tag.name
                 } else {
                     null
                 };
-                let rename_tag = v.tag<Rename>();
-                let rename_key: string? = if let tag: Rename = rename_tag {
+                own rename_tag = v.tag<Rename>();
+                own rename_key: string? = if own tag: Rename = rename_tag {
                     tag.key
                 } else {
                     null
@@ -284,31 +284,31 @@ function _map_keys_walk(
 }
 
 function _accepts_null(ty: reflect.Type) -> bool throws never {
-    let within: reflect.TypeAlias[] = [];
+    own within: reflect.TypeAlias[] = [];
     _accepts_null_within(ty, within)
 }
 
 function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> bool throws never {
     match (ty.kind()) {
-        let prim: reflect.Primitive => match (prim.kind()) {
+        own prim: reflect.Primitive => match (prim.kind()) {
             reflect.primitive.Kind.Null | reflect.primitive.Kind.Unknown => true,
             _ => false,
         },
-        let u: reflect.Union => {
-            for (let member in u.member_types()) {
+        own u: reflect.Union => {
+            for (own member in u.member_types()) {
                 if (_accepts_null_within(member, within)) {
                     return true;
                 }
             }
             false
         },
-        let alias: reflect.TypeAlias => {
+        own alias: reflect.TypeAlias => {
             if (_alias_stack_contains(within, alias)) {
                 return false;
             }
             within.push(alias);
-            let result = _accepts_null_within(alias.target(), within);
-            let _ = within.pop();
+            own result = _accepts_null_within(alias.target(), within);
+            own _ = within.pop();
             result
         },
         _ => false,
@@ -316,8 +316,8 @@ function _accepts_null_within(ty: reflect.Type, within: reflect.TypeAlias[]) -> 
 }
 
 function _has_empty_value(ty: reflect.Type) -> bool throws never {
-    let seen_classes: set<reflect.Type> = set.new();
-    let seen_aliases: reflect.TypeAlias[] = [];
+    own seen_classes: set<reflect.Type> = set.new();
+    own seen_aliases: reflect.TypeAlias[] = [];
     _has_empty_value_within(ty, seen_classes, seen_aliases)
 }
 
@@ -327,7 +327,7 @@ function _has_empty_value_within(
     seen_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
-        let prim: reflect.Primitive => match (prim.kind()) {
+        own prim: reflect.Primitive => match (prim.kind()) {
             reflect.primitive.Kind.Null
             | reflect.primitive.Kind.Unknown
             | reflect.primitive.Kind.Int
@@ -338,71 +338,71 @@ function _has_empty_value_within(
             | reflect.primitive.Kind.Uint8Array => true,
             _ => false,
         },
-        let _: reflect.Literal => true,
-        let _: reflect.Array => true,
-        let _: reflect.Map => true,
-        let enm: reflect.Enum => {
-            for (let v in enm.values()) {
+        own _: reflect.Literal => true,
+        own _: reflect.Array => true,
+        own _: reflect.Map => true,
+        own enm: reflect.Enum => {
+            for (own v in enm.values()) {
                 if (!v.has_tag<sap.Skip>()) {
                     return true;
                 }
             }
             false
         },
-        let _: reflect.EnumVariant => true,
-        let u: reflect.Union => {
-            let members = u.member_types();
-            for (let m in members) {
+        own _: reflect.EnumVariant => true,
+        own u: reflect.Union => {
+            own members = u.member_types();
+            for (own m in members) {
                 if (_is_null_type(m)) {
                     return true;
                 }
             }
-            for (let m in members) {
+            for (own m in members) {
                 if (_has_empty_value_within(m, seen_classes, seen_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let cls: reflect.Class => {
-            let cls_ty = cls.as_type();
+        own cls: reflect.Class => {
+            own cls_ty = cls.as_type();
             if (_media_kind(cls_ty) != null || _is_runtime_owned_class(cls)) {
                 return false;
             }
             if (!seen_classes.add(cls_ty)) {
                 return false;
             }
-            let all_have_empty = true;
-            for (let field in cls.fields()) {
+            own all_have_empty = true;
+            for (own field in cls.fields()) {
                 if (!_has_empty_value_within(field.type, seen_classes, seen_aliases)) {
                     all_have_empty = false;
                     break;
                 }
             }
-            let _ = seen_classes.remove(cls_ty);
+            own _ = seen_classes.remove(cls_ty);
             all_have_empty
         },
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
+        own tup: reflect.Tuple => {
+            for (own elem in tup.element_types()) {
                 if (!_has_empty_value_within(elem, seen_classes, seen_aliases)) {
                     return false;
                 }
             }
             true
         },
-        let alias: reflect.TypeAlias => {
+        own alias: reflect.TypeAlias => {
             if (_alias_stack_contains(seen_aliases, alias)) {
                 return false;
             }
             seen_aliases.push(alias);
-            let result = _has_empty_value_within(alias.target(), seen_classes, seen_aliases);
-            let _ = seen_aliases.pop();
+            own result = _has_empty_value_within(alias.target(), seen_classes, seen_aliases);
+            own _ = seen_aliases.pop();
             result
         },
-        let _: reflect.Function => false,
-        let _: reflect.Interface => false,
-        let _: reflect.GenericInterface => false,
-        let _: reflect.GenericClass => false,
+        own _: reflect.Function => false,
+        own _: reflect.Interface => false,
+        own _: reflect.GenericInterface => false,
+        own _: reflect.GenericClass => false,
     }
 }
 
@@ -450,8 +450,8 @@ class _SchemaAnalysis {
     alias_index: _AliasIndexEntry[],
 
     function new(naming: Naming) -> _SchemaAnalysis throws never {
-        let class_index: map<reflect.Type, int> = {};
-        let enum_index: map<reflect.Type, int> = {};
+        own class_index: map<reflect.Type, int> = {};
+        own enum_index: map<reflect.Type, int> = {};
         _SchemaAnalysis {
             naming: naming,
             defs: [],
@@ -462,7 +462,7 @@ class _SchemaAnalysis {
     }
 
     function _find_alias_index(self, alias: reflect.TypeAlias) -> int? throws never {
-        for (let entry in self.alias_index) {
+        for (own entry in self.alias_index) {
             if (alias.same_declaration(entry.alias)) {
                 return entry.def_index;
             }
@@ -471,14 +471,14 @@ class _SchemaAnalysis {
     }
 
     function _insert_def(self, def: _SchemaDef) -> int throws never {
-        let idx = self.defs.length();
+        own idx = self.defs.length();
         self.defs.push(def);
         idx
     }
 
     function discover(self, ty: reflect.Type) -> void throws root.errors.Unsupported {
         match (ty.kind()) {
-            let prim: reflect.Primitive => match (prim.kind()) {
+            own prim: reflect.Primitive => match (prim.kind()) {
                 reflect.primitive.Kind.Unknown => {
                     throw root.errors.Unsupported {
                         message: "json_schema: `unknown` admits every value, which no schema describes",
@@ -486,50 +486,50 @@ class _SchemaAnalysis {
                 },
                 _ => {},
             },
-            let _: reflect.Interface => {
+            own _: reflect.Interface => {
                 throw root.errors.Unsupported {
                     message: `json_schema: interface type \`${ty.to_string()}\` admits values of types not known here, which no schema describes`,
                 };
             },
-            let _: reflect.GenericInterface => {
+            own _: reflect.GenericInterface => {
                 throw root.errors.Unsupported {
                     message: `json_schema: interface type \`${ty.to_string()}\` admits values of types not known here, which no schema describes`,
                 };
             },
-            let _: reflect.GenericClass => {
+            own _: reflect.GenericClass => {
                 throw root.errors.Unsupported {
                     message: `json_schema: \`${ty.to_string()}\` is not a resolved type`,
                 };
             },
-            let _: reflect.Literal => {},
-            let _: reflect.Function => {},
-            let _: reflect.EnumVariant => {},
-            let arr: reflect.Array => {
+            own _: reflect.Literal => {},
+            own _: reflect.Function => {},
+            own _: reflect.EnumVariant => {},
+            own arr: reflect.Array => {
                 self.discover(arr.element_type());
             },
-            let m: reflect.Map => {
-                let _ = _map_keys(m.key_type(), self.naming);
+            own m: reflect.Map => {
+                own _ = _map_keys(m.key_type(), self.naming);
                 self.discover(m.value_type());
             },
-            let tup: reflect.Tuple => {
-                for (let elem in tup.element_types()) {
+            own tup: reflect.Tuple => {
+                for (own elem in tup.element_types()) {
                     self.discover(elem);
                 }
             },
-            let u: reflect.Union => {
-                let members: reflect.Type[] = [];
+            own u: reflect.Union => {
+                own members: reflect.Type[] = [];
                 _flatten_union(u.as_type(), members);
-                for (let member in members) {
+                for (own member in members) {
                     self.discover(member);
                 }
             },
-            let enm: reflect.Enum => {
-                let enm_ty = enm.as_type();
+            own enm: reflect.Enum => {
+                own enm_ty = enm.as_type();
                 if (self.enum_index.has(enm_ty)) {
                     return;
                 }
-                if let shape: reflect.Type = _llm_shape(enm_ty) {
-                    let idx = self._insert_def(_SchemaDef {
+                if own shape: reflect.Type = _llm_shape(enm_ty) {
+                    own idx = self._insert_def(_SchemaDef {
                         kind: _SchemaDefKind.Shaped,
                         display_name: enm.name(),
                         fields: [],
@@ -538,13 +538,13 @@ class _SchemaAnalysis {
                         inhabited: true,
                         status: _SchemaStatus.Json,
                     });
-                    let _ = self.enum_index.set(enm_ty, idx);
+                    own _ = self.enum_index.set(enm_ty, idx);
                     self.discover(shape);
                 }
             },
-            let cls: reflect.Class => {
-                let cls_ty = cls.as_type();
-                let shape = _llm_shape(cls_ty);
+            own cls: reflect.Class => {
+                own cls_ty = cls.as_type();
+                own shape = _llm_shape(cls_ty);
                 if (!cls.type_args().is_empty() && shape == null) {
                     throw root.errors.Unsupported {
                         message: `json_schema: generic class instance \`${ty.to_string()}\` is not supported yet`,
@@ -556,8 +556,8 @@ class _SchemaAnalysis {
                 if (self.class_index.has(cls_ty)) {
                     return;
                 }
-                if let s: reflect.Type = shape {
-                    let idx = self._insert_def(_SchemaDef {
+                if own s: reflect.Type = shape {
+                    own idx = self._insert_def(_SchemaDef {
                         kind: _SchemaDefKind.Shaped,
                         display_name: cls.name(),
                         fields: [],
@@ -566,12 +566,12 @@ class _SchemaAnalysis {
                         inhabited: true,
                         status: _SchemaStatus.Json,
                     });
-                    let _ = self.class_index.set(cls_ty, idx);
+                    own _ = self.class_index.set(cls_ty, idx);
                     self.discover(s);
                     return;
                 }
                 if (_is_runtime_owned_class(cls)) {
-                    let idx = self._insert_def(_SchemaDef {
+                    own idx = self._insert_def(_SchemaDef {
                         kind: _SchemaDefKind.RuntimeOwned,
                         display_name: cls.name(),
                         fields: [],
@@ -580,12 +580,12 @@ class _SchemaAnalysis {
                         inhabited: true,
                         status: _SchemaStatus.Json,
                     });
-                    let _ = self.class_index.set(cls_ty, idx);
+                    own _ = self.class_index.set(cls_ty, idx);
                     return;
                 }
-                let shown_fields: _SchemaFieldInfo[] = [];
-                let unfillable: string? = null;
-                for (let field in cls.fields()) {
+                own shown_fields: _SchemaFieldInfo[] = [];
+                own unfillable: string? = null;
+                for (own field in cls.fields()) {
                     if (_naming_shows(self.naming, field.has_tag<sap.Skip>())) {
                         shown_fields.push(_SchemaFieldInfo {
                             name: field.name,
@@ -597,7 +597,7 @@ class _SchemaAnalysis {
                         }
                     }
                 }
-                let idx = self._insert_def(_SchemaDef {
+                own idx = self._insert_def(_SchemaDef {
                     kind: _SchemaDefKind.Class,
                     display_name: cls.name(),
                     fields: shown_fields,
@@ -606,17 +606,17 @@ class _SchemaAnalysis {
                     inhabited: true,
                     status: _SchemaStatus.Json,
                 });
-                let _ = self.class_index.set(cls_ty, idx);
-                for (let f in shown_fields) {
+                own _ = self.class_index.set(cls_ty, idx);
+                for (own f in shown_fields) {
                     self.discover(f.ty);
                 }
             },
-            let alias: reflect.TypeAlias => {
+            own alias: reflect.TypeAlias => {
                 if (self._find_alias_index(alias) != null) {
                     return;
                 }
-                let target = alias.target();
-                let idx = self._insert_def(_SchemaDef {
+                own target = alias.target();
+                own idx = self._insert_def(_SchemaDef {
                     kind: _SchemaDefKind.Alias,
                     display_name: alias.name(),
                     fields: [],
@@ -635,11 +635,11 @@ class _SchemaAnalysis {
     }
 
     function solve(self) -> void throws never {
-        let count = self.defs.length();
+        own count = self.defs.length();
 
         while (true) {
-            let changed = false;
-            for (let i = 0; i < count; i += 1) {
+            own changed = false;
+            for (own i = 0; i < count; i += 1) {
                 if (self.defs[i].inhabited && !self._body_inhabited(i)) {
                     self.defs[i].inhabited = false;
                     changed = true;
@@ -649,7 +649,7 @@ class _SchemaAnalysis {
                 break;
             }
         }
-        for (let i = 0; i < count; i += 1) {
+        for (own i = 0; i < count; i += 1) {
             self.defs[i].status = if (self.defs[i].inhabited) {
                 _SchemaStatus.Json
             } else {
@@ -661,8 +661,8 @@ class _SchemaAnalysis {
         // `finite` until no cyclic-only definitions remain.
         while (true) {
             while (true) {
-                let changed = false;
-                for (let i = 0; i < count; i += 1) {
+                own changed = false;
+                for (own i = 0; i < count; i += 1) {
                     if (
                         self.defs[i].status == _SchemaStatus.Json
                             && self._body_status(i) == _SchemaStatus.NoJson
@@ -676,10 +676,10 @@ class _SchemaAnalysis {
                 }
             }
 
-            let finite = root.Array.filled(count, false);
+            own finite = root.Array.filled(count, false);
             while (true) {
-                let changed = false;
-                for (let i = 0; i < count; i += 1) {
+                own changed = false;
+                for (own i = 0; i < count; i += 1) {
                     if (
                         self.defs[i].status == _SchemaStatus.Json
                             && !finite[i]
@@ -694,8 +694,8 @@ class _SchemaAnalysis {
                 }
             }
 
-            let found_cyclic = false;
-            for (let i = 0; i < count; i += 1) {
+            own found_cyclic = false;
+            for (own i = 0; i < count; i += 1) {
                 if (self.defs[i].status == _SchemaStatus.Json && !finite[i]) {
                     self.defs[i].status = _SchemaStatus.NoJson;
                     found_cyclic = true;
@@ -708,11 +708,11 @@ class _SchemaAnalysis {
     }
 
     function _enum_leaf_status(self, enm: reflect.Enum) -> _SchemaStatus throws never {
-        let variants = enm.values();
+        own variants = enm.values();
         if (variants.is_empty()) {
             return _SchemaStatus.Empty;
         }
-        for (let v in variants) {
+        for (own v in variants) {
             if (_naming_shows(self.naming, v.has_tag<sap.Skip>())) {
                 return _SchemaStatus.Json;
             }
@@ -722,54 +722,54 @@ class _SchemaAnalysis {
 
     function inhabited(self, ty: reflect.Type) -> bool throws never {
         match (ty.kind()) {
-            let prim: reflect.Primitive => match (prim.kind()) {
+            own prim: reflect.Primitive => match (prim.kind()) {
                 reflect.primitive.Kind.Never => false,
                 _ => true,
             },
-            let _: reflect.Literal => true,
-            let _: reflect.Array => true,
-            let _: reflect.Map => true,
-            let _: reflect.Function => true,
-            let _: reflect.Interface => true,
-            let _: reflect.GenericInterface => true,
-            let _: reflect.GenericClass => true,
-            let _: reflect.EnumVariant => true,
-            let enm: reflect.Enum => {
-                if let idx: int = self.enum_index.get(enm.as_type()) {
+            own _: reflect.Literal => true,
+            own _: reflect.Array => true,
+            own _: reflect.Map => true,
+            own _: reflect.Function => true,
+            own _: reflect.Interface => true,
+            own _: reflect.GenericInterface => true,
+            own _: reflect.GenericClass => true,
+            own _: reflect.EnumVariant => true,
+            own enm: reflect.Enum => {
+                if own idx: int = self.enum_index.get(enm.as_type()) {
                     return self.defs[idx].inhabited;
                 }
                 !enm.values().is_empty()
             },
-            let u: reflect.Union => {
-                let members: reflect.Type[] = [];
+            own u: reflect.Union => {
+                own members: reflect.Type[] = [];
                 _flatten_union(u.as_type(), members);
-                for (let m in members) {
+                for (own m in members) {
                     if (self.inhabited(m)) {
                         return true;
                     }
                 }
                 false
             },
-            let tup: reflect.Tuple => {
-                for (let elem in tup.element_types()) {
+            own tup: reflect.Tuple => {
+                for (own elem in tup.element_types()) {
                     if (!self.inhabited(elem)) {
                         return false;
                     }
                 }
                 true
             },
-            let cls: reflect.Class => {
-                let cls_ty = cls.as_type();
+            own cls: reflect.Class => {
+                own cls_ty = cls.as_type();
                 if (_media_kind(cls_ty) != null) {
                     return true;
                 }
-                if let idx: int = self.class_index.get(cls_ty) {
+                if own idx: int = self.class_index.get(cls_ty) {
                     return self.defs[idx].inhabited;
                 }
                 true
             },
-            let alias: reflect.TypeAlias => {
-                if let idx: int = self._find_alias_index(alias) {
+            own alias: reflect.TypeAlias => {
+                if own idx: int = self._find_alias_index(alias) {
                     return self.defs[idx].inhabited;
                 }
                 true
@@ -782,7 +782,7 @@ class _SchemaAnalysis {
             return _SchemaStatus.Empty;
         }
         match (ty.kind()) {
-            let prim: reflect.Primitive => match (prim.kind()) {
+            own prim: reflect.Primitive => match (prim.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
                 | reflect.primitive.Kind.Float
@@ -792,65 +792,65 @@ class _SchemaAnalysis {
                 reflect.primitive.Kind.Never => _SchemaStatus.Empty,
                 _ => _SchemaStatus.NoJson,
             },
-            let lit: reflect.Literal => match (lit.value()) {
-                let _: float => _SchemaStatus.NoJson,
+            own lit: reflect.Literal => match (lit.value()) {
+                own _: float => _SchemaStatus.NoJson,
                 _ => _SchemaStatus.Json,
             },
-            let _: reflect.Function => _SchemaStatus.NoJson,
-            let _: reflect.Interface => _SchemaStatus.NoJson,
-            let _: reflect.GenericInterface => _SchemaStatus.NoJson,
-            let _: reflect.GenericClass => _SchemaStatus.NoJson,
-            let enm: reflect.Enum => {
-                if let idx: int = self.enum_index.get(enm.as_type()) {
+            own _: reflect.Function => _SchemaStatus.NoJson,
+            own _: reflect.Interface => _SchemaStatus.NoJson,
+            own _: reflect.GenericInterface => _SchemaStatus.NoJson,
+            own _: reflect.GenericClass => _SchemaStatus.NoJson,
+            own enm: reflect.Enum => {
+                if own idx: int = self.enum_index.get(enm.as_type()) {
                     return self.defs[idx].status;
                 }
                 self._enum_leaf_status(enm)
             },
-            let ev: reflect.EnumVariant => {
+            own ev: reflect.EnumVariant => {
                 if (_naming_shows(self.naming, ev.value().has_tag<sap.Skip>())) {
                     _SchemaStatus.Json
                 } else {
                     _SchemaStatus.NoJson
                 }
             },
-            let u: reflect.Union => {
-                let members: reflect.Type[] = [];
+            own u: reflect.Union => {
+                own members: reflect.Type[] = [];
                 _flatten_union(u.as_type(), members);
-                for (let m in members) {
+                for (own m in members) {
                     if (self.status(m) == _SchemaStatus.Json) {
                         return _SchemaStatus.Json;
                     }
                 }
                 _SchemaStatus.NoJson
             },
-            let arr: reflect.Array => match (self.status(arr.element_type())) {
+            own arr: reflect.Array => match (self.status(arr.element_type())) {
                 _SchemaStatus.Json | _SchemaStatus.Empty => _SchemaStatus.Json,
                 _SchemaStatus.NoJson => _SchemaStatus.NoJson,
             },
-            let m: reflect.Map => match (self.status(m.value_type())) {
+            own m: reflect.Map => match (self.status(m.value_type())) {
                 _SchemaStatus.Json | _SchemaStatus.Empty => _SchemaStatus.Json,
                 _SchemaStatus.NoJson => _SchemaStatus.NoJson,
             },
-            let tup: reflect.Tuple => {
-                for (let elem in tup.element_types()) {
+            own tup: reflect.Tuple => {
+                for (own elem in tup.element_types()) {
                     if (self.status(elem) != _SchemaStatus.Json) {
                         return _SchemaStatus.NoJson;
                     }
                 }
                 _SchemaStatus.Json
             },
-            let cls: reflect.Class => {
-                let cls_ty = cls.as_type();
+            own cls: reflect.Class => {
+                own cls_ty = cls.as_type();
                 if (_media_kind(cls_ty) != null) {
                     return _SchemaStatus.Json;
                 }
-                if let idx: int = self.class_index.get(cls_ty) {
+                if own idx: int = self.class_index.get(cls_ty) {
                     return self.defs[idx].status;
                 }
                 _SchemaStatus.Json
             },
-            let alias: reflect.TypeAlias => {
-                if let idx: int = self._find_alias_index(alias) {
+            own alias: reflect.TypeAlias => {
+                if own idx: int = self._find_alias_index(alias) {
                     return self.defs[idx].status;
                 }
                 _SchemaStatus.Json
@@ -860,7 +860,7 @@ class _SchemaAnalysis {
 
     function _finite(self, ty: reflect.Type, finite: bool[]) -> bool throws never {
         match (ty.kind()) {
-            let prim: reflect.Primitive => match (prim.kind()) {
+            own prim: reflect.Primitive => match (prim.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
                 | reflect.primitive.Kind.Float
@@ -869,51 +869,51 @@ class _SchemaAnalysis {
                 | reflect.primitive.Kind.Null => true,
                 _ => false,
             },
-            let _: reflect.Literal => true,
-            let _: reflect.Array => true,
-            let _: reflect.Map => true,
-            let _: reflect.Function => false,
-            let _: reflect.Interface => false,
-            let _: reflect.GenericInterface => false,
-            let _: reflect.GenericClass => false,
-            let enm: reflect.Enum => {
-                if let idx: int = self.enum_index.get(enm.as_type()) {
+            own _: reflect.Literal => true,
+            own _: reflect.Array => true,
+            own _: reflect.Map => true,
+            own _: reflect.Function => false,
+            own _: reflect.Interface => false,
+            own _: reflect.GenericInterface => false,
+            own _: reflect.GenericClass => false,
+            own enm: reflect.Enum => {
+                if own idx: int = self.enum_index.get(enm.as_type()) {
                     return finite[idx];
                 }
                 self._enum_leaf_status(enm) == _SchemaStatus.Json
             },
-            let ev: reflect.EnumVariant =>
+            own ev: reflect.EnumVariant =>
                 _naming_shows(self.naming, ev.value().has_tag<sap.Skip>()),
-            let u: reflect.Union => {
-                let members: reflect.Type[] = [];
+            own u: reflect.Union => {
+                own members: reflect.Type[] = [];
                 _flatten_union(u.as_type(), members);
-                for (let m in members) {
+                for (own m in members) {
                     if (self.status(m) == _SchemaStatus.Json && self._finite(m, finite)) {
                         return true;
                     }
                 }
                 false
             },
-            let tup: reflect.Tuple => {
-                for (let elem in tup.element_types()) {
+            own tup: reflect.Tuple => {
+                for (own elem in tup.element_types()) {
                     if (!self._finite(elem, finite)) {
                         return false;
                     }
                 }
                 true
             },
-            let cls: reflect.Class => {
-                let cls_ty = cls.as_type();
+            own cls: reflect.Class => {
+                own cls_ty = cls.as_type();
                 if (_media_kind(cls_ty) != null) {
                     return true;
                 }
-                if let idx: int = self.class_index.get(cls_ty) {
+                if own idx: int = self.class_index.get(cls_ty) {
                     return finite[idx];
                 }
                 true
             },
-            let alias: reflect.TypeAlias => {
-                if let idx: int = self._find_alias_index(alias) {
+            own alias: reflect.TypeAlias => {
+                if own idx: int = self._find_alias_index(alias) {
                     return finite[idx];
                 }
                 true
@@ -922,10 +922,10 @@ class _SchemaAnalysis {
     }
 
     function _body_inhabited(self, idx: int) -> bool throws never {
-        let def = self.defs[idx];
+        own def = self.defs[idx];
         match (def.kind) {
             _SchemaDefKind.Class => {
-                for (let f in def.fields) {
+                for (own f in def.fields) {
                     if (!self.inhabited(f.ty)) {
                         return false;
                     }
@@ -933,7 +933,7 @@ class _SchemaAnalysis {
                 true
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if own target: reflect.Type = def.target {
                     return self.inhabited(target);
                 }
                 true
@@ -943,13 +943,13 @@ class _SchemaAnalysis {
     }
 
     function _body_status(self, idx: int) -> _SchemaStatus throws never {
-        let def = self.defs[idx];
+        own def = self.defs[idx];
         match (def.kind) {
             _SchemaDefKind.Class => {
                 if (def.unfillable_field != null) {
                     return _SchemaStatus.NoJson;
                 }
-                for (let f in def.fields) {
+                for (own f in def.fields) {
                     if (self.status(f.ty) != _SchemaStatus.Json) {
                         return _SchemaStatus.NoJson;
                     }
@@ -957,7 +957,7 @@ class _SchemaAnalysis {
                 _SchemaStatus.Json
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if own target: reflect.Type = def.target {
                     return self.status(target);
                 }
                 _SchemaStatus.Json
@@ -967,13 +967,13 @@ class _SchemaAnalysis {
     }
 
     function _body_finite(self, idx: int, finite: bool[]) -> bool throws never {
-        let def = self.defs[idx];
+        own def = self.defs[idx];
         match (def.kind) {
             _SchemaDefKind.Class => {
                 if (def.unfillable_field != null) {
                     return false;
                 }
-                for (let f in def.fields) {
+                for (own f in def.fields) {
                     if (!self._finite(f.ty, finite)) {
                         return false;
                     }
@@ -981,7 +981,7 @@ class _SchemaAnalysis {
                 true
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if own target: reflect.Type = def.target {
                     return self._finite(target, finite);
                 }
                 true
@@ -993,32 +993,32 @@ class _SchemaAnalysis {
     /// Produces the witness reason for a `NoJson` type, matching
     /// `baml_type::json_inhabit::Witness::reason`.
     function witness_reason(self, ty: reflect.Type) -> string throws never {
-        let steps: string[] = [];
-        let seen: set<int> = set.new();
-        let cause = self._witness_walk(ty, steps, seen);
+        own steps: string[] = [];
+        own seen: set<int> = set.new();
+        own cause = self._witness_walk(ty, steps, seen);
         steps.join("") + cause
     }
 
     function _witness_walk(self, ty: reflect.Type, steps: string[], seen: set<int>) -> string
         throws never
     {
-        let st = self.status(ty);
+        own st = self.status(ty);
         match (ty.kind()) {
-            let u: reflect.Union => {
-                let members: reflect.Type[] = [];
+            own u: reflect.Union => {
+                own members: reflect.Type[] = [];
                 _flatten_union(u.as_type(), members);
-                for (let m in members) {
+                for (own m in members) {
                     if (self.status(m) == st) {
                         return self._witness_walk(m, steps, seen);
                     }
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
-            let arr: reflect.Array => self._witness_walk(arr.element_type(), steps, seen),
-            let m: reflect.Map => self._witness_walk(m.value_type(), steps, seen),
-            let tup: reflect.Tuple => {
-                for (let elem in tup.element_types()) {
-                    let is_culprit = if (st == _SchemaStatus.Empty) {
+            own arr: reflect.Array => self._witness_walk(arr.element_type(), steps, seen),
+            own m: reflect.Map => self._witness_walk(m.value_type(), steps, seen),
+            own tup: reflect.Tuple => {
+                for (own elem in tup.element_types()) {
+                    own is_culprit = if (st == _SchemaStatus.Empty) {
                         !self.inhabited(elem)
                     } else {
                         self.status(elem) == _SchemaStatus.NoJson
@@ -1029,20 +1029,20 @@ class _SchemaAnalysis {
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
-            let enm: reflect.Enum => {
-                if let idx: int = self.enum_index.get(enm.as_type()) {
+            own enm: reflect.Enum => {
+                if own idx: int = self.enum_index.get(enm.as_type()) {
                     return self._witness_def(idx, ty, st, steps, seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
-            let cls: reflect.Class => {
-                if let idx: int = self.class_index.get(cls.as_type()) {
+            own cls: reflect.Class => {
+                if own idx: int = self.class_index.get(cls.as_type()) {
                     return self._witness_def(idx, ty, st, steps, seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
             },
-            let alias: reflect.TypeAlias => {
-                if let idx: int = self._find_alias_index(alias) {
+            own alias: reflect.TypeAlias => {
+                if own idx: int = self._find_alias_index(alias) {
                     return self._witness_def(idx, ty, st, steps, seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
@@ -1059,19 +1059,19 @@ class _SchemaAnalysis {
         steps: string[],
         seen: set<int>,
     ) -> string throws never {
-        let def = self.defs[idx];
+        own def = self.defs[idx];
         if (!seen.add(idx)) {
             return `every value of \`${def.display_name}\` is cyclic`;
         }
         match (def.kind) {
             _SchemaDefKind.Class => {
                 if (st != _SchemaStatus.Empty) {
-                    if let unfillable: string = def.unfillable_field {
+                    if own unfillable: string = def.unfillable_field {
                         return `field \`${def.display_name}.${unfillable}\` is \`@sap.Skip\`, so JSON leaves it out, and its type has no empty value to hold`;
                     }
                 }
-                for (let f in def.fields) {
-                    let is_culprit = if (st == _SchemaStatus.Empty) {
+                for (own f in def.fields) {
+                    own is_culprit = if (st == _SchemaStatus.Empty) {
                         !self.inhabited(f.ty)
                     } else {
                         self.status(f.ty) == _SchemaStatus.NoJson
@@ -1084,7 +1084,7 @@ class _SchemaAnalysis {
                 `every value of \`${def.display_name}\` is cyclic, and JSON holds only finite values`
             },
             _SchemaDefKind.Alias | _SchemaDefKind.Shaped => {
-                if let target: reflect.Type = def.target {
+                if own target: reflect.Type = def.target {
                     return self._witness_walk(target, steps, seen);
                 }
                 `\`${ty.to_string()}\` has no JSON form`
@@ -1102,107 +1102,107 @@ class _AliasKeyEntry {
 }
 
 function _describe_json(schema: json, doc: string?) -> void throws never {
-    let text: string = doc else {
+    own text: string = doc else {
         return;
     };
-    if let obj: map<string, json> = schema {
-        if let existing: string = obj.get("description") {
-            let _ = obj.set("description", `${text}\n\n${existing}`);
+    if own obj: map<string, json> = schema {
+        if own existing: string = obj.get("description") {
+            own _ = obj.set("description", `${text}\n\n${existing}`);
         } else {
-            let _ = obj.set("description", text);
+            own _ = obj.set("description", text);
         }
     }
 }
 
 function _with_null(base: json) -> json throws never {
-    if let obj: map<string, json> = base {
+    if own obj: map<string, json> = base {
         if (!obj.has("const")) {
-            if let kind: string = obj.get("type") {
-                let widened: json[] = [kind, "null"];
-                let _ = obj.set("type", widened);
-                if let values: json[] = obj.get("enum") {
+            if own kind: string = obj.get("type") {
+                own widened: json[] = [kind, "null"];
+                own _ = obj.set("type", widened);
+                if own values: json[] = obj.get("enum") {
                     values.push(null);
                 }
                 return obj;
             }
         }
-        let null_schema: map<string, json> = { "type": "null" };
-        let arms: json[] = [obj, null_schema];
-        let wrapper: map<string, json> = { "anyOf": arms };
+        own null_schema: map<string, json> = { "type": "null" };
+        own arms: json[] = [obj, null_schema];
+        own wrapper: map<string, json> = { "anyOf": arms };
         return wrapper;
     }
-    let null_schema: map<string, json> = { "type": "null" };
-    let arms: json[] = [base, null_schema];
-    let wrapper: map<string, json> = { "anyOf": arms };
+    own null_schema: map<string, json> = { "type": "null" };
+    own arms: json[] = [base, null_schema];
+    own wrapper: map<string, json> = { "anyOf": arms };
     wrapper
 }
 
 function _media_schema(kind: string) -> json throws never {
-    let kind_prop: map<string, json> = { "type": "string", "const": kind };
-    let source_enum: json[] = ["url", "base64"];
-    let source_prop: map<string, json> = { "type": "string", "enum": source_enum };
-    let value_prop: map<string, json> = { "type": "string" };
-    let mime_types: json[] = ["string", "null"];
-    let mime_prop: map<string, json> = { "type": mime_types };
-    let name_prop: map<string, json> = { "type": "string" };
-    let props: map<string, json> = {
+    own kind_prop: map<string, json> = { "type": "string", "const": kind };
+    own source_enum: json[] = ["url", "base64"];
+    own source_prop: map<string, json> = { "type": "string", "enum": source_enum };
+    own value_prop: map<string, json> = { "type": "string" };
+    own mime_types: json[] = ["string", "null"];
+    own mime_prop: map<string, json> = { "type": mime_types };
+    own name_prop: map<string, json> = { "type": "string" };
+    own props: map<string, json> = {
         "kind": kind_prop,
         "source": source_prop,
         "value": value_prop,
         "mime": mime_prop,
         "name": name_prop,
     };
-    let req: json[] = ["kind", "source", "value", "mime"];
-    let out: map<string, json> = { "type": "object", "properties": props, "required": req };
+    own req: json[] = ["kind", "source", "value", "mime"];
+    own out: map<string, json> = { "type": "object", "properties": props, "required": req };
     out
 }
 
 function _enum_documentation(enm: reflect.Enum, naming: Naming) -> string? throws never {
-    let variant_lines: string[] = [];
-    for (let v in enm.values()) {
+    own variant_lines: string[] = [];
+    for (own v in enm.values()) {
         if (!_naming_shows(naming, v.has_tag<sap.Skip>())) {
             continue;
         }
-        let desc_tag = v.tag<sap.Description>();
-        let desc: string? = if let tag: sap.Description = desc_tag {
+        own desc_tag = v.tag<sap.Description>();
+        own desc: string? = if own tag: sap.Description = desc_tag {
             tag.text
         } else {
             null
         };
-        if let vdoc: string = _variant_documentation(desc, v.docstring()) {
-            let alias_tag = v.tag<sap.Alias>();
-            let alias_name: string? = if let tag: sap.Alias = alias_tag {
+        if own vdoc: string = _variant_documentation(desc, v.docstring()) {
+            own alias_tag = v.tag<sap.Alias>();
+            own alias_name: string? = if own tag: sap.Alias = alias_tag {
                 tag.name
             } else {
                 null
             };
-            let rename_tag = v.tag<Rename>();
-            let rename_key: string? = if let tag: Rename = rename_tag {
+            own rename_tag = v.tag<Rename>();
+            own rename_key: string? = if own tag: Rename = rename_tag {
                 tag.key
             } else {
                 null
             };
-            let key = _naming_key(naming, v.name, alias_name, rename_key);
+            own key = _naming_key(naming, v.name, alias_name, rename_key);
             variant_lines.push(`- ${key}: ${vdoc}`);
         }
     }
-    let enum_desc_tag = enm.tag<sap.Description>();
-    let enum_desc: string? = if let tag: sap.Description = enum_desc_tag {
+    own enum_desc_tag = enm.tag<sap.Description>();
+    own enum_desc: string? = if own tag: sap.Description = enum_desc_tag {
         tag.text
     } else {
         null
     };
-    let own_doc = _documentation(enum_desc, enm.docstring());
-    let variant_block: string? = if (variant_lines.is_empty()) {
+    own own_doc = _documentation(enum_desc, enm.docstring());
+    own variant_block: string? = if (variant_lines.is_empty()) {
         null
     } else {
         variant_lines.join("\n")
     };
-    let sections: string[] = [];
-    if let d: string = own_doc {
+    own sections: string[] = [];
+    if own d: string = own_doc {
         sections.push(d);
     }
-    if let vb: string = variant_block {
+    if own vb: string = variant_block {
         sections.push(vb);
     }
     if (sections.is_empty()) {
@@ -1214,9 +1214,9 @@ function _enum_documentation(enm: reflect.Enum, naming: Naming) -> string? throw
 /// (internal) Shallow-copies a `map<string, json>` so a recursive root class's
 /// entry in `$defs` does not alias the root object when `"$defs"` is added.
 function _shallow_copy_json_map(src: map<string, json>) -> map<string, json> throws never {
-    let out: map<string, json> = {};
-    for (let (let k, let v) in src.entries()) {
-        let _ = out.set(k, v);
+    own out: map<string, json> = {};
+    for (own (k, v) in src.entries()) {
+        own _ = out.set(k, v);
     }
     out
 }
@@ -1233,8 +1233,8 @@ class _SchemaBuilder {
     shaping: set<reflect.Type>,
 
     function new(naming: Naming, analysis: _SchemaAnalysis) -> _SchemaBuilder throws never {
-        let class_keys: map<reflect.Type, string> = {};
-        let definitions: map<string, json> = {};
+        own class_keys: map<reflect.Type, string> = {};
+        own definitions: map<string, json> = {};
         _SchemaBuilder {
             naming: naming,
             analysis: analysis,
@@ -1249,34 +1249,34 @@ class _SchemaBuilder {
     }
 
     function _allocate_key(self, name: string) -> string throws never {
-        let candidate = name;
-        let n = 2;
+        own candidate = name;
+        own n = 2;
         while (self.used_keys.has(candidate)) {
             candidate = `${name}_${n}`;
             n += 1;
         }
-        let _ = self.used_keys.add(candidate);
+        own _ = self.used_keys.add(candidate);
         candidate
     }
 
     function _class_def_key(self, cls: reflect.Class) -> string throws never {
-        let cls_ty = cls.as_type();
-        if let existing: string = self.class_keys.get(cls_ty) {
+        own cls_ty = cls.as_type();
+        if own existing: string = self.class_keys.get(cls_ty) {
             return existing;
         }
-        let key = self._allocate_key(cls.name());
-        let _ = self.class_keys.set(cls_ty, key);
+        own key = self._allocate_key(cls.name());
+        own _ = self.class_keys.set(cls_ty, key);
         key
     }
 
     function _alias_entry(self, alias: reflect.TypeAlias) -> _AliasKeyEntry throws never {
-        for (let entry in self.alias_entries) {
+        for (own entry in self.alias_entries) {
             if (alias.same_declaration(entry.alias)) {
                 return entry;
             }
         }
-        let key = self._allocate_key(alias.name());
-        let entry = _AliasKeyEntry {
+        own key = self._allocate_key(alias.name());
+        own entry = _AliasKeyEntry {
             alias: alias,
             key: key,
             building: false,
@@ -1287,36 +1287,36 @@ class _SchemaBuilder {
     }
 
     function emit(self, ty: reflect.Type) -> json throws root.errors.Unsupported {
-        if let shape: reflect.Type = _llm_shape(ty) {
+        if own shape: reflect.Type = _llm_shape(ty) {
             return self.shaped(ty, shape);
         }
         match (ty.kind()) {
-            let u: reflect.Union => {
-                let flat: reflect.Type[] = [];
+            own u: reflect.Union => {
+                own flat: reflect.Type[] = [];
                 _flatten_union(u.as_type(), flat);
                 self.union_schema(flat)
             },
-            let arr: reflect.Array => {
-                let inner = arr.element_type();
+            own arr: reflect.Array => {
+                own inner = arr.element_type();
                 match (self.analysis.status(inner)) {
                     _SchemaStatus.Json => {
-                        let out: map<string, json> = { "type": "array", "items": self.emit(inner) };
+                        own out: map<string, json> = { "type": "array", "items": self.emit(inner) };
                         out
                     },
                     _ => {
-                        let out: map<string, json> = { "type": "array", "maxItems": 0 };
+                        own out: map<string, json> = { "type": "array", "maxItems": 0 };
                         out
                     },
                 }
             },
-            let tup: reflect.Tuple => {
-                let elements = tup.element_types();
-                let prefix_items: json[] = [];
-                for (let elem in elements) {
+            own tup: reflect.Tuple => {
+                own elements = tup.element_types();
+                own prefix_items: json[] = [];
+                for (own elem in elements) {
                     prefix_items.push(self.emit(elem));
                 }
-                let count = elements.length();
-                let out: map<string, json> = {
+                own count = elements.length();
+                own out: map<string, json> = {
                     "type": "array",
                     "prefixItems": prefix_items,
                     "items": false,
@@ -1325,51 +1325,51 @@ class _SchemaBuilder {
                 };
                 out
             },
-            let m: reflect.Map => {
-                let keys = _map_keys(m.key_type(), self.naming);
-                let val_ty = m.value_type();
-                let additional: json = match (self.analysis.status(val_ty)) {
+            own m: reflect.Map => {
+                own keys = _map_keys(m.key_type(), self.naming);
+                own val_ty = m.value_type();
+                own additional: json = match (self.analysis.status(val_ty)) {
                     _SchemaStatus.Json => self.emit(val_ty),
                     _ => false,
                 };
-                let out: map<string, json> =
+                own out: map<string, json> =
                     { "type": "object", "additionalProperties": additional };
                 if (!keys.any_string) {
                     if (keys.int_pattern && keys.literals.is_empty()) {
-                        let prop_names: map<string, json> = { "pattern": _bigint_pattern() };
-                        let _ = out.set("propertyNames", prop_names);
+                        own prop_names: map<string, json> = { "pattern": _bigint_pattern() };
+                        own _ = out.set("propertyNames", prop_names);
                     } else if (!keys.int_pattern) {
-                        let enum_vals: json[] = [];
-                        for (let k in keys.literals) {
+                        own enum_vals: json[] = [];
+                        for (own k in keys.literals) {
                             enum_vals.push(k);
                         }
-                        let prop_names: map<string, json> = { "enum": enum_vals };
-                        let _ = out.set("propertyNames", prop_names);
+                        own prop_names: map<string, json> = { "enum": enum_vals };
+                        own _ = out.set("propertyNames", prop_names);
                     } else {
-                        let enum_vals: json[] = [];
-                        for (let k in keys.literals) {
+                        own enum_vals: json[] = [];
+                        for (own k in keys.literals) {
                             enum_vals.push(k);
                         }
-                        let pattern_branch: map<string, json> = { "pattern": _bigint_pattern() };
-                        let enum_branch: map<string, json> = { "enum": enum_vals };
-                        let branches: json[] = [pattern_branch, enum_branch];
-                        let prop_names: map<string, json> = { "anyOf": branches };
-                        let _ = out.set("propertyNames", prop_names);
+                        own pattern_branch: map<string, json> = { "pattern": _bigint_pattern() };
+                        own enum_branch: map<string, json> = { "enum": enum_vals };
+                        own branches: json[] = [pattern_branch, enum_branch];
+                        own prop_names: map<string, json> = { "anyOf": branches };
+                        own _ = out.set("propertyNames", prop_names);
                     }
                 }
                 out
             },
-            let cls: reflect.Class => {
-                let cls_ty = cls.as_type();
-                if let mk: string = _media_kind(cls_ty) {
+            own cls: reflect.Class => {
+                own cls_ty = cls.as_type();
+                if own mk: string = _media_kind(cls_ty) {
                     return _media_schema(mk);
                 }
                 self.reference_class(cls)
             },
-            let alias: reflect.TypeAlias => self.reference_alias(alias),
-            let prim: reflect.Primitive => match (prim.kind()) {
+            own alias: reflect.TypeAlias => self.reference_alias(alias),
+            own prim: reflect.Primitive => match (prim.kind()) {
                 reflect.primitive.Kind.Int => {
-                    let out: map<string, json> = {
+                    own out: map<string, json> = {
                         "type": "integer",
                         "minimum": int.min_value(),
                         "maximum": int.max_value(),
@@ -1377,23 +1377,23 @@ class _SchemaBuilder {
                     out
                 },
                 reflect.primitive.Kind.Bigint => {
-                    let out: map<string, json> = { "type": "string", "pattern": _bigint_pattern() };
+                    own out: map<string, json> = { "type": "string", "pattern": _bigint_pattern() };
                     out
                 },
                 reflect.primitive.Kind.Float => {
-                    let out: map<string, json> = { "type": "number" };
+                    own out: map<string, json> = { "type": "number" };
                     out
                 },
                 reflect.primitive.Kind.String => {
-                    let out: map<string, json> = { "type": "string" };
+                    own out: map<string, json> = { "type": "string" };
                     out
                 },
                 reflect.primitive.Kind.Bool => {
-                    let out: map<string, json> = { "type": "boolean" };
+                    own out: map<string, json> = { "type": "boolean" };
                     out
                 },
                 reflect.primitive.Kind.Null => {
-                    let out: map<string, json> = { "type": "null" };
+                    own out: map<string, json> = { "type": "null" };
                     out
                 },
                 _ => {
@@ -1402,69 +1402,69 @@ class _SchemaBuilder {
                     };
                 },
             },
-            let lit: reflect.Literal => match (lit.value()) {
-                let i: int => {
-                    let out: map<string, json> = { "type": "integer", "const": i };
+            own lit: reflect.Literal => match (lit.value()) {
+                own i: int => {
+                    own out: map<string, json> = { "type": "integer", "const": i };
                     out
                 },
-                let n: bigint => {
-                    let out: map<string, json> = { "type": "string", "const": `${n}` };
+                own n: bigint => {
+                    own out: map<string, json> = { "type": "string", "const": `${n}` };
                     out
                 },
-                let s: string => {
-                    let out: map<string, json> = { "type": "string", "const": s };
+                own s: string => {
+                    own out: map<string, json> = { "type": "string", "const": s };
                     out
                 },
-                let b: bool => {
-                    let out: map<string, json> = { "type": "boolean", "const": b };
+                own b: bool => {
+                    own out: map<string, json> = { "type": "boolean", "const": b };
                     out
                 },
-                let _: float => {
+                own _: float => {
                     throw root.errors.Unsupported {
                         message: `json_schema: \`${ty.to_string()}\` has no JSON form`,
                     };
                 },
             },
-            let enm: reflect.Enum => {
-                let variants: json[] = [];
-                for (let v in enm.values()) {
+            own enm: reflect.Enum => {
+                own variants: json[] = [];
+                for (own v in enm.values()) {
                     if (!_naming_shows(self.naming, v.has_tag<sap.Skip>())) {
                         continue;
                     }
-                    let alias_tag = v.tag<sap.Alias>();
-                    let alias_name: string? = if let tag: sap.Alias = alias_tag {
+                    own alias_tag = v.tag<sap.Alias>();
+                    own alias_name: string? = if own tag: sap.Alias = alias_tag {
                         tag.name
                     } else {
                         null
                     };
-                    let rename_tag = v.tag<Rename>();
-                    let rename_key: string? = if let tag: Rename = rename_tag {
+                    own rename_tag = v.tag<Rename>();
+                    own rename_key: string? = if own tag: Rename = rename_tag {
                         tag.key
                     } else {
                         null
                     };
                     variants.push(_naming_key(self.naming, v.name, alias_name, rename_key));
                 }
-                let out: map<string, json> = { "type": "string", "enum": variants };
+                own out: map<string, json> = { "type": "string", "enum": variants };
                 _describe_json(out, _enum_documentation(enm, self.naming));
                 out
             },
-            let ev: reflect.EnumVariant => {
-                let v = ev.value();
-                let alias_tag = v.tag<sap.Alias>();
-                let alias_name: string? = if let tag: sap.Alias = alias_tag {
+            own ev: reflect.EnumVariant => {
+                own v = ev.value();
+                own alias_tag = v.tag<sap.Alias>();
+                own alias_name: string? = if own tag: sap.Alias = alias_tag {
                     tag.name
                 } else {
                     null
                 };
-                let rename_tag = v.tag<Rename>();
-                let rename_key: string? = if let tag: Rename = rename_tag {
+                own rename_tag = v.tag<Rename>();
+                own rename_key: string? = if own tag: Rename = rename_tag {
                     tag.key
                 } else {
                     null
                 };
-                let key = _naming_key(self.naming, v.name, alias_name, rename_key);
-                let out: map<string, json> = { "type": "string", "const": key };
+                own key = _naming_key(self.naming, v.name, alias_name, rename_key);
+                own out: map<string, json> = { "type": "string", "const": key };
                 out
             },
             _ => {
@@ -1483,28 +1483,28 @@ class _SchemaBuilder {
                 message: `json_schema: the \`sap.FromLlmOutput\` shape of \`${ty.to_string()}\` holds \`${ty.to_string()}\` itself`,
             };
         }
-        let schema = self.emit(shape);
-        let _ = self.shaping.remove(ty);
+        own schema = self.emit(shape);
+        own _ = self.shaping.remove(ty);
         _describe_json(schema, _llm_shape_hint(ty));
         schema
     }
 
     function union_schema(self, members: reflect.Type[]) -> json throws root.errors.Unsupported {
-        let has_null = false;
-        let kept: reflect.Type[] = [];
-        for (let m in members) {
+        own has_null = false;
+        own kept: reflect.Type[] = [];
+        for (own m in members) {
             if (_is_null_type(m)) {
                 has_null = true;
             } else if (self.analysis.status(m) == _SchemaStatus.Json) {
                 kept.push(m);
             }
         }
-        let schemas: json[] = [];
-        for (let m in kept) {
+        own schemas: json[] = [];
+        for (own m in kept) {
             schemas.push(self.emit(m));
         }
         if (schemas.is_empty()) {
-            let out: map<string, json> = { "type": "null" };
+            own out: map<string, json> = { "type": "null" };
             return out;
         }
         if (schemas.length() == 1) {
@@ -1514,49 +1514,49 @@ class _SchemaBuilder {
             return schemas[0];
         }
         if (has_null) {
-            let null_schema: map<string, json> = { "type": "null" };
+            own null_schema: map<string, json> = { "type": "null" };
             schemas.push(null_schema);
         }
-        let out: map<string, json> = { "anyOf": schemas };
+        own out: map<string, json> = { "anyOf": schemas };
         out
     }
 
     function reference_class(self, cls: reflect.Class) -> json throws root.errors.Unsupported {
-        let cls_ty = cls.as_type();
-        let _ = self.referenced_classes.add(cls_ty);
-        let key = self._class_def_key(cls);
+        own cls_ty = cls.as_type();
+        own _ = self.referenced_classes.add(cls_ty);
+        own key = self._class_def_key(cls);
         if (!self.definitions.has(key) && !self.building_classes.has(cls_ty)) {
-            let _ = self.building_classes.add(cls_ty);
+            own _ = self.building_classes.add(cls_ty);
             // A shape that holds its own type through a class definition ends
             // at the `$ref` back to it, so clear the active shape guard while
             // building the definition body.
-            let saved_shaping = self.shaping;
+            own saved_shaping = self.shaping;
             self.shaping = set.new();
-            let def_schema = self.class_object(cls);
+            own def_schema = self.class_object(cls);
             self.shaping = saved_shaping;
-            let _ = self.building_classes.remove(cls_ty);
-            let _ = self.definitions.set(key, def_schema);
+            own _ = self.building_classes.remove(cls_ty);
+            own _ = self.definitions.set(key, def_schema);
         }
-        let out: map<string, json> = { "$ref": `#/$defs/${_json_pointer_escape(key)}` };
+        own out: map<string, json> = { "$ref": `#/$defs/${_json_pointer_escape(key)}` };
         out
     }
 
     function reference_alias(self, alias: reflect.TypeAlias) -> json
         throws root.errors.Unsupported
     {
-        let entry = self._alias_entry(alias);
+        own entry = self._alias_entry(alias);
         entry.referenced = true;
-        let key = entry.key;
+        own key = entry.key;
         if (!self.definitions.has(key) && !entry.building) {
             entry.building = true;
-            let saved_shaping = self.shaping;
+            own saved_shaping = self.shaping;
             self.shaping = set.new();
-            let def_schema = self.emit(alias.target());
+            own def_schema = self.emit(alias.target());
             self.shaping = saved_shaping;
             entry.building = false;
-            let _ = self.definitions.set(key, def_schema);
+            own _ = self.definitions.set(key, def_schema);
         }
-        let out: map<string, json> = { "$ref": `#/$defs/${_json_pointer_escape(key)}` };
+        own out: map<string, json> = { "$ref": `#/$defs/${_json_pointer_escape(key)}` };
         out
     }
 
@@ -1566,10 +1566,10 @@ class _SchemaBuilder {
                 message: `json_schema: \`${cls.name()}\` has no JSON form`,
             };
         }
-        let class_fields = cls.fields();
-        let fallback = false;
-        let flatten = false;
-        for (let f in class_fields) {
+        own class_fields = cls.fields();
+        own fallback = false;
+        own flatten = false;
+        for (own f in class_fields) {
             if (f.has_tag<Fallback>()) {
                 fallback = true;
             }
@@ -1577,9 +1577,9 @@ class _SchemaBuilder {
                 flatten = true;
             }
         }
-        let properties: map<string, json> = {};
-        let required: json[] = [];
-        for (let f in class_fields) {
+        own properties: map<string, json> = {};
+        own required: json[] = [];
+        for (own f in class_fields) {
             if (
                 !_naming_shows(self.naming, f.has_tag<sap.Skip>())
                     || f.has_tag<Flatten>()
@@ -1587,59 +1587,59 @@ class _SchemaBuilder {
             ) {
                 continue;
             }
-            let alias_tag = f.tag<sap.Alias>();
-            let alias_name: string? = if let tag: sap.Alias = alias_tag {
+            own alias_tag = f.tag<sap.Alias>();
+            own alias_name: string? = if own tag: sap.Alias = alias_tag {
                 tag.name
             } else {
                 null
             };
-            let rename_tag = f.tag<Rename>();
-            let rename_key: string? = if let tag: Rename = rename_tag {
+            own rename_tag = f.tag<Rename>();
+            own rename_key: string? = if own tag: Rename = rename_tag {
                 tag.key
             } else {
                 null
             };
-            let key = _naming_key(self.naming, f.name, alias_name, rename_key);
-            let property = self.emit(f.type);
+            own key = _naming_key(self.naming, f.name, alias_name, rename_key);
+            own property = self.emit(f.type);
             // A fallback class's literal fields name its tag: any value of the
             // tag's kind matches, which is what makes it the fallback arm.
             if (fallback) {
-                if let tag_obj: map<string, json> = property {
+                if own tag_obj: map<string, json> = property {
                     if (tag_obj.has("const")) {
-                        let const_val = tag_obj.delete("const");
-                        let kind = match (const_val) {
-                            let _: bool => "boolean",
-                            let _: int => "number",
-                            let _: float => "number",
-                            let _: bigint => "number",
+                        own const_val = tag_obj.delete("const");
+                        own kind = match (const_val) {
+                            own _: bool => "boolean",
+                            own _: int => "number",
+                            own _: float => "number",
+                            own _: bigint => "number",
                             _ => "string",
                         };
-                        let _ = tag_obj.set("type", kind);
+                        own _ = tag_obj.set("type", kind);
                     }
                 }
             }
-            let field_desc_tag = f.tag<sap.Description>();
-            let field_desc: string? = if let tag: sap.Description = field_desc_tag {
+            own field_desc_tag = f.tag<sap.Description>();
+            own field_desc: string? = if own tag: sap.Description = field_desc_tag {
                 tag.text
             } else {
                 null
             };
             _describe_json(property, _documentation(field_desc, f.docstring()));
-            let _ = properties.set(key, property);
+            own _ = properties.set(key, property);
             if (!_accepts_null(f.type)) {
                 required.push(key);
             }
         }
-        let out: map<string, json> = {
+        own out: map<string, json> = {
             "type": "object",
             "properties": properties,
             "required": required,
         };
         if (flatten || fallback) {
-            let _ = out.set("additionalProperties", true);
+            own _ = out.set("additionalProperties", true);
         }
-        let cls_desc_tag = cls.tag<sap.Description>();
-        let cls_desc: string? = if let tag: sap.Description = cls_desc_tag {
+        own cls_desc_tag = cls.tag<sap.Description>();
+        own cls_desc: string? = if own tag: sap.Description = cls_desc_tag {
             tag.text
         } else {
             null
@@ -1650,7 +1650,7 @@ class _SchemaBuilder {
 }
 
 function _build_schema(t: reflect.Type, naming: Naming) -> json throws root.errors.Unsupported {
-    let analysis = _SchemaAnalysis.new(naming);
+    own analysis = _SchemaAnalysis.new(naming);
     analysis.discover(t);
     analysis.solve();
     match (analysis.status(t)) {
@@ -1667,9 +1667,9 @@ function _build_schema(t: reflect.Type, naming: Naming) -> json throws root.erro
         },
     }
 
-    let builder = _SchemaBuilder.new(naming, analysis);
-    let root_class: reflect.Class? = match (t.kind()) {
-        let cls: reflect.Class => {
+    own builder = _SchemaBuilder.new(naming, analysis);
+    own root_class: reflect.Class? = match (t.kind()) {
+        own cls: reflect.Class => {
             if (_llm_shape(cls.as_type()) == null && _media_kind(cls.as_type()) == null) {
                 cls
             } else {
@@ -1679,29 +1679,29 @@ function _build_schema(t: reflect.Type, naming: Naming) -> json throws root.erro
         _ => null,
     };
 
-    let root_schema: json = if let cls: reflect.Class = root_class {
-        let cls_ty = cls.as_type();
-        let _ = builder.building_classes.add(cls_ty);
-        let s = builder.class_object(cls);
-        let _ = builder.building_classes.remove(cls_ty);
+    own root_schema: json = if own cls: reflect.Class = root_class {
+        own cls_ty = cls.as_type();
+        own _ = builder.building_classes.add(cls_ty);
+        own s = builder.class_object(cls);
+        own _ = builder.building_classes.remove(cls_ty);
         s
     } else {
         builder.emit(t)
     };
 
-    if let cls: reflect.Class = root_class {
-        let cls_ty = cls.as_type();
+    if own cls: reflect.Class = root_class {
+        own cls_ty = cls.as_type();
         if (builder.referenced_classes.has(cls_ty)) {
-            let key = builder._class_def_key(cls);
-            if let root_obj: map<string, json> = root_schema {
-                let _ = builder.definitions.set(key, _shallow_copy_json_map(root_obj));
+            own key = builder._class_def_key(cls);
+            if own root_obj: map<string, json> = root_schema {
+                own _ = builder.definitions.set(key, _shallow_copy_json_map(root_obj));
             }
         }
     }
 
     if (builder.definitions.length() > 0) {
-        if let root_obj: map<string, json> = root_schema {
-            let _ = root_obj.set("$defs", builder.definitions);
+        if own root_obj: map<string, json> = root_schema {
+            own _ = root_obj.set("$defs", builder.definitions);
         } else {
             throw root.errors.Unsupported {
                 message: "json_schema: schema root must be a JSON object",

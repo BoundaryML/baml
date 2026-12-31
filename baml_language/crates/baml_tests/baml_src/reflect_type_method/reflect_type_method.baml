@@ -143,8 +143,8 @@ testset "type method" {
     }
 
     test "returns a reflect.Type" {
-        let point: reflect.Type = Point.type();
-        let view = point.as_class() ?? throw "expected a class";
+        own point: reflect.Type = Point.type();
+        own view = point.as_class() ?? throw "expected a class";
         assert.equal(view.fields().length(), 2)
     }
 }
@@ -161,16 +161,16 @@ testset "type method on a type parameter" {
 
 testset "type method keeps existing type members" {
     test "AnyClass.type() is the value's runtime type" {
-        let value: reflect.AnyClass = Point { x: 1, y: 2 };
+        own value: reflect.AnyClass = Point { x: 1, y: 2 };
         assert.is_true(value.type() == Point.type())
     }
 
     test "class.Builder.type() is the builder's pending type" {
-        let node = reflect.Class.builder("TypeMethodNode");
-        let next: reflect.class.PendingType = node.type().optional();
+        own node = reflect.Class.builder("TypeMethodNode");
+        own next: reflect.class.PendingType = node.type().optional();
         node.field("next", next);
-        let built = node.build().as_type().as_class() ?? throw "expected class";
-        let field = built.fields().at(0) ?? throw "expected next field";
+        own built = node.build().as_type().as_class() ?? throw "expected class";
+        own field = built.fields().at(0) ?? throw "expected next field";
         assert.equal(field.name, "next")
     }
 
@@ -187,17 +187,17 @@ testset "type method keeps existing type members" {
     }
 
     test "a reflected field's type" {
-        let view = Point.type().as_class() ?? throw "expected a class";
-        let field = view.fields().at(0) ?? throw "expected a field";
+        own view = Point.type().as_class() ?? throw "expected a class";
+        own field = view.fields().at(0) ?? throw "expected a field";
         assert.is_true(field.type == int.type())
     }
 
     test "an interface instance method called type" {
         assert.equal(Circle { r: 1 }.type(), "circle");
         assert.equal(Square { side: 1 }.type(), "square");
-        let shape: Shape = Circle { r: 2 };
+        own shape: Shape = Circle { r: 2 };
         assert.equal(shape.type(), "circle");
-        let either: Circle | Square = Square { side: 2 };
+        own either: Circle | Square = Square { side: 2 };
         assert.equal(either.type(), "square");
         assert.equal(shape_type(Square { side: 3 }), "square")
     }

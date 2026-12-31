@@ -396,13 +396,13 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     /// - `Self.Error` if advancing the iterator fails. The elements gathered so
     ///   far are lost, since the array is only returned on success.
     function collect(self) -> Self.Item[] throws Self.Error {
-        let r: Self.Item[] = [];
+        own r: Self.Item[] = [];
         while (true) {
             match (self.next()) {
                 Done => {
                     break;
                 },
-                let x: Self.Item => r.push(x),
+                own x: Self.Item => r.push(x),
             }
         }
         r
@@ -415,14 +415,14 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
         self,
         predicate: (Self.Item) -> bool throws E2,
     ) -> (Self.Item[], Self.Item[]) throws Self.Error | E2 {
-        let accepted: Self.Item[] = [];
-        let rejected: Self.Item[] = [];
+        own accepted: Self.Item[] = [];
+        own rejected: Self.Item[] = [];
         while (true) {
             match (self.next()) {
                 Done => {
                     break;
                 },
-                let item: Self.Item => {
+                own item: Self.Item => {
                     if (predicate(item)) {
                         accepted.push(item);
                     } else {
@@ -458,13 +458,13 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     function reduce<A, E2>(self, fn: (A, Self.Item) -> A throws E2, initial: A) -> A
         throws Self.Error | E2
     {
-        let acc: A = initial;
+        own acc: A = initial;
         while (true) {
             match (self.next()) {
                 Done => {
                     break;
                 },
-                let x: Self.Item => {
+                own x: Self.Item => {
                     acc = fn(acc, x);
                 },
             }
@@ -482,13 +482,13 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
     ///
     /// - `Self.Error` if advancing the iterator fails.
     function count(self) -> int throws Self.Error {
-        let n: int = 0;
+        own n: int = 0;
         while (true) {
             match (self.next()) {
                 Done => {
                     break;
                 },
-                let x: Self.Item => {
+                own x: Self.Item => {
                     n += 1;
                 },
             }
@@ -513,7 +513,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
                 Done => {
                     break;
                 },
-                let x: Self.Item => {
+                own x: Self.Item => {
                     fn(x);
                 },
             }
@@ -541,7 +541,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
                 Done => {
                     break;
                 },
-                let x: Self.Item => {
+                own x: Self.Item => {
                     if (predicate(x)) {
                         return true;
                     }
@@ -572,7 +572,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
                 Done => {
                     break;
                 },
-                let x: Self.Item => {
+                own x: Self.Item => {
                     if (!predicate(x)) {
                         return false;
                     }
@@ -606,7 +606,7 @@ interface Iterator requires Iterable<Item = Self.Item, Error = Self.Error> {
                 Done => {
                     break;
                 },
-                let x: Self.Item => {
+                own x: Self.Item => {
                     if (predicate(x)) {
                         return x;
                     }
@@ -642,15 +642,15 @@ function flatten<R, E, E3, I extends Iterable<Item = R, Error = E3>>(
 /// Consumes an iterable of pairs into two arrays, preserving order and each
 /// slot's declared type. Source errors propagate and discard partial results.
 function unzip<A, B, E>(source: Iterable<Item = (A, B), Error = E>) -> (A[], B[]) throws E {
-    let left: A[] = [];
-    let right: B[] = [];
-    let iterator = source.iter();
+    own left: A[] = [];
+    own right: B[] = [];
+    own iterator = source.iter();
     while (true) {
         match (iterator.next()) {
             Done => {
                 break;
             },
-            let pair: (A, B) => {
+            own pair: (A, B) => {
                 left.push(pair.0);
                 right.push(pair.1);
             },
@@ -677,8 +677,8 @@ class Enumerate<T, E> {
         function next(self) -> (int, T) | Done throws E {
             match (self.source.next()) {
                 Done => Done {},
-                let value: T => {
-                    let pair: (int, T) = (self.index, value);
+                own value: T => {
+                    own pair: (int, T) = (self.index, value);
                     self.index += 1;
                     pair
                 },
@@ -721,8 +721,8 @@ class Zip<T, U, E, E2> {
                     self.pending = Done {};
                     Done {}
                 },
-                let right: U => {
-                    let left: T = self.pending else {
+                own right: U => {
+                    own left: T = self.pending else {
                         return Done {};
                     };
                     self.pending = Done {};
@@ -778,9 +778,9 @@ class ArrayIterator<T> {
             }
             // Index access yields the element at type `T` directly — in-bounds by
             // the check above. No `at()`-plus-match: gating every element on a
-            // runtime `let value: T` test would cost a type test per element for a
+            // runtime `own value: T` test would cost a type test per element for a
             // read the bounds check has already proven safe.
-            let item = self.arr[self.idx];
+            own item = self.arr[self.idx];
             self.idx += 1;
             return item;
         }
@@ -814,7 +814,7 @@ class MapIterator<K, V> {
             // needlessly walks recursive slot types such as `baml.json.json`.
             match (self.source._entry_at(self.index)) {
                 null => Done {},
-                let pair => {
+                own pair => {
                     self.index += 1;
                     pair
                 },
@@ -883,7 +883,7 @@ class Range {
         /// baml:$trace=trace.hidden
         function next(self) -> int | Done throws never {
             if (self.i < self.max) {
-                let cur = self.i;
+                own cur = self.i;
                 // `+` wraps; a step past `int.max_value()` ends the range.
                 if (self.step > 0 && cur > int.max_value() - self.step) {
                     self.i = self.max;
@@ -987,7 +987,7 @@ class Map<T, R, E, E2> {
         function next(self) -> R | Done throws E | E2 {
             match (self.source.next()) {
                 Done => Done {},
-                let x: T => (self.func)(x),
+                own x: T => (self.func)(x),
             }
         }
     }
@@ -1024,7 +1024,7 @@ class Filter<T, E, E2> {
                     Done => {
                         return Done {};
                     },
-                    let x: T => {
+                    own x: T => {
                         if ((self.predicate)(x)) {
                             return x;
                         }
@@ -1066,10 +1066,10 @@ class FilterMap<T, R, E, E2> {
                     Done => {
                         return Done {};
                     },
-                    let x: T => {
+                    own x: T => {
                         match ((self.func)(x)) {
                             null => {},
-                            let y: R => {
+                            own y: R => {
                                 return y;
                             },
                         }
@@ -1113,12 +1113,12 @@ class FlatMap<T, R, E, E2, E3> {
         function next(self) -> R | Done throws E | E2 | E3 {
             while (true) {
                 match (self.inner) {
-                    let cur: Iterator<Item = R, Error = E3> => {
+                    own cur: Iterator<Item = R, Error = E3> => {
                         match (cur.next()) {
                             Done => {
                                 self.inner = Done {};
                             },
-                            let y: R => {
+                            own y: R => {
                                 return y;
                             },
                         }
@@ -1128,8 +1128,8 @@ class FlatMap<T, R, E, E2, E3> {
                             Done => {
                                 return Done {};
                             },
-                            let x: T => {
-                                let it = (self.func)(x).iter();
+                            own x: T => {
+                                own it = (self.func)(x).iter();
                                 self.inner = it;
                             },
                         }
@@ -1169,12 +1169,12 @@ class Flatten<I extends Iterable<Item = R, Error = E3>, R, E, E3> {
         function next(self) -> R | Done throws E | E3 {
             while (true) {
                 match (self.inner) {
-                    let cur: Iterator<Item = R, Error = E3> => {
+                    own cur: Iterator<Item = R, Error = E3> => {
                         match (cur.next()) {
                             Done => {
                                 self.inner = Done {};
                             },
-                            let y: R => {
+                            own y: R => {
                                 return y;
                             },
                         }
@@ -1184,8 +1184,8 @@ class Flatten<I extends Iterable<Item = R, Error = E3>, R, E, E3> {
                             Done => {
                                 return Done {};
                             },
-                            let x: I => {
-                                let it = x.iter();
+                            own x: I => {
+                                own it = x.iter();
                                 self.inner = it;
                             },
                         }
@@ -1229,7 +1229,7 @@ class Peekable<T, E> {
         if (self.has_buffer) {
             return self.buffer;
         }
-        let v = self.source.next();
+        own v = self.source.next();
         self.buffer = v;
         self.has_buffer = true;
         v
@@ -1251,7 +1251,7 @@ class Peekable<T, E> {
 
         function next(self) -> T | Done throws E {
             if (self.has_buffer) {
-                let v = self.buffer;
+                own v = self.buffer;
                 self.buffer = Done {};
                 self.has_buffer = false;
                 return v;
@@ -1295,12 +1295,12 @@ class StepBy<T, E> {
                 self.first = false;
                 return self.source.next();
             }
-            for (let i = 0; i < self.n - 1; i += 1) {
+            for (own i = 0; i < self.n - 1; i += 1) {
                 match (self.source.next()) {
                     Done => {
                         return Done {};
                     },
-                    let x: T => {},
+                    own x: T => {},
                 }
             }
             self.source.next()
@@ -1341,7 +1341,7 @@ class Chain<T, E, E2> {
                     Done => {
                         self.first_done = true;
                     },
-                    let x: T => {
+                    own x: T => {
                         return x;
                     },
                 }
@@ -1389,7 +1389,7 @@ class Take<T, E> {
                 Done => {
                     self.remaining = 0;
                 },
-                let x: T => {
+                own x: T => {
                     self.remaining -= 1;
                     return x;
                 },
@@ -1437,7 +1437,7 @@ class Skip<T, E> {
                         self.remaining = 0;
                         return Done {};
                     },
-                    let x: T => {
+                    own x: T => {
                         self.remaining -= 1;
                     },
                 }
@@ -1483,7 +1483,7 @@ class TakeWhile<T, E, E2> {
                 Done => {
                     self.done = true;
                 },
-                let x: T => {
+                own x: T => {
                     if ((self.predicate)(x)) {
                         return x;
                     }
@@ -1529,7 +1529,7 @@ class SkipWhile<T, E, E2> {
                         self.skipping = false;
                         return Done {};
                     },
-                    let x: T => {
+                    own x: T => {
                         if (!(self.predicate)(x)) {
                             self.skipping = false;
                             return x;

@@ -22,14 +22,14 @@ type RockOrInt = Rock | int
 function claims_what_it_can(x: bool | int) -> int {
     match (x) {
         false => 0,
-        let y: true | string => 1,
-        let i: int => i,
+        own y: true | string => 1,
+        own i: int => i,
     }
 }
 
 function union_against_interface(x: Named) -> int {
     match (x) {
-        let y: Dog | Rock => 1,
+        own y: Dog | Rock => 1,
         _ => 2,
     }
 }

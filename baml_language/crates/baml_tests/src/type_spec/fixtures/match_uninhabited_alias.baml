@@ -6,20 +6,20 @@ class Box<T> { v: T }
 
 function through_an_alias(x: Impossible | bool) -> bool {
     match (x) {
-        let b: bool => b,
+        own b: bool => b,
 //                     ^ bool
     }
 }
 
 function nested(x: Box<Box<Nothing>> | int) -> int {
     match (x) {
-        let i: int => i,
+        own i: int => i,
 //                    ^ int
     }
 }
 
 function recursive(x: Loop | null) -> int {
-    let r = match (x) { null => 0 };
+    own r = match (x) { null => 0 };
      // ^ !error
           //^^^^^^^^^^^^^^^^^^^^^^^ non-exhaustive
     r

@@ -1,7 +1,7 @@
 // Test file system operations typecheck correctly
 
 function ReadFile() -> string {
-    let f = baml.fs.open("example.txt", "r");
+    own f = baml.fs.open("example.txt", "r");
     f.text()
 }
 
@@ -10,22 +10,22 @@ function ReadFileInline() -> string {
 }
 
 function ReadMultipleFiles() -> string {
-    let f1 = baml.fs.open("file1.txt", "r");
-    let f2 = baml.fs.open("file2.txt", "r");
-    let content1 = f1.text();
-    let content2 = f2.text();
+    own f1 = baml.fs.open("file1.txt", "r");
+    own f2 = baml.fs.open("file2.txt", "r");
+    own content1 = f1.text();
+    own content2 = f2.text();
     content1 + content2
 }
 
 function ReadAndClose() -> string {
-    let f = baml.fs.open("example.txt", "r");
-    let content = f.text();
+    own f = baml.fs.open("example.txt", "r");
+    own content = f.text();
     f.close();
     content
 }
 
 function ReadFileBytes() -> uint8array {
-    let f = baml.fs.open("binary.dat", "r");
+    own f = baml.fs.open("binary.dat", "r");
     f.bytes()
 }
 
@@ -34,19 +34,19 @@ function ReadFileBytesInline() -> uint8array {
 }
 
 function ReadFileBytesAndClose() -> uint8array {
-    let f = baml.fs.open("binary.dat", "r");
-    let data = f.bytes();
+    own f = baml.fs.open("binary.dat", "r");
+    own data = f.bytes();
     f.close();
     data
 }
 
 function ReadChunk() -> uint8array? {
-    let f = baml.fs.open("log.txt", "r");
+    own f = baml.fs.open("log.txt", "r");
     f.read(512)
 }
 
 function ReadChunkBytes() -> uint8array {
-    let f = baml.fs.open("data.bin", "r");
+    own f = baml.fs.open("data.bin", "r");
     f.read(4096) ?? b""
 }
 
@@ -55,35 +55,35 @@ function WriteFile() -> int {
 }
 
 function WriteFileBytes() -> int {
-    let data = baml.fs.open("source.bin", "r").bytes();
+    own data = baml.fs.open("source.bin", "r").bytes();
     baml.fs.write_bytes("output.bin", data)
 }
 
 function SeekAndRead() -> string {
-    let f = baml.fs.open("data.txt", "r+");
+    own f = baml.fs.open("data.txt", "r+");
     f.seek_from("start", 10);
     f.text()
 }
 
 function FileWrite() -> int {
-    let f = baml.fs.open("data.txt", "r+");
+    own f = baml.fs.open("data.txt", "r+");
     f.write("hello")
 }
 
 function FileWriteBytes() -> int {
-    let f = baml.fs.open("data.bin", "r+");
-    let data = f.bytes();
+    own f = baml.fs.open("data.bin", "r+");
+    own data = f.bytes();
     f.seek_from("start", 0);
     f.write(data)
 }
 
 function Append() -> int {
-    let f = baml.fs.open("log.txt", "a");
+    own f = baml.fs.open("log.txt", "a");
     f.write("line\n")
 }
 
 function AppendAndRead() -> string {
-    let f = baml.fs.open("log.txt", "a+");
+    own f = baml.fs.open("log.txt", "a+");
     f.write("line\n");
     f.seek_from("start", 0);
     f.text()

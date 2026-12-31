@@ -19,7 +19,7 @@ class PkPeekable<T, E> {
         if (self.has_buffer) {
             return self.buffer
         }
-        let v = self.iter.next()
+        own v = self.iter.next()
         self.buffer = v
         self.has_buffer = true
         v
@@ -32,7 +32,7 @@ class PkPeekable<T, E> {
     implements PkIterator<T, E> {
         function next(self) -> T | PkDone throws E {
             if (self.has_buffer) {
-                let v = self.buffer
+                own v = self.buffer
                 self.buffer = PkDone {}
                 self.has_buffer = false
                 return v
@@ -58,19 +58,19 @@ class PkArrayIterator<T> {
             if (self.idx >= self.arr.length()) {
                 return PkDone {}
             }
-            let item = self.arr[self.idx]
+            own item = self.arr[self.idx]
             self.idx += 1
             item
         }
     }
 }
 function pk_main() -> int[] {
-    let p = PkArrayIterator.new([4, 5]).peekable()
+    own p = PkArrayIterator.new([4, 5]).peekable()
      // ^ user.PkPeekable<int, never>
-    let out: int[] = []
+    own out: int[] = []
     match (p.peek()) {
         PkDone => {},
-        let x: int => out.push(x),
+        own x: int => out.push(x),
     }
     out
 }

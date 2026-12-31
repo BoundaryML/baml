@@ -6,15 +6,15 @@
 // sentinel with zero diagnostics and aborted in runtime lowering.
 
 function joined_map_arm(xs: int[], b: bool) -> int {
-    let ys = if (b) {
+    own ys = if (b) {
         [0]
     } else {
         xs.map((x: int) -> int {
             x + 1
         })
     };
-    let n = 0;
-    for (let y in ys) {
+    own n = 0;
+    for (own y in ys) {
     //       ^ int
     //            ^^ int[]
         n = n + y;
@@ -28,8 +28,8 @@ function joined_map_arm(xs: int[], b: bool) -> int {
 // time by design (resolved per-receiver at runtime), never an error.
 
 function count_bounded<T extends baml.iter.Iterable>(c: T) -> int {
-    let n = 0;
-    for (let item in c) {
+    own n = 0;
+    for (own item in c) {
     //       ^^^^ (T as baml.iter.Iterable).Item
         n = n + 1;
     }

@@ -26,15 +26,15 @@ let remaining = 8_000;
 remaining = remaining - 512;
 ```
 
-The same code works in BAML. Both languages reject assigning a string to `remaining`.
+In BAML, the first line is `own remaining = 8_000;`. The second line is the same. Both languages reject assigning a string to `remaining`.
 
 </PerspectiveNote>
 
 <PerspectiveNote kind="modified" summary="Declarations">
 
-BAML requires an initial value for every `let`.
+BAML requires an initial value for every variable.
 
-Use `let` inside functions. Local `const` currently emits a warning and allows reassignment, while top-level bindings use `const` and cannot be reassigned.
+Use `own` in a function body and `global` outside functions. A variable declared with `own` can be reassigned; a `global` cannot.
 
 </PerspectiveNote>
 
@@ -60,7 +60,7 @@ const length = trimmed.length;
 </div>
 </CodeComparison>
 
-Each BAML `let` creates a new binding, which can have a different type.
+Each BAML `own` creates a new binding, which can have a different type.
 
 </PerspectiveSection>
 

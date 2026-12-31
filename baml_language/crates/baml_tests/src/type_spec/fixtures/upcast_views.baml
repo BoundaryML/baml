@@ -27,9 +27,9 @@ class UvBoth {
 }
 
 function uv_pick(b: UvBoth) -> string throws never {
-    let v = b.upcast<UvParent<int>>();
+    own v = b.upcast<UvParent<int>>();
      // ^ user.UvParent<int>
-    let s = b.upcast<UvParent<string>>().describe();
+    own s = b.upcast<UvParent<string>>().describe();
      // ^ string
     s
 }
@@ -74,7 +74,7 @@ implements<T extends UvSource<Item = string>> UvRender for UvBox<T> {
 }
 
 function uv_blanket(w: UvBox<UvText>) -> string throws never {
-    let r = w.upcast<UvRender<Output = string>>().render();
+    own r = w.upcast<UvRender<Output = string>>().render();
      // ^ string
     r
 }

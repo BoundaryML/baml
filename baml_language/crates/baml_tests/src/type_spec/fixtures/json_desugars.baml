@@ -12,7 +12,7 @@ class Point {
 }
 
 function ser(p: Point) -> json throws baml.json.SerializationError {
-    let j = p.to_json();
+    own j = p.to_json();
      // ^ baml.json.json
     j
 }
@@ -22,13 +22,13 @@ function ser_prim(s: string) -> json throws baml.json.SerializationError {
 }
 
 function de(j: json) -> Point throws baml.json.DecodeError {
-    let p = Point.from_json(j);
+    own p = Point.from_json(j);
      // ^ user.Point
     p
 }
 
 function de_generic<T>(j: json) -> T throws baml.json.DecodeError {
-    let t = T.from_json(j);
+    own t = T.from_json(j);
      // ^ T
     t
 }

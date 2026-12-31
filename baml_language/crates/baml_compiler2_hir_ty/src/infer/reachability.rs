@@ -227,8 +227,10 @@ impl<'db> Reachability<'_, 'db> {
         match &self.body.stmts[stmt] {
             Stmt::Return(_) | Stmt::Throw { .. } => true,
             Stmt::Break | Stmt::Continue => !self.cx.loop_verdicts.rejected_jumps.contains(&stmt),
-            Stmt::Let { initializer, .. } => initializer.is_some_and(|expr| self.expr_exits(expr)),
-            Stmt::While { .. } | Stmt::WhileLet { .. } => {
+            Stmt::Binding { initializer, .. } => {
+                initializer.is_some_and(|expr| self.expr_exits(expr))
+            }
+            Stmt::While { .. } | Stmt::WhileBinding { .. } => {
                 self.cx.loop_verdicts.diverging_loops.contains(&stmt)
             }
             // The value of a `?.` target is skipped with the store.

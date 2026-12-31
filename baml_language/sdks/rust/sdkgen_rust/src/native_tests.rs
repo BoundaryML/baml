@@ -227,7 +227,7 @@ fn class_codec_is_straight_line_in_field_order() {
                 nick: if __r.bool()? { ::std::option::Option::Some(__r.string()?) } else { ::std::option::Option::None },"
     )), "{lib}");
     assert!(lib.contains(&flat(
-        "__w.u8(crate::baml_bridge::tag::INSTANCE); let __id = __w.type_id(0usize); __w.u32(__id);"
+        "__w.u8(crate::baml_bridge::tag::INSTANCE); global __id = __w.type_id(0usize); __w.u32(__id);"
     )));
 }
 
@@ -306,7 +306,7 @@ fn unknown_crosses_as_a_dynamic_value() {
     );
     assert!(!lib.contains("echo_unknown_sync"), "{lib}");
     assert!(lib.contains(&flat("-> ::std::result::Result<crate::baml_bridge::Value,")));
-    assert!(lib.contains(&flat("let x = &x;")));
+    assert!(lib.contains(&flat("global x = &x;")));
     assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(x, __w);")));
     assert!(
         lib.contains(&flat(
@@ -488,7 +488,7 @@ fn generated_locals_never_shadow_a_parameter() {
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
     assert!(
         lib.contains(&flat(
-            "let w = &w; let r = &r; let __baml_arg_0_ = &__baml_arg_0;"
+            "global w = &w; global r = &r; global __baml_arg_0_ = &__baml_arg_0;"
         )),
         "{lib}"
     );
@@ -814,7 +814,7 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     assert!(lib.contains(&flat("__w.invalid(\"5n\");")), "{lib}");
     assert!(lib.contains(&flat("__w.bigint(x);")), "{lib}");
     assert!(
-        lib.contains(&flat("let __value = __r.bigint()?; if __value != <crate::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
+        lib.contains(&flat("global __value = __r.bigint()?; if __value != <crate::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
         "{lib}"
     );
 }

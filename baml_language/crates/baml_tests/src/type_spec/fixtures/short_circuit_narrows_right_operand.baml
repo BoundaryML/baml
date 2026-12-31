@@ -65,14 +65,14 @@ function de_morgan(x: A | B | null) -> bool throws never {
                                 // ^ user.A
 }
 
-function let_value(x: A | B) -> bool throws never {
-    let ok = x is A && same(x);
+function own_value(x: A | B) -> bool throws never {
+    own ok = x is A && same(x);
                          // ^ user.A
     ok
 }
 
 function after_the_operator(x: A | B) -> bool throws never {
-    let ok = x is A && same(x);
+    own ok = x is A && same(x);
     same(x) && ok
       // ^ user.A | user.B
 }
@@ -95,7 +95,7 @@ function early_exit(x: A | B | null) -> bool throws never {
 }
 
 function while_condition(x: A | B, n: int) -> int throws never {
-    let count = 0;
+    own count = 0;
     while (x is A && same(x) && count < n) {
                        // ^ user.A
         count += 1;
@@ -112,7 +112,7 @@ function assigned_inside(x: A | B) -> bool throws never {
 }
 
 function assigned_inside_then_after(x: A | B) -> bool throws never {
-    let ok = x is A && {
+    own ok = x is A && {
         x = B { b: "replaced" };
         true
     };
@@ -133,7 +133,7 @@ function assigned_then_tested_in_a_nested_operand(x: A | B, other: A | B) -> boo
 }
 
 function captured(x: A | B) -> bool throws never {
-    let read = () -> bool throws never {
+    own read = () -> bool throws never {
         x is A
     };
     x is A && same(x)

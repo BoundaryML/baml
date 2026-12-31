@@ -6,17 +6,17 @@
 //! types and negative diagnostic assertions here.
 //!
 //! Semantics under test (the "Rust-parity subset"):
-//!   - `..` may carry a binding: `..let r`, `.._`, and pure bind chains
-//!     (`..let r: let s`), optionally ascribed with a list type
-//!     (`..let r: int[]`). The binding is typed as the *slice* (`elem[]`)
+//!   - `..` may carry a binding: `..own r`, `.._`, and pure bind chains
+//!     (`..own r: own s`), optionally ascribed with a list type
+//!     (`..own r: int[]`). The binding is typed as the *slice* (`elem[]`)
 //!     and binds a copy of the matched middle.
 //!   - Everything else after `..` is rejected with a targeted diagnostic:
 //!     bare type patterns (`..int`, `..int[]`), structural patterns
-//!     (`..[let x]`, `..Box { .. }`, `..[]`), or-patterns, and bind chains
-//!     ending in a structural link (`..let r: [let x]`).
+//!     (`..[own x]`, `..Box { .. }`, `..[]`), or-patterns, and bind chains
+//!     ending in a structural link (`..own r: [own x]`).
 //!   - Non-list ascriptions on a rest binding are a plain type mismatch
-//!     against `elem[]` (`..let r: int` on `int[]`), and so are narrowing
-//!     ascriptions (`..let r: int[]` on `(int|string)[]`) — the slice's
+//!     against `elem[]` (`..own r: int` on `int[]`), and so are narrowing
+//!     ascriptions (`..own r: int[]` on `(int|string)[]`) — the slice's
 //!     runtime tag is always exactly `elem[]`, so narrowing never matches.
 //!
 //! The restriction could be expanded in the future; each rejected shape is
@@ -53,7 +53,7 @@ fn rest_binding_types_slice_as_element_list() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [let a, ..let r] => r[0],
+        own [a, ..r] => r[0],
         _ => 0
     }
 }
@@ -73,7 +73,7 @@ function f(xs: int[]) -> int {
 /// A narrowing ascription can never match at runtime: the slice produced by
 /// `Array.slice` carries the scrutinee's element tag (`(int|string)[]` here),
 /// and runtime list type tests compare tags with invariant element positions.
-/// Accepting `..let r: int[]` would compile a statically-dead arm, so it must
+/// Accepting `..own r: int[]` would compile a statically-dead arm, so it must
 /// be rejected even though `int[]` is a subtype of the slice type.
 #[test]
 fn rest_binding_narrowing_ascription_is_rejected() {
@@ -81,7 +81,7 @@ fn rest_binding_narrowing_ascription_is_rejected() {
         r#"
 function f(xs: (int | string)[]) -> int {
     match (xs) {
-        [..let r: int[]] => r.length(),
+        own [..r: int[]] => r.length(),
         _ => 0
     }
 }
@@ -103,7 +103,7 @@ fn rest_binding_ascription_must_take_every_instantiation() {
         r#"
 function f<T>(xs: T[]) -> int {
     match (xs) {
-        [..let r: int[]] => r.length(),
+        own [..r: int[]] => r.length(),
     }
 }
 "#,
@@ -122,7 +122,7 @@ fn or_pattern_rest_binding_missing_in_sibling_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [..let a] | [.._] => 1
+        own [..a] | [.._] => 1
     }
 }
 
@@ -141,11 +141,11 @@ function main() -> int { 0 }
 }
 
 #[test]
-fn rest_binding_with_prefix_is_refutable_in_let() {
+fn rest_binding_with_prefix_is_refutable_in_own() {
     let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
-    let [let a, ..let r] = xs
+    own [a, ..r] = xs
     return a
 }
 "#,
@@ -153,7 +153,7 @@ function f(xs: int[]) -> int {
 
     assert!(
         output.contains("refutable pattern in"),
-        "prefix requires length >= 1, so the let is refutable, got:\n{output}"
+        "prefix requires length >= 1, so the binding is refutable, got:\n{output}"
     );
 }
 
@@ -163,7 +163,7 @@ fn rest_bare_type_pattern_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [let a, ..int] => a,
+        own [a, .._: int] => a,
         _ => 0
     }
 }
@@ -186,7 +186,7 @@ fn rest_list_type_pattern_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [let a, ..int[]] => a,
+        own [a, .._: int[]] => a,
         _ => 0
     }
 }
@@ -205,7 +205,7 @@ fn rest_structural_array_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [..[let x]] => x,
+        own [..[x]] => x,
         _ => 0
     }
 }
@@ -228,7 +228,7 @@ class Box {
 
 function f(boxes: Box[]) -> int {
     match (boxes) {
-        [..Box { value }] => value,
+        own [..Box { value }] => value,
         _ => 0
     }
 }
@@ -247,7 +247,7 @@ fn rest_or_pattern_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [..(let a | let b)] => 1,
+        own [..(a | b)] => 1,
         _ => 0
     }
 }
@@ -266,7 +266,7 @@ fn rest_bind_chain_with_structural_tail_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [..let r: [let x]] => x,
+        own [..r: own [x]] => x,
         _ => 0
     }
 }
@@ -284,7 +284,7 @@ fn rest_binding_non_list_ascription_is_type_mismatch() {
     let output = tir_of(
         r#"
 function f() -> int {
-    let [..let rest: int] = [1, 2]
+    own [..rest: int] = [1, 2]
     return 0
 }
 "#,
@@ -326,7 +326,7 @@ fn nested_rest_binding_is_rejected_without_name_cascade() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [..[..let r]] => r.length(),
+        own [..[..r]] => r.length(),
         _ => 0
     }
 }
@@ -335,7 +335,7 @@ function f(xs: int[]) -> int {
 
     assert!(
         output.contains(REST_BINDING_ONLY),
-        "the flattener must not silently collapse `[..[..let r]]` to `[..let r]`, got:\n{output}"
+        "the flattener must not silently collapse `[..[..own r]]` to `[..own r]`, got:\n{output}"
     );
     assert!(
         !output.contains("unresolved name"),
@@ -349,7 +349,7 @@ fn rest_empty_array_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [let a, ..[]] => a,
+        own [a, ..[]] => a,
         _ => 0
     }
 }
@@ -368,7 +368,7 @@ fn rest_nested_array_with_inner_rest_is_rejected() {
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
-        [let a, ..[let b, ..let r, let c], let d] => a + b + c + d,
+        own [a, ..[b, ..r, c], d] => a + b + c + d,
         _ => 0
     }
 }
@@ -410,7 +410,7 @@ fn rest_binding_on_non_list_scrutinee_has_no_name_cascade() {
     let output = tir_of(
         r#"
 function f() -> int {
-    let [..let r] = 42
+    own [..r] = 42
     return r.length()
 }
 "#,

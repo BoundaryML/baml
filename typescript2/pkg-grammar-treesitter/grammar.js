@@ -55,6 +55,21 @@ function commaSep(rule) {
   return optional(commaSep1(rule));
 }
 
+// `own` and `type` are keywords only where they start a binding. Where a name
+// could stand too, the lexer still yields the keyword, so a rule there takes
+// both.
+function name($, as = $.identifier) {
+  return choice(
+    as === $.identifier ? $.identifier : alias($.identifier, as),
+    alias($.own_identifier, as),
+    alias($.type_identifier, as),
+  );
+}
+
+function dottedName($) {
+  return seq($.identifier, repeat(seq('.', $.identifier)));
+}
+
 const BACKTICK_CHUNK = token(prec(2, /[^`\\$]+/));
 
 function backtickString($, ticks, open = (tick) => tick) {
@@ -104,8 +119,6 @@ module.exports = grammar({
     [$.function_type_parameter, $.parenthesized_type, $.type_pattern],
     // `(int,` — function-type params vs tuple type; `->` decides.
     [$.function_type_parameter, $.tuple_type],
-    [$.const_identifier, $.binding_pattern, $.destructure_pattern],
-    [$.const_identifier, $.array_pattern],
     [$.function_type_parameter, $.tuple_type, $.type_pattern],
     // `f <` — explicit type arguments (a call, or a specialized function
     // value) vs. less-than comparison.
@@ -125,10 +138,6 @@ module.exports = grammar({
     // `f<int>(` — a call with type arguments vs. a call of a specialized
     // value; the call wins by dynamic precedence.
     [$.call_expression, $.specialized_expression],
-    // Pattern space: `Foo` may open a destructure, a type path, or a plain
-    // binding-ish name; `(` may open a paren pattern or a parenthesized type.
-    [$.binding_pattern, $.destructure_pattern],
-    // `let x` in for-init vs pattern chain; `x : t` chain vs field pattern.
     // `f(name = value)` named argument vs assignment expression.
     [$._expression, $.named_argument],
     [$._expression, $.named_type_argument],
@@ -138,11 +147,14 @@ module.exports = grammar({
     // `v is int | bool` — the union belongs to the pattern, not to a bitwise
     // `|` on the is-expression result (dynamic prec on union_pattern).
     [$._is_pattern, $.is_union_pattern],
-    // `const` at statement start: declaration vs `const`-as-identifier
-    // (the real lexer has no `const` keyword; it is contextual).
-    [$.let_declaration, $.const_identifier],
-    [$.while_statement, $.const_identifier],
-    [$.if_expression, $.const_identifier],
+    // `own` alone is a name.
+    [$.own_declaration, $.own_identifier],
+    [$.while_statement, $.own_identifier],
+    [$.if_expression, $.own_identifier],
+    [$.own_pattern, $.own_identifier],
+    [$.own_is_pattern, $.own_identifier],
+    // `type` alone is a name.
+    [$.type_binding, $.type_identifier],
     [$._for_in_header, $.template_for_open],
     // `spawn { .. }`: a block is an expression, so it could read as the
     // task's name with the body still to come. The body is required, so
@@ -171,7 +183,7 @@ module.exports = grammar({
         $.type_alias_declaration,
         $.test_declaration,
         $.testset_declaration,
-        $.let_declaration,
+        $.global_declaration,
         $.empty_statement,
       ),
 
@@ -346,7 +358,7 @@ module.exports = grammar({
 
     parameter: ($) =>
       seq(
-        field('name', $.identifier),
+        field('name', name($)),
         optional(seq(':', field('type', $._type))),
         optional(seq('=', field('default', $._expression))),
       ),
@@ -490,8 +502,8 @@ module.exports = grammar({
 
     _statement: ($) =>
       choice(
-        $.let_type_declaration,
-        $.let_declaration,
+        $.type_binding,
+        $.own_declaration,
         $.expression_statement,
         $.while_statement,
         $.for_statement,
@@ -506,36 +518,54 @@ module.exports = grammar({
 
     expression_statement: ($) => prec.right(seq($._expression, optional(';'))),
 
-    let_declaration: ($) =>
+    // The value is required: `own (a)` without one is a call.
+    own_declaration: ($) =>
       prec.right(
         prec.dynamic(
           1,
           seq(
-            choice('let', 'const'),
-            field('pattern', $._pattern),
-            optional(seq('=', field('value', $._expression))),
+            'own',
+            field('pattern', $._bound_pattern),
+            '=',
+            field('value', $._expression),
             optional(field('else', $.else_clause)),
             optional(';'),
           ),
         ),
       ),
 
-    let_type_declaration: ($) =>
+    // A global has one name, never a destructure.
+    global_declaration: ($) =>
       prec.right(
         seq(
-          'let',
-          'type',
+          'global',
           field('name', $.identifier),
-          optional(
-            seq(
-              'extends',
-              field('bound', seq($._type, repeat(seq('&', $._type)))),
-            ),
-          ),
+          optional(seq(':', field('type', $._type))),
           '=',
           field('value', $._expression),
-          optional(field('else', $.else_clause)),
           optional(';'),
+        ),
+      ),
+
+    // `type T extends I & J = value else { ... };` in a body.
+    type_binding: ($) =>
+      prec.right(
+        prec.dynamic(
+          1,
+          seq(
+            'type',
+            field('name', $.identifier),
+            optional(
+              seq(
+                'extends',
+                field('bound', seq($._type, repeat(seq('&', $._type)))),
+              ),
+            ),
+            '=',
+            field('value', $._expression),
+            optional(field('else', $.else_clause)),
+            optional(';'),
+          ),
         ),
       ),
 
@@ -547,11 +577,14 @@ module.exports = grammar({
           'while',
           choice(
             field('condition', $._expression),
-            seq(
-              choice('let', 'const'),
-              field('pattern', $._pattern),
-              '=',
-              field('value', $._expression),
+            prec.dynamic(
+              1,
+              seq(
+                'own',
+                field('pattern', $._bound_pattern),
+                '=',
+                field('value', $._expression),
+              ),
             ),
           ),
           field('body', $.block),
@@ -573,16 +606,16 @@ module.exports = grammar({
 
     _for_in_header: ($) =>
       seq(
-        choice('let', 'const'),
-        field('pattern', $._pattern),
+        'own',
+        field('pattern', $._bound_pattern),
         'in',
         field('iterable', $._expression),
       ),
 
     _for_c_header: ($) =>
       seq(
-        field('initializer', $.let_declaration),
-        // let_declaration consumes its own `;`; two more sections follow.
+        field('initializer', $.own_declaration),
+        // own_declaration consumes its own `;`; two more sections follow.
         field('condition', $._expression),
         ';',
         field('update', $._expression),
@@ -593,7 +626,7 @@ module.exports = grammar({
 
     _expression: ($) =>
       choice(
-        $.identifier,
+        name($),
         $.number,
         $.boolean,
         $.null,
@@ -632,7 +665,6 @@ module.exports = grammar({
         $.return_expression,
         $.break_expression,
         $.continue_expression,
-        alias($.const_identifier, $.identifier),
         alias($.quote_identifier, $.identifier),
         alias($.scope_identifier, $.identifier),
       ),
@@ -643,8 +675,11 @@ module.exports = grammar({
     // `scope` is only a keyword before a block.
     scope_identifier: (_) => prec.dynamic(-1, 'scope'),
 
-    // The real lexer has no `const` keyword; `let const = x; const` is legal.
-    const_identifier: (_) => prec.dynamic(-1, 'const'),
+    // `own` is only a keyword where it starts a binding.
+    own_identifier: (_) => prec.dynamic(-1, 'own'),
+
+    // `type` is only a keyword before a name.
+    type_identifier: (_) => prec.dynamic(-1, 'type'),
 
     member_expression: ($) =>
       prec(
@@ -716,7 +751,7 @@ module.exports = grammar({
       ),
 
     // `same<int>`: a generic function specialized as a value, with no call
-    // (`let g = same<int>;`). A `(` after the type arguments makes it a call
+    // (`own g = same<int>;`). A `(` after the type arguments makes it a call
     // instead, and a comparison (`a < b`) reads as one, as the real parser
     // decides both.
     specialized_expression: ($) =>
@@ -745,7 +780,10 @@ module.exports = grammar({
       seq('(', commaSep(choice($._expression, $.named_argument)), ')'),
 
     named_argument: ($) =>
-      seq(field('name', $.identifier), '=', field('value', $._expression)),
+      prec.dynamic(
+        1,
+        seq(field('name', name($)), '=', field('value', $._expression)),
+      ),
 
     // `User { name: "x", ...rest }` — fields require `:` (or spread), which
     // is what lets GLR discard bogus constructor parses of `if x {` blocks.
@@ -756,7 +794,7 @@ module.exports = grammar({
           field(
             'type',
             choice(
-              $.identifier,
+              name($),
               alias($.quote_identifier, $.identifier),
               alias($.scope_identifier, $.identifier),
               $.member_expression,
@@ -772,7 +810,7 @@ module.exports = grammar({
 
     constructor_field: ($) =>
       seq(
-        field('name', alias($.identifier, $.property_identifier)),
+        field('name', name($, $.property_identifier)),
         ':',
         field('value', $._expression),
       ),
@@ -811,11 +849,14 @@ module.exports = grammar({
           'if',
           choice(
             field('condition', $._expression),
-            seq(
-              choice('let', 'const'),
-              field('pattern', $._pattern),
-              '=',
-              field('value', $._expression),
+            prec.dynamic(
+              1,
+              seq(
+                'own',
+                field('pattern', $._bound_pattern),
+                '=',
+                field('value', $._expression),
+              ),
             ),
           ),
           field('consequence', $.block),
@@ -896,7 +937,8 @@ module.exports = grammar({
 
     _is_pattern_atom: ($) =>
       choice(
-        $.binding_pattern,
+        alias($.own_is_pattern, $.own_pattern),
+        alias($.own_type_pattern, $.type_pattern),
         $.wildcard_pattern,
         $.array_pattern,
         $.paren_pattern,
@@ -1016,59 +1058,100 @@ module.exports = grammar({
 
     continue_expression: (_) => prec.right('continue'),
 
-    _pattern: ($) => choice($.chain_pattern, $._pattern_union),
+    // What a match arm or a type annotation checks. A bare name is a type here.
+    _pattern: ($) => choice($.union_pattern, $._pattern_atom),
 
-    chain_pattern: ($) =>
-      seq($._pattern_union, repeat1(seq(':', $._pattern_union))),
-
-    _pattern_union: ($) => choice($.union_pattern, $._pattern_atom),
-
+    // The innermost pattern takes the alternatives: in `own x: A | B` both are
+    // types of `x`.
     union_pattern: ($) =>
-      prec.dynamic(1, seq($._pattern_atom, repeat1(seq('|', $._pattern_atom)))),
+      prec.right(
+        1,
+        prec.dynamic(
+          1,
+          seq($._pattern_atom, repeat1(seq('|', $._pattern_atom))),
+        ),
+      ),
 
     _pattern_atom: ($) =>
       choice(
-        $.binding_pattern,
+        $.own_pattern,
+        alias($.own_type_pattern, $.type_pattern),
         $.wildcard_pattern,
         $.destructure_pattern,
         $.array_pattern,
         $.paren_pattern,
         $.tuple_pattern,
         $.type_pattern,
-        alias($.const_type_pattern, $.type_pattern),
       ),
 
-    // `const` is contextual: `let const = x` binds a pattern named `const`.
-    const_type_pattern: ($) => alias($.const_type_path, $.type_path),
+    // `own` in front of a whole pattern: every bare name after it is a new
+    // variable, in each `|` alternative too.
+    own_pattern: ($) =>
+      prec.right(
+        prec.dynamic(1, seq('own', field('pattern', $._bound_pattern))),
+      ),
 
-    const_type_path: ($) => alias($.const_identifier, $.identifier),
+    // Like `_is_pattern`, without a destructure at the top.
+    own_is_pattern: ($) =>
+      prec.right(
+        prec.dynamic(
+          1,
+          seq(
+            'own',
+            field(
+              'pattern',
+              choice(
+                $.binding_pattern,
+                alias($.bound_wildcard_pattern, $.wildcard_pattern),
+                alias($.bound_array_pattern, $.array_pattern),
+                alias($.bound_paren_pattern, $.paren_pattern),
+                alias($.bound_tuple_pattern, $.tuple_pattern),
+              ),
+            ),
+          ),
+        ),
+      ),
 
-    binding_pattern: ($) =>
-      seq(choice('let', 'const'), field('name', choice($.identifier, '_'))),
+    // A class called `own`: `own => ...`, `own[] => ...`, `own.X => ...`.
+    own_type_pattern: ($) =>
+      choice(
+        alias($.own_type_path, $.type_path),
+        prec.dynamic(3, alias($.own_array_type, $.array_type)),
+      ),
+
+    own_type_path: ($) =>
+      prec.right(
+        seq(
+          alias($.own_identifier, $.identifier),
+          repeat(seq('.', $.identifier)),
+        ),
+      ),
+
+    own_array_type: ($) =>
+      prec(
+        1,
+        seq(field('type', alias($.own_type_path, $.type_path)), '[', ']'),
+      ),
 
     wildcard_pattern: (_) => '_',
 
     destructure_pattern: ($) =>
-      seq(
-        optional(choice('let', 'const')),
-        field('type', seq($.identifier, repeat(seq('.', $.identifier)))),
-        '{',
-        commaSep($.field_pattern),
-        '}',
-      ),
+      seq(field('type', dottedName($)), '{', commaSep($.field_pattern), '}'),
 
     field_pattern: ($) =>
       seq(
-        field('name', alias($.identifier, $.property_identifier)),
+        field('name', name($, $.property_identifier)),
         optional(seq(':', field('pattern', $._pattern))),
       ),
 
     array_pattern: ($) =>
-      seq(
-        optional(choice('let', 'const')),
-        '[',
-        commaSep(choice($._pattern, $.rest_pattern)),
-        ']',
+      prec.right(
+        seq(
+          '[',
+          commaSep(choice($._pattern, $.rest_pattern)),
+          ']',
+          optional(seq(':', field('type', $._type))),
+        ),
       ),
 
     rest_pattern: ($) => seq('..', optional($._pattern)),
@@ -1076,6 +1159,88 @@ module.exports = grammar({
     paren_pattern: ($) => prec.dynamic(-1, seq('(', $._pattern, ')')),
 
     tuple_pattern: ($) => tuple($, $._pattern),
+
+    // The same patterns after an `own`, where a bare name is a variable.
+    _bound_pattern: ($) =>
+      choice(alias($.bound_union_pattern, $.union_pattern), $._bound_atom),
+
+    bound_union_pattern: ($) =>
+      prec.right(
+        1,
+        prec.dynamic(1, seq($._bound_atom, repeat1(seq('|', $._bound_atom)))),
+      ),
+
+    _bound_atom: ($) =>
+      choice(
+        $.binding_pattern,
+        alias($.bound_wildcard_pattern, $.wildcard_pattern),
+        alias($.bound_destructure_pattern, $.destructure_pattern),
+        alias($.bound_array_pattern, $.array_pattern),
+        alias($.bound_paren_pattern, $.paren_pattern),
+        alias($.bound_tuple_pattern, $.tuple_pattern),
+        alias($.bound_type_pattern, $.type_pattern),
+      ),
+
+    binding_pattern: ($) =>
+      prec.right(seq(field('name', name($)), optional($._annotation))),
+
+    // A type stands after the colon again, so a name there needs its own `own`.
+    _annotation: ($) => prec.right(seq(':', field('type', $._pattern))),
+
+    bound_wildcard_pattern: ($) =>
+      prec.right(seq('_', optional($._annotation))),
+
+    bound_destructure_pattern: ($) =>
+      seq(
+        field('type', dottedName($)),
+        optional(field('type_arguments', $.type_arguments)),
+        '{',
+        commaSep(alias($.bound_field_pattern, $.field_pattern)),
+        '}',
+      ),
+
+    bound_field_pattern: ($) =>
+      seq(
+        field('name', name($, $.property_identifier)),
+        optional(seq(':', field('pattern', $._bound_pattern))),
+      ),
+
+    bound_array_pattern: ($) =>
+      prec.right(
+        seq(
+          '[',
+          commaSep(
+            choice(
+              $._bound_pattern,
+              alias($.bound_rest_pattern, $.rest_pattern),
+            ),
+          ),
+          ']',
+          optional(seq(':', field('type', $._type))),
+        ),
+      ),
+
+    bound_rest_pattern: ($) => seq('..', optional($._bound_pattern)),
+
+    bound_paren_pattern: ($) => seq('(', $._bound_pattern, ')'),
+
+    bound_tuple_pattern: ($) => tuple($, $._bound_pattern),
+
+    // What can't be a name: `1`, `Color.Red`, `Box<int>`.
+    bound_type_pattern: ($) =>
+      choice($.literal_type, alias($.bound_type_path, $.type_path)),
+
+    bound_type_path: ($) =>
+      prec.right(
+        choice(
+          seq(
+            $.identifier,
+            repeat1(seq('.', $.identifier)),
+            optional(field('type_arguments', $.type_arguments)),
+          ),
+          seq($.identifier, field('type_arguments', $.type_arguments)),
+        ),
+      ),
 
     type_pattern: ($) => $._type,
 
@@ -1147,8 +1312,8 @@ module.exports = grammar({
       seq(
         'for',
         '(',
-        choice('let', 'const'),
-        field('pattern', $._pattern),
+        'own',
+        field('pattern', $._bound_pattern),
         'in',
         field('iterable', $._expression),
         ')',

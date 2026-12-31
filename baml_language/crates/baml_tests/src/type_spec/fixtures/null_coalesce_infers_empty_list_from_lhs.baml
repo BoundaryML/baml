@@ -8,7 +8,7 @@
 // actual shape.) Informing, not constraining: `v ?? "fallback"` stays
 // a join, never a mismatch.
 function f(xs: int[]?) -> int[] {
-    let ys = xs ?? [];
+    own ys = xs ?? [];
      // ^^ int[]
     ys
 }

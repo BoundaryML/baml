@@ -2,9 +2,9 @@
 // and different element types are different cases
 function by_element_type(x: unknown) -> int {
     match (x) {
-        [let first, ..]: int[] => first,
+        own [first, ..]: int[] => first,
 //                                ^^^^^ int
-        [let first, ..]: string[] => first.length(),
+        own [first, ..]: string[] => first.length(),
 //           ^^^^^ string
         [..]: int[] => 0,
         [..]: string[] => 1,

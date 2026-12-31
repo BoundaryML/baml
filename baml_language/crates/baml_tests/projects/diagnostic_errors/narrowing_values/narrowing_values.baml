@@ -24,7 +24,7 @@ function risky(n: int) -> int throws Oops | Other {
 function captured(n: int) -> int {
     risky(n) catch (e) {
         Oops => {
-            let swap = () -> null {
+            own swap = () -> null {
                 e = Other { k: 2 };
             };
             swap();
@@ -53,7 +53,7 @@ implement Named for Shade {
 // keeps the enum, never drops it.
 function variants_keep_their_impls(x: Shade | int) -> int {
     if (x is Named) {
-        let s: string = x;
+        own s: string = x;
         return s.length();
     }
     -1
@@ -87,19 +87,19 @@ function own_equality(x: Loose) -> Loose.A {
 
 // A task can write a captured binding between the test and the read.
 function equality_of_a_captured(x: bool, c: Shade, n: int?) -> void {
-    let task = spawn {
+    own task = spawn {
         x = false;
         c = Shade.Dark;
         n = null;
     };
     if (x == true) {
-        let a: true = x;
+        own a: true = x;
     }
     if (c == Shade.Light) {
-        let b: Shade.Light = c;
+        own b: Shade.Light = c;
     }
     if (n != null) {
-        let d: int = n;
+        own d: int = n;
     }
     await task
 }
@@ -116,7 +116,7 @@ function equality_of_a_field(b: Boxed) -> true {
 function deferred_read(n: int | string) -> void {
     if (n is int) {
         defer {
-            let a: int = n;
+            own a: int = n;
         }
         n = "a";
     }

@@ -12,7 +12,7 @@
 interface Foo<T> {}
 
 function f<T extends Foo<T | int>>(x: T) -> T throws never {
-    let z: Foo<T | int> = x;
+    own z: Foo<T | int> = x;
      // ^ user.Foo<int | T>
     x
 }

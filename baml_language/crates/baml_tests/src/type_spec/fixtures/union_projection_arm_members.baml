@@ -18,15 +18,15 @@ class UpA {
 }
 
 function up_value<T extends UpHolder>(x: T.Item | UpA) -> string throws never {
-    let s = x.name();
+    own s = x.name();
      // ^ string
     s
 }
 
 // A visible `default implements` applies to every arm, projections included.
 function up_default<T extends UpHolder>(t: T, b: bool) -> string throws never {
-    let x: T.Item | UpA = if (b) { t.item() } else { UpA {} };
-    let s = x.to_string();
+    own x: T.Item | UpA = if (b) { t.item() } else { UpA {} };
+    own s = x.to_string();
      // ^ string
     s
 }

@@ -44,8 +44,8 @@
   "test"
   "testset"
   "type"
-  "let"
-  "const"
+  "own"
+  "global"
   "as"
   "upcast"
   "with"
@@ -139,7 +139,7 @@
 (named_type_argument name: (identifier) @property)
 (destructure_pattern type: (identifier) @type)
 (generic_parameter name: (identifier) @type)
-(let_type_declaration name: (identifier) @type)
+(type_binding name: (identifier) @type)
 
 ((type_path
    (identifier) @type.builtin)
@@ -154,18 +154,10 @@
 
 (parameter name: (identifier) @variable.parameter)
 (binding_pattern name: (identifier) @variable)
+(global_declaration name: (identifier) @variable)
 (function_type_parameter name: (identifier) @variable.parameter)
 (catch_clause binding: (identifier) @variable)
 (catch_clause stack_trace: (identifier) @variable)
-
-; A `let x = ...` / `for (let x in ...)` simple binding parses as a bare
-; type path in pattern position; color single-segment ones as variables.
-(let_declaration
-  pattern: (type_pattern (type_path (identifier) @variable)))
-(let_declaration
-  pattern: (chain_pattern . (type_pattern (type_path (identifier) @variable))))
-(for_statement
-  pattern: (type_pattern (type_path (identifier) @variable)))
 
 (call_expression
   function: (identifier) @function)
@@ -177,6 +169,15 @@
 (optional_call_expression
   function: (member_expression
     property: (property_identifier) @function.method))
+
+; Words that are keywords elsewhere and names here. The word is a node inside the
+; name, so it needs its own capture.
+(identifier ["own" "type" "quote" "scope"] @variable)
+(property_identifier ["own" "type" "upcast"] @property)
+(type_path (identifier "own" @type))
+(parameter name: (identifier ["own" "type"] @variable.parameter))
+(named_argument name: (identifier ["own" "type"] @property))
+(call_expression function: (identifier ["own" "type" "quote" "scope"] @function))
 
 (class_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)

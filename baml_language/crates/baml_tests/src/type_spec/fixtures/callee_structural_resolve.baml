@@ -1,24 +1,24 @@
 // callees structurally resolve before the function-shape demand
 function fgp_deep_copy() -> int throws never {
-    let x = 0
-    let inc = () -> int { x += 1; x }
-    let inc2 = baml.deep_copy(inc)
+    own x = 0
+    own inc = () -> int { x += 1; x }
+    own inc2 = baml.deep_copy(inc)
      // ^^^^ () -> int throws never
     inc()
-    let n = inc2()
+    own n = inc2()
      // ^ int
     n
 }
 function fgp_push_only() -> int throws never {
-    let sum = 0
-    let total = []
-    for (let i in [1, 2, 3]) {
+    own sum = 0
+    own total = []
+    for (own i in [1, 2, 3]) {
         total.push(() -> void { sum += i })
     }
-    for (let cb in total) {
+    for (own cb in total) {
         cb()
     }
-    let done = sum
+    own done = sum
      // ^^^^ int
     done
 }

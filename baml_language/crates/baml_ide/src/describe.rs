@@ -9,12 +9,13 @@ use baml_compiler2_metrics::declaration_source;
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
-        ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef, LetItem,
+        ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, GlobalItem, InterfaceDef,
         TestDef, TypeAliasDef,
     },
     token::{TokenAtOffset, TokenKind},
     tree::AnyNodeId,
 };
+use baml_words::OWN;
 use serde::Serialize;
 use text_size::TextRange;
 
@@ -83,7 +84,7 @@ pub enum ConcreteTypeKind {
 pub enum ItemKind {
     TypeAlias,
     Function,
-    Let,
+    Global,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -111,7 +112,7 @@ impl SymbolKind {
             SymbolKind::Item { kind, .. } => match kind {
                 ItemKind::TypeAlias => DefinitionKind::TypeAlias,
                 ItemKind::Function => DefinitionKind::Function,
-                ItemKind::Let => DefinitionKind::Let,
+                ItemKind::Global => DefinitionKind::Global,
             },
             SymbolKind::Member { kind, .. } => match kind {
                 MemberKind::Field => DefinitionKind::Field,
@@ -171,7 +172,7 @@ fn classify_definition_kind(kind: DefinitionKind) -> KindClass {
         DefinitionKind::Interface => KindClass::Interface,
         DefinitionKind::TypeAlias => KindClass::Item(ItemKind::TypeAlias),
         DefinitionKind::Function => KindClass::Item(ItemKind::Function),
-        DefinitionKind::Let => KindClass::Item(ItemKind::Let),
+        DefinitionKind::Global => KindClass::Item(ItemKind::Global),
         DefinitionKind::Field => KindClass::Member(MemberKind::Field),
         DefinitionKind::AssociatedType => KindClass::Member(MemberKind::AssociatedType),
         DefinitionKind::Method => KindClass::Member(MemberKind::Method),
@@ -775,7 +776,7 @@ fn describe_locals(
                         file,
                         name_span: binding_span,
                         item_range: func_span,
-                        shape: format!("let {name}: {type_str}"),
+                        shape: format!("{OWN} {name}: {type_str}"),
                         full_body: func_body,
                         docstring: None,
                         resolved_type: Some(type_str),
@@ -798,7 +799,7 @@ fn body_owner_scope(
         let scope = &index.scopes[scope_id.index() as usize];
         if matches!(
             scope.kind,
-            ScopeKind::Function | ScopeKind::Let | ScopeKind::Lambda
+            ScopeKind::Function | ScopeKind::Global | ScopeKind::Lambda
         ) {
             return scope_id;
         }
@@ -854,7 +855,7 @@ fn is_item_node(id: AnyNodeId) -> bool {
         || id.cast::<EnumDef>().is_some()
         || id.cast::<TestDef>().is_some()
         || id.cast::<TypeAliasDef>().is_some()
-        || id.cast::<LetItem>().is_some()
+        || id.cast::<GlobalItem>().is_some()
 }
 
 fn node_at_name(
@@ -1349,7 +1350,7 @@ fn concrete_type_container(
         Definition::Interface(_)
         | Definition::TypeAlias(_)
         | Definition::Function(_)
-        | Definition::Let(_) => return None,
+        | Definition::Global(_) => return None,
     };
     let (cfile, cspan) = crate::syntax::definition_span(db, definition)?;
     Some(DepRef {
@@ -1596,7 +1597,7 @@ fn item_docstring(
         Definition::Interface(loc) => item_data::interface_data(db, loc).docstring.clone(),
         Definition::TypeAlias(loc) => item_data::type_alias_data(db, loc).docstring.clone(),
         Definition::Function(loc) => item_data::function_data(db, loc).docstring.clone(),
-        Definition::Let(loc) => item_data::let_data(db, loc).docstring.clone(),
+        Definition::Global(loc) => item_data::global_data(db, loc).docstring.clone(),
     }
 }
 
@@ -1703,8 +1704,8 @@ fn find_dependencies(
                 collect_type_ref_deps(db, file, &alias.type_refs, id, &mut deps, &mut seen);
             }
         }
-        baml_compiler2_hir::contributions::Definition::Let(let_loc) => {
-            let binding = baml_compiler2_hir::item_data::let_data(db, let_loc);
+        baml_compiler2_hir::contributions::Definition::Global(global_loc) => {
+            let binding = baml_compiler2_hir::item_data::global_data(db, global_loc);
             if let Some(id) = binding.annotation {
                 collect_type_ref_deps(db, file, &binding.type_refs, id, &mut deps, &mut seen);
             }
@@ -2369,7 +2370,7 @@ enum Color {
             r#"
 /// Extract a point from text.
 function extract_point(text: string) -> Point {
-    let result = Point { x: 0, y: 0 };
+    own result = Point { x: 0, y: 0 };
     return result;
 }
 
@@ -2459,7 +2460,7 @@ interface Named {
     ///
     /// Meant for demos.
     function greet(self) -> string throws never {
-        let base = self.label();
+        own base = self.label();
         base
     }
 }
@@ -2734,9 +2735,9 @@ implement Other for Robot {
             "lambda.baml",
             r#"
 function lambda_local_describe() -> string {
-    let f = () -> string {
-        let ignored = 1
-        let target = "lambda"
+    own f = () -> string {
+        own ignored = 1
+        own target = "lambda"
         target
     }
     f()
@@ -2748,7 +2749,7 @@ function lambda_local_describe() -> string {
         let descs = project.describe("target");
 
         assert_eq!(descs.len(), 1);
-        assert_eq!(descs[0].shape, "let target: string");
+        assert_eq!(descs[0].shape, "own target: string");
         assert_eq!(descs[0].resolved_type.as_deref(), Some("string"));
     }
 
@@ -2781,12 +2782,12 @@ inline function fast_add(a: int, b: int) -> int throws never {
         let mut builder = ProjectTest::builder();
         builder.source(
             "main.baml",
-            &format!("function f() -> int {{\n    let {total} = 1;\n    {total}\n}}\n"),
+            &format!("function f() -> int {{\n    own {total} = 1;\n    {total}\n}}\n"),
         );
         let desc = builder.build().describe("f").remove(0);
         assert_eq!(
             desc.full_body,
-            "function f() -> int {\n    let total = 1;\n    total\n}"
+            "function f() -> int {\n    own total = 1;\n    total\n}"
         );
     }
 }

@@ -3,6 +3,6 @@
 // never until something calls it.
 function g() -> int {
       // ^ throws never
-    let f = (x: int) -> int { if (x < 0) { throw "neg"; } x };
+    own f = (x: int) -> int { if (x < 0) { throw "neg"; } x };
     1
 }

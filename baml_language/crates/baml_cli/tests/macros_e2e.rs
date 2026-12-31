@@ -207,8 +207,8 @@ function b() -> int { 1 }
 fn a_macro_cannot_use_what_a_macro_changes() {
     check_reports(
         r#"macro function logged(f: ast.Function) -> ast.Item[] {
-    let text = prefix();
-    let body = f.body;
+    own text = prefix();
+    own body = f.body;
     [f.with_body(quote { log.info($text); $body })]
 }
 
@@ -223,8 +223,8 @@ function prefix() -> string { "call" }
 fn a_macro_can_use_files_and_the_environment() {
     let folder = project(
         r#"macro function reads(f: ast.Function) -> ast.Item[] {
-    let read = baml.fs.read("answer.txt") + (baml.env.get("MACRO_ANSWER") ?? "none");
-    let text = ast.Expr.new(baml.json.stringify(read));
+    own read = baml.fs.read("answer.txt") + (baml.env.get("MACRO_ANSWER") ?? "none");
+    own text = ast.Expr.new(baml.json.stringify(read));
     [f.with_body(quote { $text })]
 }
 
@@ -261,7 +261,7 @@ macro function patch(c: ast.Class) -> ast.Item[] {
 }
 
 macro function calls(f: ast.Function) -> ast.Item[] {
-    let n = secret(Order { id: 40 });
+    own n = secret(Order { id: 40 });
     [f.with_body(quote { $n })]
 }
 
@@ -303,7 +303,7 @@ function main() -> string {
 fn packages_can_have_the_same_quote_at_the_same_place() {
     let source = "function local() -> int { 1 }
 macro function calls(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [f.with_body(quote { local() + $body })]
 }
 ";
@@ -378,10 +378,10 @@ fn a_quote_does_not_see_the_types_around_it() {
         r#"type T = int
 
 macro function counts(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [f.with_body(quote {
-        if (false) { let type T = string.type(); }
-        let n: T = 1;
+        if (false) { type T = string.type(); }
+        own n: T = 1;
         n + $body
     })]
 }
@@ -417,7 +417,7 @@ class C {
 }
 
 const TICKS: &str = r#"macro function ticks(f: ast.Function) -> ast.Item[] {
-    for (let i = 0; ; i += 1) {
+    for (own i = 0; ; i += 1) {
         baml.fs.write("ticks.txt", `${i}`);
         baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
     }
@@ -474,8 +474,8 @@ fn what_a_macro_starts_cannot_disturb_it() {
     baml.sys.subprocess("sh", args = ["-c", "for i in $(seq 3000); do echo .; done"]);
     baml.sys.shell("cat; echo from the shell");
     baml.io.println("from the macro");
-    let read = baml.io.input(null);
-    let text = "x".repeat(200000);
+    own read = baml.io.input(null);
+    own text = "x".repeat(200000);
     [f.with_body(quote { $text.length() + $read.length() })]
 }
 
@@ -559,10 +559,10 @@ function a() -> int { 1 }
 fn describe_and_codequality_show_what_was_written() {
     let folder = project(
         r#"macro function twice(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [f.with_name("made"), f.with_body(quote {
-        let first = $body;
-        let second = $body;
+        own first = $body;
+        own second = $body;
         first + second
     })]
 }
@@ -734,7 +734,7 @@ impl Drop for Editor {
 #[test]
 fn the_editor_checks_what_macros_make() {
     let wrong = r#"macro function patch(c: ast.Class) -> ast.Item[] {
-    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
+    own fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
     [c, ast.Class.new(`${c.name}Patch`, fields)]
 }
 

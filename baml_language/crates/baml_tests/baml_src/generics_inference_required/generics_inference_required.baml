@@ -29,12 +29,12 @@ test "a turbofish determines a phantom parameter" {
 }
 
 test "a turbofish determines a phantom method parameter" {
-    let p = Picker {};
+    own p = Picker {};
     assert.equal(p.pick<int>(), 0)
 }
 
 test "an annotation determines a phantom class parameter" {
-    let t: Tag<int> = Tag { name: "x" };
+    own t: Tag<int> = Tag { name: "x" };
     assert.equal(t.name, "x")
 }
 
@@ -43,7 +43,7 @@ test "an argument determines a parameter" {
 }
 
 test "the expected type determines a return-only parameter" {
-    let v: int? = make();
+    own v: int? = make();
     assert.is_true(v == null)
 }
 
@@ -74,7 +74,7 @@ function pick<T>(a: T, b: T) -> T {
 }
 
 test "the expected type decides between conflicting arguments" {
-    let r: int | string = pick(1, "s");
+    own r: int | string = pick(1, "s");
     assert.equal(r, 1)
 }
 
@@ -85,7 +85,7 @@ function apply_both<T>(a: T, b: T, f: (T) -> T throws never) -> T throws never {
 }
 
 test "a goal waiting on a decided class runs against the decision" {
-    let r: int | string = apply_both(1, "s", (x) -> { x });
+    own r: int | string = apply_both(1, "s", (x) -> { x });
     assert.equal(r, "s")
 }
 
@@ -124,11 +124,11 @@ function gir_run<O>(s: GirSpec<O>) -> GirRes<O> {
 }
 
 function gir_match_union() -> int {
-    let s: GirSpec<int | string> = GirSpec { v: 3 };
-    let r = gir_run(s).value;
+    own s: GirSpec<int | string> = GirSpec { v: 3 };
+    own r = gir_run(s).value;
     match (r) {
-        let i: int => i,
-        let t: string => 0,
+        own i: int => i,
+        own t: string => 0,
     }
 }
 

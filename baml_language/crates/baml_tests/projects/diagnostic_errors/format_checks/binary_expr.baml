@@ -30,7 +30,7 @@ function BinaryExprs(a: int, b: int, c: int, d: int, s: string, flag: bool) -> i
     a >> b;
 
     // ===== Assignment operators =====
-    let mut_a = a;
+    own mut_a = a;
     mut_a += b;
     mut_a -= b;
     mut_a *= b;

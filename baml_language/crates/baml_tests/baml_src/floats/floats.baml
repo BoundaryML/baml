@@ -171,7 +171,7 @@ test "float_max_nan_receiver_is_nan" {
 
 // A literal receiver and a `float`-typed one must resolve to the same `max`.
 function float_max_via_local() -> float throws never {
-    let a: float = 3.0
+    own a: float = 3.0
     a.max(float.nan())
 }
 
@@ -720,7 +720,7 @@ test "float_parse_round_trip_in_arithmetic" {
 
 // float_random_returns_a_float: single sample, verify it's in [0.0, 1.0).
 function float_random_returns_a_float() -> bool {
-    let r = float.random();
+    own r = float.random();
     r >= 0.0 && r < 1.0
 }
 
@@ -733,12 +733,12 @@ test "float_random_returns_a_float" {
 // must be >= 0.5. With 1000 uniform samples, each count is Binomial(1000, 0.5).
 // P(count < 350) = P(Z < -10) ≈ 0 — effectively impossible.
 function float_random_in_unit_interval_and_covers_both_halves() -> bool {
-    let ok = true;
-    let below = 0;
-    let above = 0;
-    let i = 0;
+    own ok = true;
+    own below = 0;
+    own above = 0;
+    own i = 0;
     while (i < 1000) {
-        let r = float.random();
+        own r = float.random();
         if (r < 0.0 || r >= 1.0) {
             ok = false
         } else {
@@ -763,11 +763,11 @@ test "float_random_in_unit_interval_and_covers_both_halves" {
 // ≈ 0.98; P(range < 0.5) = 2*(0.5)^100 ≈ 10^-30 — effectively impossible.
 // We use the range as a proxy for distinctness without needing float equality.
 function float_random_distinct_values() -> bool {
-    let min_seen = 1.0;
-    let max_seen = 0.0;
-    let i = 0;
+    own min_seen = 1.0;
+    own max_seen = 0.0;
+    own i = 0;
     while (i < 100) {
-        let r = float.random();
+        own r = float.random();
         if (r < min_seen) {
             min_seen = r
         } else {
@@ -792,7 +792,7 @@ class FixedFloatRng {
 
     implements baml.random.Rng {
         function random(self, bytes: int) -> uint8array {
-            let empty = b"";
+            own empty = b"";
             empty
         }
 
@@ -806,7 +806,7 @@ test "float_random_uses_rng" {
     assert.equal(float.random(rng = FixedFloatRng { draw: 0 }), 0.0);
     // The smallest draw sets only the top bit of the 53 bits used.
     assert.equal(float.random(rng = FixedFloatRng { draw: int.min_value() }), 0.5);
-    let high = float.random(rng = FixedFloatRng { draw: -1 });
+    own high = float.random(rng = FixedFloatRng { draw: -1 });
     assert.is_true(high > 0.99 && high < 1.0)
 }
 
@@ -1433,7 +1433,7 @@ test "float_signed_zero_literals_stay_distinct" {
         (0.0).to_string() + "," + (-0.0).to_string() + "," + (0.0).to_string(),
         "0.0,-0.0,0.0"
     );
-    let negative = -0.0;
+    own negative = -0.0;
     assert.equal(negative.signum(), -1.0);
     assert.equal((0.0).atan2(-0.0), float.pi())
 }
@@ -1442,7 +1442,7 @@ test "float_signed_zero_literals_stay_distinct" {
 // The operands are read from an array, so the remainder is computed when the
 // test runs and not by the compiler.
 test "float_remainder_of_values_read_at_run_time" {
-    let values = [7.5, 2.0, -7.5];
+    own values = [7.5, 2.0, -7.5];
     assert.equal(values[0] % values[1], 1.5);
     assert.equal(values[2] % values[1], -1.5)
 }

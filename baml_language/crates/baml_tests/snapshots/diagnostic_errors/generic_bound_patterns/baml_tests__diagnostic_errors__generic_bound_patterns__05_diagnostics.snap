@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[main.baml:16:16]
- 16 │         let t: T => "T",
+ 16 │         own t: T => "T",
     ·                ┬
     ·                ╰── expected `int | string`, found `T`
     ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[main.baml:30:16]
- 30 │         let p: DeadPair<T, T> => "pair",
+ 30 │         own p: DeadPair<T, T> => "pair",
     ·                ───────┬──────
     ·                       ╰── expected `DeadPair<int, string>`, found `DeadPair<T, T>`
     ╰────

@@ -75,7 +75,7 @@ function default_email_example() -> string throws never {
 
 
 function main() -> string[] throws never {
-    let notifiers: Notifier[] = [
+    own notifiers: Notifier[] = [
         EmailNotifier { address: "dev@example.com" },
         SlackNotifier { room: "#deploys" },
         WebhookNotifier { url: "https://example.com/hooks/deploy" },

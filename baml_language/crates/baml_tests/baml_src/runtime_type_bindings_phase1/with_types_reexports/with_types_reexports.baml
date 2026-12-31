@@ -20,10 +20,10 @@ function base_package() -> reflect.Package throws unknown {
 }
 
 test "a base and its view are one package to a consumer" {
-    let base = base_package();
-    let extra = reflect.Class.new("Extra", { "tag": string.type() });
-    let view = base.with_types({ "Extra": extra });
-    let consumer = reflect.Package.compile(
+    own base = base_package();
+    own extra = reflect.Class.new("Extra", { "tag": string.type() });
+    own view = base.with_types({ "Extra": extra });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function through(item: base.Item) -> app.Item { item }
@@ -36,22 +36,22 @@ test "a base and its view are one package to a consumer" {
         },
         packages = { "base": base, "app": view },
     );
-    let same = consumer.get_function<() -> bool>("root.same");
+    own same = consumer.get_function<() -> bool>("root.same");
     assert.is_true(same());
-    let type Item = base.get_class("root.Item");
-    let through = consumer.get_function<(Item) -> Item>("root.through");
-    let make = base.get_function<(int) -> Item>("root.make");
-    let item = through(make(3));
+    type Item = base.get_class("root.Item");
+    own through = consumer.get_function<(Item) -> Item>("root.through");
+    own make = base.get_function<(int) -> Item>("root.make");
+    own item = through(make(3));
     assert.equal(reflect.Type.of_value(item), reflect.Type.of<Item>());
-    let type Extra = extra;
-    let tagged = consumer.get_function<() -> Extra>("root.tagged");
+    type Extra = extra;
+    own tagged = consumer.get_function<() -> Extra>("root.tagged");
     assert.equal(reflect.Type.of_value(tagged()), extra.as_type())
 }
 
 test "a view alone reaches its base, and the base's functions run in the base" {
-    let base = base_package();
-    let view = base.with_types({ "Extra": reflect.Class.new("Extra", { "tag": string.type() }) });
-    let consumer = reflect.Package.compile(
+    own base = base_package();
+    own view = base.with_types({ "Extra": reflect.Class.new("Extra", { "tag": string.type() }) });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function build() -> app.Item { app.make(7) }
@@ -61,47 +61,47 @@ test "a view alone reaches its base, and the base's functions run in the base" {
         },
         packages = { "app": view },
     );
-    let type Item = base.get_class("root.Item");
-    let build = consumer.get_function<() -> Item>("root.build");
-    let item = build();
+    type Item = base.get_class("root.Item");
+    own build = consumer.get_function<() -> Item>("root.build");
+    own item = build();
     assert.equal(reflect.Type.of_value(item), reflect.Type.of<Item>());
-    let value = consumer.get_function<(Item) -> int>("root.value");
+    own value = consumer.get_function<(Item) -> int>("root.value");
     assert.equal(value(item), 7);
-    let home = consumer.get_function<() -> string>("root.home");
+    own home = consumer.get_function<() -> string>("root.home");
     assert.equal(home(), "root.Item");
     // The view answers for its base: the same function, the same class.
-    let make = view.get_function<(int) -> Item>("root.make");
+    own make = view.get_function<(int) -> Item>("root.make");
     assert.equal(reflect.Type.of_value(make(1)), reflect.Type.of<Item>());
     assert.equal(view.get_class("root.Item").as_type(), reflect.Type.of<Item>());
     assert.is_true(view.functions().get("root.make") != null)
 }
 
 test "a view of a view re-exports every layer" {
-    let base = base_package();
-    let first = base.with_types({ "First": reflect.Class.new("First", { "a": int.type() }) });
-    let second = first.with_types({ "Second": reflect.Class.new("Second", { "b": int.type() }) });
-    let consumer = reflect.Package.compile(
+    own base = base_package();
+    own first = base.with_types({ "First": reflect.Class.new("First", { "a": int.type() }) });
+    own second = first.with_types({ "Second": reflect.Class.new("Second", { "b": int.type() }) });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function all() -> int {
-                    let item = app.make(1);
-                    let first = app.First { a: 2 };
-                    let second = app.Second { b: 3 };
+                    own item = app.make(1);
+                    own first = app.First { a: 2 };
+                    own second = app.Second { b: 3 };
                     item.value + first.a + second.b
                 }
             `,
         },
         packages = { "app": second },
     );
-    let all = consumer.get_function<() -> int>("root.all");
+    own all = consumer.get_function<() -> int>("root.all");
     assert.equal(all(), 6)
 }
 
 test "a minted class reached through two views is one type" {
-    let minted = reflect.Class.new("Minted", { "n": int.type() });
-    let one = reflect.Package.compile({ "one.baml": "" }).with_types({ "Minted": minted });
-    let two = reflect.Package.compile({ "two.baml": "" }).with_types({ "Minted": minted });
-    let consumer = reflect.Package.compile(
+    own minted = reflect.Class.new("Minted", { "n": int.type() });
+    own one = reflect.Package.compile({ "one.baml": "" }).with_types({ "Minted": minted });
+    own two = reflect.Package.compile({ "two.baml": "" }).with_types({ "Minted": minted });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function across(value: one.Minted) -> two.Minted { value }
@@ -112,14 +112,14 @@ test "a minted class reached through two views is one type" {
         },
         packages = { "one": one, "two": two },
     );
-    let same = consumer.get_function<() -> bool>("root.same");
+    own same = consumer.get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
 
 test "a renamed re-export is the same declaration" {
-    let base = base_package();
-    let view = base.with_types({ "Twin": base.get_class("root.Item") });
-    let consumer = reflect.Package.compile(
+    own base = base_package();
+    own view = base.with_types({ "Twin": base.get_class("root.Item") });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function same() -> bool {
@@ -130,7 +130,7 @@ test "a renamed re-export is the same declaration" {
         },
         packages = { "app": view },
     );
-    let same = consumer.get_function<() -> bool>("root.same");
+    own same = consumer.get_function<() -> bool>("root.same");
     assert.is_true(same());
     assert.equal(
         view.get_class("root.Twin").as_type(),
@@ -139,21 +139,21 @@ test "a renamed re-export is the same declaration" {
 }
 
 test "with_types declares an alias for a type that is not a bare declaration" {
-    let base = base_package();
-    let view = base.with_types({ "Ints": reflect.Type.of<int[]>() });
-    let consumer = reflect.Package.compile(
+    own base = base_package();
+    own view = base.with_types({ "Ints": reflect.Type.of<int[]>() });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function total(values: app.Ints) -> int {
-                    let sum = 0;
-                    for (let v in values) { sum = sum + v }
+                    own sum = 0;
+                    for (own v in values) { sum = sum + v }
                     sum
                 }
             `,
         },
         packages = { "app": view },
     );
-    let total = consumer.get_function<(int[]) -> int>("root.total");
+    own total = consumer.get_function<(int[]) -> int>("root.total");
     assert.equal(total([1, 2, 3]), 6);
     // An alias is not a class.
     assert.is_true(view.find_class("root.Ints") == null)
@@ -164,9 +164,9 @@ class HostRecord {
 }
 
 test "with_types re-exports a class of the host program" {
-    let base = base_package();
-    let view = base.with_types({ "Record": HostRecord.type() });
-    let consumer = reflect.Package.compile(
+    own base = base_package();
+    own view = base.with_types({ "Record": HostRecord.type() });
+    own consumer = reflect.Package.compile(
         {
             "consumer.baml": `
                 function name(record: app.Record) -> string { record.name }
@@ -174,6 +174,6 @@ test "with_types re-exports a class of the host program" {
         },
         packages = { "app": view },
     );
-    let name = consumer.get_function<(HostRecord) -> string>("root.name");
+    own name = consumer.get_function<(HostRecord) -> string>("root.name");
     assert.equal(name(HostRecord { name: "host" }), "host")
 }

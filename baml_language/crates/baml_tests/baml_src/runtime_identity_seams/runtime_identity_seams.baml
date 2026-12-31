@@ -1,7 +1,7 @@
 // B-1605 bug 9: every inbound type-bearing value arm must resolve through
 // the call-local runtime declaration overlay, including empty containers.
 
-const IdentitySeamsTestClient = openai.ResponsesClient.new(
+global IdentitySeamsTestClient = openai.ResponsesClient.new(
     model = "unused",
     api_key = "unused",
 );
@@ -30,8 +30,8 @@ function Extract_render_prompt<T>() -> ai.Prompt {
 }
 
 function Check<T>(expected: reflect.Type, document: string) -> bool {
-    let direct = sap.parse<T>(document);
-    let companion = Extract_parse<T>(document);
+    own direct = sap.parse<T>(document);
+    own companion = Extract_parse<T>(document);
     reflect.Type.of_value(direct) == expected
         && reflect.Type.of_value(companion) == expected
         && baml.json.stringify(direct) == baml.json.stringify(companion)
@@ -42,23 +42,23 @@ class StaticInner {
 }
 
 test "runtime_declarations_anchor_through_every_container_seam" {
-    let inner = reflect.Class.new("Inner", { "x": string.type() });
-    let inner_array = inner.array().as_type();
-    let holder_array = reflect.Class.new("HolderArray", { "bs": inner_array }).as_type();
-    let holder_map = reflect.Class
+    own inner = reflect.Class.new("Inner", { "x": string.type() });
+    own inner_array = inner.array().as_type();
+    own holder_array = reflect.Class.new("HolderArray", { "bs": inner_array }).as_type();
+    own holder_map = reflect.Class
         .new(
             "HolderMap",
             { "by_name": reflect.Map.new(string.type(), inner) },
         )
         .as_type();
-    let minted_enum = reflect.Enum.new("MintedState", ["Ready", "Done"]);
-    let enum_array = minted_enum.array().as_type();
+    own minted_enum = reflect.Enum.new("MintedState", ["Ready", "Done"]);
+    own enum_array = minted_enum.array().as_type();
 
-    let compiled_package = reflect.Package.compile({ "compiled.baml": `class CompiledInner { x: string }` });
-    let compiled_inner = compiled_package.get_class("root.CompiledInner");
-    let compiled_array = compiled_inner.array().as_type();
-    let compiled_holder_array = reflect.Class.new("CompiledHolderArray", { "bs": compiled_array }).as_type();
-    let compiled_holder_map = reflect.Class
+    own compiled_package = reflect.Package.compile({ "compiled.baml": `class CompiledInner { x: string }` });
+    own compiled_inner = compiled_package.get_class("root.CompiledInner");
+    own compiled_array = compiled_inner.array().as_type();
+    own compiled_holder_array = reflect.Class.new("CompiledHolderArray", { "bs": compiled_array }).as_type();
+    own compiled_holder_map = reflect.Class
         .new(
             "CompiledHolderMap",
             {
@@ -66,38 +66,38 @@ test "runtime_declarations_anchor_through_every_container_seam" {
             },
         )
         .as_type();
-    let static_holder = reflect.Class.new("StaticHolder", { "bs": reflect.Type.of<StaticInner[]>() }).as_type();
+    own static_holder = reflect.Class.new("StaticHolder", { "bs": reflect.Type.of<StaticInner[]>() }).as_type();
 
-    let array_ok = {
-        let type T = holder_array;
+    own array_ok = {
+        type T = holder_array;
         Check<T>(holder_array, `{"bs":[{"x":"one"}]}`)
     };
-    let empty_array_ok = {
-        let type T = holder_array;
+    own empty_array_ok = {
+        type T = holder_array;
         Check<T>(holder_array, `{"bs":[]}`)
     };
-    let map_ok = {
-        let type T = holder_map;
+    own map_ok = {
+        type T = holder_map;
         Check<T>(holder_map, `{"by_name":{"one":{"x":"one"}}}`)
     };
-    let enum_ok = {
-        let type T = enum_array;
+    own enum_ok = {
+        type T = enum_array;
         Check<T>(enum_array, `["Ready","Done"]`)
     };
-    let top_level_array_ok = {
-        let type T = inner_array;
+    own top_level_array_ok = {
+        type T = inner_array;
         Check<T>(inner_array, `[{"x":"one"}]`)
     };
-    let compiled_array_ok = {
-        let type T = compiled_holder_array;
+    own compiled_array_ok = {
+        type T = compiled_holder_array;
         Check<T>(compiled_holder_array, `{"bs":[{"x":"one"}]}`)
     };
-    let compiled_map_ok = {
-        let type T = compiled_holder_map;
+    own compiled_map_ok = {
+        type T = compiled_holder_map;
         Check<T>(compiled_holder_map, `{"by_name":{"one":{"x":"one"}}}`)
     };
-    let static_control_ok = {
-        let type T = static_holder;
+    own static_control_ok = {
+        type T = static_holder;
         Check<T>(static_holder, `{"bs":[{"x":"one"}]}`)
     };
 

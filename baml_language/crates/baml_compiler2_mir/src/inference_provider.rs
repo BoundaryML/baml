@@ -1,11 +1,12 @@
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    loc::{FunctionLoc, LetLoc},
+    loc::{FunctionLoc, GlobalLoc},
 };
 use baml_compiler2_hir_ty::infer::{self, checked_body};
 pub(crate) use baml_compiler2_hir_ty::infer::{
     ParamBinding, PathBase, Receiver, ScopedTypeBinding,
 };
+use baml_words::GLOBAL;
 
 use crate::ir::{DeclRuntimeTy, MirInternalError};
 
@@ -44,19 +45,19 @@ impl<'db> InferenceTables<'db> {
         })
     }
 
-    pub(crate) fn for_let(
+    pub(crate) fn for_global(
         db: &'db dyn crate::Db,
-        let_binding: LetLoc<'db>,
+        global: GlobalLoc<'db>,
     ) -> Result<Self, MirInternalError> {
         let owner = || {
             format!(
-                "`let {}` in {}",
-                baml_compiler2_hir::item_data::let_data(db, let_binding).name,
-                let_binding.file(db).path(db)
+                "`{GLOBAL} {}` in {}",
+                baml_compiler2_hir::item_data::global_data(db, global).name,
+                global.file(db).path(db)
             )
         };
         Ok(InferenceTables {
-            body: checked(db, BodyOwnerId::Let(let_binding), &owner)?,
+            body: checked(db, BodyOwnerId::Global(global), &owner)?,
             defaults: None,
         })
     }

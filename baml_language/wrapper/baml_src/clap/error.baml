@@ -10,7 +10,7 @@ enum ErrorKind {
     DisplayVersion,
 }
 
-const USAGE_EXIT_CODE = 2;
+global USAGE_EXIT_CODE = 2;
 
 class Error {
     kind: ErrorKind,
@@ -53,8 +53,8 @@ class Error {
         tips: string[],
         usage: string?,
     ) -> Error {
-        let tip_lines = tips.map((tip: string) -> string { `  tip: ${tip}` });
-        let sections = [
+        own tip_lines = tips.map((tip: string) -> string { `  tip: ${tip}` });
+        own sections = [
             problem,
             if (tip_lines) {
                 tip_lines.join("\n")
@@ -62,7 +62,7 @@ class Error {
                 null
             },
             match (usage) {
-                let usage: string => `Usage: ${usage}`,
+                own usage: string => `Usage: ${usage}`,
                 null => null,
             },
             Error._help_pointer(cmd),
@@ -77,7 +77,7 @@ class Error {
     }
 
     function _help_pointer(cmd: Command) -> string? {
-        let asked_with = if (!cmd.help_flag_disabled) {
+        own asked_with = if (!cmd.help_flag_disabled) {
             "--help"
         } else if (cmd.has_builtin_help_subcommand()) {
             "help"
@@ -108,10 +108,10 @@ class Error {
     }
 
     function invalid_subcommand(cmd: Command, name: string, similar: string[]) -> Error {
-        let quoted = similar
+        own quoted = similar
             .map((candidate: string) -> string { `'${candidate}'` })
             .join(", ");
-        let tip = if (similar.length() == 1) {
+        own tip = if (similar.length() == 1) {
             `a similar subcommand exists: ${quoted}`
         } else {
             `some similar subcommands exist: ${quoted}`
@@ -139,8 +139,8 @@ class Error {
         if (value.is_empty()) {
             return Error.empty_value(cmd, arg);
         }
-        let tips = match (Suggestions.did_you_mean(value, arg.possible).at(-1)) {
-            let similar: string => [`a similar value exists: '${similar}'`],
+        own tips = match (Suggestions.did_you_mean(value, arg.possible).at(-1)) {
+            own similar: string => [`a similar value exists: '${similar}'`],
             null => [],
         };
         Error._failure(
@@ -181,10 +181,10 @@ class Error {
     }
 
     function argument_conflict(cmd: Command, arg: Arg, others: Arg[], usage: string) -> Error {
-        let problem = match (others.length()) {
+        own problem = match (others.length()) {
             1 => `the argument '${arg}' cannot be used with '${others[0]}'`,
             _ => {
-                let listed = others
+                own listed = others
                     .map((other: Arg) -> string { `\n  ${other}` })
                     .join("");
                 `the argument '${arg}' cannot be used with:${listed}`
@@ -194,7 +194,7 @@ class Error {
     }
 
     function missing_required_argument(cmd: Command, missing: Arg[], usage: string) -> Error {
-        let listed = missing.map((arg: Arg) -> string { `\n  ${arg}` }).join("");
+        own listed = missing.map((arg: Arg) -> string { `\n  ${arg}` }).join("");
         Error._failure(
             cmd,
             ErrorKind.MissingRequiredArgument,
@@ -205,7 +205,7 @@ class Error {
     }
 
     function missing_subcommand(cmd: Command) -> Error {
-        let subcommands = cmd.subcommand_list
+        own subcommands = cmd.subcommand_list
             .map((sub: Command) -> string { sub.name })
             .join(", ");
         Error._failure(

@@ -9,15 +9,15 @@ class PromptInput {
 /// the prompt, so the numbered placeholder is what ties each one to its place
 /// in the text.
 function prompt_input(parts: ai.internal.HarnessPart[], dir: string) -> PromptInput {
-    let text = "";
-    let images: string[] = [];
-    for (let part in parts) {
+    own text = "";
+    own images: string[] = [];
+    for (own part in parts) {
         match (part) {
-            let t: string => {
+            own t: string => {
                 text = text + t;
                 null
             },
-            let media: ai.MediaPart => {
+            own media: ai.MediaPart => {
                 images.push(_write_image(media, dir, images.length() + 1));
                 text = `${text}[image ${images.length()}]`;
                 null
@@ -34,23 +34,23 @@ function prompt_input(parts: ai.internal.HarnessPart[], dir: string) -> PromptIn
 /// fetched first, since the CLI reads files only. The CLI has no PDF, audio
 /// or video input, so those are a typed error, never a silent placeholder.
 function _write_image(media: ai.MediaPart, dir: string, n: int) -> string {
-    let modality = ai.internal.modality(media);
+    own modality = ai.internal.modality(media);
     if (modality != "image") {
-        let kind = if (modality == "") {
+        own kind = if (modality == "") {
             media.effective_mime_type()
         } else {
             modality
         };
         throw _reject(`codex does not support ${kind} prompt input`);
     }
-    let resolved = ai.wire.resolve_media(media, true);
-    let mime = resolved.mime_type.to_lower_case();
-    let extension: string = _image_extension(mime) else {
+    own resolved = ai.wire.resolve_media(media, true);
+    own mime = resolved.mime_type.to_lower_case();
+    own extension: string = _image_extension(mime) else {
         throw _reject(
             `codex does not accept ${resolved.mime_type} images: it supports image/jpeg, image/png, image/gif and image/webp`,
         );
     };
-    let path = baml.path.join([dir, `image-${n}.${extension}`]);
+    own path = baml.path.join([dir, `image-${n}.${extension}`]);
     baml.fs.write_bytes(path, uint8array.from_base64(resolved.base64 ?? ""));
     path
 }

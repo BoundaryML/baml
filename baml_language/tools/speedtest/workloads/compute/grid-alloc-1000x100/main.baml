@@ -1,13 +1,13 @@
 function main() -> int {
-  let grid: int[][] = [];
-  for (let i = 0; i < 1000; i += 1) {
-    let row: int[] = [];
-    for (let j = 0; j < 100; j += 1) { row.push(i * 100 + j); };
+  own grid: int[][] = [];
+  for (own i = 0; i < 1000; i += 1) {
+    own row: int[] = [];
+    for (own j = 0; j < 100; j += 1) { row.push(i * 100 + j); };
     grid.push(row);
   };
-  let s = 0;
-  for (let row in grid) {
-    for (let val in row) { s += val; };
+  own s = 0;
+  for (own row in grid) {
+    for (own val in row) { s += val; };
   };
   return s;
 }

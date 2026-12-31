@@ -17,7 +17,7 @@ function widen(v: int | Tag) -> int | Tag {
 // The body assigns before a `break`: the condition's write does not hold on
 // the break edge.
 function while_break_after_the_condition_write(a: int) -> int {
-    let x: int | Tag = a;
+    own x: int | Tag = a;
     while ({
         x = a;
         a > 0
@@ -25,33 +25,33 @@ function while_break_after_the_condition_write(a: int) -> int {
         x = Tag {};
         break;
     }
-    let u: int = x;
+    own u: int = x;
     u
 }
 
-// The same shape with `while let`: the scrutinee is re-evaluated, but the
+// The same shape with `while own`: the scrutinee is re-evaluated, but the
 // break edge carries the body's write.
-function while_let_break_after_the_scrutinee_write(a: int) -> int {
-    let x: int | Tag = Tag {};
-    while let v: int = {
+function while_own_break_after_the_scrutinee_write(a: int) -> int {
+    own x: int | Tag = Tag {};
+    while own v: int = {
         x = a;
         widen(x)
     } {
         x = Tag {};
         break;
     }
-    let u: int = x;
+    own u: int = x;
     u
 }
 
 // The C-style step runs between iterations: the second iteration's body
 // reads what the step wrote.
 function step_write_reaches_the_body(a: int) -> int {
-    let x: int | Tag = a;
+    own x: int | Tag = a;
     x = a;
-    let out = 0;
-    for (let i = 0; i < 2; x = Tag {}) {
-        let u: int = x;
+    own out = 0;
+    for (own i = 0; i < 2; x = Tag {}) {
+        own u: int = x;
         out = u;
         i += 1;
     }
@@ -60,25 +60,25 @@ function step_write_reaches_the_body(a: int) -> int {
 
 // A for-in collection runs once; the body's write outlives it.
 function for_in_body_write_outlives_the_collection(a: int, xs: int[]) -> int {
-    let x: int | Tag = Tag {};
+    own x: int | Tag = Tag {};
     for (
-        let i in {
+        own i in {
             x = a;
             xs
         }
     ) {
         x = Tag {};
     }
-    let u: int = x;
+    own u: int = x;
     u
 }
 
 // The step slot is entered from every `continue`, not only from the end of
 // the body.
 function step_sees_the_continue_edge(a: int, n: int) -> int {
-    let x: int | Tag = a;
-    let y: int = 0;
-    for (let i = 0; i < n; y = x) {
+    own x: int | Tag = a;
+    own y: int = 0;
+    for (own i = 0; i < n; y = x) {
         i += 1;
         if (i == 1) {
             x = Tag {};
@@ -92,12 +92,12 @@ function step_sees_the_continue_edge(a: int, n: int) -> int {
 // A binding the condition assigns is read again by the condition's next
 // evaluation.
 function condition_reads_its_own_write(a: int) -> int {
-    let x: int | Tag = a;
+    own x: int | Tag = a;
     x = a;
-    let i = 0;
-    let out = 0;
+    own i = 0;
+    own out = 0;
     while ({
-        let u: int = x;
+        own u: int = x;
         out = u;
         x = Tag {};
         i += 1;
@@ -109,7 +109,7 @@ function condition_reads_its_own_write(a: int) -> int {
 // A defer armed in the body runs on the break edge, after the body's last
 // write.
 function defer_write_on_the_break_edge(a: int) -> int {
-    let x: int | Tag = a;
+    own x: int | Tag = a;
     while (true) {
         defer {
             x = Tag {};
@@ -117,6 +117,6 @@ function defer_write_on_the_break_edge(a: int) -> int {
         x = a;
         break;
     }
-    let u: int = x;
+    own u: int = x;
     u
 }

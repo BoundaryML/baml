@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -28,24 +28,24 @@ function Extract_render_prompt<T>() -> ai.Prompt {
 }
 
 function main() -> string {
-    let t = reflect.Class.new("OneField", { "count": int.type() });
-    let type OneField = t;
-    let value = Extract_parse<OneField>(`{"count": 4}`);
-    let missing = reflect.Class.get_field<int>(value, "absent") catch (e) {
+    own t = reflect.Class.new("OneField", { "count": int.type() });
+    type OneField = t;
+    own value = Extract_parse<OneField>(`{"count": 4}`);
+    own missing = reflect.Class.get_field<int>(value, "absent") catch (e) {
         reflect.errors.CompilationError => {
             e.diagnostics[0].code + ":" + e.diagnostics[0].message
         }
     };
-    let wrong = reflect.Class.get_field<string>(value, "count") catch (e) {
+    own wrong = reflect.Class.get_field<string>(value, "count") catch (e) {
         reflect.errors.CompilationError => {
             e.diagnostics[0].code + ":" + e.diagnostics[0].message
         }
     };
-    let missing_text = "missing read did not throw";
+    own missing_text = "missing read did not throw";
     if (missing is string) {
         missing_text = missing
     }
-    let wrong_text = "wrong read did not throw";
+    own wrong_text = "wrong read did not throw";
     if (wrong is string) {
         wrong_text = wrong
     }
@@ -53,7 +53,7 @@ function main() -> string {
 }
 
 test "get_field_missing_and_wrong_type_throw_compilation_diagnostics" {
-    let result = main();
+    own result = main();
     assert.is_true(result.starts_with("E0001:class `OneField` has no field `absent`|E0001:"));
     assert.contains(result, "field `OneField.count` has type `int`, expected `string`")
 }

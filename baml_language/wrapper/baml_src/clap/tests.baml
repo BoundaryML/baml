@@ -44,11 +44,11 @@ function _demo() -> Command {
 }
 
 function _error(cmd: Command, args: string[]) -> Error {
-    let parsed = cmd.try_get_matches_from(args) catch (error) {
+    own parsed = cmd.try_get_matches_from(args) catch (error) {
         Error => error,
     };
     match (parsed) {
-        let error: Error => error,
+        own error: Error => error,
         _ => {
             throw baml.errors.InvalidArgument {
                 message: `expected an error from ${args.join(" ")}`,
@@ -63,7 +63,7 @@ function _sub(matches: ArgMatches) -> ArgMatches {
 
 testset "parsing" {
     test "values, attached values, short clusters and positionals" {
-        let m = _demo().try_get_matches_from([
+        own m = _demo().try_get_matches_from([
             "check",
             "--backend=https://x.example",
             "-fl5",
@@ -71,7 +71,7 @@ testset "parsing" {
             "b.txt",
         ]);
         assert.equal(m.subcommand_name(), "check");
-        let check = _sub(m);
+        own check = _sub(m);
         assert.equal(check.get_one("backend"), "https://x.example");
         assert.is_true(check.get_flag("force"));
         assert.equal(check.get_one("limit"), "5");
@@ -87,28 +87,28 @@ testset "parsing" {
     }
 
     test "defaults fill values without counting as given" {
-        let m = _demo().try_get_matches_from([]);
+        own m = _demo().try_get_matches_from([]);
         assert.equal(m.get_one("mode"), "fast");
         assert.equal(m.value_source("mode"), ValueSource.DefaultValue);
         assert.equal(m.get_flag("verbose"), false);
-        let given = _demo().try_get_matches_from(["--mode", "slow"]);
+        own given = _demo().try_get_matches_from(["--mode", "slow"]);
         assert.equal(given.value_source("mode"), ValueSource.CommandLine)
     }
 
     test "a flag's declared default wins over the action's" {
-        let cmd = Command.new("app").arg(
+        own cmd = Command.new("app").arg(
             Arg.new("enabled")
                 .long("enabled")
                 .action(ArgAction.SetTrue)
                 .default_value("true"),
         );
-        let m = cmd.try_get_matches_from([]);
+        own m = cmd.try_get_matches_from([]);
         assert.is_true(m.get_flag("enabled"));
         assert.equal(m.value_source("enabled"), ValueSource.DefaultValue)
     }
 
     test "double dash makes everything after it a value" {
-        let check = _sub(
+        own check = _sub(
             _demo().try_get_matches_from(["check", "--", "--force", "-l"]),
         );
         assert.equal(check.get_many("file"), ["--force", "-l"]);
@@ -116,19 +116,19 @@ testset "parsing" {
     }
 
     test "a lone dash is a value" {
-        let check = _sub(_demo().try_get_matches_from(["check", "-"]));
+        own check = _sub(_demo().try_get_matches_from(["check", "-"]));
         assert.equal(check.get_many("file"), ["-"])
     }
 
     test "a positional that takes several values takes subcommand names too" {
-        let check = _sub(_demo().try_get_matches_from(["check", "a.txt", "tools"]));
+        own check = _sub(_demo().try_get_matches_from(["check", "a.txt", "tools"]));
         assert.equal(check.get_many("file"), ["a.txt", "tools"])
     }
 
     test "a value may start with a hyphen only where allowed" {
-        let strict = _error(_demo(), ["check", "--limit", "-5"]);
+        own strict = _error(_demo(), ["check", "--limit", "-5"]);
         assert.equal(strict.kind, ErrorKind.UnknownArgument);
-        let lenient =
+        own lenient =
             Command.new("tool").arg(Arg.new("limit").long("limit").allow_hyphen_values(true));
         assert.equal(
             lenient
@@ -139,15 +139,15 @@ testset "parsing" {
     }
 
     test "a long argv is read in place" {
-        let files = baml.Array.generate(20000, (i: int) -> string { `file${i}.txt` });
-        let check = _sub(_demo().try_get_matches_from(["check"].concat(files)));
+        own files = baml.Array.generate(20000, (i: int) -> string { `file${i}.txt` });
+        own check = _sub(_demo().try_get_matches_from(["check"].concat(files)));
         assert.equal(check.get_many("file").length(), 20000)
     }
 }
 
 testset "errors" {
     test "each kind of mistake has its own kind and clap's wording" {
-        let cases: map<string, string[]> = {
+        own cases: map<string, string[]> = {
             "unexpected argument '--nope' found": ["check", "--nope"],
             "unexpected argument '-z' found": ["check", "-fz"],
             "unrecognized subcommand 'nope'": ["tools", "nope"],
@@ -176,8 +176,8 @@ testset "errors" {
             ],
             "the following required arguments were not provided:\n  <name>": ["tools", "add"],
         };
-        for (let problem in cases.keys()) {
-            let error = _error(_demo(), cases[problem]);
+        for (own problem in cases.keys()) {
+            own error = _error(_demo(), cases[problem]);
             assert.equal(error.message.split("\n\n")[0], problem);
             assert.equal(error.exit_code(), 2);
             assert.is_true(error.use_stderr());
@@ -209,7 +209,7 @@ testset "errors" {
     }
 
     test "an error carries tips, the usage of the command that raised it, and its path" {
-        let error = _error(_demo(), ["tools", "ad"]);
+        own error = _error(_demo(), ["tools", "ad"]);
         assert.equal(
             error.message,
             "unrecognized subcommand 'ad'\n\n  tip: a similar subcommand exists: 'add'\n\nUsage: tool tools [OPTIONS] [COMMAND]\n\nFor more information, try '--help'.",
@@ -219,24 +219,24 @@ testset "errors" {
             "tools",
             "add",
         ]);
-        let flag = _error(_demo(), ["check", "--bakend", "u"]);
+        own flag = _error(_demo(), ["check", "--bakend", "u"]);
         assert.is_true(
             flag.message.includes("tip: a similar argument exists: '--backend'"),
         );
-        let elsewhere = _error(_demo(), ["--backend", "u", "check"]);
+        own elsewhere = _error(_demo(), ["--backend", "u", "check"]);
         assert.is_true(elsewhere.message.includes("tip: 'check --backend' exists"))
     }
 
     test "the unknown argument is reported even when a value is still missing" {
-        let error = _error(_demo(), ["check", "--base", "--nope"]);
+        own error = _error(_demo(), ["check", "--base", "--nope"]);
         assert.equal(error.kind, ErrorKind.UnknownArgument)
     }
 
     test "a required subcommand that is missing is its own kind" {
-        let cmd = Command.new("tool").subcommand_required(true).subcommand(
+        own cmd = Command.new("tool").subcommand_required(true).subcommand(
             Command.new("run"),
         );
-        let error = _error(cmd, []);
+        own error = _error(cmd, []);
         assert.equal(error.kind, ErrorKind.MissingSubcommand);
         assert.equal(
             error.message.split("\n\n")[0],
@@ -246,7 +246,7 @@ testset "errors" {
     }
 
     test "requires makes another arg required" {
-        let cmd = Command.new("tool")
+        own cmd = Command.new("tool")
             .arg(Arg.new("out").long("out").requires("format"))
             .arg(Arg.new("format").long("format"));
         assert.equal(
@@ -264,12 +264,12 @@ testset "errors" {
 
 testset "help and version" {
     test "help and version are raised as errors that exit zero" {
-        let help = _error(_demo(), ["check", "--help"]);
+        own help = _error(_demo(), ["check", "--help"]);
         assert.equal(help.kind, ErrorKind.DisplayHelp);
         assert.equal(help.exit_code(), 0);
         assert.equal(help.use_stderr(), false);
         assert.equal(help.command_path, ["check"]);
-        let version = _error(_demo(), ["--version"]);
+        own version = _error(_demo(), ["--version"]);
         assert.equal(version.kind, ErrorKind.DisplayVersion);
         assert.equal(version.message, "tool 1.2.3");
         assert.equal(_error(_demo(), ["-V"]).message, "tool 1.2.3")
@@ -290,7 +290,7 @@ testset "help and version" {
     }
 
     test "the help subcommand prints help for the path that follows it" {
-        let nested = _error(_demo(), ["help", "tools", "add"]);
+        own nested = _error(_demo(), ["help", "tools", "add"]);
         assert.equal(nested.kind, ErrorKind.DisplayHelp);
         assert.is_true(
             nested.message.includes("Usage: tool tools add [OPTIONS] <name>"),
@@ -307,15 +307,15 @@ testset "help and version" {
     }
 
     test "help can be overridden, extended and switched off" {
-        let custom = Command.new("tool").override_help("CUSTOM HELP");
+        own custom = Command.new("tool").override_help("CUSTOM HELP");
         assert.equal(_error(custom, ["--help"]).message, "CUSTOM HELP");
-        let extended = Command.new("tool").after_help("See the manual.");
+        own extended = Command.new("tool").after_help("See the manual.");
         assert.is_true(
             _error(extended, ["-h"]).message.ends_with("\n\nSee the manual."),
         );
-        let disabled = Command.new("tool").disable_help_flag(true);
+        own disabled = Command.new("tool").disable_help_flag(true);
         assert.equal(_error(disabled, ["--help"]).kind, ErrorKind.UnknownArgument);
-        let hidden = Command.new("tool").arg(Arg.new("secret").long("secret").hide(true));
+        own hidden = Command.new("tool").arg(Arg.new("secret").long("secret").hide(true));
         assert.equal(_error(hidden, ["-h"]).message.includes("--secret"), false);
         assert.equal(
             hidden
@@ -329,13 +329,13 @@ testset "help and version" {
 testset "global args" {
     test "a global is accepted at every level and reads the same from each" {
         for (
-            let args in [
+            own args in [
                 ["--dir", "x", "tools", "list"],
                 ["tools", "--dir", "x", "list"],
                 ["tools", "list", "--dir=x"],
             ]
         ) {
-            let m = _demo().try_get_matches_from(args);
+            own m = _demo().try_get_matches_from(args);
             assert.equal(m.get_one("dir"), "x");
             assert.equal(_sub(m).get_one("dir"), "x");
             assert.equal(_sub(_sub(m)).get_one("dir"), "x");
@@ -349,13 +349,13 @@ testset "global args" {
     }
 
     test "given at two levels, the deeper value wins" {
-        let m = _demo().try_get_matches_from(["--dir", "outer", "tools", "--dir", "inner", "list"]);
+        own m = _demo().try_get_matches_from(["--dir", "outer", "tools", "--dir", "inner", "list"]);
         assert.equal(m.get_one("dir"), "inner");
         assert.equal(_sub(_sub(m)).get_one("dir"), "inner")
     }
 
     test "given twice at one level is a conflict" {
-        let error = _error(_demo(), ["tools", "--dir", "a", "--dir", "b"]);
+        own error = _error(_demo(), ["tools", "--dir", "a", "--dir", "b"]);
         assert.equal(error.kind, ErrorKind.ArgumentConflict)
     }
 
@@ -368,7 +368,7 @@ testset "global args" {
 }
 
 testset "external subcommands" {
-    let _host = () -> Command {
+    own _host = () -> Command {
         Command.new("host")
             .allow_external_subcommands(true)
             .arg(Arg.new("dir").long("dir").global(true))
@@ -376,7 +376,7 @@ testset "external subcommands" {
     };
 
     test "an undeclared word is a subcommand whose arguments are kept verbatim" {
-        let m =
+        own m =
             _host().try_get_matches_from(["build", "--release", "-j4", "--dir", "x", "--", "y"]);
         assert.equal(m.subcommand_name(), "build");
         assert.is_true(_sub(m).is_external());
@@ -403,7 +403,7 @@ testset "external subcommands" {
     }
 
     test "after a double dash, a word is still an external subcommand" {
-        let m = _host().try_get_matches_from(["--", "own", "x"]);
+        own m = _host().try_get_matches_from(["--", "own", "x"]);
         assert.equal(m.subcommand_name(), "own");
         assert.is_true(_sub(m).is_external());
         assert.equal(_sub(m).external_args(), ["x"])
@@ -411,7 +411,7 @@ testset "external subcommands" {
 }
 
 testset "external subcommand passthrough" {
-    let _launcher = () -> Command {
+    own _launcher = () -> Command {
         Command.new("run")
             .external_subcommand_passthrough(true)
             .arg(Arg.new("dir").long("dir").global(true))
@@ -421,7 +421,7 @@ testset "external subcommand passthrough" {
     };
 
     test "global args are read out of the external subcommand's arguments" {
-        let m = _launcher().try_get_matches_from([
+        own m = _launcher().try_get_matches_from([
             "build",
             "--release",
             "--dir",
@@ -432,7 +432,7 @@ testset "external subcommand passthrough" {
         ]);
         assert.equal(m.get_one("dir"), "x");
         assert.equal(m.get_one("format"), "json");
-        let attached = _launcher().try_get_matches_from(["build", "-F=json"]);
+        own attached = _launcher().try_get_matches_from(["build", "-F=json"]);
         assert.equal(attached.get_one("format"), "json");
         assert.equal(m.get_one("local"), null);
         assert.equal(_sub(m).external_args(), [
@@ -446,26 +446,26 @@ testset "external subcommand passthrough" {
     }
 
     test "the value among the external arguments wins over one given before the subcommand" {
-        let m = _launcher().try_get_matches_from(["--dir", "outer", "build", "--dir=inner"]);
+        own m = _launcher().try_get_matches_from(["--dir", "outer", "build", "--dir=inner"]);
         assert.equal(m.get_one("dir"), "inner")
     }
 
     test "a double dash ends the reading, and nothing is read after a leading one" {
-        let stopped = _launcher().try_get_matches_from(["build", "--", "--dir", "x"]);
+        own stopped = _launcher().try_get_matches_from(["build", "--", "--dir", "x"]);
         assert.equal(stopped.get_one("dir"), null);
-        let escaped = _launcher().try_get_matches_from(["--", "build", "--dir", "x"]);
+        own escaped = _launcher().try_get_matches_from(["--", "build", "--dir", "x"]);
         assert.equal(escaped.subcommand_name(), "build");
         assert.equal(escaped.get_one("dir"), null)
     }
 
     test "a bad global among the external arguments is an error named after the subcommand" {
-        let missing = _error(_launcher(), ["build", "--dir"]);
+        own missing = _error(_launcher(), ["build", "--dir"]);
         assert.equal(missing.kind, ErrorKind.InvalidValue);
         assert.equal(missing.command_path, ["build"])
     }
 
     test "a global given again among the external arguments is a deeper level's, so the last wins" {
-        let m = _launcher().try_get_matches_from(["build", "--dir", "a", "deeper", "--dir", "b"]);
+        own m = _launcher().try_get_matches_from(["build", "--dir", "a", "deeper", "--dir", "b"]);
         assert.equal(m.get_one("dir"), "b");
         assert.equal(_sub(m).external_args(), [
             "--dir",
@@ -477,7 +477,7 @@ testset "external subcommand passthrough" {
     }
 
     test "options the launcher lacks are accepted only in front of an external subcommand" {
-        let m = _launcher().try_get_matches_from(["-q", "--color", "build"]);
+        own m = _launcher().try_get_matches_from(["-q", "--color", "build"]);
         assert.equal(m.subcommand_name(), "build");
         assert.equal(
             _error(_launcher(), ["-q", "tools", "list"]).kind,
@@ -490,13 +490,13 @@ testset "external subcommand passthrough" {
     }
 
     test "the external program's own help flag is left for it" {
-        let m = _launcher().try_get_matches_from(["build", "--help"]);
+        own m = _launcher().try_get_matches_from(["build", "--help"]);
         assert.equal(_sub(m).external_args(), ["--help"])
     }
 
     test "a long external argv is read in place" {
-        let files = baml.Array.generate(20000, (i: int) -> string { `file${i}.txt` });
-        let m = _launcher().try_get_matches_from(["build"].concat(files).concat(["--dir", "x"]));
+        own files = baml.Array.generate(20000, (i: int) -> string { `file${i}.txt` });
+        own m = _launcher().try_get_matches_from(["build"].concat(files).concat(["--dir", "x"]));
         assert.equal(_sub(m).external_args().length(), 20002);
         assert.equal(m.get_one("dir"), "x")
     }

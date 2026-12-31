@@ -1,5 +1,5 @@
 function f() -> int {
-    let a = ( 1 ,"a" , );
-    let b = ( 1 , );
+    own a = ( 1 ,"a" , );
+    own b = ( 1 , );
     0
 }

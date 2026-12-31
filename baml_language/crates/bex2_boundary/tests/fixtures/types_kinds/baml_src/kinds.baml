@@ -144,16 +144,16 @@ function Unbox<T>(b: Box<T>) -> T {
 }
 
 function SumList(xs: int[]) -> int {
-  let total = 0;
-  for (let x in xs) {
+  own total = 0;
+  for (own x in xs) {
     total = total + x;
   }
   total
 }
 
 function SumMap(m: map<string, int>) -> int {
-  let total = 0;
-  for (let e in m) {
+  own total = 0;
+  for (own e in m) {
     total = total + e.1;
   }
   total

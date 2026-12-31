@@ -44,7 +44,7 @@ function missing_leading_conjunct() -> string {
 
 // Referencing the generic as a *value* enforces the conjunction as well.
 function missing_conjunct_in_instantiation_expr() -> string {
-    let f = describe<OnlyNamed>
+    own f = describe<OnlyNamed>
     "ok"
 }
 
@@ -54,7 +54,7 @@ class Holder<T extends Named & Sized> {
 }
 
 function missing_conjunct_in_class_type_arg() -> string {
-    let h = Holder<OnlyNamed> { item: OnlyNamed { name: "n" } }
+    own h = Holder<OnlyNamed> { item: OnlyNamed { name: "n" } }
     h.item.name
 }
 
@@ -69,7 +69,7 @@ implements<T extends Named & Sized> Printable for T {
 }
 
 function blanket_impl_needs_every_conjunct() -> string {
-    let p: Printable = OnlyNamed { name: "n" }
+    own p: Printable = OnlyNamed { name: "n" }
     p.display()
 }
 

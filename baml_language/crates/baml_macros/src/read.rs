@@ -31,7 +31,7 @@ fn declaration(tree: &FileTree, node: AnyId) -> Option<(&'static str, List<AnyDo
         AnyId::ImplementsFor(id) => ("Implements", tree.get(id).docs),
         AnyId::ImplementsBlock(id) => ("Implements", tree.get(id).docs),
         AnyId::TypeAliasDef(id) => ("TypeAlias", tree.get(id).docs),
-        AnyId::LetItem(id) => ("Let", tree.get(id).docs),
+        AnyId::GlobalItem(id) => ("Global", tree.get(id).docs),
         AnyId::TestDef(id) => ("Test", tree.get(id).docs),
         AnyId::AssocTypeDecl(id) => ("AssocType", tree.get(id).docs),
         AnyId::AssocTypeDef(id) => ("AssocType", tree.get(id).docs),
@@ -167,7 +167,7 @@ impl<'t> Reader<'t> {
                 });
                 self.named(node.docs, node.kw.idx, node.name, parts)
             }
-            AnyId::LetItem(id) => {
+            AnyId::GlobalItem(id) => {
                 let node = tree.get(id);
                 let stmt = tree.get(node.stmt);
                 let AnyPattern::Binding(pattern) = present(stmt.pattern)? else {

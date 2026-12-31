@@ -14,9 +14,9 @@
 // A `prompt` body with `${role(...)}` markers, assembled against a hand-built
 // `Context` — the shared fixture every accessor test evaluates against.
 function paa_render_ast() -> ai.Prompt {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system", "user"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`${role("system")}You are helpful.${role("user")}Hi World!`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system", "user"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`${role("system")}You are helpful.${role("user")}Hi World!`
     render(ctx)
 }
 
@@ -53,8 +53,8 @@ test "to_string_is_readable_not_rust_debug" {
 // Fold the structured messages back into a string so the assertion needs no
 // nested-value inspection: `role=content` per message, `;`-separated.
 function paa_fold_messages_fn() -> string {
-    let out = ""
-    for (let m in paa_render_ast().messages()) {
+    own out = ""
+    for (own m in paa_render_ast().messages()) {
         out += m.role + "=" + m.content + ";"
     }
     out
@@ -67,9 +67,9 @@ test "messages_expose_role_and_content" {
 // The element type is the new `ai.PromptMessage` class — pinned by this
 // helper's declared return type type-checking.
 function paa_single_message_fn() -> ai.PromptMessage[] {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system"] }
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
-    let render = prompt`Just a system prompt.`
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "system", allowed_roles: ["system"] }
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) }
+    own render = prompt`Just a system prompt.`
     render(ctx).messages()
 }
 
@@ -85,19 +85,19 @@ test "messages_yields_promptmessage_instances" {
 // it; it must reach `ai.PromptMessage.metadata` intact, and a message that
 // carried none must read as an empty map (never null).
 function pa_message_metadata_survives_assembly() -> json {
-    let cc = ai.ContextClient { name: "c", provider: "anthropic", default_role: "user", allowed_roles: ["system", "user"] };
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
-    let cached = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
-    let render = prompt`${cached}Long shared preamble.${role("user")}Hi World!`;
-    let out: json[] = [];
-    for (let m in render(ctx).messages()) {
+    own cc = ai.ContextClient { name: "c", provider: "anthropic", default_role: "user", allowed_roles: ["system", "user"] };
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
+    own cached = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
+    own render = prompt`${cached}Long shared preamble.${role("user")}Hi World!`;
+    own out: json[] = [];
+    for (own m in render(ctx).messages()) {
         out.push({ "role": m.role, "metadata": baml.json.from(m.metadata) })
     }
     out
 }
 
 test "message_metadata_survives_prompt_assembly" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "metadata": { "cache_control": { "type": "ephemeral" } } },
         { "role": "user", "metadata": {} },
     ];
@@ -106,20 +106,20 @@ test "message_metadata_survives_prompt_assembly" {
 
 // Every message keeps its own role's metadata, not just the first one's.
 function pa_each_role_keeps_its_metadata() -> json {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["system", "user"] };
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
-    let system = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
-    let user = ai.Role { name: "user", metadata: { "priority": 3 } };
-    let render = prompt`${system}Rules${user}Hello`;
-    let out: json[] = [];
-    for (let m in render(ctx).messages()) {
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["system", "user"] };
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
+    own system = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
+    own user = ai.Role { name: "user", metadata: { "priority": 3 } };
+    own render = prompt`${system}Rules${user}Hello`;
+    own out: json[] = [];
+    for (own m in render(ctx).messages()) {
         out.push({ "role": m.role, "metadata": baml.json.from(m.metadata) })
     }
     out
 }
 
 test "each_role_keeps_its_metadata" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "metadata": { "cache_control": { "type": "ephemeral" } } },
         { "role": "user", "metadata": { "priority": 3 } },
     ];
@@ -129,22 +129,22 @@ test "each_role_keeps_its_metadata" {
 // Every media kind interpolated into a prompt must survive as its own
 // structural part, interleaved with the surrounding text runs.
 function pa_message_parts_preserve_media() -> string {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] };
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
-    let img = image.from_url("https://example.com/photo.png", "image/png");
-    let sound = audio.from_url("https://example.com/sound.mp3", "audio/mpeg");
-    let movie = video.from_url("https://example.com/movie.mp4", "video/mp4");
-    let document = pdf.from_url("https://example.com/document.pdf", "application/pdf");
-    let render = prompt`before:${img}:${sound}:${movie}:${document}:after`;
-    let kinds: string[] = [];
-    for (let part in render(ctx).messages()[0].parts) {
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] };
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
+    own img = image.from_url("https://example.com/photo.png", "image/png");
+    own sound = audio.from_url("https://example.com/sound.mp3", "audio/mpeg");
+    own movie = video.from_url("https://example.com/movie.mp4", "video/mp4");
+    own document = pdf.from_url("https://example.com/document.pdf", "application/pdf");
+    own render = prompt`before:${img}:${sound}:${movie}:${document}:after`;
+    own kinds: string[] = [];
+    for (own part in render(ctx).messages()[0].parts) {
         match (part) {
-            let text: string => kinds.push(`text=${text}`),
-            let image: baml.media.Image => kinds.push(`image=${image.url() ?? ""}`),
-            let audio: baml.media.Audio => kinds.push(`audio=${audio.url() ?? ""}`),
-            let video: baml.media.Video => kinds.push(`video=${video.url() ?? ""}`),
-            let pdf: baml.media.Pdf => kinds.push(`pdf=${pdf.url() ?? ""}`),
-            let delimiter: ai.CacheDelimiter => kinds.push(`cache=${baml.json.stringify(delimiter.args)}`),
+            own text: string => kinds.push(`text=${text}`),
+            own image: baml.media.Image => kinds.push(`image=${image.url() ?? ""}`),
+            own audio: baml.media.Audio => kinds.push(`audio=${audio.url() ?? ""}`),
+            own video: baml.media.Video => kinds.push(`video=${video.url() ?? ""}`),
+            own pdf: baml.media.Pdf => kinds.push(`pdf=${pdf.url() ?? ""}`),
+            own delimiter: ai.CacheDelimiter => kinds.push(`cache=${baml.json.stringify(delimiter.args)}`),
         }
     }
     kinds.join("|")
@@ -163,23 +163,23 @@ test "message_parts_preserve_all_media_structurally" {
 // written and nowhere else, carrying `args` as written. It holds no text: the
 // readable projections are those of the same prompt without it.
 function pa_cache_delimiter_parts() -> json {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["system", "user"] };
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
-    let img = image.from_url("https://example.com/photo.png", "image/png");
-    let render = prompt`${role("system")}
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["system", "user"] };
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
+    own img = image.from_url("https://example.com/photo.png", "image/png");
+    own render = prompt`${role("system")}
         Be terse.
         ${role("user")}
         before ${img} after
         ${ai.CacheDelimiter { args: { "type": "default", "ttl": "1h" } }}
         question
     `;
-    let out: json[] = [];
-    for (let message in render(ctx).messages()) {
-        let parts: json[] = [];
-        for (let part in message.parts) {
+    own out: json[] = [];
+    for (own message in render(ctx).messages()) {
+        own parts: json[] = [];
+        for (own part in message.parts) {
             match (part) {
-                let text: string => parts.push({ "text": text }),
-                let delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args }),
+                own text: string => parts.push({ "text": text }),
+                own delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args }),
                 _ => parts.push("media"),
             }
         }
@@ -189,7 +189,7 @@ function pa_cache_delimiter_parts() -> json {
 }
 
 test "cache_delimiter_is_a_part_where_it_was_written" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "parts": [{ "text": "Be terse." }] },
         {
             "role": "user",
@@ -206,10 +206,10 @@ test "cache_delimiter_is_a_part_where_it_was_written" {
 }
 
 function pa_cache_delimiter_text() -> string {
-    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] };
-    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
-    let marked = prompt`${role("user")}stable ${ai.CacheDelimiter { args: { "type": "default" } }}variable ${ai.CacheDelimiter { args: { "type": "default" } }}`;
-    let plain = prompt`${role("user")}stable variable `;
+    own cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["user"] };
+    own ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
+    own marked = prompt`${role("user")}stable ${ai.CacheDelimiter { args: { "type": "default" } }}variable ${ai.CacheDelimiter { args: { "type": "default" } }}`;
+    own plain = prompt`${role("user")}stable variable `;
     [
         marked(ctx).text(),
         (marked(ctx).text() == plain(ctx).text()).to_string(),

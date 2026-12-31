@@ -1,8 +1,8 @@
-const MAX_ROWS = 50;
+global MAX_ROWS = 50;
 
-const RADAR_CAP = 300n;
+global RADAR_CAP = 300n;
 
-const RADAR_MIN_TOP = 150n;
+global RADAR_MIN_TOP = 150n;
 
 class Context {
     server_url: string,
@@ -34,7 +34,7 @@ class Context {
     }
 
     function normalize_prefix(prefix: string) -> string {
-        let trimmed = prefix.replace_all("\\", "/")
+        own trimmed = prefix.replace_all("\\", "/")
             .split("/")
             .filter((part) -> {
                 part && part != "."
@@ -52,8 +52,8 @@ class Context {
     }
 
     function link(self, report: FunctionReport) -> string {
-        let path = `${self.project_prefix}${report.file}`;
-        let url = `${self.server_url}/${self.repo}/blob/${self.head_sha}/${path}#L${report.start_line}-L${report.end_line}`;
+        own path = `${self.project_prefix}${report.file}`;
+        own url = `${self.server_url}/${self.repo}/blob/${self.head_sha}/${path}#L${report.start_line}-L${report.end_line}`;
         `[\`${report.name}\`](${url})`
     }
 
@@ -85,10 +85,10 @@ class RadarAxis {
     health: bigint?,
 
     function of(c: Comparison, metric: Metric) -> Self {
-        let zero = Ratio.new(0n, 1n);
-        let before = c.before.average(metric) ?? zero;
-        let after = c.after.average(metric) ?? zero;
-        let health = match (after.numerator) {
+        own zero = Ratio.new(0n, 1n);
+        own before = c.before.average(metric) ?? zero;
+        own after = c.after.average(metric) ?? zero;
+        own health = match (after.numerator) {
             0n => {
                 if (before.numerator) {
                     null
@@ -112,7 +112,7 @@ class RadarAxis {
     function label(self) -> string {
         match (self.health) {
             null => `${health_name(self.metric)} >${RADAR_CAP}%`,
-            let h: bigint => `${health_name(self.metric)} ${count(h)}%`,
+            own h: bigint => `${health_name(self.metric)} ${count(h)}%`,
         }
     }
 }
@@ -121,7 +121,7 @@ function radar(c: Comparison, ctx: Context) -> string? {
     if (!c.before.functions) {
         return null;
     }
-    let axes = ALL_METRICS.map((m) -> {
+    own axes = ALL_METRICS.map((m) -> {
         RadarAxis.of(c, m)
     });
     if (
@@ -131,29 +131,29 @@ function radar(c: Comparison, ctx: Context) -> string? {
     ) {
         return null;
     }
-    let largest = axes.reduce(
+    own largest = axes.reduce(
         (top, a) -> {
             top.max(a.drawn())
         },
         RADAR_MIN_TOP,
     );
-    let top = (largest + 49n) / 50n * 50n;
-    let spokes = axes
+    own top = (largest + 49n) / 50n * 50n;
+    own spokes = axes
         .map((a) -> {
             `${a.metric.to_string().to_lower_case()}["${a.label()}"]`
         })
         .join(", ");
-    let base_curve = ALL_METRICS
+    own base_curve = ALL_METRICS
         .map((m) -> {
             "100"
         })
         .join(", ");
-    let head_curve = axes
+    own head_curve = axes
         .map((a) -> {
             a.drawn().to_string()
         })
         .join(", ");
-    let base_label = ctx.base_label.replace_all("\"", "'");
+    own base_label = ctx.base_label.replace_all("\"", "'");
     // Mermaid's default radar is 600px square, taller than the text around it.
     // Brand colors (BoundaryML/brand design.md): Pasture 300 for the base,
     // Clover 200 for the head, both legible on light and dark. Mid-grey
@@ -196,7 +196,7 @@ function radar(c: Comparison, ctx: Context) -> string? {
 }
 
 function function_table(c: Comparison, ctx: Context) -> string? {
-    let rows = c.worse.concat(c.better)
+    own rows = c.worse.concat(c.better)
         .filter((change) -> {
             change.significant()
         })
@@ -206,7 +206,7 @@ function function_table(c: Comparison, ctx: Context) -> string? {
     if (!rows) {
         return null;
     }
-    let table = ["| Function | What changed |", "| --- | --- |"].concat(rows.slice(0, MAX_ROWS)).join("\n");
+    own table = ["| Function | What changed |", "| --- | --- |"].concat(rows.slice(0, MAX_ROWS)).join("\n");
     if (rows.length() > MAX_ROWS) {
         return `${table}\n\n...and ${rows.length() - MAX_ROWS} more.`;
     }
@@ -214,13 +214,13 @@ function function_table(c: Comparison, ctx: Context) -> string? {
 }
 
 function render(outcome: Outcome, ctx: Context) -> string {
-    let blocks: (string | null)[] = match (outcome) {
+    own blocks: (string | null)[] = match (outcome) {
         Unmeasured => {
             [
                 `${ctx.marker()}\nCould not measure \`${ctx.base_label}\`, so there is nothing to compare against.`,
             ]
         },
-        let c: Comparison => {
+        own c: Comparison => {
             [
                 `${ctx.marker()}\n${c.headline()}`,
                 radar(c, ctx),
@@ -229,7 +229,7 @@ function render(outcome: Outcome, ctx: Context) -> string {
             ]
         },
     };
-    let body = blocks.concat([ctx.footer()])
+    own body = blocks.concat([ctx.footer()])
         .filter_map((block) -> {
             block
         })

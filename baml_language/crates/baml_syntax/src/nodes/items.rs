@@ -1,6 +1,4 @@
-use super::{
-    AnyExpr, AnyType, ArgList, Block, LetStmt, Name, PathSegment, StringLit, TypeBindingStmt,
-};
+use super::{AnyExpr, AnyType, ArgList, BindingStmt, Block, Name, PathSegment, StringLit};
 use crate::{
     AnyNode, Node, Walk,
     token::punct,
@@ -20,16 +18,15 @@ pub enum AnyItem {
     Interface(Id<InterfaceDef>),
     ImplementsFor(Id<ImplementsFor>),
     TypeAlias(Id<TypeAliasDef>),
-    Let(Id<LetItem>),
-    TypeBinding(Id<TypeBindingStmt>),
+    Global(Id<GlobalItem>),
     Test(Id<TestDef>),
     Bogus(Id<Bogus>),
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LetItem {
+pub struct GlobalItem {
     pub docs: List<AnyDoc>,
-    pub stmt: Id<LetStmt>,
+    pub stmt: Id<BindingStmt>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]

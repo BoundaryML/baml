@@ -15,11 +15,11 @@
 ///         type Shape = string;
 ///
 ///         function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
-///             let parts = shape.trim().split(" ");
+///             own parts = shape.trim().split(" ");
 ///             if (parts.length() != 2) {
 ///                 throw baml.json.DecodeError { message: `expected an amount and a currency, got "${shape}"`, path: "" }
 ///             }
-///             let cents = (float.parse(parts[0]) * 100.0).iround() catch (_) {
+///             own cents = (float.parse(parts[0]) * 100.0).iround() catch (_) {
 ///                 _ => throw baml.json.DecodeError { message: `"${parts[0]}" is not an amount`, path: "" },
 ///             };
 ///             Money { cents: cents, currency: parts[1] }
@@ -80,7 +80,7 @@ implement FromLlmOutput for baml.url.Url {
 
     function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
         baml.url.parse(shape) catch (_) {
-            baml.url.Error { message } => {
+            own baml.url.Error { message } => {
                 throw baml.json.DecodeError {
                     message: message,
                     path: "",
@@ -101,7 +101,7 @@ implement FromLlmOutput for baml.time.Instant {
     /// - `baml.json.DecodeError` if `Instant.parse` rejects the string.
     function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
         baml.time.Instant.parse(shape) catch (_) {
-            baml.errors.ParseError { message } => {
+            own baml.errors.ParseError { message } => {
                 throw baml.json.DecodeError {
                     message: message,
                     path: "",
@@ -122,7 +122,7 @@ implement FromLlmOutput for baml.time.PlainDate {
     /// - `baml.json.DecodeError` if `PlainDate.parse` rejects the string.
     function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
         baml.time.PlainDate.parse(shape) catch (_) {
-            baml.errors.ParseError { message } => {
+            own baml.errors.ParseError { message } => {
                 throw baml.json.DecodeError {
                     message: message,
                     path: "",
@@ -143,7 +143,7 @@ implement FromLlmOutput for baml.time.PlainDateTime {
     /// - `baml.json.DecodeError` if `PlainDateTime.parse` rejects the string.
     function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
         baml.time.PlainDateTime.parse(shape) catch (_) {
-            baml.errors.ParseError { message } => {
+            own baml.errors.ParseError { message } => {
                 throw baml.json.DecodeError {
                     message: message,
                     path: "",
@@ -164,7 +164,7 @@ implement FromLlmOutput for baml.time.PlainTime {
     /// - `baml.json.DecodeError` if `PlainTime.parse` rejects the string.
     function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
         baml.time.PlainTime.parse(shape) catch (_) {
-            baml.errors.ParseError { message } => {
+            own baml.errors.ParseError { message } => {
                 throw baml.json.DecodeError {
                     message: message,
                     path: "",
@@ -185,7 +185,7 @@ implement FromLlmOutput for baml.time.ZonedDateTime {
     /// - `baml.json.DecodeError` if `ZonedDateTime.parse` rejects the string.
     function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
         baml.time.ZonedDateTime.parse(shape) catch (_) {
-            baml.errors.ParseError { message } => {
+            own baml.errors.ParseError { message } => {
                 throw baml.json.DecodeError {
                     message: message,
                     path: "",

@@ -19,7 +19,7 @@ function ok() -> int {
 }
 
 function disagreeing() -> string {
-    let r = same(1, "hello");
+    own r = same(1, "hello");
      // ^ !error
     "ok"
 }

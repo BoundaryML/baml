@@ -4,7 +4,7 @@ function fail(message: string) -> never throws baml.errors.InvalidArgument {
 
 function error_message(error: unknown) -> string {
     match (error) {
-        baml.errors.InvalidArgument { message }
+        own baml.errors.InvalidArgument { message }
         | baml.errors.Io { message }
         | baml.errors.ParseError { message }
         | baml.toml.ParseError { message }
@@ -15,18 +15,18 @@ function error_message(error: unknown) -> string {
     }
 }
 
-const EXIT_FAILURE = 1;
+global EXIT_FAILURE = 1;
 
-const EXIT_USAGE = 2;
+global EXIT_USAGE = 2;
 
 function main() -> void throws never {
-    let argv = baml.sys.argv();
-    let args = argv.slice(1, argv.length());
-    let telemetry: WrapperTelemetry? = null;
-    let flush_executable: string? = null;
-    let internal_helper = args == [FLUSH_TELEMETRY_COMMAND] || args.at(0) == "--replace";
+    own argv = baml.sys.argv();
+    own args = argv.slice(1, argv.length());
+    own telemetry: WrapperTelemetry? = null;
+    own flush_executable: string? = null;
+    own internal_helper = args == [FLUSH_TELEMETRY_COMMAND] || args.at(0) == "--replace";
     if (!internal_helper) {
-        let directory = baml.sys.current_dir() catch (error) {
+        own directory = baml.sys.current_dir() catch (error) {
             _ => "",
         };
         telemetry = WrapperTelemetry.begin(args, directory);
@@ -57,8 +57,8 @@ function main() -> void throws never {
 
 // Self-update returns a copy safe for deferred telemetry delivery.
 function dispatch(telemetry: WrapperTelemetry?) -> string? {
-    let argv = baml.sys.argv();
-    let forwarded = argv.slice(1, argv.length());
+    own argv = baml.sys.argv();
+    own forwarded = argv.slice(1, argv.length());
     if (forwarded == [FLUSH_TELEMETRY_COMMAND]) {
         TelemetryQueue.new().drain();
         return null;
@@ -67,21 +67,21 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
         WrapperUpdater.replace(forwarded.slice(1, forwarded.length()));
         return null;
     }
-    let parsed = WrapperInvocation.parse(forwarded) catch (error) {
+    own parsed = WrapperInvocation.parse(forwarded) catch (error) {
         _ => {
             record_wrapper_error("parse", wrapper_error_category(error), "propagated");
             throw error;
         },
     };
-    let invocation = match (parsed) {
-        let display: root.clap.Error => {
+    own invocation = match (parsed) {
+        own display: root.clap.Error => {
             baml.io.println(display.message);
             return null;
         },
-        let invocation: WrapperInvocation => invocation,
+        own invocation: WrapperInvocation => invocation,
     };
     invocation.telemetry = telemetry;
-    let matches = invocation.matches;
+    own matches = invocation.matches;
     match (matches.sub) {
         null => {
             if (!matches.get_flag("version")) {
@@ -91,9 +91,9 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
             invocation.print_version(forwarded.find((arg) -> bool { arg == "-V" }) ?? "--version");
             null
         },
-        let sub: root.clap.SubCommand => {
+        own sub: root.clap.SubCommand => {
             if (sub.matches.is_external()) {
-                let names = sub.matches.external_args();
+                own names = sub.matches.external_args();
                 if (sub.name != "help" || (names && !WRAPPER_COMMANDS.includes(names[0]))) {
                     return invocation.launch(forwarded);
                 }
@@ -109,11 +109,11 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
                     baml.io.println(WrapperCli.help_for([sub.name]));
                     null
                 },
-                let action: root.clap.SubCommand => {
+                own action: root.clap.SubCommand => {
                     WrapperCli.output_format(action.matches);
                     match (sub.name) {
                         "toolchain" => {
-                            let command = management_command(
+                            own command = management_command(
                                 action.name,
                                 action.matches,
                             ) catch (error) {
@@ -139,7 +139,7 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
 // Keep the child result before sys.exit unwinds dispatch as cancellation. Standard
 // streams still inherit; expose only status to the recording boundary.
 function run_toolchain(binary: string, args: string[]) -> baml.sys.ProcessExit {
-    let result = baml.sys.run(binary, args = args, env = {
+    own result = baml.sys.run(binary, args = args, env = {
         "BAML_CLI_ALLOW_DIRECT": "1",
     }) catch (error) {
         _ => {
@@ -155,10 +155,10 @@ function run_toolchain(binary: string, args: string[]) -> baml.sys.ProcessExit {
 
 function describe_selector(value: string) -> string {
     if (channel(value)) {
-        let active = ChannelState.new().recorded(value) catch (error) {
+        own active = ChannelState.new().recorded(value) catch (error) {
             WrapperFailure => null,
         };
-        if let active: string = active {
+        if own active: string = active {
             return `${value} (${active})`;
         }
     }
@@ -166,16 +166,16 @@ function describe_selector(value: string) -> string {
 }
 
 function previous_selector(original: string, global: bool) -> string {
-    let doc = baml.toml.Table.parse(original);
+    own doc = baml.toml.Table.parse(original);
     if (global) {
-        if let defaults: baml.toml.Table = table_at(doc, "default", config_path()) {
+        if own defaults: baml.toml.Table = table_at(doc, "default", config_path()) {
             return describe_selector(string_at(defaults, "selector", config_path()) ?? "canary");
         }
         return describe_selector("canary");
     }
-    if let toolchain: baml.toml.Table = table_at(doc, "toolchain", "baml.toml") {
-        for (let key in ["version", "channel", "path"]) {
-            if let value: string = string_at(toolchain, key, "baml.toml") {
+    if own toolchain: baml.toml.Table = table_at(doc, "toolchain", "baml.toml") {
+        for (own key in ["version", "channel", "path"]) {
+            if own value: string = string_at(toolchain, key, "baml.toml") {
                 return describe_selector(value);
             }
         }

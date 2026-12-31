@@ -6,27 +6,27 @@ function id<T>(x: T) -> T { x }
 class Box<T> { value: T }
 
 function generic_function(x: float) -> float {
-    let r = (id(x) * 100.0).round();
+    own r = (id(x) * 100.0).round();
      // ^ float
     r
 }
 
 function generic_class(n: int) -> int {
-    let r = (-Box { value: n }.value).abs();
+    own r = (-Box { value: n }.value).abs();
      // ^ int
     r
 }
 
 function untyped_lambda(s: string) -> string {
-    let g = (a) -> { a };
-    let r = (g(s) + " ").trim();
+    own g = (a) -> { a };
+    own r = (g(s) + " ").trim();
      // ^ string
     r
 }
 
 // The accumulator is bounded by its own callback output; the cycle must break.
 function generic_method(values: int[]) -> int {
-    let r = (-values.reduce((sum, n) -> { sum + n }, 0)).abs();
+    own r = (-values.reduce((sum, n) -> { sum + n }, 0)).abs();
      // ^ int
     r
 }

@@ -56,17 +56,17 @@ function classify<T>(x: T) -> string {
 }
 
 function main() -> string {
-  let out = "";
-  let q = make(1, "two", 3.0, [4]);
-  let r = rotate(rotate(q));
+  own out = "";
+  own q = make(1, "two", 3.0, [4]);
+  own r = rotate(rotate(q));
   out = out + type_names(q) + "\n" + type_names(r) + "\n";
   out = out + `${r.a} ${r.b} ${r.c} ${r.d}\n`;
   out = out + `${first_or<int>([], 9)} ${first_or(["x"], "y")} ${apply_twice((s: string) -> string { s + s }, "ab")} ${apply_twice((n: int) -> int { n * 3 }, 7)}\n`;
   out = out + opt_params(1) + " " + opt_params(1, b = 2) + " " + opt_params(1, d = 0.5, c = "z") + "\n";
-  let t = tuple_play((1, "s", (1.5, true)));
+  own t = tuple_play((1, "s", (1.5, true)));
   out = out + `${t.0} ${t.1} ${t.2} ${t.3} ${t}\n`;
-  let ds: Describe[] = [Tagged { value: 1, tag: "i" }, Tagged { value: "s", tag: "s" }, Tagged { value: [1.5], tag: "l" }];
-  for (let d in ds) { out = out + d.describe() + ";"; }
+  own ds: Describe[] = [Tagged { value: 1, tag: "i" }, Tagged { value: "s", tag: "s" }, Tagged { value: [1.5], tag: "l" }];
+  for (own d in ds) { out = out + d.describe() + ";"; }
   out = out + "\n";
   out = out + classify(1) + classify("s") + classify(Tagged { value: 1, tag: "" }) + classify(Tagged { value: "x", tag: "" }) + classify(Tagged { value: 1.5, tag: "" }) + "\n";
   out

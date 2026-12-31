@@ -2,7 +2,7 @@
 //
 // Converted from crates/baml_tests/tests/json_parse_stringify.rs.
 //
-// Tests that read parsed results through a `let` local before doing work on
+// Tests that read parsed results through an `own` local before doing work on
 // them are moved to helper functions to avoid the test-block local-boxing
 // VM bug.
 //
@@ -16,9 +16,9 @@
 
 // The result is a json array of 3 elements. We verify length via match in a helper.
 function parse_array_len() -> int {
-    let j: json = baml.json.parse("[1, 2, 3]");
+    own j: json = baml.json.parse("[1, 2, 3]");
     match (j) {
-        let arr: json[] => arr.length()
+        own arr: json[] => arr.length()
         _ => -1
     }
 }
@@ -30,9 +30,9 @@ test "parse_array_of_ints" {
 // ─── 2.2 Parse then match: array arm ─────────────────────────────────────────
 
 function parse_then_match_array_len() -> int {
-    let j: json = baml.json.parse("[1, 2, 3]")
+    own j: json = baml.json.parse("[1, 2, 3]")
     match (j) {
-        let arr: json[] => arr.length()
+        own arr: json[] => arr.length()
         _ => -1
     }
 }
@@ -51,7 +51,7 @@ test "roundtrip_stringify_parse" {
 
 function parse_is_int() -> bool {
     match (baml.json.parse("1")) {
-        let n: int => true
+        own n: int => true
         _ => false
     }
 }
@@ -62,7 +62,7 @@ test "parse_int_disambiguation" {
 
 function parse_is_float() -> bool {
     match (baml.json.parse("1.0")) {
-        let f: float => true
+        own f: float => true
         _ => false
     }
 }
@@ -73,7 +73,7 @@ test "parse_float_disambiguation" {
 
 function parse_is_bigint() -> bool {
     match (baml.json.parse("123123123123123123123123")) {
-        let n: bigint => n == 123123123123123123123123n
+        own n: bigint => n == 123123123123123123123123n
         _ => false
     }
 }
@@ -86,8 +86,8 @@ test "parse_bigint_disambiguation" {
 // `bigint`.
 function parse_kind(text: string) -> string {
     match (baml.json.parse(text)) {
-        let n: int => `int ${n}`
-        let n: bigint => `bigint ${n}`
+        own n: int => `int ${n}`
+        own n: bigint => `bigint ${n}`
         _ => "other"
     }
 }
@@ -101,7 +101,7 @@ test "parse_int_up_to_64_bits" {
 }
 
 test "roundtrip_nested_bigint" {
-    let source = "{\"foo\":123123123123123123123123}";
+    own source = "{\"foo\":123123123123123123123123}";
     assert.equal(baml.json.stringify(baml.json.parse(source)), source)
 }
 
@@ -128,7 +128,7 @@ test "stringify_pretty_multiline" {
 
 // The string `s` is in a local inside main; moved to helper to avoid boxing.
 function roundtrip_nested() -> string {
-    let s: string = "{\"x\":1,\"y\":[2,3]}"
+    own s: string = "{\"x\":1,\"y\":[2,3]}"
     baml.json.stringify(baml.json.parse(s))
 }
 

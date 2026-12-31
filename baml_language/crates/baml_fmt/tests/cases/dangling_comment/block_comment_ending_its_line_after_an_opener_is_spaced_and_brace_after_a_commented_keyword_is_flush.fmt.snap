@@ -3,7 +3,7 @@ source: crates/baml_fmt/tests/cases.rs
 ---
 function f(a: int) -> int {
     g(/*C*/ 1);
-    let v = (/*C*/ a);
+    own v = (/*C*/ a);
     if (a) {
         1
     } else // c

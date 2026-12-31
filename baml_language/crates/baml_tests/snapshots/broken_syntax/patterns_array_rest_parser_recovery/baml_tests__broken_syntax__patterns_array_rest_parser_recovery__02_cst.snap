@@ -2,8 +2,8 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === patterns_array_rest_parser_recovery.baml ===
-SourceFile@241..1220
-  items: FunctionDef@241..385
+SourceFile@241..1216
+  items: FunctionDef@241..381
     kw: Function "function" @241..249
     name: Name@250..270
       token: Word "double_rest_bindings" @250..270
@@ -26,9 +26,9 @@ SourceFile@241..1220
       ty: PathType@285..288
         head: Name@285..288
           token: Word "int" @285..288
-    body: Block@289..385
+    body: Block@289..381
       l: LBrace "{" @289..290
-      tail: MatchExpr@295..383
+      tail: MatchExpr@295..379
         kw: Match "match" @295..300
         scrutinee: MatchParen@301..305
           l: LParen "(" @301..302
@@ -37,353 +37,353 @@ SourceFile@241..1220
               token: Word "xs" @302..304
           r: RParen ")" @304..305
         l: LBrace "{" @306..307
-        arms: MatchArm@316..362
-          pattern: ArrayPattern@316..334
-            l: LBracket "[" @316..317
-            elements: RestPattern@317..324
-              dots: DotDot ".." @317..319
-              pattern: BindingPattern@319..324
-                introducer: Let "let" @319..322
+        arms: MatchArm@316..358
+          pattern: ArrayPattern@316..330
+            introducer: Own "own" @316..319
+            l: LBracket "[" @320..321
+            elements: RestPattern@321..324
+              dots: DotDot ".." @321..323
+              pattern: BindingPattern@323..324
                 name: Name@323..324
                   token: Word "a" @323..324
             elements: Comma "," @324..325
-            elements: RestPattern@326..333
+            elements: RestPattern@326..329
               dots: DotDot ".." @326..328
-              pattern: BindingPattern@328..333
-                introducer: Let "let" @328..331
-                name: Name@332..333
-                  token: Word "b" @332..333
-            r: RBracket "]" @333..334
-          arrow: FatArrow "=>" @335..337
-          body: BinaryExpr@338..361
-            lhs: CallExpr@338..348
-              callee: PathExpr@338..346
-                head: Name@338..339
-                  token: Word "a" @338..339
-                dot: Dot "." @339..340
-                name: Name@340..346
-                  token: Word "length" @340..346
-              args: ArgList@346..348
-                l: LParen "(" @346..347
-                r: RParen ")" @347..348
-            op: Plus "+" @349..350
-            rhs: CallExpr@351..361
-              callee: PathExpr@351..359
-                head: Name@351..352
-                  token: Word "b" @351..352
-                dot: Dot "." @352..353
-                name: Name@353..359
-                  token: Word "length" @353..359
-              args: ArgList@359..361
-                l: LParen "(" @359..360
-                r: RParen ")" @360..361
-          comma: Comma "," @361..362
-        arms: MatchArm@371..377
-          pattern: WildcardPattern@371..372
-            underscore: Underscore "_" @371..372
-          arrow: FatArrow "=>" @373..375
-          body: LiteralExpr@376..377
-            token: Integer "0" @376..377
-        r: RBrace "}" @382..383
-      r: RBrace "}" @384..385
-  items: FunctionDef@453..580
-    kw: Function "function" @453..461
-    name: Name@462..486
-      token: Word "spread_token_is_not_rest" @462..486
-    params: ParamList@486..497
-      l: LParen "(" @486..487
-      params: Param@487..496
-        name: Name@487..489
-          token: Word "xs" @487..489
-        ascription: TypeAscription@489..496
-          colon: Colon ":" @489..490
-          ty: ArrayType@491..496
-            inner: PathType@491..494
-              head: Name@491..494
-                token: Word "int" @491..494
-            l: LBracket "[" @494..495
-            r: RBracket "]" @495..496
-      r: RParen ")" @496..497
-    ret: ReturnType@498..504
-      arrow: Arrow "->" @498..500
-      ty: PathType@501..504
-        head: Name@501..504
-          token: Word "int" @501..504
-    body: Block@505..580
-      l: LBrace "{" @505..506
-      tail: MatchExpr@511..578
-        kw: Match "match" @511..516
-        scrutinee: MatchParen@517..521
-          l: LParen "(" @517..518
-          expr: PathExpr@518..520
-            head: Name@518..520
-              token: Word "xs" @518..520
-          r: RParen ")" @520..521
-        l: LBrace "{" @522..523
-        arms: MatchArm@532..557
-          pattern: ArrayPattern@532..542
+              pattern: BindingPattern@328..329
+                name: Name@328..329
+                  token: Word "b" @328..329
+            r: RBracket "]" @329..330
+          arrow: FatArrow "=>" @331..333
+          body: BinaryExpr@334..357
+            lhs: CallExpr@334..344
+              callee: PathExpr@334..342
+                head: Name@334..335
+                  token: Word "a" @334..335
+                dot: Dot "." @335..336
+                name: Name@336..342
+                  token: Word "length" @336..342
+              args: ArgList@342..344
+                l: LParen "(" @342..343
+                r: RParen ")" @343..344
+            op: Plus "+" @345..346
+            rhs: CallExpr@347..357
+              callee: PathExpr@347..355
+                head: Name@347..348
+                  token: Word "b" @347..348
+                dot: Dot "." @348..349
+                name: Name@349..355
+                  token: Word "length" @349..355
+              args: ArgList@355..357
+                l: LParen "(" @355..356
+                r: RParen ")" @356..357
+          comma: Comma "," @357..358
+        arms: MatchArm@367..373
+          pattern: WildcardPattern@367..368
+            underscore: Underscore "_" @367..368
+          arrow: FatArrow "=>" @369..371
+          body: LiteralExpr@372..373
+            token: Integer "0" @372..373
+        r: RBrace "}" @378..379
+      r: RBrace "}" @380..381
+  items: FunctionDef@449..576
+    kw: Function "function" @449..457
+    name: Name@458..482
+      token: Word "spread_token_is_not_rest" @458..482
+    params: ParamList@482..493
+      l: LParen "(" @482..483
+      params: Param@483..492
+        name: Name@483..485
+          token: Word "xs" @483..485
+        ascription: TypeAscription@485..492
+          colon: Colon ":" @485..486
+          ty: ArrayType@487..492
+            inner: PathType@487..490
+              head: Name@487..490
+                token: Word "int" @487..490
+            l: LBracket "[" @490..491
+            r: RBracket "]" @491..492
+      r: RParen ")" @492..493
+    ret: ReturnType@494..500
+      arrow: Arrow "->" @494..496
+      ty: PathType@497..500
+        head: Name@497..500
+          token: Word "int" @497..500
+    body: Block@501..576
+      l: LBrace "{" @501..502
+      tail: MatchExpr@507..574
+        kw: Match "match" @507..512
+        scrutinee: MatchParen@513..517
+          l: LParen "(" @513..514
+          expr: PathExpr@514..516
+            head: Name@514..516
+              token: Word "xs" @514..516
+          r: RParen ")" @516..517
+        l: LBrace "{" @518..519
+        arms: MatchArm@528..553
+          pattern: ArrayPattern@528..538
+            introducer: Own "own" @528..531
             l: LBracket "[" @532..533
-            elements: BindingPattern@536..541
-              introducer: Let "let" @536..539
-              name: Name@540..541
-                token: Word "r" @540..541
-            r: RBracket "]" @541..542
-          arrow: FatArrow "=>" @543..545
-          body: CallExpr@546..556
-            callee: PathExpr@546..554
-              head: Name@546..547
-                token: Word "r" @546..547
-              dot: Dot "." @547..548
-              name: Name@548..554
-                token: Word "length" @548..554
-            args: ArgList@554..556
-              l: LParen "(" @554..555
-              r: RParen ")" @555..556
-          comma: Comma "," @556..557
-        arms: MatchArm@566..572
-          pattern: WildcardPattern@566..567
-            underscore: Underscore "_" @566..567
-          arrow: FatArrow "=>" @568..570
-          body: LiteralExpr@571..572
-            token: Integer "0" @571..572
-        r: RBrace "}" @577..578
-      r: RBrace "}" @579..580
-  items: FunctionDef@616..732
-    kw: Function "function" @616..624
-    name: Name@625..650
-      token: Word "rest_missing_binding_name" @625..650
-    params: ParamList@650..661
-      l: LParen "(" @650..651
-      params: Param@651..660
-        name: Name@651..653
-          token: Word "xs" @651..653
-        ascription: TypeAscription@653..660
-          colon: Colon ":" @653..654
-          ty: ArrayType@655..660
-            inner: PathType@655..658
-              head: Name@655..658
-                token: Word "int" @655..658
-            l: LBracket "[" @658..659
-            r: RBracket "]" @659..660
-      r: RParen ")" @660..661
-    ret: ReturnType@662..668
-      arrow: Arrow "->" @662..664
-      ty: PathType@665..668
-        head: Name@665..668
-          token: Word "int" @665..668
-    body: Block@669..732
-      l: LBrace "{" @669..670
-      tail: MatchExpr@675..730
-        kw: Match "match" @675..680
-        scrutinee: MatchParen@681..685
-          l: LParen "(" @681..682
-          expr: PathExpr@682..684
-            head: Name@682..684
-              token: Word "xs" @682..684
-          r: RParen ")" @684..685
-        l: LBrace "{" @686..687
-        arms: MatchArm@696..709
-          pattern: ArrayPattern@696..703
-            l: LBracket "[" @696..697
-            elements: RestPattern@697..702
-              dots: DotDot ".." @697..699
-            r: RBracket "]" @702..703
-          arrow: FatArrow "=>" @704..706
-          body: LiteralExpr@707..708
-            token: Integer "1" @707..708
-          comma: Comma "," @708..709
-        arms: MatchArm@718..724
-          pattern: WildcardPattern@718..719
-            underscore: Underscore "_" @718..719
-          arrow: FatArrow "=>" @720..722
-          body: LiteralExpr@723..724
-            token: Integer "0" @723..724
-        r: RBrace "}" @729..730
-      r: RBrace "}" @731..732
-  items: FunctionDef@771..887
-    kw: Function "function" @771..779
-    name: Name@780..800
-      token: Word "rest_bare_ascription" @780..800
-    params: ParamList@800..811
-      l: LParen "(" @800..801
-      params: Param@801..810
-        name: Name@801..803
-          token: Word "xs" @801..803
-        ascription: TypeAscription@803..810
-          colon: Colon ":" @803..804
-          ty: ArrayType@805..810
-            inner: PathType@805..808
-              head: Name@805..808
-                token: Word "int" @805..808
-            l: LBracket "[" @808..809
-            r: RBracket "]" @809..810
-      r: RParen ")" @810..811
-    ret: ReturnType@812..818
-      arrow: Arrow "->" @812..814
-      ty: PathType@815..818
-        head: Name@815..818
-          token: Word "int" @815..818
-    body: Block@819..887
-      l: LBrace "{" @819..820
-      tail: MatchExpr@825..885
-        kw: Match "match" @825..830
-        scrutinee: MatchParen@831..835
-          l: LParen "(" @831..832
-          expr: PathExpr@832..834
-            head: Name@832..834
-              token: Word "xs" @832..834
-          r: RParen ")" @834..835
-        l: LBrace "{" @836..837
-        arms: MatchArm@846..864
-          pattern: ArrayPattern@846..858
-            l: LBracket "[" @846..847
-            elements: RestPattern@847..849
-              dots: DotDot ".." @847..849
-            elements: TypePattern@852..857
-              ty: ArrayType@852..857
-                inner: PathType@852..855
-                  head: Name@852..855
-                    token: Word "int" @852..855
-                l: LBracket "[" @855..856
-                r: RBracket "]" @856..857
-            r: RBracket "]" @857..858
-          arrow: FatArrow "=>" @859..861
-          body: LiteralExpr@862..863
-            token: Integer "1" @862..863
-          comma: Comma "," @863..864
-        arms: MatchArm@873..879
-          pattern: WildcardPattern@873..874
-            underscore: Underscore "_" @873..874
-          arrow: FatArrow "=>" @875..877
-          body: LiteralExpr@878..879
-            token: Integer "0" @878..879
-        r: RBrace "}" @884..885
-      r: RBrace "}" @886..887
-  items: FunctionDef@934..1055
-    kw: Function "function" @934..942
-    name: Name@943..967
-      token: Word "rest_wildcard_ascription" @943..967
-    params: ParamList@967..978
-      l: LParen "(" @967..968
-      params: Param@968..977
-        name: Name@968..970
-          token: Word "xs" @968..970
-        ascription: TypeAscription@970..977
-          colon: Colon ":" @970..971
-          ty: ArrayType@972..977
-            inner: PathType@972..975
-              head: Name@972..975
-                token: Word "int" @972..975
-            l: LBracket "[" @975..976
-            r: RBracket "]" @976..977
-      r: RParen ")" @977..978
-    ret: ReturnType@979..985
-      arrow: Arrow "->" @979..981
-      ty: PathType@982..985
-        head: Name@982..985
-          token: Word "int" @982..985
-    body: Block@986..1055
-      l: LBrace "{" @986..987
-      tail: MatchExpr@992..1053
-        kw: Match "match" @992..997
-        scrutinee: MatchParen@998..1002
-          l: LParen "(" @998..999
-          expr: PathExpr@999..1001
-            head: Name@999..1001
-              token: Word "xs" @999..1001
-          r: RParen ")" @1001..1002
-        l: LBrace "{" @1003..1004
-        arms: MatchArm@1013..1032
-          pattern: ArrayPattern@1013..1026
-            l: LBracket "[" @1013..1014
-            elements: RestPattern@1014..1017
-              dots: DotDot ".." @1014..1016
-              pattern: WildcardPattern@1016..1017
-                underscore: Underscore "_" @1016..1017
-            elements: TypePattern@1020..1025
-              ty: ArrayType@1020..1025
-                inner: PathType@1020..1023
-                  head: Name@1020..1023
-                    token: Word "int" @1020..1023
-                l: LBracket "[" @1023..1024
-                r: RBracket "]" @1024..1025
-            r: RBracket "]" @1025..1026
-          arrow: FatArrow "=>" @1027..1029
-          body: LiteralExpr@1030..1031
-            token: Integer "1" @1030..1031
-          comma: Comma "," @1031..1032
-        arms: MatchArm@1041..1047
-          pattern: WildcardPattern@1041..1042
-            underscore: Underscore "_" @1041..1042
-          arrow: FatArrow "=>" @1043..1045
-          body: LiteralExpr@1046..1047
-            token: Integer "0" @1046..1047
-        r: RBrace "}" @1052..1053
-      r: RBrace "}" @1054..1055
-  items: FunctionDef@1106..1220
-    kw: Function "function" @1106..1114
-    name: Name@1115..1133
-      token: Word "nested_double_rest" @1115..1133
-    params: ParamList@1133..1144
-      l: LParen "(" @1133..1134
-      params: Param@1134..1143
-        name: Name@1134..1136
-          token: Word "xs" @1134..1136
-        ascription: TypeAscription@1136..1143
-          colon: Colon ":" @1136..1137
-          ty: ArrayType@1138..1143
-            inner: PathType@1138..1141
-              head: Name@1138..1141
-                token: Word "int" @1138..1141
-            l: LBracket "[" @1141..1142
-            r: RBracket "]" @1142..1143
-      r: RParen ")" @1143..1144
-    ret: ReturnType@1145..1151
-      arrow: Arrow "->" @1145..1147
-      ty: PathType@1148..1151
-        head: Name@1148..1151
-          token: Word "int" @1148..1151
-    body: Block@1152..1220
-      l: LBrace "{" @1152..1153
-      tail: MatchExpr@1158..1218
-        kw: Match "match" @1158..1163
-        scrutinee: MatchParen@1164..1168
-          l: LParen "(" @1164..1165
-          expr: PathExpr@1165..1167
-            head: Name@1165..1167
-              token: Word "xs" @1165..1167
-          r: RParen ")" @1167..1168
-        l: LBrace "{" @1169..1170
-        arms: MatchArm@1179..1197
-          pattern: ArrayPattern@1179..1191
-            l: LBracket "[" @1179..1180
-            elements: RestPattern@1180..1190
-              dots: DotDot ".." @1180..1182
-              pattern: ArrayPattern@1182..1190
-                l: LBracket "[" @1182..1183
+            elements: BindingPattern@536..537
+              name: Name@536..537
+                token: Word "r" @536..537
+            r: RBracket "]" @537..538
+          arrow: FatArrow "=>" @539..541
+          body: CallExpr@542..552
+            callee: PathExpr@542..550
+              head: Name@542..543
+                token: Word "r" @542..543
+              dot: Dot "." @543..544
+              name: Name@544..550
+                token: Word "length" @544..550
+            args: ArgList@550..552
+              l: LParen "(" @550..551
+              r: RParen ")" @551..552
+          comma: Comma "," @552..553
+        arms: MatchArm@562..568
+          pattern: WildcardPattern@562..563
+            underscore: Underscore "_" @562..563
+          arrow: FatArrow "=>" @564..566
+          body: LiteralExpr@567..568
+            token: Integer "0" @567..568
+        r: RBrace "}" @573..574
+      r: RBrace "}" @575..576
+  items: FunctionDef@612..728
+    kw: Function "function" @612..620
+    name: Name@621..646
+      token: Word "rest_missing_binding_name" @621..646
+    params: ParamList@646..657
+      l: LParen "(" @646..647
+      params: Param@647..656
+        name: Name@647..649
+          token: Word "xs" @647..649
+        ascription: TypeAscription@649..656
+          colon: Colon ":" @649..650
+          ty: ArrayType@651..656
+            inner: PathType@651..654
+              head: Name@651..654
+                token: Word "int" @651..654
+            l: LBracket "[" @654..655
+            r: RBracket "]" @655..656
+      r: RParen ")" @656..657
+    ret: ReturnType@658..664
+      arrow: Arrow "->" @658..660
+      ty: PathType@661..664
+        head: Name@661..664
+          token: Word "int" @661..664
+    body: Block@665..728
+      l: LBrace "{" @665..666
+      tail: MatchExpr@671..726
+        kw: Match "match" @671..676
+        scrutinee: MatchParen@677..681
+          l: LParen "(" @677..678
+          expr: PathExpr@678..680
+            head: Name@678..680
+              token: Word "xs" @678..680
+          r: RParen ")" @680..681
+        l: LBrace "{" @682..683
+        arms: MatchArm@692..705
+          pattern: ArrayPattern@692..699
+            l: LBracket "[" @692..693
+            elements: RestPattern@693..698
+              dots: DotDot ".." @693..695
+            r: RBracket "]" @698..699
+          arrow: FatArrow "=>" @700..702
+          body: LiteralExpr@703..704
+            token: Integer "1" @703..704
+          comma: Comma "," @704..705
+        arms: MatchArm@714..720
+          pattern: WildcardPattern@714..715
+            underscore: Underscore "_" @714..715
+          arrow: FatArrow "=>" @716..718
+          body: LiteralExpr@719..720
+            token: Integer "0" @719..720
+        r: RBrace "}" @725..726
+      r: RBrace "}" @727..728
+  items: FunctionDef@767..883
+    kw: Function "function" @767..775
+    name: Name@776..796
+      token: Word "rest_bare_ascription" @776..796
+    params: ParamList@796..807
+      l: LParen "(" @796..797
+      params: Param@797..806
+        name: Name@797..799
+          token: Word "xs" @797..799
+        ascription: TypeAscription@799..806
+          colon: Colon ":" @799..800
+          ty: ArrayType@801..806
+            inner: PathType@801..804
+              head: Name@801..804
+                token: Word "int" @801..804
+            l: LBracket "[" @804..805
+            r: RBracket "]" @805..806
+      r: RParen ")" @806..807
+    ret: ReturnType@808..814
+      arrow: Arrow "->" @808..810
+      ty: PathType@811..814
+        head: Name@811..814
+          token: Word "int" @811..814
+    body: Block@815..883
+      l: LBrace "{" @815..816
+      tail: MatchExpr@821..881
+        kw: Match "match" @821..826
+        scrutinee: MatchParen@827..831
+          l: LParen "(" @827..828
+          expr: PathExpr@828..830
+            head: Name@828..830
+              token: Word "xs" @828..830
+          r: RParen ")" @830..831
+        l: LBrace "{" @832..833
+        arms: MatchArm@842..860
+          pattern: ArrayPattern@842..854
+            l: LBracket "[" @842..843
+            elements: RestPattern@843..845
+              dots: DotDot ".." @843..845
+            elements: TypePattern@848..853
+              ty: ArrayType@848..853
+                inner: PathType@848..851
+                  head: Name@848..851
+                    token: Word "int" @848..851
+                l: LBracket "[" @851..852
+                r: RBracket "]" @852..853
+            r: RBracket "]" @853..854
+          arrow: FatArrow "=>" @855..857
+          body: LiteralExpr@858..859
+            token: Integer "1" @858..859
+          comma: Comma "," @859..860
+        arms: MatchArm@869..875
+          pattern: WildcardPattern@869..870
+            underscore: Underscore "_" @869..870
+          arrow: FatArrow "=>" @871..873
+          body: LiteralExpr@874..875
+            token: Integer "0" @874..875
+        r: RBrace "}" @880..881
+      r: RBrace "}" @882..883
+  items: FunctionDef@930..1051
+    kw: Function "function" @930..938
+    name: Name@939..963
+      token: Word "rest_wildcard_ascription" @939..963
+    params: ParamList@963..974
+      l: LParen "(" @963..964
+      params: Param@964..973
+        name: Name@964..966
+          token: Word "xs" @964..966
+        ascription: TypeAscription@966..973
+          colon: Colon ":" @966..967
+          ty: ArrayType@968..973
+            inner: PathType@968..971
+              head: Name@968..971
+                token: Word "int" @968..971
+            l: LBracket "[" @971..972
+            r: RBracket "]" @972..973
+      r: RParen ")" @973..974
+    ret: ReturnType@975..981
+      arrow: Arrow "->" @975..977
+      ty: PathType@978..981
+        head: Name@978..981
+          token: Word "int" @978..981
+    body: Block@982..1051
+      l: LBrace "{" @982..983
+      tail: MatchExpr@988..1049
+        kw: Match "match" @988..993
+        scrutinee: MatchParen@994..998
+          l: LParen "(" @994..995
+          expr: PathExpr@995..997
+            head: Name@995..997
+              token: Word "xs" @995..997
+          r: RParen ")" @997..998
+        l: LBrace "{" @999..1000
+        arms: MatchArm@1009..1028
+          pattern: ArrayPattern@1009..1022
+            l: LBracket "[" @1009..1010
+            elements: RestPattern@1010..1013
+              dots: DotDot ".." @1010..1012
+              pattern: WildcardPattern@1012..1013
+                underscore: Underscore "_" @1012..1013
+            elements: TypePattern@1016..1021
+              ty: ArrayType@1016..1021
+                inner: PathType@1016..1019
+                  head: Name@1016..1019
+                    token: Word "int" @1016..1019
+                l: LBracket "[" @1019..1020
+                r: RBracket "]" @1020..1021
+            r: RBracket "]" @1021..1022
+          arrow: FatArrow "=>" @1023..1025
+          body: LiteralExpr@1026..1027
+            token: Integer "1" @1026..1027
+          comma: Comma "," @1027..1028
+        arms: MatchArm@1037..1043
+          pattern: WildcardPattern@1037..1038
+            underscore: Underscore "_" @1037..1038
+          arrow: FatArrow "=>" @1039..1041
+          body: LiteralExpr@1042..1043
+            token: Integer "0" @1042..1043
+        r: RBrace "}" @1048..1049
+      r: RBrace "}" @1050..1051
+  items: FunctionDef@1102..1216
+    kw: Function "function" @1102..1110
+    name: Name@1111..1129
+      token: Word "nested_double_rest" @1111..1129
+    params: ParamList@1129..1140
+      l: LParen "(" @1129..1130
+      params: Param@1130..1139
+        name: Name@1130..1132
+          token: Word "xs" @1130..1132
+        ascription: TypeAscription@1132..1139
+          colon: Colon ":" @1132..1133
+          ty: ArrayType@1134..1139
+            inner: PathType@1134..1137
+              head: Name@1134..1137
+                token: Word "int" @1134..1137
+            l: LBracket "[" @1137..1138
+            r: RBracket "]" @1138..1139
+      r: RParen ")" @1139..1140
+    ret: ReturnType@1141..1147
+      arrow: Arrow "->" @1141..1143
+      ty: PathType@1144..1147
+        head: Name@1144..1147
+          token: Word "int" @1144..1147
+    body: Block@1148..1216
+      l: LBrace "{" @1148..1149
+      tail: MatchExpr@1154..1214
+        kw: Match "match" @1154..1159
+        scrutinee: MatchParen@1160..1164
+          l: LParen "(" @1160..1161
+          expr: PathExpr@1161..1163
+            head: Name@1161..1163
+              token: Word "xs" @1161..1163
+          r: RParen ")" @1163..1164
+        l: LBrace "{" @1165..1166
+        arms: MatchArm@1175..1193
+          pattern: ArrayPattern@1175..1187
+            l: LBracket "[" @1175..1176
+            elements: RestPattern@1176..1186
+              dots: DotDot ".." @1176..1178
+              pattern: ArrayPattern@1178..1186
+                l: LBracket "[" @1178..1179
+                elements: RestPattern@1179..1181
+                  dots: DotDot ".." @1179..1181
+                elements: Comma "," @1181..1182
                 elements: RestPattern@1183..1185
                   dots: DotDot ".." @1183..1185
-                elements: Comma "," @1185..1186
-                elements: RestPattern@1187..1189
-                  dots: DotDot ".." @1187..1189
-                r: RBracket "]" @1189..1190
-            r: RBracket "]" @1190..1191
-          arrow: FatArrow "=>" @1192..1194
-          body: LiteralExpr@1195..1196
-            token: Integer "1" @1195..1196
-          comma: Comma "," @1196..1197
-        arms: MatchArm@1206..1212
-          pattern: WildcardPattern@1206..1207
-            underscore: Underscore "_" @1206..1207
-          arrow: FatArrow "=>" @1208..1210
-          body: LiteralExpr@1211..1212
-            token: Integer "0" @1211..1212
-        r: RBrace "}" @1217..1218
-      r: RBrace "}" @1219..1220
-error @328..331: expected only one '..' rest pattern is allowed in an array pattern, found let
+                r: RBracket "]" @1185..1186
+            r: RBracket "]" @1186..1187
+          arrow: FatArrow "=>" @1188..1190
+          body: LiteralExpr@1191..1192
+            token: Integer "1" @1191..1192
+          comma: Comma "," @1192..1193
+        arms: MatchArm@1202..1208
+          pattern: WildcardPattern@1202..1203
+            underscore: Underscore "_" @1202..1203
+          arrow: FatArrow "=>" @1204..1206
+          body: LiteralExpr@1207..1208
+            token: Integer "0" @1207..1208
+        r: RBrace "}" @1213..1214
+      r: RBrace "}" @1215..1216
+error @328..329: expected only one '..' rest pattern is allowed in an array pattern, found identifier
 error @533..536: expected pattern, found '...'
-error @702..703: expected identifier after 'let', found ']'
-error @850..851: expected pattern, found ':'
-error @850..851: expected ',' or ']' after array pattern element, found ':'
-error @1018..1019: expected ',' or ']' after array pattern element, found ':'
-error @1189..1190: expected only one '..' rest pattern is allowed in an array pattern, found ']'
+error @695..698: write `own` instead of `let`
+error @698..699: expected identifier after 'own', found ']'
+error @846..847: expected pattern, found ':'
+error @846..847: expected ',' or ']' after array pattern element, found ':'
+error @1014..1015: expected ',' or ']' after array pattern element, found ':'
+error @1185..1186: expected only one '..' rest pattern is allowed in an array pattern, found ']'

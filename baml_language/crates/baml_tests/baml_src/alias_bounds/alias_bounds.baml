@@ -98,77 +98,77 @@ class Holder {
 }
 
 test "an alias satisfies a bound its target does" {
-    let b: IntBox = Box { v: 7 };
+    own b: IntBox = Box { v: 7 };
     assert.equal(show_it(b), "box");
     assert.equal(show_it<IntBox>(b), "box")
 }
 
 test "an alias of an alias satisfies the bound" {
-    let b: IntBox2 = Box { v: 7 };
+    own b: IntBox2 = Box { v: 7 };
     assert.equal(show_it(b), "box")
 }
 
 test "an alias satisfies a bound whose interface argument is inferred" {
-    let b: IntBox = Box { v: 7 };
+    own b: IntBox = Box { v: 7 };
     assert.equal(conv_it(b), 7)
 }
 
 test "an alias coerces to an existential whose argument is inferred" {
-    let b: IntBox = Box { v: 7 };
+    own b: IntBox = Box { v: 7 };
     assert.equal(takes_conv(b), 7)
 }
 
 test "an alias of an existential coerces to it" {
-    let c: ConvInt = Box { v: 7 };
+    own c: ConvInt = Box { v: 7 };
     assert.equal(takes_conv(c), 7)
 }
 
 test "a union alias coerces to an existential every member implements" {
-    let boxed: Counts = Box { v: 7 };
-    let counted: Counts = Counter { n: 8 };
+    own boxed: Counts = Box { v: 7 };
+    own counted: Counts = Counter { n: 8 };
     assert.equal([takes_conv(boxed), takes_conv(counted)], [7, 8])
 }
 
 test "an alias meets a bound on the impl header" {
-    let w: Wrapper<IntBox> = Wrapper { w: Box { v: 7 } };
+    own w: Wrapper<IntBox> = Wrapper { w: Box { v: 7 } };
     assert.equal(show_it(w), "wrapper(box)")
 }
 
 test "an alias meets the bound of a blanket impl for its list" {
-    let xs: IntBox[] = [Box { v: 1 }, Box { v: 2 }];
+    own xs: IntBox[] = [Box { v: 1 }, Box { v: 2 }];
     assert.equal(show_it(xs), "list of 2")
 }
 
 test "an alias meets a Self-typed bound" {
-    let b: IntBox = Box { v: 7 };
-    let c: Box<int> = Box { v: 8 };
+    own b: IntBox = Box { v: 7 };
+    own c: Box<int> = Box { v: 8 };
     assert.is_true(same_it(b, c))
 }
 
 test "an alias nested under a header's structure unfolds to match it" {
-    let w: Wrapper<IntBox> = Wrapper { w: Box { v: 7 } };
+    own w: Wrapper<IntBox> = Wrapper { w: Box { v: 7 } };
     assert.equal(deep_it(w), "deep");
     assert.equal(deep_of_it(w), 7)
 }
 
 test "an interface member resolves on an aliased receiver" {
-    let b: IntBox = Box { v: 7 };
-    let w: Wrapper<IntBox> = Wrapper { w: Box { v: 7 } };
-    let d: Deeply = Wrapper { w: Box { v: 7 } };
+    own b: IntBox = Box { v: 7 };
+    own w: Wrapper<IntBox> = Wrapper { w: Box { v: 7 } };
+    own d: Deeply = Wrapper { w: Box { v: 7 } };
     assert.equal([b.show(), b.loud(), w.deep(), d.deep()], ["box", "box!", "deep", "deep"])
 }
 
 test "an alias satisfies a bound wherever its value flows" {
-    let h = Holder { b: Box { v: 7 } };
-    let f = (b: IntBox) -> string { show_it(b) };
-    let flows = [show_it(h.b), show_it(int_box()), f(Box { v: 1 })];
+    own h = Holder { b: Box { v: 7 } };
+    own f = (b: IntBox) -> string { show_it(b) };
+    own flows = [show_it(h.b), show_it(int_box()), f(Box { v: 1 })];
     assert.equal(flows, ["box", "box", "box"])
 }
 
 test "a stdlib bound accepts an aliased container" {
-    let xs: Ints[] = [[1, 2], [3]];
-    let total = 0;
-    for (let x in baml.iter.flatten(xs.iter())) {
+    own xs: Ints[] = [[1, 2], [3]];
+    own total = 0;
+    for (own x in baml.iter.flatten(xs.iter())) {
         total += x;
     }
     assert.equal(total, 6)

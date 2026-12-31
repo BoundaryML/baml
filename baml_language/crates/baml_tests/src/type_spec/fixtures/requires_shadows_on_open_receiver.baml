@@ -27,8 +27,8 @@ function known(b: Box<int[]>) -> string throws never {
 }
 
 function open() -> Box<int[]> throws never {
-    let b = Box { v: [] };
-    let x = b.hit();
+    own b = Box { v: [] };
+    own x = b.hit();
      // ^ string
     b
 }

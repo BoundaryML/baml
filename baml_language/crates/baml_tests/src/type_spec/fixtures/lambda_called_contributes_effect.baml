@@ -6,6 +6,6 @@
 // the lambda is what moves its effect into the caller's channel.
 function g(v: int) -> int {
       // ^ throws "neg"
-    let f = (x: int) -> int { if (x < 0) { throw "neg"; } x };
+    own f = (x: int) -> int { if (x < 0) { throw "neg"; } x };
     f(v)
 }

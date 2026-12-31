@@ -11,7 +11,7 @@ function bad() -> int throws string {
 
 function helper<E>(fs: baml.future.Future<int, E>[]) -> int {
     (await baml.future.any(fs)) catch (e) {
-        let e: baml.future.AllFailed<E> => e.errors.length()
+        own e: baml.future.AllFailed<E> => e.errors.length()
     }
 }
 

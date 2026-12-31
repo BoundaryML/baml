@@ -7,11 +7,11 @@ function put_map_with_key(m: map<string, int>, key: string) -> int {
 }
 
 function map_aliasing_without_caller_read() -> string {
-    let m: map<string, int> = {};
-    let out = "";
-    let i = 0;
+    own m: map<string, int> = {};
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_map_with_key(m, "k" + i.to_string()) catch (e) {
+        own n = put_map_with_key(m, "k" + i.to_string()) catch (e) {
             _ => -1
         };
         out = out + n.to_string() + ",";
@@ -21,11 +21,11 @@ function map_aliasing_without_caller_read() -> string {
 }
 
 function map_aliasing_with_caller_read() -> string {
-    let m: map<string, int> = {};
-    let out = "";
-    let i = 0;
+    own m: map<string, int> = {};
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_map_with_key(m, "k" + i.to_string()) catch (e) {
+        own n = put_map_with_key(m, "k" + i.to_string()) catch (e) {
             _ => -1
         };
         out = out + n.to_string() + ",";
@@ -40,11 +40,11 @@ function put_map_tail(m: map<string, int>, key: string) -> int {
 }
 
 function map_aliasing_return_phi() -> string {
-    let m: map<string, int> = {};
-    let out = "";
-    let i = 0;
+    own m: map<string, int> = {};
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_map_tail(m, "k" + i.to_string());
+        own n = put_map_tail(m, "k" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -57,11 +57,11 @@ function put_fresh_map(m: map<string, int>) -> int {
 }
 
 function map_allocated_inside_loop() -> string {
-    let out = "";
-    let i = 0;
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let m: map<string, int> = {};
-        let n = put_fresh_map(m);
+        own m: map<string, int> = {};
+        own n = put_fresh_map(m);
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -74,11 +74,11 @@ function put_int(xs: int[]) -> int {
 }
 
 function int_list_aliasing() -> string {
-    let xs: int[] = [];
-    let out = "";
-    let i = 0;
+    own xs: int[] = [];
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_int(xs);
+        own n = put_int(xs);
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -91,11 +91,11 @@ function put_string(xs: string[], value: string) -> int {
 }
 
 function string_list_aliasing() -> string {
-    let xs: string[] = [];
-    let out = "";
-    let i = 0;
+    own xs: string[] = [];
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_string(xs, "v" + i.to_string());
+        own n = put_string(xs, "v" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -108,11 +108,11 @@ function put_nested(xs: int[][], value: int) -> int {
 }
 
 function nested_list_aliasing() -> string {
-    let xs: int[][] = [];
-    let out = "";
-    let i = 0;
+    own xs: int[][] = [];
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_nested(xs, i);
+        own n = put_nested(xs, i);
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -129,11 +129,11 @@ function bump(counter: Counter) -> int {
 }
 
 function class_field_aliasing() -> string {
-    let counter = Counter { n: 0 };
-    let out = "";
-    let i = 0;
+    own counter = Counter { n: 0 };
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = bump(counter);
+        own n = bump(counter);
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -150,11 +150,11 @@ function put_box(box: MapBox, key: string) -> int {
 }
 
 function class_map_aliasing() -> string {
-    let box = MapBox { items: {} };
-    let out = "";
-    let i = 0;
+    own box = MapBox { items: {} };
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_box(box, "k" + i.to_string());
+        own n = put_box(box, "k" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -171,11 +171,11 @@ function put_acc(acc: Acc, value: string) -> int {
 }
 
 function class_list_aliasing() -> string {
-    let acc = Acc { items: [] };
-    let out = "";
-    let i = 0;
+    own acc = Acc { items: [] };
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_acc(acc, "v" + i.to_string());
+        own n = put_acc(acc, "v" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }

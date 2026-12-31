@@ -36,10 +36,10 @@ function call_value<F extends Fallible>(value: F) -> int throws F.Error {
 }
 
 function atp_throws_main() -> string {
-    let default_result = AlwaysFails {}.value_plus_one() catch (e) {
+    own default_result = AlwaysFails {}.value_plus_one() catch (e) {
         Boom => "default:" + e.message
     }
-    let generic_result = call_value(AlwaysFails {}) catch (e) {
+    own generic_result = call_value(AlwaysFails {}) catch (e) {
         Boom => "generic:" + e.message
     }
     // The catch arms make these `int | string` (the int is the
@@ -87,7 +87,7 @@ implements CaeDriver<CaeTask<int>> for CaeIntDriver {
 
 function cae_main() -> int {
     CaeTask<int> { value: 42 }.drive(CaeIntDriver {}) catch (e) {
-        let error: CaeKaboom => error.data
+        own error: CaeKaboom => error.data
     }
 }
 
@@ -120,7 +120,7 @@ class Ticket {
 }
 
 function dms_main() -> string {
-    let ticket = Ticket { id: "A-100" }
+    own ticket = Ticket { id: "A-100" }
     return ticket.describe()
 }
 
@@ -171,8 +171,8 @@ function bsp_take_source<T extends BspSource<Item = string>>(source: T) -> T.Ite
 }
 
 function bsp_main() -> string {
-    let source = BspTextSource { name: "sample", text: "ok" }
-    let wrapped = BspWrapped<BspTextSource> { inner: source }
+    own source = BspTextSource { name: "sample", text: "ok" }
+    own wrapped = BspWrapped<BspTextSource> { inner: source }
 
     return bsp_take_source(source) + ":" + wrapped.upcast<BspRenderable<Output = string>>().render()
 }
@@ -218,7 +218,7 @@ implements<S extends BcpSource<Item = string>> BcpWrapperView for BcpWrapped<S> 
 }
 
 function bcp_main() -> string {
-    let wrapped = BcpWrapped<BcpTextSource> { inner: BcpTextSource { text: "hello" } }
+    own wrapped = BcpWrapped<BcpTextSource> { inner: BcpTextSource { text: "hello" } }
     return wrapped.output()
 }
 
@@ -283,8 +283,8 @@ function upc_entity_key<T extends UpcEntity>(value: T) -> (T as UpcHasKey).Key {
 }
 
 function upc_main() -> string {
-    let user = UpcUser { id: "u1", name: "Ada" }
-    let boxed = UpcEntityBox<UpcUser> { value: user }
+    own user = UpcUser { id: "u1", name: "Ada" }
+    own boxed = UpcEntityBox<UpcUser> { value: user }
     return boxed.summary() + "|" + upc_entity_key(user)
 }
 
@@ -375,18 +375,18 @@ class ApdWidgetHolder {
 }
 
 function apd_label_from_holder<H extends ApdHolder>(holder: H) -> string {
-    let item = holder.get()
+    own item = holder.get()
     return item.label()
 }
 
 function apd_holder_matches_itself<H extends ApdHolder>(holder: H) -> bool {
-    let item = holder.get()
+    own item = holder.get()
     return item.same_label(item)
 }
 
 function apd_main() -> string {
-    let holder = ApdWidgetHolder { item: ApdWidget { name: "alpha" } }
-    let same = if apd_holder_matches_itself(holder) { "true" } else { "false" }
+    own holder = ApdWidgetHolder { item: ApdWidget { name: "alpha" } }
+    own same = if apd_holder_matches_itself(holder) { "true" } else { "false" }
     return apd_label_from_holder(holder) + ":" + same
 }
 
@@ -542,7 +542,7 @@ class RmfStringSource {
 
 function rmf_score(source: RmfSource<Item = int> | RmfSource<Item = string>) -> int {
     return match (source) {
-        let ints: RmfSource<Item = int> => ints.get(),
+        own ints: RmfSource<Item = int> => ints.get(),
         _ => 0,
     }
 }
@@ -581,7 +581,7 @@ class RdfStringSource {
 
 function rdf_score(source: RdfSource<Item = int> | RdfSource<Item = string>) -> int {
     return match (source) {
-        RdfSource<Item = int> { value } => value,
+        own RdfSource<Item = int> { value } => value,
         _ => 0,
     }
 }
@@ -613,7 +613,7 @@ class RfiStringSource {
 }
 
 function rfi_main() -> int {
-    let score = 0
+    own score = 0
     if RfiIntSource.type().implements(reflect.Type.of<RfiSource<Item = int>>()) {
         score = score + 1
     }
@@ -653,11 +653,11 @@ class RfgBox<T> {
 }
 
 function rfg_main() -> int {
-    let box_int = RfgBox<int>.type()
-    let int_source = reflect.Type.of<RfgSource<Item = int>>()
-    let string_source = reflect.Type.of<RfgSource<Item = string>>()
+    own box_int = RfgBox<int>.type()
+    own int_source = reflect.Type.of<RfgSource<Item = int>>()
+    own string_source = reflect.Type.of<RfgSource<Item = string>>()
 
-    let score = 0
+    own score = 0
     if box_int.implements(int_source) {
         score = score + 1
     }
@@ -704,7 +704,7 @@ interface RgbIntSourced {}
 implement<T extends RgbSource<Item = int>> RgbIntSourced for T {}
 
 function rgb_main() -> int {
-    let score = 0
+    own score = 0
     if RgbIntSource.type().implements(reflect.Type.of<RgbIntSourced>()) {
         score = score + 1
     }
@@ -737,7 +737,7 @@ interface RpaNeedsIntContainer {}
 implement<T extends RpaContainer<int>> RpaNeedsIntContainer for T {}
 
 function rpa_main() -> int {
-    let score = 0
+    own score = 0
     if RpaIntBox.type().implements(reflect.Type.of<RpaNeedsIntContainer>()) {
         score = score + 1
     }
@@ -765,7 +765,7 @@ implements RltDebuggable for int {
 }
 
 function rlt_main() -> int {
-    let score = 0
+    own score = 0
     if reflect.Type.of<1>().implements(reflect.Type.of<RltDebuggable>()) {
         score = score + 1
     }
@@ -793,7 +793,7 @@ implements RevNamed for RevColor {
 }
 
 function rev_main() -> int {
-    let score = 0
+    own score = 0
     if reflect.Type.of<RevColor.Red>().implements(reflect.Type.of<RevNamed>()) {
         score = score + 1
     }
@@ -827,7 +827,7 @@ class SrabLeaf {
 }
 
 function srab_main() -> string {
-    let leaf = SrabLeaf { label: "leaf" };
+    own leaf = SrabLeaf { label: "leaf" };
     return leaf.srab_tag()
 }
 
@@ -916,12 +916,12 @@ test "foreign_instantiation_projection_keeps_its_own_realization" {
 // even when an OWN generic shares the associated type's name. Regression: a
 // slot-by-name shortcut in MIR template lowering matched the innermost frame
 // slot named `Item`, silently substituting the own generic (int at the call
-// below) for the projection (string), which flipped the `if let` arm.
+// below) for the projection (string), which flipped the `if own` arm.
 
 interface NcpBox {
     type Item
     function classify<Item>(self, val: unknown, tag: Item) -> string throws never {
-        if let v: Self.Item = val {
+        if own v: Self.Item = val {
             return "assoc"
         } else {
             return "other"
@@ -986,12 +986,12 @@ function uad_pick(count: bool) -> UadText | UadCount throws never {
 }
 
 test "union_arms_with_different_associated_types_dispatch" {
-    let x = uad_pick(true);
+    own x = uad_pick(true);
     assert.equal(x.name(), "count");
     assert.equal(uad_pick(false).name(), "text");
-    let holder = UadHolder { item: UadCount {} };
+    own holder = UadHolder { item: UadCount {} };
     assert.equal(holder.item.name(), "count");
-    let bound = x.name;
+    own bound = x.name;
     assert.equal(bound(), "count")
 }
 
@@ -1127,13 +1127,13 @@ function uga_text_or_count(count: bool) -> UgaText | UgaCount throws never {
 }
 
 test "union_member_per_arm_generic_method_value_and_alias" {
-    let x = uga_text_or_label(true);
+    own x = uga_text_or_label(true);
     assert.equal(x.show("s"), "label:s");
     assert.equal(x.wrap<int>(2), "label");
-    let y = uga_text_or_count(true);
-    let wrapped: string | int = y.wrap(true);
+    own y = uga_text_or_count(true);
+    own wrapped: string | int = y.wrap(true);
     assert.equal(wrapped, 7);
-    let get = y.get;
+    own get = y.get;
     assert.equal(get(), 7)
 }
 
@@ -1190,7 +1190,7 @@ function xp_first<S extends XpStore>(store: S) -> int throws never {
 }
 
 test "an associated type's bound names another associated type of its owner" {
-    let store = XpNamed { values: { "a": 7 } };
+    own store = XpNamed { values: { "a": 7 } };
     assert.equal(xp_first(store), 7);
     assert.equal(xp_picked(store).bin.get("a"), 7)
 }

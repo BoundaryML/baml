@@ -136,6 +136,6 @@ test "string_text" {
 }
 
 test "literal_holes" {
-    let tag: "x" | "y" = "y";
+    own tag: "x" | "y" = "y";
     assert.equal(`${tag}-${42}-${true}-${1.5}-${"lit"}`, "y-42-true-1.5-lit")
 }

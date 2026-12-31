@@ -1,12 +1,12 @@
 // Chained assignment should be a compiler error.
 function Foo() -> int {
-  let a = let b = 42
+  own a = own b = 42
   a
 }
 
 // Returning an assignment expression should be a compiler error.
 function Bar() -> int {
-  let b = 42
+  own b = 42
 }
 
 // ============================================================================
@@ -18,20 +18,20 @@ function Bar() -> int {
 // bypass it.  AST lowering should reject assignment operators in
 // expression context instead of silently defaulting to BinaryOp::Add.
 function ParenAssignSimple() -> int {
-  let x = 10;
+  own x = 10;
   (x = 5)
 }
 
 // Parenthesized compound assignment used as a value.
 function ParenCompoundAssign() -> int {
-  let x = 10;
+  own x = 10;
   (x += 5)
 }
 
-// Parenthesized assignment captured into a let binding.
-function ParenAssignInLet() -> int {
-  let x = 10;
-  let y = (x = 5);
+// Parenthesized assignment captured into a binding.
+function ParenAssignInOwn() -> int {
+  own x = 10;
+  own y = (x = 5);
   y
 }
 
@@ -61,19 +61,19 @@ class Node {
 // Parenthesized safe-assign on optional field chain used as a value.
 // `(user?.profile?.name = "x")` is assignment in expression position.
 function ParenSafeAssignField(user: User?) -> string? {
-  let result = (user?.profile?.name = "new_name");
+  own result = (user?.profile?.name = "new_name");
   result
 }
 
 // Parenthesized safe-assign on optional index used as a value.
 function ParenSafeAssignIndex(items: int[]?) -> int? {
-  let result = (items?.[0] = 42);
+  own result = (items?.[0] = 42);
   result
 }
 
 // Parenthesized safe compound-assign through optional chain.
 function ParenSafeCompoundAssign(user: User?) -> int? {
-  let result = (user?.id += 1);
+  own result = (user?.id += 1);
   result
 }
 
@@ -84,12 +84,12 @@ function ParenSafeAssignReturn(user: User?) -> string? {
 
 // Parenthesized safe-assign on deep chain: field + index + field.
 function ParenSafeAssignDeepChain(node: Node?) -> int? {
-  let result = (node?.children?.[0].value = 99);
+  own result = (node?.children?.[0].value = 99);
   result
 }
 
 // Parenthesized safe-assign on map index through optional chain.
 function ParenSafeAssignMapIndex(node: Node?) -> int? {
-  let result = (node?.labels?.["main"].value = 50);
+  own result = (node?.labels?.["main"].value = 50);
   result
 }

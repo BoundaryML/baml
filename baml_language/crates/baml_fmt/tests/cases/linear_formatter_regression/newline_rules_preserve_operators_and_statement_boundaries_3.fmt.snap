@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function example() -> int {
-    let score = 0;
+    own score = 0;
     score += 1
         + 10
         - (if (true) {

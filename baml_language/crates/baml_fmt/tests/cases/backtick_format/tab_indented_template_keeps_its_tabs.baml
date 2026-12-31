@@ -1,5 +1,5 @@
 function f() -> string {
-  let x = `
+  own x = `
     hello
 	world
   `;

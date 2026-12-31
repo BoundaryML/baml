@@ -389,7 +389,7 @@ mod contract_rules {
             let union = |members: [RuntimeTy; 2]| RuntimeTy::Union(members.into());
             let cases = [
                 ("Shape", shape.clone(), false),
-                ("let type T", scoped, false),
+                ("type T", scoped, false),
                 ("Sq", declared(1), true),
                 ("Sq | Rc", declared(2), true),
                 ("Shape | Sq", union([shape, declared(1)]), true),
@@ -522,8 +522,8 @@ mod contract_rules {
     #[test]
     fn an_iterator_step_declared_unknown_is_rejected() {
         let source = "function f(xs: int[]) -> int {\n\
-                      let t = 0;\n\
-                      for (let x in xs) { t += x; }\n\
+                      own t = 0;\n\
+                      for (own x in xs) { t += x; }\n\
                       t\n\
                       }\n";
         with_lowered(source, "f", |db, mut func| {

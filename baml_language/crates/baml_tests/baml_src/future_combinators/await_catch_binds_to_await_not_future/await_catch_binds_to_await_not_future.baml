@@ -7,9 +7,9 @@ function bad() -> int throws string {
 }
 
 function main() -> int {
-    let f = spawn { bad() };
+    own f = spawn { bad() };
     await f catch (e) {
-        let e => 7
+        own e => 7
     }
 }
 

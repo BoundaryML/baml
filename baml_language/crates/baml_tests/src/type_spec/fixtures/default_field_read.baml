@@ -17,7 +17,7 @@ class DfP {
 
     implements DfNamed {
         function describe(self) -> string throws never {
-            let n = default.name;
+            own n = default.name;
              // ^ string
             n + self.name
         }

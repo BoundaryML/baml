@@ -19,13 +19,13 @@ class DropResource {
 }
 
 function abandon_drop_resource(log: string[]) -> void {
-    let _r = DropResource { log };
+    own _r = DropResource { log };
 }
 
 // GC runs the finalizer once for an unreachable instance; a second GC does not
 // re-run it.
 function drop_gc_runs_once_main() -> string[] {
-    let log: string[] = [];
+    own log: string[] = [];
     abandon_drop_resource(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
@@ -38,13 +38,13 @@ test "drop_runs_once_on_gc" {
 
 // Distinct instances each run their finalizer once when reclaimed by GC.
 function abandon_two_drop_resources(log_a: string[], log_b: string[]) -> void {
-    let _a = DropResource { log: log_a };
-    let _b = DropResource { log: log_b };
+    own _a = DropResource { log: log_a };
+    own _b = DropResource { log: log_b };
 }
 
 function drop_per_instance_main() -> int {
-    let log_a: string[] = [];
-    let log_b: string[] = [];
+    own log_a: string[] = [];
+    own log_b: string[] = [];
     abandon_two_drop_resources(log_a, log_b);
     baml.sys.collect_garbage();
     log_a.length() + log_b.length()
@@ -66,11 +66,11 @@ class DropThrowsNeverR {
 }
 
 function abandon_throws_never(log: string[]) -> void throws never {
-    let _r = DropThrowsNeverR { log };
+    own _r = DropThrowsNeverR { log };
 }
 
 function drop_throws_never_main() -> string[] {
-    let log: string[] = [];
+    own log: string[] = [];
     abandon_throws_never(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
@@ -93,12 +93,12 @@ class Resource {
 }
 
 function abandon(log: string[]) -> void throws never {
-    let resource = Resource { log };
+    own resource = Resource { log };
     resource.log.push("created");
 }
 
 test "collect_garbage runs unreachable drop before returning" {
-    let log: string[] = [];
+    own log: string[] = [];
     abandon(log);
     baml.sys.collect_garbage();
     assert.equal(log.length(), 2);
@@ -114,13 +114,13 @@ function push_after_gc(log: string[]) -> void throws never {
 }
 
 function use_field_across_gc(log: string[]) -> void throws never {
-    let resource = Resource { log };
+    own resource = Resource { log };
     push_after_gc(resource.log);
     assert.equal(log, ["used"]);
 }
 
 test "drop local stays alive until lexical scope exit across GC" {
-    let log: string[] = [];
+    own log: string[] = [];
     use_field_across_gc(log);
     baml.sys.collect_garbage();
     assert.equal(log, ["used", "cleaned"])
@@ -132,16 +132,16 @@ function use_param_across_gc(resource: Resource) -> void throws never {
 }
 
 test "drop parameter stays alive until function exit across GC" {
-    let log: string[] = [];
+    own log: string[] = [];
     use_param_across_gc(Resource { log });
     baml.sys.collect_garbage();
     assert.equal(log, ["used", "cleaned"])
 }
 
 test "drop local in inner block is collected after block exit" {
-    let log: string[] = [];
+    own log: string[] = [];
     {
-        let resource = Resource { log };
+        own resource = Resource { log };
         push_after_gc(resource.log);
         assert.equal(log, ["used"]);
     }
@@ -150,11 +150,11 @@ test "drop local in inner block is collected after block exit" {
     assert.equal(log, ["used", "cleaned", "after"])
 }
 
-// Unused named binding (`let _guard = ...`) stays alive until its block exits.
+// Unused named binding (`own _guard = ...`) stays alive until its block exits.
 test "unused drop binding stays alive until block exit" {
-    let log: string[] = [];
+    own log: string[] = [];
     {
-        let _guard = Resource { log };
+        own _guard = Resource { log };
         baml.sys.collect_garbage();
         log.push("work");
         assert.equal(log, ["work"]);
@@ -178,16 +178,16 @@ class DropNode {
 }
 
 function with_generic_drop<T>(x: T, log: string[]) -> void throws never {
-    let _held = x;
+    own _held = x;
     push_after_gc(log);
     assert.equal(log, ["used"]);
 }
 
 test "drop inside containers wrappers generics unions any and recursive classes" {
     // 1. Small list
-    let list_log: string[] = [];
+    own list_log: string[] = [];
     {
-        let xs: Resource[] = [Resource { log: list_log }];
+        own xs: Resource[] = [Resource { log: list_log }];
         push_after_gc(xs[0].log);
         assert.equal(list_log, ["used"]);
     }
@@ -196,9 +196,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
 
     // 2. Large (> 8 KiB) array exercises escape analysis early-release interaction.
     // Built in a helper so `big` is the SOLE root holding the Resource.
-    let big_log: string[] = [];
+    own big_log: string[] = [];
     {
-        let big = make_big_resource_array(big_log);
+        own big = make_big_resource_array(big_log);
         push_after_gc(big[0].log);
         assert.equal(big_log, ["used"]);
     }
@@ -206,9 +206,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(big_log, ["used", "cleaned"]);
 
     // 3. Map
-    let map_log: string[] = [];
+    own map_log: string[] = [];
     {
-        let m: map<string, Resource> = { "k": Resource { log: map_log } };
+        own m: map<string, Resource> = { "k": Resource { log: map_log } };
         push_after_gc(m["k"].log);
         assert.equal(map_log, ["used"]);
     }
@@ -216,9 +216,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(map_log, ["used", "cleaned"]);
 
     // 4. Tuple
-    let tup_log: string[] = [];
+    own tup_log: string[] = [];
     {
-        let t: (Resource, int) = (Resource { log: tup_log }, 42);
+        own t: (Resource, int) = (Resource { log: tup_log }, 42);
         push_after_gc(t.0.log);
         assert.equal(tup_log, ["used"]);
     }
@@ -226,9 +226,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(tup_log, ["used", "cleaned"]);
 
     // 5. Optional / union
-    let opt_log: string[] = [];
+    own opt_log: string[] = [];
     {
-        let maybe: Resource? = Resource { log: opt_log };
+        own maybe: Resource? = Resource { log: opt_log };
         if (maybe != null) {
             push_after_gc(maybe.log);
         }
@@ -238,9 +238,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(opt_log, ["used", "cleaned"]);
 
     // 6. Wrapper class
-    let wrap_log: string[] = [];
+    own wrap_log: string[] = [];
     {
-        let w = ResourceWrapper {
+        own w = ResourceWrapper {
             inner: Resource { log: wrap_log },
         };
         push_after_gc(w.inner.log);
@@ -250,9 +250,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(wrap_log, ["used", "cleaned"]);
 
     // 7. Generic class instantiation `DropBox<Resource>`
-    let box_log: string[] = [];
+    own box_log: string[] = [];
     {
-        let b = DropBox {
+        own b = DropBox {
             value: Resource { log: box_log },
         };
         push_after_gc(b.value.log);
@@ -262,15 +262,15 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(box_log, ["used", "cleaned"]);
 
     // 8. Generic function parameter `T`
-    let gen_log: string[] = [];
+    own gen_log: string[] = [];
     with_generic_drop(Resource { log: gen_log }, gen_log);
     baml.sys.collect_garbage();
     assert.equal(gen_log, ["used", "cleaned"]);
 
     // 9. `unknown` local
-    let any_log: string[] = [];
+    own any_log: string[] = [];
     {
-        let a: unknown = Resource { log: any_log };
+        own a: unknown = Resource { log: any_log };
         baml.sys.collect_garbage();
         any_log.push("used");
         assert.equal(any_log, ["used"]);
@@ -279,9 +279,9 @@ test "drop inside containers wrappers generics unions any and recursive classes"
     assert.equal(any_log, ["used", "cleaned"]);
 
     // 10. Recursive class (cycle-safe `ty_may_contain_drop_hook`)
-    let rec_log: string[] = [];
+    own rec_log: string[] = [];
     {
-        let node = DropNode {
+        own node = DropNode {
             next: null,
             resource: Resource { log: rec_log },
         };
@@ -295,10 +295,10 @@ test "drop inside containers wrappers generics unions any and recursive classes"
 // Loops with `break` and `continue`: local stays alive for its iteration and
 // becomes collectible once the iteration ends or breaks out.
 test "drop local in loop iterations and break continue" {
-    let logs: string[][] = [[], [], []];
-    let i = 0;
+    own logs: string[][] = [[], [], []];
+    own i = 0;
     while (i < 3) {
-        let resource = Resource { log: logs[i] };
+        own resource = Resource { log: logs[i] };
         push_after_gc(resource.log);
         assert.equal(logs[i], ["used"]);
         i += 1;
@@ -325,10 +325,10 @@ function replace_after_gc(old_log: string[], new_log: string[]) -> Resource thro
 }
 
 test "reassignment keeps old drop alive across RHS evaluation" {
-    let old_log: string[] = [];
-    let new_log: string[] = [];
+    own old_log: string[] = [];
+    own new_log: string[] = [];
     {
-        let resource = Resource { log: old_log };
+        own resource = Resource { log: old_log };
         resource = replace_after_gc(resource.log, new_log);
         baml.sys.collect_garbage();
         assert.equal(old_log, ["used", "cleaned"]);
@@ -341,7 +341,7 @@ test "reassignment keeps old drop alive across RHS evaluation" {
 
 // Early exit inside an initializer must not read an uninitialized binding.
 function early_exit_in_initializer(cond: bool, log: string[]) -> string throws never {
-    let resource: Resource = {
+    own resource: Resource = {
         if (cond) {
             return "early";
         }
@@ -353,12 +353,12 @@ function early_exit_in_initializer(cond: bool, log: string[]) -> string throws n
 }
 
 test "early return inside drop initializer is safe" {
-    let log1: string[] = [];
+    own log1: string[] = [];
     assert.equal(early_exit_in_initializer(true, log1), "early");
     baml.sys.collect_garbage();
     assert.equal(log1, []);
 
-    let log2: string[] = [];
+    own log2: string[] = [];
     assert.equal(early_exit_in_initializer(false, log2), "done");
     baml.sys.collect_garbage();
     assert.equal(log2, ["used", "cleaned"])
@@ -366,7 +366,7 @@ test "early return inside drop initializer is safe" {
 
 // Interaction with `defer` (both normal exit and unwind on `throw`) and `catch`.
 function drop_with_defer_normal(log: string[]) -> void throws never {
-    let resource = Resource { log };
+    own resource = Resource { log };
     defer {
         push_after_gc(resource.log);
         assert.equal(log, ["body", "used"]);
@@ -381,7 +381,7 @@ function make_err_after_gc(log: string[]) -> string throws never {
 }
 
 function drop_with_defer_and_throw(log: string[]) -> void throws string {
-    let resource = Resource { log };
+    own resource = Resource { log };
     defer {
         push_after_gc(resource.log);
         assert.equal(log, ["making_err", "used"]);
@@ -390,13 +390,13 @@ function drop_with_defer_and_throw(log: string[]) -> void throws string {
 }
 
 test "drop stays alive through defer and throw unwind" {
-    let normal_log: string[] = [];
+    own normal_log: string[] = [];
     drop_with_defer_normal(normal_log);
     baml.sys.collect_garbage();
     assert.equal(normal_log, ["body", "used", "cleaned"]);
 
-    let throw_log: string[] = [];
-    let caught = drop_with_defer_and_throw(throw_log) catch (e) {
+    own throw_log: string[] = [];
+    own caught = drop_with_defer_and_throw(throw_log) catch (e) {
         string => e,
     };
     assert.equal(caught, "boom");
@@ -424,14 +424,14 @@ function make_nullable_resource(log: string[]) -> Resource? throws never {
 }
 
 test "anonymous drop temporary stays alive for statement then collects" {
-    let log: string[] = [];
+    own log: string[] = [];
     push_after_gc(Resource { log }.log);
     baml.sys.collect_garbage();
     log.push("after");
     assert.equal(log, ["used", "cleaned", "after"]);
 
     // Optional-chain root receiver stays rooted until the enclosing statement ends.
-    let opt_log: string[] = [];
+    own opt_log: string[] = [];
     push_after_gc(make_nullable_resource(opt_log)?.log ?? opt_log);
     baml.sys.collect_garbage();
     opt_log.push("after");
@@ -443,23 +443,23 @@ function short_circuit_with_temp(cond: bool, log: string[]) -> bool throws never
 }
 
 test "anonymous drop temporary in short-circuit branch" {
-    let true_log: string[] = [];
-    let ok_true = short_circuit_with_temp(true, true_log);
+    own true_log: string[] = [];
+    own ok_true = short_circuit_with_temp(true, true_log);
     assert.equal(ok_true, true);
     baml.sys.collect_garbage();
     true_log.push("after");
     assert.equal(true_log, ["checked", "cleaned", "after"]);
 
-    let false_log: string[] = [];
-    let ok_false = short_circuit_with_temp(false, false_log);
+    own false_log: string[] = [];
+    own ok_false = short_circuit_with_temp(false, false_log);
     assert.equal(ok_false, false);
     baml.sys.collect_garbage();
     assert.equal(false_log, [])
 }
 
-test "anonymous drop temporary in let initializer collects right after let" {
-    let log: string[] = [];
-    let s = read_after_gc(Resource { log }.log);
+test "anonymous drop temporary in own initializer collects right after the binding" {
+    own log: string[] = [];
+    own s = read_after_gc(Resource { log }.log);
     assert.equal(s, "ok");
     baml.sys.collect_garbage();
     log.push("after");
@@ -467,9 +467,9 @@ test "anonymous drop temporary in let initializer collects right after let" {
 }
 
 function make_big_resource_array(log: string[]) -> Resource[] throws never {
-    let r = Resource { log };
-    let big: Resource[] = [];
-    let i = 0;
+    own r = Resource { log };
+    own big: Resource[] = [];
+    own i = 0;
     while (i < 600) {
         big.push(r);
         i += 1;
@@ -484,12 +484,12 @@ function use_default_param(log: string[], r: Resource = Resource { log }) -> voi
 }
 
 test "scenario 1: defaulted drop parameter stays alive until function exit" {
-    let explicit_log: string[] = [];
+    own explicit_log: string[] = [];
     use_default_param(explicit_log, r = Resource { log: explicit_log });
     baml.sys.collect_garbage();
     assert.equal(explicit_log, ["used", "cleaned"]);
 
-    let default_log: string[] = [];
+    own default_log: string[] = [];
     use_default_param(default_log);
     baml.sys.collect_garbage();
     assert.equal(default_log, ["used", "cleaned"])
@@ -503,12 +503,12 @@ function with_default_temp(log: string[], s: string = read_after_gc(Resource { l
 }
 
 test "scenario 2: defaulted param temp does not break explicit or default call" {
-    let explicit_log: string[] = [];
+    own explicit_log: string[] = [];
     assert.equal(with_default_temp(explicit_log, s = "explicit"), "explicit");
     baml.sys.collect_garbage();
     assert.equal(explicit_log, []);
 
-    let default_log: string[] = [];
+    own default_log: string[] = [];
     assert.equal(with_default_temp(default_log), "ok");
     baml.sys.collect_garbage();
     assert.equal(default_log, ["read", "cleaned"])
@@ -516,14 +516,14 @@ test "scenario 2: defaulted param temp does not break explicit or default call" 
 
 // Scenario 3A: Closure capturing a Drop local.
 function make_closure_holding_resource(log: string[]) -> () -> int throws never {
-    let r = Resource { log };
+    own r = Resource { log };
     () -> int throws never { r.log.length() }
 }
 
 test "scenario 3a: closure capturing drop stays alive until block exit" {
-    let log: string[] = [];
+    own log: string[] = [];
     {
-        let _f = make_closure_holding_resource(log);
+        own _f = make_closure_holding_resource(log);
         push_after_gc(log);
         assert.equal(log, ["used"]);
     }
@@ -533,13 +533,13 @@ test "scenario 3a: closure capturing drop stays alive until block exit" {
 
 // Scenario 3B: Future<Resource> stays alive until block exit even without awaiting after GC.
 function await_and_discard(fut: baml.future.Future<Resource, never>) -> void throws never {
-    let _ = await fut;
+    own _ = await fut;
 }
 
 test "scenario 3b: future holding drop stays alive until block exit" {
-    let log: string[] = [];
+    own log: string[] = [];
     {
-        let _fut = spawn { Resource { log } };
+        own _fut = spawn { Resource { log } };
         // Join the spawned task and discard the returned reference so `_fut` is
         // the sole root holding the completed `Resource`.
         await_and_discard(_fut);
@@ -558,13 +558,13 @@ function fail_after_gc(log: string[]) -> never throws string {
 }
 
 function call_never_with_drop(log: string[]) -> void throws string {
-    let r = Resource { log };
+    own r = Resource { log };
     fail_after_gc(r.log);
 }
 
 test "scenario 4: drop local stays alive during call to never function" {
-    let log: string[] = [];
-    let caught = call_never_with_drop(log) catch (e) {
+    own log: string[] = [];
+    own caught = call_never_with_drop(log) catch (e) {
         string => e,
     };
     assert.equal(caught, "boom");
@@ -574,12 +574,12 @@ test "scenario 4: drop local stays alive during call to never function" {
 
 // Scenario 5: Guarded match scrutinee copy.
 test "scenario 5: guarded match scrutinee stays alive across reassignment in guard" {
-    let log1: string[] = [];
-    let log2: string[] = [];
+    own log1: string[] = [];
+    own log2: string[] = [];
     {
-        let r = Resource { log: log1 };
+        own r = Resource { log: log1 };
         match (r) {
-            Resource { log } if {
+            own Resource { log } if {
                 r = Resource { log: log2 };
                 check_after_gc(log)
             } => {
@@ -597,12 +597,12 @@ test "scenario 5: guarded match scrutinee stays alive across reassignment in gua
     assert.equal(log2, ["used", "cleaned"])
 }
 
-// Scenario 6: Chained `let a: let b = Resource { log };` binding.
-test "scenario 6: chained let alias keeps drop alive after primary is reassigned" {
-    let log1: string[] = [];
-    let log2: string[] = [];
+// Scenario 6: Chained `own a: own b = Resource { log };` binding.
+test "scenario 6: chained own alias keeps drop alive after primary is reassigned" {
+    own log1: string[] = [];
+    own log2: string[] = [];
     {
-        let a: let b = Resource { log: log1 };
+        own a: own b = Resource { log: log1 };
         a = Resource { log: log2 };
         push_after_gc(b.log);
         assert.equal(log1, ["used"]);
@@ -649,10 +649,10 @@ class DropIter {
 }
 
 test "scenario 7: drop iterator stays alive during for loop body" {
-    let log: string[] = [];
+    own log: string[] = [];
     {
         for (
-            let item_log in DropIter {
+            own item_log in DropIter {
                 log,
                 emitted: false,
             }
@@ -667,23 +667,23 @@ test "scenario 7: drop iterator stays alive during for loop body" {
     }
 }
 
-// Scenario 9: Captured Resource local, match/if-let anonymous scrutinee, for/while-let.
-test "scenario 9: captured resource, anonymous match/if-let, for-in, while-let" {
+// Scenario 9: Captured Resource local, match/if own anonymous scrutinee, for/while own.
+test "scenario 9: captured resource, anonymous match/if-own, for-in, while-own" {
     // 9a: Captured Resource local (Place::Deref(cell)) across GC.
-    let cap_log: string[] = [];
+    own cap_log: string[] = [];
     {
-        let r = Resource { log: cap_log };
-        let _peek = () -> int throws never { r.log.length() };
+        own r = Resource { log: cap_log };
+        own _peek = () -> int throws never { r.log.length() };
         push_after_gc(r.log);
         assert.equal(cap_log, ["used"]);
     }
     baml.sys.collect_garbage();
     assert.equal(cap_log, ["used", "cleaned"]);
 
-    // 9b: Anonymous Resource scrutinee in `match` and `if let`.
-    let match_log: string[] = [];
+    // 9b: Anonymous Resource scrutinee in `match` and `if own`.
+    own match_log: string[] = [];
     match (Resource { log: match_log }) {
-        Resource { log } => {
+        own Resource { log } => {
             push_after_gc(log);
             assert.equal(match_log, ["used"]);
         },
@@ -691,34 +691,34 @@ test "scenario 9: captured resource, anonymous match/if-let, for-in, while-let" 
     baml.sys.collect_garbage();
     assert.equal(match_log, ["used", "cleaned"]);
 
-    let iflet_log: string[] = [];
-    let maybe_res = () -> Resource? throws never { Resource { log: iflet_log } };
-    if let Resource { log } = maybe_res() {
+    own if_own_log: string[] = [];
+    own maybe_res = () -> Resource? throws never { Resource { log: if_own_log } };
+    if own Resource { log } = maybe_res() {
         push_after_gc(log);
-        assert.equal(iflet_log, ["used"]);
+        assert.equal(if_own_log, ["used"]);
     }
     baml.sys.collect_garbage();
-    assert.equal(iflet_log, ["used", "cleaned"]);
+    assert.equal(if_own_log, ["used", "cleaned"]);
 
-    // 9c: `for (let r in [Resource { log }])` and `while let`.
-    let for_log: string[] = [];
-    for (let r in [Resource { log: for_log }]) {
+    // 9c: `for (own r in [Resource { log }])` and `while own`.
+    own for_log: string[] = [];
+    for (own r in [Resource { log: for_log }]) {
         push_after_gc(r.log);
         assert.equal(for_log, ["used"]);
     }
     baml.sys.collect_garbage();
     assert.equal(for_log, ["used", "cleaned"]);
 
-    let wl_log: string[] = [];
-    let count = 0;
-    let next_res = () -> Resource? throws never {
+    own wl_log: string[] = [];
+    own count = 0;
+    own next_res = () -> Resource? throws never {
         if (count == 0) {
             count += 1;
             return Resource { log: wl_log };
         }
         null
     };
-    while let Resource { log } = next_res() {
+    while own Resource { log } = next_res() {
         push_after_gc(log);
         assert.equal(wl_log, ["used"]);
     }
@@ -730,17 +730,17 @@ test "scenario 9: captured resource, anonymous match/if-let, for-in, while-let" 
 // `abandon()`, reproducing real-world cross-task GC contention under parallel
 // test execution (`max_concurrency > 1`).
 testset "concurrent_gc_drop_contention" {
-    for (let i = 0; i < 4; i += 1) {
+    for (own i = 0; i < 4; i += 1) {
         test "abandon stays ordered under concurrent allocation " + i.to_string() with
             testing.Quorum(5, 5),
         {
-            let log: string[] = [];
+            own log: string[] = [];
             abandon(log);
             baml.sys.collect_garbage();
             assert.equal(log, ["created", "cleaned"]);
 
             // Interleave default and explicit defaulted-param calls under contention.
-            let dlog: string[] = [];
+            own dlog: string[] = [];
             assert.equal(with_default_temp(dlog, s = "explicit"), "explicit");
             assert.equal(with_default_temp(dlog), "ok");
             baml.sys.collect_garbage();
@@ -750,10 +750,10 @@ testset "concurrent_gc_drop_contention" {
 }
 
 testset "concurrent_gc_allocator_noise" {
-    for (let i = 0; i < 4; i += 1) {
+    for (own i = 0; i < 4; i += 1) {
         test "alloc pressure " + i.to_string() with testing.Quorum(3, 3) {
-            let j = 0;
-            let acc: string[] = [];
+            own j = 0;
+            own acc: string[] = [];
             while (j < 200) {
                 acc.push("noise_" + j.to_string());
                 j += 1;

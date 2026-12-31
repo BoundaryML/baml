@@ -14,7 +14,7 @@ implements<T> F1dPrintable for F1dBox<T> {
     function display(self) -> string { return "a box" }
 }
 function f1d_main() -> string {
-    let b: F1dPrintable = F1dBox<int> { value: 42 }
+    own b: F1dPrintable = F1dBox<int> { value: 42 }
     return b.display()
 }
 test "form1_dispatches_through_interface_typed_var" {
@@ -32,8 +32,8 @@ implements<T> F1diPrintable for F1diBox<T> {
     function display(self) -> string { return "a box" }
 }
 function f1di_main() -> string {
-    let a: F1diPrintable = F1diBox<int> { value: 42 }
-    let b: F1diPrintable = F1diBox<string> { value: "hi" }
+    own a: F1diPrintable = F1diBox<int> { value: 42 }
+    own b: F1diPrintable = F1diBox<string> { value: "hi" }
     return a.display() + " " + b.display()
 }
 test "form1_dispatches_for_different_instantiations" {
@@ -53,7 +53,7 @@ implements<T> F1saDescribable for F1saPair<T> {
     function describe(self) -> string { return self.label }
 }
 function f1sa_main() -> string {
-    let p: F1saDescribable = F1saPair<int> { first: 1, second: 2, label: "a pair" }
+    own p: F1saDescribable = F1saPair<int> { first: 1, second: 2, label: "a pair" }
     return p.describe()
 }
 test "form1_self_accesses_receiver_fields" {
@@ -71,7 +71,7 @@ implements<T> F1gContainer<T> for F1gWrapper<T> {
     function get(self) -> T { return self.value }
 }
 function f1g_main() -> int {
-    let w: F1gContainer<int> = F1gWrapper<int> { value: 42 }
+    own w: F1gContainer<int> = F1gWrapper<int> { value: 42 }
     return w.get()
 }
 test "form1_with_generic_interface_args" {
@@ -86,8 +86,8 @@ implements<T> GrlrLabel for T[] {
     function label(self) -> string { return "list" }
 }
 function grlr_main() -> string {
-    let xs: int[] = [1, 2, 3]
-    let labelled: GrlrLabel = xs
+    own xs: int[] = [1, 2, 3]
+    own labelled: GrlrLabel = xs
     return labelled.label()
 }
 test "generic_rule_for_list_receiver_dispatches" {
@@ -102,8 +102,8 @@ implements<T> GrmrLabel for map<string, T> {
     function label(self) -> string { return "map" }
 }
 function grmr_main() -> string {
-    let values: map<string, int> = { "a": 1 }
-    let labelled: GrmrLabel = values
+    own values: map<string, int> = { "a": 1 }
+    own labelled: GrmrLabel = values
     return labelled.label()
 }
 test "generic_rule_for_map_receiver_dispatches" {
@@ -121,7 +121,7 @@ implements<T> UrniContainer<T[]> for UrniWrapper<T> {
     function get(self) -> T[] { return self.values }
 }
 function urni_main() -> int {
-    let w: UrniContainer<int[]> = UrniWrapper<int> { values: [1, 2, 3] }
+    own w: UrniContainer<int[]> = UrniWrapper<int> { values: [1, 2, 3] }
     return w.get().length()
 }
 test "unified_rule_nested_interface_args_dispatch" {
@@ -140,7 +140,7 @@ implements<T> UrrtSame for UrrtPair<T, T> {
     function tag(self) -> string { return "same" }
 }
 function urrt_main() -> string {
-    let p: UrrtSame = UrrtPair<int, int> { left: 7, right: 8 }
+    own p: UrrtSame = UrrtPair<int, int> { left: 7, right: 8 }
     return p.tag()
 }
 test "unified_rule_repeated_type_vars_match_runtime" {
@@ -156,7 +156,7 @@ class UrdmBox<T> {
 }
 implements<T> UrdmPrintable for UrdmBox<T> {}
 function urdm_main() -> string {
-    let b: UrdmPrintable = UrdmBox<int> { value: 42 }
+    own b: UrdmPrintable = UrdmBox<int> { value: 42 }
     return b.display()
 }
 test "unified_rule_default_method_inherited_through_generic_rule" {
@@ -198,7 +198,7 @@ implements<T extends F2dNamed> F2dPrintable for T {
     function display(self) -> string { return "named:" + self.name }
 }
 function f2d_main() -> string {
-    let p: F2dPrintable = F2dPerson { name: "Ada" }
+    own p: F2dPrintable = F2dPerson { name: "Ada" }
     return p.display()
 }
 test "form2_dispatches_through_interface_typed_var" {
@@ -220,7 +220,7 @@ implements<T extends F2saNamed> F2saLabeled for T {
     function label(self) -> string { return self.name }
 }
 function f2sa_main() -> string {
-    let item: F2saLabeled = F2saProject { name: "Launch" }
+    own item: F2saLabeled = F2saProject { name: "Launch" }
     return item.label()
 }
 test "form2_self_accesses_bound_members" {
@@ -246,8 +246,8 @@ implements<T extends F2amNamed> F2amPrintable for T {
     function display(self) -> string { return self.name }
 }
 function f2am_main() -> string {
-    let person: F2amPrintable = F2amPerson { name: "Ada" }
-    let team: F2amPrintable = F2amTeam { name: "Core" }
+    own person: F2amPrintable = F2amPerson { name: "Ada" }
+    own team: F2amPrintable = F2amTeam { name: "Core" }
     return person.display() + "/" + team.display()
 }
 test "form2_applies_to_multiple_satisfying_classes" {
@@ -294,7 +294,7 @@ implements<T extends F2rsNamed> F2rsPrintable for T {
     function display(self) -> string { return self.name }
 }
 function f2rs_main() -> bool {
-    let printable = reflect.Type.of<F2rsPrintable>()
+    own printable = reflect.Type.of<F2rsPrintable>()
     return printable.implemented_by(F2rsPerson.type())
         && printable.implemented_by(F2rsTeam.type())
 }
@@ -309,8 +309,8 @@ class BirrContainer<T> {
 }
 implements<T> BirrPrintable<T> for BirrContainer<T> {}
 function birr_main() -> bool {
-    let int_printable: BirrPrintable<int> = BirrContainer<int> { value: 1 }
-    let string_printable: BirrPrintable<string> = BirrContainer<string> { value: "two" }
+    own int_printable: BirrPrintable<int> = BirrContainer<int> { value: 1 }
+    own string_printable: BirrPrintable<string> = BirrContainer<string> { value: "two" }
     return BirrContainer<int>.type().implements(reflect.Type.of<BirrPrintable<int>>())
         && BirrContainer<string>.type().implements(reflect.Type.of<BirrPrintable<string>>())
         && reflect.Type.of<BirrPrintable<int>>().implemented_by(BirrContainer<int>.type())
@@ -448,7 +448,7 @@ implements<T extends F1bgNamed> F1bgPrintable for F1bgWrapper<T> {
     function display(self) -> string { return self.inner.name }
 }
 function f1bg_main() -> string {
-    let item: F1bgPrintable = F1bgWrapper<F1bgPerson> { inner: F1bgPerson { name: "Ada" } }
+    own item: F1bgPrintable = F1bgWrapper<F1bgPerson> { inner: F1bgPerson { name: "Ada" } }
     return item.display()
 }
 test "form1_bounded_generic_receiver_dispatches_when_bound_satisfied" {
@@ -496,7 +496,7 @@ function fz03_accepts_optional(a: Fz03Animal?) -> string {
     }
 }
 function fz03_main() -> string {
-    let d = Fz03Dog {}
+    own d = Fz03Dog {}
     return fz03_accepts_optional(d)
 }
 test "fuzz_bug03_implementor_assignable_to_optional_interface_param" {
@@ -538,8 +538,8 @@ class Fz05C {
     }
 }
 function fz05_main() -> string {
-    let c = Fz05C {}
-    let a: Fz05A = c
+    own c = Fz05C {}
+    own a: Fz05A = c
     return a.foo()
 }
 test "fuzz_bug05_requires_child_override_does_not_leak_into_parent_slot" {
@@ -556,7 +556,7 @@ class Fz07IntEcho {
     implements Fz07Echo<int> {}
 }
 function fz07_main() -> int {
-    let e = Fz07IntEcho {}
+    own e = Fz07IntEcho {}
     return e.echo(42)
 }
 test "fuzz_bug07_generic_default_method_body_can_use_type_param" {
@@ -578,7 +578,7 @@ function fz10_read<T>(b: Fz10Box<T>) -> T {
     return b.get()
 }
 function fz10_main() -> int {
-    let b = Fz10IntBox { value: 55 }
+    own b = Fz10IntBox { value: 55 }
     return fz10_read<int>(b)
 }
 test "fuzz_bug10_generic_interface_as_function_param_dispatches" {
@@ -589,7 +589,7 @@ test "fuzz_bug10_generic_interface_as_function_param_dispatches" {
 interface Fz15Container<T> {
     function size(self) -> int throws never
     function describe_with_self_call(self) -> string throws never {
-        let n = self.size()   // calling another interface method on self
+        own n = self.size()   // calling another interface method on self
         return "ok"
     }
 }
@@ -600,8 +600,8 @@ class Fz15IntBox {
     }
 }
 function fz15_main() -> string {
-    let b = Fz15IntBox { items: [1, 2, 3] }
-    let c: Fz15Container<int> = b
+    own b = Fz15IntBox { items: [1, 2, 3] }
+    own c: Fz15Container<int> = b
     return c.describe_with_self_call()
 }
 test "fuzz_bug15_generic_default_method_self_call_through_interface_var" {
@@ -638,7 +638,7 @@ class Fz17Greeter {
     implements Fz17Greetable {}  // empty block - inherits default
 }
 function fz17_main() -> string {
-    let g = Fz17Greeter {}
+    own g = Fz17Greeter {}
     return g.greet()  // should work - inherits default
 }
 test "fuzz_bug17_inherited_default_method_callable_on_class_var" {
@@ -657,7 +657,7 @@ class Fz18Person {
     function name(self) -> string { return "method:" + self._name }
 }
 function fz18_main() -> string {
-    let p = Fz18Person { _name: "Ada" }
+    own p = Fz18Person { _name: "Ada" }
     return p.name()  // Should call the class method
 }
 test "fuzz_bug18_class_method_preferred_over_aliased_field_view_on_call" {
@@ -678,9 +678,9 @@ class Fz20D {
     implements Fz20B { label as b_label }
 }
 function fz20_main() -> string {
-    let d = Fz20D { a_label: "A_val", b_label: "B_val" }
-    let a_val = d.upcast<Fz20A>().label
-    let b_val = d.upcast<Fz20B>().label
+    own d = Fz20D { a_label: "A_val", b_label: "B_val" }
+    own a_val = d.upcast<Fz20A>().label
+    own b_val = d.upcast<Fz20B>().label
     return a_val + "|" + b_val
 }
 test "fuzz_bug20_as_projection_field_uses_own_view_in_requires_chain" {
@@ -707,7 +707,7 @@ function fz21_get_from_a(a: Fz21A) -> string {
     return a.label
 }
 function fz21_main() -> string {
-    let d = Fz21D { a_label: "A_val", b_label: "B_val" }
+    own d = Fz21D { a_label: "A_val", b_label: "B_val" }
     return fz21_get_from_a(d) + "|" + fz21_get_from_b(d)
 }
 test "fuzz_bug21_interface_param_field_uses_own_view_in_requires_chain" {
@@ -724,7 +724,7 @@ class Fz23Thing {
     implements Fz23Speaker {}
 }
 function fz23_main() -> string {
-    let t = Fz23Thing {}
+    own t = Fz23Thing {}
     return t.speak()
 }
 test "fuzz_bug23_default_inherited_method_unqualified_call_on_class" {
@@ -747,7 +747,7 @@ class Fz24IntBag {
     }
 }
 function fz24_main() -> int {
-    let b: Fz24Container<int> = Fz24IntBag { items: [42, 1, 2] }
+    own b: Fz24Container<int> = Fz24IntBag { items: [42, 1, 2] }
     return b.get()
 }
 test "fuzz_bug24_generic_interface_type_param_in_default_method_signature" {
@@ -766,12 +766,12 @@ class Fz29Dog {
 }
 function fz29_describe(a: Fz29Animal) -> string {
     return match (a) {
-        let d: Fz29Dog => d.breed
+        own d: Fz29Dog => d.breed
         _ => "other"
     }
 }
 function fz29_main() -> string {
-    let d = Fz29Dog { breed: "Retriever" }
+    own d = Fz29Dog { breed: "Retriever" }
     return fz29_describe(d)
 }
 test "fuzz_bug29_match_binding_form_narrows_to_concrete" {
@@ -793,8 +793,8 @@ class Fz31Cat {
     }
 }
 function fz31_main() -> string {
-    let b = true
-    let result = match (b) {
+    own b = true
+    own result = match (b) {
         true => Fz31Dog {}
         false => Fz31Cat {}
     }
@@ -817,8 +817,8 @@ class Fz32Dog {
     }
 }
 function fz32_main() -> bool {
-    let d: Fz32Animal = Fz32Dog { breed: "Lab" }
-    let opt: Fz32Animal? = d   // should work: Animal is a subtype of Animal?
+    own d: Fz32Animal = Fz32Dog { breed: "Lab" }
+    own opt: Fz32Animal? = d   // should work: Animal is a subtype of Animal?
     return opt != null
 }
 test "fuzz_bug32_interface_value_coerces_to_optional_interface" {
@@ -843,8 +843,8 @@ function fz33_maybe_dog(want_dog: bool) -> Fz33Animal? {
     return null
 }
 function fz33_main() -> bool {
-    let r = fz33_maybe_dog(true)
-    let n = fz33_maybe_dog(false)
+    own r = fz33_maybe_dog(true)
+    own n = fz33_maybe_dog(false)
     return r != null && n == null
 }
 test "fuzz_bug33_return_implementor_from_optional_interface_function" {
@@ -934,12 +934,12 @@ class Fz39ConcreteErr {
     }
 }
 function fz39_risky() -> string throws Fz39IError {
-    let e: Fz39IError = Fz39ConcreteErr { msg: "problem" }
+    own e: Fz39IError = Fz39ConcreteErr { msg: "problem" }
     throw e
 }
 function fz39_main() -> string {
     return fz39_risky() catch (e) {
-        let caught: Fz39IError => "interface-caught: " + caught.describe()
+        own caught: Fz39IError => "interface-caught: " + caught.describe()
         _ => "wildcard-caught"
     }
 }
@@ -979,7 +979,7 @@ class Fz41Dog {
 // With it, null arm should NOT be unreachable.
 function fz41_maybe_speak(a: Fz41Animal?) -> string {
     return match (a) {
-        let animal: Fz41Animal => animal.speak()
+        own animal: Fz41Animal => animal.speak()
         null => "silent"
     }
 }
@@ -998,7 +998,7 @@ class Fz42Widget {
     implements Fz42Printable {}
 }
 function fz42_main() -> string {
-    let w = Fz42Widget {}
+    own w = Fz42Widget {}
     // Widget inherits Printable.print via empty implements block
     return w.print()
 }
@@ -1021,7 +1021,7 @@ function fz43_get_value<T>(p: Fz43Producer<T>) -> T {
     return p.produce()
 }
 function fz43_main() -> int {
-    let p = Fz43IntProducer { val: 42 }
+    own p = Fz43IntProducer { val: 42 }
     return fz43_get_value<int>(p)
 }
 test "fuzz_bug43_generic_fn_with_generic_interface_param_dispatches" {
@@ -1038,7 +1038,7 @@ class Fz44IntWrapper {
     implements Fz44Wrapper<int> {}
 }
 function fz44_main() -> int {
-    let w = Fz44IntWrapper {}
+    own w = Fz44IntWrapper {}
     return w.wrap(42)
 }
 test "fuzz_bug44_generic_interface_default_method_body_uses_type_param" {
@@ -1056,12 +1056,12 @@ class Fz45Dog {
 }
 function fz45_describe(x: Fz45Animal | string) -> string {
     return match (x) {
-        let a: Fz45Animal => a.speak()
-        let s: string => s
+        own a: Fz45Animal => a.speak()
+        own s: string => s
     }
 }
 function fz45_main() -> string {
-    let a: Fz45Animal = Fz45Dog {}
+    own a: Fz45Animal = Fz45Dog {}
     return fz45_describe(a)
 }
 test "fuzz_bug45_interface_union_match_arms_all_reachable" {

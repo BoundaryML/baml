@@ -1,11 +1,11 @@
 function f() -> map<string, int> {
-    let x = { /* c */
+    own x = { /* c */
     };
-    let y = map { /* c */
+    own y = map { /* c */
     };
-    let z = [ /* c */
+    own z = [ /* c */
     ];
-    let p = Point { /* c */
+    own p = Point { /* c */
     };
     x
 }

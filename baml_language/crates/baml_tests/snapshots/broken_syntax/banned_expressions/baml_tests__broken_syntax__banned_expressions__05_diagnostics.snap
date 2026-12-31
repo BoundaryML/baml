@@ -6,9 +6,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unexpected token
    ╭─[banned_expressions.baml:3:11]
- 3 │   let a = let b = 42
+ 3 │   own a = own b = 42
    ·           ─┬─
-   ·            ╰── expected `expression`, found `let`
+   ·            ╰── expected `expression`, found `identifier`
    ╰────
 
   [type] E0029
@@ -16,7 +16,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × missing value
     ╭─[banned_expressions.baml:8:23]
   8 │ ╭─▶ function Bar() -> int {
-  9 │ │     let b = 42
+  9 │ │     own b = 42
  10 │ ├─▶ }
     · ╰──── expected `int`, but this block ends without a value
     ╰────
@@ -43,7 +43,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[banned_expressions.baml:34:12]
- 34 │   let y = (x = 5);
+ 34 │   own y = (x = 5);
     ·            ──┬──
     ·              ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
@@ -52,7 +52,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[banned_expressions.baml:64:17]
- 64 │   let result = (user?.profile?.name = "new_name");
+ 64 │   own result = (user?.profile?.name = "new_name");
     ·                 ────────────────┬───────────────
     ·                                 ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
@@ -61,7 +61,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[banned_expressions.baml:70:17]
- 70 │   let result = (items?.[0] = 42);
+ 70 │   own result = (items?.[0] = 42);
     ·                 ───────┬───────
     ·                        ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
@@ -70,7 +70,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[banned_expressions.baml:76:17]
- 76 │   let result = (user?.id += 1);
+ 76 │   own result = (user?.id += 1);
     ·                 ──────┬──────
     ·                       ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
@@ -88,7 +88,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[banned_expressions.baml:87:17]
- 87 │   let result = (node?.children?.[0].value = 99);
+ 87 │   own result = (node?.children?.[0].value = 99);
     ·                 ───────────────┬──────────────
     ·                                ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
@@ -97,7 +97,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[banned_expressions.baml:93:17]
- 93 │   let result = (node?.labels?.["main"].value = 50);
+ 93 │   own result = (node?.labels?.["main"].value = 50);
     ·                 ────────────────┬────────────────
     ·                                 ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────

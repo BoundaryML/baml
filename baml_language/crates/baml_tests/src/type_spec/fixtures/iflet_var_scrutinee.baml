@@ -1,4 +1,4 @@
-// if-let scrutinees force occurring vars like match does
+// if own scrutinees force occurring vars like match does
 class IvDone {}
 interface IvIterator<T, E> {
     function next(self) -> T | IvDone throws E
@@ -16,7 +16,7 @@ class IvPeekable<T, E> {
         if (self.has_buffer) {
             return self.buffer
         }
-        let v = self.iter.next()
+        own v = self.iter.next()
         self.buffer = v
         self.has_buffer = true
         v
@@ -25,7 +25,7 @@ class IvPeekable<T, E> {
     implements IvIterator<T, E> {
         function next(self) -> T | IvDone throws E {
             if (self.has_buffer) {
-                let v = self.buffer
+                own v = self.buffer
                 self.buffer = IvDone {}
                 self.has_buffer = false
                 return v
@@ -47,16 +47,16 @@ class IvArrayIterator<T> {
             if (self.idx >= self.arr.length()) {
                 return IvDone {}
             }
-            let item = self.arr[self.idx]
+            own item = self.arr[self.idx]
             self.idx += 1
             item
         }
     }
 }
 function iv_main() -> int throws never {
-    let p = IvArrayIterator.new([4, 5]).peekable()
-    if let x: int = p.peek() {
-        let r = x
+    own p = IvArrayIterator.new([4, 5]).peekable()
+    if own x: int = p.peek() {
+        own r = x
          // ^ int
         r
     } else {

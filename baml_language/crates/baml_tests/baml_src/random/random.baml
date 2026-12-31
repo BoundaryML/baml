@@ -6,10 +6,10 @@ function random_seed() -> uint8array {
 }
 
 function xoshiro_copy_draws_independently() -> bool {
-    let original = baml.random.Xoshiro256PlusPlus.new(seed = random_seed());
-    let copy = baml.deep_copy(original);
-    let first = original.random_int();
-    let second = original.random_int();
+    own original = baml.random.Xoshiro256PlusPlus.new(seed = random_seed());
+    own copy = baml.deep_copy(original);
+    own first = original.random_int();
+    own second = original.random_int();
     // The copy starts where the original was when copied, and drawing from
     // the original did not advance it.
     copy.random_int() == first && copy.random_int() == second && first != second
@@ -20,10 +20,10 @@ test "xoshiro_deep_copy_draws_independently" {
 }
 
 function chacha_copy_draws_independently() -> bool {
-    let original = baml.random.ChaCha20.new(seed = random_seed());
-    let copy = baml.deep_copy(original);
-    let first = original.random_int();
-    let second = original.random_int();
+    own original = baml.random.ChaCha20.new(seed = random_seed());
+    own copy = baml.deep_copy(original);
+    own first = original.random_int();
+    own second = original.random_int();
     copy.random_int() == first && copy.random_int() == second && first != second
 }
 
@@ -34,7 +34,7 @@ test "chacha_deep_copy_draws_independently" {
 // Two generators seeded the same agree draw for draw, and each draw advances
 // a generator's state.
 function xoshiro_draws(seed: uint8array) -> int[] {
-    let rng = baml.random.Xoshiro256PlusPlus.new(seed = seed);
+    own rng = baml.random.Xoshiro256PlusPlus.new(seed = seed);
     [rng.random_int(), rng.random_int()]
 }
 
@@ -43,7 +43,7 @@ test "xoshiro_same_seed_same_stream" {
 }
 
 function xoshiro_draws_differ() -> bool {
-    let draws = xoshiro_draws(random_seed());
+    own draws = xoshiro_draws(random_seed());
     draws[0] != draws[1]
 }
 
@@ -52,7 +52,7 @@ test "xoshiro_draws_advance_the_state" {
 }
 
 function chacha_draws(seed: uint8array) -> int[] {
-    let rng = baml.random.ChaCha20.new(seed = seed);
+    own rng = baml.random.ChaCha20.new(seed = seed);
     [rng.random_int(), rng.random_int()]
 }
 
@@ -98,7 +98,7 @@ test "rng_dispatches_to_system_random" {
 
 // A native IO method torn off its receiver is still callable as a value.
 function system_random_method_value(count: int) -> int {
-    let f = baml.random.SystemRandom.get().random;
+    own f = baml.random.SystemRandom.get().random;
     f(count).length()
 }
 

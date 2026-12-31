@@ -273,7 +273,7 @@ function CollideReversed_build_request(message: string, client: ai.Client? = nul
 }
 
 function input(ty: reflect.Type, instructions: bool = true) -> ai.ModelTurnInput {
-    let spec = if (instructions) {
+    own spec = if (instructions) {
         Urgent_spec("Production is down.")
     } else {
         // Use the same closure type with a prompt lacking instructions.
@@ -308,9 +308,9 @@ function rejects(ty: reflect.Type, instructions: bool = true) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok("{}")], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let rejected = cl.invoke(input(ty, instructions = instructions)).terminal_text() catch_all (e) {
-            let invalid: ai.errors.InvalidRequest => {
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own rejected = cl.invoke(input(ty, instructions = instructions)).terminal_text() catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => {
                 assert.equal(mock.request_count(), 0);
                 return true;
             },
@@ -440,8 +440,8 @@ function predicate(n: float, ty: reflect.Type) -> unknown {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(predicate_body(n))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "test-key", base_url = mock.base_url());
-        let turn = cl.invoke(input(ty));
+        own cl = openai.DecisionsClient.new(api_key = "test-key", base_url = mock.base_url());
+        own turn = cl.invoke(input(ty));
         assert.equal(turn.calls.length(), 1);
         assert.equal(turn.calls[0].resolved_model.to_json(), { "provider": "openai-decisions", "model": "gpt-6-luna" });
         assert.equal(
@@ -456,7 +456,7 @@ function predicate(n: float, ty: reflect.Type) -> unknown {
             },
         );
         assert.equal(turn.resolved_model?.model, "gpt-6-luna");
-        let sent = mock.last_request();
+        own sent = mock.last_request();
         assert.equal(sent.path(), "/decisions");
         assert.equal(sent.header("authorization"), "Bearer test-key");
         assert.equal(
@@ -510,7 +510,7 @@ test "enum aliases, finite unions, optional null and bigint choices" {
 }
 
 test "defaults, lazy credentials, preview and both shorthand paths" {
-    let cl = openai.DecisionsClient.new();
+    own cl = openai.DecisionsClient.new();
     assert.is_type<baml.env.Ref>(cl.api_key);
     assert.equal(
         cl.to_json(),
@@ -524,9 +524,9 @@ test "defaults, lazy credentials, preview and both shorthand paths" {
     );
     assert.equal(cl.requested_model(), "gpt-6-luna");
     assert.equal(Urgent_spec("x").requested_model(), cl.requested_model());
-    let provider = "openai-decisions";
+    own provider = "openai-decisions";
     assert.equal(ai.clients.resolve(`${provider}/gpt-6-luna`).requested_model(), cl.requested_model());
-    let req = cl.render(input(Override.type(), instructions = false));
+    own req = cl.render(input(Override.type(), instructions = false));
     assert.equal(
         req.to_json(),
         {
@@ -555,12 +555,12 @@ test "defaults, lazy credentials, preview and both shorthand paths" {
             "connect_timeout": null,
         },
     );
-    let custom = openai.DecisionsClient.new(
+    own custom = openai.DecisionsClient.new(
         model = "custom-model",
         api_key = "secret",
         base_url = "http://localhost:1234",
     );
-    let custom_req = custom.render(input(bool.type()));
+    own custom_req = custom.render(input(bool.type()));
     assert.equal(
         custom_req.to_json(),
         {
@@ -587,7 +587,7 @@ test "defaults, lazy credentials, preview and both shorthand paths" {
 }
 
 test "enum descriptions, aliases and skips become choice options" {
-    let req = openai.DecisionsClient.new().render(input(Team.type(), instructions = false));
+    own req = openai.DecisionsClient.new().render(input(Team.type(), instructions = false));
     assert.equal(
         baml.json.parse(req.body),
         {
@@ -610,7 +610,7 @@ test "enum descriptions, aliases and skips become choice options" {
 }
 
 function nested_result() -> bool {
-    let body = baml.json.stringify(
+    own body = baml.json.stringify(
         {
             "answers": [
                 { "name": "mood", "type": "choice", "choice": "angry" },
@@ -625,8 +625,8 @@ function nested_result() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(Assess_spec("outage")).value;
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own result = ai.Agent.new(client = cl).run(Assess_spec("outage")).value;
         assert.equal(
             result.to_json(),
             {
@@ -693,8 +693,8 @@ function skipped_result() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(`{"answers":[{"name":"route","type":"choice","choice":"tech"}]}`)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(SkipFields_spec("outage")).value;
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own value = ai.Agent.new(client = cl).run(SkipFields_spec("outage")).value;
         assert.equal(
             value.to_json(),
             { "route": "Technical", "notes": null, "internal": null, "flag": null, "media": null },
@@ -752,20 +752,20 @@ function ExactChoiceResult(message: string, client: ai.Client? = null, on_event:
 }
 
 function exact_class_choice(key: string) -> Team | "Technical" {
-    let body = baml.json.stringify({ "answers": [{ "name": "route", "type": "choice", "choice": key }] });
+    own body = baml.json.stringify({ "answers": [{ "name": "route", "type": "choice", "choice": key }] });
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
         ai.Agent.new(client = cl).run(ExactChoiceResult_spec("outage")).value.route
     })
 }
 
 test "class assembly keeps a chosen enum apart from an equal string literal" {
-    let literal: unknown = exact_class_choice("Technical");
+    own literal: unknown = exact_class_choice("Technical");
     assert.is_true(literal is string);
     assert.equal(literal, "Technical");
-    let chosen: unknown = exact_class_choice("tech");
+    own chosen: unknown = exact_class_choice("tech");
     assert.is_true(chosen is Team);
     assert.equal(chosen, Team.Technical)
 }
@@ -774,12 +774,12 @@ function malformed(body: string, ty: reflect.Type? = null) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let result = cl.invoke(input(ty ?? bool.type())).terminal_text() catch_all (e) {
-            let failed: ai.errors.ParseFailed => {
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own result = cl.invoke(input(ty ?? bool.type())).terminal_text() catch_all (e) {
+            own failed: ai.errors.ParseFailed => {
                 return true;
             },
-            let invalid: ai.errors.InvalidResponse => {
+            own invalid: ai.errors.InvalidResponse => {
                 return true;
             },
             _ => {
@@ -812,7 +812,7 @@ function refuses() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(`{"answers":[{"name":"result","type":"refusal"}]}`)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let value = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url()).invoke(
+        own value = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url()).invoke(
             input(bool.type()),
         ) catch (e) {
             ai.errors.Refused => {
@@ -856,7 +856,7 @@ function MediaInput(media: image | audio | video | pdf, client: ai.Client? = nul
 }
 
 function media_input(media: image | audio | video | pdf) -> ai.ModelTurnInput {
-    let spec = MediaInput_spec(media);
+    own spec = MediaInput_spec(media);
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         output_type: bool.type(),
@@ -869,9 +869,9 @@ function inline_image() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(predicate_body(0.9))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let media = baml.media.Image.from_base64("YWJj", "image/png");
-        let turn = cl.invoke(media_input(media));
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own media = baml.media.Image.from_base64("YWJj", "image/png");
+        own turn = cl.invoke(media_input(media));
         assert.equal(turn.parsed_output?.value, true);
         assert.equal(
             mock.last_request().json(),
@@ -908,7 +908,7 @@ function rejects_media(media: image | audio | video | pdf) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(predicate_body(0.9))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let result = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url()).invoke(
+        own result = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url()).invoke(
             media_input(media),
         ) catch (e) {
             ai.errors.InvalidRequest => {
@@ -927,8 +927,8 @@ test "unsupported media is rejected before HTTP" {
 }
 
 test "remote image preview never downloads bytes" {
-    let cl = openai.DecisionsClient.new();
-    let result = cl.render(media_input(baml.media.Image.from_url("https://example.invalid/image.png", null))) catch (e) {
+    own cl = openai.DecisionsClient.new();
+    own result = cl.render(media_input(baml.media.Image.from_url("https://example.invalid/image.png", null))) catch (e) {
         ai.errors.PreviewUnsupported => {
             return;
         },
@@ -937,20 +937,20 @@ test "remote image preview never downloads bytes" {
 }
 
 function wire_capture() -> bool {
-    let body = predicate_body(0.9);
+    own body = predicate_body(0.9);
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "private-key", base_url = mock.base_url());
-        let turn = cl.invoke(input(bool.type()));
+        own cl = openai.DecisionsClient.new(api_key = "private-key", base_url = mock.base_url());
+        own turn = cl.invoke(input(bool.type()));
         assert.equal(turn.calls.at(0)?.http_response?.body, body);
         assert.equal(turn.calls.at(0)?.http_request?.headers.get("authorization"), "REDACTED");
-        let quiet = openai.DecisionsClient.new(
+        own quiet = openai.DecisionsClient.new(
             api_key = "private-key",
             base_url = mock.base_url(),
             capture_wire = false,
         );
-        let no_body = quiet.invoke(input(bool.type()));
+        own no_body = quiet.invoke(input(bool.type()));
         assert.equal(no_body.calls.at(0)?.http_response?.body, null);
         true
     })
@@ -964,15 +964,15 @@ function http_error(status: int) -> string {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.with_headers(status, "failure", { "retry-after": "3" })], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let result = cl.invoke(input(bool.type())).terminal_text() catch_all (e) {
-            let limited: ai.errors.RateLimited => {
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own result = cl.invoke(input(bool.type())).terminal_text() catch_all (e) {
+            own limited: ai.errors.RateLimited => {
                 return `limited:${limited.retry_after_ms ?? 0}`;
             },
-            let invalid: ai.errors.InvalidRequest => {
+            own invalid: ai.errors.InvalidRequest => {
                 return "invalid";
             },
-            let unavailable: ai.errors.NetworkFailure => {
+            own unavailable: ai.errors.NetworkFailure => {
                 return "unavailable";
             },
             _ => {
@@ -996,8 +996,8 @@ function decisions_tool() -> string {
 }
 
 test "journal evidence preserves prompt, user and assistant order" {
-    let turn = input(bool.type());
-    let history = ai.Journal {
+    own turn = input(bool.type());
+    own history = ai.Journal {
         log: [
             ai.events.UserMessage.new("follow-up"),
             ai.events.AssistantMessage {
@@ -1007,7 +1007,7 @@ test "journal evidence preserves prompt, user and assistant order" {
             },
         ],
     };
-    let req = openai.DecisionsClient.new().render(
+    own req = openai.DecisionsClient.new().render(
         ai.ModelTurnInput {
             prompt: turn.prompt,
             output_type: turn.output_type,
@@ -1022,8 +1022,8 @@ test "journal evidence preserves prompt, user and assistant order" {
 }
 
 test "tools are rejected before HTTP" {
-    let turn = input(bool.type());
-    let request = openai.DecisionsClient.new().render(
+    own turn = input(bool.type());
+    own request = openai.DecisionsClient.new().render(
         ai.ModelTurnInput {
             prompt: turn.prompt,
             output_type: turn.output_type,
@@ -1039,8 +1039,8 @@ test "tools are rejected before HTTP" {
 }
 
 test "tool history is rejected before HTTP" {
-    let turn = input(bool.type());
-    let request = openai.DecisionsClient.new().render(
+    own turn = input(bool.type());
+    own request = openai.DecisionsClient.new().render(
         ai.ModelTurnInput {
             prompt: turn.prompt,
             output_type: turn.output_type,
@@ -1059,12 +1059,12 @@ function fetched_image() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.with_headers(200, "abc", { "content-type": "image/png" }), root.llm_mock.MockResponse.ok(predicate_body(0.9))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
-        let media = baml.media.Image.from_url(`${mock.base_url()}/photo.png`, null);
-        let turn = cl.invoke(media_input(media));
+        own cl = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url());
+        own media = baml.media.Image.from_url(`${mock.base_url()}/photo.png`, null);
+        own turn = cl.invoke(media_input(media));
         assert.equal(turn.parsed_output?.value, true);
         assert.equal(mock.request_count(), 2);
-        let download = mock.requests.at(0);
+        own download = mock.requests.at(0);
         assert.equal(
             download.to_json(),
             {
@@ -1105,7 +1105,7 @@ test "remote images are fetched and inlined on invocation" {
 }
 
 function usage_breakdown() -> bool {
-    let body = baml.json.stringify(
+    own body = baml.json.stringify(
         {
             "answers": [{ "name": "result", "type": "predicate", "probability": 0.9 }],
             "usage": {
@@ -1119,7 +1119,7 @@ function usage_breakdown() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let turn = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url()).invoke(
+        own turn = openai.DecisionsClient.new(api_key = "k", base_url = mock.base_url()).invoke(
             input(bool.type()),
         );
         assert.equal(turn.calls.length(), 1);
@@ -1144,7 +1144,7 @@ test "reported token usage breakdown is preserved" {
 }
 
 test "trailing slash base URL overrides use a single route separator" {
-    let cl = openai.DecisionsClient.new(base_url = "https://gateway.example/v1/");
+    own cl = openai.DecisionsClient.new(base_url = "https://gateway.example/v1/");
     assert.equal(
         cl.render(input(bool.type())).url,
         "https://gateway.example/v1/decisions",

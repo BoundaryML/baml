@@ -6,9 +6,9 @@ class Vec {
   }
 }
 function main() -> int {
-  let acc = 0;
-  for (let i = 0; i < 100000; i += 1) {
-    let v = Vec { x: i, y: i + 1 };
+  own acc = 0;
+  for (own i = 0; i < 100000; i += 1) {
+    own v = Vec { x: i, y: i + 1 };
     acc += v.norm2();
   };
   return acc;

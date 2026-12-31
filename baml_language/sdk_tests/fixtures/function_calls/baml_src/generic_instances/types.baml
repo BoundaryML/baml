@@ -13,8 +13,8 @@ function hold_union(v: int | string) -> Holder<int | string> {
 
 /// The holder's values, as text (read in BAML).
 function describe_holder(h: Holder<int | string>) -> string {
-  let out = "";
-  for (let x in h.values) {
+  own out = "";
+  for (own x in h.values) {
     out += string.from(x) + ";";
   }
   out

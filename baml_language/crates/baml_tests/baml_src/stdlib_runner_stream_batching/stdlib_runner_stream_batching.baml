@@ -40,8 +40,8 @@ function drive(
 }
 
 function make_backlog(n: int) -> ai.stream.TurnStream {
-    let pending: ai.stream.Event[] = [];
-    let i = 0;
+    own pending: ai.stream.Event[] = [];
+    own i = 0;
     while (i < n) {
         pending.push(ai.stream.TextDelta { text: `chunk${i};` });
         i = i + 1;
@@ -75,11 +75,11 @@ function make_backlog(n: int) -> ai.stream.TurnStream {
 }
 
 test "agent_implements_runner_and_custom_runners_dispatch" {
-    let out = drive(CannedRunner { payload: "7" }, SpecDonor_spec(x = 1));
+    own out = drive(CannedRunner { payload: "7" }, SpecDonor_spec(x = 1));
     assert.equal(out, 7);
 
     // Static conformance: the default Agent is assignable to Runner.
-    let runner: ai.Runner<
+    own runner: ai.Runner<
         Error = baml.errors.InvalidArgument
             | baml.errors.Timeout
             | baml.errors.UnknownError
@@ -90,9 +90,9 @@ test "agent_implements_runner_and_custom_runners_dispatch" {
 }
 
 test "turnstream_backlog_drains_in_one_batch_with_boundaries" {
-    let stream = make_backlog(100);
+    own stream = make_backlog(100);
     match (stream.next()) {
-        let batch: string[] => {
+        own batch: string[] => {
             assert.equal(batch.length(), 100);
             assert.equal(batch.at(0) ?? "", "chunk0;");
             assert.equal(batch.at(99) ?? "", "chunk99;");
@@ -101,27 +101,27 @@ test "turnstream_backlog_drains_in_one_batch_with_boundaries" {
         _ => throw "expected a batch on the first pull",
     };
     match (stream.next()) {
-        let done: ai.stream.Done => null,
+        own done: ai.stream.Done => null,
         _ => throw "expected Done on the second pull",
     };
     match (stream.next()) {
-        let done: ai.stream.Done => null,
+        own done: ai.stream.Done => null,
         _ => throw "next() after Done must keep returning Done",
     }
 }
 
 test "turnstream_scripted_chunks_stay_per_chunk" {
-    let stream = ai.stream.TurnStream.from_chunks(["a", "b"]);
+    own stream = ai.stream.TurnStream.from_chunks(["a", "b"]);
     match (stream.next()) {
-        let batch: string[] => assert.equal(batch, ["a"]),
+        own batch: string[] => assert.equal(batch, ["a"]),
         _ => throw "expected a batch",
     };
     match (stream.next()) {
-        let batch: string[] => assert.equal(batch, ["b"]),
+        own batch: string[] => assert.equal(batch, ["b"]),
         _ => throw "expected a batch",
     };
     match (stream.next()) {
-        let done: ai.stream.Done => null,
+        own done: ai.stream.Done => null,
         _ => throw "expected Done",
     }
 }

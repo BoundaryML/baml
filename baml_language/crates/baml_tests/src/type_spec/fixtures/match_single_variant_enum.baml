@@ -4,7 +4,7 @@ enum Only {
 }
 
 function by_type(x: unknown) -> int {
-    let r = match (x) {
+    own r = match (x) {
      // ^ int
         Only => 1,
         _ => 2,

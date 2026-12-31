@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f() -> int {
-    let type T extends AaaaaaaaaaaaaaaaaaaA
+    type T extends AaaaaaaaaaaaaaaaaaaA
         & BbbbbbbbbbbbbbbB = v
     else {
         return 0;

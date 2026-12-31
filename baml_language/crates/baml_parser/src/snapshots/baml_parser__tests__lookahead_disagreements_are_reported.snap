@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"interface I requires <T> { x: int }\\nfunction f() -> int {\\n  let y = (f(x) as Foo).bar;\\n  let z = ([1] as I).y;\\n  1\\n}\\nclass C {\\n  a: int\\n  /// trailing doc at the end of the file\")"
+expression: "tree(\"interface I requires <T> { x: int }\\nfunction f() -> int {\\n  own y = (f(x) as Foo).bar;\\n  own z = ([1] as I).y;\\n  1\\n}\\nclass C {\\n  a: int\\n  /// trailing doc at the end of the file\")"
 ---
 SourceFile@0..177
   items: InterfaceDef@0..35
@@ -33,8 +33,8 @@ SourceFile@0..177
           token: Word "int" @52..55
     body: Block@56..116
       l: LBrace "{" @56..57
-      stmts: LetStmt@60..86
-        introducer: Let "let" @60..63
+      stmts: BindingStmt@60..86
+        introducer: Own "own" @60..63
         pattern: BindingPattern@64..65
           name: Name@64..65
             token: Word "y" @64..65
@@ -55,8 +55,8 @@ SourceFile@0..177
           name: Name@82..85
             token: Word "bar" @82..85
         semi: Semicolon ";" @85..86
-      stmts: LetStmt@89..110
-        introducer: Let "let" @89..92
+      stmts: BindingStmt@89..110
+        introducer: Own "own" @89..92
         pattern: BindingPattern@93..94
           name: Name@93..94
             token: Word "z" @93..94

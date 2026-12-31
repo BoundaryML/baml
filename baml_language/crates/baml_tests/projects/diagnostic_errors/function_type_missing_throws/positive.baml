@@ -18,7 +18,7 @@ function optional_callback(cb: ((value: int) -> int)?) -> int {
 }
 
 function lambda_explicit_callback() -> int {
-  let apply = (f: (value: int) -> int throws never, x: int) -> int { f(x) };
+  own apply = (f: (value: int) -> int throws never, x: int) -> int { f(x) };
   apply((value: int) -> int { value }, 1)
 }
 
@@ -26,8 +26,8 @@ function explicit_nested(cb: ((value: int) -> int throws never) -> int) -> int {
   cb((value: int) -> int { value })
 }
 
-function explicit_let() -> int {
-  let f: (x: int) -> int throws never = (x: int) -> int { x };
+function explicit_own() -> int {
+  own f: (x: int) -> int throws never = (x: int) -> int { x };
   f(1)
 }
 

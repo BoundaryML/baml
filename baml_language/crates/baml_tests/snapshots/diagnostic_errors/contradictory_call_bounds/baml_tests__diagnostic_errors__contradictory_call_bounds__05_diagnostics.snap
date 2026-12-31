@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[contradictory_call_bounds.baml:28:18]
- 28 │     let n: int = id("s");
+ 28 │     own n: int = id("s");
     ·                  ───┬───
     ·                     ╰── expected `int`, found `"s"`
     ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[contradictory_call_bounds.baml:36:31]
- 36 │     let n: map<string, int> = m;
+ 36 │     own n: map<string, int> = m;
     ·                               ┬
     ·                               ╰── expected `int`, found `"s"`
     ╰────
@@ -24,7 +24,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[contradictory_call_bounds.baml:41:21]
- 41 │     let xs = [1, id("s")];
+ 41 │     own xs = [1, id("s")];
     ·                     ─┬─
     ·                      ╰── expected `int`, found `"s"`
     ╰────
@@ -33,7 +33,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[contradictory_call_bounds.baml:46:47]
- 46 │     let b = if (flag) { make(1) } else { make(id("s")) };
+ 46 │     own b = if (flag) { make(1) } else { make(id("s")) };
     ·                                               ───┬───
     ·                                                  ╰── expected `int`, found `"s"`
     ╰────

@@ -25,7 +25,7 @@ pub(super) fn negate_literal(lit: &Literal, freshness: Freshness) -> Option<Ty> 
 /// Fold a binary operator over two literal TYPES into the literal
 /// result: literal types are closed under the builtin operators.
 /// Freshness merges - one fresh operand makes a fresh result, so bindings
-/// still widen (`let x = 1n + 2n` is `bigint`; only checked positions
+/// still widen (`own x = 1n + 2n` is `bigint`; only checked positions
 /// see `3n`). `None` skips the fold: non-literal operands, mixed
 /// bases, and any result the VM could not materialize (the bigint
 /// allocation cap, division by zero, a negative shift count, non-finite

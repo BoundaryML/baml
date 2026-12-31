@@ -2,6 +2,6 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f(xs: int[]) -> int {
-    let []: int[] = xs;
+    own []: int[] = xs;
     0
 }

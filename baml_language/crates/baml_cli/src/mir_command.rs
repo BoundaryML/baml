@@ -420,7 +420,7 @@ impl Printer<'_> {
                 FuncKey::GlobalInit(global_id) => {
                     let name = match lookup.resolve_global(*global_id) {
                         Some(DeclRef::Source(binding)) => {
-                            definition_display_name(db, Definition::Let(binding))
+                            definition_display_name(db, Definition::Global(binding))
                         }
                         _ => lookup.func_display_name(func_id),
                     };
@@ -1154,11 +1154,11 @@ mod tests {
     fn a_global_is_selected_by_the_name_its_initializer_prints_under() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("probe.baml");
-        std::fs::write(&file, "const X = 1\nfunction main() -> int { X + 1 }\n").unwrap();
-        for selector in ["X", "user.X", "$init_let.user.X"] {
+        std::fs::write(&file, "global X = 1\nfunction main() -> int { X + 1 }\n").unwrap();
+        for selector in ["X", "user.X", "$init_global.user.X"] {
             let text = printed(args(&file, &[selector], false).dump(None).unwrap());
             assert!(
-                text.contains("fn $init_let.user.X()"),
+                text.contains("fn $init_global.user.X()"),
                 "{selector}:\n{text}"
             );
             assert!(!text.contains("user.main"), "{selector}:\n{text}");

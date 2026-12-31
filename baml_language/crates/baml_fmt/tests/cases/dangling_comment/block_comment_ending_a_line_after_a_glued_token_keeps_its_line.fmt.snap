@@ -32,10 +32,10 @@ function f(o: O, p: P, xs: int[], x: int) -> int {
     match (/* c */ x) {
         _ => 1,
     }
-    for (/* c */ let i in xs) {
+    for (/* c */ own i in xs) {
         i;
     }
-    let q = P {
+    own q = P {
         ... /* c */
             p,
         x: 9,

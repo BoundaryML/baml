@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `return` is not allowed in a template interpolation — the interpolation runs when the template is rendered, not as part of the enclosing function; its value is its last expression
     ╭─[return_outside_function_body.baml:20:38]
- 20 │     let s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
+ 20 │     own s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
     ·                                      ─────────
     ╰────
 
@@ -22,6 +22,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `return` is not allowed in a template interpolation — the interpolation runs when the template is rendered, not as part of the enclosing function; its value is its last expression
     ╭─[return_outside_function_body.baml:26:42]
- 26 │         let s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
+ 26 │         own s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
     ·                                          ─────────
     ╰────

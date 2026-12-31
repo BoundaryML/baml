@@ -66,7 +66,7 @@ impl ExprBody {
                 out.push(BodyNode::Expr(*then_branch));
                 out.extend(else_branch.map(BodyNode::Expr));
             }
-            Expr::IfLet {
+            Expr::IfBinding {
                 scrutinee,
                 then_branch,
                 else_branch,
@@ -158,7 +158,7 @@ impl ExprBody {
                 out.extend(else_branch.map(BodyNode::Expr));
             }
             Stmt::Return(expr) => out.extend(expr.map(BodyNode::Expr)),
-            Stmt::Let {
+            Stmt::Binding {
                 initializer,
                 else_branch,
                 ..
@@ -176,7 +176,7 @@ impl ExprBody {
                 out.push(BodyNode::Expr(*body));
                 out.extend(after.map(BodyNode::Stmt));
             }
-            Stmt::WhileLet {
+            Stmt::WhileBinding {
                 scrutinee, body, ..
             } => {
                 out.push(BodyNode::Expr(*scrutinee));

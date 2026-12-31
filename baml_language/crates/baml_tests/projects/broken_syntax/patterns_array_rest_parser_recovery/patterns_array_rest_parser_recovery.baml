@@ -5,7 +5,7 @@
 // Two rests, both carrying bindings.
 function double_rest_bindings(xs: int[]) -> int {
     match (xs) {
-        [..let a, ..let b] => a.length() + b.length(),
+        own [..a, ..b] => a.length() + b.length(),
         _ => 0
     }
 }
@@ -13,7 +13,7 @@ function double_rest_bindings(xs: int[]) -> int {
 // Spread token (`...`) is expression syntax, not a rest pattern.
 function spread_token_is_not_rest(xs: int[]) -> int {
     match (xs) {
-        [...let r] => r.length(),
+        own [...r] => r.length(),
         _ => 0
     }
 }

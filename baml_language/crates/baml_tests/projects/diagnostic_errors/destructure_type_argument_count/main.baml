@@ -19,37 +19,37 @@ interface Holds<T> {
 
 function plain_class(p: Plain | int) -> int {
     match (p) {
-        Plain<int> { x } => x,
-        let n: int => n,
+        own Plain<int> { x } => x,
+        own n: int => n,
     }
 }
 
 function generic_class(b: Box<int> | int) -> int {
     match (b) {
-        Box<int, string> { value } => value,
-        let n: int => n,
+        own Box<int, string> { value } => value,
+        own n: int => n,
     }
 }
 
 // These two used to crash the compiler.
 function plain_interface(n: Named | int) -> string {
     match (n) {
-        Named<int> { name } => name,
-        let i: int => "int",
+        own Named<int> { name } => name,
+        own i: int => "int",
     }
 }
 
 function generic_interface(h: Holds<int> | int) -> int {
     match (h) {
-        Holds<int, string> { held } => held,
-        let n: int => n,
+        own Holds<int, string> { held } => held,
+        own n: int => n,
     }
 }
 
 // No error: the right count.
 function valid(b: Box<int> | Plain) -> int {
     match (b) {
-        Box<int> { value } => value,
-        Plain { x } => x,
+        own Box<int> { value } => value,
+        own Plain { x } => x,
     }
 }

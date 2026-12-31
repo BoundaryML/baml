@@ -37,36 +37,36 @@ function OptionalChaining(user: User?, nonNullUser: User, node: Node?) -> string
     // --- Assignment FROM optional chain (read) ---
 
     // Basic: a?.b
-    let a1 = user?.id;
+    own a1 = user?.id;
 
     // Stacked: a?.b?.c
-    let a2 = user?.profile?.name;
+    own a2 = user?.profile?.name;
 
     // Deep chain: a?.b?.c?.d
-    let a3 = user?.profile?.address?.street;
+    own a3 = user?.profile?.address?.street;
 
     // Long short-circuit: a?.b.c — entire tail is guarded
     // If user is null → null. If user non-null but profile null → runtime error on .name
-    let a4 = user?.profile.name;
+    own a4 = user?.profile.name;
 
     // Multiple accesses after ?.: a?.b.c.d
-    let a5 = user?.profile.address.street;
+    own a5 = user?.profile.address.street;
 
     // Stacking creates independent checkpoints: a?.b?.c.d
     // If profile null → null (second ?. guards). If address null → error (.street is not ?.)
-    let a6 = user?.profile?.address.street;
+    own a6 = user?.profile?.address.street;
 
     // Parentheses BREAK the chain: (a?.b).c — if a null, (null).c → TypeError
-    let a7 = (user?.profile).name;
+    own a7 = (user?.profile).name;
 
     // Parentheses around entire chain (no effect on semantics)
-    let a8 = (user?.profile?.name);
+    own a8 = (user?.profile?.name);
 
     // Nested chains via parenthesized eval order
-    let a9 = user?.profile?.address?.zip;
+    own a9 = user?.profile?.address?.zip;
 
     // E2: ?. on a non-nullable type (should be error)
-    let a10 = nonNullUser?.id;
+    own a10 = nonNullUser?.id;
 
     // --- Assignment TO optional chain (write) ---
 
@@ -87,7 +87,7 @@ function OptionalChaining(user: User?, nonNullUser: User, node: Node?) -> string
 
 // Return value of safe call assignment: assignment is a statement, so this is a parse error
 function OptionalChainingAssignmentValue(user: User?) -> null {
-    let a11 = (user?.profile?.name = "new_name");
+    own a11 = (user?.profile?.name = "new_name");
 }
 
 // ============================================================================
@@ -98,38 +98,38 @@ function OptionalIndex(node: Node?, items: int[]?, lookup: map<string, int>?, no
     // --- Assignment FROM optional index (read) ---
 
     // List: basic a?.[0]
-    let b1 = items?.[0];
+    own b1 = items?.[0];
 
     // List: chained through optional index
-    let b2 = node?.children?.[0];
+    own b2 = node?.children?.[0];
 
     // List: long short-circuit after ?.[idx] — .value guarded by preceding ?.
-    let b3 = node?.children?.[0].value;
+    own b3 = node?.children?.[0].value;
 
     // List: stacked — a?.b?.[i].c
-    let b4 = node?.children?.[0].next?.value;
+    own b4 = node?.children?.[0].next?.value;
 
     // Map: basic a?.["key"]
-    let b5 = lookup?.["total"];
+    own b5 = lookup?.["total"];
 
     // Map: chained
-    let b6 = node?.labels?.["main"];
+    own b6 = node?.labels?.["main"];
 
     // Map: long short-circuit after ?.["key"]
-    let b7 = node?.labels?.["main"].value;
+    own b7 = node?.labels?.["main"].value;
 
     // Parentheses break chain: (a?.[i]).prop — TypeError if a null
-    let b8 = (node?.children)?.[0];
-    let b9 = (items?.[0]).to_string();
+    own b8 = (node?.children)?.[0];
+    own b9 = (items?.[0]).to_string();
 
     // Parentheses for eval order: a?.[b?.c] — nested optional chains in index expr
-    let b10 = node?.children?.[node?.value];
+    own b10 = node?.children?.[node?.value];
 
     // Nested computed access: a?.[b?.[c]]
-    let b11 = node?.children?.[items?.[0] ?? 0];
+    own b11 = node?.children?.[items?.[0] ?? 0];
 
     // E2: ?. on non-nullable (should be error)
-    let b12 = nonNullItems?.[0];
+    own b12 = nonNullItems?.[0];
 
     // --- Assignment TO optional index (write) ---
 
@@ -154,7 +154,7 @@ function OptionalIndex(node: Node?, items: int[]?, lookup: map<string, int>?, no
 
 // Return value of safe indexed assignment: assignment is a statement, so this is a parse error
 function OptionalIndexAssignmentValue(items: int[]?) -> null {
-    let b13 = (items?.[0] = 77);
+    own b13 = (items?.[0] = 77);
 }
 
 // ============================================================================
@@ -165,22 +165,22 @@ function OptionalCall(callback: (int) -> string?, nonNullCb: (int) -> string, na
     // --- Assignment FROM optional call (read) ---
 
     // Basic optional call: f?.(args)
-    let c1 = callback?.(42);
+    own c1 = callback?.(42);
 
     // Long short-circuit after optional call: f?.(x).prop — tail guarded
-    let c2 = callback?.(42).length;
+    own c2 = callback?.(42).length;
 
     // Stacking: a?.b?.(x).d — from spec §1.3
     // If a null → null; if a.b null → null; otherwise a.b(x).d
 
     // Parentheses break chain: (f?.(x)).prop — TypeError if f null
-    let c3 = (callback?.(42)).length;
+    own c3 = (callback?.(42)).length;
 
     // E4: ?.(…) on a non-callable type (should be error)
-    let c4 = name?.(42);
+    own c4 = name?.(42);
 
     // E2: ?. on non-nullable callable (should be error)
-    let c5 = nonNullCb?.(42);
+    own c5 = nonNullCb?.(42);
 
     // --- Assignment TO expression containing optional call (write) ---
 
@@ -199,26 +199,26 @@ function NullCoalescing(user: User?, fallback: string, count: int) -> string {
     // --- Assignment FROM ?? (read) ---
 
     // Basic: a ?? b
-    let d1 = user?.profile?.name ?? "Anonymous";
+    own d1 = user?.profile?.name ?? "Anonymous";
 
     // Chaining: a ?? b ?? c
-    let d2 = user?.profile?.name ?? user?.profile?.address?.street ?? "Unknown";
+    own d2 = user?.profile?.name ?? user?.profile?.address?.street ?? "Unknown";
 
     // Type narrowing: T? ?? T → T (result is non-nullable)
-    let d3: string = user?.profile?.name ?? fallback;
+    own d3: string = user?.profile?.name ?? fallback;
 
     // Both sides nullable: T? ?? T? → T?
-    let d4: string? = user?.profile?.name ?? user?.profile?.address?.zip;
+    own d4: string? = user?.profile?.name ?? user?.profile?.address?.zip;
 
     // With optional index
-    let d5 = user?.profile?.scores?.[0] ?? 0;
+    own d5 = user?.profile?.scores?.[0] ?? 0;
 
     // With optional call
-    // let d6 = callback?.(1) ?? "no callback";
+    // own d6 = callback?.(1) ?? "no callback";
 
     // Lazy evaluation: RHS not evaluated if LHS non-null (semantic, but
     // compile-time type checking should still work)
-    let d6 = user?.profile?.name ?? fallback;
+    own d6 = user?.profile?.name ?? fallback;
 
     // --- Assignment TO with ?? on RHS ---
 
@@ -227,20 +227,20 @@ function NullCoalescing(user: User?, fallback: string, count: int) -> string {
 
     // --- Diagnostic: E1 — cannot mix ?? with || without parens ---
     // (uncomment to trigger E1 error)
-    // let d7_err = user?.profile?.name ?? fallback || "other";
-    // let d8_err = user?.profile?.name ?? true && false;
+    // own d7_err = user?.profile?.name ?? fallback || "other";
+    // own d8_err = user?.profile?.name ?? true && false;
 
     // OK: explicit parens resolve ambiguity
-    let d7 = (user?.profile?.name ?? fallback);
+    own d7 = (user?.profile?.name ?? fallback);
 
     // --- Diagnostic: E3 — ?? on non-nullable type ---
-    let d8 = count ?? 0;
+    own d8 = count ?? 0;
 
     // --- Diagnostic: W2 — ?? null is redundant ---
-    let d9 = user?.profile?.name ?? null;
+    own d9 = user?.profile?.name ?? null;
 
     // --- Diagnostic: W1 — || where ?? was likely intended ---
-    let d10 = user?.profile?.name || "Anonymous";
+    own d10 = user?.profile?.name || "Anonymous";
 
     return d1;
 }
@@ -251,13 +251,13 @@ function NullCoalescing(user: User?, fallback: string, count: int) -> string {
 
 function Combined(user: User?, node: Node?, items: int[]?) -> string {
     // Optional chain + null coalescing + index
-    let e1 = user?.profile?.address?.street ?? "unknown";
+    own e1 = user?.profile?.address?.street ?? "unknown";
 
     // Nested optional index with optional chain providing the index
-    let e2 = node?.children?.[node?.value ?? 0];
+    own e2 = node?.children?.[node?.value ?? 0];
 
     // Multiple ?? in sequence with diverse sources
-    let e3 = user?.profile?.name
+    own e3 = user?.profile?.name
         ?? node?.labels?.["name"]?.value.to_string()
         ?? "fallback";
 
@@ -268,10 +268,10 @@ function Combined(user: User?, node: Node?, items: int[]?) -> string {
     node?.value += items?.[0] ?? 1;
 
     // Deeply nested parenthesized eval order
-    let e5 = node?.children?.[(user?.profile?.scores?.[0] ?? 0)].value;
+    own e5 = node?.children?.[(user?.profile?.scores?.[0] ?? 0)].value;
 
     // Chain through map then list
-    let e6 = node?.labels?.["first"]?.children?.[0].value;
+    own e6 = node?.labels?.["first"]?.children?.[0].value;
 
     // Assign through map index on LHS with chained RHS
     node?.labels?.["counter"].value = (items?.[0] ?? 0) + 1;
@@ -287,12 +287,12 @@ function Combined(user: User?, node: Node?, items: int[]?) -> string {
 
     // Spec §4.1: ?. must not be followed by a decimal digit
     // (uncomment to trigger lexer error)
-    // let e_lex = user?.3;
+    // own e_lex = user?.3;
 
     return e3;
 }
 
 // Return value of safe call assignment: assignment is a statement, so this is a parse error
 function CombinedAssignmentValue(node: Node?) -> null {
-    let e4 = (node?.next?.value = 42);
+    own e4 = (node?.next?.value = 42);
 }

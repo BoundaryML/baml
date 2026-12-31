@@ -23,7 +23,7 @@ function report_wait_for(log: ReportLog, count: int) -> void {
 /// The function names on the stack of the task that settles `task`.
 function report_stack_names<T, E>(task: baml.future.Future<T, E>) -> string[] {
     match (task.stack_trace()) {
-        let trace: baml.errors.StackTrace => {
+        own trace: baml.errors.StackTrace => {
             trace.frames.map((frame) -> string {
                 frame.function_name
             })
@@ -35,8 +35,8 @@ function report_stack_names<T, E>(task: baml.future.Future<T, E>) -> string[] {
 /// The report for `future_id` once it names `count` deadlocks, asking again
 /// for up to a second: a task may not have reached its wait yet.
 function report_with_deadlocks(future_id: int, count: int) -> string {
-    let report = baml.future._task_report(future_id);
-    let tries = 0;
+    own report = baml.future._task_report(future_id);
+    own tries = 0;
     while (report.split("deadlock: task ").length() - 1 < count && tries < 200) {
         report_sleep(5);
         report = baml.future._task_report(future_id);
@@ -59,21 +59,21 @@ function report_cross(first: ReportLog, second: ReportLog, started: ReportLog) -
 
 /// The report for one of two tasks that each hold the key the other wants.
 function report_key_deadlock() -> string {
-    let a = ReportLog { entries: [] };
-    let b = ReportLog { entries: [] };
-    let started = ReportLog { entries: [] };
-    let x = spawn { report_cross(a, b, started) };
-    let y = spawn { report_cross(b, a, started) };
+    own a = ReportLog { entries: [] };
+    own b = ReportLog { entries: [] };
+    own started = ReportLog { entries: [] };
+    own x = spawn { report_cross(a, b, started) };
+    own y = spawn { report_cross(b, a, started) };
     report_wait_for(started, 2);
-    let report = report_with_deadlocks(x._id(), 1);
-    let _ = x.cancel();
-    let _ = y.cancel();
-    let _ = await baml.future.all_settled([x, y]);
+    own report = report_with_deadlocks(x._id(), 1);
+    own _ = x.cancel();
+    own _ = y.cancel();
+    own _ = await baml.future.all_settled([x, y]);
     report
 }
 
 test "the report names a deadlock through two keys" {
-    let report = report_key_deadlock();
+    own report = report_key_deadlock();
     assert.equal(report.includes("2 tasks still running:"), true);
     assert.equal(report.includes("in user.task_report.report_cross"), true);
     assert.equal(report.includes("deadlock: task "), true);
@@ -98,27 +98,27 @@ function report_cross_all(
 /// The report for two deadlocks that share tasks: `p` waits for keys held by
 /// `q` and `r`, which each wait for the key `s` holds, which waits for `p`.
 function report_overlapping_deadlocks() -> string {
-    let kp = ReportLog { entries: [] };
-    let kq = ReportLog { entries: [] };
-    let kr = ReportLog { entries: [] };
-    let ks = ReportLog { entries: [] };
-    let started = ReportLog { entries: [] };
-    let p = spawn { report_cross_all(kp, [kq, kr], started, 4) };
-    let q = spawn { report_cross_all(kq, [ks], started, 4) };
-    let r = spawn { report_cross_all(kr, [ks], started, 4) };
-    let s = spawn { report_cross_all(ks, [kp], started, 4) };
+    own kp = ReportLog { entries: [] };
+    own kq = ReportLog { entries: [] };
+    own kr = ReportLog { entries: [] };
+    own ks = ReportLog { entries: [] };
+    own started = ReportLog { entries: [] };
+    own p = spawn { report_cross_all(kp, [kq, kr], started, 4) };
+    own q = spawn { report_cross_all(kq, [ks], started, 4) };
+    own r = spawn { report_cross_all(kr, [ks], started, 4) };
+    own s = spawn { report_cross_all(ks, [kp], started, 4) };
     report_wait_for(started, 4);
-    let report = report_with_deadlocks(p._id(), 2);
-    let _ = p.cancel();
-    let _ = q.cancel();
-    let _ = r.cancel();
-    let _ = s.cancel();
-    let _ = await baml.future.all_settled([p, q, r, s]);
+    own report = report_with_deadlocks(p._id(), 2);
+    own _ = p.cancel();
+    own _ = q.cancel();
+    own _ = r.cancel();
+    own _ = s.cancel();
+    own _ = await baml.future.all_settled([p, q, r, s]);
     report
 }
 
 test "the report names both deadlocks when two share tasks" {
-    let report = report_overlapping_deadlocks();
+    own report = report_overlapping_deadlocks();
     assert.equal(report.split("deadlock: task ").length() - 1, 2)
 }
 
@@ -130,24 +130,24 @@ function report_take(key: ReportLog) -> void {
 /// The report for a task that awaits a child needing the key it holds: a
 /// spawned child is a different task, so it does not re-enter.
 function report_await_deadlock() -> string {
-    let key = ReportLog { entries: [] };
-    let started = ReportLog { entries: [] };
-    let parent = spawn {
+    own key = ReportLog { entries: [] };
+    own started = ReportLog { entries: [] };
+    own parent = spawn {
         baml.sync.atomic(key, () -> void {
-            let child = spawn { report_take(key) };
+            own child = spawn { report_take(key) };
             started.entries.push("spawned");
             await child;
         })
     };
     report_wait_for(started, 1);
-    let report = report_with_deadlocks(parent._id(), 1);
-    let _ = parent.cancel();
-    let _ = await baml.future.all_settled([parent]);
+    own report = report_with_deadlocks(parent._id(), 1);
+    own _ = parent.cancel();
+    own _ = await baml.future.all_settled([parent]);
     report
 }
 
 test "the report names a deadlock through a key and an await" {
-    let report = report_await_deadlock();
+    own report = report_await_deadlock();
     assert.equal(report.includes("awaits task "), true);
     assert.equal(report.includes("waits for a key held by task "), true);
     assert.equal(report.includes("deadlock: task "), true)
@@ -156,24 +156,24 @@ test "the report names a deadlock through a key and an await" {
 /// The same deadlock, awaited through `all_settled`: its collector waits for
 /// the one child it has left, and the report follows that wait too.
 function report_all_settled_deadlock() -> string {
-    let key = ReportLog { entries: [] };
-    let started = ReportLog { entries: [] };
-    let parent = spawn {
+    own key = ReportLog { entries: [] };
+    own started = ReportLog { entries: [] };
+    own parent = spawn {
         baml.sync.atomic(key, () -> void {
-            let child = spawn { report_take(key) };
+            own child = spawn { report_take(key) };
             started.entries.push("spawned");
-            let _ = await baml.future.all_settled([child]);
+            own _ = await baml.future.all_settled([child]);
         })
     };
     report_wait_for(started, 1);
-    let report = report_with_deadlocks(parent._id(), 1);
-    let _ = parent.cancel();
-    let _ = await baml.future.all_settled([parent]);
+    own report = report_with_deadlocks(parent._id(), 1);
+    own _ = parent.cancel();
+    own _ = await baml.future.all_settled([parent]);
     report
 }
 
 test "the report names a deadlock through all_settled" {
-    let report = report_all_settled_deadlock();
+    own report = report_all_settled_deadlock();
     assert.equal(report.includes("waits for a key held by task "), true);
     assert.equal(report.includes("deadlock: task "), true)
 }

@@ -1,16 +1,16 @@
 function is_type_runtime_value() -> bool {
-    let value: reflect.Type | int = int.type();
+    own value: reflect.Type | int = int.type();
     value is reflect.Type
 }
 
 function is_type_rejects_non_type() -> bool {
-    let value: reflect.Type | int = 7;
+    own value: reflect.Type | int = 7;
     value is reflect.Type
 }
 
-function if_let_binds_type_runtime_value() -> string {
-    let value: reflect.Type | int = string.type();
-    if let runtime_type: reflect.Type = value {
+function if_own_binds_type_runtime_value() -> string {
+    own value: reflect.Type | int = string.type();
+    if own runtime_type: reflect.Type = value {
         runtime_type.to_string()
     } else {
         "not type"
@@ -18,10 +18,10 @@ function if_let_binds_type_runtime_value() -> string {
 }
 
 function is_distinguishes_media_runtime_values() -> bool {
-    let image_value: image | audio | video | pdf = image.from_base64("aGk=", "image/png");
-    let audio_value: image | audio | video | pdf = audio.from_base64("aGk=", "audio/mpeg");
-    let video_value: image | audio | video | pdf = video.from_base64("aGk=", "video/mp4");
-    let pdf_value: image | audio | video | pdf = pdf.from_base64("aGk=", "application/pdf");
+    own image_value: image | audio | video | pdf = image.from_base64("aGk=", "image/png");
+    own audio_value: image | audio | video | pdf = audio.from_base64("aGk=", "audio/mpeg");
+    own video_value: image | audio | video | pdf = video.from_base64("aGk=", "video/mp4");
+    own pdf_value: image | audio | video | pdf = pdf.from_base64("aGk=", "application/pdf");
     (image_value is image)
         && !(image_value is audio)
         && (audio_value is audio)
@@ -34,7 +34,7 @@ function is_distinguishes_media_runtime_values() -> bool {
 
 function classify_type_runtime_value(value: reflect.Type | int) -> string {
     match (value) {
-        let runtime_type: reflect.Type => runtime_type.to_string(),
+        own runtime_type: reflect.Type => runtime_type.to_string(),
         int => "int",
     }
 }
@@ -68,8 +68,8 @@ test "is rejects non-type runtime values" {
     assert.is_true(!is_type_rejects_non_type())
 }
 
-test "if let binds type runtime values" {
-    assert.equal(if_let_binds_type_runtime_value(), "string")
+test "if own binds type runtime values" {
+    assert.equal(if_own_binds_type_runtime_value(), "string")
 }
 
 test "is distinguishes media runtime values" {

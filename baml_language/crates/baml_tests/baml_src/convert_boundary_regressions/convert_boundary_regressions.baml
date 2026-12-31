@@ -38,7 +38,7 @@ class GenericBox<T> {
     value: T,
 }
 
-const Dummy = openai.ChatClient.new(model = "gpt-4")
+global Dummy = openai.ChatClient.new(model = "gpt-4")
 
 function GenericExtract_spec<T>(text: string) -> ai.FunctionSpec<GenericBox<T>> {
     ai.FunctionSpec<GenericBox<T>> {

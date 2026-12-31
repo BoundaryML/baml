@@ -18,13 +18,13 @@ class RbHolder {
     }
 }
 function rb_static(p: RbPlain) -> int throws never {
-    let r = RbBox.make(p)
+    own r = RbBox.make(p)
          // ^^^^^^^^^^^^^ implements: user.RbPlain does not implement user.RbShow
     r
 }
 function rb_method_value(h: RbHolder, p: RbPlain) -> int throws never {
-    let g = h.pick
+    own g = h.pick
     //      ^^^^^^ implements: user.RbPlain does not implement user.RbShow
-    let r = g(p)
+    own r = g(p)
     r
 }

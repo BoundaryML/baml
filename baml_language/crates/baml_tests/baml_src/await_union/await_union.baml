@@ -17,16 +17,16 @@ function as_int() -> int { 41 }
 function as_string() -> string { "x" }
 
 function pick_value(use_int: bool) -> int | string {
-    let f = if (use_int) { spawn { as_int() } } else { spawn { as_string() } };
+    own f = if (use_int) { spawn { as_int() } } else { spawn { as_string() } };
     await f
 }
 
 // The BEP's motivating shape: an if/else picking between differently-typed
 // futures. The await's value type is the union of the members' value types.
 function await_union_of_futures_value_side() -> int {
-    let v = pick_value(true);
+    own v = pick_value(true);
     match (v) {
-        let n: int => n + 1,
+        own n: int => n + 1,
         _ => -1
     }
 }
@@ -44,10 +44,10 @@ function bad_b() -> int throws int { throw 7 }
 // `throws never` contract on the awaiting fn is violated by EITHER error type —
 // and an undeclared fn forwards the union.
 function pick_error(use_a: bool) -> int {
-    let f = if (use_a) { spawn { bad_a() } } else { spawn { bad_b() } };
+    own f = if (use_a) { spawn { bad_a() } } else { spawn { bad_b() } };
     (await f) catch (e) {
-        let s: string => 1,
-        let n: int => n
+        own s: string => 1,
+        own n: int => n
     }
 }
 

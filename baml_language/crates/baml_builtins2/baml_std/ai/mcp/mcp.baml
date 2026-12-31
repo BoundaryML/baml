@@ -1,11 +1,11 @@
 /// One JSON-RPC message as one line. Pure; tested with literal values.
 function rpc_line(id: int?, method: string, params: map<string, unknown>?) -> string {
-    let m: map<string, unknown> = { "jsonrpc": "2.0", "method": method };
-    if let i: int = id {
-        let _ = m.set("id", i);
+    own m: map<string, unknown> = { "jsonrpc": "2.0", "method": method };
+    if own i: int = id {
+        own _ = m.set("id", i);
     }
-    if let p: map<string, unknown> = params {
-        let _ = m.set("params", p);
+    if own p: map<string, unknown> = params {
+        own _ = m.set("params", p);
     }
     baml.json.stringify(m)
 }
@@ -26,7 +26,7 @@ class Connection {
         args: string[],
         timeout_ms: int = 30000,
     ) -> Connection {
-        let p = baml.sys.subprocess(
+        own p = baml.sys.subprocess(
             command,
             args = args,
             stdin = "pipe",
@@ -43,7 +43,7 @@ class Connection {
                 };
             },
         };
-        let conn = Connection {
+        own conn = Connection {
             server_name: name,
             p: p,
             out: (p.stdout ?? baml.sys.panic("stdout is not piped")).lines(),
@@ -51,18 +51,18 @@ class Connection {
             next_id: 1,
             _closed: false,
         };
-        let connected = false;
+        own connected = false;
         defer {
             if (!connected) {
                 conn.close();
             }
         }
-        let init: map<string, unknown> = {
+        own init: map<string, unknown> = {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
             "clientInfo": { "name": "baml-mcp", "version": "0.1" },
         };
-        let _ = conn._request("initialize", init);
+        own _ = conn._request("initialize", init);
         conn._send(rpc_line(null, "notifications/initialized", null));
         connected = true;
         conn
@@ -72,8 +72,8 @@ class Connection {
         // Template literals trim trailing whitespace, so `${line}\n` would
         // lose the newline the protocol frames on; the newline is a quoted
         // string, appended before the single write.
-        let framed = [line, "\n"].join("");
-        let _ = (self.p.stdin ?? baml.sys.panic("stdin is not piped")).write(framed) catch_all (e) {
+        own framed = [line, "\n"].join("");
+        own _ = (self.p.stdin ?? baml.sys.panic("stdin is not piped")).write(framed) catch_all (e) {
             _ => {
                 throw root.errors.NetworkFailure {
                     status_code: null,
@@ -86,14 +86,14 @@ class Connection {
     }
 
     function _request(self, method: string, params: map<string, unknown>) -> json {
-        let id = self.next_id;
+        own id = self.next_id;
         self.next_id += 1;
         self._send(rpc_line(id, method, params));
         baml.future.with_timeout(
             baml.time.Duration.from_milliseconds(self.timeout_ms),
             () -> {
                 while (true) {
-                    let next = self.out.next() catch_all (e) {
+                    own next = self.out.next() catch_all (e) {
                         _ => {
                             throw root.errors.NetworkFailure {
                                 status_code: null,
@@ -104,15 +104,15 @@ class Connection {
                         },
                     };
                     match (next) {
-                        let line: string => {
-                            let trimmed = line.trim();
+                        own line: string => {
+                            own trimmed = line.trim();
                             if (trimmed.length() > 0) {
                                 // stdout is protocol-only per the spec; tolerate stray lines
-                                let msg = baml.json.parse(trimmed) catch_all (e) {
+                                own msg = baml.json.parse(trimmed) catch_all (e) {
                                     _ => null,
                                 };
                                 if (baml.json.path_or<int>(msg, ".id", -1) == id) {
-                                    let err = baml.json.path_or<json>(msg, ".error", null);
+                                    own err = baml.json.path_or<json>(msg, ".error", null);
                                     if (err != null) {
                                         throw root.errors.InvalidRequest {
                                             provider: `mcp/${self.server_name}`,
@@ -154,15 +154,15 @@ class Connection {
     /// already JSON Schema, so it carries into Tool.input_schema unchanged;
     /// the handler proxies tools/call over this connection.
     function tools(self) -> root.tools.Tool[] {
-        let result = self._request("tools/list", {});
-        let out: root.tools.Tool[] = [];
-        for (let t in baml.json.path_or<json[]>(result, ".tools", [])) {
-            let tool_name = baml.json.path_or<string>(t, ".name", "");
-            let schema = baml.json.to<map<string, unknown>>(
+        own result = self._request("tools/list", {});
+        own out: root.tools.Tool[] = [];
+        for (own t in baml.json.path_or<json[]>(result, ".tools", [])) {
+            own tool_name = baml.json.path_or<string>(t, ".name", "");
+            own schema = baml.json.to<map<string, unknown>>(
                 baml.json.path_or<json>(t, ".inputSchema", {}),
             ) catch_all (e) {
                 _ => {
-                    let empty: map<string, unknown> = {};
+                    own empty: map<string, unknown> = {};
                     empty
                 },
             };
@@ -179,15 +179,15 @@ class Connection {
     /// One tools/call. Text content items join as the tool's result; an
     /// isError result throws, which the runner journals as ToolFailed.
     function call_tool(self, name: string, args: map<string, unknown>) -> string {
-        let params: map<string, unknown> = { "name": name, "arguments": args };
-        let result = self._request("tools/call", params);
-        let texts: string[] = [];
-        for (let item in baml.json.path_or<json[]>(result, ".content", [])) {
+        own params: map<string, unknown> = { "name": name, "arguments": args };
+        own result = self._request("tools/call", params);
+        own texts: string[] = [];
+        for (own item in baml.json.path_or<json[]>(result, ".content", [])) {
             if (baml.json.path_or<string>(item, ".type", "") == "text") {
                 texts.push(baml.json.path_or<string>(item, ".text", ""));
             }
         }
-        let joined = texts.join("\n");
+        own joined = texts.join("\n");
         if (baml.json.path_or<bool>(result, ".isError", false)) {
             throw baml.errors.InvalidArgument {
                 message: `mcp tool ${name} failed: ${joined}`,
@@ -206,12 +206,12 @@ class Connection {
             self.p.close();
         }
         defer {
-            if let stdout: baml.sys.ReadPipe = self.p.stdout {
+            if own stdout: baml.sys.ReadPipe = self.p.stdout {
                 stdout.close();
             }
         }
         defer {
-            if let stdin: baml.sys.WritePipe = self.p.stdin {
+            if own stdin: baml.sys.WritePipe = self.p.stdin {
                 stdin.close();
             }
         }

@@ -8,9 +8,9 @@ function ErrorDiagnostics(files: map<string, string>) -> reflect.Diagnostic[] th
 }
 
 function AssertHasAnyMessage(files: map<string, string>, needles: string[]) -> void throws never {
-    let diagnostics = ErrorDiagnostics(files);
-    for (let needle in needles) {
-        for (let diagnostic in diagnostics) {
+    own diagnostics = ErrorDiagnostics(files);
+    for (own needle in needles) {
+        for (own diagnostic in diagnostics) {
             if (diagnostic.message.includes(needle)) {
                 return;
             }
@@ -71,7 +71,7 @@ test "concrete_class_must_match_interface_associated_type_binding" {
                 }
 
                 function bad() -> string? {
-                    let it: Iterator<Item = string> = IntIterator {}
+                    own it: Iterator<Item = string> = IntIterator {}
                     return it.next()
                 }
             `,
@@ -443,7 +443,7 @@ test "unbound_associated_interface_scrutinee_requires_binding" {
 
                 function label(it: Iterator) -> string {
                     return match (it) {
-                        let ints: Iterator<Item = int> => "int",
+                        own ints: Iterator<Item = int> => "int",
                     }
                 }
             `,
@@ -1165,7 +1165,7 @@ test "bare_default_associated_interface_enforces_default_on_assignment" {
                 }
 
                 function bad() -> string {
-                    let decoder: Decoder = StatusDecoder {}
+                    own decoder: Decoder = StatusDecoder {}
                     return decoder.decode("")
                 }
             `,
@@ -1347,7 +1347,7 @@ test "associated_interface_optional_match_requires_null_arm" {
 
                 function label(it: Iterator<Item = int>?) -> string {
                     return match (it) {
-                        let ints: Iterator<Item = int> => "int",
+                        own ints: Iterator<Item = int> => "int",
                     }
                 }
             `,
@@ -1368,8 +1368,8 @@ test "narrower_associated_interface_pattern_is_rejected" {
 
                 function label(it: Iterator<Item = int | string>) -> string {
                     return match (it) {
-                        let ints: Iterator<Item = int> => "int",
-                        let strings: Iterator<Item = string> => "string",
+                        own ints: Iterator<Item = int> => "int",
+                        own strings: Iterator<Item = string> => "string",
                     }
                 }
             `,
@@ -1424,8 +1424,8 @@ test "partially_open_associated_binding_overlapping_impls_rejected_across_namesp
             `,
             "app/main.baml": `
                 function main() -> string {
-                    let p: root.models.Pair<int, string> = root.models.Pair { left: 1, right: "two" }
-                    let routed: root.contracts.Routed<Item = string> = p
+                    own p: root.models.Pair<int, string> = root.models.Pair { left: 1, right: "two" }
+                    own routed: root.contracts.Routed<Item = string> = p
                     return routed.chosen()
                 }
             `,
@@ -1478,8 +1478,8 @@ test "partially_open_associated_binding_overlapping_impls_rejected_structurally"
                 }
 
                 function main() -> string {
-                    let p: Pair<int, string> = Pair { left: 1, right: "two" }
-                    let routed: Routed<Item = string> = p
+                    own p: Pair<int, string> = Pair { left: 1, right: "two" }
+                    own routed: Routed<Item = string> = p
                     return routed.chosen()
                 }
             `,
@@ -1508,9 +1508,9 @@ test "interface_default_method_self_referencing_bound_is_rejected" {
 // BEGIN CUSTOM DIAGNOSTIC PORTS
 
 test "generic_constructor_result_checked_against_interface_associated_binding" {
-    let found = false;
+    own found = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        own diagnostic in ErrorDiagnostics(
             {
                 "generic_constructor_result_checked_against_interface_associated_binding.baml": `
                     interface Value {
@@ -1536,8 +1536,8 @@ test "generic_constructor_result_checked_against_interface_associated_binding" {
                     }
 
                     function bad() -> string {
-                        let n: int = 1
-                        let value: Value<Item = string> = Box.new(n)
+                        own n: int = 1
+                        own value: Value<Item = string> = Box.new(n)
                         return value.get()
                     }
                 `,
@@ -1555,9 +1555,9 @@ test "generic_constructor_result_checked_against_interface_associated_binding" {
 }
 
 test "own_generic_bound_after_associated_type_still_rejects_at_call" {
-    let found = false;
+    own found = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        own diagnostic in ErrorDiagnostics(
             {
                 "own_generic_bound_after_associated_type_still_rejects_at_call.baml": `
                     interface Tagged {

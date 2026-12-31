@@ -35,23 +35,23 @@ function file_close(f: baml.fs.File) -> null {
 
 // "status x-test body", read inside BAML (a Response crosses as a handle).
 function http_get(url: string) -> string {
-    let r = baml.http.fetch(url);
-    let tag = r.headers["x-test"] ?? "-";
+    own r = baml.http.fetch(url);
+    own tag = r.headers["x-test"] ?? "-";
     r.status_code.to_string() + " " + tag + " " + r.text()
 }
 
 function http_get_timeout(url: string, ms: int) -> string {
-    let r = baml.http.fetch(url, timeout = baml.time.Duration.from_milliseconds(ms));
+    own r = baml.http.fetch(url, timeout = baml.time.Duration.from_milliseconds(ms));
     r.status_code.to_string() + " " + r.text()
 }
 
 // A POST with a header and a body, echoed back by the test's server.
 function http_post(url: string, body: string) -> string {
-    let req = baml.http.Request.from_url(url)
+    own req = baml.http.Request.from_url(url)
         .set_method("POST")
         .set_headers({ "x-sent": "yes" })
         .set_body(body);
-    let r = baml.http.send(req);
+    own r = baml.http.send(req);
     r.status_code.to_string() + " " + r.text()
 }
 
@@ -72,15 +72,15 @@ function response_text(r: baml.http.Response) -> string {
 
 // Connects, writes `msg`, reads back as many bytes.
 function tcp_echo(addr: string, msg: string) -> string {
-    let s = baml.net.TcpStream.connect(addr);
-    let _ = s.write(msg);
-    let want = msg.to_utf8().length();
-    let got = "";
+    own s = baml.net.TcpStream.connect(addr);
+    own _ = s.write(msg);
+    own want = msg.to_utf8().length();
+    own got = "";
     while (got.to_utf8().length() < want) {
-        let chunk = s.read(want);
+        own chunk = s.read(want);
         match (chunk) {
             null => { break; },
-            let b: uint8array => { got = got + string.from_utf8(b); },
+            own b: uint8array => { got = got + string.from_utf8(b); },
         }
     }
     s.close();
@@ -99,7 +99,7 @@ function tcp_send(s: baml.net.TcpStream, msg: string) -> int {
 function tcp_recv(s: baml.net.TcpStream, limit: int) -> string {
     match (s.read(limit)) {
         null => "<eof>",
-        let b: uint8array => string.from_utf8(b),
+        own b: uint8array => string.from_utf8(b),
     }
 }
 
@@ -110,10 +110,10 @@ function tcp_close(s: baml.net.TcpStream) -> null {
 // Blocks in a read the test's server never answers (for cancel and
 // deadlines).
 function tcp_read_blocking(addr: string) -> string {
-    let s = baml.net.TcpStream.connect(addr);
+    own s = baml.net.TcpStream.connect(addr);
     match (s.read(16)) {
         null => "<eof>",
-        let b: uint8array => string.from_utf8(b),
+        own b: uint8array => string.from_utf8(b),
     }
 }
 
@@ -124,12 +124,12 @@ function tcp_listen(addr: string) -> baml.net.TcpListener {
 }
 
 function tcp_accept_once(l: baml.net.TcpListener) -> string {
-    let conn = l.accept();
-    let got = match (conn.read(64)) {
+    own conn = l.accept();
+    own got = match (conn.read(64)) {
         null => "",
-        let b: uint8array => string.from_utf8(b),
+        own b: uint8array => string.from_utf8(b),
     };
-    let _ = conn.write("got " + got);
+    own _ = conn.write("got " + got);
     conn.close();
     got
 }
@@ -142,15 +142,15 @@ function tcp_listener_close(l: baml.net.TcpListener) -> null {
 
 // A text frame and a binary frame echoed by the test's server, then a close.
 function ws_echo(url: string, msg: string) -> string {
-    let socket = baml.ws.connect(url, { });
+    own socket = baml.ws.connect(url, { });
     socket.send(msg);
-    let text = match (socket.next()) {
-        let s: string => "text " + s,
+    own text = match (socket.next()) {
+        own s: string => "text " + s,
         _ => "not text",
     };
     socket.send(msg.to_utf8());
-    let binary = match (socket.next()) {
-        let b: uint8array => "binary " + b.to_hex(),
+    own binary = match (socket.next()) {
+        own b: uint8array => "binary " + b.to_hex(),
         _ => "not binary",
     };
     socket.close(1000, "done");

@@ -18,7 +18,7 @@ class A {
 // anything: the arm's `x` is `A[] | T`, not `T`.
 function class_head_keeps_the_class_list<T>(x: A[] | T, d: T) -> T {
     match (x) {
-        [A { value }] => x,
+        own [A { value }] => x,
         _ => d,
     }
 }
@@ -26,7 +26,7 @@ function class_head_keeps_the_class_list<T>(x: A[] | T, d: T) -> T {
 // An interface head fits a list of a class that implements it.
 function interface_head_keeps_the_implementor_list<T>(x: A[] | T, d: T) -> T {
     match (x) {
-        [Src<int> { value }] => x,
+        own [Src<int> { value }] => x,
         _ => d,
     }
 }
@@ -34,7 +34,7 @@ function interface_head_keeps_the_implementor_list<T>(x: A[] | T, d: T) -> T {
 // A union element may be the class.
 function class_head_keeps_the_union_list<T>(x: (A | string)[] | T, d: T) -> T {
     match (x) {
-        [A { value }] => x,
+        own [A { value }] => x,
         _ => d,
     }
 }
@@ -43,7 +43,7 @@ function class_head_keeps_the_union_list<T>(x: (A | string)[] | T, d: T) -> T {
 // union, which has no `sum`.
 function claim_keeps_the_existential(x: (A | string)[] | baml.Summable<Sum = int>, d: baml.Summable<Sum = int>) -> int {
     match (x) {
-        [A { value }] => x.sum(),
+        own [A { value }] => x.sum(),
         _ => d.sum(),
     }
 }

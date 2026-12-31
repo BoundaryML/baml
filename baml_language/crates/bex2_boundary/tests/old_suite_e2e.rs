@@ -866,8 +866,8 @@ function pick(flag: bool) -> int | string throws never {
 }
 function echo_unknown(x: unknown) -> unknown throws never { x }
 function make_unknown() -> unknown throws never {
-    let m: map<string, unknown> = { "n": 1, "s": "two", "c": Color.Blue };
-    let xs: unknown[] = [1, 2.5, true, null, "x", m, Address { street: "Main", zip: 7 }];
+    own m: map<string, unknown> = { "n": 1, "s": "two", "c": Color.Blue };
+    own xs: unknown[] = [1, 2.5, true, null, "x", m, Address { street: "Main", zip: 7 }];
     xs
 }
 function with_default(a: int, b: int = 10) -> int throws never { a + b }
@@ -888,7 +888,7 @@ function nap(ms: int) -> int {
     ms
 }
 function nap_catch(ms: int) -> string {
-    let r = {
+    own r = {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
         "slept"
     } catch_all_panics (e) {
@@ -897,23 +897,23 @@ function nap_catch(ms: int) -> string {
     r
 }
 function deep(n: int) -> unknown {
-    let v: unknown = 0;
-    let i = 0;
+    own v: unknown = 0;
+    own i = 0;
     while (i < n) {
-        let next: unknown[] = [v];
+        own next: unknown[] = [v];
         v = next;
         i += 1;
     }
     v
 }
 function cyclic() -> unknown {
-    let xs: unknown[] = [];
+    own xs: unknown[] = [];
     xs.push(xs);
     xs
 }
 function chain(n: int) -> Node {
-    let head = Node { label: "0", next: null };
-    let i = 1;
+    own head = Node { label: "0", next: null };
+    own i = 1;
     while (i < n) {
         head = Node { label: `${i}`, next: head };
         i += 1;
@@ -921,8 +921,8 @@ function chain(n: int) -> Node {
     head
 }
 function spin(n: int) -> int throws never {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += i % 7;
         i += 1;
@@ -932,7 +932,7 @@ function spin(n: int) -> int throws never {
 // Computes until `t` is cancelled. It never waits, so a sync call of it holds
 // its guest until then.
 function spin_until(t: baml.spawn.CancelToken) -> int throws never {
-    let i = 0;
+    own i = 0;
     while (!t.is_cancelled()) {
         i += 1;
     }
@@ -990,8 +990,8 @@ class Hlt {
 function u_lt_field(h: Hlt) -> Hlt throws never { h }
 function u_lt_elems(xs: (int[] | (int, int))[]) -> (int[] | (int, int))[] throws never { xs }
 function call_many(f: (int) -> int, n: int) -> int {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += f(i);
         i += 1;
@@ -999,12 +999,12 @@ function call_many(f: (int) -> int, n: int) -> int {
     s
 }
 function call_in_task(f: (int) -> int, x: int) -> int {
-    let fut = spawn { f(x) };
+    own fut = spawn { f(x) };
     await fut
 }
 function call_catch(f: (int) -> int) -> string {
-    let r = {
-        let _ = f(1);
+    own r = {
+        own _ = f(1);
         "no"
     } catch (e) {
         _ => "caught",
@@ -1019,8 +1019,8 @@ function make_token() -> baml.spawn.CancelToken throws never {
 function cancel_token(t: baml.spawn.CancelToken) -> int throws never { t.cancel() }
 function token_cancelled(t: baml.spawn.CancelToken) -> bool throws never { t.is_cancelled() }
 function many_tokens(n: int) -> baml.spawn.CancelToken[] throws never {
-    let out: baml.spawn.CancelToken[] = [];
-    let i = 0;
+    own out: baml.spawn.CancelToken[] = [];
+    own i = 0;
     while (i < n) {
         out.push(baml.spawn.CancelToken.new());
         i += 1;
@@ -1050,9 +1050,9 @@ function catch_code(f: (int) -> int throws Boom) -> int {
 function apply_never(f: (int) -> int throws never, x: int) -> int { f(x) }
 function apply_big(f: (int) -> 5n throws never) -> bigint { f(1) }
 function host_loop(f: (int) -> int throws never) -> int {
-    let i = 0;
+    own i = 0;
     while (i < 20) {
-        let _r = {
+        own _r = {
             f(i)
         } catch_all_panics (e) {
             _ => 0,
@@ -1062,13 +1062,13 @@ function host_loop(f: (int) -> int throws never) -> int {
     i
 }
 function two_hosts(f: (int) -> int throws never) -> int {
-    let a = spawn { f(1) };
-    let b = spawn { f(2) };
+    own a = spawn { f(1) };
+    own b = spawn { f(2) };
     (await a) + (await b)
 }
 function make_throw_enum() -> ((int) -> int throws Color) throws never {
     (x: int) -> int throws Color {
-        let c: Color = Color.Green;
+        own c: Color = Color.Green;
         throw c
     }
 }
@@ -1076,16 +1076,16 @@ function make_throw_str() -> ((int) -> int throws string) throws never {
     (x: int) -> int throws string { throw "s" }
 }
 function catch_any(f: (int) -> int) -> string {
-    let r = {
-        let _ = f(1);
+    own r = {
+        own _ = f(1);
         "none"
     } catch (e) {
         _ => {
-            let bound = e;
+            own bound = e;
             match (bound) {
-                let b: Boom => `boom ${b.code} ${b.msg}`,
-                let c: Color => "color",
-                let s: string => `str ${s}`,
+                own b: Boom => `boom ${b.code} ${b.msg}`,
+                own c: Color => "color",
+                own s: string => `str ${s}`,
                 _ => "other",
             }
         },
@@ -1093,8 +1093,8 @@ function catch_any(f: (int) -> int) -> string {
     r
 }
 function return_caught(f: (int) -> int) -> unknown {
-    let r: unknown = {
-        let _ = f(1);
+    own r: unknown = {
+        own _ = f(1);
         null
     } catch (e) {
         _ => e,
@@ -1102,7 +1102,7 @@ function return_caught(f: (int) -> int) -> unknown {
     r
 }
 function rethrow_caught(f: (int) -> int) -> int {
-    let r = {
+    own r = {
         f(1)
     } catch (e) {
         _ => throw e,
@@ -1116,17 +1116,17 @@ function make_holder(f: (int) -> int throws never) -> (int) -> int throws never 
 }
 function holder_run(h: (int) -> int throws never, x: int) -> int { h(x) }
 function call_later(f: (int) -> int throws never, ms: int) -> int {
-    let _t = spawn {
+    own _t = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
         f(1)
     };
     0
 }
 function churn(n: int) -> int throws never {
-    let i = 0;
-    let total = 0;
+    own i = 0;
+    own total = 0;
     while (i < n) {
-        let xs = [i, i + 1, i + 2];
+        own xs = [i, i + 1, i + 2];
         total += xs.length();
         i += 1;
     }
@@ -1144,37 +1144,37 @@ function big_lit() -> bigint throws never { 9223372036854775808n }
 function big_neg_lit() -> bigint throws never { -170141183460469231731687303715884105727n }
 function big_lit_text() -> string throws never { `${9223372036854775808n}` }
 function big_lists(flag: bool) -> 1n[] | 2n[] throws never {
-    let one: 1n[] = [1n];
-    let two: 2n[] = [2n];
+    own one: 1n[] = [1n];
+    own two: 2n[] = [2n];
     if (flag) { one } else { two }
 }
 function pick_big(flag: bool) -> 1n | 2n throws never {
     if (flag) { 1n } else { 2n }
 }
 function oob(i: int) -> int {
-    let a = [1, 2, 3];
+    own a = [1, 2, 3];
     a[i]
 }
 function throw_str(s: string) -> int { throw s }
 function missing_key(k: string) -> int {
-    let m: map<string, int> = { "a": 1 };
+    own m: map<string, int> = { "a": 1 };
     m[k]
 }
 function recurse_forever(n: int) -> int {
     recurse_forever(n + 1) + 1
 }
 function spawn_fail_unawaited(code: int) -> int {
-    let _f = spawn {
+    own _f = spawn {
         throw Boom { code: code, msg: "lost" }
     };
     0
 }
 function spawn_fail_awaited(code: int) -> string {
-    let f = spawn {
+    own f = spawn {
         throw Boom { code: code, msg: "seen" }
     };
-    let r = {
-        let _ = await f;
+    own r = {
+        own _ = await f;
         "no"
     } catch (e) {
         _ => "caught",
@@ -1192,18 +1192,18 @@ function start_nap(ms: int) -> baml.future.Future<int, never> {
 }
 function await_nap(f: baml.future.Future<int, never>) -> int { await f }
 function fanout(n: int) -> int {
-    let fs: baml.future.Future<int, never>[] = [];
-    let i = 0;
+    own fs: baml.future.Future<int, never>[] = [];
+    own i = 0;
     while (i < n) {
-        let k = i;
+        own k = i;
         fs.push(spawn {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             k
         });
         i += 1;
     }
-    let total = 0;
-    for (let f in fs) {
+    own total = 0;
+    for (own f in fs) {
         total += await f;
     }
     total
@@ -1236,12 +1236,12 @@ function late(ms: int) -> string {
     `late ${ms}`
 }
 function spawn_one(x: int) -> int {
-    let f = spawn { x + 1 };
+    own f = spawn { x + 1 };
     await f
 }
 function count_up(n: int) -> int throws never {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += i % 7;
         i += 1;
@@ -1283,33 +1283,33 @@ function box_color(b: Box<Color>) -> int throws never {
 }
 function tree_sum(t: IntTree) -> int throws never {
     match (t) {
-        let n: int => n,
-        let xs: IntTree[] => {
-            let s = 0;
-            for (let x in xs) { s += tree_sum(x); }
+        own n: int => n,
+        own xs: IntTree[] => {
+            own s = 0;
+            for (own x in xs) { s += tree_sum(x); }
             s
         },
     }
 }
 function pt_name(t: PT) -> string throws never {
     match (t) {
-        let xs: PT[] => {
-            let s = "";
-            for (let x in xs) { s = s + pt_name(x); }
+        own xs: PT[] => {
+            own s = "";
+            for (own x in xs) { s = s + pt_name(x); }
             s
         },
-        let p: Person => p.name,
+        own p: Person => p.name,
     }
 }
 function gfirst<T>(xs: T[]) -> T throws never { xs[0] }
 function unk_box(x: unknown) -> int throws never {
     match (x) {
-        let b: Box<int> => b.value + 1,
+        own b: Box<int> => b.value + 1,
         _ => 0,
     }
 }
 function make_box() -> unknown throws never {
-    let b: unknown = Box<int> { value: 41 };
+    own b: unknown = Box<int> { value: 41 };
     b
 }
 function echo_int(x: int) -> int throws never { x }
@@ -1336,13 +1336,13 @@ implements<T> Getter<T> for JParser<T> {
 }
 
 function parser_name(p: JParser<Person>) -> string {
-    let g: Getter<Person> = p;
+    own g: Getter<Person> = p;
     g.get().name
 }
 function iface_name(g: Getter<Person>) -> string { g.get().name }
 function unk_iface(x: unknown) -> string {
     match (x) {
-        let g: Getter<Person> => g.get().name,
+        own g: Getter<Person> => g.get().name,
         _ => "no",
     }
 }
@@ -2461,7 +2461,7 @@ fn shared_deep_global_init_fails_cleanly() {
     }
     let src = r#"
 function recurse(n: int) -> int throws never { if (n == 0) { 0 } else { recurse(n - 1) + 1 } }
-const D = recurse(1000000);
+global D = recurse(1000000);
 function get_d() -> int throws never { D }
 "#;
     let path = pack_shared("boundary_deep_init", src);
@@ -2560,11 +2560,11 @@ class Napper {
     }
 }
 function via_interface(ms: int) -> int {
-    let n = Napper { tag: 1 };
+    own n = Napper { tag: 1 };
     n.upcast<Sleeper>().rest(ms)
 }
 function via_closure(ms: int) -> int {
-    let f = (x: int) => {
+    own f = (x: int) => {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(x));
         x
     };
@@ -2602,7 +2602,7 @@ class Res {
     }
 }
 function make(n: int) -> int throws never {
-    let r = Res { id: n };
+    own r = Res { id: n };
     r.id
 }
 "#;
@@ -4508,7 +4508,7 @@ function hv_tuple(t: (baml.host.Value, int)) -> (baml.host.Value, int) throws ne
 function hv_union(u: baml.host.Value | int) -> baml.host.Value | int throws never { u }
 function hv_unknown(u: unknown) -> unknown throws never { u }
 function hv_as_unknown(v: baml.host.Value) -> unknown throws never {
-    let u: unknown = v;
+    own u: unknown = v;
     u
 }
 function hv_throw(v: baml.host.Value) -> int throws baml.host.Value { throw v }
@@ -4541,10 +4541,10 @@ function hv_reply_same_after_collect(f: (baml.host.Value) -> baml.host.Value thr
     f(v) == v
 }
 function hv_churn(v: baml.host.Value, n: int) -> baml.host.Value throws never {
-    let b = Box { v: v, n: 0 };
-    let i = 0;
+    own b = Box { v: v, n: 0 };
+    own i = 0;
     while (i < n) {
-        let junk = [Box { v: b.v, n: i }, Box { v: b.v, n: i + 1 }];
+        own junk = [Box { v: b.v, n: i }, Box { v: b.v, n: i + 1 }];
         b = junk[1];
         baml.sys.collect_garbage();
         i += 1;
@@ -4556,8 +4556,8 @@ function collect() -> int {
     0
 }
 function spin(n: int) -> int throws never {
-    let i = 0;
-    let s = 0;
+    own i = 0;
+    own s = 0;
     while (i < n) {
         s += i % 7;
         i += 1;
@@ -4565,13 +4565,13 @@ function spin(n: int) -> int throws never {
     s
 }
 function he_fields(f: () -> int throws baml.errors.HostCallable) -> string {
-    let r = {
-        let x = f();
+    own r = {
+        own x = f();
         `returned ${x}`
     } catch (e) {
         _ => {
-            let tb = match (e.traceback) {
-                let t: string => t,
+            own tb = match (e.traceback) {
+                own t: string => t,
                 _ => "none",
             };
             `${e.class_name}|${e.message}|${e.language}|${tb}`
@@ -4580,29 +4580,29 @@ function he_fields(f: () -> int throws baml.errors.HostCallable) -> string {
     r
 }
 function he_union(f: () -> int throws baml.errors.HostCallable | Boom) -> string {
-    let r = {
-        let x = f();
+    own r = {
+        own x = f();
         `returned ${x}`
     } catch (e) {
         _ => {
-            let bound = e;
+            own bound = e;
             match (bound) {
-                let h: baml.errors.HostCallable => `host ${h.class_name}`,
-                let b: Boom => `boom ${b.code}`,
+                own h: baml.errors.HostCallable => `host ${h.class_name}`,
+                own b: Boom => `boom ${b.code}`,
             }
         },
     };
     r
 }
 function he_any(f: () -> int) -> string {
-    let r = {
-        let x = f();
+    own r = {
+        own x = f();
         `returned ${x}`
     } catch (e) {
         _ => {
-            let bound = e;
+            own bound = e;
             match (bound) {
-                let h: baml.errors.HostCallable => `host ${h.class_name}`,
+                own h: baml.errors.HostCallable => `host ${h.class_name}`,
                 _ => "other",
             }
         },
@@ -4611,8 +4611,8 @@ function he_any(f: () -> int) -> string {
 }
 function he_uncaught(f: () -> int throws baml.errors.HostCallable) -> int { f() }
 function h_spawned(f: () -> int throws baml.errors.HostCallable) -> int {
-    let a = spawn { f() };
-    let b = spawn { f() };
+    own a = spawn { f() };
+    own b = spawn { f() };
     (await a) + (await b)
 }
 class Pick {
@@ -4627,15 +4627,15 @@ function ap_map(f: () -> map<string, string | int>) -> map<string, string | int>
 function ap_unknown(f: () -> unknown) -> unknown { f() }
 function ap_int(f: () -> int) -> int { f() }
 function ap_throw(f: () -> int throws string | int) -> string {
-    let r = {
-        let x = f();
+    own r = {
+        own x = f();
         `returned ${x}`
     } catch (e) {
         _ => {
-            let bound = e;
+            own bound = e;
             match (bound) {
-                let s: string => `s ${s}`,
-                let i: int => `i ${i}`,
+                own s: string => `s ${s}`,
+                own i: int => `i ${i}`,
             }
         },
     };
@@ -4644,14 +4644,14 @@ function ap_throw(f: () -> int throws string | int) -> string {
 function make_u() -> ((string | int) -> string throws never) throws never {
     (u: string | int) -> string throws never {
         match (u) {
-            let s: string => `s ${s}`,
-            let i: int => `i ${i}`,
+            own s: string => `s ${s}`,
+            own i: int => `i ${i}`,
         }
     }
 }
 function pn_all(f: () -> int) -> string {
-    let r = {
-        let x = f();
+    own r = {
+        own x = f();
         `returned ${x}`
     } catch_all_panics (e) {
         _ => "caught",
@@ -4661,7 +4661,7 @@ function pn_all(f: () -> int) -> string {
 function rt_lists(x: int[] | (int?)[]) -> int[] | (int?)[] throws never { x }
 function rt_maps(x: map<string, int> | map<string, int?>) -> map<string, int> | map<string, int?> throws never { x }
 function rt_built() -> int[] | (int?)[] throws never {
-    let xs: (int?)[] = [1, 2];
+    own xs: (int?)[] = [1, 2];
     xs
 }
 function pn_div(a: int, b: int) -> int { a / b }
@@ -4692,25 +4692,25 @@ function make_unknown_echo() -> ((unknown) -> unknown throws never) throws never
 }
 function hf_union(f: (string[] | int[]) -> int throws never, pick: bool) -> int {
     if (pick) {
-        let xs: int[] = [];
+        own xs: int[] = [];
         f(xs)
     } else {
-        let ss: string[] = [];
+        own ss: string[] = [];
         f(ss)
     }
 }
 function throw_lists(pick: bool) -> int throws string[] | int[] {
     if (pick) {
-        let xs: int[] = [];
+        own xs: int[] = [];
         throw xs
     } else {
-        let ss: string[] = ["a"];
+        own ss: string[] = ["a"];
         throw ss
     }
 }
 function opts_unknown() -> unknown throws never {
-    let o = baml.csv.ReaderOptions { trim: "fields", ragged: "pad" };
-    let r: unknown = o;
+    own o = baml.csv.ReaderOptions { trim: "fields", ragged: "pad" };
+    own r: unknown = o;
     r
 }
 function cb_writer_opts(f: (baml.csv.WriterOptions) -> int throws never) -> int {
@@ -4720,8 +4720,8 @@ function cb_writer_opts(f: (baml.csv.WriterOptions) -> int throws never) -> int 
 // ticket `i` is a semaphore of capacity `i + 1`.
 type Ticket = baml.sync.Semaphore;
 function make_tickets(n: int) -> Ticket[] throws baml.errors.InvalidArgument {
-    let out: Ticket[] = [];
-    let i = 0;
+    own out: Ticket[] = [];
+    own i = 0;
     while (i < n) {
         out.push(baml.sync.Semaphore.new(i + 1));
         i += 1;
@@ -4730,16 +4730,16 @@ function make_tickets(n: int) -> Ticket[] throws baml.errors.InvalidArgument {
 }
 function ticket_n(t: Ticket) -> int throws never { t.capacity() - 1 }
 function ticket_sum(ts: Ticket[]) -> int throws never {
-    let s = 0;
-    for (let t in ts) {
+    own s = 0;
+    for (own t in ts) {
         s += t.capacity() - 1;
     }
     s
 }
 function tk_apply(f: () -> Ticket throws never) -> int { ticket_n(f()) }
 function tk_loop(f: () -> Ticket throws never, n: int) -> int {
-    let s = 0;
-    let i = 0;
+    own s = 0;
+    own i = 0;
     while (i < n) {
         s += ticket_n(f());
         i += 1;
@@ -4755,8 +4755,8 @@ function he_other(f: () -> int throws Boom) -> int {
     f() catch (e) { _ => e.code }
 }
 function he_return(f: () -> int throws baml.errors.HostCallable) -> baml.errors.HostCallable? {
-    let r: baml.errors.HostCallable? = {
-        let _ = f();
+    own r: baml.errors.HostCallable? = {
+        own _ = f();
         null
     } catch (e) {
         _ => e,
@@ -4764,8 +4764,8 @@ function he_return(f: () -> int throws baml.errors.HostCallable) -> baml.errors.
     r
 }
 function he_unknown(f: () -> int throws baml.errors.HostCallable) -> unknown {
-    let r: unknown = {
-        let _ = f();
+    own r: unknown = {
+        own _ = f();
         null
     } catch (e) {
         _ => e,

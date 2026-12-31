@@ -6,7 +6,7 @@ function wtt_expired() -> string {
         baml.sys.sleep(baml.time.Duration.from_seconds(60));
         "never"
     }) catch (e) {
-        let t: baml.errors.Timeout => `timeout:${t.timeout_type}`,
+        own t: baml.errors.Timeout => `timeout:${t.timeout_type}`,
     }
 }
 
@@ -14,7 +14,7 @@ function wtt_in_time() -> string {
     baml.future.with_timeout(baml.time.Duration.from_seconds(30), () -> {
         "in_time"
     }) catch (e) {
-        let t: baml.errors.Timeout => "timed_out",
+        own t: baml.errors.Timeout => "timed_out",
     }
 }
 

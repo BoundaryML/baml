@@ -44,7 +44,7 @@ impl Walker<'_> {
     fn expr(&mut self, id: ExprId, nesting: u32) {
         let body = self.body;
         match &body.exprs[id] {
-            Expr::If { .. } | Expr::IfLet { .. } => {
+            Expr::If { .. } | Expr::IfBinding { .. } => {
                 let inner = self.structure(nesting);
                 self.if_chain(id, nesting, inner);
             }
@@ -132,7 +132,7 @@ impl Walker<'_> {
                     then_branch,
                     else_branch,
                 } => (*condition, *then_branch, *else_branch),
-                Expr::IfLet {
+                Expr::IfBinding {
                     scrutinee,
                     then_branch,
                     else_branch,
@@ -147,7 +147,7 @@ impl Walker<'_> {
             };
             id = else_branch;
             self.out.cognitive += 1;
-            if !matches!(body.exprs[id], Expr::If { .. } | Expr::IfLet { .. }) {
+            if !matches!(body.exprs[id], Expr::If { .. } | Expr::IfBinding { .. }) {
                 self.expr(id, inner);
                 return;
             }
@@ -186,7 +186,7 @@ impl Walker<'_> {
                     self.stmt(*after, inner);
                 }
             }
-            Stmt::WhileLet {
+            Stmt::WhileBinding {
                 scrutinee, body, ..
             } => {
                 self.out.decisions += 1;
@@ -202,7 +202,7 @@ impl Walker<'_> {
                 let inner = self.structure(nesting);
                 self.expr(*body, inner);
             }
-            Stmt::Let {
+            Stmt::Binding {
                 initializer,
                 else_branch: Some(else_branch),
                 ..

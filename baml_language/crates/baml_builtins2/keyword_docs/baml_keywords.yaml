@@ -300,7 +300,7 @@ methods:
 google-ai:
   summary: "Uses Gemini models through the Google AI Studio API."
   syntax: |
-    const Gemini = google.GeminiClient.new(
+    global Gemini = google.GeminiClient.new(
       model = "gemini-3.5-flash",
       api_key = env.GOOGLE_API_KEY,
     );
@@ -312,7 +312,7 @@ google-ai:
 vertex-ai:
   summary: "Uses models hosted on Google Cloud Vertex AI with Google Cloud authentication."
   syntax: |
-    const GeminiOnVertex = google.VertexClient.new(
+    global GeminiOnVertex = google.VertexClient.new(
       model = "gemini-3.1-pro-preview",
       project_id = "my-gcp-project",
       location = "global",
@@ -358,7 +358,7 @@ test:
   summary: "Defines a named executable test using ordinary BAML expressions."
   syntax: |
     test "extracts a resume" {
-      let resume = ExtractResume("John Doe, Software Engineer")
+      own resume = ExtractResume("John Doe, Software Engineer")
       assert.equal(resume.name, "John Doe")
     }
   details: |
@@ -372,7 +372,7 @@ testset:
   summary: "Groups related tests, optionally sharing setup, under a quoted name."
   syntax: |
     testset "math suite" {
-      let answer = 42
+      own answer = 42
       test "adds" {
         assert.equal(answer, 42)
       }
@@ -381,22 +381,22 @@ testset:
       }
     }
   details: |
-    A testset is named with a string (`testset "name" { ... }`), not a bare identifier. Its body holds `let` setup bindings plus nested `test` (and further `testset`) blocks; setup bindings are visible to the nested tests. Pick a runner with an optional `with` clause: `testset "name" with <runner> { ... }`. This is unrelated to the old config-block style — there are no `functions`/`cases` keys.
+    A testset is named with a string (`testset "name" { ... }`), not a bare identifier. Its body holds `own` setup bindings plus nested `test` (and further `testset`) blocks; setup bindings are visible to the nested tests. Pick a runner with an optional `with` clause: `testset "name" with <runner> { ... }`. This is unrelated to the old config-block style — there are no `functions`/`cases` keys.
 
     Every leaf gets a canonical ID beginning with `root` (or `root.<namespace>`) and using `::` for testset nesting. For example, the first test above is `root::math suite::adds`. Run `baml test --list` to discover IDs and `baml test --help` for selectors and profiles.
 
 retry_policy:
   summary: "Wrap an LLM client to retry failed requests."
   syntax: |
-    const Chat = openai.ResponsesClient.new(model = "gpt-4o-mini");
-    const Reliable = ai.clients.Retry.new(inner = Chat, max_attempts = 3);
+    global Chat = openai.ResponsesClient.new(model = "gpt-4o-mini");
+    global Reliable = ai.clients.Retry.new(inner = Chat, max_attempts = 3);
   details: |
     Pass it as the `default_client` of an `ai.FunctionSpec`, or as `client = Reliable` to `spec.call`.
 
 env:
   summary: "Names an environment variable to read later, without reading it now."
   syntax: |
-    const MyClient = openai.ResponsesClient.new(
+    global MyClient = openai.ResponsesClient.new(
       model = "gpt-4o-mini",
       api_key = env.OPENAI_API_KEY,
     )
@@ -419,11 +419,11 @@ type:
       }
     }
     function from_runtime(t: reflect.Type) -> reflect.Type {
-      let type T = t;
+      type T = t;
       reflect.Type.of<T>()
     }
   details: |
-    At top level, `type Name = ...` creates an alias. Inside an interface, `type Item`, `type Item extends Bound`, `type Item = Default`, and `type Item extends Bound = Default` declare associated types. Inside an `implements` block, bind associated types with `type Item = Concrete`. Inside a function, lambda, or block body, `let type T = t;` binds a block-scoped type parameter to a runtime type value (`t: reflect.Type | reflect.TypeView`; an `unknown` must be narrowed first with `match` or `is`, and a class builder's pending type is not accepted: bind the class `build()` returns). `T` is a rigid type parameter for the rest of the block: nothing typed by `T` may leave the block except through a type that does not mention it, such as `unknown`. `let type T extends I = t else { ... };` also gives `T` the interface bound `I` (several bounds join with `&`): the statement checks the bound when it runs and runs the diverging `else { ... }` block when the type misses it. A bounded `let type` must have that `else` block. A body-level `type T = ...` alias and `unreflect(...)` no longer exist; write `let type`. The old `type.of<T>()` shorthand and bare `type` value annotation do not exist either; write `reflect.Type.of<T>()` and `reflect.Type`.
+    At top level, `type Name = ...` creates an alias. Inside an interface, `type Item`, `type Item extends Bound`, `type Item = Default`, and `type Item extends Bound = Default` declare associated types. Inside an `implements` block, bind associated types with `type Item = Concrete`. Inside a function, lambda, or block body, `type T = t;` binds a block-scoped type parameter to a runtime type value (`t: reflect.Type | reflect.TypeView`; an `unknown` must be narrowed first with `match` or `is`, and a class builder's pending type is not accepted: bind the class `build()` returns). `T` is a rigid type parameter for the rest of the block: nothing typed by `T` may leave the block except through a type that does not mention it, such as `unknown`. `type T extends I = t else { ... };` also gives `T` the interface bound `I` (several bounds join with `&`): the statement checks the bound when it runs and runs the diverging `else { ... }` block when the type misses it. A bounded `type` must have that `else` block. The operand is always a value, so a body has no type aliases. The old `type.of<T>()` shorthand and bare `type` value annotation do not exist either; write `reflect.Type.of<T>()` and `reflect.Type`.
 
 void:
   summary: "The unit type, written as the return type of a function that produces no value."
@@ -540,11 +540,11 @@ else:
 for:
   summary: "Iterates over elements of an array."
   syntax: |
-    for (let item in items) {
+    for (own item in items) {
       process(item)
     }
   details: |
-    The loop header is parenthesized and the binding is introduced with `let`: `for (let item in items) { ... }`. At top level, `for` is also used by out-of-body interface implementations: `implements Interface for Type { ... }`.
+    The loop header is parenthesized and the binding is introduced with `own`: `for (own item in items) { ... }`. At top level, `for` is also used by out-of-body interface implementations: `implements Interface for Type { ... }`.
 
 while:
   summary: "Repeats a block as long as the condition is true."
@@ -553,35 +553,33 @@ while:
       count = count + 1
     }
 
-let:
-  summary: "Binds a value to a local name. Use `let` for variable declarations inside a body."
+own:
+  summary: "Binds a value to a local name. Use `own` for variable declarations inside a body."
   syntax: |
-    let name = "Alice"
-    let count = items.length()
-    let type T = runtime_type;
+    own name = "Alice"
+    own count = items.length()
+    type T = runtime_type;
   details: |
-    A `let` binding can be reassigned (`count = count + 1`). `let` is only allowed inside a body; a global variable is declared with `const`. `let type T = t;` binds the runtime type value `t` as the block-scoped type `T`; see `type`.
+    An `own` binding can be reassigned (`count = count + 1`). `own` is only allowed inside a body; a global variable is declared with `global`. `type T = t;` binds the runtime type value `t` as the block-scoped type `T`; see `type`.
 
-const:
-  summary: "Declares a global variable at file scope; inside a body it currently behaves like `let`."
+global:
+  summary: "Declares a global variable. Only allowed outside a body."
   syntax: |
-    const DEFAULT_LIMIT = 100
+    global DEFAULT_LIMIT = 100
   details: |
-    At file scope, `const` declares a global variable: `const MAX_RETRIES = 3;` or `const MAX_RETRIES: int = 3;`. A global is evaluated once, when the program starts, in dependency order, and is visible from every body in its namespace (elsewhere, write it in full like any item: `root.namespace.NAME`). The binding cannot be reassigned, but what it holds is shared by every call: changing a global's fields or elements is visible to every reader. Its initializer cannot perform io, `spawn`, `await`, or `return`. A top-level `let` is an error.
-
-    Inside a body, `const` currently behaves like `let`: immutability is not enforced yet, so prefer `let` for locals.
+    At file scope, `global` declares a global variable: `global MAX_RETRIES = 3;` or `global MAX_RETRIES: int = 3;`. A global is evaluated once, when the program starts, in dependency order, and is visible from every body in its namespace (elsewhere, write it in full like any item: `root.namespace.NAME`). The binding cannot be reassigned, but what it holds is shared by every call: changing a global's fields or elements is visible to every reader. Its initializer cannot perform io, `spawn`, `await`, or `return`.
 
 in:
   summary: "Used with `for` loops to iterate over a collection."
   syntax: |
-    for (let item in [1, 2, 3]) {
+    for (own item in [1, 2, 3]) {
       item
     }
 
 break:
   summary: "Exits the innermost `for` or `while` loop immediately."
   syntax: |
-    for (let item in items) {
+    for (own item in items) {
       if item == target {
         break
       }
@@ -590,7 +588,7 @@ break:
 continue:
   summary: "Skips the rest of the current loop iteration and continues with the next."
   syntax: |
-    for (let item in items) {
+    for (own item in items) {
       if item.is_empty() {
         continue
       }
@@ -621,17 +619,17 @@ throws:
 catch:
   summary: "Handles selected error types thrown by a preceding expression."
   syntax: |
-    let result = risky_call() catch (e) {
+    own result = risky_call() catch (e) {
       errors.Timeout => default_value,
       errors.NotFound => other_value,
     }
   details: |
-    `expr catch (e) { ErrorType => handler, ... }` binds the caught error to `e` and dispatches on its type. Only the listed error types are handled; any other error keeps propagating, so `catch` need not be exhaustive. Put alternative handlers in one block; use `catch_all` for that block when it must cover every ordinary error. Chained clauses nest left to right: `expr catch (a) { ... } catch (b) { ... }` means `(expr catch (a) { ... }) catch (b) { ... }`. A later clause handles both unhandled errors from the preceding expression and errors thrown by its handler arms. Throws bypass sibling arms in the same block. A normally completing handler supplies the result and skips later handlers. A wildcard arm (`_` or a bare `let x`) takes every remaining error but not panics: a panic passes over it to the arms after it, and is caught only by an arm that names its type (`baml.panics.Cancelled => ...`) or by a `catch_all_panics` wildcard.
+    `expr catch (e) { ErrorType => handler, ... }` binds the caught error to `e` and dispatches on its type. Only the listed error types are handled; any other error keeps propagating, so `catch` need not be exhaustive. Put alternative handlers in one block; use `catch_all` for that block when it must cover every ordinary error. Chained clauses nest left to right: `expr catch (a) { ... } catch (b) { ... }` means `(expr catch (a) { ... }) catch (b) { ... }`. A later clause handles both unhandled errors from the preceding expression and errors thrown by its handler arms. Throws bypass sibling arms in the same block. A normally completing handler supplies the result and skips later handlers. A wildcard arm (`_` or a bare `own x`) takes every remaining error but not panics: a panic passes over it to the arms after it, and is caught only by an arm that names its type (`baml.panics.Cancelled => ...`) or by a `catch_all_panics` wildcard.
 
 catch_all:
   summary: "Handles every error type a preceding expression can throw (exhaustive over errors, not panics)."
   syntax: |
-    let result = risky_call() catch_all (e) {
+    own result = risky_call() catch_all (e) {
       _ => fallback_value,
     }
   details: |
@@ -640,18 +638,18 @@ catch_all:
 catch_all_panics:
   summary: "Handles every error and every panic raised by a preceding expression."
   syntax: |
-    let result = risky_call() catch_all_panics (e) {
-      let panic: baml.panics.Panic => fallback_value,
+    own result = risky_call() catch_all_panics (e) {
+      own panic: baml.panics.Panic => fallback_value,
       _ => other_value,
     }
   details: |
-    Use `catch_all` for ordinary declared errors. `catch_all_panics` is the explicit boundary for runtime panics: like `catch_all` it must cover every error the expression can throw, and it must also cover every panic — with a wildcard arm (`_` or a bare `let x`, which here receives panics too) or an arm naming `baml.panics.Panic`. Because `baml.panics.Panic` is an open interface (any class with in-body `implements baml.panics.Panic {}` is a panic), enumerating individual panic classes is never exhaustive; the compiler reports a non-exhaustive `catch_all_panics` (E0062) otherwise. Like every chained catch, a later `catch_all_panics` protects earlier handler bodies too, so it can recover from a panic raised while an earlier error is being handled. Its own handler failures propagate to an enclosing or later catch.
+    Use `catch_all` for ordinary declared errors. `catch_all_panics` is the explicit boundary for runtime panics: like `catch_all` it must cover every error the expression can throw, and it must also cover every panic — with a wildcard arm (`_` or a bare `own x`, which here receives panics too) or an arm naming `baml.panics.Panic`. Because `baml.panics.Panic` is an open interface (any class with in-body `implements baml.panics.Panic {}` is a panic), enumerating individual panic classes is never exhaustive; the compiler reports a non-exhaustive `catch_all_panics` (E0062) otherwise. Like every chained catch, a later `catch_all_panics` protects earlier handler bodies too, so it can recover from a panic raised while an earlier error is being handled. Its own handler failures propagate to an enclosing or later catch.
 
 defer:
   summary: "Schedules a block to run when the enclosing block exits, in LIFO order."
   syntax: |
     function process(path: string) -> string {
-      let handle = FileHandle { path: path }
+      own handle = FileHandle { path: path }
       defer {
         handle.drop()
       }
@@ -681,12 +679,12 @@ match:
   summary: "Pattern matching — branches based on the shape or type of a value."
   syntax: |
     match (value) {
-      let x: string => handle_string(x),
-      let x: int    => handle_int(x),
+      own x: string => handle_string(x),
+      own x: int    => handle_int(x),
       _             => fallback,
     }
   details: |
-    The scrutinee is parenthesized: `match (value) { ... }`. Each arm is `pattern => expr`. Patterns include literals (`0`, `"ok"`), a binding with a type (`let x: int`) which both matches and narrows, the wildcard `_`, and optional guards (`let n: int if n > 0 => ...`). Use `let x: T => ...`, not `x is T => ...`, for type-based arms. Arms must be exhaustive, and a `_` arm is only allowed when earlier arms leave something uncovered. A catch-all binding (`let rest => ...`) has the type that the earlier arms left: after a `null` arm it is not null. `match` reads its scrutinee one time, so it is the form to use for a field (`match (holder.value) { let v: T => ... }`): `is` does not narrow a field path (see `baml describe is`).
+    The scrutinee is parenthesized: `match (value) { ... }`. Each arm is `pattern => expr`. Patterns include literals (`0`, `"ok"`), a binding with a type (`own x: int`) which both matches and narrows, the wildcard `_`, and optional guards (`own n: int if n > 0 => ...`). Use `own x: T => ...`, not `x is T => ...`, for type-based arms. Arms must be exhaustive, and a `_` arm is only allowed when earlier arms leave something uncovered. A catch-all binding (`own rest => ...`) has the type that the earlier arms left: after a `null` arm it is not null. `match` reads its scrutinee one time, so it is the form to use for a field (`match (holder.value) { own v: T => ... }`): `is` does not narrow a field path (see `baml describe is`).
 
 is:
   summary: "Tests whether a value matches a type or pattern."
@@ -699,14 +697,14 @@ is:
     if x is User && x.name == "ada" { ... }
     if s == null || s.length() == 0 { ... }
 
-    // A field is not narrowed. Bind it first, or use `if let` or `match`.
-    let v = holder.value;
+    // A field is not narrowed. Bind it first, or use `if own` or `match`.
+    own v = holder.value;
     if v is User && v.name == "ada" { ... }
-    if let user: User = holder.value { user.name } else { "" }
-    match (holder.value) { let user: User => user.name, _ => "" }
+    if own user: User = holder.value { user.name } else { "" }
+    match (holder.value) { own user: User => user.name, _ => "" }
   details: |
     `x is T` is a `bool`. It also narrows `x` when `x` is a local binding (a
-    `let` or a parameter) that no closure captures. A null test (`x != null`)
+    `own` or a parameter) that no closure captures. A null test (`x != null`)
     and a truthiness test (`if (x)`) narrow in the same places:
 
     - in the `if` branch or the `while` body that the test guards;
@@ -723,9 +721,9 @@ is:
     that no closure captures belongs to one call, and the type of a value does
     not change after the value is created, so the test stays true for it.
 
-    For a field, bind the value first (`let v = holder.value;`), or use
-    `if let v: T = holder.value { ... }` or
-    `match (holder.value) { let v: T => ... }`. Each form reads the field one
+    For a field, bind the value first (`own v = holder.value;`), or use
+    `if own v: T = holder.value { ... }` or
+    `match (holder.value) { own v: T => ... }`. Each form reads the field one
     time and tests the value that it read.
 
     An assignment to the binding replaces the fact with the type of the
@@ -1035,17 +1033,17 @@ check:
 spawn:
   summary: "Launches a concurrent task that runs in the background."
   syntax: |
-    let future = spawn {
+    own future = spawn {
       expensive_computation()
     }
-    let result = await future
+    own result = await future
 
 scope:
   summary: "A block that ends only when every task spawned in it has."
   syntax: |
-    let total = scope {
-      let a = spawn { load("a") };
-      let b = spawn { load("b") };
+    own total = scope {
+      own a = spawn { load("a") };
+      own b = spawn { load("b") };
       (await a) + (await b)
     };
   details: |
@@ -1058,8 +1056,8 @@ scope:
 await:
   summary: "Waits for a spawned future to complete and returns its result."
   syntax: |
-    let future = spawn { compute() }
-    let result = await future
+    own future = spawn { compute() }
+    own result = await future
 
 with:
   summary: "Optional clause that attaches a runner to a test/testset or modifiers to a spawn."
@@ -1072,7 +1070,7 @@ with:
       test "case" { assert.is_true(true) }
     }
 
-    let task = spawn with limit, retry {
+    own task = spawn with limit, retry {
       do_work()
     }
   details: |
@@ -1149,26 +1147,26 @@ typescript:
     See also: `baml describe baml_sdk`, `baml describe python`.
 
 patterns:
-  summary: "Where patterns appear: match arms, the `is` operator, and `if let`."
+  summary: "Where patterns appear: match arms, the `is` operator, and `if own`."
   syntax: |
     // match — over values and/or types; first matching arm wins, must be exhaustive
     match (v) {
       0 => "zero",                          // literal value, no binding
       1 | 2 | 3 => "small",                 // or-pattern
-      let n: int if n < 0 => "neg",         // typed binding + guard
-      Rect { w: let w, h: let h } => w * h, // class destructure, bind fields
-      [let first, ..] => first,             // array: head + rest
-      let c: Circle => c.r,                 // typed binding (matches + narrows)
+      own n: int if n < 0 => "neg",         // typed binding + guard
+      own Rect { w, h: height } => w * height, // class destructure, bind fields
+      own [first, ..] => first,             // array: head + rest
+      own c: Circle => c.r,                 // typed binding (matches + narrows)
       _ => "other",                         // wildcard
     }
 
     // is — returns bool and narrows inside the branch
     if (v is Circle) { /* v is Circle here */ }
 
-    // if let — bind one pattern, else fall through
-    if let r: Rect = v { r.w } else if let c: Circle = v { c.r } else { 0 }
+    // if own — bind one pattern, else fall through
+    if own r: Rect = v { r.w } else if own c: Circle = v { c.r } else { 0 }
   details: |
-    Pattern forms: literals (`0`, `"ok"`); `let x` (bind), `let x: T` (bind +
+    Pattern forms: literals (`0`, `"ok"`); `own x` (bind), `own x: T` (bind +
     narrow), `_` (wildcard); class destructure `T { field: <pattern> }`; array
     `[a, ..]` / `[.., z]`; or-patterns `A | B` (bindings must line up); guards
     `<pattern> if cond`. `match` must be exhaustive — a `_` arm is allowed only
@@ -1176,15 +1174,15 @@ patterns:
 
     `is` narrows a local binding that no closure captures, also on the right
     side of `&&` / `||`. It does not narrow a field path or an index path:
-    use `if let` or `match` for those. The rule and the reason are in
+    use `if own` or `match` for those. The rule and the reason are in
     `baml describe is`.
 
 pattern:
   summary: "Pattern matching — see `baml describe patterns` (or `match`)."
   syntax: |
-    match (v) { let x: T => ..., A { f: let y } => y, _ => ... }
+    match (v) { own x: T => ..., A { f: own y } => y, _ => ... }
     if (v is T) { ... }
-    if let x: T = v { ... } else { ... }
+    if own x: T = v { ... } else { ... }
   details: |
     Full guide: `baml describe patterns`. Match-arm reference: `baml describe match`.
 

@@ -4,60 +4,60 @@
 // invocation. Ported from the Rust `structured_prompt_requests.rs` suite; the
 // one env-isolation test (Vertex late-bound project id) remains in Rust.
 
-const PreviewResponses = openai.ResponsesClient.new(
+global PreviewResponses = openai.ResponsesClient.new(
     model = "gpt-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const SecondResponses = openai.ResponsesClient.new(
+global SecondResponses = openai.ResponsesClient.new(
     model = "second",
     api_key = "test-key",
     base_url = "http://localhost:5678/v1",
 );
 
-const PreviewAnthropic = anthropic.Client.new(
+global PreviewAnthropic = anthropic.Client.new(
     model = "claude-test",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
 
-const PreviewGemini = google.GeminiClient.new(
+global PreviewGemini = google.GeminiClient.new(
     model = "gemini-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const PreviewBedrock = aws.BedrockClient.new(
+global PreviewBedrock = aws.BedrockClient.new(
     model = "amazon.test",
     endpoint_url = "http://localhost:1234",
 );
 
-const PreviewChat = openai.ChatClient.new(
+global PreviewChat = openai.ChatClient.new(
     model = "chat-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const PreviewImages = openai.ImageClient.new(
+global PreviewImages = openai.ImageClient.new(
     model = "gpt-image-1",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
 // Port 9 (discard) makes any accidental network attempt fail loudly.
-const UnroutableChat = openai.ChatClient.new(
+global UnroutableChat = openai.ChatClient.new(
     model = "gpt-test",
     api_key = "test-key",
     base_url = "http://127.0.0.1:9/v1",
 );
 
-const UnroutableOllama = openai.OllamaClient.new(
+global UnroutableOllama = openai.OllamaClient.new(
     model = "local-test",
     base_url = "http://127.0.0.1:9/v1",
 );
 
-const UnroutableResponses = openai.ResponsesClient.new(
+global UnroutableResponses = openai.ResponsesClient.new(
     model = "gpt-test",
     api_key = "test-key",
     base_url = "http://127.0.0.1:9/v1",
@@ -128,13 +128,13 @@ function Greet_build_request(name: string, suffix: string = "!", client: ai.Clie
 }
 
 test "specs apply defaulted arguments" {
-    let prompt = Greet_render_prompt("Ada").text();
+    own prompt = Greet_render_prompt("Ada").text();
     assert.is_true(prompt.starts_with("[system]\nHello Ada!"));
     assert.is_true(Greet_build_request("Ada").body.includes("Hello Ada!"))
 }
 
 test "a build_request function is reflection-visible" {
-    let f: reflect.AnyFunction<
+    own f: reflect.AnyFunction<
         Returns = baml.http.Request,
         Throws = ai.errors.Failure
             | baml.errors.InvalidArgument
@@ -145,7 +145,7 @@ test "a build_request function is reflection-visible" {
             | baml.panics.Cancelled
             | reflect.errors.CompilationError
     > = RequestShape_build_request;
-    let request = reflect.call_any(f, { "input": "hello", "client": PreviewResponses });
+    own request = reflect.call_any(f, { "input": "hello", "client": PreviewResponses });
     assert.equal(request.url, "http://localhost:1234/v1/responses")
 }
 
@@ -164,7 +164,7 @@ class Outer<T> {
 }
 
 test "generic nested output format uses concrete class arguments" {
-    let rendered = ai.wire.render_output_format(Outer<Choice>.type());
+    own rendered = ai.wire.render_output_format(Outer<Choice>.type());
     assert.is_true(rendered.includes("'Empty'"));
     assert.is_true(!rendered.includes("TypeVar"));
     assert.is_true(!rendered.includes("T[]"))
@@ -190,7 +190,7 @@ function GenericShape_build_request<T>(client: ai.Client? = null) -> baml.http.R
 }
 
 test "generic build_request specializes nested output format" {
-    let body = GenericShape_build_request<Choice>().body;
+    own body = GenericShape_build_request<Choice>().body;
     assert.is_true(body.includes("'Empty'"));
     assert.is_true(!body.includes("TypeVar"));
     assert.is_true(!body.includes("T[]"))
@@ -214,10 +214,10 @@ function FirstShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> v
 }
 
 test "client wrapper rendering is pure and deterministic" {
-    let input = _input_for(FirstShape_spec());
-    let retry = ai.clients.Retry.new(PreviewResponses);
-    let fallback = ai.clients.Fallback { members: [PreviewResponses, SecondResponses] };
-    let round_robin = ai.clients.RoundRobin.new([PreviewResponses, SecondResponses]);
+    own input = _input_for(FirstShape_spec());
+    own retry = ai.clients.Retry.new(PreviewResponses);
+    own fallback = ai.clients.Fallback { members: [PreviewResponses, SecondResponses] };
+    own round_robin = ai.clients.RoundRobin.new([PreviewResponses, SecondResponses]);
     assert.equal(retry.render(input).url, "http://localhost:1234/v1/responses");
     assert.equal(fallback.render(input).url, "http://localhost:1234/v1/responses");
     // Rendering previews member 0 and never advances the rotation counter.
@@ -226,12 +226,12 @@ test "client wrapper rendering is pure and deterministic" {
 }
 
 test "client render smoke covers non-responses providers" {
-    let input = _input_for(FirstShape_spec());
-    let a: ai.Client = PreviewAnthropic;
-    let g: ai.Client = PreviewGemini;
-    let b: ai.Client = PreviewBedrock;
-    let c: ai.Client = PreviewChat;
-    let i: ai.Client = PreviewImages;
+    own input = _input_for(FirstShape_spec());
+    own a: ai.Client = PreviewAnthropic;
+    own g: ai.Client = PreviewGemini;
+    own b: ai.Client = PreviewBedrock;
+    own c: ai.Client = PreviewChat;
+    own i: ai.Client = PreviewImages;
     assert.equal(a.render(input).url, "http://localhost:1234/v1/messages");
     assert.equal(g.render(input).url, "http://localhost:1234/v1/models/gemini-test:generateContent");
     assert.equal(b.render(input).url, "http://localhost:1234/model/amazon.test/converse");
@@ -299,8 +299,8 @@ function ChatMediaShape_build_request(photo: image, client: ai.Client? = null) -
 }
 
 test "chat preview preserves urls unless invoke would inline them" {
-    let photo = image.from_url("http://127.0.0.1:9/image.png", "image/png");
-    let chat = ChatMediaShape_build_request(photo).body;
+    own photo = image.from_url("http://127.0.0.1:9/image.png", "image/png");
+    own chat = ChatMediaShape_build_request(photo).body;
     assert.is_true(chat.includes("http://127.0.0.1:9/image.png"));
     // Ollama inlines image URLs at invoke time, so its preview must refuse the
     // URL rather than silently building a request invoke would not send.
@@ -335,8 +335,8 @@ function _roled_body(request: baml.http.Request) -> baml.json.json {
 }
 
 test "openai preserves prompt message roles" {
-    let input = _input_for(RoledShape_spec());
-    let body = _roled_body(
+    own input = _input_for(RoledShape_spec());
+    own body = _roled_body(
         openai.internal.render(
             openai.ResponsesClient.new(model = "gpt-test", api_key = "test-key"),
             input,
@@ -353,8 +353,8 @@ test "openai preserves prompt message roles" {
 }
 
 test "anthropic splits system from prompt messages" {
-    let input = _input_for(RoledShape_spec());
-    let body = _roled_body(
+    own input = _input_for(RoledShape_spec());
+    own body = _roled_body(
         anthropic.internal._request(
             anthropic.Client.new(model = "claude-test", api_key = "test-key"),
             input,
@@ -370,8 +370,8 @@ test "anthropic splits system from prompt messages" {
 }
 
 test "google splits system and maps user prompt" {
-    let input = _input_for(RoledShape_spec());
-    let body = _roled_body(
+    own input = _input_for(RoledShape_spec());
+    own body = _roled_body(
         google.internal.render(
             google.GeminiClient.new(model = "gemini-test", api_key = "test-key"),
             input,
@@ -409,7 +409,7 @@ function RolelessShape_build_request(client: ai.Client? = null) -> baml.http.Req
 }
 
 test "openai build_request defaults roleless llm prompt to system" {
-    let body = baml.json.parse(RolelessShape_build_request().body);
+    own body = baml.json.parse(RolelessShape_build_request().body);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "system");
     assert.equal(baml.json.path<string>(body, ".input[0].content[0].text"), "Answer briefly.")
 }
@@ -434,7 +434,7 @@ function RolelessImageShape_build_request(photo: image, client: ai.Client? = nul
 }
 
 test "openai build_request allows image in roleless system prompt" {
-    let body = baml.json.parse(
+    own body = baml.json.parse(
         RolelessImageShape_build_request(image.from_base64("image-data", "image/png")).body,
     );
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "system");
@@ -466,7 +466,7 @@ function ExplicitRolesShape_build_request(client: ai.Client? = null) -> baml.htt
 }
 
 test "openai build_request preserves explicit llm prompt roles" {
-    let body = baml.json.parse(ExplicitRolesShape_build_request().body);
+    own body = baml.json.parse(ExplicitRolesShape_build_request().body);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "user");
     assert.equal(baml.json.path<string>(body, ".input[0].content[0].text"), "Answer this.");
     assert.equal(baml.json.path<string>(body, ".input[1].role"), "system");
@@ -493,7 +493,7 @@ function PreludeShape_build_request(client: ai.Client? = null) -> baml.http.Requ
 }
 
 test "openai build_request defaults leading llm prelude to system" {
-    let body = baml.json.parse(PreludeShape_build_request().body);
+    own body = baml.json.parse(PreludeShape_build_request().body);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "system");
     assert.equal(
         baml.json.path<string>(body, ".input[0].content[0].text"),
@@ -525,7 +525,7 @@ function WhitespaceShape_build_request(client: ai.Client? = null) -> baml.http.R
 }
 
 test "openai build_request ignores formatting whitespace before first role" {
-    let body = baml.json.parse(WhitespaceShape_build_request().body);
+    own body = baml.json.parse(WhitespaceShape_build_request().body);
     assert.equal(baml.json.path<baml.json.json[]>(body, ".input").length(), 1);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "user")
 }
@@ -578,12 +578,12 @@ function MediaImagePdf(photo: image, document: pdf, client: ai.Client? = null, o
 }
 
 test "openai lowers image audio and pdf parts" {
-    let spec = MediaImageAudioPdf_spec(
+    own spec = MediaImageAudioPdf_spec(
         image.from_base64("image-data", "image/png"),
         audio.from_base64("audio-data", "audio/mpeg"),
         pdf.from_base64("pdf-data", "application/pdf"),
     );
-    let body = baml.json.parse(
+    own body = baml.json.parse(
         openai.internal
             .render(
                 openai.ResponsesClient.new(model = "gpt-test", api_key = "test-key"),
@@ -591,9 +591,9 @@ test "openai lowers image audio and pdf parts" {
             )
             .body,
     );
-    let parts = baml.json.path<baml.json.json[]>(body, ".input[0].content");
-    let by_type = (kind: string) -> baml.json.json {
-        for (let part in parts) {
+    own parts = baml.json.path<baml.json.json[]>(body, ".input[0].content");
+    own by_type = (kind: string) -> baml.json.json {
+        for (own part in parts) {
             if (baml.json.path_or<string>(part, ".type", "") == kind) {
                 return part;
             }
@@ -613,8 +613,8 @@ test "openai lowers image audio and pdf parts" {
 }
 
 test "anthropic lowers image and pdf parts" {
-    let spec = MediaImagePdf_spec(image.from_base64("image-data", "image/png"), pdf.from_base64("pdf-data", "application/pdf"));
-    let body = baml.json.parse(
+    own spec = MediaImagePdf_spec(image.from_base64("image-data", "image/png"), pdf.from_base64("pdf-data", "application/pdf"));
+    own body = baml.json.parse(
         anthropic.internal
             ._request(
                 anthropic.Client.new(model = "claude-test", api_key = "test-key"),
@@ -623,9 +623,9 @@ test "anthropic lowers image and pdf parts" {
             )
             .body,
     );
-    let parts = baml.json.path<baml.json.json[]>(body, ".messages[0].content");
-    let by_type = (kind: string) -> baml.json.json {
-        for (let part in parts) {
+    own parts = baml.json.path<baml.json.json[]>(body, ".messages[0].content");
+    own by_type = (kind: string) -> baml.json.json {
+        for (own part in parts) {
             if (baml.json.path_or<string>(part, ".type", "") == kind) {
                 return part;
             }
@@ -655,8 +655,8 @@ function AudioShape(sound: audio, client: ai.Client? = null, on_event: ((ai.even
 }
 
 test "anthropic rejects audio parts" {
-    let spec = AudioShape_spec(audio.from_base64("audio-data", "audio/mpeg"));
-    let message = anthropic.internal
+    own spec = AudioShape_spec(audio.from_base64("audio-data", "audio/mpeg"));
+    own message = anthropic.internal
         ._request(
             anthropic.Client.new(model = "claude-test", api_key = "test-key"),
             _input_for(spec),
@@ -669,13 +669,13 @@ test "anthropic rejects audio parts" {
 }
 
 test "google lowers every supported media part" {
-    let spec = MediaAll_spec(
+    own spec = MediaAll_spec(
         image.from_base64("image-data", "image/png"),
         audio.from_base64("audio-data", "audio/mpeg"),
         pdf.from_base64("pdf-data", "application/pdf"),
         video.from_base64("video-data", "video/mp4"),
     );
-    let body = baml.json.parse(
+    own body = baml.json.parse(
         google.internal
             .render(
                 google.GeminiClient.new(model = "gemini-test", api_key = "test-key"),
@@ -683,9 +683,9 @@ test "google lowers every supported media part" {
             )
             .body,
     );
-    let parts = baml.json.path<baml.json.json[]>(body, ".contents[0].parts");
-    let inline: baml.json.json[] = [];
-    for (let part in parts) {
+    own parts = baml.json.path<baml.json.json[]>(body, ".contents[0].parts");
+    own inline: baml.json.json[] = [];
+    for (own part in parts) {
         if (baml.json.path_or<string>(part, ".inlineData.mimeType", "") != "") {
             inline.push(part);
         }
@@ -707,12 +707,12 @@ test "google lowers every supported media part" {
 // exactly the request it would send for the same prompt without the delimiter:
 // same text, same parts, same string-versus-array content shape.
 
-const PreviewGeneric = openai.GenericClient.new(
+global PreviewGeneric = openai.GenericClient.new(
     model = "generic-test",
     base_url = "http://localhost:1234/v1",
 );
 
-const PreviewOpenRouter = openai.OpenRouterClient.new(
+global PreviewOpenRouter = openai.OpenRouterClient.new(
     model = "router-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
@@ -757,9 +757,9 @@ function CachePlain_build_request(name: string, picture: image, client: ai.Clien
 }
 
 function _cache_delimiter_is_dropped_by(target: ai.Client) -> bool {
-    let picture = image.from_base64("image-data", "image/png");
-    let marked = CacheMarked_build_request("Ada", picture, client = target).body;
-    let plain = CachePlain_build_request("Ada", picture, client = target).body;
+    own picture = image.from_base64("image-data", "image/png");
+    own marked = CacheMarked_build_request("Ada", picture, client = target).body;
+    own plain = CachePlain_build_request("Ada", picture, client = target).body;
     marked == plain
 }
 
@@ -780,11 +780,11 @@ test "clients with a cache marker send one for a cache delimiter" {
 }
 
 test "bedrock sends a cachePoint for a cache delimiter" {
-    let picture = image.from_base64("image-data", "image/png");
-    let body = baml.json.parse(CacheMarked_build_request("Ada", picture, client = PreviewBedrock).body);
-    let system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
+    own picture = image.from_base64("image-data", "image/png");
+    own body = baml.json.parse(CacheMarked_build_request("Ada", picture, client = PreviewBedrock).body);
+    own system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
     assert.equal(baml.json.path<json>(body, ".system"), system);
-    let checkpoint: json = { "cachePoint": { "type": "default", "ttl": "1h" } };
+    own checkpoint: json = { "cachePoint": { "type": "default", "ttl": "1h" } };
     assert.equal(baml.json.path<json>(body, ".messages[0].content[1]"), checkpoint)
 }
 
@@ -794,42 +794,42 @@ test "bedrock sends a cachePoint for a cache delimiter" {
 // that sends the request fills in its own `default_cache_args()`, or sends
 // nothing when it has none.
 
-const DefaultBedrockClaude = aws.BedrockClient.new(
+global DefaultBedrockClaude = aws.BedrockClient.new(
     model = "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     endpoint_url = "http://localhost:1234",
 );
 
-const DefaultResponses = openai.ResponsesClient.new(
+global DefaultResponses = openai.ResponsesClient.new(
     model = "gpt-5.6-luna",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const DefaultChat = openai.ChatClient.new(
+global DefaultChat = openai.ChatClient.new(
     model = "gpt-5.6-luna",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const OldResponses = openai.ResponsesClient.new(
+global OldResponses = openai.ResponsesClient.new(
     model = "gpt-5.5",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const OldChat = openai.ChatClient.new(
+global OldChat = openai.ChatClient.new(
     model = "gpt-5-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-const DefaultAzure = openai.AzureClient.new(
+global DefaultAzure = openai.AzureClient.new(
     model = "gpt-5.6-luna",
     api_key = "test-key",
     base_url = "http://localhost:1234/openai/deployments/gpt-5.6-luna",
 );
 
-const OldAzure = openai.AzureClient.new(
+global OldAzure = openai.AzureClient.new(
     model = "gpt-5.5",
     api_key = "test-key",
     base_url = "http://localhost:1234/openai/deployments/gpt-5.5",
@@ -906,18 +906,18 @@ function _default_cache_sends_nothing(target: ai.Client) -> bool {
 }
 
 test "cache() sends each client's own default marker" {
-    let anthropic_system: json = [
+    own anthropic_system: json = [
         { "type": "text", "text": "You greet people.", "cache_control": { "type": "ephemeral" } },
     ];
     assert.equal(_default_cache_at(PreviewAnthropic, ".system"), anthropic_system);
-    let anthropic_user: json = [
+    own anthropic_user: json = [
         { "type": "text", "text": "Long stable document.", "cache_control": { "type": "ephemeral" } },
         { "type": "text", "text": "Greet Ada." },
     ];
     assert.equal(_default_cache_at(PreviewAnthropic, ".messages[0].content"), anthropic_user);
-    let bedrock_system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
+    own bedrock_system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
     assert.equal(_default_cache_at(DefaultBedrockClaude, ".system"), bedrock_system);
-    let responses_system: json = [
+    own responses_system: json = [
         {
             "type": "input_text",
             "text": "You greet people.",
@@ -925,7 +925,7 @@ test "cache() sends each client's own default marker" {
         },
     ];
     assert.equal(_default_cache_at(DefaultResponses, ".input[0].content"), responses_system);
-    let chat_system: json = [
+    own chat_system: json = [
         { "type": "text", "text": "You greet people.", "prompt_cache_breakpoint": { "mode": "explicit" } },
     ];
     assert.equal(_default_cache_at(DefaultChat, ".messages[0].content"), chat_system);
@@ -969,29 +969,29 @@ test "cache(null) is cache()" {
 // Explicit args are never gated: they are sent as written to a model the
 // default would have skipped.
 test "cache(args) is sent where the default is withheld" {
-    let picture = image.from_base64("image-data", "image/png");
+    own picture = image.from_base64("image-data", "image/png");
     assert.is_true(_cache_delimiter_is_dropped_by(OldResponses) == false);
     assert.is_true(_cache_delimiter_is_dropped_by(OldChat) == false);
     assert.is_true(_cache_delimiter_is_dropped_by(OldAzure) == false);
-    let body = baml.json.parse(CacheMarked_build_request("Ada", picture, client = OldResponses).body);
-    let system: json = [
+    own body = baml.json.parse(CacheMarked_build_request("Ada", picture, client = OldResponses).body);
+    own system: json = [
         { "type": "input_text", "text": "You greet people.", "prompt_cache_breakpoint": { "type": "default" } },
     ];
     assert.equal(baml.json.path<json>(body, ".input[0].content"), system)
 }
 
 test "default_cache_args per client" {
-    let vertex_claude: ai.Client = google.VertexClient.new(
+    own vertex_claude: ai.Client = google.VertexClient.new(
         model = "claude-sonnet-4-5",
         project_id = "p",
         location = "us-east5",
     );
-    let vertex_gemini: ai.Client = google.VertexClient.new(
+    own vertex_gemini: ai.Client = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "p",
         location = "us-east5",
     );
-    let clients: ai.Client[] = [
+    own clients: ai.Client[] = [
         PreviewAnthropic,
         DefaultBedrockClaude,
         PreviewBedrock,
@@ -1008,11 +1008,11 @@ test "default_cache_args per client" {
         PreviewOpenRouter,
         UnroutableOllama,
     ];
-    let got: json[] = [];
-    for (let c in clients) {
+    own got: json[] = [];
+    for (own c in clients) {
         got.push(c.default_cache_args());
     }
-    let expected: json[] = [
+    own expected: json[] = [
         { "type": "ephemeral" }, // PreviewAnthropic
         { "type": "default" }, // DefaultBedrockClaude
         null, // PreviewBedrock: not a Claude or Nova model
@@ -1054,7 +1054,7 @@ class NoCacheClient {
 }
 
 test "a client that does not override default_cache_args has none" {
-    let own: ai.Client = NoCacheClient {};
+    own own: ai.Client = NoCacheClient {};
     assert.equal(own.default_cache_args(), null);
     assert.is_true(_default_cache_sends_nothing(own))
 }
@@ -1065,17 +1065,17 @@ test "a client that does not override default_cache_args has none" {
 // (`Fallback.render` previews only its first member, so the members are
 // rendered directly.)
 test "each fallback member resolves its own default" {
-    let fallback = ai.clients.Fallback { members: [DefaultBedrockClaude, PreviewAnthropic] };
-    let whole: ai.Client = fallback;
+    own fallback = ai.clients.Fallback { members: [DefaultBedrockClaude, PreviewAnthropic] };
+    own whole: ai.Client = fallback;
     assert.equal(whole.default_cache_args(), null);
-    let bodies: string[] = [];
-    for (let member in fallback.members) {
+    own bodies: string[] = [];
+    for (own member in fallback.members) {
         bodies.push(_default_cache_body(member));
     }
-    let bedrock_system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
+    own bedrock_system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
     assert.equal(baml.json.path<json>(baml.json.parse(bodies[0]), ".system"), bedrock_system);
     assert.is_true(!bodies[0].includes("cache_control"));
-    let anthropic_system: json = [
+    own anthropic_system: json = [
         { "type": "text", "text": "You greet people.", "cache_control": { "type": "ephemeral" } },
     ];
     assert.equal(baml.json.path<json>(baml.json.parse(bodies[1]), ".system"), anthropic_system);
@@ -1085,21 +1085,21 @@ test "each fallback member resolves its own default" {
 // `ai.wire.prompt_parts` is where a null `args` takes the default: the caller
 // sees the resolved delimiter, or none at all when there is no default.
 function _resolved_parts(default_cache_args: json) -> ai.PromptPart[] {
-    let message = CacheDefault_spec("Ada").prompt().messages()[1];
+    own message = CacheDefault_spec("Ada").prompt().messages()[1];
     ai.wire.prompt_parts(message, default_cache_args = default_cache_args)
 }
 
 test "prompt_parts gives a null-args delimiter the default" {
-    let resolved: ai.PromptPart[] = [
+    own resolved: ai.PromptPart[] = [
         "Long stable document.",
         ai.CacheDelimiter { args: { "type": "x" } },
         "Greet Ada.",
     ];
     assert.equal(_resolved_parts({ "type": "x" }), resolved);
-    let joined: ai.PromptPart[] = ["Long stable document. Greet Ada."];
+    own joined: ai.PromptPart[] = ["Long stable document. Greet Ada."];
     assert.equal(_resolved_parts(null), joined);
     // the message itself still carries the unresolved delimiter
-    let raw = CacheDefault_spec("Ada").prompt().messages()[1].parts[1];
+    own raw = CacheDefault_spec("Ada").prompt().messages()[1].parts[1];
     assert.is_true(raw is ai.CacheDelimiter)
 }
 

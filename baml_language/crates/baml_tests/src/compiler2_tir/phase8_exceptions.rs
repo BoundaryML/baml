@@ -16,12 +16,12 @@ function fail() -> int throws string {
 function recover() -> int throws never {
     fail() catch (first) {
         string => {
-            let original = first;
+            own original = first;
             throw 42
         },
     } catch_all (second) {
         int => {
-            let replacement = second;
+            own replacement = second;
             replacement
         },
     }
@@ -29,11 +29,11 @@ function recover() -> int throws never {
 "#,
     );
     assert!(
-        output.contains("let original = first : string"),
+        output.contains("own original = first : string"),
         "inner handler's typed block is missing:\n{output}"
     );
     assert!(
-        output.contains("let replacement = second : 42"),
+        output.contains("own replacement = second : 42"),
         "outer handler's typed block is missing:\n{output}"
     );
 }
@@ -48,12 +48,12 @@ fn assert_declared_throws_violation(output: &str, declared: &str, thrown: &str, 
 fn throw_expr_is_never_and_marks_following_code_dead() {
     let output = tir_of(
         r#"function f() -> int {
-  let x = throw "boom"
+  own x = throw "boom"
   return 1
 }"#,
     );
     assert!(
-        output.contains(r#"let x = throw "boom" : never"#),
+        output.contains(r#"own x = throw "boom" : never"#),
         "expected throw expression to infer as never, got:\n{output}"
     );
     assert!(
@@ -125,7 +125,7 @@ function f() -> int throws {throws} {{
         "scope { spawn { explode() }; 1 }",
         "scope { if (true) { spawn { explode() }; } 1 }",
         // The types do not say that the `await` always runs.
-        "scope { let job = spawn { explode() }; (await job) catch (e) { string => 2 } }",
+        "scope { own job = spawn { explode() }; (await job) catch (e) { string => 2 } }",
     ] {
         assert_declared_throws_violation(
             &tir_of(&source("never", body)),
@@ -148,7 +148,7 @@ function f() -> int throws {throws} {{
     // A task that is not the scope's throws nothing there.
     let outside = tir_of(&source(
         "never",
-        "scope { let go = () -> { spawn { explode() } }; go(); 1 }",
+        "scope { own go = () -> { spawn { explode() } }; go(); 1 }",
     ));
     assert!(!outside.contains("!!"), "got:\n{outside}");
 }
@@ -262,14 +262,14 @@ fn impossible_typed_match_binding_reports_mismatch() {
     let output = tir_of(
         r#"function f(x: int) -> string {
   return match (x) {
-    let s: string => s,
+    own s: string => s,
     _ => "fallback"
   }
 }"#,
     );
     assert!(
         output.contains("expected `int`, found `string`"),
-        "expected `let s: string` against int scrutinee to report a type mismatch, got:\n{output}"
+        "expected `own s: string` against int scrutinee to report a type mismatch, got:\n{output}"
     );
     assert!(
         output.contains("s: string =>"),
@@ -322,7 +322,7 @@ fn typed_pattern_without_widening_does_not_make_union_match_exhaustive() {
     let output = tir_of(
         r#"function f(v: int | string) -> string {
   return match (v) {
-    let x: int => "int"
+    own x: int => "int"
   }
 }"#,
     );
@@ -472,7 +472,7 @@ function f() -> int throws never {
 fn explicit_lambda_throws_annotation_is_checked_against_body() {
     let output = tir_of(
         r#"function f() -> int {
-  let risky = (x: int) -> int throws never {
+  own risky = (x: int) -> int throws never {
     throw "boom"
   }
   return risky(1)
@@ -494,7 +494,7 @@ fn function_type_throws_local_alias_wrapper_uses_typed_callee_surface() {
 }
 
 function f(cb: (value: int) -> int) -> int throws never {
-  let h = outer
+  own h = outer
   return h(cb)
 }"#,
     );
@@ -669,7 +669,7 @@ fn function_type_throws_builtin_map_propagates_callback_surface() {
 fn defining_a_throwing_lambda_does_not_charge_the_enclosing_functions_throw_set() {
     let output = tir_of(
         r#"function defines(value: int) -> int throws never {
-  let risky = (n: int) -> int {
+  own risky = (n: int) -> int {
     throw "boom"
   }
   return value
@@ -786,7 +786,7 @@ function store() -> Holder {
 fn function_type_throws_returned_closure_rejects_throwing_value() {
     let output = tir_of(
         r#"function make() -> (value: int) -> int {
-  let risky = (value: int) -> int throws string {
+  own risky = (value: int) -> int throws string {
     throw "boom"
   }
   return risky
@@ -857,8 +857,8 @@ function f() -> int {
 fn spawn_with_modifier_typechecks() {
     let output = tir_of(
         r#"function f() -> int {
-  let limit = baml.sync.Semaphore.new(2) catch (e) { baml.errors.InvalidArgument => baml.sys.panic("positive") };
-  let x = spawn with limit { 1 };
+  own limit = baml.sync.Semaphore.new(2) catch (e) { baml.errors.InvalidArgument => baml.sys.panic("positive") };
+  own x = spawn with limit { 1 };
   await x
 }"#,
     );
@@ -881,12 +881,12 @@ fn spawn_with_type_changing_modifier_carries_its_output() {
 implements<T, E> baml.spawn.Modifier<T, E> for Stringify {
   type Output = string
   function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<string, E> throws never {
-    plan.wrap((body: () -> T throws E) -> string throws E { let _ = body(); "wrapped" })
+    plan.wrap((body: () -> T throws E) -> string throws E { own _ = body(); "wrapped" })
   }
 }
 function f() -> string {
-  let s = Stringify {};
-  let x = spawn with s { 1 };
+  own s = Stringify {};
+  own x = spawn with s { 1 };
   await x
 }"#,
     );
@@ -911,8 +911,8 @@ implements<T, E> baml.spawn.Modifier<T, E> for Refuses {
   }
 }
 function f() -> int throws never {
-  let r = Refuses {};
-  let x = spawn with r { 1 };
+  own r = Refuses {};
+  own x = spawn with r { 1 };
   await x
 }"#,
     );
@@ -947,7 +947,7 @@ fn defer_return_escape_reports_error() {
 fn defer_break_escape_reports_error() {
     let output = tir_of(
         r#"function f() -> int {
-  for (let i in [1, 2]) {
+  for (own i in [1, 2]) {
     defer { break }
   }
   0
@@ -963,8 +963,8 @@ fn defer_break_escape_reports_error() {
 fn captured_scrutinee_in_int_literal_or_pattern_is_not_narrowed() {
     let output = tir_of(
         r#"function f() -> 92 | 34 | 10 {
-  let b = 10;
-  let updater = (x: int) -> { b = x };
+  own b = 10;
+  own updater = (x: int) -> { b = x };
   match (b) {
     92 | 34 | 10 => b,
     _ => 10

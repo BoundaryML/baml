@@ -70,9 +70,9 @@ class Pairs {
 }
 
 function rejected() -> void {
-    let a: Combinable = A {};
-    let b: Combinable = B {};
-    let either: A | B = A {};
+    own a: Combinable = A {};
+    own b: Combinable = B {};
+    own either: A | B = A {};
     pair(a, b);
     pair_with_callback(a, b);
     pair_with_callback(a, b, done = () -> void {});
@@ -87,7 +87,7 @@ function rejected() -> void {
 }
 
 function accepted() -> void {
-    let a: Combinable = A {};
+    own a: Combinable = A {};
     pair(A {}, A {});
     pair_with_callback(A {}, A {});
     pair_with_callback(B {}, B {}, done = () -> void {});
@@ -127,12 +127,12 @@ function holds<X, H extends Holds<X>>(h: H) -> int throws never {
 
 function rejected_through_impl_header(h: Holder<Combinable>) -> void {
     holds(h);
-    let ground: Holds<string> = h;
+    own ground: Holds<string> = h;
 }
 
 function accepted_through_impl_header(h: Holder<A>) -> void {
     holds(h);
-    let ground: Holds<string> = h;
+    own ground: Holds<string> = h;
 }
 
 // An alias is its target, so an alias of an existential or of a union is just
@@ -194,18 +194,18 @@ class LiteralHolder<T extends Combinable> {
 function literal_type_arguments_rejected() -> void {
     pair<"a">("a", "a");
     pair<Side.Left>(Side.Left, Side.Left);
-    let h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
+    own h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
 }
 
 function base_type_arguments_accepted() -> void {
     pair<string>("a", "b");
     pair<Side>(Side.Left, Side.Right);
-    let h: LiteralHolder<string> = LiteralHolder { value: "a" };
+    own h: LiteralHolder<string> = LiteralHolder { value: "a" };
     // A fresh literal VALUE widens to its base when it fills the parameter:
     // only a literal written as the type argument is refused.
     pair("a", "b");
     pair(Side.Left, Side.Right);
-    let inferred = LiteralHolder { value: "a" };
+    own inferred = LiteralHolder { value: "a" };
     // A type is its value set: a union spelled with a literal beside its base,
     // or with `never`, is the base type and one concrete type.
     pair<"a" | string>("a", "b");

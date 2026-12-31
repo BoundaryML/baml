@@ -17,7 +17,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[shell_ops.baml:7:40]
   7 │ ╭─▶ function RunCommandWithVar() -> string {
-  8 │ │       let cmd = "ls -la";
+  8 │ │       own cmd = "ls -la";
   9 │ │       baml.sys.shell(cmd, capture_output = true).stdout
  10 │ ├─▶ }
     · ╰──── expected `string`, found `uint8array`

@@ -4,7 +4,7 @@ interface PersonAnchor {
 }
 
 function TenantPersonType() -> reflect.Class {
-    let anchor_impl = reflect.Interface.implementation<PersonAnchor>().field("name").field("email");
+    own anchor_impl = reflect.Interface.implementation<PersonAnchor>().field("name").field("email");
     reflect.Class.new(
         "AcmePerson",
         {
@@ -17,14 +17,14 @@ function TenantPersonType() -> reflect.Class {
 }
 
 function main() -> string {
-    let person_t = TenantPersonType();
-    let app = reflect.Package.compile({ "empty.baml": "" }).with_types({ "AcmePerson": person_t });
-    let exported = app.get_class("root.AcmePerson");
+    own person_t = TenantPersonType();
+    own app = reflect.Package.compile({ "empty.baml": "" }).with_types({ "AcmePerson": person_t });
+    own exported = app.get_class("root.AcmePerson");
     if (exported.as_type() != person_t.as_type()) {
         throw "with_types changed the exported type"
     }
 
-    let pkg = reflect.Package.compile(
+    own pkg = reflect.Package.compile(
         {
             "tenant.baml": `
                 function Run(document: string) -> app.AcmePerson {
@@ -39,8 +39,8 @@ function main() -> string {
         packages = { "app": app },
     );
 
-    let extract = pkg.get_function<(string) -> PersonAnchor>("root.Run");
-    let person = extract(`{"name":"Ada","email":"ada@example.com","favorite_editor":"vim"}`);
+    own extract = pkg.get_function<(string) -> PersonAnchor>("root.Run");
+    own person = extract(`{"name":"Ada","email":"ada@example.com","favorite_editor":"vim"}`);
     if (reflect.Type.of_value(person) != person_t.as_type()) {
         throw "compiled wrapper did not return the mounted type"
     }

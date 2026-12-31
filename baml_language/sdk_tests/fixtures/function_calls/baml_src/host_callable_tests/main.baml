@@ -235,7 +235,7 @@ function make_pair_builder(base: int) -> (delta: int, label: string) -> Person t
 }
 
 function make_counter(start: int) -> () -> int throws never {
-    let current = start;
+    own current = start;
     return () -> int {
         current += 1;
         current
@@ -327,8 +327,8 @@ function call_callback_with_optional_name_edges(
 // Loop that invokes the callback N times — exercises N round-trips
 // through SysOp::BamlHostCallHostValue.
 function call_repeatedly(callback: (int) -> string, n: int) -> string[] {
-    let result: string[] = [];
-    for (let i = 0; i < n; i += 1) {
+    own result: string[] = [];
+    for (own i = 0; i < n; i += 1) {
         result.push(callback(i));
     }
     result
@@ -352,7 +352,7 @@ function call_with_throwing_propagating(
 }
 
 function call_returned_callback(factory: () -> ((int) -> string throws never) throws never, x: int) -> string {
-    let callback = factory()
+    own callback = factory()
     callback(x)
 }
 
@@ -360,7 +360,7 @@ function call_returned_callback_in_list(
     factory: () -> (((int) -> string throws never)[]) throws never,
     x: int,
 ) -> string {
-    let callbacks = factory()
+    own callbacks = factory()
     callbacks[0](x)
 }
 

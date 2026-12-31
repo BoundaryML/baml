@@ -1,5 +1,5 @@
 function f() -> int {
-    let t = (
+    own t = (
         1, // one
         2, // two
     );

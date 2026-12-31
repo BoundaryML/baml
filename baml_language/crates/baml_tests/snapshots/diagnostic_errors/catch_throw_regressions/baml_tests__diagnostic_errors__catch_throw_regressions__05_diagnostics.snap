@@ -49,7 +49,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   ⚠ unreachable code: 2 statement(s) after diverging statement
      ╭─[regressions.baml:102:9]
- 102 │         let x = 123;
+ 102 │         own x = 123;
      ·         ────────────
      ╰────
 

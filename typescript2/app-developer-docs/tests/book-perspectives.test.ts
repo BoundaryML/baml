@@ -29,11 +29,11 @@ test('an unsupported chapter falls back without changing the requested perspecti
 
 test('section matching supports renamed, reordered, additional, and missing headings', () => {
   const general = { types: 'data-types', variables: 'declare-a-variable' };
-  const typescript = { types: 'beyond-number', variables: 'familiar-let' };
-  const headings = ['beyond-number', 'familiar-let', 'named-arguments'];
+  const typescript = { types: 'beyond-number', variables: 'familiar-own' };
+  const headings = ['beyond-number', 'familiar-own', 'named-arguments'];
   assert.equal(
     matchingSection('declare-a-variable', general, typescript, headings),
-    'familiar-let',
+    'familiar-own',
   );
   assert.equal(
     matchingSection('data-types', general, typescript, headings),
@@ -69,7 +69,7 @@ test('shared links preserve the section and other query parameters', () => {
 
 test('perspective frontmatter has no routing fields', () => {
   const metadata = {
-    sectionKeys: { variables: 'familiar-let' },
+    sectionKeys: { variables: 'familiar-own' },
     title: 'Concepts',
   };
   assert.equal(bookPageSchema.safeParse(metadata).success, true);
@@ -77,7 +77,7 @@ test('perspective frontmatter has no routing fields', () => {
     { perspective: 'typescript' },
     { chapter: '/baml/book/concepts' },
     { persective: 'typescript' },
-    { sectionKeys: { variables: '#familiar-let' } },
+    { sectionKeys: { variables: '#familiar-own' } },
   ])
     assert.equal(
       bookPageSchema.safeParse({ ...metadata, ...extra }).success,
@@ -160,7 +160,7 @@ test('content validation rejects orphan versions, duplicates, and broken section
   };
   const variant = {
     chapter: base.chapter,
-    headings: ['familiar-let'],
+    headings: ['familiar-own'],
     perspective: 'typescript' as const,
   };
   assert.doesNotThrow(() => validateBookVersions([base, variant]));

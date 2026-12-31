@@ -252,7 +252,7 @@ test "an exact class spread supplies omitted fields" {
 }
 
 test "mounted classes use the same completeness rule" {
-    let dependency = root.compiler.CompileFixturePackage(
+    own dependency = root.compiler.CompileFixturePackage(
         {
             "dependency.baml": `
                 class MountedFixture {

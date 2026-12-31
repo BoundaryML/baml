@@ -24,15 +24,15 @@ class SrNode {
 }
 
 function sr_cycle(id: int, note: string) -> SrNode {
-    let node = SrNode { next: null, tag: SrTag { id: id, note: note } };
+    own node = SrNode { next: null, tag: SrTag { id: id, note: note } };
     node.next = node;
     node
 }
 
 function sr_cycles() -> bool {
-    let a = sr_cycle(1, "left");
-    let b = sr_cycle(1, "right");
-    let c = sr_cycle(2, "left");
+    own a = sr_cycle(1, "left");
+    own b = sr_cycle(1, "right");
+    own c = sr_cycle(2, "left");
     a.eq(b) && a == b && !a.eq(c) && a.eq(a)
 }
 
@@ -49,7 +49,7 @@ class SrNeverEqual {
 }
 
 function sr_reflexive_operator() -> bool {
-    let a = SrNeverEqual { value: 1 };
+    own a = SrNeverEqual { value: 1 };
     a == a && !(a == SrNeverEqual { value: 1 })
 }
 
@@ -66,9 +66,9 @@ class SrEnvelope<T> {
 }
 
 function sr_decode_nested() -> bool throws baml.json.DecodeError {
-    let j: baml.json.json = { "item": 1, "items": [2], "by_name": { "x": 3 }, "optional": null };
-    let a = SrEnvelope<SrTag>.from_json(j);
-    let b = baml.json.to<SrEnvelope<SrTag>>(j);
+    own j: baml.json.json = { "item": 1, "items": [2], "by_name": { "x": 3 }, "optional": null };
+    own a = SrEnvelope<SrTag>.from_json(j);
+    own b = baml.json.to<SrEnvelope<SrTag>>(j);
     a.item.id == 1 && a.item.note == "decoded"
         && a.items[0].id == 2 && a.by_name["x"].id == 3
         && a.optional == null && a.eq(b)
@@ -79,12 +79,12 @@ test "synthesized_from_json_bypasses_only_root" {
 }
 
 function sr_callable_defaults<T>(value: T, other: T) -> bool throws baml.json.SerializationError | baml.json.DecodeError {
-    let render = value.to_string;
-    let encode = value.to_json;
-    let decode = T.from_json;
-    let equal = value.eq;
-    let unequal = value.neq;
-    let restored = decode(encode());
+    own render = value.to_string;
+    own encode = value.to_json;
+    own decode = T.from_json;
+    own equal = value.eq;
+    own unequal = value.neq;
+    own restored = decode(encode());
     render() == restored.to_string() && equal(restored) && unequal(other)
 }
 

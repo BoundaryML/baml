@@ -62,9 +62,9 @@ function unsupported_user_recursive(value: UserRecursiveJson) -> UserRecursiveJs
 // identically to BAML-born `baml.json.parse` values.
 function json_kind(value: baml.json.json) -> string {
   match (value) {
-    let m: map<string, baml.json.json> => "object",
-    let arr: baml.json.json[] => "array",
-    let s: string => "string",
+    own m: map<string, baml.json.json> => "object",
+    own arr: baml.json.json[] => "array",
+    own s: string => "string",
     _ => "other",
   }
 }

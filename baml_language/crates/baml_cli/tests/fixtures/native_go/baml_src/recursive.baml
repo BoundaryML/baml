@@ -11,11 +11,11 @@ function echo_rec_list(r: RecList) -> RecList {
 
 function rec_list_depth(r: RecList) -> int {
   match (r) {
-    let n: int => 0,
-    let items: RecList[] => {
-      let deepest = 0;
-      for (let i = 0; i < items.length(); i += 1) {
-        let d = rec_list_depth(items[i]);
+    own n: int => 0,
+    own items: RecList[] => {
+      own deepest = 0;
+      for (own i = 0; i < items.length(); i += 1) {
+        own d = rec_list_depth(items[i]);
         if (d > deepest) { deepest = d; }
       }
       deepest + 1

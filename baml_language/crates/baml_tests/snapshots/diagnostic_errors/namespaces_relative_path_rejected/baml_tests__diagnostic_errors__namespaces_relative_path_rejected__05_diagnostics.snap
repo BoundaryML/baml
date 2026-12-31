@@ -54,7 +54,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: llm.Response. Did you mean `root.llm.Response`?
     ╭─[main.baml:30:9]
- 30 │     let llm.Response { text } = response;
+ 30 │     own llm.Response { text } = response;
     ·         ─────────────────────
     ╰────
 

@@ -1,25 +1,25 @@
 function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never {
-    let pending: _PendingMessage[] = [];
-    let current_role: _PendingRole? = null;
-    let content: root.PromptPart[] = [];
+    own pending: _PendingMessage[] = [];
+    own current_role: _PendingRole? = null;
+    own content: root.PromptPart[] = [];
 
-    let parts_len = parts.length();
-    let values_len = values.length();
-    let index = 0;
+    own parts_len = parts.length();
+    own values_len = values.length();
+    own index = 0;
     while (index < values_len) {
         if (index < parts_len) {
             _push_text(content, parts[index]);
         }
 
-        let value = values[index];
-        if let role: root.Role = value {
-            let validated = _validate_and_clone_role_metadata(role.name, role.metadata);
-            let next_role = _PendingRole {
+        own value = values[index];
+        if own role: root.Role = value {
+            own validated = _validate_and_clone_role_metadata(role.name, role.metadata);
+            own next_role = _PendingRole {
                 name: role.name,
                 metadata: validated.0,
                 synthetic: validated.1,
             };
-            if let prev_role: _PendingRole = current_role {
+            if own prev_role: _PendingRole = current_role {
                 pending.push(_PendingMessage {
                     role: prev_role,
                     parts: content,
@@ -28,7 +28,7 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
             }
             current_role = next_role;
         } else {
-            let active: unknown[] = [];
+            own active: unknown[] = [];
             _render_value_to_parts(value, false, content, active, 0);
         }
 
@@ -39,8 +39,8 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
         _push_text(content, parts[values_len]);
     }
 
-    let out_messages: root.PromptMessage[] = [];
-    if let last_role: _PendingRole = current_role {
+    own out_messages: root.PromptMessage[] = [];
+    if own last_role: _PendingRole = current_role {
         pending.push(_PendingMessage {
             role: last_role,
             parts: content,
@@ -49,15 +49,15 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
         // marker, every message's content is edge-trimmed — including a
         // leading synthetic system chunk. A prompt with only the assembler's
         // synthetic system role keeps its rendered bytes untouched.
-        let trim = false;
-        for (let pm in pending) {
+        own trim = false;
+        for (own pm in pending) {
             if (!pm.role.synthetic) {
                 trim = true;
                 break;
             }
         }
-        for (let pm in pending) {
-            let final_parts = _finalize_parts(pm.parts, trim);
+        for (own pm in pending) {
+            own final_parts = _finalize_parts(pm.parts, trim);
             out_messages.push(root.PromptMessage {
                 role: pm.role.name,
                 content: _parts_to_text(final_parts),
@@ -66,7 +66,7 @@ function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt thro
             });
         }
     } else {
-        let final_parts = _finalize_parts(content, false);
+        own final_parts = _finalize_parts(content, false);
         out_messages.push(root.PromptMessage {
             role: "",
             content: _parts_to_text(final_parts),
@@ -92,7 +92,7 @@ class _PendingMessage {
 }
 
 function _clone_opt_bytes(bytes: uint8array?) -> uint8array? throws never {
-    if let b: uint8array = bytes {
+    if own b: uint8array = bytes {
         b.slice(0, b.length())
     } else {
         null
@@ -101,28 +101,28 @@ function _clone_opt_bytes(bytes: uint8array?) -> uint8array? throws never {
 
 function _clone_media_part(media: root.MediaPart) -> root.MediaPart throws never {
     match (media) {
-        let m: baml.media.Image => baml.media.Image {
+        own m: baml.media.Image => baml.media.Image {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
             _mime_type: m._mime_type,
             _name: m._name,
         },
-        let m: baml.media.Audio => baml.media.Audio {
+        own m: baml.media.Audio => baml.media.Audio {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
             _mime_type: m._mime_type,
             _name: m._name,
         },
-        let m: baml.media.Video => baml.media.Video {
+        own m: baml.media.Video => baml.media.Video {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
             _mime_type: m._mime_type,
             _name: m._name,
         },
-        let m: baml.media.Pdf => baml.media.Pdf {
+        own m: baml.media.Pdf => baml.media.Pdf {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
@@ -133,21 +133,21 @@ function _clone_media_part(media: root.MediaPart) -> root.MediaPart throws never
 }
 
 function _clone_prompt_message(msg: root.PromptMessage) -> root.PromptMessage throws never {
-    let parts: root.PromptPart[] = [];
-    for (let part in msg.parts) {
-        if let delim: root.CacheDelimiter = part {
+    own parts: root.PromptPart[] = [];
+    for (own part in msg.parts) {
+        if own delim: root.CacheDelimiter = part {
             parts.push(root.CacheDelimiter {
                 args: _clone_json(delim.args),
             });
-        } else if let media: root.MediaPart = part {
+        } else if own media: root.MediaPart = part {
             parts.push(_clone_media_part(media));
         } else {
             parts.push(part);
         }
     }
-    let metadata: map<string, baml.json.json> = {};
-    for (let (let k, let v) in msg.metadata.entries()) {
-        let _ = metadata.set(k, _clone_json(v));
+    own metadata: map<string, baml.json.json> = {};
+    for (own (k, v) in msg.metadata.entries()) {
+        own _ = metadata.set(k, _clone_json(v));
     }
     root.PromptMessage {
         role: msg.role,
@@ -159,16 +159,16 @@ function _clone_prompt_message(msg: root.PromptMessage) -> root.PromptMessage th
 
 function _clone_json(value: baml.json.json) -> baml.json.json throws never {
     match (value) {
-        let obj: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let k, let v) in obj.entries()) {
-                let _ = out.set(k, _clone_json(v));
+        own obj: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (k, v) in obj.entries()) {
+                own _ = out.set(k, _clone_json(v));
             }
             out
         },
-        let arr: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in arr) {
+        own arr: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (own item in arr) {
                 out.push(_clone_json(item));
             }
             out
@@ -180,9 +180,9 @@ function _clone_json(value: baml.json.json) -> baml.json.json throws never {
 function _validate_and_clone_json(value: baml.json.json, what: string) -> baml.json.json
     throws never
 {
-    let encoded = baml.json.stringify(value) catch (_) {
-        baml.json.SerializationError { message, path } => {
-            let detail = if (path == "") {
+    own encoded = baml.json.stringify(value) catch (_) {
+        own baml.json.SerializationError { message, path } => {
+            own detail = if (path == "") {
                 message
             } else {
                 message + ", at `" + path + "`"
@@ -191,7 +191,7 @@ function _validate_and_clone_json(value: baml.json.json, what: string) -> baml.j
         },
     };
     baml.json.parse(encoded) catch (_) {
-        baml.json.ParseError { message } => { baml.sys.panic(what + ": " + message) },
+        own baml.json.ParseError { message } => { baml.sys.panic(what + ": " + message) },
     }
 }
 
@@ -202,16 +202,16 @@ function _validate_and_clone_role_metadata(
     if (metadata.length() == 0) {
         return ({}, false);
     }
-    let what = "the `metadata` of role `" + role_name + "`";
-    let cloned = _validate_and_clone_json(metadata, what);
-    let out: map<string, baml.json.json> = {};
-    let synthetic = false;
-    if let obj: map<string, baml.json.json> = cloned {
-        for (let (let k, let v) in obj.entries()) {
+    own what = "the `metadata` of role `" + role_name + "`";
+    own cloned = _validate_and_clone_json(metadata, what);
+    own out: map<string, baml.json.json> = {};
+    own synthetic = false;
+    if own obj: map<string, baml.json.json> = cloned {
+        for (own (k, v) in obj.entries()) {
             if (k == "__baml_synthetic_role") {
                 synthetic = true;
             } else {
-                let _ = out.set(k, v);
+                own _ = out.set(k, v);
             }
         }
     }
@@ -229,9 +229,9 @@ function _push_text(parts: root.PromptPart[], text: string) -> void throws never
     if (text == "") {
         return;
     }
-    let n = parts.length();
+    own n = parts.length();
     if (n > 0) {
-        if let prev: string = parts[n - 1] {
+        if own prev: string = parts[n - 1] {
             parts[n - 1] = prev + text;
             return;
         }
@@ -240,20 +240,20 @@ function _push_text(parts: root.PromptPart[], text: string) -> void throws never
 }
 
 function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
-    let out: root.PromptPart[] = [];
-    let done = false;
-    for (let part in parts) {
+    own out: root.PromptPart[] = [];
+    own done = false;
+    for (own part in parts) {
         if (done) {
             out.push(part);
             continue;
         }
-        if let text: string = part {
-            let trimmed = text.trim_start();
+        if own text: string = part {
+            own trimmed = text.trim_start();
             if (trimmed != "") {
                 out.push(trimmed);
                 done = true;
             }
-        } else if let delim: root.CacheDelimiter = part {
+        } else if own delim: root.CacheDelimiter = part {
             out.push(delim);
         } else {
             out.push(part);
@@ -264,31 +264,31 @@ function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throw
 }
 
 function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
-    let rev: root.PromptPart[] = [];
-    let done = false;
-    let i = parts.length() - 1;
+    own rev: root.PromptPart[] = [];
+    own done = false;
+    own i = parts.length() - 1;
     while (i >= 0) {
-        let part = parts[i];
+        own part = parts[i];
         i -= 1;
         if (done) {
             rev.push(part);
             continue;
         }
-        if let text: string = part {
-            let trimmed = text.trim_end();
+        if own text: string = part {
+            own trimmed = text.trim_end();
             if (trimmed != "") {
                 rev.push(trimmed);
                 done = true;
             }
-        } else if let delim: root.CacheDelimiter = part {
+        } else if own delim: root.CacheDelimiter = part {
             rev.push(delim);
         } else {
             rev.push(part);
             done = true;
         }
     }
-    let out: root.PromptPart[] = [];
-    let j = rev.length() - 1;
+    own out: root.PromptPart[] = [];
+    own j = rev.length() - 1;
     while (j >= 0) {
         out.push(rev[j]);
         j -= 1;
@@ -297,9 +297,9 @@ function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] thro
 }
 
 function _merge_adjacent_parts(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
-    let out: root.PromptPart[] = [];
-    for (let part in parts) {
-        if let text: string = part {
+    own out: root.PromptPart[] = [];
+    for (own part in parts) {
+        if own text: string = part {
             _push_text(out, text);
         } else {
             out.push(part);
@@ -309,14 +309,14 @@ function _merge_adjacent_parts(parts: root.PromptPart[]) -> root.PromptPart[] th
 }
 
 function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[] throws never {
-    let parts = if (trim) {
+    own parts = if (trim) {
         _trim_trailing_text(_trim_leading_text(raw))
     } else {
         raw
     };
 
-    let has_media = false;
-    for (let part in parts) {
+    own has_media = false;
+    for (own part in parts) {
         if (part is root.MediaPart) {
             has_media = true;
             break;
@@ -324,12 +324,12 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
     }
 
     if (has_media) {
-        let trimmed: root.PromptPart[] = [];
-        let run: root.PromptPart[] = [];
-        for (let part in parts) {
+        own trimmed: root.PromptPart[] = [];
+        own run: root.PromptPart[] = [];
+        for (own part in parts) {
             if (part is root.MediaPart) {
-                let cleaned = _trim_trailing_text(_trim_leading_text(run));
-                for (let item in cleaned) {
+                own cleaned = _trim_trailing_text(_trim_leading_text(run));
+                for (own item in cleaned) {
                     trimmed.push(item);
                 }
                 run = [];
@@ -338,14 +338,14 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
                 run.push(part);
             }
         }
-        let tail = _trim_trailing_text(_trim_leading_text(run));
-        for (let item in tail) {
+        own tail = _trim_trailing_text(_trim_leading_text(run));
+        for (own item in tail) {
             trimmed.push(item);
         }
         parts = trimmed;
     }
 
-    let merged = _merge_adjacent_parts(parts);
+    own merged = _merge_adjacent_parts(parts);
     if (merged.length() == 0) {
         return [""];
     }
@@ -353,11 +353,11 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
 }
 
 function _parts_to_text(parts: root.PromptPart[]) -> string throws never {
-    let chunks: string[] = [];
-    for (let part in parts) {
-        if let text: string = part {
+    own chunks: string[] = [];
+    for (own part in parts) {
+        if own text: string = part {
             chunks.push(text);
-        } else if let media: root.MediaPart = part {
+        } else if own media: root.MediaPart = part {
             chunks.push(_format_media_part(media));
         }
     }
@@ -365,55 +365,55 @@ function _parts_to_text(parts: root.PromptPart[]) -> string throws never {
 }
 
 function _format_media_part(media: root.MediaPart) -> string throws never {
-    let kind = match (media) {
-        let _img: baml.media.Image => "image",
-        let _aud: baml.media.Audio => "audio",
-        let _vid: baml.media.Video => "video",
-        let _pdf: baml.media.Pdf => "pdf",
+    own kind = match (media) {
+        own _img: baml.media.Image => "image",
+        own _aud: baml.media.Audio => "audio",
+        own _vid: baml.media.Video => "video",
+        own _pdf: baml.media.Pdf => "pdf",
     };
-    let url: string? = match (media) {
-        let m: baml.media.Image => m._url,
-        let m: baml.media.Audio => m._url,
-        let m: baml.media.Video => m._url,
-        let m: baml.media.Pdf => m._url,
+    own url: string? = match (media) {
+        own m: baml.media.Image => m._url,
+        own m: baml.media.Audio => m._url,
+        own m: baml.media.Video => m._url,
+        own m: baml.media.Pdf => m._url,
     };
-    if let u: string = url {
+    if own u: string = url {
         return kind + "::url(" + u + ", loaded=false)";
     }
-    let held_b64: string? = match (media) {
-        let m: baml.media.Image => m._base64,
-        let m: baml.media.Audio => m._base64,
-        let m: baml.media.Video => m._base64,
-        let m: baml.media.Pdf => m._base64,
+    own held_b64: string? = match (media) {
+        own m: baml.media.Image => m._base64,
+        own m: baml.media.Audio => m._base64,
+        own m: baml.media.Video => m._base64,
+        own m: baml.media.Pdf => m._base64,
     };
-    let held_bytes: uint8array? = match (media) {
-        let m: baml.media.Image => m._bytes,
-        let m: baml.media.Audio => m._bytes,
-        let m: baml.media.Video => m._bytes,
-        let m: baml.media.Pdf => m._bytes,
+    own held_bytes: uint8array? = match (media) {
+        own m: baml.media.Image => m._bytes,
+        own m: baml.media.Audio => m._bytes,
+        own m: baml.media.Video => m._bytes,
+        own m: baml.media.Pdf => m._bytes,
     };
-    let b64 = if let text: string = held_b64 {
+    own b64 = if own text: string = held_b64 {
         text
-    } else if let bytes: uint8array = held_bytes {
+    } else if own bytes: uint8array = held_bytes {
         bytes.to_base64()
     } else {
         ""
     };
-    let byte_len = b64.byte_length();
+    own byte_len = b64.byte_length();
     if (byte_len <= 10) {
         kind + "::base64(" + b64 + ", len=" + string.from(byte_len) + ")"
     } else {
-        let char_len = b64.length();
-        let start = b64.slice(0, 5);
-        let end = b64.slice(char_len - 5, char_len);
+        own char_len = b64.length();
+        own start = b64.slice(0, 5);
+        own end = b64.slice(char_len - 5, char_len);
         kind + "::base64(" + start + "..." + end + ", len=" + string.from(byte_len) + ")"
     }
 }
 
 function _extract_user_media_part(value: unknown) -> root.MediaPart? throws never {
-    if let media: baml.media.Media = value {
-        if let raw_mime: string = media._mime_type {
-            let mime = raw_mime.trim().to_lower_case();
+    if own media: baml.media.Media = value {
+        if own raw_mime: string = media._mime_type {
+            own mime = raw_mime.trim().to_lower_case();
             if (mime == "application/pdf") {
                 return baml.media.Pdf {
                     _url: media._url,
@@ -456,7 +456,7 @@ function _extract_user_media_part(value: unknown) -> root.MediaPart? throws neve
 }
 
 function _in_active(active: unknown[], value: unknown) -> bool throws never {
-    for (let item in active) {
+    for (own item in active) {
         if (item == value) {
             return true;
         }
@@ -465,7 +465,7 @@ function _in_active(active: unknown[], value: unknown) -> bool throws never {
 }
 
 function _quote_nested_string(text: string) -> string throws never {
-    let wrapped = string.from([text]);
+    own wrapped = string.from([text]);
     if (wrapped != "[<...>]" && wrapped.length() >= 2) {
         return wrapped.slice(1, wrapped.length() - 1);
     }
@@ -475,19 +475,19 @@ function _quote_nested_string(text: string) -> string throws never {
 }
 
 function _nested_string(value: unknown) -> string throws never {
-    if let text: string = value {
+    if own text: string = value {
         return _quote_nested_string(text);
     }
     string.from(value)
 }
 
 function _short_class_name(qualified: string) -> string throws never {
-    let base = if let lt: int = qualified.index_of("<") {
+    own base = if own lt: int = qualified.index_of("<") {
         qualified.slice(0, lt)
     } else {
         qualified
     };
-    if let dot: int = base.last_index_of(".") {
+    if own dot: int = base.last_index_of(".") {
         base.slice(dot + 1, base.length())
     } else {
         base
@@ -504,16 +504,16 @@ function _matches_structural_class_string(
     fields: reflect.class.Field[],
     field_vals: unknown[],
 ) -> bool throws never {
-    let n = fields.length();
+    own n = fields.length();
     if (n == 0) {
         return actual == short_name;
     }
-    let prefix = short_name + " { ";
+    own prefix = short_name + " { ";
     if (!actual.starts_with(prefix) || !actual.ends_with(" }")) {
         return false;
     }
-    let chunks: string[] = [prefix];
-    let i = 0;
+    own chunks: string[] = [prefix];
+    own i = 0;
     while (i < n) {
         if (i > 0) {
             chunks.push(", ");
@@ -549,29 +549,29 @@ function _contains_special(value: unknown, active: unknown[], depth: int) -> boo
         return false;
     }
 
-    let ty = reflect.Type.of_value(value);
-    if let arr_ty: reflect.Array = ty.as_array() {
+    own ty = reflect.Type.of_value(value);
+    if own arr_ty: reflect.Array = ty.as_array() {
         active.push(value);
-        let found = _contains_special_array(arr_ty, value, active, depth);
-        let _ = active.pop();
+        own found = _contains_special_array(arr_ty, value, active, depth);
+        own _ = active.pop();
         return found;
     }
-    if let map_ty: reflect.Map = ty.as_map() {
+    if own map_ty: reflect.Map = ty.as_map() {
         active.push(value);
-        let found = _contains_special_map(map_ty, value, active, depth);
-        let _ = active.pop();
+        own found = _contains_special_map(map_ty, value, active, depth);
+        own _ = active.pop();
         return found;
     }
-    if let tuple_ty: reflect.Tuple = ty.as_tuple() {
+    if own tuple_ty: reflect.Tuple = ty.as_tuple() {
         active.push(value);
-        let found = _contains_special_tuple(tuple_ty, value, active, depth);
-        let _ = active.pop();
+        own found = _contains_special_tuple(tuple_ty, value, active, depth);
+        own _ = active.pop();
         return found;
     }
-    if let cls: reflect.AnyClass = value {
+    if own cls: reflect.AnyClass = value {
         active.push(value);
-        let found = _contains_special_class(cls, active, depth);
-        let _ = active.pop();
+        own found = _contains_special_class(cls, active, depth);
+        own _ = active.pop();
         return found;
     }
     false
@@ -583,12 +583,12 @@ function _contains_special_array(
     active: unknown[],
     depth: int,
 ) -> bool throws never {
-    let type E = arr_ty.element_type();
-    if let arr: E[] = value {
-        let n = arr.length();
-        let i = 0;
+    type E = arr_ty.element_type();
+    if own arr: E[] = value {
+        own n = arr.length();
+        own i = 0;
         while (i < n) {
-            let elem: unknown = arr[i];
+            own elem: unknown = arr[i];
             if (_contains_special(elem, active, depth + 1)) {
                 return true;
             }
@@ -601,13 +601,13 @@ function _contains_special_array(
 function _contains_special_map_typed<K, V>(value: unknown, active: unknown[], depth: int) -> bool
     throws never
 {
-    if let m: map<K, V> = value {
-        let n = m.length();
-        let i = 0;
+    if own m: map<K, V> = value {
+        own n = m.length();
+        own i = 0;
         while (i < n) {
-            if let pair: (K, V) = m._entry_at(i) {
-                let k: unknown = pair.0;
-                let v: unknown = pair.1;
+            if own pair: (K, V) = m._entry_at(i) {
+                own k: unknown = pair.0;
+                own v: unknown = pair.1;
                 if (
                     _contains_special(k, active, depth + 1)
                         || _contains_special(v, active, depth + 1)
@@ -627,8 +627,8 @@ function _contains_special_map(
     active: unknown[],
     depth: int,
 ) -> bool throws never {
-    let type K = map_ty.key_type();
-    let type V = map_ty.value_type();
+    type K = map_ty.key_type();
+    type V = map_ty.value_type();
     _contains_special_map_typed<K, V>(value, active, depth)
 }
 
@@ -638,10 +638,10 @@ function _contains_special_tuple(
     active: unknown[],
     depth: int,
 ) -> bool throws never {
-    let n = tuple_ty.element_types().length();
-    let i = 0;
+    own n = tuple_ty.element_types().length();
+    own i = 0;
     while (i < n) {
-        let elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
+        own elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
             reflect.errors.InvalidArgument => null,
         };
         if (_contains_special(elem, active, depth + 1)) {
@@ -655,11 +655,11 @@ function _contains_special_tuple(
 function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth: int) -> bool
     throws never
 {
-    let fields = cls.list_fields();
-    let n = fields.length();
-    let i = 0;
+    own fields = cls.list_fields();
+    own n = fields.length();
+    own i = 0;
     while (i < n) {
-        let field_val: unknown = fields[i].value<unknown>() catch (_) {
+        own field_val: unknown = fields[i].value<unknown>() catch (_) {
             reflect.errors.TypeMismatch => null,
         };
         if (_contains_special(field_val, active, depth + 1)) {
@@ -677,7 +677,7 @@ function _render_value_to_parts(
     active: unknown[],
     depth: int,
 ) -> void throws never {
-    if let text: string = value {
+    if own text: string = value {
         if (nested) {
             _push_text(parts, _quote_nested_string(text));
         } else {
@@ -696,11 +696,11 @@ function _render_value_to_parts(
         _push_text(parts, string.from(value));
         return;
     }
-    if let media: root.MediaPart = value {
+    if own media: root.MediaPart = value {
         parts.push(_clone_media_part(media));
         return;
     }
-    if let delim: root.CacheDelimiter = value {
+    if own delim: root.CacheDelimiter = value {
         parts.push(root.CacheDelimiter {
             args: _validate_and_clone_cache_args(delim.args),
         });
@@ -717,34 +717,34 @@ function _render_value_to_parts(
         return;
     }
 
-    let ty = reflect.Type.of_value(value);
-    if let arr_ty: reflect.Array = ty.as_array() {
+    own ty = reflect.Type.of_value(value);
+    if own arr_ty: reflect.Array = ty.as_array() {
         active.push(value);
         _render_array_to_parts(arr_ty, value, parts, active, depth);
-        let _ = active.pop();
+        own _ = active.pop();
         return;
     }
-    if let map_ty: reflect.Map = ty.as_map() {
+    if own map_ty: reflect.Map = ty.as_map() {
         active.push(value);
         _render_map_to_parts(map_ty, value, parts, active, depth);
-        let _ = active.pop();
+        own _ = active.pop();
         return;
     }
-    if let tuple_ty: reflect.Tuple = ty.as_tuple() {
+    if own tuple_ty: reflect.Tuple = ty.as_tuple() {
         active.push(value);
         _render_tuple_to_parts(tuple_ty, value, parts, active, depth);
-        let _ = active.pop();
+        own _ = active.pop();
         return;
     }
-    if let class_ty: reflect.Class = ty.as_class() {
-        if let cls: reflect.AnyClass = value {
-            let short_name = _short_class_name(class_ty.name());
-            let fields = cls.list_fields();
-            let field_vals: unknown[] = [];
-            let n = fields.length();
-            let i = 0;
+    if own class_ty: reflect.Class = ty.as_class() {
+        if own cls: reflect.AnyClass = value {
+            own short_name = _short_class_name(class_ty.name());
+            own fields = cls.list_fields();
+            own field_vals: unknown[] = [];
+            own n = fields.length();
+            own i = 0;
             while (i < n) {
-                let fv: unknown = fields[i].value<unknown>() catch (_) {
+                own fv: unknown = fields[i].value<unknown>() catch (_) {
                     reflect.errors.TypeMismatch => null,
                 };
                 field_vals.push(fv);
@@ -752,14 +752,14 @@ function _render_value_to_parts(
             }
 
             if (ty.implements(reflect.Type.of<baml.ToString>())) {
-                let actual = string.from(value);
+                own actual = string.from(value);
                 if (!_matches_structural_class_string(actual, short_name, fields, field_vals)) {
                     _push_text(parts, actual);
                     return;
                 }
             }
 
-            if let media: root.MediaPart = _extract_user_media_part(value) {
+            if own media: root.MediaPart = _extract_user_media_part(value) {
                 parts.push(media);
                 return;
             }
@@ -769,7 +769,7 @@ function _render_value_to_parts(
                 _push_text(parts, short_name);
             } else {
                 _push_text(parts, short_name + " { ");
-                let j = 0;
+                own j = 0;
                 while (j < n) {
                     if (j > 0) {
                         _push_text(parts, ", ");
@@ -780,7 +780,7 @@ function _render_value_to_parts(
                 }
                 _push_text(parts, " }");
             }
-            let _ = active.pop();
+            own _ = active.pop();
             return;
         }
     }
@@ -795,16 +795,16 @@ function _render_array_to_parts(
     active: unknown[],
     depth: int,
 ) -> void throws never {
-    let type E = arr_ty.element_type();
-    if let arr: E[] = value {
+    type E = arr_ty.element_type();
+    if own arr: E[] = value {
         _push_text(parts, "[");
-        let n = arr.length();
-        let i = 0;
+        own n = arr.length();
+        own i = 0;
         while (i < n) {
             if (i > 0) {
                 _push_text(parts, ", ");
             }
-            let elem: unknown = arr[i];
+            own elem: unknown = arr[i];
             _render_value_to_parts(elem, true, parts, active, depth + 1);
             i += 1;
         }
@@ -820,17 +820,17 @@ function _render_map_to_parts_typed<K, V>(
     active: unknown[],
     depth: int,
 ) -> void throws never {
-    if let m: map<K, V> = value {
+    if own m: map<K, V> = value {
         _push_text(parts, "{");
-        let n = m.length();
-        let i = 0;
+        own n = m.length();
+        own i = 0;
         while (i < n) {
-            if let pair: (K, V) = m._entry_at(i) {
+            if own pair: (K, V) = m._entry_at(i) {
                 if (i > 0) {
                     _push_text(parts, ", ");
                 }
-                let k: unknown = pair.0;
-                let v: unknown = pair.1;
+                own k: unknown = pair.0;
+                own v: unknown = pair.1;
                 _render_value_to_parts(k, true, parts, active, depth + 1);
                 _push_text(parts, ": ");
                 _render_value_to_parts(v, true, parts, active, depth + 1);
@@ -850,8 +850,8 @@ function _render_map_to_parts(
     active: unknown[],
     depth: int,
 ) -> void throws never {
-    let type K = map_ty.key_type();
-    let type V = map_ty.value_type();
+    type K = map_ty.key_type();
+    type V = map_ty.value_type();
     _render_map_to_parts_typed<K, V>(value, parts, active, depth)
 }
 
@@ -862,14 +862,14 @@ function _render_tuple_to_parts(
     active: unknown[],
     depth: int,
 ) -> void throws never {
-    let n = tuple_ty.element_types().length();
+    own n = tuple_ty.element_types().length();
     _push_text(parts, "(");
-    let i = 0;
+    own i = 0;
     while (i < n) {
         if (i > 0) {
             _push_text(parts, ", ");
         }
-        let elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
+        own elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
             reflect.errors.InvalidArgument => null,
         };
         _render_value_to_parts(elem, true, parts, active, depth + 1);

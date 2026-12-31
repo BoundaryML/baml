@@ -111,7 +111,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × class `trace.Options` has no field `_handle`
     ╭─[trace.baml:50:7]
- 50 │   let trace.Options { _handle } = options
+ 50 │   own trace.Options { _handle } = options
     ·       ─────────────────────────
     ╰────
 

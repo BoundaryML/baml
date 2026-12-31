@@ -115,9 +115,9 @@ test "safe_assign_index_non_null_writes" {
 // ============================================================================
 
 function nh_null_coalesce_lazy_non_null(value: int?) -> int {
-    let counter = 0;
-    let bump = () -> int { counter += 1; counter };
-    let result = value ?? bump();
+    own counter = 0;
+    own bump = () -> int { counter += 1; counter };
+    own result = value ?? bump();
     // result should be 42 (LHS), counter should still be 0 (RHS never called)
     result * 10 + counter
 }
@@ -131,9 +131,9 @@ test "null_coalesce_lazy_rhs_skips_side_effects" {
 }
 
 function nh_null_coalesce_null_lhs(value: int?) -> int {
-    let counter = 0;
-    let bump = () -> int { counter += 1; counter };
-    let result = value ?? bump();
+    own counter = 0;
+    own bump = () -> int { counter += 1; counter };
+    own result = value ?? bump();
     // result should be 1 (from bump), counter should be 1
     result * 10 + counter
 }
@@ -147,7 +147,7 @@ test "null_coalesce_null_lhs_evaluates_rhs" {
 }
 
 function nh_null_coalesce_self_local(input: int?) -> int {
-    let value = 7;
+    own value = 7;
     value = input ?? value;
     value
 }
@@ -158,7 +158,7 @@ test "null_coalesce_rhs_reads_old_local_destination" {
 }
 
 function nh_null_coalesce_self_field(input: int?) -> int {
-    let node = NhNode { value: 9, next: null, children: null, labels: null };
+    own node = NhNode { value: 9, next: null, children: null, labels: null };
     node.value = input ?? node.value;
     node.value
 }
@@ -246,7 +246,7 @@ function null_index_interface_field(xs: NullIndexNamed[]?, i: int?) -> int? { xs
 
 // A null index skips a store the way it makes a read null, right side included.
 test "a store through an optional index skips a null index" {
-  let s = NullIndexSide { hits: 0 };
+  own s = NullIndexSide { hits: 0 };
   assert.equal(null_index_store([1, 2], null, s), [1, 2]);
   assert.equal(null_index_add([1, 2], null, s), [1, 2]);
   assert.equal(s.hits, 0);
@@ -267,9 +267,9 @@ test "a null index skips the store for an alias a map and a field" {
 }
 
 test "a literal null index reads null and stores nothing" {
-  let xs: int[]? = [1, 2];
-  let m: map<string, int>? = { "a": 1 };
-  let empty: int[]? = [];
+  own xs: int[]? = [1, 2];
+  own m: map<string, int>? = { "a": 1 };
+  own empty: int[]? = [];
   xs?.[null] = 9;
   m?.[null] = 9;
   assert.equal(xs, [1, 2]);

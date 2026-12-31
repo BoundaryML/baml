@@ -33,8 +33,8 @@ class Duration {
     function from_nanoseconds(ns: int | bigint) -> Duration throws never {
         Duration {
             _nanoseconds: match (ns) {
-                let value: bigint => value,
-                let value: int => 0n + value,
+                own value: bigint => value,
+                own value: int => 0n + value,
             },
         }
     }
@@ -42,8 +42,8 @@ class Duration {
     function from_microseconds(us: int | bigint) -> Duration throws never {
         Duration {
             _nanoseconds: match (us) {
-                let value: bigint => value,
-                let value: int => 0n + value,
+                own value: bigint => value,
+                own value: int => 0n + value,
             } * 1000n,
         }
     }
@@ -51,8 +51,8 @@ class Duration {
     function from_milliseconds(ms: int | bigint) -> Duration throws never {
         Duration {
             _nanoseconds: match (ms) {
-                let value: bigint => value,
-                let value: int => 0n + value,
+                own value: bigint => value,
+                own value: int => 0n + value,
             } * 1000000n,
         }
     }
@@ -60,8 +60,8 @@ class Duration {
     function from_seconds(s: int | bigint) -> Duration throws never {
         Duration {
             _nanoseconds: match (s) {
-                let value: bigint => value,
-                let value: int => 0n + value,
+                own value: bigint => value,
+                own value: int => 0n + value,
             } * 1000000000n,
         }
     }
@@ -69,8 +69,8 @@ class Duration {
     function from_minutes(m: int | bigint) -> Duration throws never {
         Duration {
             _nanoseconds: match (m) {
-                let value: bigint => value,
-                let value: int => 0n + value,
+                own value: bigint => value,
+                own value: int => 0n + value,
             } * 60000000000n,
         }
     }
@@ -81,8 +81,8 @@ class Duration {
     function from_hours(h: int | bigint) -> Duration throws never {
         Duration {
             _nanoseconds: match (h) {
-                let value: bigint => value,
-                let value: int => 0n + value,
+                own value: bigint => value,
+                own value: int => 0n + value,
             } * 3600000000000n,
         }
     }

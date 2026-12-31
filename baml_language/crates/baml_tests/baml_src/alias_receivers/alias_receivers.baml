@@ -7,7 +7,7 @@
 // seeded without the receiver's class arguments cannot pass ("template
 // references frame type-arg slot 0 but the frame has 0 type args").
 //
-// The same holds for a method taken as a VALUE (`let f = xs.join`): the bound
+// The same holds for a method taken as a VALUE (`own f = xs.join`): the bound
 // method curries the receiver's class arguments, which for an array are its
 // element type.
 
@@ -60,12 +60,12 @@ function int_box_tagged(b: IntBox) -> string {
 }
 
 function join_through_value(xs: string[]) -> string {
-    let join = xs.join;
+    own join = xs.join;
     join(".")
 }
 
 function join_key_through_value(k: Key) -> string {
-    let join = k.join;
+    own join = k.join;
     join(".")
 }
 
@@ -138,7 +138,7 @@ test "impl_method_own_generics_follow_the_alias_pinned_impl_frame" {
     assert.equal(int_box_tag(Box { item: 3 }), "int+string")
 }
 
-const GLOBAL_KEY: Key = ["g", "h"];
+global GLOBAL_KEY: Key = ["g", "h"];
 
 test "join_through_an_alias_typed_global" {
     assert.equal(GLOBAL_KEY.join("."), "g.h")
@@ -148,8 +148,8 @@ test "join_through_an_alias_typed_global" {
 // `values` are native and never read their frame, so this guards the
 // bind-and-call path rather than the frame's contents.
 function map_methods_taken_as_values(m: map<string, int>) -> string {
-    let keys = m.keys;
-    let values = m.values;
+    own keys = m.keys;
+    own values = m.values;
     keys().collect()[0] + values().collect()[0].to_string()
 }
 

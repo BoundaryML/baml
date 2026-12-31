@@ -31,46 +31,46 @@ function classify_input(input: PatternInput) -> string {
     string => "text",
     int | float => "number",
     bool => {
-      let matched = input;
+      own matched = input;
     },
     null => "empty",
     PatternRecord? => "record-ish",
     root.matching.PatternRecord => "namespaced record",
     map<string, PatternRecord[]> => "record map",
-    PatternRecord { id, label } => label,
-    PatternRecord { id: let record_id, label: string } => record_id,
-    let x: let y: let z: Destructure { field } => field,
-    let PatternEnvelope { record: PatternRecord { label: let name }, tags } => name,
-    name.space.PatternEnvelope { record } => "namespaced destructure",
-    [let first, string, ..let rest]: string[] => first,
-    let [let head, ..let tail]: string[] => head,
+    own PatternRecord { id, label } => label,
+    own PatternRecord { id: record_id, label: _: string } => record_id,
+    own x: own y: own z: own Destructure { field } => field,
+    own PatternEnvelope { record: PatternRecord { label: name }, tags } => name,
+    own name.space.PatternEnvelope { record } => "namespaced destructure",
+    own [first, _: string, ..rest]: string[] => first,
+    own [head, ..tail]: string[] => head,
     [..] => "rest only",
     _ => "unknown",
   }
 }
 
 function bind_in_block(input: PatternInput) -> string {
-  let value = input;
-  let text: string = "value";
-  let rendered = root.format(input, baml.defaults.label);
-  let converted = root.convert<map<string, PatternInput>, string>(input);
-  let recovered = root.fetch(input) catch (e) {
+  own value = input;
+  own text: string = "value";
+  own rendered = root.format(input, baml.defaults.label);
+  own converted = root.convert<map<string, PatternInput>, string>(input);
+  own recovered = root.fetch(input) catch (e) {
     _ => {
-      let fallback = baml.default_value();
+      own fallback = baml.default_value();
       fallback
     }
   }
-  let Destructure { field } = input
-  let [let first, ..let rest]: string[] = ["value"]
-  let x: let y: let z: Destructure { field } = input
-  if let Destructure { field } = input {
+  own Destructure { field } = input
+  own [first, ..rest]: string[] = ["value"]
+  own x: own y: own z: own Destructure { field } = input
+  if own Destructure { field } = input {
     return field;
   } else if root.has_fallback(input) {
     return root.fallback(input);
   } else {
     return baml.default_value();
   }
-  if let Destructure { field } = input {
+  if own Destructure { field } = input {
     return field;
   } else {
     return baml.default_value();
@@ -81,24 +81,24 @@ function bind_in_block(input: PatternInput) -> string {
 }
 
 function loop_patterns(inputs: PatternInput[], rows: string[][]) -> string {
-  let rendered = "";
-  for (let item in inputs) {
-    if let Destructure { field } = item {
+  own rendered = "";
+  for (own item in inputs) {
+    if own Destructure { field } = item {
       rendered += field;
     } else {
       continue;
     }
   }
-  for let [let first, ..let rest]: string[] in rows {
+  for own [first, ..rest]: string[] in rows {
     rendered += first;
   }
-  for (let i = 0; i < 3; i += 1) {
+  for (own i = 0; i < 3; i += 1) {
     rendered += "!";
   }
   while (rendered != "") {
     break;
   }
-  while let Destructure { field } = root.next(inputs) {
+  while own Destructure { field } = root.next(inputs) {
     rendered += field;
     break;
   }
@@ -107,15 +107,15 @@ function loop_patterns(inputs: PatternInput[], rows: string[][]) -> string {
 
 function classify_binding(input: PatternInput, callback: PatternCallback) -> string {
   match (input) {
-    let text: string => text,
-    let record: PatternRecord => record.label,
-    (let n: int) | (let n: int) => "integer",
-    let value => "bound fallback",
-    let _ => "wildcard binding",
+    own text: string => text,
+    own record: PatternRecord => record.label,
+    (own n: int) | (own n: int) => "integer",
+    own value => "bound fallback",
+    own _ => "wildcard binding",
   }
 
   match (callback) {
-    let f: (int) -> int => "callable",
+    own f: (int) -> int => "callable",
     _ => "not callable",
   }
 }

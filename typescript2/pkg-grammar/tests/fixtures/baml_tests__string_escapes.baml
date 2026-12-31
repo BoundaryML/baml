@@ -21,8 +21,8 @@ function ByteEscapes() -> uint8array {
 }
 
 function RawStrings() -> string {
-    let pattern = r"\d+\.\w";
-    let quoted = r"say \"hi\"";
-    let r = "not a prefix";
+    own pattern = r"\d+\.\w";
+    own quoted = r"say \"hi\"";
+    own r = "not a prefix";
     pattern + quoted + r
 }

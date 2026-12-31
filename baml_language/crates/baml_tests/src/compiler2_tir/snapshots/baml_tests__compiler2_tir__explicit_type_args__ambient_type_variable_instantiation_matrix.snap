@@ -9,7 +9,7 @@ function user.identity<T>(x: T) -> T throws never {
 }
 function user.instantiation_value_call_keeps_ambient_typevar_rigid<T>(y: T) -> int throws never {
   { : T
-    let f = identity<...> : (x: T) -> T throws never
+    own f = identity<...> : (x: T) -> T throws never
     f<T>(1) : T
   }
   !! 174..210: expected `int`, found `T`
@@ -17,14 +17,14 @@ function user.instantiation_value_call_keeps_ambient_typevar_rigid<T>(y: T) -> i
 }
 function user.instantiation_value_call_preserves_valid_inference<T>(y: T) -> T throws never {
   { : T
-    let f = identity<...> : (x: T) -> T throws never
+    own f = identity<...> : (x: T) -> T throws never
     f<T>(y) : T
   }
 }
 function user.bare_generic_reference_requires_specialization() -> int throws never {
   { : int
-    let g = identity : (x: int) -> int throws never
+    own g = identity : (x: int) -> int throws never
     g(5) : int
   }
-  !! 608..616: generic function `identity` needs concrete type arguments before it can be stored in `g`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `let g: (x: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument
+  !! 608..616: generic function `identity` needs concrete type arguments before it can be stored in `g`. Specialize it explicitly, for example `identity<int>`. Or write the concrete function type after the binding name: `own g: (x: int) -> int throws never = identity`. Calling `identity(...)` directly works only when that call's arguments or expected result determine every type argument
 }

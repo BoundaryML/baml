@@ -30,8 +30,8 @@ class Box<T> {
 // Field validation
 // ============================================================================
 
-function class_destructure_unknown_field_in_let() -> int {
-    let Person { missing } = Person {
+function class_destructure_unknown_field_in_own() -> int {
+    own Person { missing } = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
@@ -39,10 +39,10 @@ function class_destructure_unknown_field_in_let() -> int {
     0
 }
 
-function class_destructure_duplicate_field_key_in_let() -> int {
-    let Person {
-        age: let first,
-        age: let second,
+function class_destructure_duplicate_field_key_in_own() -> int {
+    own Person {
+        age: first,
+        age: second,
     } = Person {
         age: 1,
         flexible_age: 2,
@@ -64,9 +64,9 @@ function class_destructure_duplicate_field_key_with_wildcards() -> int {
 }
 
 function class_destructure_duplicate_binding_name_across_fields() -> int {
-    let Person {
+    own Person {
         age,
-        flexible_age: let age,
+        flexible_age: age,
     } = Person {
         age: 1,
         flexible_age: 2,
@@ -76,8 +76,8 @@ function class_destructure_duplicate_binding_name_across_fields() -> int {
 }
 
 function nested_class_destructure_duplicate_binding_name_in_field_chain() -> int {
-    let SameNameOuter {
-        field: let field: SameNameInner { field },
+    own SameNameOuter {
+        field: field: own SameNameInner { field },
     } = SameNameOuter {
         field: SameNameInner { field: 1 },
         other: SameNameInner { field: 2 },
@@ -86,7 +86,7 @@ function nested_class_destructure_duplicate_binding_name_in_field_chain() -> int
 }
 
 function nested_class_destructure_duplicate_binding_name_across_nested_fields() -> int {
-    let SameNameOuter {
+    own SameNameOuter {
         field: SameNameInner { field },
         other: SameNameInner { field },
     } = SameNameOuter {
@@ -96,8 +96,8 @@ function nested_class_destructure_duplicate_binding_name_across_nested_fields() 
     0
 }
 
-function nested_class_destructure_unknown_field_in_let() -> int {
-    let Person {
+function nested_class_destructure_unknown_field_in_own() -> int {
+    own Person {
         address: Address { missing },
     } = Person {
         age: 1,
@@ -115,13 +115,13 @@ function match_class_destructure_unknown_field() -> int {
             address: Address { zip: 3 },
         }
     ) {
-        Person { missing } => 1,
+        own Person { missing } => 1,
         _ => 0,
     }
 }
 
 function class_destructure_unresolved_class() -> int {
-    let MissingClass { age } = Person {
+    own MissingClass { age } = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
@@ -143,7 +143,7 @@ function class_destructure_field_pattern_type_mismatch() -> int {
 }
 
 function class_destructure_invalid_chain_type() -> int {
-    let Person { age } = Person {
+    own Person { age } = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
@@ -159,17 +159,17 @@ function generic_class_type_pattern_requires_type_args(boxed: Box<int>) -> int {
 
 function generic_class_type_pattern_in_chain_requires_type_args(boxed: Box<int>) -> int {
     match (boxed) {
-        let value: Box => 1,
+        own value: Box => 1,
     }
 }
 
 function generic_class_destructure_requires_type_args(boxed: Box<int>) -> int {
-    let Box { value } = boxed;
+    own Box { value } = boxed;
     value
 }
 
 function class_destructure_box(boxed: Box<int>) -> int {
-    let Box<int> { value } = boxed;
+    own Box<int> { value } = boxed;
     value
 }
 
@@ -181,14 +181,14 @@ class OptionalPerson {
     age: int?,
 }
 
-function let_top_level_class_narrows_union_scrutinee_is_refutable(v: Person | int) -> int {
-    let Person { age } = v;
+function own_top_level_class_narrows_union_scrutinee_is_refutable(v: Person | int) -> int {
+    own Person { age } = v;
     age
 }
 
 function for_top_level_class_narrows_union_element_is_refutable() -> int {
     for (
-        let Person { age } in [
+        own Person { age } in [
             Person {
                 age: 1,
                 flexible_age: 2,
@@ -202,8 +202,10 @@ function for_top_level_class_narrows_union_element_is_refutable() -> int {
     1
 }
 
-function let_class_field_type_narrower_than_field_is_refutable() -> int {
-    let Person { flexible_age: int } = Person {
+function own_class_field_type_narrower_than_field_is_refutable() -> int {
+    own Person {
+        flexible_age: _: int,
+    } = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
@@ -211,8 +213,8 @@ function let_class_field_type_narrower_than_field_is_refutable() -> int {
     1
 }
 
-function let_class_field_literal_narrower_than_field_is_refutable() -> int {
-    let Person { age: 1 } = Person {
+function own_class_field_literal_narrower_than_field_is_refutable() -> int {
+    own Person { age: 1 } = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
@@ -221,7 +223,7 @@ function let_class_field_literal_narrower_than_field_is_refutable() -> int {
 }
 
 function nested_class_field_type_narrower_than_field_is_refutable() -> int {
-    let Person {
+    own Person {
         address: Address { zip: 1 },
     } = Person {
         age: 1,
@@ -233,7 +235,9 @@ function nested_class_field_type_narrower_than_field_is_refutable() -> int {
 
 function for_class_field_type_narrower_than_field_is_refutable() -> int {
     for (
-        let Person { flexible_age: int } in [
+        own Person {
+            flexible_age: _: int,
+        } in [
             Person {
                 age: 1,
                 flexible_age: 2,
@@ -246,14 +250,14 @@ function for_class_field_type_narrower_than_field_is_refutable() -> int {
     1
 }
 
-function let_optional_class_field_narrower_than_field_is_refutable() -> int {
-    let OptionalPerson { age: int } = OptionalPerson { age: 1 };
+function own_optional_class_field_narrower_than_field_is_refutable() -> int {
+    own OptionalPerson { age: _: int } = OptionalPerson { age: 1 };
     1
 }
 
-function let_generic_class_field_type_narrower_than_substituted_field_is_refutable() -> int {
-    let boxed: Box<string> = Box { value: "ready" };
-    let Box<string> { value: int } = boxed;
+function own_generic_class_field_type_narrower_than_substituted_field_is_refutable() -> int {
+    own boxed: Box<string> = Box { value: "ready" };
+    own Box<string> { value: _: int } = boxed;
     1
 }
 
@@ -267,13 +271,13 @@ class Admin {
 
 function class_destructure_or_pattern_must_bind_same_names(v: Person | int) -> int {
     match (v) {
-        Person { age } | int => age,
+        own Person { age } | int => age,
     }
 }
 
 function class_destructure_or_pattern_same_binding_conflicting_types(v: Person | Admin) -> int {
     match (v) {
-        Person { age } | Admin { age } => age,
+        own Person { age } | Admin { age } => age,
     }
 }
 
@@ -281,7 +285,7 @@ function class_destructure_or_pattern_same_binding_conflicting_types_reversed(
     v: Person | Admin,
 ) -> int {
     match (v) {
-        Admin { age } | Person { age } => age,
+        own Admin { age } | Person { age } => age,
     }
 }
 
@@ -289,16 +293,16 @@ function generic_class_destructure_or_pattern_same_binding_conflicting_types(
     v: Box<int> | Box<string>,
 ) -> int {
     match (v) {
-        Box<int> { value: let value } | Box<string> { value: let value } => 1,
+        own Box<int> { value: value } | Box<string> { value: value } => 1,
     }
 }
 
 function nested_generic_class_destructure_duplicate_binding_name() -> int {
-    let boxed: Box<SameNameInner> = Box {
+    own boxed: Box<SameNameInner> = Box {
         value: SameNameInner { field: 1 },
     };
-    let Box<SameNameInner> {
-        value: let value: SameNameInner { field: let value },
+    own Box<SameNameInner> {
+        value: value: own SameNameInner { field: value },
     } = boxed;
     0
 }
@@ -319,9 +323,7 @@ function nested_class_destructure_field_pattern_type_mismatch() -> int {
 }
 
 function class_destructure_unknown_renamed_field_span() -> int {
-    let Person {
-        missing: let renamed,
-    } = Person {
+    own Person { missing: renamed } = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
@@ -330,8 +332,8 @@ function class_destructure_unknown_renamed_field_span() -> int {
 }
 
 function lambda_class_destructure_field_pattern_type_mismatch_span() -> int {
-    let f: (Person) -> int throws never = (p: Person) -> int {
-        let Person { age: string } = p;
+    own f: (Person) -> int throws never = (p: Person) -> int {
+        own Person { age: _: string } = p;
         1
     };
     f(Person {
@@ -346,28 +348,28 @@ function lambda_class_destructure_field_pattern_type_mismatch_span() -> int {
 // ============================================================================
 
 function class_destructure_formatter_trivia_preserved() -> int {
-    let input = Person {
+    own input = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
     };
-    let Person {
-        /* open */ age /* before colon */: /* after colon */ let years /* before comma */, /* after comma */
+    own Person {
+        /* open */ age /* before colon */: /* after colon */ years /* before comma */, /* after comma */
         address: Address { /* nested */ zip } /* before close */,
     } = input;
     years + zip
 }
 
 function class_destructure_formatter_empty_and_trailing_comma_trivia() -> int {
-    let input = Person {
+    own input = Person {
         age: 1,
         flexible_age: 2,
         address: Address { zip: 3 },
     };
-    let Person { /* empty */ } = input;
+    own Person { /* empty */ } = input;
     match (input) {
-        Person {
-            /* match open */ age: let years /* trailing field */, /* trailing comma */
+        own Person {
+            /* match open */ age: years /* trailing field */, /* trailing comma */
         } => years,
     }
 }

@@ -5,7 +5,7 @@
 // host-boundary test (an uncatchable `baml.errors.RenderPrompt` escaping
 // `output_format`, which declares `throws never`) remains in Rust.
 
-const IdentityClient = openai.ResponsesClient.new(
+global IdentityClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -31,10 +31,10 @@ function Render_render_prompt<T>() -> ai.Prompt {
 }
 
 test "non-equivalent same-name runtime classes fail before render" {
-    let left = reflect.Class.new("Collision", { "left": int.type() });
-    let right = reflect.Class.new("Collision", { "right": string.type() });
-    let combined = reflect.Union.new([left, right]);
-    let type Combined = combined;
+    own left = reflect.Class.new("Collision", { "left": int.type() });
+    own right = reflect.Class.new("Collision", { "right": string.type() });
+    own combined = reflect.Union.new([left, right]);
+    type Combined = combined;
     assert.equal(
         Render_render_prompt<Combined>().text() catch (e) {
             reflect.errors.CompilationError => {
@@ -47,19 +47,19 @@ test "non-equivalent same-name runtime classes fail before render" {
 }
 
 test "recursive and equivalent same-name runtime classes still render" {
-    let node = reflect.Class.builder("Node");
+    own node = reflect.Class.builder("Node");
     node.field("value", int.type());
     node.field("next", node.type().optional());
-    let node_t = node.build();
-    let type Node = node_t;
-    let recursive_prompt = Render_render_prompt<Node>().text();
+    own node_t = node.build();
+    type Node = node_t;
+    own recursive_prompt = Render_render_prompt<Node>().text();
     assert.is_true(recursive_prompt.includes("Node"));
 
-    let left = reflect.Class.new("Collision", { "value": int.type() });
-    let right = reflect.Class.new("Collision", { "value": int.type() });
-    let equivalent = reflect.Union.new([left, right]);
-    let type Equivalent = equivalent;
-    let equivalent_prompt = Render_render_prompt<Equivalent>().text();
+    own left = reflect.Class.new("Collision", { "value": int.type() });
+    own right = reflect.Class.new("Collision", { "value": int.type() });
+    own equivalent = reflect.Union.new([left, right]);
+    type Equivalent = equivalent;
+    own equivalent_prompt = Render_render_prompt<Equivalent>().text();
     assert.is_true(equivalent_prompt.includes("value"))
 }
 
@@ -116,7 +116,7 @@ class Both {
 }
 
 test "colliding non-hoisted generic aliases render inline" {
-    let rendered = Render_render_prompt<Both>().text();
+    own rendered = Render_render_prompt<Both>().text();
     assert.is_true(rendered.includes("boxed:"));
     assert.is_true(rendered.includes("crated:"));
     assert.is_true(!rendered.includes("Container<int>"))
@@ -127,7 +127,7 @@ class Step<A, B> {
 }
 
 test "finite transformed recursion reaches an exact cycle" {
-    let rendered = Render_render_prompt<Step<string, bool>>().text();
+    own rendered = Render_render_prompt<Step<string, bool>>().text();
     assert.is_true(rendered.includes("Step<int[], int>"))
 }
 
@@ -181,10 +181,10 @@ function RenderPair_render_prompt<T, U>() -> ai.Prompt {
 }
 
 test "runtime type arguments with the same display name remain distinct" {
-    let left = reflect.Class.new("Arg", { "value": int.type() });
-    let right = reflect.Class.new("Arg", { "value": int.type() });
-    let type Left = left;
-    let type Right = right;
+    own left = reflect.Class.new("Arg", { "value": int.type() });
+    own right = reflect.Class.new("Arg", { "value": int.type() });
+    type Left = left;
+    type Right = right;
     assert.equal(
         RenderPair_render_prompt<Left, Right>().text() catch (e) {
             reflect.errors.CompilationError => {

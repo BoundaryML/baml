@@ -16,19 +16,19 @@
 // ─── every way a body binds a name ───────────────────────────────────────────
 
 function hygiene_local() -> int {
-    let baml = 5;
-    let task = spawn { baml + 1 };
+    own baml = 5;
+    own task = spawn { baml + 1 };
     await task
 }
 
 function hygiene_parameter(baml: int) -> int {
-    let task = spawn { baml + 1 };
+    own task = spawn { baml + 1 };
     await task
 }
 
 function hygiene_lambda_parameter() -> int {
-    let run = (baml: int) -> int {
-        let task = spawn { baml + 1 };
+    own run = (baml: int) -> int {
+        own task = spawn { baml + 1 };
         await task
     };
     run(5)
@@ -37,29 +37,29 @@ function hygiene_lambda_parameter() -> int {
 class HygieneBox { baml: int }
 
 function hygiene_destructured(box: HygieneBox) -> int {
-    let HygieneBox { baml } = box;
-    let task = spawn { baml + 1 };
+    own HygieneBox { baml } = box;
+    own task = spawn { baml + 1 };
     await task
 }
 
 function hygiene_for_in(xs: int[]) -> int {
-    let total = 0;
-    for (let baml in xs) {
-        let task = spawn { baml + 1 };
+    own total = 0;
+    for (own baml in xs) {
+        own task = spawn { baml + 1 };
         total += await task;
     }
     total
 }
 
 function hygiene_static_type_binding() -> int {
-    let type baml = int.type();
-    let task = spawn { 6 };
+    type baml = int.type();
+    own task = spawn { 6 };
     await task
 }
 
 function hygiene_runtime_type_binding(t: reflect.Type) -> int {
-    let type baml = t;
-    let task = spawn { 6 };
+    type baml = t;
+    own task = spawn { 6 };
     await task
 }
 
@@ -70,8 +70,8 @@ function hygiene_env(baml: string) -> string {
 
 // A bare `prompt` template tag under a binding named `ai`.
 function hygiene_prompt_tag() -> int {
-    let ai = 1;
-    let rendered = prompt`hello ${ai}`;
+    own ai = 1;
+    own rendered = prompt`hello ${ai}`;
     ai
 }
 
@@ -84,27 +84,27 @@ function hygiene_prompt_tag() -> int {
 class baml { label: string }
 
 function hygiene_item_named_baml() -> int {
-    let b = baml { label: "xyz" };
-    let task = spawn { b.label.length() };
+    own b = baml { label: "xyz" };
+    own task = spawn { b.label.length() };
     await task
 }
 
 // Generic parameters named like the packages a body's lowering uses.
 function hygiene_generics<ai, baml>(x: ai, y: baml) -> int {
-    let task = spawn { 2 };
+    own task = spawn { 2 };
     await task
 }
 
 // A catch binding named `baml`.
 function hygiene_catch_binding() -> int {
-    let caught = { throw "x" } catch (baml) { _ => 3 };
-    let task = spawn { caught };
+    own caught = { throw "x" } catch (baml) { _ => 3 };
+    own task = spawn { caught };
     await task
 }
 
 // `#4543`: `reflect` is a package a local shadows like any other.
 function hygiene_reflect_local() -> int {
-    let reflect = 1;
+    own reflect = 1;
     reflect + 1
 }
 

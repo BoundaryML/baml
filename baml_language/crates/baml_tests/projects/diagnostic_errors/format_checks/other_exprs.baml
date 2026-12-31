@@ -308,21 +308,21 @@ function OtherExprs(a: int, b: int) -> int {
 
     // ===== Block expressions =====
     {
-        let x = 1;
+        own x = 1;
         x + 1
     };
 
     {
-        let x = a + b;
-        let y = x * 2;
+        own x = a + b;
+        own y = x * 2;
         y
     };
 
     // ===== Deeply nested block expressions =====
     {
-        let x = {
-            let y = {
-                let z = a + b;
+        own x = {
+            own y = {
+                own z = a + b;
                 z * z
             };
             y + y
@@ -332,10 +332,10 @@ function OtherExprs(a: int, b: int) -> int {
 
     // ===== Block with nested if/match =====
     {
-        let x = if (a > b) {
+        own x = if (a > b) {
             match (a) {
                 0 => {
-                    let inner = b * 2;
+                    own inner = b * 2;
                     inner + 1
                 },
                 _ => a

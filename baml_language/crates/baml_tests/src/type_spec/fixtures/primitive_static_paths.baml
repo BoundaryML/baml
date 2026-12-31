@@ -3,9 +3,9 @@
 // through the receiver-class table (`float` -> `baml.Float`) into the
 // existing S11 type-qualified static-method path.
 function f() -> float throws never {
-    let n = float.nan();
+    own n = float.nan();
      // ^ float
-    let m = int.max_value();
+    own m = int.max_value();
      // ^ int
     n
 }

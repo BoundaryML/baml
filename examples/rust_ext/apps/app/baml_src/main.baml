@@ -24,7 +24,7 @@ function inspect_release(
     version: string,
     allowed_range: string = ">=2.1.0-0, <3.0.0",
 ) -> ArtifactReport {
-    let name_pat = pkg_regex.Pattern.compile("^[a-z][a-z0-9_-]*$") catch (e) {
+    own name_pat = pkg_regex.Pattern.compile("^[a-z][a-z0-9_-]*$") catch (e) {
         pkg_regex.PatternError => {
             return ArtifactReport {
                 artifact: artifact,
@@ -36,9 +36,9 @@ function inspect_release(
         },
     };
 
-    let name_ok = name_pat.is_match(artifact);
+    own name_ok = name_pat.is_match(artifact);
 
-    let info = pkg_semver.parse_version(version) catch (e) {
+    own info = pkg_semver.parse_version(version) catch (e) {
         pkg_semver.SemverError => {
             return ArtifactReport {
                 artifact: artifact,
@@ -50,18 +50,18 @@ function inspect_release(
         },
     };
 
-    let range_ok = pkg_semver.satisfies(version, allowed_range) catch (e) {
+    own range_ok = pkg_semver.satisfies(version, allowed_range) catch (e) {
         pkg_semver.SemverError => false,
     };
 
-    let rel = pkg_semver.ReleaseTag { tag: version };
-    let is_pre = rel.is_prerelease() catch (e) {
+    own rel = pkg_semver.ReleaseTag { tag: version };
+    own is_pre = rel.is_prerelease() catch (e) {
         pkg_semver.SemverError => false,
     };
 
-    let normalized =
+    own normalized =
         info.major.to_string() + "." + info.minor.to_string() + "." + info.patch.to_string();
-    let fingerprint = pkg_hash.sha256_short(artifact + "@" + version, prefix_len = 12);
+    own fingerprint = pkg_hash.sha256_short(artifact + "@" + version, prefix_len = 12);
 
     ArtifactReport {
         artifact: artifact,
@@ -77,9 +77,9 @@ function run_pipeline(
     version: string,
     allowed_range: string = ">=2.1.0-0, <3.0.0",
 ) -> PipelineSummary {
-    let report = inspect_release(artifact, version, allowed_range = allowed_range);
+    own report = inspect_release(artifact, version, allowed_range = allowed_range);
 
-    let store = pkg_io.FileStore.open_temp("baml-app-store") catch (e) {
+    own store = pkg_io.FileStore.open_temp("baml-app-store") catch (e) {
         pkg_io.IoError => {
             return PipelineSummary {
                 report: report,
@@ -92,7 +92,7 @@ function run_pipeline(
         },
     };
 
-    let server = pkg_io.EchoServer.start("registry") catch (e) {
+    own server = pkg_io.EchoServer.start("registry") catch (e) {
         pkg_io.IoError => {
             return PipelineSummary {
                 report: report,
@@ -105,9 +105,9 @@ function run_pipeline(
         },
     };
 
-    let attempt_num = 0;
-    let stored_bytes = 0;
-    let publish = pkg_callbacks.retry_with_backoff(4, 1, () -> {
+    own attempt_num = 0;
+    own stored_bytes = 0;
+    own publish = pkg_callbacks.retry_with_backoff(4, 1, () -> {
         attempt_num = attempt_num + 1;
         if (attempt_num == 1) {
             throw PublishTransient {
@@ -115,7 +115,7 @@ function run_pipeline(
             };
         }
 
-        let record = pkg_io.KvRecord {
+        own record = pkg_io.KvRecord {
             key: "latest",
             value: report.artifact + "@" + report.version,
             checksum: report.fingerprint,
@@ -123,10 +123,10 @@ function run_pipeline(
         stored_bytes = store.write_record(record) catch (e) {
             pkg_io.IoError => 0,
         };
-        let persisted = store.read_record("latest") catch (e) {
+        own persisted = store.read_record("latest") catch (e) {
             pkg_io.IoError => record,
         };
-        let wire_hash =
+        own wire_hash =
             pkg_hash.sha256_short(persisted.value + "#" + persisted.checksum, prefix_len = 8);
         server.roundtrip(persisted.value + ":" + wire_hash) catch (e) {
             pkg_io.IoError => "tcp-error:" + e.message,
@@ -138,17 +138,17 @@ function run_pipeline(
         },
     };
 
-    let step_idx = 0;
-    let steps = pkg_callbacks.collect_steps(10, () -> {
+    own step_idx = 0;
+    own steps = pkg_callbacks.collect_steps(10, () -> {
         step_idx = step_idx + 1;
         if (step_idx > 3) {
             return "";
         }
-        let h = pkg_hash.sha256_short(artifact + ":" + step_idx.to_string(), prefix_len = 6);
+        own h = pkg_hash.sha256_short(artifact + ":" + step_idx.to_string(), prefix_len = 6);
         "s" + step_idx.to_string() + ":" + h
     });
 
-    let tags: string[] = [report.artifact];
+    own tags: string[] = [report.artifact];
     pkg_callbacks.append_tags(tags, "stage", 2);
 
     PipelineSummary {
@@ -162,13 +162,13 @@ function run_pipeline(
 }
 
 function main(artifact: string = "baml-runtime", version: string = "2.1.0-rc.1") -> string {
-    let s = run_pipeline(artifact, version);
-    let pre_s = if (s.report.is_prerelease) {
+    own s = run_pipeline(artifact, version);
+    own pre_s = if (s.report.is_prerelease) {
         "true"
     } else {
         "false"
     };
-    let ok_s = if (s.report.matches_policy) {
+    own ok_s = if (s.report.matches_policy) {
         "true"
     } else {
         "false"
@@ -195,7 +195,7 @@ function main(artifact: string = "baml-runtime", version: string = "2.1.0-rc.1")
 }
 
 test "app composes all 5 Rust-backed packages with I/O and BAML <-> Rust callbacks" {
-    let s = run_pipeline(
+    own s = run_pipeline(
         "baml-runtime",
         "2.1.0-rc.1",
         allowed_range = ">=2.1.0-0, <3.0.0",
@@ -211,7 +211,7 @@ test "app composes all 5 Rust-backed packages with I/O and BAML <-> Rust callbac
     assert.is_true(s.stored_bytes > 0);
     assert.equal(s.publish_attempts, 2);
 
-    let expected_wire_hash =
+    own expected_wire_hash =
         pkg_hash.sha256_short("baml-runtime@2.1.0#" + s.report.fingerprint, prefix_len = 8);
     assert.equal(
         s.echoed,
@@ -229,7 +229,7 @@ test "app composes all 5 Rust-backed packages with I/O and BAML <-> Rust callbac
     assert.equal(s.tags[1], "stage-0");
     assert.equal(s.tags[2], "stage-1");
 
-    let bad = inspect_release("INVALID NAME!", "2.1.0", allowed_range = ">=2.0.0, <3.0.0");
+    own bad = inspect_release("INVALID NAME!", "2.1.0", allowed_range = ">=2.0.0, <3.0.0");
     assert.is_true(!bad.matches_policy);
     assert.equal(pkg_regex.parse_token("2026"), 2026);
 }

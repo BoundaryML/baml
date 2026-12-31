@@ -43,7 +43,7 @@ function make_source_config(
 }
 
 function source_configs(repo_root: string) -> SourceConfig[] {
-    let rules_root = `${repo_root}/tools/sdk-parity-lint/ast-grep-rules`;
+    own rules_root = `${repo_root}/tools/sdk-parity-lint/ast-grep-rules`;
     [
         make_source_config(
             "python",
@@ -97,7 +97,7 @@ function source_configs(repo_root: string) -> SourceConfig[] {
 }
 
 function source_config_for(configs: SourceConfig[], source_directory: string) -> SourceConfig {
-    for (let config in configs) {
+    for (own config in configs) {
         if (config.source_directory == source_directory) {
             return config;
         }
@@ -132,7 +132,7 @@ function resolve_output_dir(repo_root: string, output_dir: string) -> string {
 }
 
 function trim_trailing_slashes(value: string) -> string {
-    let end = value.length();
+    own end = value.length();
     while (end > 1 && value.at(end - 1) == "/") {
         end -= 1;
     }
@@ -140,8 +140,8 @@ function trim_trailing_slashes(value: string) -> string {
 }
 
 function trim_surrounding_slashes(value: string) -> string {
-    let start = 0;
-    let end = value.length();
+    own start = 0;
+    own end = value.length();
     while (start < end && value.at(start) == "/") {
         start += 1;
     }

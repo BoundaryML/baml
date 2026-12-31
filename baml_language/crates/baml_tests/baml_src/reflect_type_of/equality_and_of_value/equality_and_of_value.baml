@@ -70,23 +70,23 @@ test "of_value reports concrete runtime types" {
 }
 
 test "of_value reports container element types" {
-    let arr: int[] = [1, 2];
-    let mp: map<string, int> = { "a": 1 };
-    let tup: (int, string) = (1, "x");
+    own arr: int[] = [1, 2];
+    own mp: map<string, int> = { "a": 1 };
+    own tup: (int, string) = (1, "x");
     assert.is_true(reflect.Type.of_value(arr) == reflect.Type.of<int[]>())
     assert.is_true(reflect.Type.of_value(mp) == reflect.Type.of<map<string, int>>())
     assert.is_true(reflect.Type.of_value(tup) == reflect.Type.of<(int, string)>())
 }
 
 test "of_value reports future types for plain, generic and rooted spawns" {
-    let fut_plain = spawn { 42 };
-    let fut_generic = spawn_val<string>("hi");
-    let fut_root = spawn with baml.spawn.Root.new() { true };
+    own fut_plain = spawn { 42 };
+    own fut_generic = spawn_val<string>("hi");
+    own fut_root = spawn with baml.spawn.Root.new() { true };
     assert.is_true(reflect.Type.of_value(fut_plain) == reflect.Type.of<baml.future.Future<int, never>>())
     assert.is_true(reflect.Type.of_value(fut_generic) == reflect.Type.of<baml.future.Future<string, never>>())
     assert.is_true(reflect.Type.of_value(fut_root) == reflect.Type.of<baml.future.Future<bool, never>>())
     assert.is_true(reflect.Type.of_value(fut_plain) != reflect.Type.of<baml.future.Future<string, never>>())
-    let fut_opaque: unknown = fut_plain;
+    own fut_opaque: unknown = fut_plain;
     assert.is_true(fut_opaque is baml.future.Future<int, never>)
     assert.is_true(!(fut_opaque is baml.future.Future<string, never>))
     assert.equal(await fut_plain, 42)

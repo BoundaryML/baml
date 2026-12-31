@@ -30,9 +30,9 @@ test "a free generic function value through a stdlib higher-order function" {
 }
 
 test "a generic function value bound to an annotated local" {
-    let f: (int) -> int[] throws never = wrap;
+    own f: (int) -> int[] throws never = wrap;
     assert.equal(f(1), [1])
-    let g: (int) -> int[] throws never = wrap_tagged;
+    own g: (int) -> int[] throws never = wrap_tagged;
     assert.equal(g(2), [2])
 }
 
@@ -41,7 +41,7 @@ test "a generic function value through a user higher-order function" {
 }
 
 test "generic method values, bound and static" {
-    let w = Wrapper {};
+    own w = Wrapper {};
     assert.equal([1, 2].map(w.wrap), [[1], [2]])
     assert.equal([1, 2].map(Wrapper.wrap_static), [[1], [2]])
 }
@@ -51,6 +51,6 @@ function reflect_elem<T>(x: T) -> reflect.Type {
 }
 
 test "the value's type argument reaches reflection" {
-    let f: (string) -> reflect.Type throws never = reflect_elem;
+    own f: (string) -> reflect.Type throws never = reflect_elem;
     assert.is_true(f("a") == reflect.Type.of<string>())
 }

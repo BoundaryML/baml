@@ -471,7 +471,7 @@ struct Split {
     /// witnesses: only a wildcard matches them. Empty when there are none.
     rest: Vec<Witness>,
     /// Constructors in the column that may match values of one in `alphabet`,
-    /// or of `rest`, without provably covering them (`let t: T` on an `int`).
+    /// or of `rest`, without provably covering them (`own t: T` on an `int`).
     /// They are examined so that their arms count as reachable where the
     /// rows before them leave a value of both. Each comes with the indices of
     /// those cases in `alphabet`, `None` being `rest`.
@@ -2064,7 +2064,7 @@ mod tests {
 
     // ── Rigid (type variable, projection) rows: possible, never covering ──
 
-    /// `let t: T` in a `bool` column is outside the column's alphabet: it
+    /// `own t: T` in a `bool` column is outside the column's alphabet: it
     /// covers nothing, yet needs a branch of its own to not look dead.
     #[test]
     fn rigid_single_row_in_finite_column_is_possible_not_covering() {
@@ -2089,7 +2089,7 @@ mod tests {
             .all_reachable();
     }
 
-    /// `let t: T[]` in a `string[]` column covers no length class.
+    /// `own t: T[]` in a `string[]` column covers no length class.
     #[test]
     fn rigid_single_row_in_list_column_is_possible_not_covering() {
         let cx = TestCx::new();
@@ -2146,7 +2146,7 @@ mod tests {
             .all_reachable();
     }
 
-    /// `Holder { let t: T[], 1 }`, `Holder { [..], _ }` with a `string[]`
+    /// `Holder { own t: T[], 1 }`, `Holder { [..], _ }` with a `string[]`
     /// first field. The refutable `1` leaves cases where the rigid row may match,
     /// which the second row covers.
     #[test]

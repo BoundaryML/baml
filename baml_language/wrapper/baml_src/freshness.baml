@@ -1,6 +1,6 @@
 function passive_refresh(name: string, refresh: () -> null) -> null {
-    let config = document(config_path());
-    if let update: baml.toml.Table = table_at(config, "update", config_path()) {
+    own config = document(config_path());
+    if own update: baml.toml.Table = table_at(config, "update", config_path()) {
         match (update.items.get("auto_check")) {
             null | true => {},
             _ => {
@@ -8,21 +8,21 @@ function passive_refresh(name: string, refresh: () -> null) -> null {
             },
         }
     }
-    let cache = ReleaseStore.new().cache;
+    own cache = ReleaseStore.new().cache;
     baml.fs.mkdir(cache, baml.fs.MkdirOptions { recursive: true });
-    let marker = `${cache}/${name}.last-check`;
-    let lock = try_lock(`${marker}.lock`) ?? return null;
+    own marker = `${cache}/${name}.last-check`;
+    own lock = try_lock(`${marker}.lock`) ?? return null;
     defer {
         lock.close();
     }
-    let checked = if (baml.fs.exists(marker)) {
+    own checked = if (baml.fs.exists(marker)) {
         bigint.parse(baml.fs.read(marker)) catch (error) {
             baml.errors.ParseError => null,
         }
     } else {
         null
     };
-    if let checked: bigint = checked {
+    if own checked: bigint = checked {
         if (
             baml.time.Instant.from_timestamp_milliseconds(checked)
                 .elapsed()
@@ -53,12 +53,12 @@ class WrapperFreshness {
     }
 
     function warn_impl() -> bool {
-        let path = `${ReleaseStore.new().cache}/wrapper.json`;
+        own path = `${ReleaseStore.new().cache}/wrapper.json`;
         if (!baml.fs.exists(path)) {
             return false;
         }
-        let release = parse_release<WrapperManifest>(baml.fs.read(path));
-        let current = wrapper_version();
+        own release = parse_release<WrapperManifest>(baml.fs.read(path));
+        own current = wrapper_version();
         if (!ManagedVersion.new(release.version).is_newer_than(ManagedVersion.new(current))) {
             return false;
         }
@@ -70,8 +70,8 @@ class WrapperFreshness {
 
     function refresh() -> null {
         passive_refresh("wrapper", () -> null {
-            let store = ReleaseStore.new();
-            let text = fetch_text(
+            own store = ReleaseStore.new();
+            own text = fetch_text(
                 `${store.base}/wrapper.json`,
                 timeout_seconds = PASSIVE_REFRESH_TIMEOUT_SECONDS,
             );

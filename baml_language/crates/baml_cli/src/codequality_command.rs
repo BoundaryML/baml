@@ -859,7 +859,7 @@ test \"pick\" {
     fn npath_past_u64_stays_exact() {
         let branches = "    if (a) { x = 1; }\n".repeat(65);
         let source =
-            format!("function f(a: bool) -> int {{\n    let x = 0;\n{branches}    x\n}}\n");
+            format!("function f(a: bool) -> int {{\n    own x = 0;\n{branches}    x\n}}\n");
         let dir = project(&[("main.baml", &source)]);
         let json = render(dir.path(), &[], |view, w, _| {
             serde_json::to_writer(&mut *w, &view.dump())?;

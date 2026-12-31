@@ -3,11 +3,11 @@
 // widening to the base at bindings like any literal. `-x` on
 // non-literals stays Negate dispatch.
 function f(c: bool) -> int throws never {
-    let k: -1 = -1;
+    own k: -1 = -1;
      // ^ -1
-    let m = -1;
+    own m = -1;
      // ^ int
-    let j = if (c) { 1 } else { -1 };
+    own j = if (c) { 1 } else { -1 };
      // ^ int
     m + j
 }

@@ -150,14 +150,15 @@ match: bindings, chains, destructures
 
 function classify(input: PatternInput) -> string {
   match (input) {
-    let text: string => text,
+    own text: string => text,
     PatternRecord { id, label } => label,
-    PatternRecord { id: let record_id, label: string } => record_id,
-    let x: let y: let z: Destructure { field } => field,
-    let PatternEnvelope { record: PatternRecord { label: let name }, tags } => name,
+    PatternRecord { id: own record_id, label: string } => record_id,
+    own PatternRecord { id: record_id, label: _: string } => record_id,
+    own x: own y: own z: own Destructure { field } => field,
+    own PatternEnvelope { record: PatternRecord { label: name }, tags } => name,
     name.space.PatternEnvelope { record } => "namespaced destructure",
-    let value => "bound fallback",
-    let _ => "wildcard binding",
+    own value => "bound fallback",
+    own _ => "wildcard binding",
   }
 }
 
@@ -180,12 +181,12 @@ function classify(input: PatternInput) -> string {
             (identifier))
           (match_body
             (match_arm
-              (chain_pattern
+              (own_pattern
                 (binding_pattern
-                  (identifier))
-                (type_pattern
-                  (type_path
-                    (identifier))))
+                  (identifier)
+                  (type_pattern
+                    (type_path
+                      (identifier)))))
               (identifier))
             (match_arm
               (destructure_pattern
@@ -200,8 +201,9 @@ function classify(input: PatternInput) -> string {
                 (identifier)
                 (field_pattern
                   (property_identifier)
-                  (binding_pattern
-                    (identifier)))
+                  (own_pattern
+                    (binding_pattern
+                      (identifier))))
                 (field_pattern
                   (property_identifier)
                   (type_pattern
@@ -209,46 +211,67 @@ function classify(input: PatternInput) -> string {
                       (identifier)))))
               (identifier))
             (match_arm
-              (chain_pattern
-                (binding_pattern
-                  (identifier))
-                (binding_pattern
-                  (identifier))
-                (binding_pattern
-                  (identifier))
+              (own_pattern
                 (destructure_pattern
                   (identifier)
+                  (field_pattern
+                    (property_identifier)
+                    (binding_pattern
+                      (identifier)))
+                  (field_pattern
+                    (property_identifier)
+                    (wildcard_pattern
+                      (type_pattern
+                        (type_path
+                          (identifier)))))))
+              (identifier))
+            (match_arm
+              (own_pattern
+                (binding_pattern
+                  (identifier)
+                  (own_pattern
+                    (binding_pattern
+                      (identifier)
+                      (own_pattern
+                        (binding_pattern
+                          (identifier)
+                          (own_pattern
+                            (destructure_pattern
+                              (identifier)
+                              (field_pattern
+                                (property_identifier))))))))))
+              (identifier))
+            (match_arm
+              (own_pattern
+                (destructure_pattern
+                  (identifier)
+                  (field_pattern
+                    (property_identifier)
+                    (destructure_pattern
+                      (identifier)
+                      (field_pattern
+                        (property_identifier)
+                        (binding_pattern
+                          (identifier)))))
                   (field_pattern
                     (property_identifier))))
               (identifier))
             (match_arm
               (destructure_pattern
                 (identifier)
-                (field_pattern
-                  (property_identifier)
-                  (destructure_pattern
-                    (identifier)
-                    (field_pattern
-                      (property_identifier)
-                      (binding_pattern
-                        (identifier)))))
-                (field_pattern
-                  (property_identifier)))
-              (identifier))
-            (match_arm
-              (destructure_pattern
-                (identifier)
                 (identifier)
                 (identifier)
                 (field_pattern
                   (property_identifier)))
               (string))
             (match_arm
-              (binding_pattern
-                (identifier))
+              (own_pattern
+                (binding_pattern
+                  (identifier)))
               (string))
             (match_arm
-              (binding_pattern)
+              (own_pattern
+                (wildcard_pattern))
               (string))))))))
 
 ==================
@@ -257,8 +280,8 @@ match: array patterns with rest
 
 function classify(input: string[]) -> string {
   match (input) {
-    [let first, string, ..let rest]: string[] => first,
-    let [let head, ..let tail]: string[] => head,
+    [own first, string, ..own rest]: string[] => first,
+    own [head, ..tail]: string[] => head,
     [..] => "rest only",
     _ => "unknown",
   }
@@ -284,30 +307,29 @@ function classify(input: string[]) -> string {
             (identifier))
           (match_body
             (match_arm
-              (chain_pattern
-                (array_pattern
+              (array_pattern
+                (own_pattern
                   (binding_pattern
-                    (identifier))
-                  (type_pattern
-                    (type_path
-                      (identifier)))
-                  (rest_pattern
+                    (identifier)))
+                (type_pattern
+                  (type_path
+                    (identifier)))
+                (rest_pattern
+                  (own_pattern
                     (binding_pattern
                       (identifier))))
-                (type_pattern
-                  (array_type
-                    (type_path
-                      (identifier)))))
+                (array_type
+                  (type_path
+                    (identifier))))
               (identifier))
             (match_arm
-              (chain_pattern
+              (own_pattern
                 (array_pattern
                   (binding_pattern
                     (identifier))
                   (rest_pattern
                     (binding_pattern
-                      (identifier))))
-                (type_pattern
+                      (identifier)))
                   (array_type
                     (type_path
                       (identifier)))))
@@ -326,8 +348,8 @@ match: or-patterns with parens, function-type patterns
 
 function dispatch(cb: ((int) -> int) | ((string) -> string)) -> int {
   match (cb) {
-    (let x: int) | (let x: int) => x,
-    let f: (int) -> int => f(0),
+    (own x: int) | (own x: int) => x,
+    own f: (int) -> int => f(0),
     (string) -> string => 0,
     ((int | string)[])? => 1,
     _ => 0
@@ -370,32 +392,32 @@ function dispatch(cb: ((int) -> int) | ((string) -> string)) -> int {
             (match_arm
               (union_pattern
                 (paren_pattern
-                  (chain_pattern
+                  (own_pattern
                     (binding_pattern
-                      (identifier))
-                    (type_pattern
-                      (type_path
-                        (identifier)))))
+                      (identifier)
+                      (type_pattern
+                        (type_path
+                          (identifier))))))
                 (paren_pattern
-                  (chain_pattern
+                  (own_pattern
                     (binding_pattern
-                      (identifier))
-                    (type_pattern
-                      (type_path
-                        (identifier))))))
+                      (identifier)
+                      (type_pattern
+                        (type_path
+                          (identifier)))))))
               (identifier))
             (match_arm
-              (chain_pattern
+              (own_pattern
                 (binding_pattern
-                  (identifier))
-                (type_pattern
-                  (function_type
-                    (function_type_parameters
-                      (function_type_parameter
-                        (type_path
-                          (identifier))))
-                    (type_path
-                      (identifier)))))
+                  (identifier)
+                  (type_pattern
+                    (function_type
+                      (function_type_parameters
+                        (function_type_parameter
+                          (type_path
+                            (identifier))))
+                      (type_path
+                        (identifier))))))
               (call_expression
                 (identifier)
                 (arguments
@@ -484,15 +506,15 @@ function f(v: int | string | bool) -> bool {
                       (identifier))))))))))))
 
 ==================
-destructuring let and const declarations
+destructuring bindings
 ==================
 
 function f(user: User, xs: int[], input: PatternInput) -> int {
-  const User { name } = user;
-  const [first] = xs;
-  let Destructure { field } = input
-  let [let a, let b] = xs else { return -1; };
-  let x: let y: let z: Destructure { field } = input
+  own User { name } = user;
+  own [first] = xs;
+  own Destructure { field } = input
+  own [a, b] = xs else { return -1; };
+  own x: own y: own z: own Destructure { field } = input
   a + b
 }
 
@@ -518,25 +540,24 @@ function f(user: User, xs: int[], input: PatternInput) -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
+      (own_declaration
         (destructure_pattern
           (identifier)
           (field_pattern
             (property_identifier)))
         (identifier))
-      (let_declaration
+      (own_declaration
         (array_pattern
-          (type_pattern
-            (type_path
-              (identifier))))
+          (binding_pattern
+            (identifier)))
         (identifier))
-      (let_declaration
+      (own_declaration
         (destructure_pattern
           (identifier)
           (field_pattern
             (property_identifier)))
         (identifier))
-      (let_declaration
+      (own_declaration
         (array_pattern
           (binding_pattern
             (identifier))
@@ -549,19 +570,20 @@ function f(user: User, xs: int[], input: PatternInput) -> int {
               (return_expression
                 (unary_expression
                   (number)))))))
-      (let_declaration
-        (chain_pattern
-          (type_pattern
-            (type_path
-              (identifier)))
-          (binding_pattern
-            (identifier))
-          (binding_pattern
-            (identifier))
-          (destructure_pattern
-            (identifier)
-            (field_pattern
-              (property_identifier))))
+      (own_declaration
+        (binding_pattern
+          (identifier)
+          (own_pattern
+            (binding_pattern
+              (identifier)
+              (own_pattern
+                (binding_pattern
+                  (identifier)
+                  (own_pattern
+                    (destructure_pattern
+                      (identifier)
+                      (field_pattern
+                        (property_identifier)))))))))
         (identifier))
       (expression_statement
         (binary_expression
@@ -569,13 +591,13 @@ function f(user: User, xs: int[], input: PatternInput) -> int {
           (identifier))))))
 
 ==================
-let type bindings with bounds and else
+type bindings with bounds and else
 ==================
 
 function F(t: reflect.Type) -> int? {
-  let type T = t;
-  let type U extends Named & Tagged = t else { return null };
-  let typed: T[] = [];
+  type T = t;
+  type U extends Named & Tagged = t else { return null };
+  own typed: T[] = [];
   1
 }
 
@@ -594,10 +616,10 @@ function F(t: reflect.Type) -> int? {
       (type_path
         (identifier)))
     (function_body
-      (let_type_declaration
+      (type_binding
         (identifier)
         (identifier))
-      (let_type_declaration
+      (type_binding
         (identifier)
         (type_path
           (identifier))
@@ -609,11 +631,9 @@ function F(t: reflect.Type) -> int? {
             (expression_statement
               (return_expression
                 (null))))))
-      (let_declaration
-        (chain_pattern
-          (type_pattern
-            (type_path
-              (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier)
           (type_pattern
             (array_type
               (type_path
@@ -623,14 +643,14 @@ function F(t: reflect.Type) -> int? {
         (number)))))
 
 ==================
-tuple patterns: const, nested, refutable, scrutinee ascription
+tuple patterns: nested, refutable, scrutinee ascription
 ==================
 
 function F(pair: (int, string)?) -> int {
-  const (const a, (const b, _)) = (1, (2, 3));
-  if let (0, let s) = pair { return 0; }
+  own (a, (b, _)) = (1, (2, 3));
+  if own (0, s) = pair { return 0; }
   match ((a, b): (int, int)) {
-    (let only,) => only,
+    (own only,) => only,
     (0, _) | (_, 0) => 0,
     _ => 1,
   }
@@ -653,7 +673,7 @@ function F(pair: (int, string)?) -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
+      (own_declaration
         (tuple_pattern
           (binding_pattern
             (identifier))
@@ -693,8 +713,9 @@ function F(pair: (int, string)?) -> int {
           (match_body
             (match_arm
               (tuple_pattern
-                (binding_pattern
-                  (identifier)))
+                (own_pattern
+                  (binding_pattern
+                    (identifier))))
               (identifier))
             (match_arm
               (union_pattern
@@ -712,3 +733,318 @@ function F(pair: (int, string)?) -> int {
             (match_arm
               (wildcard_pattern)
               (number))))))))
+
+==================
+own covers the whole pattern, and a colon starts a type
+==================
+
+function bindings(c: C) -> int {
+  own [] : int[] = xs;
+  own ns.Box<int> { a, b: (x, y), type: z } = c;
+  match (c) {
+    own C { a } | D { a } => a,
+    own (a, 1) | (1, a) => a,
+    own x: int | string => x,
+    own (a, inner: (own b, own c), _: T, Color.Red) => a,
+    C { a: own x } => x,
+    own x if own => x,
+  }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (function_body
+      (own_declaration
+        (array_pattern
+          (array_type
+            (type_path
+              (identifier))))
+        (identifier))
+      (own_declaration
+        (destructure_pattern
+          (identifier)
+          (identifier)
+          (type_arguments
+            (type_path
+              (identifier)))
+          (field_pattern
+            (property_identifier))
+          (field_pattern
+            (property_identifier)
+            (tuple_pattern
+              (binding_pattern
+                (identifier))
+              (binding_pattern
+                (identifier))))
+          (field_pattern
+            (property_identifier)
+            (binding_pattern
+              (identifier))))
+        (identifier))
+      (expression_statement
+        (match_expression
+          (parenthesized_expression
+            (identifier))
+          (match_body
+            (match_arm
+              (own_pattern
+                (union_pattern
+                  (destructure_pattern
+                    (identifier)
+                    (field_pattern
+                      (property_identifier)))
+                  (destructure_pattern
+                    (identifier)
+                    (field_pattern
+                      (property_identifier)))))
+              (identifier))
+            (match_arm
+              (own_pattern
+                (union_pattern
+                  (tuple_pattern
+                    (binding_pattern
+                      (identifier))
+                    (type_pattern
+                      (literal_type
+                        (number))))
+                  (tuple_pattern
+                    (type_pattern
+                      (literal_type
+                        (number)))
+                    (binding_pattern
+                      (identifier)))))
+              (identifier))
+            (match_arm
+              (own_pattern
+                (binding_pattern
+                  (identifier)
+                  (type_pattern
+                    (union_type
+                      (type_path
+                        (identifier))
+                      (type_path
+                        (identifier))))))
+              (identifier))
+            (match_arm
+              (own_pattern
+                (tuple_pattern
+                  (binding_pattern
+                    (identifier))
+                  (binding_pattern
+                    (identifier)
+                    (tuple_pattern
+                      (own_pattern
+                        (binding_pattern
+                          (identifier)))
+                      (own_pattern
+                        (binding_pattern
+                          (identifier)))))
+                  (wildcard_pattern
+                    (type_pattern
+                      (type_path
+                        (identifier))))
+                  (type_pattern
+                    (type_path
+                      (identifier)
+                      (identifier)))))
+              (identifier))
+            (match_arm
+              (destructure_pattern
+                (identifier)
+                (field_pattern
+                  (property_identifier)
+                  (own_pattern
+                    (binding_pattern
+                      (identifier)))))
+              (identifier))
+            (match_arm
+              (own_pattern
+                (binding_pattern
+                  (identifier)))
+              (match_guard
+                (identifier))
+              (identifier))))))))
+
+==================
+own is a name where it binds nothing
+==================
+
+function names(own: C, type: own) -> own {
+  own(1);
+  own(1, 2) == own[0];
+  own + own.x + own?.m();
+  own = 2;
+  if (own == 1) { own } else { -own }
+  own is int;
+  f(own = 1, type = 2);
+  own { own: 1, type: 2 };
+  match (c) {
+    own => 1,
+    own[] => 2,
+    own.X => 3,
+  }
+  type = 2;
+  type(1) + type.x;
+  global = global + 1;
+  own own = 1;
+  own
+}
+
+class own { own: own }
+
+global global = 1;
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_path
+          (identifier)))
+      (parameter
+        (identifier)
+        (type_path
+          (identifier))))
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (number))))
+      (expression_statement
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (number)
+              (number)))
+          (index_expression
+            (identifier)
+            (number))))
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (member_expression
+              (identifier)
+              (property_identifier)))
+          (call_expression
+            (member_expression
+              (identifier)
+              (property_identifier))
+            (arguments))))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (number)))
+      (expression_statement
+        (if_expression
+          (parenthesized_expression
+            (binary_expression
+              (identifier)
+              (number)))
+          (block
+            (expression_statement
+              (identifier)))
+          (block
+            (expression_statement
+              (unary_expression
+                (identifier))))))
+      (expression_statement
+        (is_expression
+          (identifier)
+          (type_pattern
+            (type_path
+              (identifier)))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (named_argument
+              (identifier)
+              (number))
+            (named_argument
+              (identifier)
+              (number)))))
+      (expression_statement
+        (constructor_expression
+          (identifier)
+          (constructor_body
+            (constructor_field
+              (property_identifier)
+              (number))
+            (constructor_field
+              (property_identifier)
+              (number)))))
+      (expression_statement
+        (match_expression
+          (parenthesized_expression
+            (identifier))
+          (match_body
+            (match_arm
+              (type_pattern
+                (type_path
+                  (identifier)))
+              (number))
+            (match_arm
+              (type_pattern
+                (array_type
+                  (type_path
+                    (identifier))))
+              (number))
+            (match_arm
+              (type_pattern
+                (type_path
+                  (identifier)
+                  (identifier)))
+              (number)))))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (number)))
+      (expression_statement
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))
+          (member_expression
+            (identifier)
+            (property_identifier))))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (binary_expression
+            (identifier)
+            (number))))
+      (own_declaration
+        (binding_pattern
+          (identifier))
+        (number))
+      (expression_statement
+        (identifier))))
+  (class_declaration
+    (identifier)
+    (class_body
+      (field_declaration
+        (identifier)
+        (type_path
+          (identifier)))))
+  (global_declaration
+    (identifier)
+    (number)))

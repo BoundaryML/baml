@@ -12,7 +12,7 @@ function make_scaler(f: int) -> Scaler throws never {
 
 /// Calls the scaler's function from BAML.
 function apply_scaler(s: Scaler, x: int) -> int {
-  let g = s.scale;
+  own g = s.scale;
   g(x)
 }
 
@@ -32,7 +32,7 @@ function make_maybe(with_fn: bool) -> MaybeFn throws never {
 function run_maybe(m: MaybeFn, x: int) -> int {
   match (m.f) {
     null => -1,
-    let g: (x: int) -> int throws never => g(x),
+    own g: (x: int) -> int throws never => g(x),
   }
 }
 
@@ -42,10 +42,10 @@ function make_fns(n: int) -> ((x: int) -> int throws never)[] throws never {
 
 /// The sum of every function applied to `x`.
 function apply_all(fs: ((x: int) -> int throws never)[], x: int) -> int {
-  let total = 0;
-  let i = 0;
+  own total = 0;
+  own i = 0;
   while (i < fs.length()) {
-    let f = fs[i];
+    own f = fs[i];
     total += f(x);
     i += 1;
   }
@@ -59,10 +59,10 @@ function reader_with_on_skip(src: string, on_skip: (error: baml.csv.Error) -> nu
 
 /// The records left in `r` (a skipped one calls its `on_skip`).
 function count_records(r: baml.csv.Reader) -> int {
-  let n = 0;
+  own n = 0;
   while (true) {
     match (r.next()) {
-      let _rec: baml.csv.Record => { n += 1; },
+      own _rec: baml.csv.Record => { n += 1; },
       _ => { break; },
     }
   }

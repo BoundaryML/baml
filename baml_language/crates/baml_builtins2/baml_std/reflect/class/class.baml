@@ -38,7 +38,7 @@ class Field {
 
     /// Returns a fresh instance of tag `T` attached to this field, or `null`.
     function tag<T extends root.FieldTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -47,9 +47,9 @@ class Field {
 
     /// Returns fresh instances of all tags attached to this field, in declaration order.
     function tags(self) -> root.FieldTag[] throws never {
-        let builders = self._tag_builders();
-        let out: root.FieldTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: root.FieldTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out
@@ -58,11 +58,11 @@ class Field {
     /// Read this field from its bound owner. An ownerless type-side descriptor
     /// returns `null`.
     function value<T>(self) -> T? throws root.errors.TypeMismatch {
-        let owner: root.AnyClass = self._owner else {
+        own owner: root.AnyClass = self._owner else {
             return null;
         };
         root.Class.get_field<T>(owner, self.name) catch (e) {
-            root.errors.CompilationError { message } => {
+            own root.errors.CompilationError { message } => {
                 throw root.errors.TypeMismatch { message: message };
             },
         }
@@ -90,9 +90,9 @@ class Builder {
     function field(self, name: string, ty: root.TypeView | PendingType) -> Builder
         throws root.errors.CompilationError
     {
-        let row = match (ty) {
-            let view: root.TypeView => view.as_type(),
-            let other => other,
+        own row = match (ty) {
+            own view: root.TypeView => view.as_type(),
+            own other => other,
         };
         self._field(name, row)
     }
@@ -143,12 +143,12 @@ class PendingType {
 
     /// Construct a union containing this pending type and `others`.
     function union(self, others: (root.TypeView | PendingType)[]) -> PendingType throws never {
-        let members: (root.Type | PendingType)[] = [];
+        own members: (root.Type | PendingType)[] = [];
         // NOTE: an index loop, not `for ... in`; see `reflect.AnyClass.get_field`.
-        for (let i = 0; i < others.length(); i += 1) {
+        for (own i = 0; i < others.length(); i += 1) {
             members.push(match (others[i]) {
-                let view: root.TypeView => view.as_type(),
-                let pending => pending,
+                own view: root.TypeView => view.as_type(),
+                own pending => pending,
             });
         }
         self._union(members)

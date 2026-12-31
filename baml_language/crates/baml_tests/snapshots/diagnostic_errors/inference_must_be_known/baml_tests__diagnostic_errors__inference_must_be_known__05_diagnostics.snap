@@ -25,7 +25,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × type annotations needed
   │ full type: `!error[]`
     ╭─[main.baml:72:14]
- 72 │     let xs = [];
+ 72 │     own xs = [];
     ·              ──
     ╰────
 
@@ -41,39 +41,39 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × cannot infer type parameter `T`
     ╭─[main.baml:94:9]
- 94 │         Src { value } => 1,
-    ·         ─────────────
+ 94 │         own Src { value } => 1,
+    ·         ─────────────────
     ╰────
 
   [type] E0002
 
   × cannot infer type parameter `T`
      ╭─[main.baml:103:9]
- 103 │         Src { value } => 1,
-     ·         ─────────────
+ 103 │         own Src { value } => 1,
+     ·         ─────────────────
      ╰────
 
   [type] E0002
 
   × cannot infer associated type `Item`; write it on the pattern's interface
      ╭─[main.baml:112:9]
- 112 │         HasItem { value } => 1,
-     ·         ─────────────────
+ 112 │         own HasItem { value } => 1,
+     ·         ─────────────────────
      ╰────
 
   [type] E0002
 
   × cannot infer associated type `Item`; write it on the pattern's interface
      ╭─[main.baml:120:9]
- 120 │         HasItem { value } => 1,
-     ·         ─────────────────
+ 120 │         own HasItem { value } => 1,
+     ·         ─────────────────────
      ╰────
 
   [type] E0001
 
   × mismatched types
      ╭─[main.baml:128:9]
- 128 │         [let a] => 1,
+ 128 │         own [a] => 1,
      ·         ───┬───
      ·            ╰── a list pattern never matches a value of type `int | string`
      ╰────
@@ -82,7 +82,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved name: `missing_list`
      ╭─[main.baml:136:13]
- 136 │     let x = missing_list;
+ 136 │     own x = missing_list;
      ·             ────────────
      ╰────
 
@@ -90,7 +90,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `_` is not allowed in the subject of an associated-type projection: the subject decides which interface declares the member, so write it out
      ╭─[main.baml:146:12]
- 146 │     let v: (Box<_> as HasOut).Out = 1;
+ 146 │     own v: (Box<_> as HasOut).Out = 1;
      ·            ──────────────────────
      ╰────
 
@@ -98,9 +98,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × non-exhaustive match on type int[]; missing: _
      ╭─[main.baml:154:13]
- 154 │ ╭─▶     let n = match (xs) {
+ 154 │ ╭─▶     own n = match (xs) {
  155 │ │           _ if c => 1,
- 156 │ │           let whole if !c => 2
+ 156 │ │           own whole if !c => 2
  157 │ ╰─▶     };
      ╰────
 
@@ -116,6 +116,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type inference failed; write the type explicitly
      ╭─[main.baml:173:12]
- 173 │     let f: (_) -> int throws never = (x) -> { 1 };
+ 173 │     own f: (_) -> int throws never = (x) -> { 1 };
      ·            ───────────────────────
      ╰────

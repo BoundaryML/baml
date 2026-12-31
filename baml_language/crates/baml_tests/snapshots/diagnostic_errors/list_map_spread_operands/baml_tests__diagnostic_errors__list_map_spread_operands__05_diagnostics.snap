@@ -16,7 +16,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × cannot spread a value of type `int[] | null` into a list: the operand of `...` must be a list; the value may be `null`, and `null` is not spread as an empty list: handle it first (`value ?? []`,
   │ or a test that narrows it)
     ╭─[list_map_spread_operands.baml:22:21]
- 22 │     let ys = [1, ...xs];
+ 22 │     own ys = [1, ...xs];
     ·                     ──
     ╰────
 

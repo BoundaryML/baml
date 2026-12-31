@@ -20,15 +20,15 @@
 /// This IS the whole chain a client needs: explicit credential (a literal or an
 /// `env.NAME` ref) → the provider's canonical variable (`env_fallback`).
 function resolve_credential(cred: root.Credential?, env_fallback: string?) -> string? {
-    let explicit: string? = match (cred) {
-        let literal: string => root.internal._configured(literal),
-        let named: baml.env.Ref => root.internal._configured(named.get() ?? ""),
+    own explicit: string? = match (cred) {
+        own literal: string => root.internal._configured(literal),
+        own named: baml.env.Ref => root.internal._configured(named.get() ?? ""),
         null => null,
     };
-    if let value: string = explicit {
+    if own value: string = explicit {
         return value;
     }
-    if let fallback: string = env_fallback {
+    if own fallback: string = env_fallback {
         return root.internal._configured(baml.env.get(fallback) ?? "");
     }
     null
@@ -67,11 +67,11 @@ function transport_failure(provider: string, error: baml.errors.Io) -> root.erro
 /// 400 or 401 is never a retry-safe `NetworkFailure`, and the body is kept as
 /// the provider sent it. Any other `Io` is a `transport_failure`.
 function sse_failure(provider: string, error: baml.errors.Io) -> root.errors.Failure {
-    let marker = "SSE request failed with status ";
+    own marker = "SSE request failed with status ";
     if (error.message.starts_with(marker)) {
-        let rest = error.message.slice(marker.length(), error.message.length());
-        if let separator: int = rest.index_of(":") {
-            let status = baml.Int.parse(rest.slice(0, separator).trim()) catch_all (e) {
+        own rest = error.message.slice(marker.length(), error.message.length());
+        if own separator: int = rest.index_of(":") {
+            own status = baml.Int.parse(rest.slice(0, separator).trim()) catch_all (e) {
                 _ => 0,
             };
             if (status > 0) {
@@ -93,9 +93,9 @@ function sse_failure(provider: string, error: baml.errors.Io) -> root.errors.Fai
 /// rest are kept. Unlike previews, the request `invoke` actually sends DOES
 /// carry auth headers. Names are kept.
 function redact_request_headers(headers: map<string, string>) -> map<string, string> {
-    let out: map<string, string> = {};
-    for (let (let name, let value) in headers.entries()) {
-        let _ = out.set(name, root.internal._sanitize_request_header(name, value));
+    own out: map<string, string> = {};
+    for (own (name, value) in headers.entries()) {
+        own _ = out.set(name, root.internal._sanitize_request_header(name, value));
     }
     out
 }
@@ -110,11 +110,11 @@ function redact_request_headers(headers: map<string, string>) -> map<string, str
 /// never mention the one the caller actually asked for. Values are never
 /// included — only names.
 function credential_sources(cred: root.Credential?, canonical_env: string?) -> string {
-    let names: string[] = [];
-    if let named: baml.env.Ref = cred {
+    own names: string[] = [];
+    if own named: baml.env.Ref = cred {
         names.push(named.name);
     }
-    if let canonical: string = canonical_env {
+    if own canonical: string = canonical_env {
         names.push(canonical);
     }
     if (names.length() == 0) {
@@ -131,9 +131,9 @@ function credential_sources(cred: root.Credential?, canonical_env: string?) -> s
 /// option's name to its value. Empty when no option is affected. Only
 /// variable names are included, never values.
 function unset_credentials_note(options: map<string, root.Credential?>) -> string {
-    let unset: string[] = [];
-    for (let (let option, let entry_value) in options.entries()) {
-        if let named: baml.env.Ref = entry_value {
+    own unset: string[] = [];
+    for (own (option, entry_value) in options.entries()) {
+        if own named: baml.env.Ref = entry_value {
             if (resolve_credential(named, null) == null) {
                 unset.push(`${option} (env.${named.name})`);
             }
@@ -151,13 +151,13 @@ function unset_credentials_note(options: map<string, root.Credential?>) -> strin
 /// The request runs under its own `timeout` and `connect_timeout` (see
 /// `baml.http.Request`); a client puts its `ai.LlmTimeoutOptions` there.
 function send_as<T>(req: baml.http.Request, provider: string) -> T {
-    let resp = baml.http.send(req) catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let io: baml.errors.Io => throw transport_failure(provider, io),
+    own resp = baml.http.send(req) catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
+        own io: baml.errors.Io => throw transport_failure(provider, io),
         _ => throw e,
     };
-    let text = resp.text() catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
+    own text = resp.text() catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
         _ => {
             throw root.errors.NetworkFailure {
                 status_code: null,
@@ -171,7 +171,7 @@ function send_as<T>(req: baml.http.Request, provider: string) -> T {
         throw root.errors.classify_http(provider, resp.status_code, text, headers = resp.headers);
     }
     baml.json.decode<T>(text) catch_all (e) {
-        let parse => {
+        own parse => {
             throw root.errors.InvalidResponse {
                 provider: provider,
                 message: parse.to_string(),
@@ -203,15 +203,15 @@ function send_as_with_wire<T>(
     model: root.events.ModelKey,
     capture_wire: bool = true,
 ) -> SentAs<T> {
-    let provider = model.provider;
-    let started = baml.time.Instant.now();
-    let resp = baml.http.send(req) catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let io: baml.errors.Io => throw transport_failure(provider, io),
+    own provider = model.provider;
+    own started = baml.time.Instant.now();
+    own resp = baml.http.send(req) catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
+        own io: baml.errors.Io => throw transport_failure(provider, io),
         _ => throw e,
     };
-    let text = resp.text() catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
+    own text = resp.text() catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
         _ => {
             throw root.errors.NetworkFailure {
                 status_code: null,
@@ -224,8 +224,8 @@ function send_as_with_wire<T>(
     if (!resp.ok()) {
         throw root.errors.classify_http(provider, resp.status_code, text, headers = resp.headers);
     }
-    let value = baml.json.decode<T>(text) catch_all (e) {
-        let parse => {
+    own value = baml.json.decode<T>(text) catch_all (e) {
+        own parse => {
             throw root.errors.InvalidResponse {
                 provider: provider,
                 message: parse.to_string(),
@@ -234,7 +234,7 @@ function send_as_with_wire<T>(
             };
         },
     };
-    let call = root.events.ModelCall {
+    own call = root.events.ModelCall {
         resolved_model: model,
         usage: null,
         timing: root.events.Timing {
@@ -308,8 +308,8 @@ function resolve_media_preview(media: baml.media.Media) -> ResolvedMedia {
 /// Deep-merge a client's `request_body` passthrough into its serialized
 /// request. Call this as the LAST step of building the wire body:
 ///
-///     let body = baml.json.from(typed_request);
-///     let merged = ai.wire.merge_request_body(body, c.request_body);
+///     own body = baml.json.from(typed_request);
+///     own merged = ai.wire.merge_request_body(body, c.request_body);
 ///     baml.json.stringify(merged)
 ///
 /// Maps merge recursively, a `null` override value DELETES that key (the
@@ -378,16 +378,16 @@ function merge_request_body(base: baml.json.json, overrides: baml.json.json?) ->
 /// `${cache(...)}`. A client whose wire has a cache marker lowers
 /// `prompt_parts(message)` instead.
 function prompt_blocks(message: root.PromptMessage) -> root.content.Block[] {
-    let out: root.content.Block[] = [];
+    own out: root.content.Block[] = [];
     // True right after a dropped delimiter: text that follows continues the
     // `Text` block before the delimiter rather than starting a new one.
-    let rejoin = false;
-    for (let part in message.parts) {
+    own rejoin = false;
+    for (own part in message.parts) {
         match (part) {
-            let text: string => {
-                let joined = false;
+            own text: string => {
+                own joined = false;
                 if (rejoin) {
-                    if let last: root.content.Text = out.at(out.length() - 1) {
+                    if own last: root.content.Text = out.at(out.length() - 1) {
                         last.text = `${last.text}${text}`;
                         joined = true;
                     }
@@ -398,7 +398,7 @@ function prompt_blocks(message: root.PromptMessage) -> root.content.Block[] {
                 rejoin = false;
                 null
             },
-            let media: root.MediaPart => {
+            own media: root.MediaPart => {
                 out.push(root.content.Media {
                     media: media,
                     provider_id: null,
@@ -407,7 +407,7 @@ function prompt_blocks(message: root.PromptMessage) -> root.content.Block[] {
                 rejoin = false;
                 null
             },
-            let delimiter: root.CacheDelimiter => {
+            own delimiter: root.CacheDelimiter => {
                 rejoin = true;
                 null
             },
@@ -440,20 +440,20 @@ function prompt_parts(
     message: root.PromptMessage,
     default_cache_args: baml.json.json = null,
 ) -> root.PromptPart[] {
-    let out: root.PromptPart[] = [];
+    own out: root.PromptPart[] = [];
     // True right after a delimiter that is kept: the next text is start-trimmed.
-    let trim_next = false;
+    own trim_next = false;
     // True right after a delimiter that is removed: the next text continues
     // the text before it.
-    let rejoin = false;
-    for (let part in message.parts) {
+    own rejoin = false;
+    for (own part in message.parts) {
         match (part) {
-            let text: string => {
-                let piece = if (trim_next) { text.trim_start() } else { text };
-                let joined = false;
+            own text: string => {
+                own piece = if (trim_next) { text.trim_start() } else { text };
+                own joined = false;
                 if (rejoin) {
-                    if let last: string = out.at(out.length() - 1) {
-                        let _ = out.pop();
+                    if own last: string = out.at(out.length() - 1) {
+                        own _ = out.pop();
                         out.push(`${last}${piece}`);
                         joined = true;
                     }
@@ -465,14 +465,14 @@ function prompt_parts(
                 rejoin = false;
                 null
             },
-            let media: root.MediaPart => {
+            own media: root.MediaPart => {
                 out.push(media);
                 trim_next = false;
                 rejoin = false;
                 null
             },
-            let delimiter: root.CacheDelimiter => {
-                let args = if (delimiter.args == null) {
+            own delimiter: root.CacheDelimiter => {
+                own args = if (delimiter.args == null) {
                     default_cache_args
                 } else {
                     delimiter.args
@@ -480,9 +480,9 @@ function prompt_parts(
                 if (args == null) {
                     rejoin = !trim_next;
                 } else {
-                    if let last: string = out.at(out.length() - 1) {
-                        let _ = out.pop();
-                        let trimmed = last.trim_end();
+                    if own last: string = out.at(out.length() - 1) {
+                        own _ = out.pop();
+                        own trimmed = last.trim_end();
                         if (trimmed != "") {
                             out.push(trimmed);
                         }
@@ -501,10 +501,10 @@ function prompt_parts(
 /// The name of the tool a journal call id belongs to: the `ToolUse` block in
 /// the assistant turn that issued it. Null for an id no assistant turn issued.
 function tool_name(j: root.Journal, id: string) -> string? {
-    for (let event in j.entries()) {
-        if let assistant: root.events.AssistantMessage = event {
-            for (let block in assistant.content) {
-                if let use: root.content.ToolUse = block {
+    for (own event in j.entries()) {
+        if own assistant: root.events.AssistantMessage = event {
+            for (own block in assistant.content) {
+                if own use: root.content.ToolUse = block {
                     if (use.id == id) {
                         return use.name;
                     }
@@ -526,20 +526,20 @@ function tool_name(j: root.Journal, id: string) -> string? {
 /// Lowering stays pure: the caller's journal is untouched and the trace still
 /// shows the original events.
 function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal {
-    let out: root.events.Event[] = [];
-    let attached: root.content.Block[] = [];
-    for (let event in j.entries()) {
+    own out: root.events.Event[] = [];
+    own attached: root.content.Block[] = [];
+    for (own event in j.entries()) {
         match (event) {
-            let completed: root.events.ToolCompleted => {
-                let inline: root.content.Block[] = [];
-                let moved: root.content.Block[] = [];
-                for (let block in completed.content) {
+            own completed: root.events.ToolCompleted => {
+                own inline: root.content.Block[] = [];
+                own moved: root.content.Block[] = [];
+                for (own block in completed.content) {
                     match (block) {
-                        let text: root.content.Text => {
+                        own text: root.content.Text => {
                             inline.push(text);
                             null
                         },
-                        let media: root.content.Media => {
+                        own media: root.content.Media => {
                             if (carries.includes(media.kind())) {
                                 inline.push(media);
                             } else {
@@ -555,11 +555,11 @@ function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal 
                             text: root.content.text(moved),
                         });
                     }
-                    let tool = tool_name(j, completed.id) ?? completed.id;
+                    own tool = tool_name(j, completed.id) ?? completed.id;
                     attached.push(root.content.Text {
                         text: "attached from the result of tool `" + tool + "`",
                     });
-                    for (let block in moved) {
+                    for (own block in moved) {
                         attached.push(block);
                     }
                 }
@@ -569,7 +569,7 @@ function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal 
                 });
                 null
             },
-            let failed: root.events.ToolFailed => {
+            own failed: root.events.ToolFailed => {
                 out.push(failed);
                 null
             },
@@ -623,23 +623,23 @@ function sanitize_for_client(
     provider: string,
     requested_model: string,
 ) -> root.Journal {
-    let out: root.events.Event[] = [];
-    let pending: string[] = [];
-    for (let event in j.entries()) {
+    own out: root.events.Event[] = [];
+    own pending: string[] = [];
+    for (own event in j.entries()) {
         match (event) {
-            let assistant: root.events.AssistantMessage => {
+            own assistant: root.events.AssistantMessage => {
                 root.internal._flush_orphaned_calls(out, pending);
-                let same_model = assistant.resolved_model?.provider == provider
+                own same_model = assistant.resolved_model?.provider == provider
                     && assistant.requested_model == requested_model;
-                let blocks = root.internal._wire_blocks(assistant.content, same_model);
+                own blocks = root.internal._wire_blocks(assistant.content, same_model);
                 if (blocks.length() > 0) {
                     out.push(root.events.AssistantMessage {
                         content: blocks,
                         resolved_model: assistant.resolved_model,
                         requested_model: assistant.requested_model,
                     });
-                    for (let block in blocks) {
-                        if let use: root.content.ToolUse = block {
+                    for (own block in blocks) {
+                        if own use: root.content.ToolUse = block {
                             pending.push(use.id);
                         }
                     }
@@ -649,17 +649,17 @@ function sanitize_for_client(
                 };
                 null
             },
-            let user: root.events.UserMessage => {
+            own user: root.events.UserMessage => {
                 root.internal._flush_orphaned_calls(out, pending);
                 out.push(user);
                 null
             },
-            let completed: root.events.ToolCompleted => {
+            own completed: root.events.ToolCompleted => {
                 root.internal._resolve_pending_call(pending, completed.id);
                 out.push(completed);
                 null
             },
-            let failed: root.events.ToolFailed => {
+            own failed: root.events.ToolFailed => {
                 root.internal._resolve_pending_call(pending, failed.id);
                 out.push(failed);
                 null

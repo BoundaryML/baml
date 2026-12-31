@@ -10,7 +10,7 @@ class Box<T> {
 }
 
 function main() -> int {
-    let boxed: Box<int> = Box { value: 42 };
-    let Box { value } = boxed;
+    own boxed: Box<int> = Box { value: 42 };
+    own Box { value } = boxed;
     value
 }

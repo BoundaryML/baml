@@ -26,7 +26,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate parameter `value` in `lambda_first`
     ╭─[main.baml:10:26]
- 10 │     let f = (value: int, value: string) -> int {
+ 10 │     own f = (value: int, value: string) -> int {
     ·              ──┬──       ──┬──
     ·                │           ╰── duplicate parameter definition
     ·                ╰── first defined as parameter here
@@ -45,7 +45,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate parameter `value` in `lambda_last`
     ╭─[main.baml:18:29]
- 18 │     let f = (value: string, value: int) -> string {
+ 18 │     own f = (value: string, value: int) -> string {
     ·              ──┬──          ──┬──
     ·                │              ╰── duplicate parameter definition
     ·                ╰── first defined as parameter here

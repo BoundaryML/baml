@@ -119,7 +119,7 @@ impl<'db> InferenceContext<'db> {
         let refused_open = self.refuse_open_scrutinee(body, scrutinee, arms, &scrut);
         // The scrutinee's local, with what of it reaches the next arm. This is
         // `residual` below, but for literals that are still fresh: `scrut`
-        // drops that, and a `let` in an arm widens by it.
+        // drops that, and an `own` in an arm widens by it.
         let mut scrut_local = self.narrowable_binding(body, scrutinee).map(|binding| {
             let held = match written_scrutinee {
                 Some(_) => scrut.clone(),
@@ -355,10 +355,10 @@ impl<'db> InferenceContext<'db> {
         (Ty::bool(), facts)
     }
 
-    /// Destructuring `let`: the pattern lowers against the initializer's
+    /// Destructuring `own`: the pattern lowers against the initializer's
     /// type, widened as at any binding. Without an `else`, the pattern must
     /// be irrefutable.
-    pub(super) fn infer_let_destructure(
+    pub(super) fn infer_destructuring_binding(
         &mut self,
         body: &ExprBody,
         pattern: PatId,
@@ -397,8 +397,8 @@ impl<'db> InferenceContext<'db> {
         {
             self.report_error(
                 pattern,
-                TirTypeError::RefutablePatternInLet {
-                    context: crate::diagnostics::IrrefutableContextKind::Let,
+                TirTypeError::RefutablePatternInBinding {
+                    context: crate::diagnostics::IrrefutableContextKind::Binding,
                 },
             );
         }
@@ -494,7 +494,7 @@ impl<'db> InferenceContext<'db> {
     /// [`Self::lower_pattern`] for a pattern that only part of the scrutinee
     /// can reach: `reaching` is the scrutinee minus the values that earlier
     /// `match` arms consumed. A pattern that writes no type of its own (`_`,
-    /// a bare `let name`, a chain of bare bindings) takes whatever reaches
+    /// a bare `own name`, a chain of bare bindings) takes whatever reaches
     /// it, so `reaching` is its type. Every other pattern is typed by what
     /// it writes, against `scrut`.
     fn lower_pattern_reaching(
@@ -592,7 +592,7 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// A pattern that tests for a type: `let x: T`, a literal, an enum
+    /// A pattern that tests for a type: `own x: T`, a literal, an enum
     /// variant, `null`.
     fn lower_type_pattern(&mut self, pat: PatId, scrut: &Ty, tested: &Ty) -> PatternOutcome {
         if tested.has_error() {
@@ -758,7 +758,7 @@ impl<'db> InferenceContext<'db> {
                 }
                 Definition::TypeAlias(alias) => DeclaredType::Alias(DeclRef::Source(alias)),
                 Definition::Enum(enm) => DeclaredType::Enum(DeclRef::Source(enm)),
-                Definition::Function(_) | Definition::Let(_) => {
+                Definition::Function(_) | Definition::Global(_) => {
                     unreachable!("a type path names a type")
                 }
             },
@@ -1537,7 +1537,7 @@ fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
 }
 
 /// Whether `pat` may bind the middle of a list: `_`, or a binding that is at
-/// most ascribed a type (`..let name: T[]`).
+/// most ascribed a type (`..own name: T[]`).
 fn rest_pattern_shape_ok(body: &ExprBody, pat: PatId) -> bool {
     match &body.patterns[pat] {
         Pattern::Wildcard => true,

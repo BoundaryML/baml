@@ -17,7 +17,7 @@ function risky() -> string throws root.Boom | root.Kapow {
 function f() -> string throws never {
     risky() catch (e) {
         Boom => {
-            let b = e;
+            own b = e;
              // ^ user.Boom
             e.m
         },

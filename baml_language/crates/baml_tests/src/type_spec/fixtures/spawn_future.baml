@@ -12,9 +12,9 @@ function boom() -> int throws root.Boom {
 }
 
 function f() -> int throws never {
-    let a = spawn { 42 };
+    own a = spawn { 42 };
      // ^ baml.future.Future<int, never>
-    let b = spawn { boom() };
+    own b = spawn { boom() };
      // ^ baml.future.Future<int, user.Boom>
     0
 }

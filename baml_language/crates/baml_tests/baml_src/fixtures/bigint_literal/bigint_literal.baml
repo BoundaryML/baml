@@ -3,7 +3,7 @@
 // literals in both expression and type-annotation positions.
 
 function GetBigint() -> bigint {
-    let x: bigint = 42n;
+    own x: bigint = 42n;
     x
 }
 

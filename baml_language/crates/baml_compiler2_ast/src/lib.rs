@@ -9,8 +9,8 @@ pub mod traverse;
 pub use ast::*;
 pub use baml_base::escape::unescape_string_literal;
 pub use lower_cst::{
-    SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function, synthesize_test_list_let,
-    test_file_global_name, test_site_key,
+    SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function,
+    synthesize_test_list_global, test_file_global_name, test_site_key,
 };
 pub use lower_expr_body::EnvVarRef;
 pub use lowering_diagnostic::LoweringDiagnostic;
@@ -262,9 +262,9 @@ mod tests {
     }
 
     #[test]
-    fn let_type_lowers_its_operand_bounds_and_else_block() {
+    fn type_binding_lowers_its_operand_bounds_and_else_block() {
         let function = first_function(&parse_and_lower(
-            "function main(t: reflect.Type) -> int { let type T extends A & B = t else { return 0 }; 1 }",
+            "function main(t: reflect.Type) -> int { type T extends A & B = t else { return 0 }; 1 }",
         ));
         let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = function.body else {
             panic!("expected expression body")
@@ -354,7 +354,7 @@ function Search(query: string, max_results: int = 10) -> int {
         use crate::ast::{TemplateSegment, TemplateTag};
         let source = r#"
 function Demo(items: string[]) -> string {
-  sql`a ${1} ${for (let x in items)}${x},${endfor}`
+  sql`a ${1} ${for (own x in items)}${x},${endfor}`
 }
 "#;
         let function = first_function(&parse_and_lower(source));
@@ -408,7 +408,7 @@ function Demo(items: string[]) -> string {
         use crate::ast::{TemplateIfBranch, TemplateSegment, TemplateTag};
         let source = r#"
 function Demo(items: string[]) -> string {
-  sql`a ${1} ${for (let x in items)}${x},${endfor}${if (true)}w${else}e${endif}`
+  sql`a ${1} ${for (own x in items)}${x},${endfor}${if (true)}w${else}e${endif}`
 }
 "#;
         let function = first_function(&parse_and_lower(source));
@@ -1449,10 +1449,10 @@ function f() -> int {
 type Choice = "\q" | "ok"
 
 function main() -> string {
-  let a = "\d+\x41\xE9";
-  let b = b"\xFF\u{E9}é";
-  let c = `\v ${"\e"} \uD83D\uDE00 \U0001F600`;
-  let d = r"\d \v";
+  own a = "\d+\x41\xE9";
+  own b = b"\xFF\u{E9}é";
+  own c = `\v ${"\e"} \uD83D\uDE00 \U0001F600`;
+  own d = r"\d \v";
   a
 }
 "#;
@@ -1660,7 +1660,7 @@ function helper() -> int { 1 }
             } => *tail,
             Expr::Block { stmts, .. } => match &body.stmts[stmts[0]] {
                 Stmt::Expr(expr_id) => *expr_id,
-                Stmt::Let {
+                Stmt::Binding {
                     initializer: Some(init),
                     ..
                 } => *init,
@@ -1836,8 +1836,8 @@ function Demo(name: string) -> string {
             r#"
 class Config { name: string }
 function build(name: string) -> unknown {
-  let shorthand_object = Config { name };
-  let explicit_object = Config { name: name };
+  own shorthand_object = Config { name };
+  own explicit_object = Config { name: name };
   [shorthand_object, explicit_object]
 }
 "#,
@@ -1915,7 +1915,7 @@ function build(name: string) -> unknown {
         let function = first_function(&parse_and_lower(
             r#"
 function build(xs: int[], m: map<string, int>) -> unknown {
-  let list = [...xs, 1, ...xs, 2,];
+  own list = [...xs, 1, ...xs, 2,];
   { ...m, "k": 1, ...m }
 }
 "#,
@@ -1975,38 +1975,38 @@ mod traverse_coverage_tests {
     fn every_allocated_node_is_reachable_from_the_root() {
         let sources = [
             r#"function f(a: int, b: int) -> int throws string {
-  let m = { "k": a + b }
-  let arr = [a, b, m["k"]]
-  for (let x in arr) { if (x > 0) { throw "pos" } }
-  let i = 0
+  own m = { "k": a + b }
+  own arr = [a, b, m["k"]]
+  for (own x in arr) { if (x > 0) { throw "pos" } }
+  own i = 0
   while (i < 3) { i = i + 1 }
   match (a) { 1 => { throw "one" }, _ if b > 0 => { b }, _ => { 0 } }
 }"#,
             r#"function g(o: int?, cb: () -> int) -> int throws never {
-  defer { let z = 1 }
-  let v = o?.to_string()
-  let c = cb() catch (e) { _ => 0 }
+  defer { own z = 1 }
+  own v = o?.to_string()
+  own c = cb() catch (e) { _ => 0 }
   return c
 }"#,
             r#"function h(xs: int[]) -> int throws never {
-  if let [first, ..rest] = xs { return first }
+  if own [first, ..rest] = xs { return first }
   return 0
 }"#,
             r#"function s(xs: int[], m: map<string, int>) -> int throws string {
-  let list = [0, ...xs, ...[throw "list"]]
-  let merged = { "a": 1, ...m, ...{ "b": xs.length() } }
+  own list = [0, ...xs, ...[throw "list"]]
+  own merged = { "a": 1, ...m, ...{ "b": xs.length() } }
   return list.length() + merged.length()
 }"#,
             r#"function t(a: string, n: int) -> string throws never {
-  let plain = `hi ${a} there`
-  let looped = `${for (let i in [1, 2])}x${a}${endfor}`
-  let branched = `${if (n > 0)}pos${else}neg${endif}`
+  own plain = `hi ${a} there`
+  own looped = `${for (own i in [1, 2])}x${a}${endfor}`
+  own branched = `${if (n > 0)}pos${else}neg${endif}`
   return plain + looped + branched
 }"#,
             r#"function runtime_edges(t: reflect.Type, value: int) -> int throws never {
-  let type T extends I = t else { return 0 }
-  let called = identity<T>(value)
-  let tested = value is T
+  type T extends I = t else { return 0 }
+  own called = identity<T>(value)
+  own tested = value is T
   match (value) {
     T => called,
     _ => if (tested) { value } else { 0 }
@@ -2071,8 +2071,8 @@ mod traverse_coverage_tests {
         use crate::{Literal, LoopOrigin, Stmt};
         let source = r#"
 function main() -> int {
-    let n = 0;
-    for (let i = 0; ; i += 1) {
+    own n = 0;
+    for (own i = 0; ; i += 1) {
         n += 1;
         if (i == 2) { break; }
     }
@@ -2191,7 +2191,7 @@ mod lambda_arena_tests {
     fn a_lambdas_throw_is_in_the_enclosing_arena_but_not_reachable_from_its_root() {
         let items = super::tests::parse_and_lower(
             r#"function defines(value: int) -> int throws never {
-  let risky = (n: int) -> int {
+  own risky = (n: int) -> int {
     throw "boom"
   }
   return value

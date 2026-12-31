@@ -11,7 +11,7 @@ function fast() -> int {
 }
 
 function main() -> int {
-    let fs = [spawn { slow() }, spawn { fast() }];
+    own fs = [spawn { slow() }, spawn { fast() }];
     await baml.future.race(fs)
 }
 

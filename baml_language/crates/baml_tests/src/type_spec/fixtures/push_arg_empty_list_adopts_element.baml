@@ -4,7 +4,7 @@
 // expected type unambiguous; the empty literal adopts it (TIR: expected
 // 'int[]', found '_[]').
 function f() -> void {
-    let adj: int[][] = [];
+    own adj: int[][] = [];
     adj.push([]);
     //       ^^ int[]
     adj;

@@ -2107,7 +2107,7 @@ mod tests {
 
     #[test]
     fn captured_local_in_int_literal_switch_is_never_narrowed_without_rebind() {
-        // Soundness check: if `b` is captured by a closure (`let updater = (x: int) -> { b = x }`),
+        // Soundness check: if `b` is captured by a closure (`own updater = (x: int) -> { b = x }`),
         // MIR accesses `b` through its cell (`*_1`). Switching on `*_1` directly or
         // on a snapshot `_3 = copy *_1` and then narrowing `*_1` MUST be rejected as
         // `UntestedNarrow` because a closure call could mutate the cell between the

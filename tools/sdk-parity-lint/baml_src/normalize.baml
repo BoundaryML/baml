@@ -10,7 +10,7 @@ function is_canonical_component(value: string) -> bool {
     if (!value.slice(0, 1).is_ascii_lowercase()) {
         return false;
     }
-    for (let character in value.chars()) {
+    for (own character in value.chars()) {
         if (!(character.is_ascii_lowercase() || character.is_ascii_numeric() || character == "_")) {
             return false;
         }
@@ -21,7 +21,7 @@ function is_canonical_component(value: string) -> bool {
 /// The code point of a one-character string. Every caller has already read
 /// `character` out of a bounds-checked position, so it is never empty.
 function code_point_of(character: string) -> int {
-    if let code_point: int = character.code_point_at(0) {
+    if own code_point: int = character.code_point_at(0) {
         code_point
     } else {
         baml.sys.panic("unreachable: code_point_at(0) of a one-character string")
@@ -29,12 +29,12 @@ function code_point_of(character: string) -> int {
 }
 
 function hex_digit_value(character: string) -> int {
-    let lowercase = "0123456789abcdef";
-    let uppercase = "0123456789ABCDEF";
-    let lower_index = lowercase.index_of(character);
-    if let value: int = lower_index {
+    own lowercase = "0123456789abcdef";
+    own uppercase = "0123456789ABCDEF";
+    own lower_index = lowercase.index_of(character);
+    if own value: int = lower_index {
         value
-    } else if let value: int = uppercase.index_of(character) {
+    } else if own value: int = uppercase.index_of(character) {
         value
     } else {
         -1
@@ -47,10 +47,10 @@ function parse_hex_digits(raw_name: string, start: int, count: int, location: st
             message: `invalid hexadecimal escape in TypeScript test title at ${location}`,
         };
     }
-    let value = 0;
-    let index = start;
+    own value = 0;
+    own index = start;
     while (index < start + count) {
-        let digit = hex_digit_value(raw_name.slice(index, index + 1));
+        own digit = hex_digit_value(raw_name.slice(index, index + 1));
         if (digit < 0) {
             throw baml.errors.ParseError {
                 message: `invalid hexadecimal escape in TypeScript test title at ${location}`,
@@ -63,23 +63,23 @@ function parse_hex_digits(raw_name: string, start: int, count: int, location: st
 }
 
 function decode_typescript_id(raw_name: string, source_file: string, source_line: int) -> string {
-    let location = `${source_file}:${source_line}`;
+    own location = `${source_file}:${source_line}`;
     if (raw_name.length() < 2) {
         throw baml.errors.ParseError {
             message: `TypeScript test title at ${location} is not a static quoted string: ${raw_name}`,
         };
     }
-    let first = raw_name.at(0);
-    let last = raw_name.at(raw_name.length() - 1);
+    own first = raw_name.at(0);
+    own last = raw_name.at(raw_name.length() - 1);
     if (!((first == "\"" && last == "\"") || (first == "'" && last == "'"))) {
         throw baml.errors.ParseError {
             message: `TypeScript test title at ${location} is not a static quoted string: ${raw_name}`,
         };
     }
-    let code_points: int[] = [];
-    let index = 1;
+    own code_points: int[] = [];
+    own index = 1;
     while (index < raw_name.length() - 1) {
-        let character = raw_name.slice(index, index + 1);
+        own character = raw_name.slice(index, index + 1);
         if (character != "\\") {
             if (character == "\n" || character == "\r") {
                 throw baml.errors.ParseError {
@@ -95,7 +95,7 @@ function decode_typescript_id(raw_name: string, source_file: string, source_line
                     message: `unterminated escape in TypeScript test title at ${location}`,
                 };
             }
-            let escape = raw_name.slice(index, index + 1);
+            own escape = raw_name.slice(index, index + 1);
             index += 1;
             if (escape == "'" || escape == "\"" || escape == "\\") {
                 code_points.push(code_point_of(escape));
@@ -126,17 +126,17 @@ function decode_typescript_id(raw_name: string, source_file: string, source_line
             } else if (escape == "u") {
                 if (index < raw_name.length() - 1 && raw_name.at(index) == "{") {
                     index += 1;
-                    let digits_start = index;
+                    own digits_start = index;
                     while (index < raw_name.length() - 1 && raw_name.at(index) != "}") {
                         index += 1;
                     }
-                    let count = index - digits_start;
+                    own count = index - digits_start;
                     if (index >= raw_name.length() - 1 || count < 1 || count > 6) {
                         throw baml.errors.ParseError {
                             message: `invalid Unicode escape in TypeScript test title at ${location}`,
                         };
                     }
-                    let code_point = parse_hex_digits(raw_name, digits_start, count, location);
+                    own code_point = parse_hex_digits(raw_name, digits_start, count, location);
                     if (code_point > 1114111) {
                         throw baml.errors.ParseError {
                             message: `invalid Unicode escape in TypeScript test title at ${location}`,
@@ -145,7 +145,7 @@ function decode_typescript_id(raw_name: string, source_file: string, source_line
                     code_points.push(code_point);
                     index += 1;
                 } else {
-                    let code_point = parse_hex_digits(raw_name, index, 4, location);
+                    own code_point = parse_hex_digits(raw_name, index, 4, location);
                     index += 4;
                     if (
                         code_point >= 55296
@@ -153,7 +153,7 @@ function decode_typescript_id(raw_name: string, source_file: string, source_line
                             && index + 6 <= raw_name.length() - 1
                             && raw_name.slice(index, index + 2) == "\\u"
                     ) {
-                        let low = parse_hex_digits(raw_name, index + 2, 4, location);
+                        own low = parse_hex_digits(raw_name, index + 2, 4, location);
                         if (low >= 56320 && low <= 57343) {
                             code_point = 65536 + (code_point - 55296) * 1024 + low - 56320;
                             index += 6;
@@ -186,7 +186,7 @@ function normalize_raw_name(
     source_file: string,
     source_line: int,
 ) -> string {
-    let normalized = if (config.language == "typescript") {
+    own normalized = if (config.language == "typescript") {
         decode_typescript_id(raw_name, source_file, source_line)
     } else if (config.prefix.length() == 0) {
         raw_name
@@ -206,19 +206,19 @@ function normalize_raw_name(
 }
 
 function category_for(config: SourceConfig, source_file: string) -> string {
-    let prefix = `${config.source_root}/`;
+    own prefix = `${config.source_root}/`;
     if (!source_file.starts_with(prefix)) {
         throw baml.errors.InvalidArgument {
             message: `${source_file} is outside configured source root ${config.source_root}`,
         };
     }
-    let remainder = source_file.slice(prefix.length(), source_file.length());
+    own remainder = source_file.slice(prefix.length(), source_file.length());
     if (config.source_directory == "csharp") {
         return "integration";
     }
-    let parts = remainder.split("/");
-    let inside_customizable = false;
-    let index = 1;
+    own parts = remainder.split("/");
+    own inside_customizable = false;
+    own index = 1;
     while (index < parts.length() - 1) {
         if (parts[index] == "customizable") {
             inside_customizable = true;
@@ -230,7 +230,7 @@ function category_for(config: SourceConfig, source_file: string) -> string {
             message: `${source_file} is not inside <category>/customizable`,
         };
     }
-    let category = parts[0];
+    own category = parts[0];
     if (!is_canonical_component(category)) {
         throw baml.errors.InvalidArgument {
             message: `source category in ${source_file} is not canonical: ${category}`,
@@ -264,23 +264,23 @@ function audit_rule_ids(language: string) -> string[] {
 }
 
 function validate_audit_coverage(scan: SourceScan) -> void {
-    let audit_ids = audit_rule_ids(scan.config.language);
-    let accepted: map<string, bool> = {};
-    for (let ast_match in scan.matches) {
+    own audit_ids = audit_rule_ids(scan.config.language);
+    own accepted: map<string, bool> = {};
+    for (own ast_match in scan.matches) {
         if (array_contains(scan.config.declaration_rule_ids, ast_match.ruleId)) {
-            let _ = accepted.set(ast_range_key(ast_match), true);
+            own _ = accepted.set(ast_range_key(ast_match), true);
         }
     }
-    let raw_audits: AstMatch[] = [];
-    for (let ast_match in scan.matches) {
+    own raw_audits: AstMatch[] = [];
+    for (own ast_match in scan.matches) {
         if (array_contains(audit_ids, ast_match.ruleId)) {
             raw_audits.push(ast_match);
         }
     }
-    let audits: AstMatch[] = [];
-    for (let audit in raw_audits) {
-        let shadowed = false;
-        for (let other in raw_audits) {
+    own audits: AstMatch[] = [];
+    for (own audit in raw_audits) {
+        own shadowed = false;
+        for (own other in raw_audits) {
             if (
                 other.file == audit.file
                     && other.range.byteOffset.start == audit.range.byteOffset.start
@@ -293,17 +293,17 @@ function validate_audit_coverage(scan: SourceScan) -> void {
             audits.push(audit);
         }
     }
-    let audited: map<string, bool> = {};
-    for (let audit in audits) {
-        let key = ast_range_key(audit);
-        let _ = audited.set(key, true);
+    own audited: map<string, bool> = {};
+    for (own audit in audits) {
+        own key = ast_range_key(audit);
+        own _ = audited.set(key, true);
         if (!accepted.has(key)) {
             throw baml.errors.ParseError {
                 message: `unsupported ${scan.config.language} test declaration form at ${audit.file}:${audit.range.start.line + 1}: ${audit.text}\nSDK test names must use the parity lint's canonical form and match the corresponding test name across SDKs. If this behavior is intentionally SDK-specific, give the test a canonical name and add an immediately preceding SDK_PARITY_LINT(skip): <reason> directive.`,
             };
         }
     }
-    for (let ast_match in scan.matches) {
+    for (own ast_match in scan.matches) {
         if (
             array_contains(scan.config.declaration_rule_ids, ast_match.ruleId)
                 && !audited.has(ast_range_key(ast_match))
@@ -316,7 +316,7 @@ function validate_audit_coverage(scan: SourceScan) -> void {
 }
 
 function discovered_test_from_match(config: SourceConfig, ast_match: AstMatch) -> DiscoveredTest {
-    let raw_value = if let field: string = config.raw_name_field {
+    own raw_value = if own field: string = config.raw_name_field {
         ast_single(ast_match, field)
     } else {
         AstMetaValue {
@@ -324,14 +324,14 @@ function discovered_test_from_match(config: SourceConfig, ast_match: AstMatch) -
             range: ast_match.range,
         }
     };
-    let name = normalize_raw_name(
+    own name = normalize_raw_name(
         config,
         raw_value.text,
         ast_match.file,
         raw_value.range.start.line + 1,
     );
-    let category = category_for(config, ast_match.file);
-    let runtime_condition = if (ast_match.ruleId == "typescript-runtime-test") {
+    own category = category_for(config, ast_match.file);
+    own runtime_condition = if (ast_match.ruleId == "typescript-runtime-test") {
         ast_single(ast_match, "COND").text
     } else {
         null
@@ -354,10 +354,10 @@ function discovered_test_from_match(config: SourceConfig, ast_match: AstMatch) -
 }
 
 function discover_tests(scans: SourceScan[]) -> DiscoveredTest[] {
-    let tests: DiscoveredTest[] = [];
-    for (let scan in scans) {
+    own tests: DiscoveredTest[] = [];
+    for (own scan in scans) {
         validate_audit_coverage(scan);
-        for (let ast_match in scan.matches) {
+        for (own ast_match in scan.matches) {
             if (array_contains(scan.config.declaration_rule_ids, ast_match.ruleId)) {
                 tests.push(discovered_test_from_match(scan.config, ast_match));
             }

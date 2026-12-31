@@ -57,7 +57,7 @@ test "implementor_self_coerces_to_interface_with_associated_bindings_in_return_c
                         function next(self) -> T | Done throws never {
                             match (self.values.at(self.idx)) {
                                 null => Done {},
-                                let value: T => {
+                                own value: T => {
                                     self.idx += 1
                                     value
                                 },
@@ -98,7 +98,7 @@ test "default_interface_method_can_thread_associated_error_through_callback" {
                         function next(self) -> R | Done throws E | E2 {
                             match (self.inner.next()) {
                                 Done => Done {},
-                                let value: T => (self.f)(value),
+                                own value: T => (self.f)(value),
                             }
                         }
                     }
@@ -152,11 +152,11 @@ test "associated_type_adapter_class_with_never_error_coerces_to_iterator" {
                 }
 
                 function use_map() -> int {
-                    let source: Iterator<Item = int, Error = never> = Map<int, int, never, never> {
+                    own source: Iterator<Item = int, Error = never> = Map<int, int, never, never> {
                         iter: Empty {},
                         f: (x: int) -> int { x },
                     }
-                    let mapped: Iterator<Item = int, Error = never> = Map<int, int, never, never> {
+                    own mapped: Iterator<Item = int, Error = never> = Map<int, int, never, never> {
                         iter: source,
                         f: (x: int) -> int { x * 3 },
                     }
@@ -422,10 +422,10 @@ test "generic_interface_associated_type_bindings_compile" {
     )
 }
 
-test "generic_associated_type_bindings_infer_through_params_and_lets" {
+test "generic_associated_type_bindings_infer_through_params_and_bindings" {
     root.compiler.AssertCompiles(
         {
-            "generic_associated_type_bindings_infer_through_params_and_lets.baml": `
+            "generic_associated_type_bindings_infer_through_params_and_bindings.baml": `
                 interface Iterator {
                     type Item
 
@@ -433,7 +433,7 @@ test "generic_associated_type_bindings_infer_through_params_and_lets" {
                 }
 
                 function take_one<T>(it: Iterator<Item = T>) -> T? {
-                    let same: Iterator<Item = T> = it
+                    own same: Iterator<Item = T> = it
                     return same.next()
                 }
 
@@ -899,7 +899,7 @@ test "associated_type_binding_in_generic_bound_preserves_outer_typevar" {
                 }
 
                 function main() -> int {
-                    let source = IntSource { value: 42 }
+                    own source = IntSource { value: 42 }
                     return score_bound<int, IntSource>(source)
                 }
             `,
@@ -1165,8 +1165,8 @@ test "match_narrowing_partitions_interface_associated_bindings_in_union" {
 
                 function label(it: Iterator<Item = int> | Iterator<Item = string>) -> string {
                     return match (it) {
-                        let ints: Iterator<Item = int> => "int",
-                        let strings: Iterator<Item = string> => "string",
+                        own ints: Iterator<Item = int> => "int",
+                        own strings: Iterator<Item = string> => "string",
                     }
                 }
             `,
@@ -1263,7 +1263,7 @@ test "concrete_class_associated_projection_accepts_bound_type" {
                 }
 
                 function use_item(carrier: IntCarrier) -> int {
-                    let item: IntCarrier.Item = carrier.get()
+                    own item: IntCarrier.Item = carrier.get()
                     return item
                 }
             `,
@@ -1447,7 +1447,7 @@ test "qualified_projection_works_in_local_type_annotations" {
                 }
 
                 function decode(doc: Document) -> string {
-                    let output: (Document as Codec<TextFormat>).Output = doc.upcast<Codec<TextFormat, Output = string>>().decode("")
+                    own output: (Document as Codec<TextFormat>).Output = doc.upcast<Codec<TextFormat, Output = string>>().decode("")
                     return output
                 }
             `,

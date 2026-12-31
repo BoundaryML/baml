@@ -624,7 +624,7 @@ pub struct AstSourceMap {
     pub pattern_spans: Arena<TextRange>,
     /// The NAME token of each `Pattern::Bind`, as distinct from
     /// [`Self::pattern_spans`], which covers the whole pattern (`x: T`, and
-    /// for a `let` the keyword too). A rename replaces an identifier and
+    /// for an `own` the keyword too). A rename replaces an identifier and
     /// nothing else, and go-to-definition should land on the name rather
     /// than highlight the binding, so the two spans cannot be the same
     /// entry. Absent for binds the compiler synthesizes, which have no name
@@ -929,7 +929,7 @@ pub enum Expr {
         then_branch: ExprId,
         else_branch: Option<ExprId>,
     },
-    IfLet {
+    IfBinding {
         pattern: PatId,
         scrutinee: ExprId,
         then_branch: ExprId,
@@ -1127,10 +1127,9 @@ pub enum Stmt {
         bounds: Vec<TypeExpr>,
         else_branch: Option<ExprId>,
     },
-    Let {
+    Binding {
         pattern: PatId,
         initializer: Option<ExprId>,
-        origin: LetOrigin,
         else_branch: Option<ExprId>,
     },
     While {
@@ -1139,7 +1138,7 @@ pub enum Stmt {
         after: Option<StmtId>,
         origin: LoopOrigin,
     },
-    WhileLet {
+    WhileBinding {
         pattern: PatId,
         scrutinee: ExprId,
         body: ExprId,
@@ -1179,10 +1178,10 @@ pub enum Stmt {
 /// - `_` always lowers to [`Pattern::Wildcard`] — never `Bind { name: "_" }`.
 /// - 1-element `Or` is NOT allocated; it collapses to the inner pattern.
 ///   So if you see `Or(parts)`, `parts.len() >= 2`.
-/// - The `: T` annotation in `let x: T` is carried as the bind's `subpat`
+/// - The `: T` annotation in `own x: T` is carried as the bind's `subpat`
 ///   slot (see [`Pattern::Bind`]) and likewise as `Pattern::Array`'s
-///   `ascription` field for `[…]: T`. A typed wildcard `let _: P` lowers
-///   directly to `P` without introducing a binding. Bare `:` without `let`
+///   `ascription` field for `[…]: T`. A typed wildcard `own _: P` lowers
+///   directly to `P` without introducing a binding. Bare `:` without `own`
 ///   is rejected on `_`, `Class { … }`, bare types, and Or-patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
@@ -1235,7 +1234,7 @@ impl Pattern {
     ///     set (otherwise the body would see a name that's only sometimes in
     ///     scope).
     ///
-    /// All links of a `Chain` can bind. `let x: let y: let z = 1` is a valid
+    /// All links of a `Chain` can bind. `own x: own y: own z = 1` is a valid
     /// pattern (pairwise `never <: never`), so all three names land in scope.
     ///
     /// For an `Or` pattern, this returns the names of the *first* alternative.
@@ -1350,7 +1349,7 @@ pub struct CatchArm {
 pub type Literal = baml_base::Literal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LetOrigin {
+pub enum GlobalOrigin {
     Source,
     TestFile,
     TestList,
@@ -1488,7 +1487,7 @@ pub enum Item {
     Enum(EnumDef),
     Interface(InterfaceDef),
     TypeAlias(TypeAliasDef),
-    Let(LetDef),
+    Global(GlobalDef),
     ImplementsFor(ImplementsForDef),
 }
 
@@ -1783,11 +1782,11 @@ pub struct TypeAliasDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LetDef {
+pub struct GlobalDef {
     pub name: Name,
     pub type_annotation: Option<TypeExpr>,
     pub initializer: Option<(ExprBody, AstSourceMap)>,
-    pub origin: LetOrigin,
+    pub origin: GlobalOrigin,
     pub docstring: Option<String>,
     pub span: TextRange,
     pub name_span: TextRange,

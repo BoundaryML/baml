@@ -15,7 +15,7 @@ interface Panic {}
 /// # Examples
 ///
 /// ```baml
-/// let result = 1 / 0; // panics
+/// own result = 1 / 0; // panics
 /// ```
 class DivisionByZero {
     /// The left operand, in whichever integer type the division used.
@@ -28,8 +28,8 @@ class DivisionByZero {
 /// # Examples
 ///
 /// ```baml
-/// let arr = [1, 2, 3];
-/// let result = arr[5]; // panics
+/// own arr = [1, 2, 3];
+/// own result = arr[5]; // panics
 /// ```
 class IndexOutOfBounds {
     index: int,
@@ -50,8 +50,8 @@ class InvalidFieldAccess {
 /// # Examples
 ///
 /// ```baml
-/// let map = { "key": 42 };
-/// let result = map["nonexistent"]; // panics
+/// own map = { "key": 42 };
+/// own result = map["nonexistent"]; // panics
 /// ```
 class MapKeyNotFound {
     key: string,
@@ -100,7 +100,7 @@ class Unreachable {
 /// # Examples
 ///
 /// ```baml
-/// let fut = spawn {
+/// own fut = spawn {
 ///     baml.sys.sleep(baml.time.Duration.from_seconds(5)); // panics
 /// };
 /// fut.cancel();
@@ -146,7 +146,7 @@ class Exit {
 /// # Examples
 ///
 /// ```baml
-/// let too_big = uint8array.zeroes(int.max_value()); // panics
+/// own too_big = uint8array.zeroes(int.max_value()); // panics
 /// ```
 class AllocFailure {
     message: string,
@@ -174,7 +174,7 @@ class HostUnavailable {
 /// # Examples
 ///
 /// ```baml
-/// let result = 4 << -1; // panics
+/// own result = 4 << -1; // panics
 /// ```
 class NegativeBitShift {
     message: string,

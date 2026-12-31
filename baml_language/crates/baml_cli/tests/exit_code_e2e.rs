@@ -1699,7 +1699,7 @@ fn test_unfiltered_testset_run_fails_when_aggregate_outcome_fails() {
         tmp.path(),
         r#"
 function AlwaysFail(children: testing.TestSetChild[]) -> testing.TestSetReport {
-  let report = testing.Sequential()(children)
+  own report = testing.Sequential()(children)
   testing.TestSetReport {
     outcome: "fail",
     passed: report.passed,
@@ -1775,7 +1775,7 @@ fn test_legacy_custom_runner_does_not_invent_identity_for_skipped_leaf() {
         tmp.path(),
         r#"
 function FirstOnlyWithoutNames(children: testing.TestSetChild[]) -> testing.TestSetReport {
-  let report = testing.Sequential()([children[0]])
+  own report = testing.Sequential()([children[0]])
   testing.TestSetReport {
     outcome: report.outcome,
     passed: report.passed,
@@ -2335,7 +2335,7 @@ class AccountRecord {
 }
 
 function get_public_key() -> (AccountRecord as PublicIdentity).Key {
-  let account = AccountRecord { public_key: "visible-key" }
+  own account = AccountRecord { public_key: "visible-key" }
   return account.upcast<PublicIdentity<Key = string>>().key
 }
 "#,
@@ -2750,7 +2750,7 @@ fn run_expr_is_a_block_whatever_it_starts_with() {
         ("\"a\" + \"b\"", "ab"),
         ("true", "true"),
         ("null", ""),
-        ("let num = 5; num", "5"),
+        ("own num = 5; num", "5"),
         ("", ""),
         ("// nothing", ""),
     ] {
@@ -2784,8 +2784,8 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
     );
 
     for (expression, printed) in [
-        ("let type T = int.type(); make<T>()", "[]"),
-        ("let type T = int.type(); make<T>();", ""),
+        ("type T = int.type(); make<T>()", "[]"),
+        ("type T = int.type(); make<T>();", ""),
         ("note();", ""),
         ("return;", ""),
         ("return 5;", "5"),

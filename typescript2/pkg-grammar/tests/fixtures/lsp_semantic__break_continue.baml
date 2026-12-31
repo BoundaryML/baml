@@ -1,5 +1,5 @@
 function FindFirst() -> int {
-  let result = 0;
+  own result = 0;
   while (true) {
     if (result == 5) {
       break;
@@ -10,8 +10,8 @@ function FindFirst() -> int {
 }
 
 function SumOdds() -> int {
-  let sum = 0;
-  for (let i = 0; i < 10; i += 1) {
+  own sum = 0;
+  for (own i = 0; i < 10; i += 1) {
     if (i % 2 == 0) {
       continue;
     }

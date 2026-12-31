@@ -1,5 +1,5 @@
 function Demo() -> string {
-    let x = `
+    own x = `
             line one
             line two
     `;

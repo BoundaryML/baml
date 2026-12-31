@@ -11,7 +11,7 @@ function runtimes_for_condition(
     source_file: string,
     source_line: int,
 ) -> string[] {
-    let compact = compact_condition(condition);
+    own compact = compact_condition(condition);
     if (compact == "isTestRuntime(\"node\")" || compact == "isTestRuntime('node')") {
         ["node"]
     } else if (compact == "isTestRuntime(\"web\")" || compact == "isTestRuntime('web')") {
@@ -28,8 +28,8 @@ function runtimes_for_condition(
 }
 
 function intersect_runtimes(left: string[], right: string[]) -> string[] {
-    let result: string[] = [];
-    for (let runtime in ["node", "web", "workers"]) {
+    own result: string[] = [];
+    for (own runtime in ["node", "web", "workers"]) {
         if (array_contains(left, runtime) && array_contains(right, runtime)) {
             result.push(runtime);
         }
@@ -38,13 +38,13 @@ function intersect_runtimes(left: string[], right: string[]) -> string[] {
 }
 
 function apply_typescript_runtime_gates(tests: DiscoveredTest[], scans: SourceScan[]) -> void {
-    let suite_gates: AstMatch[] = [];
-    for (let scan in scans) {
+    own suite_gates: AstMatch[] = [];
+    for (own scan in scans) {
         if (scan.config.language == "typescript") {
-            for (let ast_match in scan.matches) {
+            for (own ast_match in scan.matches) {
                 if (ast_match.ruleId == "typescript-suite-runtime-gate") {
-                    let condition = ast_single(ast_match, "COND").text;
-                    let _ = runtimes_for_condition(
+                    own condition = ast_single(ast_match, "COND").text;
+                    own _ = runtimes_for_condition(
                         condition,
                         ast_match.file,
                         ast_match.range.start.line + 1,
@@ -54,10 +54,10 @@ function apply_typescript_runtime_gates(tests: DiscoveredTest[], scans: SourceSc
             }
         }
     }
-    for (let test_case in tests) {
+    for (own test_case in tests) {
         if (test_case.language == "typescript") {
-            let runtimes = ["node", "web", "workers"];
-            for (let gate in suite_gates) {
+            own runtimes = ["node", "web", "workers"];
+            for (own gate in suite_gates) {
                 if (
                     gate.file == test_case.source_file
                         && gate.range.byteOffset.start <= test_case.match_start
@@ -73,7 +73,7 @@ function apply_typescript_runtime_gates(tests: DiscoveredTest[], scans: SourceSc
                     );
                 }
             }
-            if let direct_condition: string = test_case.runtime_condition {
+            if own direct_condition: string = test_case.runtime_condition {
                 runtimes = intersect_runtimes(
                     runtimes,
                     runtimes_for_condition(

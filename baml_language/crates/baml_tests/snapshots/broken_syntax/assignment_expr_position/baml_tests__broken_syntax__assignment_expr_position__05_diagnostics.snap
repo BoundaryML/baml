@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
    ╭─[main.baml:8:14]
- 8 │     let y = (x = 5);
+ 8 │     own y = (x = 5);
    ·              ──┬──
    ·                ╰── assignment is not allowed in expression position; assignment is a statement
    ╰────

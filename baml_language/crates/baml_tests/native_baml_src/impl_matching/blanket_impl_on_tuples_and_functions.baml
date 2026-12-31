@@ -84,21 +84,21 @@ function btf_union(value: (int, int) | BtfFn | int) -> string throws never {
 
 function btf_erased(value: unknown) -> string throws never {
     match (value) {
-        let label: BtfLabel => label.btf_label(),
+        own label: BtfLabel => label.btf_label(),
         _ => "not a BtfLabel",
     }
 }
 
 test "blanket_impl_method_on_int_and_class" {
-    let n = 1;
-    let point = BtfPoint { x: 1 };
+    own n = 1;
+    own point = BtfPoint { x: 1 };
     assert.equal(n.btf_twice(), "<int> <int>");
     assert.equal(btf_as_interface(n), "<int> <int>");
     assert.equal(point.btf_label(), btf_bounded(point));
 }
 
 test "blanket_impl_method_on_tuple" {
-    let pair = (1, "a");
+    own pair = (1, "a");
     assert.equal(pair.btf_label(), "<(int, string)>");
     assert.equal(pair.btf_twice(), "<(int, string)> <(int, string)>");
     assert.equal(btf_as_interface(pair), "<(int, string)> <(int, string)>");
@@ -108,8 +108,8 @@ test "blanket_impl_method_on_tuple" {
 }
 
 test "blanket_impl_method_on_function" {
-    let double = btf_double;
-    let label = "<(int) -> int throws never>";
+    own double = btf_double;
+    own label = "<(int) -> int throws never>";
     assert.equal(double.btf_label(), label);
     assert.equal(double.btf_twice(), `${label} ${label}`);
     assert.equal(btf_as_interface(double), `${label} ${label}`);
@@ -118,8 +118,8 @@ test "blanket_impl_method_on_function" {
 }
 
 test "blanket_impl_method_on_capturing_lambda" {
-    let offset = 3;
-    let shift = (x: int) -> int throws never { x + offset };
+    own offset = 3;
+    own shift = (x: int) -> int throws never { x + offset };
     assert.equal(shift.btf_label(), "<(int) -> int throws never>");
     assert.equal(btf_as_interface(shift), shift.btf_twice());
 }
@@ -142,10 +142,10 @@ test "concrete_type_of_tuple_and_function" {
 // Before tuples and functions counted, the direct call ran `default` while the
 // call through the interface ran the impl, on the same value.
 test "bound_met_by_a_blanket_impl_selects_the_same_impl_everywhere" {
-    let tuples = BtfBox<(int, int)> { item: (1, 2) };
+    own tuples = BtfBox<(int, int)> { item: (1, 2) };
     assert.equal(tuples.btf_pick(), "box of <(int, int)>");
     assert.equal(btf_pick_as_interface(tuples), "box of <(int, int)>");
-    let functions = BtfBox<BtfFn> { item: btf_double };
+    own functions = BtfBox<BtfFn> { item: btf_double };
     assert.equal(functions.btf_pick(), "box of <(int) -> int throws never>");
     assert.equal(
         btf_pick_as_interface(functions),

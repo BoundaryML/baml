@@ -3,7 +3,7 @@ function add(x: int, y: int) -> int throws never {
 }
 
 function main() -> int throws never {
-    let f: reflect.AnyFunction<Returns = int, Throws = never> = add;
+    own f: reflect.AnyFunction<Returns = int, Throws = never> = add;
     return reflect.call_any(f, { "x": 20, "y": 22 }) catch (e) {
         _ => -1
     };

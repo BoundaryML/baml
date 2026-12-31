@@ -1,9 +1,9 @@
 function main() -> string {
-    let builder = reflect.Class.builder("Duplicate");
+    own builder = reflect.Class.builder("Duplicate");
     builder.field("name", string.type());
-    let result = builder.field("name", int.type()) catch (e) {
+    own result = builder.field("name", int.type()) catch (e) {
         reflect.errors.CompilationError => {
-            let span = e.diagnostics[0].span;
+            own span = e.diagnostics[0].span;
             return e.diagnostics[0].code + "|" + (span == null).to_string();
         }
     };

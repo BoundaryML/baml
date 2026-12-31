@@ -3,12 +3,12 @@
 function carsl_id<T>(x: T) -> T throws never { x }
 
 function carsl_stored_later() -> void throws never {
-    let n: int = 0;
-    let delta = carsl_id(1.5);
+    own n: int = 0;
+    own delta = carsl_id(1.5);
     n += delta;
     //   ^^^^^ mismatch: expected int, got float
-    let rounded = delta.round();
-    let xs = [];
-    for (let item in carsl_id(xs)) {}
+    own rounded = delta.round();
+    own xs = [];
+    for (own item in carsl_id(xs)) {}
     xs.push(1);
 }

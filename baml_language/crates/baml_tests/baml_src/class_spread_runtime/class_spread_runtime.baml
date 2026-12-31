@@ -24,7 +24,7 @@ function csr_defaults<T>(value: T, transform: (T) -> T throws never) -> CsrTask<
 }
 
 function csr_generic_spread() -> bool {
-    let task = CsrTask {
+    own task = CsrTask {
         ...csr_defaults<int>(1, (value: int) -> int { value + 1 }),
         value: 41,
     };
@@ -79,7 +79,7 @@ function csr_option_defaults(
 }
 
 function csr_spread_with_omitted_defaults() -> bool {
-    let options = CsrOptions {
+    own options = CsrOptions {
         ...csr_option_defaults([csr_tool()], csr_dispatch),
         budget: 1,
     };
@@ -112,8 +112,8 @@ function csr_logged_point(log: string[], name: string) -> CsrPoint {
 }
 
 function csr_spread_between_fields() -> string {
-    let log: string[] = [];
-    let p = CsrPoint {
+    own log: string[] = [];
+    own p = CsrPoint {
         x: csr_logged(log, "x", 1),
         ...csr_logged_point(log, "first"),
         y: csr_logged(log, "y", 2),
@@ -133,8 +133,8 @@ function csr_move(p: CsrPoint) -> int {
 }
 
 function csr_field_changes_spread_source() -> string {
-    let p = CsrPoint { x: 1, y: 2, z: 3 };
-    let q = CsrPoint { ...p, x: csr_move(p) };
+    own p = CsrPoint { x: 1, y: 2, z: 3 };
+    own q = CsrPoint { ...p, x: csr_move(p) };
     `${q.x} ${q.y} ${q.z} ${p.y}`
 }
 
@@ -149,8 +149,8 @@ function csr_point_at(y: int) -> CsrPoint {
 // The checker reads members in the order they run, so the spread sees the
 // `5` that the field before it wrote.
 function csr_field_narrows_for_spread() -> int {
-    let at: int? = null;
-    let p = CsrPoint {
+    own at: int? = null;
+    own p = CsrPoint {
         x: {
             at = 5;
             1

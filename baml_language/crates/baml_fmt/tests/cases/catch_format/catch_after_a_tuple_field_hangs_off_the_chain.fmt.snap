@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f() -> int {
-    let v = foo
+    own v = foo
         .bar(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
         .baz(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
         .qux()

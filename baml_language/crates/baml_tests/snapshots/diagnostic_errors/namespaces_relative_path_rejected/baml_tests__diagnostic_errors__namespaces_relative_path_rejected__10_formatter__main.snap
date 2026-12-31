@@ -30,7 +30,7 @@ function type_pattern(value: root.llm.Response | int) -> int {
 }
 
 function destructure(response: root.llm.Response) -> int {
-    let llm.Response { text } = response;
+    own llm.Response { text } = response;
     text.length()
 }
 

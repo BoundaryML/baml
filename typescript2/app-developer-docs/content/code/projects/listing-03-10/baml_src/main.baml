@@ -1,8 +1,8 @@
 // docs:start all
 function count_chunks(tokens: int, window: int) -> int {
-    let remaining = tokens;
+    own remaining = tokens;
 
-    let chunks = 0;
+    own chunks = 0;
     while (remaining > 0) {
         remaining = remaining - window;
         chunks = chunks + 1;

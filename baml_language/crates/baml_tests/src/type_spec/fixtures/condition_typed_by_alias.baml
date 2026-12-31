@@ -8,14 +8,14 @@ function never_ends(x: Always) -> int {
 }
 
 function negated(x: Name) -> bool {
-    let no = !x;
+    own no = !x;
      // ^^ bool
     no
 }
 
 type One = "a"
 function folded(x: One) -> false {
-    let no = !x;
+    own no = !x;
      // ^^ false
     no
 }

@@ -45,7 +45,7 @@ pub enum Measure {
     AllLinesFlat,
     /// Its first line, with the variant laid out broken — measured, and
     /// then printed, in break mode, its groups deciding for themselves: for
-    /// content that ends in brackets of its own, where `let x = if (c) {`
+    /// content that ends in brackets of its own, where `own x = if (c) {`
     /// is what must fit and the branches are the braces' business. Unlike
     /// a group forced to break, it forces nothing on what encloses it.
     Broken,

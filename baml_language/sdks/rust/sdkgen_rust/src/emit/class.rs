@@ -841,9 +841,9 @@ fn constructor(
     );
     docs.push(match optional.first() {
         Some(field) => {
-            format!(" let value = {type_ident} {{ {field}: Some(/* ... */), ..{call} }};")
+            format!(" global value = {type_ident} {{ {field}: Some(/* ... */), ..{call} }};")
         }
-        None => format!(" let value = {call};"),
+        None => format!(" global value = {call};"),
     });
     docs.push(" ```".to_string());
     // Clippy asks a `new()` without arguments for a `Default` impl. The

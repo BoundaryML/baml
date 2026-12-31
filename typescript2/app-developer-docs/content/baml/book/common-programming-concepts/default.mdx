@@ -44,7 +44,7 @@ baml run main
 
 ## Variables and mutability
 
-A variable gives a value a name. Use `let` to create a variable, and `=` to give it its initial value:
+A variable gives a value a name. Use `own` to create a variable, and `=` to give it its initial value:
 
 <BamlProject id="listing-03-01" file="baml_src/main.baml" regions={["all"]} />
 
@@ -52,11 +52,11 @@ A variable gives a value a name. Use `let` to create a variable, and `=` to give
 
 Read the body from top to bottom:
 
-- `let remaining = 8_000;` starts with a budget of 8,000 tokens. Underscores make large numbers easier to read; they don't change the value.
+- `own remaining = 8_000;` starts with a budget of 8,000 tokens. Underscores make large numbers easier to read; they don't change the value.
 - `remaining = remaining - 512;` subtracts 512 and stores the result under the same name.
 - The next assignment subtracts another 3,100. The function returns `4388`.
 
-Changing an existing variable's value is called *reassignment*. BAML's `let` allows reassignment without an extra keyword.
+Changing an existing variable's value is called *reassignment*. `own` allows reassignment without an extra keyword.
 
 ### Inspect a value
 
@@ -82,11 +82,11 @@ A type describes what kind of value a variable can hold. BAML infers `int` for `
 
 This example intentionally fails `baml check`: `remaining` requires an `int`, and `"spent"` is a string. Keep the budget as a number; use a separate value when you need a message.
 
-A `let` declaration also needs an initial value. `let remaining;` doesn't compile.
+An `own` declaration also needs an initial value. `own remaining;` doesn't compile.
 
 ### Reuse a name for a new value
 
-A second `let` creates a new variable. It can reuse a name and have a different type:
+A second `own` creates a new variable. It can reuse a name and have a different type:
 
 <BamlProject id="listing-03-02" file="baml_src/main.baml" regions={["all"]} />
 
@@ -105,7 +105,7 @@ Start with these four types:
 | `string` | Text | `"Order status?"` |
 | `bool` | A true or false value | `true` |
 
-BAML can infer a variable's type, or you can write a *type annotation* after its name: `let remaining: int = 8_000;`. An annotation asks the compiler to check that the value has that type.
+BAML can infer a variable's type, or you can write a *type annotation* after its name: `own remaining: int = 8_000;`. An annotation asks the compiler to check that the value has that type.
 
 ### Integer division drops the fractional part
 
@@ -276,7 +276,7 @@ An array stores several values in order. This example uses `string[]`, an array 
 
 <BamlProject id="listing-03-09" file="baml_src/main.baml" regions={["all"]} />
 
-`for (let message in messages)` runs the body once for each message. `continue` skips the rest of the current iteration, so blank messages don't contribute to `total`.
+`for (own message in messages)` runs the body once for each message. `continue` skips the rest of the current iteration, so blank messages don't contribute to `total`.
 
 The two nonempty messages contribute `3` and `4` under this estimator. Running `main` returns `7`. An empty array returns `0` because the loop body never runs.
 

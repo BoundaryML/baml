@@ -2,29 +2,29 @@
 // the `match` began with.
 
 function mgw_variable(x: int | string) -> string {
-    let v = x;
+    own v = x;
     match (v) {
-        let i: int => "int",
-        let s: string if {
+        own i: int => "int",
+        own s: string if {
             v = 7;
             false
         } =>
             "never",
-        let s: string => "str:" + s,
+        own s: string => "str:" + s,
     }
 }
 
 // After the guard, the variable is no longer what the last arm matched.
 function mgw_variable_after(x: int | string) -> int | string {
-    let v = x;
+    own v = x;
     match (v) {
-        let i: int => i,
-        let s: string if {
+        own i: int => i,
+        own s: string if {
             v = 7;
             false
         } =>
             "never",
-        let s: string => v,
+        own s: string => v,
     }
 }
 
@@ -34,22 +34,22 @@ test "match_keeps_the_value_a_guard_writes_over" {
     assert.equal(mgw_variable_after("a"), 7)
 }
 
-// The same inside a `let type`, whose variable the lambda tests for.
+// The same inside a `type`, whose variable the lambda tests for.
 function mgw_in_type_scope(t: reflect.Type, x: int | string) -> string {
-    let type T = t;
-    let pick = (u: unknown, x: int | string) -> string {
+    type T = t;
+    own pick = (u: unknown, x: int | string) -> string {
         if (u is T) {
             return "T";
         }
-        let v = x;
+        own v = x;
         match (v) {
-            let i: int => "int",
-            let s: string if {
+            own i: int => "int",
+            own s: string if {
                 v = 7;
                 false
             } =>
                 "never",
-            let s: string => "str:" + s,
+            own s: string => "str:" + s,
         }
     };
     pick("q", x)
@@ -73,9 +73,9 @@ function mgw_flip(b: MgwBox) -> bool {
 // matches, and the field is not taken for a string.
 function mgw_field(b: MgwBox) -> string {
     match (b) {
-        MgwBox { v: let i: int } => "int",
-        MgwBox { v: let s: string } if mgw_flip(b) => "never",
-        MgwBox { v: let s: string } => "str:" + s,
+        own MgwBox { v: i: int } => "int",
+        own MgwBox { v: s: string } if mgw_flip(b) => "never",
+        own MgwBox { v: s: string } => "str:" + s,
     } catch_all_panics (e) {
         baml.panics.Unreachable => "no arm",
         _ => "other",

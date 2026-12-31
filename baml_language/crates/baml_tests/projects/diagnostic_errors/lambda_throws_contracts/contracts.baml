@@ -4,12 +4,12 @@ type OpenErrors = unknown
 function Named() -> int throws string | int { throw 1 }
 
 function Lambdas(value: unknown) -> int throws never {
-    let unused = () -> int throws string | int { throw 1 };
-    let imprecise = () -> int throws unknown { 1 };
-    let mixed = () -> int throws OpenErrors | UnusedError { throw value };
-    let violation = () -> int throws string { throw 1 };
-    let covered = () -> int throws string { throw "boom" };
-    let open = () -> int throws string | _ { throw 1 };
+    own unused = () -> int throws string | int { throw 1 };
+    own imprecise = () -> int throws unknown { 1 };
+    own mixed = () -> int throws OpenErrors | UnusedError { throw value };
+    own violation = () -> int throws string { throw 1 };
+    own covered = () -> int throws string { throw "boom" };
+    own open = () -> int throws string | _ { throw 1 };
     1
 }
 

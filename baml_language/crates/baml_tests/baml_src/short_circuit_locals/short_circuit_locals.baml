@@ -4,9 +4,9 @@
 // Opt1 and once at Opt2.
 
 function count_while_short_circuiting(items: int[], a: bool, b: bool) -> int {
-    let x = false;
-    let hits = 0;
-    for (let i in items) {
+    own x = false;
+    own hits = 0;
+    for (own i in items) {
         if (i > 0) {
             x = a && b;
         }
@@ -18,9 +18,9 @@ function count_while_short_circuiting(items: int[], a: bool, b: bool) -> int {
 }
 
 function sum_branch_local(items: int[]) -> int {
-    let total = 0;
-    for (let i in items) {
-        let x = 0;
+    own total = 0;
+    for (own i in items) {
+        own x = 0;
         if (i > 0) {
             x = 1;
         } else {

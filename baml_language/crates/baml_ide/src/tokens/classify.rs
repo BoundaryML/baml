@@ -39,7 +39,7 @@ pub(super) fn token_type_for_kind(kind: DefinitionKind) -> SemanticTokenType {
         K::Field => T::Property,
         K::Variant => T::EnumMember,
         K::Parameter => T::Parameter,
-        K::Let | K::Binding => T::Variable,
+        K::Global | K::Binding => T::Variable,
     }
 }
 
@@ -71,7 +71,7 @@ pub(super) fn classify_resolved(
         ResolvedName::Item(def) => {
             let modifiers = if def.file(db).source_root(db) != file.source_root(db) {
                 ModifierSet::DEFAULT_LIBRARY
-            } else if matches!(def, Definition::Let(_)) {
+            } else if matches!(def, Definition::Global(_)) {
                 ModifierSet::READONLY
             } else {
                 ModifierSet::empty()

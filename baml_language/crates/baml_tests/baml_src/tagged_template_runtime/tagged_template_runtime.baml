@@ -17,7 +17,7 @@
 // closure builds. `A${1}B${2}C` → parts == ["A","B","C"], values == [1,2].
 //baml:tagged_string
 function tt_probe(body: () -> baml.TaggedString) -> string {
-  let t = body()
+  own t = body()
   t.parts[0] + "|" + t.parts[1] + "|" + t.parts[2]
 }
 
@@ -33,15 +33,15 @@ test "tagged_template_parts_built_in_order" {
 // values[0] is that captured value; parts == ["a","b"].
 //baml:tagged_string
 function tt_cap(body: () -> baml.TaggedString) -> string {
-  let t = body()
+  own t = body()
   match (t.values[0]) {
-    let s: string => t.parts[0] + s + t.parts[1],
+    own s: string => t.parts[0] + s + t.parts[1],
     _ => "?"
   }
 }
 
 function tt_captures_enclosing_local_main() -> string {
-  let p = "X-"
+  own p = "X-"
   tt_cap`a${p}b`
 }
 
@@ -56,8 +56,8 @@ test "tagged_template_captures_enclosing_local" {
 // capture boundary that stole the reference, so `f` never recorded the capture
 // and this failed to compile with `[E0003] unresolved name: outer`.
 function tt_outer_local_through_user_lambda_main() -> string {
-  let outer = "OUT"
-  let f = () -> { tt_cap`a${outer}b` }
+  own outer = "OUT"
+  own f = () -> { tt_cap`a${outer}b` }
   f()
 }
 
@@ -69,9 +69,9 @@ test "tagged_template_outer_local_captured_through_user_lambda" {
 // (arity-N body). values[0] is the injected value.
 //baml:tagged_string
 function tt_fmt(body: (name: string) -> baml.TaggedString) -> string {
-  let t = body("World")
+  own t = body("World")
   match (t.values[0]) {
-    let s: string => t.parts[0] + s + t.parts[1],
+    own s: string => t.parts[0] + s + t.parts[1],
     _ => "?"
   }
 }
@@ -105,12 +105,12 @@ test "tagged_template_body_param_captured_by_nested_lambda" {
 // the data-dependent array lengths the dynamic flattener produces.
 //baml:tagged_string
 function tt_render(body: () -> baml.TaggedString) -> string {
-  let t = body()
-  let out = ""
-  let i = 0
+  own t = body()
+  own out = ""
+  own i = 0
   while (i < t.values.length()) {
-    let v = match (t.values[i]) {
-      let s: string => s,
+    own v = match (t.values[i]) {
+      own s: string => s,
       _ => "?"
     }
     out = out + t.parts[i] + v
@@ -121,8 +121,8 @@ function tt_render(body: () -> baml.TaggedString) -> string {
 
 // `${for}` grows parts/values per iteration: 2 items → 3 parts, 2 values.
 function tt_for_loop_flattens_main() -> string {
-  let items = ["a", "b"]
-  tt_render`${for (let x in items)}[${x}]${endfor}`
+  own items = ["a", "b"]
+  tt_render`${for (own x in items)}[${x}]${endfor}`
 }
 
 test "tagged_template_for_loop_flattens" {
@@ -131,8 +131,8 @@ test "tagged_template_for_loop_flattens" {
 
 // Empty collection → loop body never runs → parts == [""], values == [].
 function tt_for_loop_empty_collection_main() -> string {
-  let items: string[] = []
-  tt_render`${for (let x in items)}[${x}]${endfor}`
+  own items: string[] = []
+  tt_render`${for (own x in items)}[${x}]${endfor}`
 }
 
 test "tagged_template_for_loop_empty_collection" {
@@ -141,14 +141,14 @@ test "tagged_template_for_loop_empty_collection" {
 
 // `${if}` includes its body only when the condition holds.
 function tt_if_block_taken_main() -> string {
-  let flag = true
-  let x = "Y"
+  own flag = true
+  own x = "Y"
   tt_render`IN${if (flag)}${x} mid${endif}OUT`
 }
 
 function tt_if_block_skipped_main() -> string {
-  let flag = false
-  let x = "Y"
+  own flag = false
+  own x = "Y"
   tt_render`IN${if (flag)}${x} mid${endif}OUT`
 }
 
@@ -161,9 +161,9 @@ test "tagged_template_if_block_taken_and_skipped" {
 // is NOT used (a block is present); everything flows through the dynamic
 // flattener. 1 leading value + 2 loop values → 4 parts, 3 values.
 function tt_mixed_static_and_for_main() -> string {
-  let a = "A"
-  let xs = ["1", "2"]
-  tt_render`pre ${a} ${for (let x in xs)}${x},${endfor}end`
+  own a = "A"
+  own xs = ["1", "2"]
+  tt_render`pre ${a} ${for (own x in xs)}${x},${endfor}end`
 }
 
 test "tagged_template_mixed_static_and_for" {
@@ -175,7 +175,7 @@ test "tagged_template_mixed_static_and_for" {
 // form. `tt_render` only renders string values (§11 preserves raw types),
 // so stringify the counter explicitly via `string.from`.
 function tt_cstyle_for_flattens_main() -> string {
-  tt_render`${for (let i = 0; i < 3; i += 1)}[${string.from(i)}]${endfor}`
+  tt_render`${for (own i = 0; i < 3; i += 1)}[${string.from(i)}]${endfor}`
 }
 
 test "tagged_template_cstyle_for_flattens" {
@@ -186,9 +186,9 @@ test "tagged_template_cstyle_for_flattens" {
 // that captures BOTH the loop-local (`x`) and an enclosing local (`outer`).
 // Exercises capture handling inside the flatten block's loop.
 function tt_for_body_nested_lambda_capturing_loop_local_main() -> string {
-  let outer = "O"
-  let xs = ["a", "b"]
-  tt_render`${for (let x in xs)}${["1"].map<string, never>((y: string) -> { x + outer + y }).join("")}${endfor}`
+  own outer = "O"
+  own xs = ["a", "b"]
+  tt_render`${for (own x in xs)}${["1"].map<string, never>((y: string) -> { x + outer + y }).join("")}${endfor}`
 }
 
 test "tagged_template_for_body_interp_with_nested_lambda_capturing_loop_local" {
@@ -196,23 +196,23 @@ test "tagged_template_for_body_interp_with_nested_lambda_capturing_loop_local" {
 }
 
 // Companion to the capturing_loop_local case: the nested lambda captures the
-// `${for}` loop-local `x` and binds it through a local `let z` before use.
+// `${for}` loop-local `x` and binds it through a local `own z` before use.
 // Confirms the captured loop-local resolves to a concrete `string` (so the
-// `let`/concat type-check and lower) rather than degrading to `Ty::Unknown`.
-function tt_for_body_nested_lambda_loop_local_in_let_main() -> string {
-  let xs = ["a", "b"]
-  tt_render`${for (let x in xs)}${["1"].map<string, never>((y: string) -> { let z = x + "!"; z + y }).join("")}${endfor}`
+// `own`/concat type-check and lower) rather than degrading to `Ty::Unknown`.
+function tt_for_body_nested_lambda_loop_local_in_own_main() -> string {
+  own xs = ["a", "b"]
+  tt_render`${for (own x in xs)}${["1"].map<string, never>((y: string) -> { own z = x + "!"; z + y }).join("")}${endfor}`
 }
 
-test "tagged_template_for_body_interp_nested_lambda_uses_loop_local_in_let" {
-    assert.equal(tt_for_body_nested_lambda_loop_local_in_let_main(), "a!1b!1")
+test "tagged_template_for_body_interp_nested_lambda_uses_loop_local_in_own" {
+    assert.equal(tt_for_body_nested_lambda_loop_local_in_own_main(), "a!1b!1")
 }
 
 // Nested control flow: a `${for}` inside a taken `${if}` branch.
 function tt_nested_for_in_if_main() -> string {
-  let show = true
-  let xs = ["p", "q"]
-  tt_render`${if (show)}${for (let x in xs)}<${x}>${endfor}${endif}`
+  own show = true
+  own xs = ["p", "q"]
+  tt_render`${if (show)}${for (own x in xs)}<${x}>${endfor}${endif}`
 }
 
 test "tagged_template_nested_for_in_if" {

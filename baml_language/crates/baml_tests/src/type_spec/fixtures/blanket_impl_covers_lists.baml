@@ -7,7 +7,7 @@
 // admits `int[]`, binds `T := int`, and the existential assignment
 // holds.
 function f(xs: int[]) -> baml.ops.Equals {
-    let e: baml.ops.Equals = xs;
+    own e: baml.ops.Equals = xs;
      // ^ baml.ops.Equals
     e
 }
@@ -15,7 +15,7 @@ function f(xs: int[]) -> baml.ops.Equals {
 // Join-observable: `int[] | Equals` collapses to the existential only
 // if the blanket impl proves `int[] <: Equals`.
 function join_absorbs(xs: int[], e: baml.ops.Equals, c: bool) -> baml.ops.Equals {
-    let u = if (c) { xs } else { e };
+    own u = if (c) { xs } else { e };
      // ^ baml.ops.Equals
     u
 }

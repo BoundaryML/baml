@@ -11,23 +11,23 @@ class SkB {
 }
 
 function sk_write_joins(n: SkA?, s: string) -> void {
-    let x: int | string = s;
+    own x: int | string = s;
     n?.a = { x = 1; 5 };
-    let y = x;
+    own y = x;
      // ^ int | string
 }
 
 function sk_compound_write_joins(n: SkA?, s: string) -> void {
-    let x: int | string = s;
+    own x: int | string = s;
     n?.a += { x = 1; 5 };
-    let y = x;
+    own y = x;
      // ^ int | string
 }
 
 function sk_index_write_joins(n: SkA?, s: string) -> void {
-    let x: int | string = s;
+    own x: int | string = s;
     n?.xs[0] = { x = 1; 5 };
-    let y = x;
+    own y = x;
      // ^ int | string
 }
 
@@ -40,8 +40,8 @@ function sk_divergence_is_scoped(n: SkA?, x: int?) -> int {
 }
 
 function sk_plain_write_holds(n: SkA, s: string) -> void {
-    let x: int | string = s;
+    own x: int | string = s;
     n.a = { x = 1; 5 };
-    let y = x;
+    own y = x;
      // ^ int
 }

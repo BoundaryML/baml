@@ -1,30 +1,30 @@
 // ── Chained map: two-step transform ───────────────────────────────
 function test_chained_map() -> int[] {
-    let items: int[] = [1, 2, 3]
-    let step1: int[] = items.map((x) -> { x * 10 })
+    own items: int[] = [1, 2, 3]
+    own step1: int[] = items.map((x) -> { x * 10 })
     step1.map((x) -> { x + 1 })
 }
 
 // ── Map over strings to ints ──────────────────────────────────────
 function test_map_string_to_int() -> int[] {
-    let words: string[] = ["hello", "world"]
+    own words: string[] = ["hello", "world"]
     words.map((w: string) -> int { w.length() })
 }
 
 // ── Lambda returning a lambda (higher-order return) ───────────────
 function test_higher_order_return() -> int {
-    let make_adder = (n: int) -> {
-        let adder = (x: int) -> int { x + n }
+    own make_adder = (n: int) -> {
+        own adder = (x: int) -> int { x + n }
         adder
     }
-    let add5 = make_adder(5)
+    own add5 = make_adder(5)
     add5(37)
 }
 
 // Lambda calling another lambda
 function test_lambda_calling_lambda() -> int {
-    let double = (x: int) -> int { x * 2 }
-    let apply_twice = (f: (int) -> int, x: int) -> int {
+    own double = (x: int) -> int { x * 2 }
+    own apply_twice = (f: (int) -> int, x: int) -> int {
         f(f(x))
     }
     apply_twice(double, 3)
@@ -32,9 +32,9 @@ function test_lambda_calling_lambda() -> int {
 
 // ── Capture across two nesting levels ────────────────────────────
 function test_deep_capture() -> int {
-    let a = 1
-    let f = (b: int) -> {
-        let g = (c: int) -> int {
+    own a = 1
+    own f = (b: int) -> {
+        own g = (c: int) -> int {
             a + b + c  // captures a from grandparent, b from parent
         }
         g(100)
@@ -44,7 +44,7 @@ function test_deep_capture() -> int {
 
 // ── Lambda with match expression in body ─────────────────────────
 function test_lambda_with_match() -> string {
-    let describe = (n: int) -> string {
+    own describe = (n: int) -> string {
         match (n) {
             0 => "zero"
             1 => "one"
@@ -56,7 +56,7 @@ function test_lambda_with_match() -> string {
 
 // ── Lambda with if/else expression body ──────────────────────────
 function test_lambda_with_if() -> string {
-    let classify = (n: int) -> string {
+    own classify = (n: int) -> string {
         if (n < 0) { "negative" }
         else if (n == 0) { "zero" }
         else { "positive" }
@@ -66,14 +66,14 @@ function test_lambda_with_if() -> string {
 
 // ── Map with captured variable in lambda ─────────────────────────
 function test_map_with_capture() -> int[] {
-    let items: int[] = [1, 2, 3]
-    let factor = 10
+    own items: int[] = [1, 2, 3]
+    own factor = 10
     items.map((x) -> { x * factor })
 }
 
 // ── Nested map: map inside a map callback ────────────────────────
 function test_nested_map() -> int[][] {
-    let matrix: int[][] = [[1, 2], [3, 4]]
+    own matrix: int[][] = [[1, 2], [3, 4]]
     // Flatten-map: for each row, map and collect
     matrix.map((row: int[]) -> {
         row.map((x) -> { x * x })
@@ -82,28 +82,28 @@ function test_nested_map() -> int[][] {
 
 // ── Map with multi-statement lambda body ─────────────────────────
 function test_map_multi_statement() -> int[] {
-    let items: int[] = [1, 2, 3]
+    own items: int[] = [1, 2, 3]
     items.map((x) -> {
-        let doubled = x * 2
-        let offset = 100
+        own doubled = x * 2
+        own offset = 100
         doubled + offset
     })
 }
 
 // ── Lambda assigned then passed ──────────────────────────────────
 function test_lambda_variable_then_pass() -> int[] {
-    let items: int[] = [10, 20, 30]
-    let halve = (x: int) -> int { x / 2 }
+    own items: int[] = [10, 20, 30]
+    own halve = (x: int) -> int { x / 2 }
     items.map(halve)
 }
 
 // ── Shadowing: lambda param shadows outer variable ───────────────
 function test_shadowing() -> string {
-    let x = "999"
-    let items: int[] = [1, 2, 3]
-    let mapped: int[] = items.map((x) -> { x + 1 })
-    for (let y in mapped) {
-        let i = 0
+    own x = "999"
+    own items: int[] = [1, 2, 3]
+    own mapped: int[] = items.map((x) -> { x + 1 })
+    for (own y in mapped) {
+        own i = 0
         while (i < y) {
             x += "1"
             i += 1
@@ -114,13 +114,13 @@ function test_shadowing() -> string {
 
 // ── Immediately-invoked lambda expression ────────────────────────
 function test_iife() -> int {
-    let result = ((x: int) -> int { x * x })(7) // 49
+    own result = ((x: int) -> int { x * x })(7) // 49
     result
 }
 
 // ── Lambda with optional return type ─────────────────────────────
 function test_optional_return() -> int? {
-    let maybe = (x: int) -> int? {
+    own maybe = (x: int) -> int? {
         if (x > 0) { x }
         else { null }
     }
@@ -133,7 +133,7 @@ function test_optional_return() -> int? {
 
 // ── map with no annotations at all: param AND return inferred ────
 function test_fully_inferred_map() -> int[] {
-    let items: int[] = [1, 2, 3]
+    own items: int[] = [1, 2, 3]
     items.map((x) -> { x * 2 })
     // x: int inferred from T in Array<int>.map
     // return: int inferred from body x * 2
@@ -142,7 +142,7 @@ function test_fully_inferred_map() -> int[] {
 
 // ── map where return type changes: infer U != T ──────────────────
 function test_map_type_change_inferred() -> string[] {
-    let nums: int[] = [1, 2, 3]
+    own nums: int[] = [1, 2, 3]
     nums.map((n) -> {
         match (n) {
             1 => "one"
@@ -156,7 +156,7 @@ function test_map_type_change_inferred() -> string[] {
 
 // ── Lambda returning literal 0 — does U bind to 0 or int? ───────
 function test_literal_return_inference() -> int[] {
-    let items: int[] = [1, 2, 3]
+    own items: int[] = [1, 2, 3]
     items.map((x) -> { 0 })
     // body returns literal 0, U binds to 0 (literal type)
     // result is 0[], function returns int[] — needs 0 <: int
@@ -164,35 +164,35 @@ function test_literal_return_inference() -> int[] {
 
 // ── Compose: fully inferred lambdas ──────────────────────────────
 function test_compose_inferred() -> int[] {
-    let items: int[] = [1, 2, 3]
-    let step1: int[] = items.map((x) -> { x * 2 })
+    own items: int[] = [1, 2, 3]
+    own step1: int[] = items.map((x) -> { x * 2 })
     step1.map((x) -> { x + 1 })
     // Both lambdas: x inferred as int, return inferred as int
 }
 
 // ── Higher-order: lambda returning inferred lambda ───────────────
 function test_higher_order_inferred() -> int {
-    let make_adder = (n: int) -> {
-        let adder = (x: int) -> { x + n }
+    own make_adder = (n: int) -> {
+        own adder = (x: int) -> { x + n }
         adder
     }
     // make_adder return type inferred from body: (int) -> int
-    let add5 = make_adder(5)
+    own add5 = make_adder(5)
     add5(37)
 }
 
 // ── Lambda calling lambda: no return annotations ─────────────────
 function test_apply_twice_inferred() -> int {
-    let double = (x: int) -> { x * 2 }
-    let apply_twice = (f: (int) -> int, x: int) -> { f(f(x)) }
+    own double = (x: int) -> { x * 2 }
+    own apply_twice = (f: (int) -> int, x: int) -> { f(f(x)) }
     apply_twice(double, 3)
 }
 
 // ── Deep capture with inferred return types ──────────────────────
 function test_deep_capture_inferred() -> int {
-    let a = 1
-    let f = (b: int) -> {
-        let g = (c: int) -> { a + b + c }
+    own a = 1
+    own f = (b: int) -> {
+        own g = (c: int) -> { a + b + c }
         g(100)
     }
     f(10)
@@ -200,7 +200,7 @@ function test_deep_capture_inferred() -> int {
 
 // ── Multiple lambda args: all inferred ───────────────────────────
 function test_two_transforms_inferred() -> int {
-    let apply_both = (f: (int) -> int, g: (int) -> int, x: int) -> { g(f(x)) }
+    own apply_both = (f: (int) -> int, g: (int) -> int, x: int) -> { g(f(x)) }
     apply_both(
         (x: int) -> { x * 2 },
         (x: int) -> { x + 10 },
@@ -210,8 +210,8 @@ function test_two_transforms_inferred() -> int {
 
 // ── Lambda in match arms: return type unified across arms ────────
 function test_lambda_in_match_inferred() -> int {
-    let op = "double"
-    let f = match (op) {
+    own op = "double"
+    own f = match (op) {
         "double" => (x: int) -> { x * 2 }
         "negate" => (x: int) -> { 0 - x }
         _ => (x: int) -> { x }
@@ -221,25 +221,25 @@ function test_lambda_in_match_inferred() -> int {
 
 // ── Capture + map: inferred capture type flows into lambda ───────
 function test_capture_in_map_inferred() -> int[] {
-    let items: int[] = [1, 2, 3]
-    let factor = 10
+    own items: int[] = [1, 2, 3]
+    own factor = 10
     items.map((x) -> { x * factor })
     // x inferred as int, factor captured as int, return int
 }
 
 // ── Void lambda: no return value ─────────────────────────────────
 function test_void_lambda_inferred() -> int {
-    let count = 0
-    let inc = () -> { count += 1 }
+    own count = 0
+    own inc = () -> { count += 1 }
     inc()
     inc()
     count
 }
 
 function test_void_lambda_inferred_captures() -> int {
-    let inc = () -> {
-        let count = 0
-        let inc = () -> { count += 1; count };
+    own inc = () -> {
+        own count = 0
+        own inc = () -> { count += 1; count };
         inc
     }();
     inc()
@@ -250,14 +250,14 @@ function test_void_lambda_inferred_captures() -> int {
 
 // ── Lambda capturing another lambda ──────────────────────────────
 function test_capture_lambda_inferred() -> int {
-    let multiply = (a: int, b: int) -> { a * b }
-    let double = (x: int) -> { multiply(x, 2) }
+    own multiply = (a: int, b: int) -> { a * b }
+    own double = (x: int) -> { multiply(x, 2) }
     double(21)
 }
 
 // ── Map over optional array: param type int? inferred ────────────
 function test_map_optional_inferred() -> int[] {
-    let items: int?[] = [1, null, 3]
+    own items: int?[] = [1, null, 3]
     items.map((x) -> {
         match (x) {
             null => 0
@@ -270,8 +270,8 @@ function test_map_optional_inferred() -> int[] {
 
 // ── Shadowing with inferred types ────────────────────────────────
 function test_shadowing_inferred() -> int[] {
-    let x = "not a number"
-    let items: int[] = [1, 2, 3]
+    own x = "not a number"
+    own items: int[] = [1, 2, 3]
     items.map((x) -> { x + 1 })
     // lambda x: int (from map context), shadows outer x: string
 }

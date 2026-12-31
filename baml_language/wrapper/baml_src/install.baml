@@ -3,7 +3,7 @@ class Artifact {
     sha256: string,
 
     function download(self) -> uint8array {
-        let response = baml.http.fetch(
+        own response = baml.http.fetch(
             self.url,
             timeout = baml.time.Duration.from_seconds(DOWNLOAD_TIMEOUT_SECONDS),
         );
@@ -14,7 +14,7 @@ class Artifact {
             response.ok(),
             `failed to download ${self.url}: HTTP ${response.status_code}`,
         );
-        let data = response.bytes();
+        own data = response.bytes();
         ensure(
             hash(data) == self.sha256.to_lower_case(),
             `sha256 mismatch for ${self.url}`,
@@ -25,24 +25,24 @@ class Artifact {
     function install(self, value: string, force: bool) -> null {
         version(value);
         baml.fs.mkdir(toolchains(), baml.fs.MkdirOptions { recursive: true });
-        let lock = `${toolchains()}/.${value}.lock`;
-        let held_lock = acquire_lock(lock);
+        own lock = `${toolchains()}/.${value}.lock`;
+        own held_lock = acquire_lock(lock);
         defer {
             held_lock.close();
         }
-        let destination = `${toolchains()}/${value}`;
+        own destination = `${toolchains()}/${value}`;
         if (installation_present(value) && !force) {
             verify_managed(value);
             return null;
         }
-        let data = self.download();
-        let format: "zip" | "tar.gz" = if (self.url.ends_with(".zip")) {
+        own data = self.download();
+        own format: "zip" | "tar.gz" = if (self.url.ends_with(".zip")) {
             "zip"
         } else {
             "tar.gz"
         };
-        let entries = baml.archive.entries(data, format);
-        for (let required in [`bin/${cli_name()}`, "assets/baml-vscode.vsix"]) {
+        own entries = baml.archive.entries(data, format);
+        for (own required in [`bin/${cli_name()}`, "assets/baml-vscode.vsix"]) {
             ensure(
                 entries.includes(required),
                 `archive missing expected binary or asset ${required}`,
@@ -56,7 +56,7 @@ class Artifact {
             }),
             "toolchain archive contains a wrapper",
         );
-        let staging = `${toolchains()}/.${value}.${baml.sys.pid()}.staging`;
+        own staging = `${toolchains()}/.${value}.${baml.sys.pid()}.staging`;
         baml.fs.mkdir(staging, baml.fs.MkdirOptions { recursive: false });
         defer {
             baml.fs.remove_dir_all(staging);
@@ -78,8 +78,8 @@ class Artifact {
                 "archive_url": self.url,
             }),
         );
-        let backup = `${toolchains()}/.${value}.backup`;
-        let replacing = installation_present(value);
+        own backup = `${toolchains()}/.${value}.backup`;
+        own replacing = installation_present(value);
         if (replacing) {
             if (installation_present(`.${value}.backup`)) {
                 remove_installation_entry(backup);
@@ -128,12 +128,12 @@ function secure_url(url: string) -> bool {
 }
 
 function hash(data: uint8array) -> string {
-    let hasher = baml.crypto.Sha256.new();
+    own hasher = baml.crypto.Sha256.new();
     hasher.update(data);
     hasher.finish().to_hex()
 }
 
-const SUPPORTED_TARGETS: string[] = [
+global SUPPORTED_TARGETS: string[] = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu",
@@ -153,8 +153,8 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
         artifacts.length() == SUPPORTED_TARGETS.length(),
         "manifest has an unsupported target set",
     );
-    for (let target in SUPPORTED_TARGETS) {
-        let artifact =
+    for (own target in SUPPORTED_TARGETS) {
+        own artifact =
             artifacts.get(target) ?? fail(`manifest has no artifact for target ${target}`);
         {
             ensure(secure_url(artifact.url), "artifact URL must use HTTPS");
@@ -170,7 +170,7 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
 }
 
 function fetch_text(url: string, timeout_seconds: int = DOWNLOAD_TIMEOUT_SECONDS) -> string {
-    let response = baml.http.fetch(
+    own response = baml.http.fetch(
         url,
         timeout = baml.time.Duration.from_seconds(timeout_seconds),
     );
@@ -188,16 +188,16 @@ function fetch_text(url: string, timeout_seconds: int = DOWNLOAD_TIMEOUT_SECONDS
 // A failed drain must preserve that status-based decision, including an accepted
 // telemetry event which must not be retried just because its body was unreadable.
 function discard_response_body(response: baml.http.Response) -> null {
-    let _ = response.bytes() catch (error) {
+    own _ = response.bytes() catch (error) {
         baml.errors.Io | baml.errors.Timeout => null,
     };
     null
 }
 
 function acquire_lock(path: string) -> baml.fs.Lock {
-    let start = baml.time.Instant.now();
+    own start = baml.time.Instant.now();
     while (start.elapsed().to_milliseconds() < INSTALL_LOCK_TIMEOUT.to_milliseconds()) {
-        if let lock: baml.fs.Lock = try_lock(path) {
+        if own lock: baml.fs.Lock = try_lock(path) {
             return lock;
         }
         baml.sys.sleep(INSTALL_LOCK_RETRY_INTERVAL);
@@ -214,11 +214,11 @@ interface ReleaseMetadata {
 }
 
 function parse_release<Output extends ReleaseMetadata>(text: string) -> Output {
-    let release = baml.json.decode<Output>(text);
+    own release = baml.json.decode<Output>(text);
     validate_artifacts(release.schema, release.artifacts);
     ManagedVersion.new(release.version);
     release
 }
 
-const INSTALL_LOCK_TIMEOUT = baml.time.Duration.from_minutes(1);
-const INSTALL_LOCK_RETRY_INTERVAL = baml.time.Duration.from_milliseconds(100);
+global INSTALL_LOCK_TIMEOUT = baml.time.Duration.from_minutes(1);
+global INSTALL_LOCK_RETRY_INTERVAL = baml.time.Duration.from_milliseconds(100);

@@ -28,7 +28,7 @@ impl<'db> InferenceContext<'db> {
         // resolution, so the segments after the root are member accesses.
         // The semantic index cannot register a tagged template's parameters
         // (the tag is a cross-file item); they shadow items as locals do.
-        let names_item = function.is_some() && self.qualified_path_root_is_top_level_let(segments);
+        let names_item = function.is_some() && self.qualified_path_root_is_global(segments);
         let scoped = if self.path_resolves_locally(expr) && !names_item {
             Some(self.infer_path(expr))
         } else {
@@ -47,7 +47,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(ty) = self.enum_variant_value(head, segments, expr) {
             return ty;
         }
-        // A type-qualified static as a VALUE (`let f = float.nan;`,
+        // A type-qualified static as a VALUE (`own f = float.nan;`,
         // `Array.filled`): the same tier the call spellings use, with
         // the own suffix fresh (only a call site can spell turbofish).
         if segments.len() >= 2 {
@@ -128,7 +128,7 @@ impl<'db> InferenceContext<'db> {
         ty
     }
 
-    /// A free function as a first-class value (`let c: (x: int) -> int throws
+    /// A free function as a first-class value (`own c: (x: int) -> int throws
     /// never = inc;`), instantiated with a fresh variable per generic
     /// parameter. A contextual function type may solve those variables;
     /// without one, a generic function must be explicitly specialized before
@@ -669,7 +669,7 @@ impl<'db> InferenceContext<'db> {
         };
         let own = own.with_consumed(consumed);
         // When a single-segment compiler alias (`set`) is shadowed by a
-        // top-level value binding (`const set: int[] = [1]`), static
+        // top-level value binding (`global set: int[] = [1]`), static
         // constructors (`set.from(...)`, `set.new()`) still resolve to the
         // alias class, while instance methods (`set.length()`) fall through
         // to the global receiver instead of being hijacked as UFCS calls.
@@ -977,7 +977,7 @@ impl<'db> InferenceContext<'db> {
                 Some(DeclRef::Source(function))
             }
             ResolvedValue::External(function) => Some(DeclRef::External(function)),
-            ResolvedValue::Source(_) | ResolvedValue::ExternalLet(_) => None,
+            ResolvedValue::Source(_) | ResolvedValue::ExternalGlobal(_) => None,
         }
     }
 
@@ -1112,7 +1112,7 @@ impl<'db> InferenceContext<'db> {
         Some((accept(self, &expand(self, args))?, consumed))
     }
 
-    /// The top-level `let` a path's leading segments name, read from `head`,
+    /// The top-level `global` a path's leading segments name, read from `head`,
     /// with how many segments name it: a plain path's first segment, an item
     /// of the current namespace (`x`), or the SHORTEST `<namespace*>.<item>`
     /// after a package head (`root.ns.x`, `dep.ns.x`).
@@ -1129,12 +1129,12 @@ impl<'db> InferenceContext<'db> {
         };
         lengths.into_iter().find_map(|len| {
             match self.lower.resolve_value(head, &segments[..len])? {
-                ResolvedValue::Source(Definition::Let(binding)) => {
+                ResolvedValue::Source(Definition::Global(binding)) => {
                     Some((DeclRef::Source(binding), len))
                 }
                 // A package served from its interface: the exported row
                 // stands in for the declaration, as for its functions.
-                ResolvedValue::ExternalLet(binding) => Some((DeclRef::External(binding), len)),
+                ResolvedValue::ExternalGlobal(binding) => Some((DeclRef::External(binding), len)),
                 ResolvedValue::Source(_) | ResolvedValue::External(_) => None,
             }
         })
@@ -1174,7 +1174,7 @@ impl<'db> InferenceContext<'db> {
                 crate::globals::global_value_type(self.db, binding).map(|ty| Ty::from_plain(&ty))
             }
             DeclRef::External(binding) => Some(Ty::from_plain(
-                &crate::extern_loc::extern_let_row(self.db, binding).ty,
+                &crate::extern_loc::extern_global_row(self.db, binding).ty,
             )),
         }
     }
@@ -1193,20 +1193,17 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// Whether a path goes on from a name that is also a top-level `let` of
+    /// Whether a path goes on from a name that is also a top-level `global` of
     /// this namespace. The item reading of such a path wins even when a
     /// local claims the name.
-    pub(super) fn qualified_path_root_is_top_level_let(
-        &self,
-        segments: &[baml_type::Name],
-    ) -> bool {
+    pub(super) fn qualified_path_root_is_global(&self, segments: &[baml_type::Name]) -> bool {
         let [root, _, ..] = segments else {
             return false;
         };
         matches!(
             self.lower
                 .resolve_value(PathHead::Plain, std::slice::from_ref(root)),
-            Some(ResolvedValue::Source(Definition::Let(_)))
+            Some(ResolvedValue::Source(Definition::Global(_)))
         )
     }
 
@@ -1226,8 +1223,8 @@ impl<'db> InferenceContext<'db> {
 
     /// The head an ITEM reading of a value path is read from: HIR's
     /// recorded reading when no binding claims the path. A binding-headed
-    /// path is read as an item in exactly one case — a top-level `let`
-    /// spelled like a package path (`qualified_path_root_is_top_level_let`)
+    /// path is read as an item in exactly one case — a top-level `global`
+    /// spelled like a package path (`qualified_path_root_is_global`)
     /// — and then the head is the one its name has.
     pub(super) fn item_head(&self, expr: ExprId, segments: &[baml_type::Name]) -> PathHead {
         match self.path_resolution(expr) {

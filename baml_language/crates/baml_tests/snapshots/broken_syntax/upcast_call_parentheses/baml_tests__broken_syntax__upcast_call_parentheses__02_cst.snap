@@ -763,8 +763,8 @@ SourceFile@467..3672
           token: Word "string" @2415..2421
     body: Block@2422..2526
       l: LBrace "{" @2422..2423
-      stmts: LetStmt@2428..2464
-        introducer: Let "let" @2428..2431
+      stmts: BindingStmt@2428..2464
+        introducer: Own "own" @2428..2431
         pattern: BindingPattern@2432..2443
           name: Name@2432..2436
             token: Word "view" @2432..2436
@@ -1200,8 +1200,8 @@ SourceFile@467..3672
           token: Word "string" @3563..3569
     body: Block@3570..3672
       l: LBrace "{" @3570..3571
-      stmts: LetStmt@3576..3616
-        introducer: Let "let" @3576..3579
+      stmts: BindingStmt@3576..3616
+        introducer: Own "own" @3576..3579
         pattern: BindingPattern@3580..3594
           name: Name@3580..3586
             token: Word "viewed" @3580..3586
@@ -1227,8 +1227,8 @@ SourceFile@467..3672
             l: LParen "(" @3613..3614
             r: RParen ")" @3614..3615
         semi: Semicolon ";" @3615..3616
-      stmts: LetStmt@3621..3651
-        introducer: Let "let" @3621..3624
+      stmts: BindingStmt@3621..3651
+        introducer: Own "own" @3621..3624
         pattern: BindingPattern@3625..3636
           name: Name@3625..3631
             token: Word "called" @3625..3631

@@ -17,25 +17,25 @@ class G {
 }
 
 function field_argument_mismatch() -> void {
-    let h = Holder { f: null };
-    let g = G {};
+    own h = Holder { f: null };
+    own g = G {};
     h.f = g.wrong_argument;
 }
 
 function map_result_mismatch() -> void {
-    let m: map<string, F> = {};
-    let g = G {};
+    own m: map<string, F> = {};
+    own g = G {};
     m["a"] = g.wrong_result;
 }
 
 function field_throws_mismatch() -> void {
-    let h = Holder { f: null };
-    let g = G {};
+    own h = Holder { f: null };
+    own g = G {};
     h.f = g.throwing;
 }
 
 function map_throws_mismatch() -> void {
-    let m: map<string, F> = {};
-    let g = G {};
+    own m: map<string, F> = {};
+    own g = G {};
     m["a"] = g.throwing;
 }

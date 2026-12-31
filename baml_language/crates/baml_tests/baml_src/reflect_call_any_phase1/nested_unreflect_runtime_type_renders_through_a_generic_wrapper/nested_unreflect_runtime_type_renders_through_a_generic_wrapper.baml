@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -32,16 +32,16 @@ function Extract_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function main() -> string {
-    let runtime_class = reflect.Class.new(
+    own runtime_class = reflect.Class.new(
         "RuntimeTranscript",
         { "speaker": string.type(), "words": reflect.Type.of<string[]>() },
     );
-    let type Transcript = runtime_class;
+    type Transcript = runtime_class;
     Extract_render_prompt<Wrapper<Transcript>>("sample").text()
 }
 
 test "nested_unreflect_runtime_type_renders_through_a_generic_wrapper" {
-    let prompt = main();
+    own prompt = main();
     assert.contains(prompt, "value:");
     assert.contains(prompt, "speaker");
     assert.contains(prompt, "words")

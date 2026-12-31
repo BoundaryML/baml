@@ -41,8 +41,8 @@ pub(super) type Flow = FxHashMap<BindingId, Ty>;
 pub(super) struct LoopFrame {
     pub breaks: Vec<Flow>,
     /// The flow at each `continue`: an edge into a C-style loop's update
-    /// slot, and an exit edge of a `for let`, whose header may end the
-    /// loop. A `while` and a `while let` re-test their header in the
+    /// slot, and an exit edge of a `for own`, whose header may end the
+    /// loop. A `while` and a `while own` re-test their header in the
     /// havoced flow, which covers these edges, so theirs go unread.
     pub continues: Vec<Flow>,
     /// The header slot being typed, if any: a `break`/`continue` written

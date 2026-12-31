@@ -71,10 +71,10 @@ class LmsHolder {
     counts: LmsDict,
 }
 
-const LMS_BASE: int[] = [1, 2];
-const LMS_EXTENDED: int[] = [0, ...LMS_BASE, 3];
-const LMS_DEFAULTS: map<string, int> = { "retries": 3, "timeout": 30 };
-const LMS_TUNED: map<string, int> = { ...LMS_DEFAULTS, "timeout": 5 };
+global LMS_BASE: int[] = [1, 2];
+global LMS_EXTENDED: int[] = [0, ...LMS_BASE, 3];
+global LMS_DEFAULTS: map<string, int> = { "retries": 3, "timeout": 30 };
+global LMS_TUNED: map<string, int> = { ...LMS_DEFAULTS, "timeout": 5 };
 
 /// Records `label` and returns `xs`: an operand with a visible side effect.
 function lms_list(log: LmsLog, label: string, xs: int[]) -> int[] {
@@ -128,41 +128,41 @@ function lms_with_default(xs: int[] = [...LMS_BASE, 9]) -> int[] {
 // ─── Lists: element order ────────────────────────────────────────────────────
 
 function lms_list_first() -> bool {
-    let xs = [1, 2];
+    own xs = [1, 2];
     [...xs, 3] == [1, 2, 3]
 }
 
 function lms_list_middle() -> bool {
-    let xs = [1, 2];
+    own xs = [1, 2];
     [0, ...xs, 3] == [0, 1, 2, 3]
 }
 
 function lms_list_last() -> bool {
-    let xs = [1, 2];
+    own xs = [1, 2];
     [0, ...xs] == [0, 1, 2]
 }
 
 function lms_list_only() -> bool {
-    let xs = [1, 2];
+    own xs = [1, 2];
     [...xs] == [1, 2] && [...xs] == [1, 2]
 }
 
 function lms_list_several() -> bool {
-    let xs = [1, 2];
-    let ys = [9];
+    own xs = [1, 2];
+    own ys = [9];
     [...xs, ...ys, 5, ...xs, ...ys] == [1, 2, 9, 5, 1, 2, 9]
 }
 
 function lms_list_nested() -> bool {
-    let xs = [1, 2];
-    let ys = [[7], [8]];
+    own xs = [1, 2];
+    own ys = [[7], [8]];
     [...[...xs, 3], ...[...ys, [...xs]][2], ...[]] == [1, 2, 3, 1, 2]
         && [[...xs], ...ys] == [[1, 2], [7], [8]]
 }
 
 function lms_list_operand_expressions() -> bool {
-    let box = LmsBox { items: [4, 5, 6] };
-    let flag = true;
+    own box = LmsBox { items: [4, 5, 6] };
+    own flag = true;
     [
         ...box.items.slice(0, 2),
         ...(if (flag) { [7] } else { box.items }),
@@ -201,14 +201,14 @@ test "list_spread_operand_is_any_expression" {
 // ─── Lists: the result is a fresh list ───────────────────────────────────────
 
 function lms_list_operand_unchanged() -> bool {
-    let xs = [1, 2];
-    let out = [0, ...xs, 3];
+    own xs = [1, 2];
+    own out = [0, ...xs, 3];
     xs == [1, 2] && xs.length() == 2 && out.length() == 4
 }
 
 function lms_list_result_does_not_alias_operand() -> bool {
-    let xs = [1, 2];
-    let copy = [...xs];
+    own xs = [1, 2];
+    own copy = [...xs];
     copy.push(3);
     copy[0] = 100;
     xs.push(4);
@@ -216,10 +216,10 @@ function lms_list_result_does_not_alias_operand() -> bool {
 }
 
 function lms_list_empty_operands() -> bool {
-    let none: int[] = [];
-    let only_empty: int[] = [...none];
-    let between = [1, ...none, 2, ...none];
-    let literal_empty: int[] = [...[]];
+    own none: int[] = [];
+    own only_empty: int[] = [...none];
+    own between = [1, ...none, 2, ...none];
+    own literal_empty: int[] = [...[]];
     only_empty.length() == 0
         && between == [1, 2]
         && literal_empty.length() == 0
@@ -227,9 +227,9 @@ function lms_list_empty_operands() -> bool {
 }
 
 function lms_list_shallow_copy() -> bool {
-    let inner = [1];
-    let outer = [inner];
-    let copy = [...outer];
+    own inner = [1];
+    own outer = [inner];
+    own copy = [...outer];
     // The inner list is shared: the copy holds the same element references.
     copy[0].push(2);
     // The outer list is not: replacing a slot of the copy leaves the operand.
@@ -238,8 +238,8 @@ function lms_list_shallow_copy() -> bool {
 }
 
 function lms_list_self_spread() -> bool {
-    let xs = [1, 2];
-    let doubled = [...xs, ...xs];
+    own xs = [1, 2];
+    own doubled = [...xs, ...xs];
     xs = [...xs, 3];
     doubled == [1, 2, 1, 2] && xs == [1, 2, 3]
 }
@@ -267,14 +267,14 @@ test "list_spread_of_itself" {
 // ─── Lists: evaluation order ─────────────────────────────────────────────────
 
 function lms_list_evaluates_each_operand_once() -> bool {
-    let log = LmsLog { events: [] };
-    let out = [...lms_list(log, "a", [1]), ...lms_list(log, "b", [2, 3])];
+    own log = LmsLog { events: [] };
+    own out = [...lms_list(log, "a", [1]), ...lms_list(log, "b", [2, 3])];
     log.events == ["a", "b"] && out == [1, 2, 3]
 }
 
 function lms_list_evaluates_left_to_right() -> bool {
-    let log = LmsLog { events: [] };
-    let out = [
+    own log = LmsLog { events: [] };
+    own out = [
         lms_item(log, "1", 1),
         ...lms_list(log, "2", [2]),
         lms_item(log, "3", 3),
@@ -290,10 +290,10 @@ function lms_grow(xs: int[]) -> int {
 }
 
 function lms_list_copies_at_the_spread_position() -> bool {
-    let xs = [1, 2];
+    own xs = [1, 2];
     // `xs` is copied where the spread stands, before `lms_grow` runs: the
     // element it appends afterwards is not in the result.
-    let out = [...xs, lms_grow(xs), ...xs];
+    own out = [...xs, lms_grow(xs), ...xs];
     out == [1, 2, 0, 1, 2, 99] && xs == [1, 2, 99]
 }
 
@@ -319,8 +319,8 @@ function lms_dogs() -> LmsDog[] {
 }
 
 function lms_spread_into_interface_list() -> bool {
-    let dogs = lms_dogs();
-    let animals: LmsAnimal[] = [...dogs];
+    own dogs = lms_dogs();
+    own animals: LmsAnimal[] = [...dogs];
     animals.push(LmsCat { tag: "c" });
     animals.length() == 3
         && animals[2].name() == "cat:c"
@@ -330,8 +330,8 @@ function lms_spread_into_interface_list() -> bool {
 }
 
 function lms_spread_into_union_list() -> bool {
-    let dogs = lms_dogs();
-    let pets: (LmsDog | LmsCat)[] = [LmsCat { tag: "x" }, ...dogs];
+    own dogs = lms_dogs();
+    own pets: (LmsDog | LmsCat)[] = [LmsCat { tag: "x" }, ...dogs];
     pets.push(LmsCat { tag: "y" });
     pets[1] = LmsCat { tag: "z" };
     pets.length() == 4 && dogs.length() == 2 && dogs[0].tag == "a"
@@ -343,26 +343,26 @@ function lms_take_animals(animals: LmsAnimal[]) -> int {
 }
 
 function lms_spread_into_argument() -> bool {
-    let dogs = lms_dogs();
+    own dogs = lms_dogs();
     // The callee appends a cat to the list it was given: the fresh one.
     lms_take_animals([...dogs]) == 3 && dogs.length() == 2
 }
 
 function lms_spread_into_optional_element_list() -> bool {
-    let xs = [1, 2];
-    let maybe: int?[] = [...xs, null];
+    own xs = [1, 2];
+    own maybe: int?[] = [...xs, null];
     maybe.push(null);
     maybe.length() == 4 && xs == [1, 2]
 }
 
 function lms_spread_into_json() -> bool {
-    let xs = [1, 2];
-    let names = ["a"];
+    own xs = [1, 2];
+    own names = ["a"];
     // `baml.json.json` has one list arm, `json[]`: the elements are checked
     // against `json`, which an `int` and a `string` both are.
-    let j: baml.json.json = [...xs, ...names, null];
+    own j: baml.json.json = [...xs, ...names, null];
     match (j) {
-        let items: baml.json.json[] => items.length() == 4,
+        own items: baml.json.json[] => items.length() == 4,
         _ => false,
     }
 }
@@ -390,25 +390,25 @@ test "list_spread_into_json_union" {
 // ─── Lists: aliases, generics, narrowing ─────────────────────────────────────
 
 function lms_alias_operand() -> bool {
-    let xs: LmsInts = [1, 2];
-    let out: LmsInts = [...xs, 3];
+    own xs: LmsInts = [1, 2];
+    own out: LmsInts = [...xs, 3];
     out == [1, 2, 3]
 }
 
 function lms_recursive_alias_operand() -> bool {
-    let leaf: LmsNest = [];
-    let tree: LmsNest = [leaf, leaf];
-    let wider: LmsNest = [...tree, []];
+    own leaf: LmsNest = [];
+    own tree: LmsNest = [leaf, leaf];
+    own wider: LmsNest = [...tree, []];
     wider.length() == 3 && tree.length() == 2
 }
 
 function lms_alias_typed_field_operand() -> bool {
-    let holder = LmsHolder {
+    own holder = LmsHolder {
         values: [1, "two"],
         counts: { "a": 1 },
     };
-    let values: baml.json.json[] = [...holder.values, null];
-    let counts = { ...holder.counts, "b": 2 };
+    own values: baml.json.json[] = [...holder.values, null];
+    own counts = { ...holder.counts, "b": 2 };
     values.length() == 3
         && counts.keys().collect() == ["a", "b"]
         && holder.values.length() == 2
@@ -416,7 +416,7 @@ function lms_alias_typed_field_operand() -> bool {
 }
 
 function lms_generic_spread() -> bool {
-    let names = lms_copy<string>(["a", "b"]);
+    own names = lms_copy<string>(["a", "b"]);
     names.push("c");
     lms_concat<int>(0, [1], [2, 3]) == [0, 1, 2, 3] && names.length() == 3
 }
@@ -433,8 +433,8 @@ function lms_narrowed_operand() -> bool {
 }
 
 function lms_captured_operand() -> bool {
-    let xs = [1, 2];
-    let extend = (x: int) -> int[] { [...xs, x] };
+    own xs = [1, 2];
+    own extend = (x: int) -> int[] { [...xs, x] };
     extend(3) == [1, 2, 3] && xs == [1, 2]
 }
 
@@ -472,13 +472,13 @@ test "list_spread_in_global_and_default" {
 // ─── Lists: throwing and diverging operands ──────────────────────────────────
 
 function lms_list_throwing_operand() -> bool {
-    let log = LmsLog { events: [] };
-    let out: int[] = [
+    own log = LmsLog { events: [] };
+    own out: int[] = [
         lms_item(log, "before", 1),
         ...lms_explode_list(log),
         lms_item(log, "after", 2),
     ] catch (e) {
-        let boom: LmsBoom => {
+        own boom: LmsBoom => {
             log.events.push("caught:" + boom.message);
             []
         },
@@ -488,20 +488,20 @@ function lms_list_throwing_operand() -> bool {
 }
 
 function lms_list_throws_propagate() -> int[] throws LmsBoom {
-    let log = LmsLog { events: [] };
+    own log = LmsLog { events: [] };
     [0, ...lms_explode_list(log)]
 }
 
 function lms_list_throws_reach_the_caller() -> bool {
-    let message = lms_list_throws_propagate().length().to_string() catch (e) {
-        let boom: LmsBoom => boom.message,
+    own message = lms_list_throws_propagate().length().to_string() catch (e) {
+        own boom: LmsBoom => boom.message,
     };
     message == "list"
 }
 
 function lms_list_diverging_operand() -> bool {
-    let out: int[] = [1, ...lms_diverge(), 2] catch (e) {
-        let boom: LmsBoom => [boom.message.length()],
+    own out: int[] = [1, ...lms_diverge(), 2] catch (e) {
+        own boom: LmsBoom => [boom.message.length()],
     };
     out == [5]
 }
@@ -523,48 +523,48 @@ test "list_spread_of_a_diverging_operand" {
 // already present replaces the value and keeps the key's first position.
 
 function lms_map_first() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { ...common, "extra": 3 };
+    own common = { "type": 1, "id": 2 };
+    own out = { ...common, "extra": 3 };
     out.keys().collect() == ["type", "id", "extra"] && out.values().collect() == [1, 2, 3]
 }
 
 function lms_map_middle() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { "a": 0, ...common, "z": 9 };
+    own common = { "type": 1, "id": 2 };
+    own out = { "a": 0, ...common, "z": 9 };
     out.keys().collect() == ["a", "type", "id", "z"] && out.values().collect() == [0, 1, 2, 9]
 }
 
 function lms_map_last() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { "a": 0, ...common };
+    own common = { "type": 1, "id": 2 };
+    own out = { "a": 0, ...common };
     out.keys().collect() == ["a", "type", "id"]
 }
 
 function lms_map_only() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { ...common };
+    own common = { "type": 1, "id": 2 };
+    own out = { ...common };
     out.keys().collect() == ["type", "id"] && out == common
 }
 
 function lms_map_later_entry_overrides_spread() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { ...common, "type": 3 };
+    own common = { "type": 1, "id": 2 };
+    own out = { ...common, "type": 3 };
     // The overridden key keeps the position the spread gave it.
     out.keys().collect() == ["type", "id"] && out["type"] == 3 && out["id"] == 2
 }
 
 function lms_map_later_spread_overrides_entry() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { "id": 0, "z": 9, ...common };
+    own common = { "type": 1, "id": 2 };
+    own out = { "id": 0, "z": 9, ...common };
     // `id` was set first, so it stays first; `type` is new and goes last.
     out.keys().collect() == ["id", "z", "type"] && out["id"] == 2 && out["type"] == 1
 }
 
 function lms_map_later_spread_overrides_spread() -> bool {
-    let a = { "x": 1, "y": 2 };
-    let b = { "y": 20, "z": 30 };
-    let ab = { ...a, ...b };
-    let ba = { ...b, ...a };
+    own a = { "x": 1, "y": 2 };
+    own b = { "y": 20, "z": 30 };
+    own ab = { ...a, ...b };
+    own ba = { ...b, ...a };
     ab.keys().collect() == ["x", "y", "z"]
         && ab.values().collect() == [1, 20, 30]
         && ba.keys().collect() == ["y", "z", "x"]
@@ -572,24 +572,24 @@ function lms_map_later_spread_overrides_spread() -> bool {
 }
 
 function lms_map_nested() -> bool {
-    let a = { "x": 1 };
-    let out: map<string, int> = { ...{ ...a, "y": 2 }, ...{} };
-    let outer = { "inner": { ...a }, ...{ "copy": { ...a, "z": 3 } } };
+    own a = { "x": 1 };
+    own out: map<string, int> = { ...{ ...a, "y": 2 }, ...{} };
+    own outer = { "inner": { ...a }, ...{ "copy": { ...a, "z": 3 } } };
     out.keys().collect() == ["x", "y"] && outer["inner"] == a && outer["copy"].length() == 2
 }
 
 function lms_map_with_keyword() -> bool {
-    let a = { "x": 1 };
-    let out = map { ...a, "y": 2 };
+    own a = { "x": 1 };
+    own out = map { ...a, "y": 2 };
     out.keys().collect() == ["x", "y"]
 }
 
 function lms_map_many_entries() -> bool {
-    let big: map<string, int> = {};
-    for (let i = 0; i < 50; i += 1) {
+    own big: map<string, int> = {};
+    for (own i = 0; i < 50; i += 1) {
         big["k" + i.to_string()] = i;
     }
-    let copy = { "k7": -1, ...big, "k49": -49 };
+    own copy = { "k7": -1, ...big, "k49": -49 };
     copy.length() == 50
         && copy.keys().collect()[0] == "k7"
         && copy["k7"] == 7
@@ -641,14 +641,14 @@ test "map_spread_copies_every_entry" {
 // ─── Maps: the result is a fresh map ─────────────────────────────────────────
 
 function lms_map_operand_unchanged() -> bool {
-    let common = { "type": 1, "id": 2 };
-    let out = { ...common, "type": 3, "extra": 4 };
+    own common = { "type": 1, "id": 2 };
+    own out = { ...common, "type": 3, "extra": 4 };
     common.keys().collect() == ["type", "id"] && common["type"] == 1 && out.length() == 3
 }
 
 function lms_map_result_does_not_alias_operand() -> bool {
-    let common = { "type": 1 };
-    let copy = { ...common };
+    own common = { "type": 1 };
+    own copy = { ...common };
     copy["added"] = 2;
     copy["type"] = 100;
     common["later"] = 3;
@@ -659,15 +659,15 @@ function lms_map_result_does_not_alias_operand() -> bool {
 }
 
 function lms_map_empty_operands() -> bool {
-    let none: map<string, int> = {};
-    let only_empty: map<string, int> = { ...none };
-    let between = { "a": 1, ...none, "b": 2, ...none };
+    own none: map<string, int> = {};
+    own only_empty: map<string, int> = { ...none };
+    own between = { "a": 1, ...none, "b": 2, ...none };
     only_empty.length() == 0 && between.keys().collect() == ["a", "b"]
 }
 
 function lms_map_shallow_copy() -> bool {
-    let boxes = { "a": LmsBox { items: [1] } };
-    let copy = { ...boxes };
+    own boxes = { "a": LmsBox { items: [1] } };
+    own copy = { ...boxes };
     // The value is shared: both maps hold the same box.
     copy["a"].items.push(2);
     // The entry is not: replacing it in the copy leaves the operand.
@@ -676,10 +676,10 @@ function lms_map_shallow_copy() -> bool {
 }
 
 function lms_map_spread_into_wider_value_type() -> bool {
-    let dogs = { "a": LmsDog { tag: "a" } };
-    let animals: map<string, LmsAnimal> = { ...dogs };
+    own dogs = { "a": LmsDog { tag: "a" } };
+    own animals: map<string, LmsAnimal> = { ...dogs };
     animals["c"] = LmsCat { tag: "c" };
-    let mixed: map<string, int | string> = { ...{ "n": 1 }, "s": "text" };
+    own mixed: map<string, int | string> = { ...{ "n": 1 }, "s": "text" };
     mixed["t"] = "more";
     animals.length() == 2
         && animals["c"].name() == "cat:c"
@@ -710,8 +710,8 @@ test "map_spread_into_wider_value_type_does_not_alias" {
 // ─── Maps: evaluation order ──────────────────────────────────────────────────
 
 function lms_map_evaluates_each_operand_once() -> bool {
-    let log = LmsLog { events: [] };
-    let out = {
+    own log = LmsLog { events: [] };
+    own out = {
         ...lms_map(log, "a", { "x": 1 }),
         ...lms_map(log, "b", { "y": 2 }),
     };
@@ -719,8 +719,8 @@ function lms_map_evaluates_each_operand_once() -> bool {
 }
 
 function lms_map_evaluates_left_to_right() -> bool {
-    let log = LmsLog { events: [] };
-    let out = {
+    own log = LmsLog { events: [] };
+    own out = {
         "k1": lms_item(log, "1", 1),
         ...lms_map(log, "2", { "k2": 2 }),
         "k3": lms_item(log, "3", 3),
@@ -736,9 +736,9 @@ function lms_shrink(m: map<string, int>) -> int {
 }
 
 function lms_map_copies_at_the_spread_position() -> bool {
-    let m = { "kept": 1, "gone": 2 };
+    own m = { "kept": 1, "gone": 2 };
     // `m` is copied where the spread stands, before `lms_shrink` changes it.
-    let out = { ...m, "call": lms_shrink(m) };
+    own out = { ...m, "call": lms_shrink(m) };
     out.keys().collect() == ["kept", "gone", "call"] && m.keys().collect() == ["kept", "late"]
 }
 
@@ -789,24 +789,24 @@ class LmsTamperKey {
 }
 
 function lms_map_copy_is_one_state_of_the_operand() -> bool {
-    let tamper = LmsTamper {
+    own tamper = LmsTamper {
         targets: [],
         armed: false,
         hashed: 0,
     };
-    let first = LmsTamperKey {
+    own first = LmsTamperKey {
         id: 1,
         tamper: tamper,
     };
-    let second = LmsTamperKey {
+    own second = LmsTamperKey {
         id: 2,
         tamper: tamper,
     };
-    let third = LmsTamperKey {
+    own third = LmsTamperKey {
         id: 3,
         tamper: tamper,
     };
-    let source: map<LmsTamperKey, int> = {};
+    own source: map<LmsTamperKey, int> = {};
     source[first] = 10;
     source[second] = 20;
     source[third] = 30;
@@ -814,8 +814,8 @@ function lms_map_copy_is_one_state_of_the_operand() -> bool {
     tamper.hashed = 0;
     tamper.armed = true;
     // The first `set` of the copy hashes `first`, which empties `source`.
-    let copy = { ...source };
-    let ids = copy.keys().collect().map((key: LmsTamperKey) -> int { key.id });
+    own copy = { ...source };
+    own ids = copy.keys().collect().map((key: LmsTamperKey) -> int { key.id });
     tamper.armed == false
         && source.length() == 0
         && ids == [1, 2, 3]
@@ -830,34 +830,34 @@ test "map_spread_copy_is_one_state_of_the_operand" {
 // ─── Maps: key types, aliases, generics, narrowing ───────────────────────────
 
 function lms_map_int_keys() -> bool {
-    let by_int = { 1: "a", 2: "b" };
-    let out = { 2: "z", ...by_int, 3: "c" };
+    own by_int = { 1: "a", 2: "b" };
+    own out = { 2: "z", ...by_int, 3: "c" };
     out.keys().collect() == [2, 1, 3] && out[2] == "b"
 }
 
 function lms_map_enum_keys() -> bool {
-    let warm = { LmsColor.Red: 1 };
-    let out = { ...warm, LmsColor.Blue: 3, ...{ LmsColor.Red: 10 } };
+    own warm = { LmsColor.Red: 1 };
+    own out = { ...warm, LmsColor.Blue: 3, ...{ LmsColor.Red: 10 } };
     out.keys().collect() == [LmsColor.Red, LmsColor.Blue] && out[LmsColor.Red] == 10
 }
 
 function lms_map_literal_key_type() -> bool {
-    let narrow: map<"a" | "b", int> = { "a": 1 };
+    own narrow: map<"a" | "b", int> = { "a": 1 };
     // A literal-keyed operand fits a literal-keyed target and a wider one.
-    let same: map<"a" | "b", int> = { ...narrow, "b": 2 };
-    let wide: map<string, int> = { ...narrow, "anything": 3 };
+    own same: map<"a" | "b", int> = { ...narrow, "b": 2 };
+    own wide: map<string, int> = { ...narrow, "anything": 3 };
     same.length() == 2 && wide.keys().collect() == ["a", "anything"]
 }
 
 function lms_map_alias_operand() -> bool {
-    let base: LmsDict = { "a": 1 };
-    let out: LmsDict = { ...base, "b": 2 };
+    own base: LmsDict = { "a": 1 };
+    own out: LmsDict = { ...base, "b": 2 };
     out.keys().collect() == ["a", "b"]
 }
 
 function lms_map_generic_spread() -> bool {
-    let merged = lms_merge<string, int>({ "a": 1, "b": 2 }, { "b": 20, "c": 30 });
-    let by_int = lms_merge<int, string>({ 1: "a" }, { 2: "b" });
+    own merged = lms_merge<string, int>({ "a": 1, "b": 2 }, { "b": 20, "c": 30 });
+    own by_int = lms_merge<int, string>({ 1: "a" }, { 2: "b" });
     merged.keys().collect() == ["a", "b", "c"] && merged["b"] == 20 && by_int.keys().collect() == [1, 2]
 }
 
@@ -918,13 +918,13 @@ test "map_spread_in_global" {
 // ─── Maps: throwing and diverging operands ───────────────────────────────────
 
 function lms_map_throwing_operand() -> bool {
-    let log = LmsLog { events: [] };
-    let out: map<string, int> = {
+    own log = LmsLog { events: [] };
+    own out: map<string, int> = {
         "before": lms_item(log, "before", 1),
         ...lms_explode_map(log),
         "after": lms_item(log, "after", 2),
     } catch (e) {
-        let boom: LmsBoom => {
+        own boom: LmsBoom => {
             log.events.push("caught:" + boom.message);
             {}
         },
@@ -933,8 +933,8 @@ function lms_map_throwing_operand() -> bool {
 }
 
 function lms_map_diverging_operand() -> bool {
-    let out: map<string, int> = { "a": 1, ...lms_diverge() } catch (e) {
-        let boom: LmsBoom => ({ "caught": boom.message.length() }),
+    own out: map<string, int> = { "a": 1, ...lms_diverge() } catch (e) {
+        own boom: LmsBoom => ({ "caught": boom.message.length() }),
     };
     out.keys().collect() == ["caught"]
 }

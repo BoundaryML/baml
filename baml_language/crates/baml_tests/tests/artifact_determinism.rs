@@ -68,7 +68,7 @@ implement Named for Drawing {
 // No `throws` clause: the set is inferred, and it names a package of each
 // dependency that this package has no edge to.
 function measure_and_label(c: shapes.Circle) -> string {
-    let size = shapes.measure(c);
+    own size = shapes.measure(c);
     labels.parse("label").text
 }
 

@@ -417,10 +417,10 @@ fn infer_callable_cycle_initial<'db>(
     InferenceResult::default()
 }
 
-fn infer_let_body_cycle_initial<'db>(
+fn infer_global_body_cycle_initial<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
-    _let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
+    _global: baml_compiler2_hir::loc::GlobalLoc<'db>,
 ) -> InferenceResult<'db> {
     InferenceResult::default()
 }
@@ -451,15 +451,15 @@ fn infer_function_body<'db>(
     infer_body_impl(db, BodyOwnerId::Function(function))
 }
 
-/// A top-level `let`'s inference. A read of a global whose type depends on
+/// A top-level `global`'s inference. A read of a global whose type depends on
 /// itself has no type ([`crate::globals::global_value_type`]), so a cycle
 /// settles whatever it starts from.
-#[salsa::tracked(returns(ref), cycle_initial = infer_let_body_cycle_initial)]
-fn infer_let_body<'db>(
+#[salsa::tracked(returns(ref), cycle_initial = infer_global_body_cycle_initial)]
+fn infer_global_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
+    global: baml_compiler2_hir::loc::GlobalLoc<'db>,
 ) -> InferenceResult<'db> {
-    infer_body_impl(db, BodyOwnerId::Let(let_binding))
+    infer_body_impl(db, BodyOwnerId::Global(global))
 }
 
 /// A function's parameter defaults, inferred as a body of their own. What
@@ -506,7 +506,9 @@ fn tag_arg_checks<'db>(
         BodyOwnerId::FunctionTags(function) => {
             &crate::tags::checked_function_tags(db, function).arg_checks
         }
-        BodyOwnerId::Function(_) | BodyOwnerId::Let(_) | BodyOwnerId::ParameterDefaults(_) => &[],
+        BodyOwnerId::Function(_) | BodyOwnerId::Global(_) | BodyOwnerId::ParameterDefaults(_) => {
+            &[]
+        }
     }
 }
 
@@ -519,7 +521,7 @@ fn environment_function(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             Some(function)
         }
-        BodyOwnerId::Let(_)
+        BodyOwnerId::Global(_)
         | BodyOwnerId::ClassTags(_)
         | BodyOwnerId::EnumTags(_)
         | BodyOwnerId::FunctionTags(_) => None,
@@ -545,7 +547,7 @@ pub fn infer_body<'db>(
 ) -> &'db InferenceResult<'db> {
     match owner {
         BodyOwnerId::Function(function) => infer_function_body(db, function),
-        BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
+        BodyOwnerId::Global(global) => infer_global_body(db, global),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
         BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
             infer_tags(db, owner, ())
@@ -653,8 +655,8 @@ fn infer_body_impl<'db>(
             // surface, which for a partial clause is derived FROM those sites.
             owner_throws_clause(db, function),
         ),
-        BodyOwnerId::Let(binding) => (
-            crate::lower::let_declared_type(db, binding)
+        BodyOwnerId::Global(binding) => (
+            crate::lower::global_declared_type(db, binding)
                 .as_ref()
                 .map(crate::impls::interned_ty),
             ThrowsClause::Inferred,
@@ -689,7 +691,7 @@ fn infer_body_impl<'db>(
                 .extend(expr_body.and_then(|body| invalid_trust_me_bro_body(db, function, body)));
             return result;
         }
-        BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => {
+        BodyOwnerId::Function(_) | BodyOwnerId::Global(_) => {
             if let Some(expr_body) = expr_body {
                 ctx.infer_expr_body(expr_body);
             }
@@ -869,7 +871,7 @@ enum Expectation {
     HasType(Ty),
     /// The value is not observed: a statement expression, a loop or `defer`
     /// body. It constrains nothing, and nothing typed by a block-scoped
-    /// `let type T = …` binding can leave a block through it.
+    /// `type T = …` binding can leave a block through it.
     Discarded,
     Erroneous,
 }
@@ -949,7 +951,7 @@ struct InferenceContext<'db> {
     /// finalize reports E0147 `CannotInferType` there.
     hole_vars: Vec<(baml_type::interned::InferVar, BodyTypeRefId)>,
     diagnosed_infer_vars: FxHashSet<baml_type::interned::InferVar>,
-    /// One lowering per written body annotation: the let rule, the pattern
+    /// One lowering per written body annotation: the `own` rule, the pattern
     /// walk, and the backfill must read the same instantiated hole variables
     /// for one `BodyTypeRefId`, or only one consumer's copy is solved.
     annotation_cache: FxHashMap<BodyTypeRefId, CachedAnnotation<'db>>,
@@ -1063,7 +1065,7 @@ impl<'db> InferenceContext<'db> {
                 BodyOwnerId::ClassTags(_)
                 | BodyOwnerId::EnumTags(_)
                 | BodyOwnerId::FunctionTags(_) => ExprMetadataScope::TagArg(scope),
-                BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
+                BodyOwnerId::Function(_) | BodyOwnerId::Global(_) => ExprMetadataScope::Body(scope),
             }
         } else {
             ExprMetadataScope::Body(scope)
@@ -1101,11 +1103,11 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn global_initializer(&self) -> Option<baml_type::Name> {
-        let BodyOwnerId::Let(binding) = self.owner else {
+        let BodyOwnerId::Global(binding) = self.owner else {
             return None;
         };
-        let data = baml_compiler2_hir::item_data::let_data(self.db, binding);
-        (data.origin == baml_compiler2_ast::LetOrigin::Source).then(|| data.name.clone())
+        let data = baml_compiler2_hir::item_data::global_data(self.db, binding);
+        (data.origin == baml_compiler2_ast::GlobalOrigin::Source).then(|| data.name.clone())
     }
 
     fn suppressed(&self, what: Suppress) -> bool {
@@ -1455,14 +1457,14 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
     }
 }
 
-/// The closest type a `throws` clause outside the block of a `let type T = …`
+/// The closest type a `throws` clause outside the block of a `type T = …`
 /// may name for a thrown `ty` that mentions `T`. It is never applied for the
 /// author - they write it.
 pub fn scoped_type_relaxation(ty: &baml_type::Ty) -> baml_type::Ty {
     nearest_scoped_relaxation(ty, RelaxationVariance::Covariant)
 }
 
-/// The first block-scoped parameter (`let type T = …`) `ty` mentions, in walk
+/// The first block-scoped parameter (`type T = …`) `ty` mentions, in walk
 /// order, that is `wanted`.
 fn first_scoped_param(
     ty: &Ty,
@@ -1580,7 +1582,7 @@ fn value_tail(body: &ExprBody, mut expr: ExprId) -> ExprId {
 
 fn initializer_binding_name(body: &ExprBody, initializer: ExprId) -> Option<baml_type::Name> {
     body.stmts.iter().find_map(|(_, stmt)| {
-        let Stmt::Let {
+        let Stmt::Binding {
             pattern,
             initializer: Some(candidate),
             ..
@@ -1948,7 +1950,7 @@ interface I<T> { type Item = T }
         let ok_src = format!(
             "{preamble}\
 function ok_fn(v: I<int, Item = int>) -> int {{
-    let y: I<_> = v
+    own y: I<_> = v
     1
 }}
 "
@@ -1971,7 +1973,7 @@ function ok_fn(v: I<int, Item = int>) -> int {{
         let bad_direct = format!(
             "{preamble}\
 function check_fn(v: I<int, Item = string>) -> int {{
-    let y: I<_> = v
+    own y: I<_> = v
     1
 }}
 "

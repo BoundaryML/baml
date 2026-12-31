@@ -3,7 +3,7 @@
 //!
 //! # What a global is
 //!
-//! Each global initializer (`const NAME = …`) is evaluated once, eagerly,
+//! Each global initializer (`global NAME = …`) is evaluated once, eagerly,
 //! by its package's synthesized `$init`, before any request runs. Its value is
 //! then frozen into the engine's shared global table, so an initializer that
 //! reads another global must run after that global's own initializer.
@@ -44,8 +44,8 @@ use baml_base::{Name, SourceFile, SourceRoot};
 use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, TemplateTag};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    item_data::{self, MethodOwner, file_lets, let_data},
-    loc::{DeclRef, FunctionLoc, LetLoc},
+    item_data::{self, MethodOwner, file_globals, global_data},
+    loc::{DeclRef, FunctionLoc, GlobalLoc},
 };
 use baml_type::interned::{InferInterface, InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -60,10 +60,10 @@ use crate::{
 };
 
 /// The type every reader of global `binding` sees: its annotation when it has
-/// one, else its initializer's type widened as at any binding site (`let n =
+/// one, else its initializer's type widened as at any binding site (`own n =
 /// 5` is an `int`, not the literal `5`). `None` when the initializer is
 /// missing or was not typed, and when its type depends on itself: only what
-/// the initializer refers to can lead back to it, so [`let_init_cycle_diagnostics`]
+/// the initializer refers to can lead back to it, so [`global_init_cycle_diagnostics`]
 /// reports that. Every global on such a cycle has none, whichever is asked
 /// for first.
 ///
@@ -72,13 +72,13 @@ use crate::{
 #[salsa::tracked(returns(clone), cycle_result = global_type_needs_itself)]
 pub fn global_value_type<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> Option<baml_type::Ty> {
-    if let Some(declared) = crate::lower::let_declared_type(db, binding) {
+    if let Some(declared) = crate::lower::global_declared_type(db, binding) {
         return Some(declared.clone());
     }
-    let body = baml_compiler2_hir::body::let_body(db, binding)?;
-    let inference = infer_body(db, BodyOwnerId::Let(binding));
+    let body = baml_compiler2_hir::body::global_body(db, binding)?;
+    let inference = infer_body(db, BodyOwnerId::Global(binding));
     let root_ty = inference.type_of_expr.get(&body.root_expr?)?;
     Some(root_ty.clone().widen_fresh())
 }
@@ -86,7 +86,7 @@ pub fn global_value_type<'db>(
 fn global_type_needs_itself<'db>(
     _db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
-    _binding: LetLoc<'db>,
+    _binding: GlobalLoc<'db>,
 ) -> Option<baml_type::Ty> {
     None
 }
@@ -102,7 +102,7 @@ struct InitRef<'db> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
 enum InitTarget<'db> {
     /// A global that is read.
-    Global(LetLoc<'db>),
+    Global(GlobalLoc<'db>),
     /// A function that is called, or taken as a value.
     Function(FunctionLoc<'db>),
 }
@@ -341,12 +341,12 @@ fn node_count(ty: &Ty) -> usize {
 }
 
 #[salsa::tracked(returns(ref))]
-fn let_init_refs<'db>(
+fn global_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> Vec<InitRef<'db>> {
     let package = binding.file(db).source_root(db);
-    init_refs(db, package, &[BodyOwnerId::Let(binding)])
+    init_refs(db, package, &[BodyOwnerId::Global(binding)])
 }
 
 /// What a function refers to when it runs: its body and, because a call
@@ -372,7 +372,7 @@ fn function_init_refs<'db>(
 
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 struct GlobalDep<'db> {
-    global: LetLoc<'db>,
+    global: GlobalLoc<'db>,
     anchor: ExprId,
     via: Vec<FunctionLoc<'db>>,
 }
@@ -385,19 +385,19 @@ struct GlobalDep<'db> {
 #[salsa::tracked(returns(ref))]
 fn global_init_deps<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> Vec<GlobalDep<'db>> {
     // A file's test global holds its registrar without calling it: nothing
     // the tests reach runs during `$init`, so it waits on no other global.
     // Walking the registrar would visit every function the file's tests call.
-    if let_data(db, binding).origin == baml_compiler2_ast::LetOrigin::TestFile {
+    if global_data(db, binding).origin == baml_compiler2_ast::GlobalOrigin::TestFile {
         return Vec::new();
     }
     let mut deps = Vec::new();
     let mut seen = FxHashSet::default();
     // Each body with the functions the path to it passes through and, once
     // the path has left the initializer, the anchor it left at.
-    let mut queue = VecDeque::from([(let_init_refs(db, binding), Vec::new(), None)]);
+    let mut queue = VecDeque::from([(global_init_refs(db, binding), Vec::new(), None)]);
     while let Some((refs, via, left_at)) = queue.pop_front() {
         for init_ref in refs {
             if !seen.insert(init_ref.target) {
@@ -423,7 +423,7 @@ fn global_init_deps<'db>(
 
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct GlobalCycle<'db> {
-    pub global: LetLoc<'db>,
+    pub global: GlobalLoc<'db>,
     pub anchor: ExprId,
     pub chain: Vec<Name>,
 }
@@ -434,7 +434,7 @@ pub struct GlobalInitPlan<'db> {
     /// The order `$init` evaluates the initializers in. Every global of the
     /// package appears once; members of a cycle (a compile error) are placed in
     /// source order after everything they need outside the cycle.
-    pub order: Vec<LetLoc<'db>>,
+    pub order: Vec<GlobalLoc<'db>>,
     pub cycles: Vec<GlobalCycle<'db>>,
 }
 
@@ -443,18 +443,18 @@ pub fn package_global_init_plan<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     root: SourceRoot,
 ) -> GlobalInitPlan<'db> {
-    let mut globals: Vec<LetLoc<'db>> = root
+    let mut globals: Vec<GlobalLoc<'db>> = root
         .files(db)
         .iter()
-        .flat_map(|&file| file_lets(db, file).iter().copied())
+        .flat_map(|&file| file_globals(db, file).iter().copied())
         .collect();
     // Source order: file path, then position. Independent of the order files
     // were added to the database, which is not stable across processes.
     globals.sort_by_cached_key(|&binding| {
-        let span = item_data::let_source_map(db, binding).span;
+        let span = item_data::global_source_map(db, binding).span;
         (binding.file(db).path(db), span.start())
     });
-    let position: FxHashMap<LetLoc<'db>, usize> = globals
+    let position: FxHashMap<GlobalLoc<'db>, usize> = globals
         .iter()
         .enumerate()
         .map(|(position, &binding)| (binding, position))
@@ -574,12 +574,13 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// can follow: from it, through every function and global on the way, back.
 fn describe_cycle<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    global: LetLoc<'db>,
-    component: &FxHashSet<LetLoc<'db>>,
+    global: GlobalLoc<'db>,
+    component: &FxHashSet<GlobalLoc<'db>>,
 ) -> GlobalCycle<'db> {
     // Breadth-first over dependency hops, remembering the first hop to each
     // global, until one closes the cycle.
-    let mut hop_to: FxHashMap<LetLoc<'db>, (LetLoc<'db>, &GlobalDep<'db>)> = FxHashMap::default();
+    let mut hop_to: FxHashMap<GlobalLoc<'db>, (GlobalLoc<'db>, &GlobalDep<'db>)> =
+        FxHashMap::default();
     let mut queue = VecDeque::from([global]);
     while !hop_to.contains_key(&global) {
         let from = queue
@@ -606,14 +607,14 @@ fn describe_cycle<'db>(
     }
     hops.reverse();
 
-    let mut chain = vec![let_data(db, global).name.clone()];
+    let mut chain = vec![global_data(db, global).name.clone()];
     for dep in &hops {
         chain.extend(
             dep.via
                 .iter()
                 .map(|&function| function_display_name(db, function)),
         );
-        chain.push(let_data(db, dep.global).name.clone());
+        chain.push(global_data(db, dep.global).name.clone());
     }
     GlobalCycle {
         global,
@@ -641,17 +642,17 @@ fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<
     Name::new(format!("{owner}.{name}"))
 }
 
-pub fn let_init_cycle_diagnostics<'db>(
+pub fn global_init_cycle_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> Vec<(text_size::TextRange, TirTypeError)> {
     let plan = package_global_init_plan(db, binding.file(db).source_root(db));
     let Some(cycle) = plan.cycles.iter().find(|cycle| cycle.global == binding) else {
         return Vec::new();
     };
-    let span = baml_compiler2_hir::body::body_source_map(db, BodyOwnerId::Let(binding))
+    let span = baml_compiler2_hir::body::body_source_map(db, BodyOwnerId::Global(binding))
         .map(|source_map| source_map.expr_span(cycle.anchor))
-        .unwrap_or_else(|| item_data::let_source_map(db, binding).name_span);
+        .unwrap_or_else(|| item_data::global_source_map(db, binding).name_span);
     vec![(
         span,
         TirTypeError::GlobalInitializationCycle {
@@ -670,22 +671,22 @@ pub fn let_init_cycle_diagnostics<'db>(
 /// either way (`baml.sys.panic` keeps the refusal explicit).
 ///
 /// Only source globals are judged.
-pub fn let_init_throw_diagnostics<'db>(
+pub fn global_init_throw_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
 ) -> Vec<(text_size::TextRange, TirTypeError)> {
-    let data = let_data(db, binding);
-    if data.origin != baml_compiler2_ast::LetOrigin::Source {
+    let data = global_data(db, binding);
+    if data.origin != baml_compiler2_ast::GlobalOrigin::Source {
         return Vec::new();
     }
-    let inference = infer_body(db, BodyOwnerId::Let(binding));
+    let inference = infer_body(db, BodyOwnerId::Global(binding));
     if matches!(inference.throws, baml_type::Ty::Never)
         || baml_type::contains_error(&inference.throws)
     {
         return Vec::new();
     }
     vec![(
-        item_data::let_source_map(db, binding).name_span,
+        item_data::global_source_map(db, binding).name_span,
         TirTypeError::InitThrowNotHandled {
             declaration: data.name.clone(),
             thrown: inference.throws.clone(),
@@ -707,7 +708,7 @@ class C { n: int
 }
 class E { n: int }
 implement I for E { function g(self) -> int throws never { C { n: 1 }.g() } }
-const A: int = E { n: 1 }.g()
+global A: int = E { n: 1 }.g()
 ",
         );
         let plan = package_global_init_plan(&db, root);

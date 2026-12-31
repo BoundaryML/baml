@@ -8,9 +8,9 @@ source: crates/baml_tests/src/generated_tests.rs
   │ false }
     ╭─[main.baml:8:5]
   8 │ ╭─▶     match (e) {
-  9 │ │           Entry { value: let i: int, done: true } => 1,
- 10 │ │           Entry { value: let m: map<string, int>, done: true } => 2,
- 11 │ │           Entry { value: let l: string[], done: true } => 3,
+  9 │ │           own Entry { value: i: int, done: true } => 1,
+ 10 │ │           own Entry { value: m: map<string, int>, done: true } => 2,
+ 11 │ │           own Entry { value: l: string[], done: true } => 3,
  12 │ │           Entry { value: _, done: true } => 4,
  13 │ ╰─▶     }
     ╰────

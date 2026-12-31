@@ -26,8 +26,8 @@ function echo_rec(xs: RecList) -> RecList {
 }
 
 function sum_list(l: RecList[]) -> int {
-  let total = 0;
-  for (let x in l) {
+  own total = 0;
+  for (own x in l) {
     total += sum_rec(x);
   }
   total
@@ -35,14 +35,14 @@ function sum_list(l: RecList[]) -> int {
 
 function sum_rec(xs: RecList) -> int {
   match (xs) {
-    let i: int => i,
-    let l: RecList[] => sum_list(l),
+    own i: int => i,
+    own l: RecList[] => sum_list(l),
   }
 }
 
 function nest_rec(n: int) -> RecList {
-  let out: RecList = n;
-  for (let i = 0; i < n; i += 1) {
+  own out: RecList = n;
+  for (own i = 0; i < n; i += 1) {
     out = [out];
   }
   out

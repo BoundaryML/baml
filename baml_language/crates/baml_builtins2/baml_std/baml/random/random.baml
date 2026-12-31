@@ -19,7 +19,7 @@ interface Rng {
     /// to `int.max_value()` is equally likely. `int.random` and `float.random`
     /// map these draws onto their ranges.
     function random_int(self) -> int throws never {
-        let bytes = self.random(8);
+        own bytes = self.random(8);
         // Big-endian: the first byte lands on the sign bit.
         (bytes[0] << 56)
             | (bytes[1] << 48)

@@ -489,9 +489,9 @@ mod tests {
 
     #[test]
     fn a_lost_or_added_comment_is_a_comments_violation() {
-        let input = baml_parser::parse("let x = 1; // c\n");
+        let input = baml_parser::parse("global x = 1; // c\n");
         assert!(input.errors.is_empty());
-        let lost = check(&input.tree, "let x = 1;\n");
+        let lost = check(&input.tree, "global x = 1;\n");
         assert_eq!(
             lost,
             Err(Violation::Comments {
@@ -499,9 +499,9 @@ mod tests {
                 added: Vec::new(),
             })
         );
-        let moved = check(&input.tree, "// c\nlet x = 1;\n");
+        let moved = check(&input.tree, "// c\nglobal x = 1;\n");
         assert_eq!(moved, Ok(()));
-        let duplicated = check(&input.tree, "let x = 1; // c\n// c\n");
+        let duplicated = check(&input.tree, "global x = 1; // c\n// c\n");
         assert_eq!(
             duplicated,
             Err(Violation::Comments {

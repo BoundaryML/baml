@@ -95,13 +95,13 @@ describe('BAML TextMate grammar', () => {
       expect(part, `missing token ${content}`).toBeDefined();
       return part?.scopes?.at(-1)?.scopeName;
     };
-    expect(leafScope('let values = { key: 1 };', 'key')).toBe(
+    expect(leafScope('global values = { key: 1 };', 'key')).toBe(
       'variable.other.readwrite.baml',
     );
-    expect(leafScope('let values = { KeyKind.Foo: 1 };', 'KeyKind')).toBe(
-      leafScope('let value = KeyKind.Foo;', 'KeyKind'),
+    expect(leafScope('global values = { KeyKind.Foo: 1 };', 'KeyKind')).toBe(
+      leafScope('global value = KeyKind.Foo;', 'KeyKind'),
     );
-    expect(leafScope('let value = Point { key: 1 };', 'key')).toBe(
+    expect(leafScope('global value = Point { key: 1 };', 'key')).toBe(
       'variable.other.property.baml',
     );
   });
@@ -147,19 +147,17 @@ describe('BAML TextMate grammar', () => {
     ]);
     expect(inFunction('[1..2]')).not.toContainEqual(['2', PROPERTY]);
 
-    for (const intro of ['let', 'const']) {
-      expect(inFunction(`${intro} (${intro} a, (let b, _)) = p;`)).toEqual(
-        expect.arrayContaining([
-          [intro, 'keyword.declaration.binding'],
-          ['a', 'variable.other.binding'],
-          ['b', 'variable.other.binding'],
-          ['_', 'variable.language.wildcard'],
-        ]),
-      );
-    }
-    expect(inFunction('if let (0, let s) = p { s }')).toEqual(
+    expect(inFunction('own (a, (b, _)) = p;')).toEqual(
       expect.arrayContaining([
-        ['let', 'keyword.declaration.binding'],
+        ['own', 'keyword.declaration.binding'],
+        ['a', 'variable.other.binding'],
+        ['b', 'variable.other.binding'],
+        ['_', 'variable.language.wildcard'],
+      ]),
+    );
+    expect(inFunction('if own (0, s) = p { s }')).toEqual(
+      expect.arrayContaining([
+        ['own', 'keyword.declaration.binding'],
         ['0', 'constant.numeric.integer'],
         ['s', 'variable.other.binding'],
       ]),
@@ -178,7 +176,7 @@ describe('BAML TextMate grammar', () => {
     // `(cond) =>` in a guard is the arm arrow, not a lambda (parser's
     // MATCH_GUARD restriction), so the rest of the file stays in sync.
     const guarded = leafScopes(
-      'function F() -> int {\n  match (b) {\n    Box { v: let n } if (ok(b)) => n,\n    _ => 1,\n  }\n}\nfunction G() -> int { 1 }',
+      'function F() -> int {\n  match (b) {\n    Box { v: own n } if (ok(b)) => n,\n    _ => 1,\n  }\n}\nfunction G() -> int { 1 }',
     );
     expect(guarded).toContainEqual(['ok', 'entity.name.function']);
     expect(guarded).toContainEqual(['=>', 'keyword.operator.arrow']);
@@ -222,23 +220,128 @@ describe('BAML TextMate grammar', () => {
         );
     };
     expect(
-      tupleScope('function F() -> int {\n  let f: (int) -> int = g;\n}'),
+      tupleScope('function F() -> int {\n  own f: (int) -> int = g;\n}'),
     ).toBe(false);
     expect(
       tupleScope(
         'function F() -> int {\n  match (x) {\n    (int) -> int => 1,\n    (int | string)[] => 2,\n    (int | string)? => 3,\n  }\n}',
       ),
     ).toBe(false);
-    expect(
-      tupleScope('function F() -> int {\n  let (let a, let b) = p;\n}'),
-    ).toBe(true);
+    expect(tupleScope('function F() -> int {\n  own (a, b) = p;\n}')).toBe(
+      true,
+    );
     // `as` inside a literal is not a `(T as I).Assoc` projection.
-    const literalAs = inFunction('match v { ("as", let item) => item }');
+    const literalAs = inFunction('match v { ("as", own item) => item }');
     expect(literalAs).toContainEqual(['item', 'variable.other.binding']);
     expect(inFunction('match v { (T as I).Assoc => 1 }')).toContainEqual([
       'Assoc',
       'entity.name.type.associated',
     ]);
+  });
+
+  it('reads `own`, `global` and `type` as keywords only where they bind', () => {
+    const KEYWORD = /^keyword\.declaration\./;
+    const keywords = (source: string) => {
+      const { tokens } = highlighter.codeToTokens(source, {
+        includeExplanation: 'scopeName',
+        lang: 'baml',
+        theme: THEME,
+      });
+      return tokens
+        .flat()
+        .flatMap(explanationParts)
+        .filter((part) => KEYWORD.test(part.scopes?.at(-1)?.scopeName ?? ''))
+        .map((part) => part.content.trim());
+    };
+    const inBody = (body: string) =>
+      keywords(`function F() -> int {\n  ${body}\n}`).slice(1);
+    const inMatch = (arm: string) => inBody(`match (c) {\n    ${arm}\n  }`);
+
+    for (const body of [
+      'own x = 1;',
+      'own x: map<string, int> = m;',
+      'own as = 1;',
+      'own (a, (b, _)) = p;',
+      'own (\n    a,\n    b,\n  ) = p;',
+      'own [a, ..rest]: string[] = xs else { return 0 };',
+      'own [] : int[] = xs;',
+      'own n.C<int> { a, b: (x, y) } = c;',
+      'for (own x in xs) { }',
+      'for (own (a, b) in xs) { }',
+      'for (own i = 0; i < 3; i += 1) { }',
+      'if own x: int = c { x }',
+      'while own [a] = c { }',
+      'c is own x',
+    ]) {
+      expect(inBody(body), body).toEqual(['own']);
+    }
+    for (const body of ['type T = t;', 'type U extends I & J = t;']) {
+      expect(inBody(body), body).toEqual(['type']);
+    }
+    for (const arm of [
+      'own x => 1,',
+      'own (a, 1) | (1, a) => a,',
+      'own C { a } | D { a } => a,',
+      'C { a: own x } => x,',
+    ]) {
+      expect(inMatch(arm), arm).toEqual(['own']);
+    }
+    expect(keywords('global x: int = 1;')).toEqual(['global']);
+    expect(keywords('type A = int\nglobal x = 1;')).toEqual(['type', 'global']);
+
+    for (const body of [
+      'own + own * own',
+      'own.x + own.m() + own?.y',
+      'own(1); own(1, 2) == own[0]',
+      'own = 2; own += 1; own',
+      'own == 1',
+      'own is int',
+      'own as B',
+      'own-price = 1',
+      'if (own == 1) { own } else { -own }',
+      'type = 2; type + type.x; type(1)',
+      'type is int',
+      'global = 2; global + global.x + global(1)',
+      'const = 2; const + 1',
+      'let + 1',
+    ]) {
+      expect(inBody(body), body).toEqual([]);
+    }
+    for (const arm of ['own => 1,', 'own[] => 2,', 'own.X => 3,']) {
+      expect(inMatch(arm), arm).toEqual([]);
+    }
+  });
+
+  it('scopes the words under one `own` as names and the types as types', () => {
+    const scopeOf = (body: string, content: string) => {
+      const { tokens } = highlighter.codeToTokens(
+        `function F() -> int {\n  ${body}\n}`,
+        { includeExplanation: 'scopeName', lang: 'baml', theme: THEME },
+      );
+      return tokens
+        .flat()
+        .flatMap(explanationParts)
+        .find((part) => part.content.trim() === content)
+        ?.scopes?.at(-1)?.scopeName;
+    };
+    const NAME = 'variable.other.binding.baml';
+    const TYPE = 'entity.name.type.baml';
+    const body =
+      'own (first, [second, ..third], fourth: T, _: U, Color.Red) = p;';
+    for (const name of ['first', 'second', 'third', 'fourth']) {
+      expect(scopeOf(body, name), name).toBe(NAME);
+    }
+    for (const type of ['T', 'U', 'Red']) {
+      expect(scopeOf(body, type), type).toBe(TYPE);
+    }
+    // The comma of a type's arguments does not end the type.
+    expect(scopeOf('own (a: Pair<T, U>, b) = p;', 'U')).toBe(TYPE);
+    expect(scopeOf('own (a: Pair<T, U>, b) = p;', 'b')).toBe(NAME);
+    // Without `own`, a bare word is a type to check.
+    expect(scopeOf('match (c) { (own a, Circle) => a }', 'Circle')).toBe(TYPE);
+    expect(
+      scopeOf('match (c) { own (1, a) | (second, 1) => a }', 'second'),
+    ).toBe(NAME);
   });
 
   it('reads `upcast` as the interface view only in `.upcast<T>()`', () => {
@@ -265,10 +368,10 @@ describe('BAML TextMate grammar', () => {
     // open the upcast context: it would swallow the code after it as types.
     const plain = 'upcasx';
     for (const body of [
-      'let small = x.upcast < limit;\n  let next = small && true;\n  next',
+      'own small = x.upcast < limit;\n  own next = small && true;\n  next',
       'if (x.upcast < limit) { 1 } else { 2 }',
       'f(x.upcast < a, b > c)',
-      'let total = x.upcast + x.upcast() + x.upcast(1) + x?.upcast;\n  total',
+      'own total = x.upcast + x.upcast() + x.upcast(1) + x?.upcast;\n  total',
       'self.upcast < other.upcast',
     ]) {
       const source = (name: string) =>
@@ -286,7 +389,7 @@ describe('BAML TextMate grammar', () => {
     // parentheses belong to it, and what follows is scoped as after a call.
     for (const receiver of ['x', 'self', 'a.b', 'make()', 'xs[0]']) {
       const view = scopeStacks(
-        `function F() -> string {\n  let name = ${receiver}.upcast<Boxed<int>>().name;\n  name\n}\nfunction G() -> int {\n  1\n}`,
+        `function F() -> string {\n  own name = ${receiver}.upcast<Boxed<int>>().name;\n  name\n}\nfunction G() -> int {\n  1\n}`,
       );
       const at = view.findIndex(([text]) => text === 'upcast');
       expect(view[at][1], receiver).toContain(KEYWORD);
@@ -344,7 +447,7 @@ describe('BAML TextMate grammar', () => {
 
   it('uses one recursive brace context for map and block expressions', () => {
     const openingScopes = (body: string) => {
-      const { tokens } = highlighter.codeToTokens(`let value = ${body};`, {
+      const { tokens } = highlighter.codeToTokens(`global value = ${body};`, {
         includeExplanation: 'scopeName',
         lang: 'baml',
         theme: THEME,
@@ -382,8 +485,8 @@ describe('BAML TextMate grammar', () => {
       '{ ``a:b}`` }',
       '{ f(/* : } */ key) }',
       '{ key // not a map: value',
-      '{ let x: int = 1; x }',
-      '{ /* comment */ let x: int = 1; x }',
+      '{ own x: int = 1; x }',
+      '{ /* comment */ own x: int = 1; x }',
       '{ (x: int) -> int { x } }',
       '{ Point { x: 1, y: 2 } }',
     ]) {
@@ -398,7 +501,7 @@ describe('BAML TextMate grammar', () => {
 
   it('reuses expression rules for multiline nested map keys and values', () => {
     const { tokens } = highlighter.codeToTokens(
-      `let value = {
+      `global value = {
     f(
         [KeyKind.Foo],
         { "nested": g() }

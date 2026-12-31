@@ -42,7 +42,7 @@ pub enum AnyExpr {
     TupleField(Id<TupleFieldExpr>),
     Block(Id<Block>),
     If(Id<IfExpr>),
-    IfLet(Id<IfLetExpr>),
+    IfBinding(Id<IfBindingExpr>),
     Match(Id<MatchExpr>),
     Lambda(Id<LambdaExpr>),
     Quote(Id<QuoteExpr>),
@@ -297,14 +297,14 @@ pub struct ElseBranch {
 pub enum AnyElse {
     Block(Id<Block>),
     If(Id<IfExpr>),
-    IfLet(Id<IfLetExpr>),
+    IfBinding(Id<IfBindingExpr>),
     Bogus(Id<Bogus>),
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IfLetExpr {
+pub struct IfBindingExpr {
     pub kw: Token!["if"],
-    pub introducer: Token![LetIntroducer],
+    pub introducer: Token![BindingWord],
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub scrutinee: Result<AnyExpr, Missing>,

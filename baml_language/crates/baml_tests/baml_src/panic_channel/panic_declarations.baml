@@ -81,8 +81,8 @@ function throw_my_error() -> int throws MyError {
 function via_interface() -> int throws never {
     throw_my_error() catch_all_panics (e) {
         MyError => 1,
-        let p: baml.panics.Panic => {
-            let _ = p;
+        own p: baml.panics.Panic => {
+            own _ = p;
             2
         }
     }

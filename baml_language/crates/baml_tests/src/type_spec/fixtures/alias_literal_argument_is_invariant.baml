@@ -40,7 +40,7 @@ function variant(b: Box<Leftward>) -> null throws never {
 }
 
 function same(b: Box<Whole>) -> null throws never {
-    let r = run(b);
+    own r = run(b);
      // ^ null
     r
 }

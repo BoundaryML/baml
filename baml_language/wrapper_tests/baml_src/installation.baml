@@ -1,8 +1,8 @@
 testset "toolchain installation" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "absent global version is installed" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -11,7 +11,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${BASE_VERSION}.json`)
@@ -27,7 +27,7 @@ testset "toolchain installation" {
     }
 
     test "absent project version is installed" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.config(NEXT_VERSION);
@@ -37,7 +37,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${BASE_VERSION}.json`)
@@ -53,7 +53,7 @@ testset "toolchain installation" {
     }
 
     test "absent environment version is installed" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.project(BASE_VERSION);
@@ -65,7 +65,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${NEXT_VERSION}/VERSION`).trim() == NEXT_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${NEXT_VERSION}.json`)
@@ -81,7 +81,7 @@ testset "toolchain installation" {
     }
 
     test "recorded channel installs without advancing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.config("canary");
@@ -91,7 +91,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${BASE_VERSION}.json`)
@@ -108,7 +108,7 @@ testset "toolchain installation" {
     }
 
     test "unrecorded channel is resolved and installed" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.config("canary");
@@ -118,7 +118,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes("canary.json")
@@ -135,7 +135,7 @@ testset "toolchain installation" {
     }
 
     test "empty home bootstraps default canary" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.config("canary");
@@ -146,7 +146,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes("canary.json")
@@ -178,7 +178,7 @@ testset "toolchain installation" {
     }
 
     test "installed toolchain launches offline" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_MANIFEST_BASE_URL"] = "http://127.0.0.1:1";
         fixture.check(candidate, BASE_VERSION);
@@ -186,7 +186,7 @@ testset "toolchain installation" {
     }
 
     test "installed toolchain is reused with new arguments" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -195,7 +195,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${BASE_VERSION}.json`)
@@ -226,7 +226,7 @@ testset "toolchain installation" {
     }
 
     test "missing managed binary requires explicit repair" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.remove(`baml/toolchains/${BASE_VERSION}/bin/baml-cli${fixture.suffix}`);
         fixture.write(
@@ -245,7 +245,7 @@ testset "toolchain installation" {
     }
 
     test "missing version file requires explicit repair" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.remove(`baml/toolchains/${BASE_VERSION}/VERSION`);
         fixture.write(
@@ -264,7 +264,7 @@ testset "toolchain installation" {
     }
 
     test "mismatched version file requires explicit repair" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(`baml/toolchains/${BASE_VERSION}/VERSION`, NEXT_VERSION);
         fixture.write(
@@ -284,7 +284,7 @@ testset "toolchain installation" {
 
     if (candidate.supports([root.harness.Capability.Symlinks])) {
         test "dangling installation symlink requires explicit repair" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.absent(BASE_VERSION);
             fixture.symlink(`baml/toolchains/${BASE_VERSION}`, "missing-installation");
@@ -296,7 +296,7 @@ testset "toolchain installation" {
     }
 
     test "installation file requires explicit repair" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.copy(baml.env.get_or_panic("WRAPPER_STUB"), `baml/toolchains/${BASE_VERSION}`);
@@ -307,7 +307,7 @@ testset "toolchain installation" {
     }
 
     test "explicit install preserves global selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.config(NEXT_VERSION);
@@ -317,7 +317,7 @@ testset "toolchain installation" {
     }
 
     test "forced install replaces usable toolchain" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.release(BASE_VERSION, "valid", identity = REINSTALLED_TOOLCHAIN_IDENTITY);
         fixture.manage(candidate, ["toolchain", "install", BASE_VERSION, "--force"], success = true);
@@ -325,7 +325,7 @@ testset "toolchain installation" {
     }
 
     test "failed forced install preserves usable toolchain" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.release(BASE_VERSION, "checksum", identity = REINSTALLED_TOOLCHAIN_IDENTITY);
         fixture.manage(
@@ -337,7 +337,7 @@ testset "toolchain installation" {
     }
 
     test "unreachable manifest server rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -355,7 +355,7 @@ testset "toolchain installation" {
     }
 
     test "manifest timeout rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -373,7 +373,7 @@ testset "toolchain installation" {
     }
 
     test "missing manifest rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -391,7 +391,7 @@ testset "toolchain installation" {
     }
 
     test "manifest server error rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -409,7 +409,7 @@ testset "toolchain installation" {
     }
 
     test "invalid manifest json rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -427,7 +427,7 @@ testset "toolchain installation" {
     }
 
     test "unsupported manifest schema rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -445,7 +445,7 @@ testset "toolchain installation" {
     }
 
     test "missing host artifact rejects install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -463,11 +463,11 @@ testset "toolchain installation" {
     }
 
     test "missing archive preserves other toolchains" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -488,11 +488,11 @@ testset "toolchain installation" {
     }
 
     test "interrupted archive preserves other toolchains" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -513,7 +513,7 @@ testset "toolchain installation" {
     }
 
     test "checksum mismatch preserves other toolchains" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -533,7 +533,7 @@ testset "toolchain installation" {
     }
 
     test "archive without cli is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.release(BASE_VERSION, "missing-cli");
@@ -550,7 +550,7 @@ testset "toolchain installation" {
     }
 
     test "archive with invalid layout is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.release(BASE_VERSION, "layout");
@@ -567,7 +567,7 @@ testset "toolchain installation" {
     }
 
     test "archive path traversal is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.release(BASE_VERSION, "traversal");
@@ -584,7 +584,7 @@ testset "toolchain installation" {
     }
 
     test "archive link entry is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.release(BASE_VERSION, "link");
@@ -603,25 +603,25 @@ testset "toolchain installation" {
     if (candidate.supports([root.harness.Capability.PosixPermissions])) {
         test "explicit and resolved installs verify downloaded executable" {
             for (
-                let args in [
+                own args in [
                     ["toolchain", "install"],
                     ["toolchain", "install", BASE_VERSION],
                     ["toolchain", "install", "--force"],
                     ["toolchain", "install", BASE_VERSION, "--force"],
                 ]
             ) {
-                let fixture = root.harness.Fixture.start();
+                own fixture = root.harness.Fixture.start();
                 defer { fixture.close(); }
                 fixture.project(BASE_VERSION);
-                let forced = args.includes("--force");
+                own forced = args.includes("--force");
                 if (!forced) {
                     fixture.absent(BASE_VERSION);
                 }
-                let installed: string[] = if (forced) { fixture.tree(`baml/toolchains/${BASE_VERSION}`) } else { [] };
+                own installed: string[] = if (forced) { fixture.tree(`baml/toolchains/${BASE_VERSION}`) } else { [] };
                 fixture.release(BASE_VERSION, "non-executable-cli");
-                let state = fixture.read(CHANNEL_STATE_FILE);
-                let project = fixture.read(PROJECT_MANIFEST_FILE);
-                let config = fixture.read(USER_CONFIG_FILE);
+                own state = fixture.read(CHANNEL_STATE_FILE);
+                own project = fixture.read(PROJECT_MANIFEST_FILE);
+                own config = fixture.read(USER_CONFIG_FILE);
                 fixture.manage(candidate, args, success = false, diagnostic = "not executable");
                 root.harness.require(
                     fixture.requests() == [`/version/${BASE_VERSION}.json`, `/${BASE_VERSION}.tar.gz`],
@@ -643,7 +643,7 @@ testset "toolchain installation" {
         }
 
         test "unwritable install destination preserves existing selection" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.absent(BASE_VERSION);
             fixture.chmod("baml/toolchains", "555");
@@ -661,7 +661,7 @@ testset "toolchain installation" {
     }
 
     test "failed install can be retried after server recovery" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -681,7 +681,7 @@ testset "toolchain installation" {
     }
 
     test "implicit install preserves cli json stdout" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
 
@@ -691,7 +691,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${BASE_VERSION}.json`)
@@ -707,7 +707,7 @@ testset "toolchain installation" {
     }
 
     test "stale install lock does not block install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.write(`baml/toolchains/.${BASE_VERSION}.lock`, "stale owner metadata\n");
@@ -717,7 +717,7 @@ testset "toolchain installation" {
             fixture.read(`baml/toolchains/${BASE_VERSION}/VERSION`).trim() == BASE_VERSION,
             "installation VERSION differs",
         );
-        let requests = fixture.requests();
+        own requests = fixture.requests();
         root.harness.require(
             requests.some((path) -> bool {
                 path.includes(`/version/${BASE_VERSION}.json`)
@@ -734,23 +734,23 @@ testset "toolchain installation" {
 
     test "install resolves omitted project target through normal installation" {
         for (
-            let args in [
+            own args in [
                 ["toolchain", "install"],
                 ["toolchain", "install", NEXT_VERSION],
                 ["toolchain", "install", "--force"],
                 ["toolchain", "install", NEXT_VERSION, "--force"],
             ]
         ) {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.project(NEXT_VERSION);
             fixture.absent(BASE_VERSION);
             fixture.absent(NEXT_VERSION);
-            let state = fixture.read(CHANNEL_STATE_FILE);
-            let config = fixture.read(USER_CONFIG_FILE);
-            let project = fixture.read(PROJECT_MANIFEST_FILE);
+            own state = fixture.read(CHANNEL_STATE_FILE);
+            own config = fixture.read(USER_CONFIG_FILE);
+            own project = fixture.read(PROJECT_MANIFEST_FILE);
             fixture.manage(candidate, args);
-            let extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
+            own extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
             root.harness.require(
                 fixture.requests() == [`/version/${NEXT_VERSION}.json`, `/${NEXT_VERSION}${extension}`],
                 "resolved and explicit targets did not use the same acquisition path",
@@ -767,15 +767,15 @@ testset "toolchain installation" {
     }
 
     test "bare install records unrecorded selected channel once" {
-        for (let flags in [[], ["--force"]]) {
-            let fixture = root.harness.Fixture.start();
+        for (own flags in [[], ["--force"]]) {
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.project("nightly", key = "channel");
             fixture.remove(CHANNEL_STATE_FILE);
             fixture.absent(BASE_VERSION);
             fixture.absent(NEXT_VERSION);
             fixture.manage(candidate, ["toolchain", "install"].concat(flags));
-            let extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
+            own extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
             root.harness.require(
                 fixture.requests() == ["/nightly.json", `/${NEXT_VERSION}${extension}`],
                 "resolved channel target was acquired more than once",
@@ -787,7 +787,7 @@ testset "toolchain installation" {
     }
 
     test "bare install rejects local project target without acquisition" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("./build/baml-cli", key = "path");
         fixture.manage(candidate, ["toolchain", "install"], success = false, diagnostic = "nothing to install");
@@ -795,18 +795,18 @@ testset "toolchain installation" {
     }
 
     test "bare install uses environment selection" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
         fixture.env["BAML_TOOLCHAIN"] = LATEST_VERSION;
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let args = ["toolchain", "install"];
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own args = ["toolchain", "install"];
         fixture.absent(BASE_VERSION);
         fixture.absent(NEXT_VERSION);
         fixture.absent(LATEST_VERSION);
         fixture.manage(candidate, args);
         root.harness.require(fixture.read(CHANNEL_STATE_FILE) == state, "bare install advanced an existing channel");
-        let extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
+        own extension = if (fixture.windows) { ".zip" } else { ".tar.gz" };
         root.harness.require(
             fixture.requests() == [`/version/${LATEST_VERSION}.json`, `/${LATEST_VERSION}${extension}`],
             "environment override did not resolve the install target",
@@ -815,12 +815,12 @@ testset "toolchain installation" {
     }
 
     test "bare install preserves recorded channel version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("nightly", key = "channel");
         fixture.channel("nightly", LATEST_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let args = ["toolchain", "install"];
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own args = ["toolchain", "install"];
         fixture.absent(NEXT_VERSION);
         fixture.manage(candidate, args);
         root.harness.require(fixture.read(CHANNEL_STATE_FILE) == state, "bare install advanced an existing channel");
@@ -828,12 +828,12 @@ testset "toolchain installation" {
     }
 
     test "bare forced install replaces recorded channel version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("nightly", key = "channel");
         fixture.channel("nightly", LATEST_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let args = ["toolchain", "install", "--force"];
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own args = ["toolchain", "install", "--force"];
         fixture.release(NEXT_VERSION, "valid", identity = REINSTALLED_TOOLCHAIN_IDENTITY);
         fixture.manage(candidate, args);
         root.harness.require(fixture.read(CHANNEL_STATE_FILE) == state, "bare install advanced an existing channel");
@@ -841,24 +841,24 @@ testset "toolchain installation" {
     }
 
     test "concurrent installs publish reusable manifest cache" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let value = BASE_VERSION;
+        own value = BASE_VERSION;
         fixture.absent(value);
-        let path = `server/version/${value}.json`;
+        own path = `server/version/${value}.json`;
         fixture.write(
             path,
             fixture.read(path).replace_all("2026-01-01T00:00:00Z", "x".repeat(STRESS_PAYLOAD_BYTES)),
         );
-        let first = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
-        let second = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
-        let third = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
-        let fourth = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
-        let outputs = [await first, await second, await third, await fourth];
-        for (let output in outputs) {
+        own first = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
+        own second = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
+        own third = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
+        own fourth = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
+        own outputs = [await first, await second, await third, await fourth];
+        for (own output in outputs) {
             root.harness.require(output.ok(), `concurrent install failed: ${output.stderr.to_string()}`);
         }
-        let requests = fixture.requests().length();
+        own requests = fixture.requests().length();
         fixture.write(`${path}.status`, "500");
         fixture.absent(value);
         fixture.manage(candidate, ["toolchain", "install", value]);

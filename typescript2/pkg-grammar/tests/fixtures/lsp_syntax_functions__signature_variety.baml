@@ -1,10 +1,10 @@
 function InputNone() -> int {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt`fa`)
 }
 
 function InputSimple(a: string, b: int | bool) -> int {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt`fa`)
 }
 
@@ -14,7 +14,7 @@ class Email {
 }
 
 function InputObject(email: Email) -> string {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt` subject line ${email.subject} `)
 }
 
@@ -25,7 +25,7 @@ enum Color {
 }
 
 function InputEnum(color: Color) -> string {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt` color ${color} `)
 }
 
@@ -48,18 +48,18 @@ string
 
 // Or else
 {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt` color ${color} `)
 }
 
 
 function InputImage(img: image) -> string {
-  let client = ai.clients.resolve("openai/gpt-4o");
+  own client = ai.clients.resolve("openai/gpt-4o");
   run(client, prompt` image ${img} `)
 }
 
 function ExtractName(text: string) -> string {
-  let client = ai.clients.resolve("openai/gpt-4o-mini");
+  own client = ai.clients.resolve("openai/gpt-4o-mini");
   run(client, prompt`
     Extract the person's name from this text: ${text}
     Return only the name, nothing else.

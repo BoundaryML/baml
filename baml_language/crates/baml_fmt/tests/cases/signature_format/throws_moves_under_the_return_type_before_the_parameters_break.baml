@@ -15,7 +15,7 @@ interface Client {
 }
 
 function lambdas() -> int {
-    let f = (request: Request, options: Options) -> Response throws NetworkError | TimeoutError | X {
+    own f = (request: Request, options: Options) -> Response throws NetworkError | TimeoutError | X {
         x
     };
     consume((request: Request, options: Options) -> Response throws NetworkError | TimeoutError | X {

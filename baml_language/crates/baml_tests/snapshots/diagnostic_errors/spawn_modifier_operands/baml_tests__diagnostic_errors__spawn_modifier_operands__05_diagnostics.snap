@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `5` does not implement interface `baml.spawn.Modifier<int, never, Output = int>`
     ╭─[spawn_modifier_operands.baml:21:24]
- 21 │     let x = spawn with 5 { 1 };
+ 21 │     own x = spawn with 5 { 1 };
     ·                        ─
     ╰────
 
@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `(x: int) -> int throws never` does not implement interface `baml.spawn.Modifier<int, never, Output = int>`
     ╭─[spawn_modifier_operands.baml:27:24]
- 27 │     let x = spawn with helper { 1 };
+ 27 │     own x = spawn with helper { 1 };
     ·                        ──────
     ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `string` does not implement interface `baml.spawn.Modifier<int, never, Output = int>`
     ╭─[spawn_modifier_operands.baml:34:24]
- 34 │     let x = spawn with name { 1 };
+ 34 │     own x = spawn with name { 1 };
     ·                        ────
     ╰────
 
@@ -31,8 +31,8 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[spawn_modifier_operands.baml:40:42]
  40 │ ╭─▶ function other_instantiation() -> string {
- 41 │ │       let m = OnlyInts {};
- 42 │ │       let x = spawn with m { "text" };
+ 41 │ │       own m = OnlyInts {};
+ 42 │ │       own x = spawn with m { "text" };
  43 │ │       await x
  44 │ ├─▶ }
     · ╰──── expected `string`, found `int`
@@ -42,7 +42,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[spawn_modifier_operands.baml:42:26]
- 42 │     let x = spawn with m { "text" };
+ 42 │     own x = spawn with m { "text" };
     ·                          ─────┬────
     ·                               ╰── expected `int`, found `"text"`
     ╰────
@@ -51,7 +51,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `NotAModifier` does not implement interface `baml.spawn.Modifier<int, never, ApplyError = never, Error = never, Output = int>`
     ╭─[spawn_modifier_operands.baml:50:24]
- 50 │     let x = spawn with m { 1 };
+ 50 │     own x = spawn with m { 1 };
     ·                        ─
     ╰────
 
@@ -60,7 +60,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[spawn_modifier_operands.baml:56:81]
  56 │ ╭─▶ function unpinned_bound<M extends baml.spawn.Modifier<int, never>>(m: M) -> int {
- 57 │ │       let x = spawn with m { 1 };
+ 57 │ │       own x = spawn with m { 1 };
  58 │ │       await x
  59 │ ├─▶ }
     · ╰──── expected `int`, found `(M as baml.spawn.Modifier<int, never>).Output`

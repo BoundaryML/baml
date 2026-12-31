@@ -292,7 +292,7 @@ pub fn package_alias_cycles(
                 Definition::Class(_)
                 | Definition::Enum(_)
                 | Definition::Function(_)
-                | Definition::Let(_) => {}
+                | Definition::Global(_) => {}
             }
         }
     }
@@ -699,7 +699,7 @@ impl<'a, 'db> Mentions<'a, 'db> {
             Definition::Class(_)
             | Definition::Enum(_)
             | Definition::Function(_)
-            | Definition::Let(_) => return,
+            | Definition::Global(_) => return,
         };
         let name = qualify_def(db, *def, name);
         self.found.push((name, place));
@@ -741,7 +741,7 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 | Definition::Enum(_)
                 | Definition::Interface(_)
                 | Definition::Function(_)
-                | Definition::Let(_),
+                | Definition::Global(_),
             ) => false,
         }
     }

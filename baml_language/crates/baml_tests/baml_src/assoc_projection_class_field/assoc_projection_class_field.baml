@@ -17,7 +17,7 @@ class ApcfProj<T extends ApcfHasOut> {
 }
 
 test "a class field typed by a projection on the class parameter" {
-    let p: ApcfProj<ApcfIntOut> = ApcfProj { v: 3 };
+    own p: ApcfProj<ApcfIntOut> = ApcfProj { v: 3 };
     assert.equal(p.v, 3)
 }
 
@@ -35,8 +35,8 @@ function apcf_flag(p: ApcfProj<ApcfBoolOut>) -> int {
 }
 
 test "patterns on a projection-typed field see the type it reduces to" {
-    let yes: ApcfProj<ApcfBoolOut> = ApcfProj { v: true };
-    let no: ApcfProj<ApcfBoolOut> = ApcfProj { v: false };
+    own yes: ApcfProj<ApcfBoolOut> = ApcfProj { v: true };
+    own no: ApcfProj<ApcfBoolOut> = ApcfProj { v: false };
     assert.equal(apcf_flag(yes), 1);
     assert.equal(apcf_flag(no), 0)
 }

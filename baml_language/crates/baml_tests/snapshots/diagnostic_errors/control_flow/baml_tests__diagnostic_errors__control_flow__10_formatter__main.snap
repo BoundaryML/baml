@@ -11,11 +11,11 @@ function SimpleFunction() -> int {
 // Headers at various levels
 function Headers() -> string {
     //# Setup
-    let x = 1;
+    own x = 1;
     //## Configuration
-    let y = 2;
+    own y = 2;
     //# Processing
-    let z = x + y;
+    own z = x + y;
     // Synthetic error: this project lives in diagnostic_errors/ and must
     // carry at least one error for tier classification. M2 added
     // Int.to_string (BEP-049 §11), which was previously the failing call
@@ -56,7 +56,7 @@ function ElseIfChain(x: int) -> string {
 // While loop with headers
 function WhileWithHeaders() -> int {
     //# Initialize
-    let count = 0;
+    own count = 0;
     //# Loop
     while (count < 10) {
         //# Iteration

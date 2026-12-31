@@ -1,5 +1,5 @@
 function h(c: bool) -> int {
-    let v = if c { 1 } else { 2 };
+    own v = if c { 1 } else { 2 };
      // ^ int
     v
 }

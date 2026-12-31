@@ -1,10 +1,10 @@
 function f(x: int) -> int {
-    let a = -/* c */ x;
-    let b = - // c
+    own a = -/* c */ x;
+    own b = - // c
         x;
-    let c = -
+    own c = -
         // c
         x;
-    let d = !/* n */!x;
+    own d = !/* n */!x;
     a + b + c + d
 }

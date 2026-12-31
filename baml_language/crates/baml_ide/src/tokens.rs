@@ -10,8 +10,8 @@ use baml_syntax::{
     nodes::{
         AnyObjectCtor, Arg, AssocTypeBinding, AssocTypeDecl, AssocTypeDef, Attribute,
         BindingPattern, CatchClause, ClassDef, DottedName, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, MethodSig, Name as NameNode, ObjectField, ObjectLiteral,
+        FunctionDef, GenericApplyExpr, GenericParam, GlobalItem, ImplementsBlock, ImplementsFor,
+        InterfaceDef, InterfaceFieldLink, MethodSig, Name as NameNode, ObjectField, ObjectLiteral,
         Param, PathExpr, PathType, QualifiedPath, TypeAliasDef, TypeBindingStmt,
     },
     ops::{AnyOperator, OpTok, Operator as _},
@@ -570,7 +570,7 @@ impl Walk<'_> {
             Some(decl(SemanticTokenType::Parameter))
         } else if parent.cast::<BindingPattern>().is_some() {
             let (ty, modifiers) = decl(SemanticTokenType::Variable);
-            let global = self.enclosed_by(parent, |a| a.cast::<LetItem>().is_some());
+            let global = self.enclosed_by(parent, |a| a.cast::<GlobalItem>().is_some());
             Some(if global {
                 (ty, modifiers | ModifierSet::READONLY)
             } else {
@@ -873,12 +873,12 @@ function projection(b: B) -> string throws never { (B as Shows).show(b) }
     }
 
     #[test]
-    fn let_type_declares_a_type_parameter() {
+    fn type_binding_declares_a_type_parameter() {
         let (db, file) = test_db(
             r#"interface Named { name: string }
 
 function f(t: reflect.Type) -> reflect.Type {
-    let type T extends Named = t else { return t };
+    type T extends Named = t else { return t };
     reflect.Type.of<T>()
 }
 "#,
@@ -886,7 +886,6 @@ function f(t: reflect.Type) -> reflect.Type {
         let tokens = semantic_tokens(&db, file);
         let rendered = render(&db, file, tokens);
         for expected in [
-            "keyword        \"let\"",
             "keyword        \"type\"",
             "typeParameter  [declaration] \"T\"",
             "interface      \"Named\"",
@@ -1007,7 +1006,7 @@ class Person {
 }
 
 function greet(person: Person) -> string {
-  let greeting = "hi \u{1F600} \x41";
+  own greeting = "hi \u{1F600} \x41";
   if person.status == Status.Active {
     greeting
   } else {

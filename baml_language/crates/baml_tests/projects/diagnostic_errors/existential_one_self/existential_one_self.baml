@@ -34,14 +34,14 @@ class P {
         function twice(self, other: P) -> int throws never { self.v + other.v }
         function maybe(self, other: P?) -> int throws never {
             match (other) {
-                let p: P => self.v + p.v,
+                own p: P => self.v + p.v,
                 null => self.v,
             }
         }
         function eithered(self, other: P | int) -> int throws never {
             match (other) {
-                let p: P => self.v + p.v,
-                let n: int => self.v + n,
+                own p: P => self.v + p.v,
+                own n: int => self.v + n,
             }
         }
         function boxed(self) -> P[] throws never { [self] }
@@ -51,28 +51,28 @@ class P {
 
 function through_existential(a: Pairable, b: Pairable) -> int throws never {
     // legal: one `Self`, first — dispatched from `a`
-    let dispatched = Pairable.pair(a, 1);
+    own dispatched = Pairable.pair(a, 1);
     // error: a static is not an instance member
-    let on_instance = a.pair(1);
+    own on_instance = a.pair(1);
     // error: two `Self` parameters
-    let two_selfs = Pairable.both(a, b);
+    own two_selfs = Pairable.both(a, b);
     // legal: one `Self`, second — dispatched from `a`
-    let later = Pairable.later(1, a);
+    own later = Pairable.later(1, a);
     // error: the one `Self` parameter has a default, so a call may omit it
-    let optional_param = Pairable.opt(1, x = a);
+    own optional_param = Pairable.opt(1, x = a);
     // error: no `Self` parameter at all
-    let no_self = Pairable.make(1);
+    own no_self = Pairable.make(1);
     // error: `self` plus another `Self`
-    let receiver_and_self = a.twice(b);
+    own receiver_and_self = a.twice(b);
     // error: `Self?` is a second `Self` parameter — `b` could be any other
     // implementor, and the callee is compiled for one
-    let optional_self = a.maybe(b);
+    own optional_self = a.maybe(b);
     // error: `Self | int` likewise
-    let union_self = a.eithered(b);
+    own union_self = a.eithered(b);
     // error: `Self[]`
-    let nested = a.boxed();
+    own nested = a.boxed();
     // legal: bare `-> Self`
-    let legal = a.clone();
+    own legal = a.clone();
     dispatched + later
 }
 

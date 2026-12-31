@@ -28,13 +28,13 @@ function reject(detail: string) -> ai.errors.InvalidRequest {
 // Only finite Choice members are accepted. Reflected (canonical) union order
 // is preserved; a key collision belongs to the first member that offered it.
 function options(ty: reflect.Type) -> ChoiceOption[] {
-    if let en: reflect.Enum = ty.as_enum() {
-        let type T = ty;
-        let out: ChoiceOption[] = [];
-        for (let variant in en.values()) {
+    if own en: reflect.Enum = ty.as_enum() {
+        type T = ty;
+        own out: ChoiceOption[] = [];
+        for (own variant in en.values()) {
             if (!variant.has_tag<sap.Skip>()) {
-                let alias_tag = variant.tag<sap.Alias>();
-                let desc_tag = variant.tag<sap.Description>();
+                own alias_tag = variant.tag<sap.Alias>();
+                own desc_tag = variant.tag<sap.Description>();
                 out.push(ChoiceOption {
                     key: if (alias_tag != null) {
                         alias_tag.name
@@ -52,10 +52,10 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
         }
         return out;
     }
-    if let union: reflect.Union = ty.as_union() {
-        let out: ChoiceOption[] = [];
-        for (let member in union.member_types()) {
-            for (let option in options(member)) {
+    if own union: reflect.Union = ty.as_union() {
+        own out: ChoiceOption[] = [];
+        for (own member in union.member_types()) {
+            for (own option in options(member)) {
                 out.push(option);
             }
         }
@@ -70,13 +70,13 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
             },
         ];
     }
-    if let ev: reflect.EnumVariant = ty.as_enum_variant() {
-        let variant = ev.value();
+    if own ev: reflect.EnumVariant = ty.as_enum_variant() {
+        own variant = ev.value();
         if (variant.has_tag<sap.Skip>()) {
             return [];
         }
-        let alias_tag = variant.tag<sap.Alias>();
-        let desc_tag = variant.tag<sap.Description>();
+        own alias_tag = variant.tag<sap.Alias>();
+        own desc_tag = variant.tag<sap.Description>();
         return [
             ChoiceOption {
                 key: if (alias_tag != null) {
@@ -93,20 +93,20 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
             },
         ];
     }
-    if let literal: reflect.Literal = ty.as_literal() {
-        let value = literal.value();
-        let key = match (value) {
-            let text: string => text,
-            let number: int => number.to_string(),
-            let number: bigint => number.to_string(),
-            let boolean: bool => {
+    if own literal: reflect.Literal = ty.as_literal() {
+        own value = literal.value();
+        own key = match (value) {
+            own text: string => text,
+            own number: int => number.to_string(),
+            own number: bigint => number.to_string(),
+            own boolean: bool => {
                 if (boolean) {
                     "true"
                 } else {
                     "false"
                 }
             },
-            let _: float => {
+            own _: float => {
                 throw reject(`Decisions cannot convert Choice member ${ty.to_string()}`);
             },
         };
@@ -125,8 +125,8 @@ function accepts_null(ty: reflect.Type) -> bool {
     if (ty == reflect.Type.of<null>() || ty == reflect.Type.of<unknown>()) {
         return true;
     }
-    if let union: reflect.Union = ty.as_union() {
-        for (let member in union.member_types()) {
+    if own union: reflect.Union = ty.as_union() {
+        for (own member in union.member_types()) {
             if (accepts_null(member)) {
                 return true;
             }
@@ -144,24 +144,24 @@ function collect(
     prefix: ai.content.Block[],
     ancestors: reflect.Type[],
 ) -> Leaf[] {
-    for (let ancestor in ancestors) {
+    for (own ancestor in ancestors) {
         if (ancestor == ty) {
             throw reject(`Decisions cannot convert recursive type ${ty.to_string()}`);
         }
     }
-    if let cls: reflect.Class = ty.as_class() {
-        let out: Leaf[] = [];
-        for (let field in cls.fields()) {
-            let field_type = field.type;
+    if own cls: reflect.Class = ty.as_class() {
+        own out: Leaf[] = [];
+        for (own field in cls.fields()) {
+            own field_type = field.type;
             if (field.has_tag<sap.Skip>()) {
                 if (!accepts_null(field_type)) {
                     throw reject(`Skipped Decisions field ${field.name} must accept null`);
                 }
             } else {
-                let alias_tag = field.tag<sap.Alias>();
-                let desc_tag = field.tag<sap.Description>();
+                own alias_tag = field.tag<sap.Alias>();
+                own desc_tag = field.tag<sap.Description>();
                 for (
-                    let leaf in collect(
+                    own leaf in collect(
                         field_type,
                         ids.concat([field.name]),
                         labels.concat([
@@ -191,12 +191,12 @@ function collect(
         return out;
     }
 
-    let choices: ChoiceOption[] = [];
+    own choices: ChoiceOption[] = [];
     if (ty != bool.type() && ty != float.type()) {
-        let seen: map<string, bool> = {};
-        for (let option in options(ty)) {
+        own seen: map<string, bool> = {};
+        for (own option in options(ty)) {
             if (!seen.has(option.key)) {
-                let _ = seen.set(option.key, true);
+                own _ = seen.set(option.key, true);
                 choices.push(option);
             }
         }
@@ -207,9 +207,9 @@ function collect(
         }
     }
 
-    let type_description = match (ty.as_enum()) {
-        let en: reflect.Enum => {
-            let desc_tag = en.tag<sap.Description>();
+    own type_description = match (ty.as_enum()) {
+        own en: reflect.Enum => {
+            own desc_tag = en.tag<sap.Description>();
             if (desc_tag != null) {
                 desc_tag.text
             } else {
@@ -218,14 +218,14 @@ function collect(
         },
         null => null,
     };
-    let local = description ?? type_description ?? "";
-    let contextual = if (ids.length() > 1 || aliased) {
+    own local = description ?? type_description ?? "";
+    own contextual = if (ids.length() > 1 || aliased) {
         `${labels.join(".")}: ${local}`
     } else {
         local
     };
-    let parts = prefix.concat([ai.content.Text { text: contextual }]);
-    let instructions = ai.content.text(parts).trim();
+    own parts = prefix.concat([ai.content.Text { text: contextual }]);
+    own instructions = ai.content.text(parts).trim();
     if (instructions.length() == 0) {
         throw reject(
             `Decisions question ${ids.join(".")} needs instructions: use role("instructions") or @description`,
@@ -246,8 +246,8 @@ function collect(
 }
 
 function validate_blocks(blocks: ai.content.Block[], instructions: bool = false) -> void {
-    for (let block in blocks) {
-        if let media: ai.content.Media = block {
+    for (own block in blocks) {
+        if own media: ai.content.Media = block {
             if (instructions || media.kind() != "image") {
                 throw reject(`Decisions does not support ${media.kind()} in this input`);
             }
@@ -259,11 +259,11 @@ function plan(input: ai.ModelTurnInput) -> Plan {
     if (!input.toolbox.is_empty()) {
         throw reject("Decisions does not support tools");
     }
-    let rendered = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let prefix: ai.content.Block[] = [];
-    let evidence: ai.content.Block[] = [];
-    for (let message in rendered.messages()) {
-        let blocks = ai.wire.prompt_blocks(message);
+    own rendered = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own prefix: ai.content.Block[] = [];
+    own evidence: ai.content.Block[] = [];
+    for (own message in rendered.messages()) {
+        own blocks = ai.wire.prompt_blocks(message);
         validate_blocks(blocks, instructions = message.role == "instructions");
         if (message.role == "instructions") {
             prefix.push(ai.content.Text {
@@ -277,16 +277,16 @@ function plan(input: ai.ModelTurnInput) -> Plan {
             evidence = evidence.concat(blocks);
         }
     }
-    for (let entry in input.journal.entries()) {
-        let blocks: ai.content.Block[] = match (entry) {
-            let user: ai.events.UserMessage => user.content,
-            let assistant: ai.events.AssistantMessage => {
-                let out: ai.content.Block[] = [];
-                for (let block in assistant.content) {
+    for (own entry in input.journal.entries()) {
+        own blocks: ai.content.Block[] = match (entry) {
+            own user: ai.events.UserMessage => user.content,
+            own assistant: ai.events.AssistantMessage => {
+                own out: ai.content.Block[] = [];
+                for (own block in assistant.content) {
                     match (block) {
-                        let text: ai.content.Text => out.push(text),
-                        let media: ai.content.Media => out.push(media),
-                        let tool: ai.content.ToolUse => {
+                        own text: ai.content.Text => out.push(text),
+                        own media: ai.content.Media => out.push(media),
+                        own tool: ai.content.ToolUse => {
                             throw reject("Decisions does not support tool history");
                         },
                         _ => null,
@@ -294,7 +294,7 @@ function plan(input: ai.ModelTurnInput) -> Plan {
                 }
                 out
             },
-            let tool: ai.events.ToolCompleted => {
+            own tool: ai.events.ToolCompleted => {
                 throw reject("Decisions does not support tool history");
             },
             _ => [],
@@ -307,9 +307,9 @@ function plan(input: ai.ModelTurnInput) -> Plan {
             evidence = evidence.concat(blocks);
         }
     }
-    let images = 0;
-    for (let block in evidence) {
-        if let media: ai.content.Media = block {
+    own images = 0;
+    for (own block in evidence) {
+        if own media: ai.content.Media = block {
             images = images + 1;
         }
     }
@@ -323,19 +323,19 @@ function plan(input: ai.ModelTurnInput) -> Plan {
 }
 
 function evidence(p: Plan, preview: bool) -> baml.json.json {
-    let parts: baml.json.json[] = [];
-    let has_images = false;
-    for (let block in p.evidence) {
+    own parts: baml.json.json[] = [];
+    own has_images = false;
+    for (own block in p.evidence) {
         match (block) {
-            let text: ai.content.Text => {
+            own text: ai.content.Text => {
                 parts.push({ "type": "input_text", "text": text.text });
             },
-            let media: ai.content.Media => {
+            own media: ai.content.Media => {
                 if (media.kind() != "image") {
                     throw reject("Decisions only supports image media");
                 }
-                let image = media.media;
-                let resolved = if (preview) {
+                own image = media.media;
+                own resolved = if (preview) {
                     ai.wire.resolve_media_preview(image)
                 } else {
                     ai.wire.resolve_media(image, true)
@@ -366,9 +366,9 @@ function request(
     p: Plan,
     preview: bool,
 ) -> baml.http.Request {
-    let questions: baml.json.json[] = [];
-    for (let leaf in p.leaves) {
-        let question: map<string, baml.json.json> = {
+    own questions: baml.json.json[] = [];
+    for (own leaf in p.leaves) {
+        own question: map<string, baml.json.json> = {
             "type": if (leaf.options.length() == 0) {
                 "predicate"
             } else {
@@ -378,27 +378,27 @@ function request(
             "instructions": leaf.instructions,
         };
         if (leaf.options.length() > 0) {
-            let choices: baml.json.json[] = [];
-            for (let option in leaf.options) {
-                let choice: map<string, baml.json.json> = { "value": option.key };
-                if let description: string = option.description {
-                    let _ = choice.set("description", description);
+            own choices: baml.json.json[] = [];
+            for (own option in leaf.options) {
+                own choice: map<string, baml.json.json> = { "value": option.key };
+                if own description: string = option.description {
+                    own _ = choice.set("description", description);
                 }
                 choices.push(choice);
             }
-            let _ = question.set("choices", choices);
+            own _ = question.set("choices", choices);
         }
         questions.push(question);
     }
-    let headers: map<string, string> = { "content-type": "application/json" };
+    own headers: map<string, string> = { "content-type": "application/json" };
     if (!preview) {
-        let key: string = ai.wire.resolve_credential(c.api_key, "OPENAI_API_KEY") else {
+        own key: string = ai.wire.resolve_credential(c.api_key, "OPENAI_API_KEY") else {
             throw reject("openai-decisions needs api_key or OPENAI_API_KEY");
         };
-        let _ = headers.set("authorization", `Bearer ${key}`);
+        own _ = headers.set("authorization", `Bearer ${key}`);
     }
-    let base = ai.wire.resolve_credential(c.base_url, null) ?? "https://api.openai.com/v1";
-    let trimmed = if (base.ends_with("/")) {
+    own base = ai.wire.resolve_credential(c.base_url, null) ?? "https://api.openai.com/v1";
+    own trimmed = if (base.ends_with("/")) {
         base.slice(0, base.length() - 1)
     } else {
         base
@@ -444,7 +444,7 @@ function decode(leaf: Leaf, answer: Answer) -> unknown {
         };
     }
     if (leaf.options.length() == 0) {
-        let probability: float = answer.probability else {
+        own probability: float = answer.probability else {
             throw failed(`Missing predicate for ${leaf.id}`);
         };
         if (answer.type != "predicate" || probability < 0.0 || probability > 1.0) {
@@ -458,7 +458,7 @@ function decode(leaf: Leaf, answer: Answer) -> unknown {
     if (answer.type != "choice") {
         throw failed(`Expected choice for ${leaf.id}`);
     }
-    for (let option in leaf.options) {
+    for (own option in leaf.options) {
         if (answer.choice == option.key) {
             return option.value;
         }
@@ -469,20 +469,20 @@ function decode(leaf: Leaf, answer: Answer) -> unknown {
 }
 
 function assemble(ty: reflect.Type, path: string[], values: map<string, unknown>) -> unknown {
-    if let cls: reflect.Class = ty.as_class() {
-        let fields: map<string, unknown> = {};
-        for (let field in cls.fields()) {
+    if own cls: reflect.Class = ty.as_class() {
+        own fields: map<string, unknown> = {};
+        for (own field in cls.fields()) {
             if (field.has_tag<sap.Skip>()) {
-                let _ = fields.set(field.name, null);
+                own _ = fields.set(field.name, null);
             } else {
-                let field_type = field.type;
-                let _ = fields.set(
+                own field_type = field.type;
+                own _ = fields.set(
                     field.name,
                     assemble(field_type, path.concat([field.name]), values),
                 );
             }
         }
-        let type T = ty;
+        type T = ty;
         return reflect.Class.instantiate<T>(fields);
     }
     values.get(if (path.length() == 0) {
@@ -493,8 +493,8 @@ function assemble(ty: reflect.Type, path: string[], values: map<string, unknown>
 }
 
 function invoke(c: root.DecisionsClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let p = plan(input);
-    let sent = ai.wire.send_as_with_wire<Response>(
+    own p = plan(input);
+    own sent = ai.wire.send_as_with_wire<Response>(
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(request(c, input, p, false)),
         ai.events.ModelKey {
             provider: c.provider(),
@@ -507,26 +507,26 @@ function invoke(c: root.DecisionsClient, input: ai.ModelTurnInput) -> ai.ModelTu
             "Decisions returned a different number of answers than questions",
         );
     }
-    let answers: map<string, Answer> = {};
-    for (let answer in sent.value.answers) {
-        let name: string = answer.name else {
+    own answers: map<string, Answer> = {};
+    for (own answer in sent.value.answers) {
+        own name: string = answer.name else {
             throw failed("Decisions answer is missing its name");
         };
         if (answers.has(name)) {
             throw failed(`Duplicate Decisions answer ${name}`);
         }
-        let _ = answers.set(name, answer);
+        own _ = answers.set(name, answer);
     }
-    let values: map<string, unknown> = {};
-    for (let leaf in p.leaves) {
-        let answer: Answer = answers.get(leaf.id) else {
+    own values: map<string, unknown> = {};
+    for (own leaf in p.leaves) {
+        own answer: Answer = answers.get(leaf.id) else {
             throw failed(`Missing Decisions answer ${leaf.id}`);
         };
-        let _ = values.set(leaf.id, decode(leaf, answer));
+        own _ = values.set(leaf.id, decode(leaf, answer));
     }
-    let value = assemble(input.output_type, [], values);
-    let usage: ai.events.Usage? = match (sent.value.usage) {
-        let reported: root.internal.OaUsage => {
+    own value = assemble(input.output_type, [], values);
+    own usage: ai.events.Usage? = match (sent.value.usage) {
+        own reported: root.internal.OaUsage => {
             ai.events.Usage {
                 input_tokens: reported.input_tokens,
                 output_tokens: reported.output_tokens,

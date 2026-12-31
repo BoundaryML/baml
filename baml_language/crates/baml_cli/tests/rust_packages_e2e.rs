@@ -1366,8 +1366,8 @@ fn a_rust_method_that_nothing_calls_in_a_program_that_compiles_packages() {
 }
 
 function main() -> string throws unknown {
-    let host = reflect.Package.root();
-    let made = reflect.Package.compile(
+    own host = reflect.Package.root();
+    own made = reflect.Package.compile(
         { "main.baml": `function hello() -> string { "hi" }` },
         packages = { "host": host },
     );

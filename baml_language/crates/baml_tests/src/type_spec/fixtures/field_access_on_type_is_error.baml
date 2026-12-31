@@ -8,7 +8,7 @@ class C {
 }
 
 function f() -> int throws never {
-    let v = C.x;
+    own v = C.x;
      // ^ !error
     0
 }

@@ -3,40 +3,40 @@ class Foo {
     age: int
 }
 
-let foo = Foo {
+global foo = Foo {
     name: "John",
     age: 2,
 };
-let name = foo.name;
-let misspelling = foo.names;
-let nonsense = foo.name.field;
+global name = foo.name;
+global misspelling = foo.names;
+global nonsense = foo.name.field;
 
-let array_access_1 = [1, 2, 3][0];
-let array_access_2 = [1,2, 3]["hi"];
-let array_access_3 = [1,2, 3][foo.age];
-let array_access_4 = [1,2, 3][foo.name];
+global array_access_1 = [1, 2, 3][0];
+global array_access_2 = [1,2, 3]["hi"];
+global array_access_3 = [1,2, 3][foo.age];
+global array_access_4 = [1,2, 3][foo.name];
 
 // error: Error validating: Class Foo has no field names
 //   -->  expr/access.baml:11
 //    |
-// 10 | let name = foo.name;
-// 11 | let misspelling = foo.names;
+// 10 | own name = foo.name;
+// 11 | own misspelling = foo.names;
 //    |
 // error: Error validating: Can only access fields on class instances
 //   -->  expr/access.baml:12
 //    |
-// 11 | let misspelling = foo.names;
-// 12 | let nonsense = foo.name.field;
+// 11 | own misspelling = foo.names;
+// 12 | own nonsense = foo.name.field;
 //    |
 // error: Error validating: Array index must be integer
 //   -->  expr/access.baml:15
 //    |
-// 14 | let array_access_1 = [1, 2, 3][0];
-// 15 | let array_access_2 = [1,2, 3]["hi"];
+// 14 | own array_access_1 = [1, 2, 3][0];
+// 15 | own array_access_2 = [1,2, 3]["hi"];
 //    |
 // error: Error validating: Array index must be integer
 //   -->  expr/access.baml:17
 //    |
-// 16 | let array_access_3 = [1,2, 3][foo.age];
-// 17 | let array_access_4 = [1,2, 3][foo.name];
+// 16 | own array_access_3 = [1,2, 3][foo.age];
+// 17 | own array_access_4 = [1,2, 3][foo.name];
 //    |

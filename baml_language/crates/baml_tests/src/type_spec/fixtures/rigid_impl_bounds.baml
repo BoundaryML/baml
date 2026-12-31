@@ -47,7 +47,7 @@ function show_it<U extends Show>(u: U) -> string throws never {
 }
 
 function coerced<T>(b: Box<T>) -> Show throws never {
-    let shown: Show = b;
+    own shown: Show = b;
 //                    ^ mismatch: expected user.Show, got user.Box<T>
 //                    ^ implements: user.Box<T> does not satisfy user.Show
     shown
@@ -70,14 +70,14 @@ function operand<T>(a: Box<T>, b: Box<T>) -> string throws never {
 }
 
 function pinned<S extends Source>(r: Reader<S>) -> Sums throws never {
-    let sums: Sums = r;
+    own sums: Sums = r;
 //                   ^ mismatch: expected user.Sums, got user.Reader<S>
 //                   ^ implements: user.Reader<S> does not satisfy user.Source<Item = int>
     sums
 }
 
 function proved<T extends Show, S extends Source<Item = int>>(b: Box<Box<T>>, r: Reader<S>) -> string throws never {
-    let sums: Sums = r;
-    let shown: Show = b;
+    own sums: Sums = r;
+    own shown: Show = b;
     show_it(b) + (b + b)
 }

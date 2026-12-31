@@ -102,8 +102,8 @@ pub type TypeName = QualifiedTypeName<Package>;
 ///
 /// Modeled after TypeScript's fresh/regular literal type distinction.
 /// - **Fresh**: produced by literal expressions (`1`, `"hello"`). Widens to
-///   the base primitive at mutable binding sites (`let x = 1` → `int`).
-/// - **Regular**: produced by type annotations (`let x: 1 = 1`) or contextual
+///   the base primitive at mutable binding sites (`own x = 1` → `int`).
+/// - **Regular**: produced by type annotations (`own x: 1 = 1`) or contextual
 ///   typing. Preserved through mutable bindings.
 ///
 /// Freshness is **ignored** by the subtype checker — `Literal(1, Fresh)` and

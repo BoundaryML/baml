@@ -20,27 +20,27 @@ class reflect {
 // A user class named `reflect` wins over the package: construction and member
 // access on it hit the class.
 function user_class_shadows_package() -> string {
-    let r = reflect { label: "shadow" }
+    own r = reflect { label: "shadow" }
     return r.describe()
 }
 
 // Type-rooted path access on the user class also wins: `reflect.describe` is
 // the class's unbound method, not a package lookup.
 function unbound_user_method() -> string {
-    let m = reflect.describe
+    own m = reflect.describe
     return m(reflect { label: "x" })
 }
 
 // A local named `reflect` shadows both the class and the package.
 function local_shadows_package() -> int {
-    let reflect = 1
+    own reflect = 1
     return reflect + 1
 }
 
 // The class shadows the package entirely: `reflect.signature` is the
 // class's method, not the package's function of that name.
 function class_member_over_package_function() -> string {
-    let s = reflect.signature
+    own s = reflect.signature
     return s(reflect { label: "sig" })
 }
 

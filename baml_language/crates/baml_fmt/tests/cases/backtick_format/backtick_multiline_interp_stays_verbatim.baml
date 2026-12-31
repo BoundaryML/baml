@@ -1,5 +1,5 @@
 function D() -> string {
-    let x = `
+    own x = `
         a ${
             foo()
         } b

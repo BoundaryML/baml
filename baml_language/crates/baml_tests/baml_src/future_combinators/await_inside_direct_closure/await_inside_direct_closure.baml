@@ -6,8 +6,8 @@ function one() -> int {
 }
 
 function main() -> int {
-    let fut = spawn { one() };
-    let g = (x: baml.future.Future<int, never>) -> {
+    own fut = spawn { one() };
+    own g = (x: baml.future.Future<int, never>) -> {
         await x
     };
     g(fut)

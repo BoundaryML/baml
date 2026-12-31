@@ -16,7 +16,7 @@ function is_tree(v: unknown) -> bool { v is Tree }
 test "int_is_a_tree" { assert.is_true(is_tree(1)) }
 
 test "list_created_as_tree_is_a_tree" {
-    let t: Tree = [1, [2, 3]];
+    own t: Tree = [1, [2, 3]];
     assert.is_true(is_tree(t))
 }
 
