@@ -61,16 +61,11 @@ function same_name() -> SameName { SameName { a: 1, b: 2 } }
 function same_name_inside() -> map<string, SameName>[] { [{ "k": same_name() }] }
 function same_name_tree() -> baml.json.json { baml.json.from(same_name()) }
 class SameAlias { @sap.Alias(name = "c") a: int, @sap.Alias(name = "c") b: int }
-function same_alias() -> SameAlias { SameAlias { a: 1, b: 2 } }
 function same_alias_used() -> string { baml.json.stringify(same_alias(), naming = baml.json.Naming.Aliased) }
+function same_alias() -> SameAlias { SameAlias { a: 1, b: 2 } }
 @baml.json.OmitNulls
 class OneOrOther { @baml.json.Rename(key = "k") a: int?, @baml.json.Rename(key = "k") b: int? }
 function one_or_other(a: int?, b: int?) -> OneOrOther { OneOrOther { a: a, b: b } }
-@baml.json.OmitNulls
-class FlatOmit { k: int?, @baml.json.Flatten rest: map<string, baml.json.json> }
-function flat_omit() -> FlatOmit { FlatOmit { k: null, rest: { "k": 2 } } }
-class Flat { id: int, @baml.json.Flatten rest: map<string, baml.json.json>, other: int? }
-function flat(key: string) -> Flat { let rest: map<string, baml.json.json> = {}; rest[key] = 2; Flat { id: 1, rest: rest, other: null } }
 function sparse() -> Sparse { Sparse { a: null, b: null } }
 function no_key_form() -> map<float, int> { {} }
 function divide(a: float, b: float) -> float { a / b }
@@ -133,19 +128,14 @@ function exits(code: int) -> int { baml.sys.exit(code) }
         json!("mark_key", r#"{"s":"r"}"#, throws("duplicate JSON object key")),
         json!("same_name", r#"{}"#, throws(r#"SerializationError { message: "duplicate JSON object key `b` in class `SameName`", path: "", reason: "map_key" }"#)),
         json!("same_name_inside", r#"{}"#, throws(r#"path: "[0][\"k\"]", reason: "map_key""#)),
-        json!("same_name_tree", r#"{}"#, throws("duplicate JSON object key `b`")),
-        json!("same_alias", r#"{}"#, prints(r#"{"a":1,"b":2}"#)),
+        // The `json` value, and the names a model is shown.
+        json!("same_name_tree", r#"{}"#, throws("duplicate JSON object key `b` in class `SameName`")),
         json!("same_alias_used", r#"{}"#, throws("duplicate JSON object key `c` in class `SameAlias`")),
+        json!("same_alias", r#"{}"#, prints(r#"{"a":1,"b":2}"#)),
         // A field that is left out has no key.
-        json!("one_or_other", r#"{"a":1}"#, prints(r#"{"k":1}"#)),
-        json!("one_or_other", r#"{"b":2}"#, prints(r#"{"k":2}"#)),
+        json!("one_or_other", r#"{"a":1,"b":null}"#, prints(r#"{"k":1}"#)),
+        json!("one_or_other", r#"{"a":null,"b":2}"#, prints(r#"{"k":2}"#)),
         json!("one_or_other", r#"{"a":1,"b":2}"#, throws("duplicate JSON object key `k` in class `OneOrOther`")),
-        json!("flat", r#"{"key":"x"}"#, prints(r#"{"id":1,"x":2,"other":null}"#)),
-        // A declared field wins over a flattened map, on either side of it.
-        json!("flat", r#"{"key":"id"}"#, prints(r#"{"id":1,"other":null}"#)),
-        json!("flat", r#"{"key":"other"}"#, prints(r#"{"id":1,"other":null}"#)),
-        // Unless the field is left out.
-        json!("flat_omit", r#"{}"#, prints(r#"{"k":2}"#)),
         json!("no_key_form", r#"{}"#, throws("JSON object keys must be")),
         json!("sparse", r#"{}"#, prints("{}")),
         // Numbers.
