@@ -995,7 +995,7 @@ mod gc_guard {
             self.tid_is(tid, tag)
         }
 
-        /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)` + fence
+        /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)`
         /// (matches `bex2_scheduler::snapshot_array_len_and_storage`).
         pub(super) fn snapshot_array(
             &mut self,
@@ -1023,7 +1023,8 @@ mod gc_guard {
                 MemFlagsData::trusted().with_relaxed(true),
                 len_ptr_addr,
             );
-            self.builder.ins().fence();
+            // No fence: what is read next is found through the pointer that
+            // came with the length, so no processor reads it any earlier.
             self.builder.ins().isplit(raw_lp)
         }
 
