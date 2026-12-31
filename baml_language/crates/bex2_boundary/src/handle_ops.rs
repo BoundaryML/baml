@@ -203,12 +203,55 @@ fn is_immediate_only_ty(ty: &Ty) -> bool {
     }
 }
 
-/// Validates that `val` is a concrete `InstanceObject` matching `expected_type_id`,
-/// returning its resolved field `Ty` (with generic type arguments substituted if any).
+/// Resolves `field.ty` on a class instance `val`, substituting reified generic
+/// type arguments if `def.type_params > 0`.
+fn resolve_class_field_ty(
+    lib: &Library,
+    val: Value,
+    def: &crate::program::TypeDef,
+    field: &crate::program::Field,
+    strict_generic_args: bool,
+) -> Result<Ty, i32> {
+    if def.type_params == 0 {
+        return Ok(field.ty.clone());
+    }
+    let mut targs = Vec::with_capacity(def.type_params as usize);
+    for i in 0..def.type_params as usize {
+        let ta_tp = Worker::instance_type_arg(val, i).and_then(Worker::value_as_type);
+        let ta = if strict_generic_args {
+            let tp = ta_tp.ok_or_else(|| {
+                set_last_error(
+                    RC_ERR_TYPE_MISMATCH,
+                    "type_mismatch",
+                    format!(
+                        "generic type argument {i} of `{}` is missing",
+                        def.qualified_name
+                    ),
+                )
+            })?;
+            type_from_type_ref_strict(
+                lib,
+                tp,
+                &format!("field `{}` of `{}`", field.name, def.qualified_name),
+            )?
+        } else {
+            ta_tp
+                .and_then(|tp| type_from_type_ref_opt(lib, tp))
+                .unwrap_or(Ty::Unknown)
+        };
+        targs.push(ta);
+    }
+    Ok(substitute(&field.ty, &targs))
+}
+
+/// Validates that `val` is a concrete `InstanceObject` matching `expected_type_id`
+/// (either a class `TypeId` or an interface `TypeId` with declared fields),
+/// returning its resolved field `Ty` and concrete 0-based field index.
 /// When `strict_generic_args` is `true` (used by `field_set`), any unrepresentable
 /// generic type argument is rejected rather than falling back to `Ty::Unknown`.
 fn validate_instance_field(
     lib: &Library,
+    w: &OSWorker,
     val: Value,
     expected_type_id: TypeId,
     field_idx: u32,
@@ -222,20 +265,6 @@ fn validate_instance_field(
         ));
     }
     let def = lib.program.type_def(expected_type_id);
-    let RuntimeType::Class(want_cls) = def.runtime else {
-        return Err(set_last_error(
-            RC_ERR_TYPE_MISMATCH,
-            "type_mismatch",
-            format!("type `{}` is not a class", def.qualified_name),
-        ));
-    };
-    let TypeKind::Class { fields } = &def.kind else {
-        return Err(set_last_error(
-            RC_ERR_TYPE_MISMATCH,
-            "type_mismatch",
-            format!("type `{}` does not expose fields", def.qualified_name),
-        ));
-    };
     if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
         return Err(set_last_error_detail(
             RC_ERR_TYPE_MISMATCH,
@@ -255,63 +284,99 @@ fn validate_instance_field(
             "handle has no runtime class",
         ));
     };
-    if actual_cls != want_cls {
-        let actual_name = qualified_class_name(actual_cls);
-        return Err(set_last_error_detail(
-            RC_ERR_TYPE_MISMATCH,
-            "type_mismatch",
-            format!(
-                "expected instance of `{}`, got `{actual_name}`",
-                def.qualified_name
-            ),
-            Some(def.qualified_name.clone()),
-            Some(actual_name),
-        ));
-    }
-    let idx = field_idx as usize;
-    let Some(field) = fields.get(idx) else {
-        return Err(set_last_error(
-            RC_ERR_FIELD_NOT_FOUND,
-            "field_not_found",
-            format!(
-                "field index {field_idx} out of range for `{}` ({} fields)",
-                def.qualified_name,
-                fields.len()
-            ),
-        ));
-    };
-    let fty = if def.type_params > 0 {
-        let mut targs = Vec::with_capacity(def.type_params as usize);
-        for i in 0..def.type_params as usize {
-            let ta_tp = Worker::instance_type_arg(val, i).and_then(Worker::value_as_type);
-            let ta = if strict_generic_args {
-                let tp = ta_tp.ok_or_else(|| {
-                    set_last_error(
+    match (&def.runtime, &def.kind) {
+        (RuntimeType::Class(want_cls), TypeKind::Class { fields }) => {
+            if actual_cls != *want_cls {
+                let actual_name = qualified_class_name(actual_cls);
+                return Err(set_last_error_detail(
+                    RC_ERR_TYPE_MISMATCH,
+                    "type_mismatch",
+                    format!(
+                        "expected instance of `{}`, got `{actual_name}`",
+                        def.qualified_name
+                    ),
+                    Some(def.qualified_name.clone()),
+                    Some(actual_name),
+                ));
+            }
+            let idx = field_idx as usize;
+            let Some(field) = fields.get(idx) else {
+                return Err(set_last_error(
+                    RC_ERR_FIELD_NOT_FOUND,
+                    "field_not_found",
+                    format!(
+                        "field index {field_idx} out of range for `{}` ({} fields)",
+                        def.qualified_name,
+                        fields.len()
+                    ),
+                ));
+            };
+            let fty = resolve_class_field_ty(lib, val, def, field, strict_generic_args)?;
+            Ok((fty, idx))
+        }
+        (RuntimeType::Interface(iface_ptr), TypeKind::Interface { fields }) => {
+            let slot_idx = match unsafe {
+                bex2_runtime::ops::resolve_virtual_field_slot_index(w, val, *iface_ptr, field_idx)
+            } {
+                Ok(slot_idx) => slot_idx,
+                Err("field_out_of_range") => {
+                    return Err(set_last_error(
+                        RC_ERR_FIELD_NOT_FOUND,
+                        "field_not_found",
+                        format!(
+                            "interface field index {field_idx} out of range for `{}`",
+                            def.qualified_name
+                        ),
+                    ));
+                }
+                Err(_) => {
+                    let actual_name = qualified_class_name(actual_cls);
+                    return Err(set_last_error_detail(
                         RC_ERR_TYPE_MISMATCH,
                         "type_mismatch",
                         format!(
-                            "generic type argument {i} of `{}` is missing",
+                            "class `{actual_name}` does not implement interface `{}`",
                             def.qualified_name
                         ),
-                    )
-                })?;
-                type_from_type_ref_strict(
-                    lib,
-                    tp,
-                    &format!("field `{}` of `{}`", field.name, def.qualified_name),
-                )?
-            } else {
-                ta_tp
-                    .and_then(|tp| type_from_type_ref_opt(lib, tp))
-                    .unwrap_or(Ty::Unknown)
+                        Some(def.qualified_name.clone()),
+                        Some(actual_name),
+                    ));
+                }
             };
-            targs.push(ta);
+            let cls_type_args = usize::from(unsafe { *actual_cls.as_ref().type_args() });
+            let Some(concrete_idx) = slot_idx.checked_sub(cls_type_args) else {
+                return Err(set_last_error(
+                    RC_ERR_FIELD_NOT_FOUND,
+                    "field_not_found",
+                    format!(
+                        "interface field index {field_idx} resolved to invalid slot {slot_idx}"
+                    ),
+                ));
+            };
+            let fty = if let Some(concrete_tid) = lib.program.class_id(actual_cls) {
+                let concrete_def = lib.program.type_def(concrete_tid);
+                if let TypeKind::Class { fields: cfields } = &concrete_def.kind
+                    && let Some(cf) = cfields.get(concrete_idx)
+                {
+                    resolve_class_field_ty(lib, val, concrete_def, cf, strict_generic_args)?
+                } else {
+                    fields
+                        .get(field_idx as usize)
+                        .map_or(Ty::Unknown, |f| f.ty.clone())
+                }
+            } else {
+                fields
+                    .get(field_idx as usize)
+                    .map_or(Ty::Unknown, |f| f.ty.clone())
+            };
+            Ok((fty, concrete_idx))
         }
-        substitute(&field.ty, &targs)
-    } else {
-        field.ty.clone()
-    };
-    Ok((fty, idx))
+        _ => Err(set_last_error(
+            RC_ERR_TYPE_MISMATCH,
+            "type_mismatch",
+            format!("type `{}` does not expose fields", def.qualified_name),
+        )),
+    }
 }
 
 // ============================================================================
@@ -418,7 +483,7 @@ pub fn field_get(
     on_guest(lib, |worker| {
         let w = unsafe { &mut *worker };
         let val = resolve_live(lib, w, handle)?;
-        let (_fty, idx) = validate_instance_field(lib, val, expected_type_id, field_idx, false)?;
+        let (_fty, idx) = validate_instance_field(lib, w, val, expected_type_id, field_idx, false)?;
         let field_val = Worker::instance_field(val, idx).ok_or_else(|| {
             set_last_error(
                 RC_ERR_FIELD_NOT_FOUND,
@@ -451,7 +516,14 @@ pub fn field_set(
         let mut w = Worker::new(unsafe { &mut *worker });
         w.with_root_scope(|scope| {
             let val = resolve_live(lib, scope.worker().raw(), handle)?;
-            let (fty, idx) = validate_instance_field(lib, val, expected_type_id, field_idx, true)?;
+            let (fty, idx) = validate_instance_field(
+                lib,
+                scope.worker().raw(),
+                val,
+                expected_type_id,
+                field_idx,
+                true,
+            )?;
             let r_obj = scope.push(val);
             let mut tx = SyncDecodeTx::new();
             let new_val = {
@@ -1436,6 +1508,47 @@ pub fn handle_upgrade(lib: &Library, weak: u64) -> Result<Option<u64>, i32> {
             )),
             Err(e) => Err(set_last_error(RC_ERR_INTERNAL, "internal", e)),
         }
+    })
+}
+
+pub fn handle_is_type(lib: &Library, handle: u64, type_json: &[u8]) -> Result<bool, i32> {
+    let json: serde_json::Value = serde_json::from_slice(type_json).map_err(|e| {
+        set_last_error(
+            RC_ERR_INVALID_ARGUMENT,
+            "invalid_argument",
+            format!("invalid type JSON: {e}"),
+        )
+    })?;
+    let ty = lib.program.ty_from_describe(&json).map_err(|e| {
+        set_last_error(
+            RC_ERR_INVALID_ARGUMENT,
+            "invalid_argument",
+            format!("invalid type descriptor: {e}"),
+        )
+    })?;
+    let Some(realized) = lib.program.realized(&ty) else {
+        return Err(set_last_error(
+            RC_ERR_INVALID_ARGUMENT,
+            "invalid_argument",
+            "type descriptor cannot be realized at run time",
+        ));
+    };
+    on_guest(lib, |worker| {
+        let w = unsafe { &mut *worker };
+        let val = resolve_live(lib, w, handle)?;
+        let mark = w.root_mark();
+        let r = w.push_root(val);
+        let t = w.alloc_type(None, realized);
+        let live_v = w.get_root(r);
+        let ok = unsafe {
+            bex2_runtime::ops::is_type(
+                w,
+                live_v,
+                t.addr().as_ptr().cast::<bex2_heap_types::TypeObject>(),
+            )
+        };
+        w.pop_roots_to(mark);
+        Ok(ok)
     })
 }
 

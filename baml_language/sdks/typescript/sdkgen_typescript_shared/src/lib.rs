@@ -135,6 +135,24 @@ pub fn generate(
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let mut interface_tokens = public_interface_tokens(pool);
     interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
+    if config.backend == Backend::Native {
+        for (name, sym) in projected {
+            if name.is_local() && matches!(sym, baml_sdkgen_types::Symbol::Interface(_)) {
+                interface_tokens.insert(name.clone());
+            }
+        }
+        let mut queue: std::collections::VecDeque<Name> =
+            interface_tokens.iter().cloned().collect();
+        while let Some(cur) = queue.pop_front() {
+            if let Some(baml_sdkgen_types::Symbol::Interface(iface)) = projected.get(&cur) {
+                for req in &iface.requires {
+                    if interface_tokens.insert(req.name.clone()) {
+                        queue.push_back(req.name.clone());
+                    }
+                }
+            }
+        }
+    }
 
     let mut leaves: BTreeSet<LeafPath> = BTreeSet::new();
     for key in pool.keys() {
@@ -203,8 +221,22 @@ pub fn generate(
         let is_root = dir.is_empty();
         let runtime_spec = runtime_import.ts_specifier(dir.len());
 
-        let mut content =
-            render_index_ts_with(body, &kids, is_root, &runtime_spec, pool, native.as_ref());
+        let leaf_ifaces: Vec<Name> = interface_tokens
+            .iter()
+            .filter(|name| route(name) == leaf_path)
+            .cloned()
+            .collect();
+        let mut content = render_index_ts_with(
+            body,
+            &kids,
+            is_root,
+            &runtime_spec,
+            pool,
+            projected,
+            &leaf_ifaces,
+            config.client_mode,
+            native.as_ref(),
+        );
         if dir == &["vendor", "trace"] {
             let _ = write!(
                 content,
@@ -217,12 +249,9 @@ pub fn generate(
                 "\nimport {{ _instrument }} from \"{runtime_spec}\";\nexport {{ TraceUsageError, registerCapture, captureFor }} from \"{runtime_spec}\";\nexport const instrument: {{\n  <F extends (...args: any[]) => any>(body: F): F;\n  <F extends (...args: any[]) => any>(options: Options | null | undefined, body: F, display?: {{ readonly name?: string }}): F;\n}} = _instrument;\n",
             );
         }
-        content.push_str(&render_interface_tokens(
-            interface_tokens
-                .iter()
-                .filter(|name| route(name) == leaf_path)
-                .cloned(),
-        ));
+        if native.is_none() {
+            content.push_str(&render_interface_tokens(leaf_ifaces.into_iter()));
+        }
         out.insert(init_ts_path(dir), content);
     }
 
@@ -261,7 +290,7 @@ pub fn generate(
         );
         out.insert(
             PathBuf::from("_baml_codecs.ts"),
-            native::render_codecs(ctx, &bodies),
+            native::render_codecs(ctx, &bodies, &interface_tokens),
         );
     }
 

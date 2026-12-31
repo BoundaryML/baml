@@ -630,6 +630,8 @@ int32_t baml_lib_handle_type(uint64_t handle, uint8_t *out, size_t out_cap, size
                              uint64_t *out_take_id);
 int32_t baml_lib_realized_type(uint32_t realized_type_id, uint8_t *out, size_t out_cap,
                                size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_handle_is_type(uint64_t handle, const uint8_t *type_json, size_t type_json_len,
+                                uint8_t *out_matches);
 int32_t baml_lib_handle_same(uint64_t a, uint64_t b, uint8_t *out_same);
 int32_t baml_lib_handle_downgrade(uint64_t handle, uint64_t *out_weak);
 int32_t baml_lib_handle_upgrade(uint64_t weak, uint64_t *out_handle);

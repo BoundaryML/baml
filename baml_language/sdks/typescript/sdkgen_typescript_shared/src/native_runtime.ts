@@ -149,6 +149,11 @@ function checkToken(token: unknown): void {
   if ("class" in t) {
     if (t.args !== undefined && !Array.isArray(t.args)) unsupportedToken(token);
     (t.args ?? []).forEach(checkToken);
+  } else if ("interface" in t) {
+    if (t.args !== undefined && !Array.isArray(t.args)) unsupportedToken(token);
+    (t.args ?? []).forEach(checkToken);
+  } else if (typeof t.__baml_interface_fqn__ === "string" || typeof t.$bamlInterfaceQn === "string") {
+    return;
   } else if ("list" in t) checkToken(t.list);
   else if ("map" in t) {
     if (!Array.isArray(t.map) || t.map.length !== 2) unsupportedToken(token);
@@ -225,16 +230,10 @@ export function defineFunction(
   if (!fqn.startsWith("user.")) {
     return new DescribedFn(fqn, mode, required ?? [], optional ?? [], false).bind(undefined);
   }
-  const descFn = new DescribedFn(fqn, mode, required ?? [], optional ?? [], false).bind(undefined);
-  const canUseDescribed = () => codecs?.WHY[fqn]?.includes("a union with an instance of a generic class") === true;
   if (mode === "async") {
-    return async (...args: unknown[]) => {
-      if (canUseDescribed()) return await descFn(...args);
-      return Promise.reject(unavailableError(fqn));
-    };
+    return async () => Promise.reject(unavailableError(fqn));
   }
-  return (...args: unknown[]) => {
-    if (canUseDescribed()) return descFn(...args);
+  return () => {
     throw unavailableError(fqn);
   };
 }
@@ -256,17 +255,9 @@ export function defineInstanceFunction(
     const d = new DescribedFn(fqn, mode, (required ?? []).slice(1), optional ?? [], true);
     return { bind: (self: unknown) => d.bind(self) };
   }
-  const d = new DescribedFn(fqn, mode, (required ?? []).slice(1), optional ?? [], true);
-  const canUseDescribed = () => codecs?.WHY[fqn]?.includes("a union with an instance of a generic class") === true;
   const fallback = defineFunction(fqn, mode);
   return {
-    bind: (self: unknown) => {
-      const bound = d.bind(self);
-      if (mode === "async") {
-        return async (...args: unknown[]) => (canUseDescribed() ? await bound(...args) : await fallback(...args));
-      }
-      return (...args: unknown[]) => (canUseDescribed() ? bound(...args) : fallback(...args));
-    },
+    bind: () => fallback,
   };
 }
 
@@ -352,16 +343,17 @@ function describedEntry(st: State, fqn: string): any {
   const meth = fqn.slice(dot + 1);
   let e: any;
   for (const f of st.describe.functions) {
+    if (f.qualified_name === fqn || f.name === fqn || f.qualified_name === bareFqn || f.name === bareFqn) {
+      e = f;
+      break;
+    }
     const mo = f.method_of;
-    if (mo !== null && mo !== undefined && f.interface === undefined) {
+    if (mo !== null && mo !== undefined && f.interface === undefined && f.virtual_interface === undefined) {
       const ownerQn = st.describe.types[mo]?.qualified_name;
       if ((ownerQn === clsQn || ownerQn === bareClsQn) && String(f.name).split(".").pop() === meth) {
         e = f;
         break;
       }
-    } else if (f.qualified_name === fqn || f.name === fqn || f.qualified_name === bareFqn || f.name === bareFqn) {
-      e = f;
-      break;
     }
   }
   g.entries.set(key, e);
@@ -479,6 +471,14 @@ function descOfToken(st: State, token: any): any {
       if (!Array.isArray(args)) return unsupportedToken(token);
       return namedDesc(st, token.class, args);
     }
+    if ("interface" in token) {
+      const args = token.args === undefined ? [] : token.args;
+      if (!Array.isArray(args)) return unsupportedToken(token);
+      return interfaceDesc(st, token.interface, args);
+    }
+    if (typeof token.__baml_interface_fqn__ === "string" || typeof token.$bamlInterfaceQn === "string") {
+      return interfaceDesc(st, token, []);
+    }
     if ("list" in token) return { kind: "list", of: descOfToken(st, token.list) };
     if ("map" in token) {
       if (!Array.isArray(token.map) || token.map.length !== 2) return unsupportedToken(token);
@@ -507,6 +507,23 @@ function namedDesc(st: State, host: unknown, args: readonly unknown[]): any {
   if (qn === undefined) return unsupportedToken(host);
   const t = gen(st).byQn.get(qn);
   const node: any = { kind: t?.kind === "enum" ? "enum" : "class", qualified_name: qn };
+  if (t !== undefined) node.id = t.id;
+  if (args.length > 0) node.args = args.map((a) => descOfToken(st, a));
+  return node;
+}
+
+function interfaceDesc(st: State, iface: any, args: readonly unknown[]): any {
+  const rawQn =
+    typeof iface?.$bamlInterfaceQn === "string" && iface.$bamlInterfaceQn.length > 0
+      ? iface.$bamlInterfaceQn
+      : typeof iface?.__baml_interface_fqn__ === "string"
+        ? iface.__baml_interface_fqn__.startsWith("user.")
+          ? iface.__baml_interface_fqn__.slice(5)
+          : iface.__baml_interface_fqn__
+        : undefined;
+  if (rawQn === undefined) return unsupportedToken(iface);
+  const t = gen(st).byQn.get(rawQn);
+  const node: any = { kind: "interface", qualified_name: rawQn };
   if (t !== undefined) node.id = t.id;
   if (args.length > 0) node.args = args.map((a) => descOfToken(st, a));
   return node;
@@ -857,14 +874,16 @@ function genericEntry(st: State, dname: string): any {
   const clsQn = dname.slice(0, dot);
   const meth = dname.slice(dot + 1);
   for (const f of st.describe.functions) {
+    if (f.name === dname || f.qualified_name === dname) {
+      e = f;
+      break;
+    }
     const mo = f.method_of;
-    if (mo !== null && mo !== undefined && f.interface === undefined) {
+    if (mo !== null && mo !== undefined && f.interface === undefined && f.virtual_interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
         break;
       }
-    } else if (f.name === dname || f.qualified_name === dname) {
-      e = f;
     }
   }
   if (e === undefined) {
@@ -946,16 +965,33 @@ class GenericFn {
     const names: string[] = entry.type_param_names ?? [...this.classTypeParams, ...this.typeParams];
     const ncls = Math.max(0, names.length - this.typeParams.length);
     const bound: any[] = new Array(names.length).fill(null);
-    const recv = this.instance && this.classTypeParams.length > 0 ? receiverTypes(self) : undefined;
-    if (recv !== undefined) {
+    const isDyn = this.fqn.startsWith("<dyn ");
+    const selfRef = unwrapRef(self);
+    const recvDescArgs: any[] | undefined =
+      this.instance && this.classTypeParams.length > 0 && selfRef !== undefined && Array.isArray(selfRef._descTy?.args)
+        ? selfRef._descTy.args
+        : undefined;
+    const recv = this.instance && this.classTypeParams.length > 0 ? receiverTypes(selfRef ?? self) : undefined;
+    if (recvDescArgs !== undefined && (!isDyn || recvDescArgs.length === ncls)) {
+      for (let i = 0; i < Math.min(ncls, recvDescArgs.length); i++) {
+        bound[i] = recvDescArgs[i];
+      }
+    } else if (recv !== undefined) {
       for (let i = 0; i < ncls; i++) {
         const token = recv[this.classTypeParams[i] ?? names[i]];
         if (token !== undefined) bound[i] = descOfToken(st, token);
       }
     }
-    const nameable = this.instance ? this.typeParams : [...this.classTypeParams, ...this.typeParams];
+    const nameable = this.instance && !isDyn ? this.typeParams : [...this.classTypeParams, ...this.typeParams];
     const given = resolveTypesOption(typesOpt, nameable);
-    if (given.length > 0 && this.instance && this.classTypeParams.length > 0 && recv === undefined) {
+    if (
+      given.length > 0 &&
+      this.instance &&
+      !isDyn &&
+      this.classTypeParams.length > 0 &&
+      recvDescArgs === undefined &&
+      recv === undefined
+    ) {
       throw new TypeError(
         "$types on a generic method requires a generic receiver carrying its class type args (a `$types` field on the instance)",
       );
@@ -1006,7 +1042,7 @@ class GenericFn {
     const opts = args.length > limit ? args[limit] : undefined;
     const ctl = controls(opts, this.optional, this.fqn);
     const typesOpt = opts === undefined ? undefined : own(opts, "$types");
-    const dname = codecs?.GENERIC?.[this.fqn];
+    const dname = this.fqn.startsWith("<dyn ") ? this.fqn : codecs?.GENERIC?.[this.fqn];
     if (dname === undefined) throw unavailableError(this.fqn);
     const st = ensure();
     const entry = genericEntry(st, dname);
@@ -1913,6 +1949,9 @@ export function realizedTyToDesc(
       const node: any = { kind: "interface", qualified_name: rt.head.qualifiedName };
       if (tid !== undefined && tid !== null) node.id = tid;
       if (rt.generics.length > 0) node.args = rt.generics.map(rec);
+      if (rt.associatedTypes.length > 0) {
+        node.associated_types = rt.associatedTypes.map((a) => ({ name: a.name, type: rec(a.ty) }));
+      }
       return node;
     }
     case "enum": {
@@ -1999,7 +2038,9 @@ export class State {
   readonly intern = new Map<bigint, WeakRef<BamlRef>>();
   readonly realizedTypes = new Map<number, RealizedTy>();
   readonly realizedDescs = new Map<number, any>();
+  readonly isTypeCache = new Map<string, boolean>();
   readonly typeIdByQn = new Map<string, number>();
+  readonly typeByQn = new Map<string, any>();
   readonly refFinalizer = new FinalizationRegistry<{ st: State; hid: bigint; ref: HandleRef }>((entry) => {
     if (entry.st.intern.get(entry.hid)?.deref() === undefined) {
       entry.st.intern.delete(entry.hid);
@@ -2135,7 +2176,10 @@ export class State {
     const funcs = new Map<string, any>();
     for (const f of this.describe.functions) {
       const owner = f.method_of;
-      const t = owner !== null && owner !== undefined && f.interface === undefined ? this.describe.types[owner] : undefined;
+      const t =
+        owner !== null && owner !== undefined && f.interface === undefined && f.virtual_interface === undefined
+          ? this.describe.types[owner]
+          : undefined;
       if (t !== undefined) funcs.set(`${t.qualified_name}.${String(f.name).split(".").pop()}`, f);
       else funcs.set(f.name, f);
       this.throwsByFid.set(f.id, f.throws);
@@ -2166,11 +2210,14 @@ export class State {
     resetDerived();
     this.realizedTypes.clear();
     this.realizedDescs.clear();
+    this.isTypeCache.clear();
     this.typeIdByQn.clear();
+    this.typeByQn.clear();
     const byName = new Map<string, any>();
     for (const t of this.describe.types) {
       byName.set(t.qualified_name, t);
       this.typeIdByQn.set(t.qualified_name, t.id);
+      this.typeByQn.set(t.qualified_name, t);
     }
     const shapes = JSON.parse(c.SHAPES);
     for (const [qn, keys] of shapes.classes) {
@@ -2335,8 +2382,18 @@ export class State {
       case "literal":
         if (t.bigint) return `lit:${t.value}n`;
         return typeof t.value === "number" ? `lit:${String(t.value)}` : `lit:${JSON.stringify(t.value)}`;
-      case "interface":
-        return "unknown";
+      case "interface": {
+        const qn = t.id !== null && t.id !== undefined ? this.describe.types[t.id].qualified_name : (t.qualified_name ?? t.name ?? "");
+        const parts: string[] = [];
+        if (Array.isArray(t.args)) {
+          for (const a of t.args) parts.push(this.ckey(a, typeParams));
+        }
+        if (Array.isArray(t.associated_types)) {
+          const sorted = [...t.associated_types].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+          for (const a of sorted) parts.push(`${a.name}=${this.ckey(a.type ?? a.ty, typeParams)}`);
+        }
+        return parts.length > 0 ? `interface:${qn}<${parts.join(",")}>` : `interface:${qn}`;
+      }
       case "never":
         return "null";
       case "future":
@@ -2400,6 +2457,24 @@ export class State {
       handles: caps.includes("handles"),
       interfaceDigest: this.interfaceDigest,
     };
+  }
+
+  handleIsType(hid: bigint, rtid: number | null, descTy: any): boolean {
+    const fn = this.lib.handleIsType;
+    if (fn === undefined || hid === 0n) return false;
+    const tj = JSON.stringify(descTy);
+    const cacheKey = rtid !== null && rtid !== 0xffffffff ? `${rtid}\u0000${tj}` : null;
+    if (cacheKey !== null) {
+      const hit = this.isTypeCache.get(cacheKey);
+      if (hit !== undefined) return hit;
+    }
+    const bytes = Buffer.from(tj, "utf8");
+    const outMatch = Buffer.alloc(1);
+    const rc = fn(hid, bytes, bytes.length, outMatch);
+    if (rc !== OK) return false;
+    const matched = outMatch[0] !== 0;
+    if (cacheKey !== null) this.isTypeCache.set(cacheKey, matched);
+    return matched;
   }
 
   getRealizedType(rtid: number, hid?: bigint): RealizedTy | null {
@@ -2724,37 +2799,43 @@ export class State {
   }
 
   matchesRefType(t: any, v: unknown): boolean {
-    if (!(v instanceof BamlRef)) return false;
+    const ref = unwrapRef(v);
+    if (ref === undefined) return false;
     switch (t.kind) {
       case "class":
-        if (v._kind !== HANDLE_KIND_INSTANCE || v._typeId !== t.id) return false;
-        if (t.args?.length && v._descTy?.args?.length) {
-          return this.descMatches(t, v._descTy);
+        if (ref._kind !== HANDLE_KIND_INSTANCE || ref._typeId !== t.id) return false;
+        if (t.args?.length) {
+          if (!ref._descTy?.args?.length) return false;
+          return this.descMatches(t, ref._descTy);
         }
         return true;
+      case "interface": {
+        const hid = ref._requireLive();
+        const rtid = ref._rtid ?? (ref._kind === HANDLE_KIND_INSTANCE && !ref._descTy?.args?.length ? ref._typeId : null);
+        return this.handleIsType(hid, rtid, t);
+      }
       case "list":
-        return v._kind === HANDLE_KIND_LIST && this.descMatches(t.of, (v as ListRef)._elemT);
+        return ref._kind === HANDLE_KIND_LIST && this.descMatches(t.of, (ref as ListRef)._elemT);
       case "map":
         return (
-          v._kind === HANDLE_KIND_MAP &&
-          this.descMatches(t.key, (v as MapRef)._keyT) &&
-          this.descMatches(t.value, (v as MapRef)._valT)
+          ref._kind === HANDLE_KIND_MAP &&
+          this.descMatches(t.key, (ref as MapRef)._keyT) &&
+          this.descMatches(t.value, (ref as MapRef)._valT)
         );
       case "tuple": {
-        if (v._kind !== HANDLE_KIND_TUPLE) return false;
-        const itemsT = (v as TupleRef)._itemsT;
+        if (ref._kind !== HANDLE_KIND_TUPLE) return false;
+        const itemsT = (ref as TupleRef)._itemsT;
         if (itemsT === undefined) return true;
         const want = t.items ?? [];
         return itemsT.length === want.length && want.every((w: any, i: number) => this.descMatches(w, itemsT[i]));
       }
       case "future":
         return (
-          v._kind === HANDLE_KIND_FUTURE &&
-          this.descMatches(t.of, (v as FutureRef)._okT) &&
-          this.descMatches(t.throws, (v as FutureRef)._errT)
+          ref._kind === HANDLE_KIND_FUTURE &&
+          this.descMatches(t.of, (ref as FutureRef)._okT) &&
+          this.descMatches(t.throws, (ref as FutureRef)._errT)
         );
       case "unknown":
-      case "interface":
       case "alias":
         return true;
       default:
@@ -3006,7 +3087,9 @@ export class State {
    * cross inline; composite types (`class`, `list`, `map`, `tuple`, `future`)
    * require existing live `BamlRef` handles. */
   encodeSlot(val: unknown, ty: any, w: Writer): void {
-    if (ty === null || ty === undefined || ty.kind === "unknown" || ty.kind === "interface" || ty.kind === "erased") {
+    const unwrapped = unwrapRef(val);
+    if (unwrapped !== undefined) val = unwrapped;
+    if (ty === null || ty === undefined || ty.kind === "unknown" || ty.kind === "erased") {
       this.encodeAnySlot(val, w);
       return;
     }
@@ -3162,6 +3245,19 @@ export class State {
         w.u64(id);
         return;
       }
+      case "interface": {
+        if (!(val instanceof BamlRef)) {
+          throw new ArgError(`expected interface ${ty.qualified_name ?? ""}, got ${describeValue(val)}`);
+        }
+        if (!this.matchesRefType(ty, val)) {
+          throw new ArgError(
+            `expected ${ty.qualified_name ?? "interface"}, got ${describeValue(val)}`,
+          );
+        }
+        w.u8(SLOT_HANDLE);
+        w.u64(val._live(ty.qualified_name ?? val.constructor.name));
+        return;
+      }
       case "class": {
         const td = this.describe.types[ty.id];
         const mediaCls = MEDIA_BY_QN[td.qualified_name];
@@ -3183,7 +3279,7 @@ export class State {
         if (!(val instanceof BamlRef) || val._kind !== HANDLE_KIND_INSTANCE || val._typeId !== ty.id) {
           throw new ArgError(`expected ${td.qualified_name}, got ${describeValue(val)}`);
         }
-        if (ty.args?.length && val._descTy?.args?.length && !this.descMatches(ty, val._descTy)) {
+        if (ty.args?.length && (!val._descTy?.args?.length || !this.descMatches(ty, val._descTy))) {
           throw new ArgError(`expected ${td.qualified_name} with matching type arguments, got ${describeValue(val)}`);
         }
         w.u8(SLOT_HANDLE);
@@ -3191,7 +3287,7 @@ export class State {
         return;
       }
       case "list": {
-        if (!(val instanceof ListRef)) {
+        if (!(val instanceof ListRef) || !this.matchesRefType(ty, val)) {
           throw new ArgError(`expected ListRef, got ${describeValue(val)}`);
         }
         w.u8(SLOT_HANDLE);
@@ -3199,7 +3295,7 @@ export class State {
         return;
       }
       case "map": {
-        if (!(val instanceof MapRef)) {
+        if (!(val instanceof MapRef) || !this.matchesRefType(ty, val)) {
           throw new ArgError(`expected MapRef, got ${describeValue(val)}`);
         }
         w.u8(SLOT_HANDLE);
@@ -3207,7 +3303,7 @@ export class State {
         return;
       }
       case "tuple": {
-        if (!(val instanceof TupleRef)) {
+        if (!(val instanceof TupleRef) || !this.matchesRefType(ty, val)) {
           throw new ArgError(`expected TupleRef, got ${describeValue(val)}`);
         }
         w.u8(SLOT_HANDLE);
@@ -3217,11 +3313,15 @@ export class State {
       case "union": {
         const members: any[] = ty.members ?? [];
         if (val instanceof BamlRef) {
-          for (let i = 0; i < members.length; i++) {
-            if (this.matchesRefType(members[i], val)) {
-              w.u8(SLOT_HANDLE);
-              w.u64(val._live(val.constructor.name));
-              return;
+          for (const ifacePass of [false, true]) {
+            for (let i = 0; i < members.length; i++) {
+              const isIface = members[i]?.kind === "interface";
+              if (isIface !== ifacePass) continue;
+              if (this.matchesRefType(members[i], val)) {
+                w.u8(SLOT_HANDLE);
+                w.u64(val._live(val.constructor.name));
+                return;
+              }
             }
           }
           throw new ArgError(`handle ${describeValue(val)} does not match any union member`);
@@ -4996,12 +5096,20 @@ export class BamlRef {
       const td = st.describe.types[tid];
       let classTy: any = { kind: "class", id: tid };
       const typesOpt = (td.type_params ?? 0) > 0 ? own(init, "$types") : undefined;
-      if ((td.type_params ?? 0) > 0 && typesOpt !== undefined && typesOpt !== null && typeof typesOpt === "object") {
+      if ((td.type_params ?? 0) > 0) {
         const gnames: readonly string[] | undefined = (cls as any).$generic;
+        if (typesOpt === undefined || typesOpt === null || typeof typesOpt !== "object") {
+          throw new TypeError(
+            `\`${cls.name}\` is generic and requires \`$types\` (${gnames ? `{ ${gnames.map((n) => `${n}: ...`).join(", ")} }` : "..."})`,
+          );
+        }
         if (gnames !== undefined) {
           const args = gnames.map((n) => {
             const tok = (typesOpt as Record<string, unknown>)[n];
-            return tok !== undefined ? normalizeDescType(descOfToken(st, tok)) : { kind: "unknown" };
+            if (tok === undefined) {
+              throw new TypeError(`\`${cls.name}\` requires \`$types.${n}\``);
+            }
+            return normalizeDescType(descOfToken(st, tok));
           });
           classTy = { kind: "class", id: tid, args };
         }
@@ -5102,13 +5210,25 @@ export class BamlRef {
   }
 
   /** Zero-FFI concrete downcast: with no argument returns this canonical
-   * concrete handle; with a class constructor returns `this` if this handle is
-   * an instance of `ctor`, else `null`. */
+   * concrete handle; with a class constructor (and optional generic type-arg
+   * tokens) returns `this` if this handle matches, else `null`. */
   asConcrete(): this;
-  asConcrete<C extends BamlRef>(ctor: abstract new (...args: any[]) => C): C | null;
-  asConcrete<C extends BamlRef>(ctor?: abstract new (...args: any[]) => C): this | C | null {
+  asConcrete<C extends BamlRef>(ctor: abstract new (...args: any[]) => C, ...typeArgs: BamlTypeToken[]): C | null;
+  asConcrete<C extends BamlRef>(
+    ctor?: abstract new (...args: any[]) => C,
+    ...typeArgs: BamlTypeToken[]
+  ): this | C | null {
     if (ctor === undefined) return this;
-    return this instanceof ctor ? (this as unknown as C) : null;
+    if (!(this instanceof ctor)) return null;
+    if (typeArgs.length > 0) {
+      const wantArgs = typeArgs.map((a) => normalizeDescType(descOfToken(this._st, a)));
+      const gotArgs = this._descTy?.args;
+      if (!Array.isArray(gotArgs) || gotArgs.length !== wantArgs.length) return null;
+      for (let i = 0; i < wantArgs.length; i++) {
+        if (!this._st.descMatches(wantArgs[i], gotArgs[i])) return null;
+      }
+    }
+    return this as unknown as C;
   }
 
   _requireLive(): bigint {
@@ -5202,6 +5322,119 @@ export class BamlRef {
       },
     );
   }
+
+  _ifaceFieldGet(ifaceQn: string, fieldName: string): any {
+    const hid = this._requireLive();
+    const td = this._st.typeByQn.get(ifaceQn);
+    if (td === undefined) throw new FieldNotFoundError(`interface \`${ifaceQn}\` not found in native library`);
+    const fields: any[] = td.fields ?? [];
+    const idx = fields.findIndex((f) => f.name === fieldName);
+    if (idx < 0) throw new FieldNotFoundError(`interface \`${ifaceQn}\` has no field \`${fieldName}\``);
+    let fdesc = fields[idx].type;
+    if (this._descTy?.args?.length) fdesc = subst(fdesc, this._descTy.args);
+    const fn = this._st.lib.fieldGet!;
+    const bytes = this._st.runStaged((out, cap, outLen, outTake) => fn(hid, td.id, idx, out, cap, outLen, outTake), hid);
+    return this._st.decodeSlot(new Reader(bytes), fdesc);
+  }
+
+  _ifaceFieldSet(ifaceQn: string, fieldName: string, value: unknown): void {
+    const hid = this._requireLive();
+    const td = this._st.typeByQn.get(ifaceQn);
+    if (td === undefined) throw new FieldNotFoundError(`interface \`${ifaceQn}\` not found in native library`);
+    const fields: any[] = td.fields ?? [];
+    const idx = fields.findIndex((f) => f.name === fieldName);
+    if (idx < 0) throw new FieldNotFoundError(`interface \`${ifaceQn}\` has no field \`${fieldName}\``);
+    let fdesc = fields[idx].type;
+    if (this._descTy?.args?.length) fdesc = subst(fdesc, this._descTy.args);
+    const fn = this._st.lib.fieldSet!;
+    withHandleOpFrame(
+      this._st,
+      (w) => this._st.encodeSlot(value, fdesc, w),
+      (bytes) => {
+        const rc = fn(hid, td.id, idx, bytes, bytes.length);
+        if (rc !== OK) this._st.raiseRc(rc, hid);
+      },
+    );
+  }
+}
+
+function unwrapRef(val: unknown): BamlRef | undefined {
+  if (val instanceof BamlRef) return val;
+  if (val !== null && typeof val === "object" && "$bamlTarget" in (val as any)) {
+    const t = (val as any).$bamlTarget;
+    if (t instanceof BamlRef) return t;
+  }
+  return undefined;
+}
+
+export function defineInterface(
+  fqn: string,
+  qn: string,
+  typeParams: readonly string[],
+  methods: readonly (readonly [string, string, string, readonly string[], readonly string[], readonly string[]])[],
+): any {
+  const obj: Record<string, any> = {
+    __baml_interface_fqn__: fqn,
+    $bamlInterfaceQn: qn,
+  };
+  const check = (val: unknown, args: readonly unknown[]): boolean => {
+    const ref = unwrapRef(val);
+    if (ref === undefined || ref._released) return false;
+    const st = ref._st;
+    const desc = interfaceDesc(st, obj, args);
+    const rtid = ref._rtid ?? (ref._kind === HANDLE_KIND_INSTANCE && !ref._descTy?.args?.length ? ref._typeId : null);
+    return st.handleIsType(ref._hid, rtid, desc);
+  };
+  if (typeParams.length === 0) {
+    obj.is = (val: unknown): boolean => check(val, []);
+  }
+  const makeMethod = (
+    m: readonly [string, string, string, readonly string[], readonly string[], readonly string[]],
+    boundTypeArgs?: Record<string, unknown>,
+  ) => {
+    const [, dname, mode, required, optional, defTypeParams] = m;
+    if (defTypeParams.length > 0) {
+      const g = new GenericFn(dname, mode, required.slice(1), optional, [], defTypeParams, true);
+      return (self: unknown, ...rest: unknown[]) => {
+        const limit = required.length - 1;
+        if (boundTypeArgs !== undefined) {
+          const argsCopy = rest.slice(0, limit);
+          while (argsCopy.length < limit) argsCopy.push(undefined);
+          const opts = rest.length > limit && rest[limit] !== undefined && typeof rest[limit] === "object"
+            ? { ...(rest[limit] as any), $types: (rest[limit] as any).$types ?? boundTypeArgs }
+            : { $types: boundTypeArgs };
+          argsCopy.push(opts);
+          return g.bind(self)(...argsCopy);
+        }
+        return g.bind(self)(...rest);
+      };
+    }
+    const d = new DescribedFn(dname, mode, required.slice(1), optional, true);
+    return (self: unknown, ...rest: unknown[]) => d.bind(self)(...rest);
+  };
+  for (const m of methods) {
+    obj[m[0]] = makeMethod(m);
+  }
+  if (typeParams.length > 0) {
+    obj.of = (...args: unknown[]) => {
+      if (args.length !== typeParams.length) {
+        throw new TypeError(`\`${qn}.of(...)\` expects ${typeParams.length} type argument(s), got ${args.length}`);
+      }
+      const boundTypes: Record<string, unknown> = {};
+      for (let i = 0; i < typeParams.length; i++) boundTypes[typeParams[i]] = args[i];
+      const inst: Record<string, any> = {
+        interface: obj,
+        args: Object.freeze([...args]),
+        is: (val: unknown): boolean => check(val, args),
+      };
+      for (const m of methods) {
+        const defTypeParams = m[5];
+        inst[m[0]] = makeMethod(m, defTypeParams.length > 0 ? boundTypes : undefined);
+      }
+      return Object.freeze(inst);
+    };
+  }
+  return Object.freeze(obj);
 }
 
 export class BamlWeakRef<T extends BamlRef = BamlRef> {

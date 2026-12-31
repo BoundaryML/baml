@@ -450,16 +450,30 @@ pub(crate) fn render_index_ts(
     runtime_package: &str,
     pool: &SymbolPool,
 ) -> String {
-    render_index_ts_with(body, kids, is_root, runtime_package, pool, None)
+    render_index_ts_with(
+        body,
+        kids,
+        is_root,
+        runtime_package,
+        pool,
+        pool,
+        &[],
+        baml_sdkgen_types::ClientMode::Async,
+        None,
+    )
 }
 
 /// [`render_index_ts`], with the native back end's context when it is on.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_index_ts_with(
     body: &LeafBody,
     kids: &BTreeSet<String>,
     is_root: bool,
     runtime_package: &str,
     pool: &SymbolPool,
+    projected: &SymbolPool,
+    leaf_interfaces: &[baml_sdkgen_types::Name],
+    client_mode: baml_sdkgen_types::ClientMode,
     native: Option<&crate::native::NativeCtx>,
 ) -> String {
     let ctx = TranslateCtx {
@@ -486,6 +500,16 @@ pub(crate) fn render_index_ts_with(
             native,
         );
         prev = Some(key);
+    }
+    if native.is_some() && !leaf_interfaces.is_empty() {
+        render_native_interfaces_ts(
+            &mut body_str,
+            leaf_interfaces,
+            projected,
+            client_mode,
+            &ctx,
+            &mut state,
+        );
     }
 
     state.uses_baml_handle = body_str.contains("_BamlHandle");
@@ -1247,16 +1271,41 @@ fn render_views_ts(
             && c.crossing == baml_sdkgen_types::ClassCrossing::Fields
             && runtime_owned_reexport_name(c).is_none();
         if is_native_ref {
+            let method_names: std::collections::HashSet<&str> =
+                v.instance_methods.iter().map(|m| m.name.as_str()).collect();
+            for f in &v.fields {
+                if method_names.contains(f.name.as_str()) {
+                    continue;
+                }
+                let f_ty = crate::translate_ty::translate_native_ty(&f.ty, ctx, true);
+                state.merge(&f_ty);
+                fields.push(format!("{}: {}", f.name, f_ty.expr));
+                let iqn = crate::ts_string(&f.iface_qn);
+                let fname = crate::ts_string(&f.name);
+                let _ = writeln!(
+                    entries,
+                    "        get {}() {{ return self._ifaceFieldGet({iqn}, {fname}); }},",
+                    f.name
+                );
+                let _ = writeln!(
+                    entries,
+                    "        set {}(value: any) {{ self._ifaceFieldSet({iqn}, {fname}, value); }},",
+                    f.name
+                );
+            }
             let generics = generic_decl(&c.generic_params);
             let self_ty = format!("{}{generics}", c.name);
+            fields.push(format!("readonly $bamlTarget: {self_ty}"));
             fields.push("readonly $bamlRealizedTy: _RealizedTy".to_string());
             fields.push("readonly realizedType: () => _RealizedTy".to_string());
             fields.push(format!(
-                "readonly asConcrete: {{ (): {self_ty}; <C extends _BamlRef>(ctor: abstract new (...args: any[]) => C): C | null }}"
+                "readonly asConcrete: {{ (): {self_ty}; <C extends _BamlRef>(ctor: abstract new (...args: any[]) => C, ...typeArgs: BamlTypeToken[]): C | null }}"
             ));
+            state.uses_baml_type = true;
+            entries.push_str("        $bamlTarget: self,\n");
             entries.push_str("        get $bamlRealizedTy() { return self.$bamlRealizedTy; },\n");
             entries.push_str("        realizedType: () => self.realizedType(),\n");
-            entries.push_str("        asConcrete: (ctor?: any) => (ctor === undefined ? self : self.asConcrete(ctor)),\n");
+            entries.push_str("        asConcrete: (ctor?: any, ...typeArgs: any[]) => (ctor === undefined ? self : self.asConcrete(ctor, ...typeArgs)),\n");
         }
         let ty = format!("{{ {} }}", fields.join("; "));
         let mut args = String::new();
@@ -1301,6 +1350,429 @@ fn render_views_ts(
         keys.join(", ")
     );
     state.uses_native_call = true;
+}
+
+fn collect_ts_interface_members<'a>(
+    iface_name: &baml_sdkgen_types::Name,
+    projected: &'a SymbolPool,
+) -> (
+    Vec<&'a baml_sdkgen_types::ClassProperty>,
+    Vec<(
+        &'a baml_sdkgen_types::Interface,
+        &'a baml_sdkgen_types::InterfaceMethod,
+    )>,
+) {
+    let mut visited = std::collections::HashSet::new();
+    let mut seen_fields = std::collections::HashSet::new();
+    let mut seen_methods = std::collections::HashSet::new();
+    let mut fields = Vec::new();
+    let mut methods = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(iface_name.clone());
+    while let Some(cur) = queue.pop_front() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(baml_sdkgen_types::Symbol::Interface(iface)) = projected.get(&cur) else {
+            continue;
+        };
+        for f in &iface.fields {
+            if seen_fields.insert(f.name.as_str().to_string()) {
+                fields.push(f);
+            }
+        }
+        for m in &iface.methods {
+            if m.is_instance && seen_methods.insert(m.function.name.as_str().to_string()) {
+                methods.push((iface, m));
+            }
+        }
+        for req in &iface.requires {
+            queue.push_back(req.name.clone());
+        }
+    }
+    (fields, methods)
+}
+
+fn erase_unbound_type_vars(
+    ty: &baml_sdkgen_types::Ty,
+    in_scope: &std::collections::HashSet<&str>,
+) -> baml_sdkgen_types::Ty {
+    use baml_sdkgen_types::Ty;
+    match ty {
+        Ty::TypeVar(p) if !in_scope.contains(p.name().as_str()) => Ty::Unknown,
+        Ty::List(inner) => Ty::List(Box::new(erase_unbound_type_vars(inner, in_scope))),
+        Ty::Map { key, value, .. } => Ty::Map {
+            key: Box::new(erase_unbound_type_vars(key, in_scope)),
+            value: Box::new(erase_unbound_type_vars(value, in_scope)),
+        },
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .iter()
+                .map(|t| erase_unbound_type_vars(t, in_scope))
+                .collect(),
+        ),
+        Ty::Union(items) => Ty::Union(
+            items
+                .iter()
+                .map(|t| erase_unbound_type_vars(t, in_scope))
+                .collect(),
+        ),
+        Ty::Class(n, args) => Ty::Class(
+            n.clone(),
+            args.iter()
+                .map(|t| erase_unbound_type_vars(t, in_scope))
+                .collect(),
+        ),
+        Ty::Interface(n, args, assoc) => Ty::Interface(
+            n.clone(),
+            args.iter()
+                .map(|t| erase_unbound_type_vars(t, in_scope))
+                .collect(),
+            assoc
+                .iter()
+                .map(|(k, v)| (k.clone(), erase_unbound_type_vars(v, in_scope)))
+                .collect(),
+        ),
+        Ty::Future(ok, err) => Ty::Future(
+            Box::new(erase_unbound_type_vars(ok, in_scope)),
+            Box::new(erase_unbound_type_vars(err, in_scope)),
+        ),
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => Ty::Function {
+            params: params
+                .iter()
+                .map(|p| baml_sdkgen_types::CallableParam {
+                    name: p.name.clone(),
+                    ty: erase_unbound_type_vars(&p.ty, in_scope),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(erase_unbound_type_vars(ret, in_scope)),
+            throws: Box::new(erase_unbound_type_vars(throws, in_scope)),
+        },
+        other => other.clone(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_iface_method_sig_ts(
+    m: &baml_sdkgen_types::InterfaceMethod,
+    self_ty: Option<&str>,
+    iface_tparams: &[String],
+    include_iface_tparams: bool,
+    is_async: bool,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+) -> String {
+    let mut sig_tparams: Vec<String> = Vec::new();
+    if include_iface_tparams {
+        sig_tparams.extend(iface_tparams.iter().cloned());
+    }
+    for mp in &m.function.generic_params {
+        let s = mp.as_str().to_string();
+        if !sig_tparams.contains(&s) && (include_iface_tparams || !iface_tparams.contains(&s)) {
+            sig_tparams.push(s);
+        }
+    }
+    let in_scope: std::collections::HashSet<&str> = iface_tparams
+        .iter()
+        .map(String::as_str)
+        .chain(sig_tparams.iter().map(String::as_str))
+        .collect();
+
+    let mut params = Vec::new();
+    if let Some(st) = self_ty {
+        params.push(format!("self: {st}"));
+    }
+    let mut opt_fields = Vec::new();
+    for arg in &m.function.arguments {
+        let clean_ty = erase_unbound_type_vars(&arg.ty, &in_scope);
+        let ty = crate::translate_ty::translate_native_ty(&clean_ty, ctx, false);
+        state.merge(&ty);
+        let name = arg.name.as_str();
+        if arg.default.is_some() {
+            opt_fields.push(format!("{name}?: {} | undefined", ty.expr));
+        } else {
+            params.push(format!("{name}: {}", ty.expr));
+        }
+    }
+    opt_fields.push("$baml?: BamlOptions | undefined".to_string());
+    if !sig_tparams.is_empty() {
+        state.uses_baml_type = true;
+        let bindings = sig_tparams
+            .iter()
+            .map(|p| format!("{p}?: BamlType | BamlTypeToken"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        opt_fields.push(format!("$types?: {{ {bindings} }} | undefined"));
+    }
+    params.push(format!(
+        "$opts?: {{ {} }} | undefined",
+        opt_fields.join("; ")
+    ));
+    let clean_ret = erase_unbound_type_vars(&m.function.return_type, &in_scope);
+    let ret = crate::translate_ty::translate_native_ty(&clean_ret, ctx, true);
+    state.merge(&ret);
+    let ret_expr = if is_async {
+        format!("Promise<{}>", ret.expr)
+    } else {
+        ret.expr
+    };
+    let gen_decl = generic_decl(&sig_tparams);
+    format!("{gen_decl}({}) => {ret_expr}", params.join(", "))
+}
+
+fn render_native_interfaces_ts(
+    out: &mut String,
+    leaf_interfaces: &[baml_sdkgen_types::Name],
+    projected: &SymbolPool,
+    client_mode: baml_sdkgen_types::ClientMode,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+) {
+    let is_async = client_mode == baml_sdkgen_types::ClientMode::Async;
+    let mode_s = if is_async { "async" } else { "sync" };
+    state.uses_native_call = true;
+
+    for name in leaf_interfaces {
+        let bare = name.name().as_str();
+        let fqn = name.render_dotted(false);
+        let qn = baml_sdkgen_types::describe_name(name);
+        let iface_opt = match projected.get(name) {
+            Some(baml_sdkgen_types::Symbol::Interface(i)) => Some(i),
+            _ => None,
+        };
+        let iface_tparams: Vec<String> = iface_opt
+            .map(|i| {
+                i.generic_params
+                    .iter()
+                    .map(|p| p.as_str().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let iface_scope: std::collections::HashSet<&str> =
+            iface_tparams.iter().map(String::as_str).collect();
+        let generics = generic_decl(&iface_tparams);
+        let self_ty = format!("{bare}{generics}");
+
+        let own_member_names: std::collections::HashSet<&str> = iface_opt
+            .map(|iface| {
+                iface
+                    .fields
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .chain(
+                        iface
+                            .methods
+                            .iter()
+                            .filter(|m| m.is_instance)
+                            .map(|m| m.function.name.as_str()),
+                    )
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let extends = if let Some(iface) = iface_opt
+            && !iface.requires.is_empty()
+        {
+            let bases: Vec<String> = iface
+                .requires
+                .iter()
+                .map(|req| {
+                    let clean_args: Box<[baml_sdkgen_types::Ty]> = req
+                        .args
+                        .iter()
+                        .map(|a| erase_unbound_type_vars(a, &iface_scope))
+                        .collect();
+                    let req_ty = baml_sdkgen_types::Ty::Interface(
+                        req.name.clone(),
+                        clean_args,
+                        Box::new([]),
+                    );
+                    let t = crate::translate_ty::translate_native_ty(&req_ty, ctx, true);
+                    state.merge(&t);
+                    let (req_fields, req_methods) =
+                        collect_ts_interface_members(&req.name, projected);
+                    let mut overlaps: Vec<String> = req_fields
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .chain(req_methods.iter().map(|(_, m)| m.function.name.as_str()))
+                        .filter(|n| own_member_names.contains(n))
+                        .map(crate::ts_string)
+                        .collect();
+                    overlaps.sort();
+                    overlaps.dedup();
+                    if overlaps.is_empty() {
+                        t.expr
+                    } else {
+                        format!("Omit<{}, {}>", t.expr, overlaps.join(" | "))
+                    }
+                })
+                .collect();
+            bases.join(", ")
+        } else {
+            "_BamlRef".to_string()
+        };
+
+        let _ = writeln!(out, "\n/** Bridge3 handle interface `{fqn}`. */");
+        let _ = writeln!(
+            out,
+            "export interface {bare}{generics} extends {extends} {{"
+        );
+        if let Some(iface) = iface_opt {
+            let own_method_names: std::collections::HashSet<&str> = iface
+                .methods
+                .iter()
+                .filter(|m| m.is_instance)
+                .map(|m| m.function.name.as_str())
+                .collect();
+            for f in &iface.fields {
+                if own_method_names.contains(f.name.as_str()) {
+                    continue;
+                }
+                let clean_ty = erase_unbound_type_vars(&f.ty, &iface_scope);
+                let ty = crate::translate_ty::translate_native_ty(&clean_ty, ctx, true);
+                state.merge(&ty);
+                let _ = writeln!(out, "  {}: {};", f.name.as_str(), ty.expr);
+            }
+            for m in iface.methods.iter().filter(|m| m.is_instance) {
+                let sig = render_iface_method_sig_ts(
+                    m,
+                    None,
+                    &iface_tparams,
+                    false,
+                    is_async,
+                    ctx,
+                    state,
+                );
+                let _ = writeln!(out, "  readonly {}: {sig};", m.function.name.as_str());
+            }
+        }
+        out.push_str("}\n");
+
+        let (_, all_methods) = collect_ts_interface_members(name, projected);
+        let _ = writeln!(out, "export const {bare}: {{");
+        let _ = writeln!(
+            out,
+            "  readonly __baml_interface_fqn__: {};",
+            crate::ts_string(&fqn)
+        );
+        let _ = writeln!(
+            out,
+            "  readonly $bamlInterfaceQn: {};",
+            crate::ts_string(&qn)
+        );
+        if iface_tparams.is_empty() {
+            let _ = writeln!(out, "  is(value: unknown): value is {bare};");
+            for (_, m) in &all_methods {
+                let sig =
+                    render_iface_method_sig_ts(m, Some(&self_ty), &[], false, is_async, ctx, state);
+                let _ = writeln!(out, "  readonly {}: {sig};", m.function.name.as_str());
+            }
+        } else {
+            state.uses_baml_type = true;
+            let of_gen = iface_tparams
+                .iter()
+                .map(|p| format!("{p} = unknown"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let of_params = (0..iface_tparams.len())
+                .map(|i| format!("arg{i}: BamlType | BamlTypeToken"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let of_tuple = (0..iface_tparams.len())
+                .map(|_| "BamlType | BamlTypeToken")
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(out, "  of<{of_gen}>({of_params}): {{");
+            let _ = writeln!(
+                out,
+                "    readonly interface: {{ readonly __baml_interface_fqn__: {}; readonly $bamlInterfaceQn: {} }};",
+                crate::ts_string(&fqn),
+                crate::ts_string(&qn)
+            );
+            let _ = writeln!(out, "    readonly args: readonly [{of_tuple}];");
+            let _ = writeln!(out, "    is(value: unknown): value is {self_ty};");
+            for (_, m) in &all_methods {
+                let sig = render_iface_method_sig_ts(
+                    m,
+                    Some(&self_ty),
+                    &iface_tparams,
+                    false,
+                    is_async,
+                    ctx,
+                    state,
+                );
+                let _ = writeln!(out, "    readonly {}: {sig};", m.function.name.as_str());
+            }
+            out.push_str("  };\n");
+            for (_, m) in &all_methods {
+                let sig = render_iface_method_sig_ts(
+                    m,
+                    Some(&self_ty),
+                    &iface_tparams,
+                    true,
+                    is_async,
+                    ctx,
+                    state,
+                );
+                let _ = writeln!(out, "  readonly {}: {sig};", m.function.name.as_str());
+            }
+        }
+
+        let mut rt_methods = Vec::new();
+        for (def_iface, m) in &all_methods {
+            let mname = m.function.name.as_str();
+            let def_qn = baml_sdkgen_types::describe_name(&def_iface.name);
+            let dname = format!("<dyn {def_qn}>.{mname}");
+            let mut req = vec!["self".to_string()];
+            let mut opt = Vec::new();
+            for arg in &m.function.arguments {
+                if arg.default.is_some() {
+                    opt.push(arg.name.as_str().to_string());
+                } else {
+                    req.push(arg.name.as_str().to_string());
+                }
+            }
+            let def_tp: Vec<String> = def_iface
+                .generic_params
+                .iter()
+                .map(|p| crate::ts_string(p.as_str()))
+                .collect();
+            let req_s = req
+                .iter()
+                .map(|s| crate::ts_string(s))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let opt_s = opt
+                .iter()
+                .map(|s| crate::ts_string(s))
+                .collect::<Vec<_>>()
+                .join(", ");
+            rt_methods.push(format!(
+                "[{}, {}, {}, [{req_s}], [{opt_s}], [{}]]",
+                crate::ts_string(mname),
+                crate::ts_string(&dname),
+                crate::ts_string(mode_s),
+                def_tp.join(", "),
+            ));
+        }
+        let tp_s = iface_tparams
+            .iter()
+            .map(|p| crate::ts_string(p))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "}} = $rt.defineInterface({}, {}, [{tp_s}], [{}]) as any;",
+            crate::ts_string(&fqn),
+            crate::ts_string(&qn),
+            rt_methods.join(", "),
+        );
+    }
 }
 
 fn render_method_binding_ts(

@@ -655,6 +655,21 @@ def _desc_of_pytype(st, t):
         if len(args) == 1:
             return {"kind": "literal", "value": args[0]}
         return _normalize_desc_t({"kind": "union", "members": [{"kind": "literal", "value": a} for a in args]})
+    if isinstance(origin, type) and issubclass(origin, BamlInterface):
+        qn = _qn_of_class(st, origin)
+        if qn is not None:
+            entry = st.type_by_name.get(qn) if hasattr(st, "type_by_name") else None
+            node = {"kind": "interface", "qualified_name": qn}
+            if entry is not None:
+                node["id"] = entry["id"]
+            elif getattr(origin, "_baml_type_id", None) is not None:
+                node["id"] = origin._baml_type_id
+            if args:
+                conv = [_desc_of_pytype(st, a) for a in args]
+                if any(x is None for x in conv):
+                    return None
+                node["args"] = conv
+            return node
     if isinstance(origin, type) and issubclass(origin, BamlRef):
         qn = _qn_of_class(st, origin)
         if qn is not None:
@@ -670,12 +685,25 @@ def _desc_of_pytype(st, t):
                     return None
                 node["args"] = conv
             return node
+    if isinstance(t, type) and issubclass(t, BamlInterface):
+        qn = _qn_of_class(st, t)
+        if qn is not None:
+            entry = st.type_by_name.get(qn) if hasattr(st, "type_by_name") else None
+            node = {"kind": "interface", "qualified_name": qn}
+            if entry is not None:
+                node["id"] = entry["id"]
+            elif getattr(t, "_baml_type_id", None) is not None:
+                node["id"] = t._baml_type_id
+            return node
     if isinstance(t, type):
         qn = _qn_of_class(st, t)
         if qn is not None:
             entry = st.type_by_name.get(qn) if hasattr(st, "type_by_name") else None
             kind = (entry or {}).get("kind", "class")
-            node = {"kind": "enum" if kind == "enum" else "class", "qualified_name": qn}
+            if kind == "interface":
+                node = {"kind": "interface", "qualified_name": qn}
+            else:
+                node = {"kind": "enum" if kind == "enum" else "class", "qualified_name": qn}
             if entry is not None:
                 node["id"] = entry["id"]
             elif getattr(t, "_baml_type_id", None) is not None:
@@ -820,7 +848,7 @@ def _infer(st, tmpl, v, obs, invariant):
                 # A concrete sibling takes the value: nothing pins the
                 # parameter, which binds `never` unless something else does.
                 obs[params[0]["type_param"]].append(({"kind": "never"}, False))
-    elif k == "class" and tmpl.get("args"):
+    elif k in ("class", "interface") and tmpl.get("args"):
         got = _desc_of_value(st, v)
         if got and got.get("args"):
             for t, a in zip(tmpl["args"], got["args"]):
@@ -1219,11 +1247,25 @@ def _realized_ty_to_desc(rt: dict, st=None) -> dict:
         return node
     if k == "interface":
         head = rt["head"]
+        qn = head["qualified_name"]
+        tid = head["describe_type_id"]
+        if tid is None and st is not None and qn:
+            td = st.type_by_name.get(qn)
+            if td is not None:
+                tid = td["id"]
         node = {"kind": "interface"}
-        if head["describe_type_id"] is not None:
-            node["id"] = head["describe_type_id"]
-        if head["qualified_name"]:
-            node["qualified_name"] = head["qualified_name"]
+        if tid is not None:
+            node["id"] = tid
+        if qn:
+            node["qualified_name"] = qn
+        gens = rt.get("generics")
+        if gens:
+            node["args"] = [_realized_ty_to_desc(g, st) for g in gens]
+        assoc = rt.get("associated_types")
+        if assoc:
+            node["associated_types"] = {
+                b["name"]: _realized_ty_to_desc(b["ty"], st) for b in assoc
+            }
         return node
     if k == "enum":
         head = rt["head"]
@@ -1387,15 +1429,15 @@ def _described_entry(st, fqn):
     short = fqn[5:] if fqn.startswith("user.") else fqn
     cls_short = cls_qn[5:] if cls_qn.startswith("user.") else cls_qn
     for f in st.describe["functions"]:
+        if f["name"] in (fqn, short) or f.get("qualified_name") == fqn:
+            e = f
+            break
         mo = f.get("method_of")
-        if mo is not None and mo < len(st.types) and "interface" not in f:
+        if mo is not None and mo < len(st.types) and "interface" not in f and "virtual_interface" not in f:
             tqn = st.types[mo]["qualified_name"]
             if tqn in (cls_qn, cls_short) and f["name"].rpartition(".")[2] == meth:
                 e = f
                 break
-        elif f.get("qualified_name") == fqn or f["name"] in (fqn, short):
-            e = f
-            break
     cache[fqn] = e
     return e
 
@@ -1467,13 +1509,14 @@ def _generic_entry(st, dname, instance):
         return e
     cls_qn, _, meth = dname.rpartition(".")
     for f in st.describe["functions"]:
+        if f["name"] == dname or f.get("qualified_name") == dname:
+            e = f
+            break
         mo = f.get("method_of")
-        if mo is not None and mo < len(st.types) and "interface" not in f:
+        if mo is not None and mo < len(st.types) and "interface" not in f and "virtual_interface" not in f:
             if st.types[mo]["qualified_name"] == cls_qn and f["name"].rpartition(".")[2] == meth:
                 e = f
                 break
-        elif f["name"] == dname or f.get("qualified_name") == dname:
-            e = f
     if e is None:
         raise NativeUnavailableError(f"`{dname}` is not available on the native back end: the library does not export it")
     cache[dname] = e
@@ -1565,7 +1608,7 @@ class _GenericCall:
         named = kwargs.pop("_types", None)
         if named is not None and not isinstance(named, Mapping):
             raise TypeError("_types= takes a dict of type parameter names to types")
-        dname = _baml_codecs.GENERIC.get(self.fqn)
+        dname = self.fqn if self.fqn.startswith("<dyn ") else _baml_codecs.GENERIC.get(self.fqn)
         st = ensure()
         if dname is None:
             reason = _baml_codecs.WHY.get(self.fqn)
@@ -1667,31 +1710,15 @@ def define_function(fqn, mode="sync", *args, **kwargs) -> typing.Any:
 
     required = args[0] if args and isinstance(args[0], list) else []
     optional = args[1] if len(args) > 1 and isinstance(args[1], list) else []
-    desc_call = None
-
-    def described_if_allowed():
-        nonlocal desc_call
-        if desc_call is not None:
-            return desc_call
-        from . import _baml_codecs
-
-        reason = _baml_codecs.WHY.get(fqn) or ""
-        if "a union with an instance of a generic class" in reason:
-            desc_call = _DescribedCall(
-                fqn, mode, required, optional, kwargs.get("param_aliases"), unavailable.__name__
-            )
-            return desc_call
+    def unavailable(*a, **k):
         raise why()
 
     if mode == "async":
 
-        async def unavailable(*a, **k):
-            return await described_if_allowed().call(a, k)
+        async def unavailable_async(*a, **k):
+            raise why()
 
-    else:
-
-        def unavailable(*a, **k):
-            return described_if_allowed().call(a, k)
+        unavailable = unavailable_async
 
     unavailable.__name__ = kwargs.get("binding_name", fqn.rpartition(".")[2])
     params = kwargs.get("type_params")
@@ -2805,6 +2832,7 @@ class _State:
         self._bind_opt_sym(lib, "baml_lib_handle_same", [u64, u64, pu8], i32)
         self._bind_opt_sym(lib, "baml_lib_handle_type_id", [u64, pu32], i32)
         self._bind_opt_sym(lib, "baml_lib_handle_type", [u64, u8p, sz, psz, pu64], i32)
+        self._bind_opt_sym(lib, "baml_lib_handle_is_type", [u64, u8p, sz, pu8], i32)
         self._bind_opt_sym(lib, "baml_lib_realized_type", [u32, u8p, sz, psz, pu64], i32)
         self._bind_opt_sym(lib, "baml_lib_handle_kind", [u64, pu8], i32)
         self._bind_opt_sym(lib, "baml_lib_handle_retain", [u64], i32)
@@ -2924,8 +2952,11 @@ class _State:
         self._rt_lock = threading.RLock()
         self._realized_types = {}  # realized_type_id -> decoded RealizedTy dict
         self._realized_descs = {}  # realized_type_id -> translated describe codec dict
+        self._is_type_cache = {}  # (rtid, type_json_bytes) -> bool
         self.ref_class_by_tid = {}
         self.ref_class_by_qn = {}
+        self._iface_by_tid = {}
+        self._iface_by_qn = {}
         self.func_param_types = []
         self.func_ref_decoders = []
         self.func_desc_by_fi = []
@@ -2970,6 +3001,7 @@ class _State:
         self.fn_types, self.fn_results, self.fn_specs_by_key = {}, {}, {}
         self._realized_types.clear()
         self._realized_descs.clear()
+        self._is_type_cache.clear()
         if c.FUNCS and not any(name in funcs for name in c.FUNCS):
             raise RuntimeError(
                 f"the BAML library {self.path} was not built from this program: "
@@ -3023,21 +3055,33 @@ class _State:
             if why is not None:
                 self.fids[i] = -1
                 self.why[i] = _STALE + why
-        # Bind Bridge3 handle classes and per-function flat slot decoders & param types.
+        # Bind Bridge3 handle classes & interfaces and per-function flat slot decoders & param types.
         self.ref_class_by_tid = {}
         self.ref_class_by_qn = {}
+        self._iface_by_tid = {}
+        self._iface_by_qn = {}
         ref_map = dict(getattr(c, "REF_CLASSES", None) or {})
+        iface_map = dict(getattr(c, "INTERFACE_CLASSES", None) or {})
         import importlib as _il
         for qn, (mod_path, attr_name, _fqn) in getattr(c, "NAMES", {}).items():
-            if qn in ref_map:
-                continue
             t = by_name.get(qn)
-            if t is not None and t.get("kind") == "class":
+            if t is None:
+                continue
+            tk = t.get("kind")
+            if tk == "class" and qn not in ref_map:
                 try:
                     mod = _il.import_module(mod_path)
                     rcls = getattr(mod, attr_name, None)
-                    if isinstance(rcls, type) and issubclass(rcls, BamlRef):
+                    if isinstance(rcls, type) and issubclass(rcls, BamlRef) and not issubclass(rcls, BamlInterface):
                         ref_map[qn] = rcls
+                except Exception:
+                    pass
+            elif tk == "interface" and qn not in iface_map:
+                try:
+                    mod = _il.import_module(mod_path)
+                    icls = getattr(mod, attr_name, None)
+                    if isinstance(icls, type) and issubclass(icls, BamlInterface):
+                        iface_map[qn] = icls
                 except Exception:
                     pass
         for qn, ref_cls in ref_map.items():
@@ -3050,6 +3094,16 @@ class _State:
                 ref_cls._baml_type_id = tid
                 ref_cls._baml_fields_desc = tuple(t.get("fields", ()))
                 ref_cls._baml_field_index = {fd["name"]: idx for idx, fd in enumerate(ref_cls._baml_fields_desc)}
+        for qn, iface_cls in iface_map.items():
+            t = by_name.get(qn)
+            if t is not None and t.get("kind") == "interface":
+                tid = t["id"]
+                self._iface_by_tid[tid] = iface_cls
+                self._iface_by_qn[qn] = iface_cls
+                self.class_qn.setdefault(iface_cls, qn)
+                iface_cls._baml_type_id = tid
+                iface_cls._baml_fields_desc = tuple(t.get("fields", ()))
+                iface_cls._baml_field_index = {fd["name"]: idx for idx, fd in enumerate(iface_cls._baml_fields_desc)}
         self.func_desc_by_fi = [funcs.get(name) for name in c.FUNCS]
         self.func_param_types = [
             tuple(p["type"] for p in f["params"]) if f is not None else ()
@@ -3153,7 +3207,17 @@ class _State:
                 return f"lit:{v!r}"
             return "lit:" + json.dumps(v, ensure_ascii=False)
         if k == "interface":
-            return "unknown"
+            tid = t.get("id")
+            qn = self.types[tid]["qualified_name"] if tid is not None and tid < len(self.types) else t.get("qualified_name", t.get("name", ""))
+            args = t.get("args") or ()
+            assoc = t.get("associated_types") or {}
+            if not args and not assoc:
+                return f"interface:{qn}"
+            parts = [self.ckey(a) for a in args]
+            if isinstance(assoc, dict):
+                for ak in sorted(assoc):
+                    parts.append(f"{ak}={self.ckey(assoc[ak])}")
+            return f"interface:{qn}<{','.join(parts)}>"
         if k == "never":
             return "null"
         if k == "future":
@@ -3357,6 +3421,28 @@ class _State:
         fn(buf, n)
         return json.loads(buf.raw[:n].decode("utf-8", errors="replace"))
 
+    def handle_is_type(self, hid, rtid, desc_ty) -> bool:
+        """Checks whether live handle `hid` satisfies describe type `desc_ty`
+        (including interface conformance), session-cached by `(rtid, type_json)`."""
+        fn = getattr(self.lib, "baml_lib_handle_is_type", None)
+        if fn is None or hid == 0:
+            return False
+        tj = json.dumps(desc_ty, sort_keys=True).encode("utf-8")
+        if rtid != 0xFFFFFFFF:
+            key = (rtid, tj)
+            hit = self._is_type_cache.get(key)
+            if hit is not None:
+                return hit
+        out = ctypes.c_uint8(0)
+        rc = fn(hid, tj, len(tj), ctypes.byref(out))
+        if rc != _OK:
+            return False
+        matched = bool(out.value)
+        if rtid != 0xFFFFFFFF:
+            with self._rt_lock:
+                self._is_type_cache[(rtid, tj)] = matched
+        return matched
+
     def _fetch_realized_type(self, rtid):
         fn = getattr(self.lib, "baml_lib_realized_type", None)
         if fn is None or rtid == 0xFFFFFFFF:
@@ -3529,6 +3615,28 @@ class _State:
                             st, h, realized_ty=actual, desc_ty=desc, type_args=type_args, rtid=rtid
                         ),
                     )
+                # Unlisted/private class returned in an interface position: wrap
+                # with the interface proxy class so fields & virtual methods work.
+                if t is not None:
+                    tt = t["of"] if t.get("kind") == "optional" else t
+                    if isinstance(tt, dict) and tt.get("kind") == "interface":
+                        itid = tt.get("id")
+                        iqn = tt.get("qualified_name") or (
+                            self.types[itid]["qualified_name"]
+                            if itid is not None and itid < len(self.types)
+                            else None
+                        )
+                        icls = self._iface_by_tid.get(itid) if itid is not None else None
+                        if icls is None and iqn:
+                            icls = self._iface_by_qn.get(iqn)
+                        if icls is not None:
+                            iargs = tuple(tt.get("args", ()))
+                            return self.intern_proxy(
+                                hid,
+                                lambda st, h: icls._from_handle(
+                                    st, h, realized_ty=actual, desc_ty=desc, type_args=iargs, rtid=rtid
+                                ),
+                            )
                 return self.intern_proxy(
                     hid,
                     lambda st, h: BamlRef._from_raw(
@@ -3796,11 +3904,19 @@ class _State:
         return True
 
     def _matches_ref_type(self, t, v):
+        if isinstance(v, View):
+            v = v._baml_target
         if not isinstance(v, BamlRef):
             return False
         k = t.get("kind")
         if k == "alias":
             return True
+        if k == "interface":
+            hid = v._baml_hid
+            rtid = v._baml_rtid
+            if rtid == 0xFFFFFFFF and v._baml_inst_tid is not None and not v._baml_type_args:
+                rtid = v._baml_inst_tid
+            return self.handle_is_type(hid, rtid, t)
         kind = v._baml_inst_kind
         tid = v._baml_inst_tid
         if k == "class":
@@ -3858,12 +3974,19 @@ class _State:
 
         k = t.get("kind") if t is not None else "unknown"
 
-        # 1. Existing live handles (`BamlRef`, `NativeClosure`, `NativeHandle`, `BamlOpaque`).
+        # 1. Existing live handles (`BamlRef`, `View`, `NativeClosure`, `NativeHandle`, `BamlOpaque`).
+        if isinstance(v, View) and isinstance(v._baml_target, BamlRef):
+            v = v._baml_target
         if isinstance(v, BamlRef):
             v._require_live()
-            if k not in ("unknown", "interface", "erased", "alias"):
+            if k not in ("unknown", "erased", "alias"):
                 if k == "union":
-                    if not any(self._matches_ref_type(m, v) for m in t["members"]):
+                    concrete = [m for m in t["members"] if m.get("kind") != "interface"]
+                    ifaces = [m for m in t["members"] if m.get("kind") == "interface"]
+                    if not (
+                        any(self._matches_ref_type(m, v) for m in concrete)
+                        or any(self._matches_ref_type(m, v) for m in ifaces)
+                    ):
                         bad_value("a union member", v)
                 elif not self._matches_ref_type(t, v):
                     bad_value(k, v)
@@ -6234,14 +6357,22 @@ class View:
     def __init__(self, target):
         object.__setattr__(self, "_baml_target", target)
 
-    def as_concrete(self):
-        """Returns the concrete underlying `BamlRef` with zero FFI calls."""
-        return self._baml_target
+    def as_concrete(self, cls=None):
+        """Returns the concrete underlying `BamlRef` (or narrows to `cls` / `None`)."""
+        if cls is None:
+            return self._baml_target
+        return self._baml_target if isinstance(self._baml_target, cls) else None
 
     def realized_type(self):
         """Returns the concrete object's decoded `RealizedTy` dict."""
         fn = getattr(self._baml_target, "realized_type", None)
         return fn() if fn is not None else None
+
+    def _iface_field_get(self, iface_qn: str, field_name: str):
+        return self._baml_target._iface_field_get(iface_qn, field_name)
+
+    def _iface_field_set(self, iface_qn: str, field_name: str, value) -> None:
+        self._baml_target._iface_field_set(iface_qn, field_name, value)
 
     def __repr__(self):
         return f"<{type(self).__doc__ or 'view'} of {self._baml_target!r}>"
@@ -6253,9 +6384,46 @@ class View:
         return hash((type(self), id(self._baml_target)))
 
 
+class _BoundViewMethod:
+    """Binds a view method to `view._baml_target` while preserving `__getitem__`
+    for generic methods on views."""
+
+    __slots__ = ("_bound", "_target", "__name__", "__qualname__")
+
+    def __init__(self, bound, target=None):
+        self._bound = bound
+        self._target = target
+        self.__name__ = getattr(bound, "__name__", "")
+        self.__qualname__ = getattr(bound, "__qualname__", self.__name__)
+
+    def __get__(self, view, objtype=None):
+        if view is None:
+            return self
+        return _BoundViewMethod(self._bound, view._baml_target)
+
+    def __getitem__(self, key):
+        spec = self._bound[key]
+        if self._target is None:
+            return spec
+        if inspect.iscoroutinefunction(spec):
+
+            async def _call(*args, **kwargs):
+                return await spec(self._target, *args, **kwargs)
+
+            return _call
+        return lambda *args, **kwargs: spec(self._target, *args, **kwargs)
+
+    def __call__(self, *args, **kwargs):
+        if self._target is None:
+            return self._bound(*args, **kwargs)
+        return self._bound(self._target, *args, **kwargs)
+
+
 def on_target(bound):
     """A view's method: `bound` (a method binding taking the instance
     first) called with the instance the view holds."""
+    if isinstance(bound, _GenericBinding):
+        return _BoundViewMethod(bound)
     if inspect.iscoroutinefunction(bound):
 
         async def method(view, *args, **kwargs):
@@ -6276,6 +6444,23 @@ def on_target(bound):
 _UPCAST_TYPE_TEXT = {str: "string", int: "int", float: "float", bool: "bool", bytes: "uint8array", type(None): "null"}
 
 
+def _upcast_arg_text(a):
+    if isinstance(a, str):
+        return a
+    if a in _UPCAST_TYPE_TEXT:
+        return _UPCAST_TYPE_TEXT[a]
+    origin = typing.get_origin(a)
+    if origin is not None:
+        sub = typing.get_args(a)
+        if origin in (list, typing.List, ListRef) and len(sub) == 1:
+            return f"{_upcast_arg_text(sub[0])}[]"
+        if origin in (dict, typing.Dict, MapRef) and len(sub) == 2:
+            return f"map<{_upcast_arg_text(sub[0])}, {_upcast_arg_text(sub[1])}>"
+        base = getattr(origin, "_baml_qn", None) or getattr(origin, "__name__", repr(origin))
+        return f"{base}<{', '.join(_upcast_arg_text(x) for x in sub)}>"
+    return getattr(a, "_baml_qn", None) or getattr(a, "__name__", repr(a))
+
+
 def upcast(obj, interface, views):
     """`obj` through `interface` (a BAML interface token, a generic one
     subscripted with its arguments: `Into["string"]` or `Into[str]`):
@@ -6285,7 +6470,7 @@ def upcast(obj, interface, views):
     if fqn is None:
         raise TypeError(f"upcast() takes a BAML interface, not {interface!r}")
     args = typing.get_args(interface)
-    texts = tuple(a if isinstance(a, str) else _UPCAST_TYPE_TEXT.get(a, getattr(a, "__name__", repr(a))) for a in args)
+    texts = tuple(_upcast_arg_text(a) for a in args)
     view = views.get((fqn, texts))
     if view is None:
         given = fqn + (f"<{', '.join(texts)}>" if texts else "")
@@ -6474,9 +6659,9 @@ _V = typing.TypeVar("_V")
 class _RefClassAlias(types.GenericAlias):
     """Returned by `GenericClass[T, ...]` for generic `BamlRef` subclasses.
 
-    Works both as a Python type annotation (including `|` unions and
-    `typing.get_origin`/`typing.get_args`) and as an explicit BAML heap
-    constructor allocating via `baml_lib_alloc_typed`."""
+    Works as a Python type annotation, as an explicit BAML heap constructor
+    allocating via `baml_lib_alloc_typed`, and with `isinstance(obj, Box[int])`
+    (zero-FFI via cached `RealizedTy` / `_baml_type_args`)."""
 
     def __call__(self, *args, **kwargs):
         prev = getattr(_pending, "alloc_targs", None)
@@ -6485,6 +6670,138 @@ class _RefClassAlias(types.GenericAlias):
             return self.__origin__(*args, **kwargs)
         finally:
             _pending.alloc_targs = prev
+
+    def __instancecheck__(self, instance):
+        if isinstance(instance, View):
+            instance = instance._baml_target
+        if not isinstance(instance, self.__origin__):
+            return False
+        if not isinstance(instance, BamlRef) or instance._baml_released:
+            return False
+        st = instance._baml_state
+        want = []
+        for a in self.__args__:
+            dt = _desc_of_pytype(st, a)
+            if dt is None:
+                return False
+            want.append(dt)
+        got = instance._baml_type_args
+        if len(got) != len(want):
+            return False
+        return all(st._desc_eq(g, w) for g, w in zip(got, want))
+
+
+class _InterfaceAlias(types.GenericAlias):
+    """Returned by `GenericInterface[T, ...]` for generic `BamlInterface` subclasses.
+
+    Works as a Python type annotation (including `ListRef[Container[int]]`) and
+    supports `isinstance(obj, Container[int])` via session-cached
+    `baml_lib_handle_is_type`."""
+
+    def __call__(self, *args, **kwargs):
+        raise TypeError(f"BAML interface `{self.__origin__.__name__}` cannot be instantiated directly")
+
+    def __instancecheck__(self, instance):
+        if isinstance(instance, View):
+            instance = instance._baml_target
+        if not isinstance(instance, BamlRef) or instance._baml_released:
+            return False
+        st = instance._baml_state
+        desc = _desc_of_pytype(st, self)
+        if desc is None:
+            return False
+        rtid = instance._baml_rtid
+        if rtid == 0xFFFFFFFF and instance._baml_inst_tid is not None and not instance._baml_type_args:
+            rtid = instance._baml_inst_tid
+        return st.handle_is_type(instance._baml_hid, rtid, desc)
+
+    def __getattribute__(self, name):
+        val = super().__getattribute__(name)
+        if isinstance(val, _VirtualGenericMethod):
+            return val._bind_iface_args(super().__getattribute__("__args__"))
+        return val
+
+
+class _BamlInterfaceMeta(type):
+    """Metaclass for generated `BamlInterface` classes enabling `isinstance(obj, Named)`
+    via session-cached `baml_lib_handle_is_type` and `Container[int]` subscripting."""
+
+    def __instancecheck__(cls, instance):
+        if cls is BamlInterface:
+            return isinstance(instance, BamlRef) and type.__instancecheck__(cls, instance)
+        if isinstance(instance, View):
+            instance = instance._baml_target
+        if not isinstance(instance, BamlRef) or instance._baml_released:
+            return False
+        st = instance._baml_state
+        desc = _desc_of_pytype(st, cls)
+        if desc is None:
+            return False
+        rtid = instance._baml_rtid
+        if rtid == 0xFFFFFFFF and instance._baml_inst_tid is not None and not instance._baml_type_args:
+            rtid = instance._baml_inst_tid
+        return st.handle_is_type(instance._baml_hid, rtid, desc)
+
+
+class _VirtualGenericMethod:
+    """Descriptor for a virtual method on a generic `BamlInterface` (`<dyn Iface>.method`).
+    Supports `Iface.method(obj, ...)`, `Iface[T].method(obj, ...)`, and `proxy.method(...)`."""
+
+    __slots__ = ("_call", "_owner", "_iface_args", "__name__")
+
+    def __init__(self, call, owner=None, iface_args=None):
+        self._call = call
+        self._owner = owner
+        self._iface_args = iface_args
+        self.__name__ = call.name
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return _VirtualGenericMethod(self._call, obj, self._iface_args)
+
+    def _bind_iface_args(self, iface_args):
+        return _VirtualGenericMethod(self._call, self._owner, iface_args)
+
+    def __getitem__(self, key):
+        types = key if isinstance(key, tuple) else (key,)
+        return _VirtualGenericMethod(self._call, self._owner, types)
+
+    def __call__(self, *args, **kwargs):
+        if self._owner is not None:
+            args = (self._owner,) + args
+        if self._iface_args is not None and "_types" not in kwargs:
+            if len(self._iface_args) != len(self._call.class_type_params):
+                raise TypeError(
+                    f"expected {len(self._call.class_type_params)} type argument(s) "
+                    f"for {self._call.class_type_params!r}, got {len(self._iface_args)}"
+                )
+            kwargs = dict(kwargs)
+            kwargs["_types"] = dict(zip(self._call.class_type_params, self._iface_args))
+        return self._call.call(args, kwargs)
+
+
+def virtual_method(dname, mode, required, optional, iface_type_params, py_name):
+    """Dynamic virtual method descriptor on a `BamlInterface` (`<dyn Iface>.method`)."""
+    if iface_type_params:
+        call = _GenericCall(
+            dname, mode, required, optional, [], iface_type_params, {}, py_name
+        )
+        return _VirtualGenericMethod(call)
+
+    call = _DescribedCall(dname, mode, required, optional, {}, py_name)
+    if mode == "async":
+
+        async def _vmethod(*args, **kwargs):
+            return await call.call(args, kwargs)
+
+    else:
+
+        def _vmethod(*args, **kwargs):
+            return call.call(args, kwargs)
+
+    _vmethod.__name__ = py_name
+    return _vmethod
 
 
 class BamlRef:
@@ -6579,9 +6896,12 @@ class BamlRef:
             raise ReleasedHandleError(f"{what} handle {self._baml_hid:#x} was released")
         return self._baml_ref.live(what)
 
-    def as_concrete(self):
-        """Returns this concrete `BamlRef` with zero FFI calls."""
-        return self
+    def as_concrete(self, cls=None):
+        """Returns this concrete `BamlRef` (or narrows to `cls` / `None` zero-FFI
+        for classes/generic classes, or via cached `handle_is_type` for interfaces)."""
+        if cls is None:
+            return self
+        return self if isinstance(self, cls) else None
 
     def realized_type(self):
         """Returns the decoded `RealizedTy` dict for this handle (cached O(1),
@@ -6676,6 +6996,42 @@ class BamlRef:
                 frame.rollback()
                 st._raise_rc(rc, hid)
 
+    def _iface_field_desc(self, iface_qn: str, field_name: str):
+        st = self._baml_state
+        td = st.type_by_name.get(iface_qn)
+        if td is None:
+            raise FieldNotFoundError(f"interface `{iface_qn}` not found in native library")
+        tid = td["id"]
+        fields = td.get("fields") or ()
+        for idx, fd in enumerate(fields):
+            if fd["name"] == field_name:
+                fdesc = fd["type"]
+                targs = self._baml_type_args
+                if targs:
+                    fdesc = _subst_t(fdesc, targs)
+                return tid, idx, fdesc
+        raise FieldNotFoundError(f"interface `{iface_qn}` has no field `{field_name}`")
+
+    def _iface_field_get(self, iface_qn: str, field_name: str):
+        st, hid = self._require_live()
+        tid, idx, fdesc = self._iface_field_desc(iface_qn, field_name)
+        fn = st.lib.baml_lib_field_get
+        data = st._run_staged(lambda b, cap, ln, tk: fn(hid, tid, idx, b, cap, ln, tk), hid)
+        return st.decode_slot(data, 0, fdesc)[0]
+
+    def _iface_field_set(self, iface_qn: str, field_name: str, value) -> None:
+        st, hid = self._require_live()
+        tid, idx, fdesc = self._iface_field_desc(iface_qn, field_name)
+        with _EncodeFrame(st) as frame:
+            w = bytearray()
+            st.encode_slot(value, fdesc, w)
+            frame.take()
+            raw = bytes(w)
+            rc = st.lib.baml_lib_field_set(hid, tid, idx, raw, len(raw))
+            if rc != _OK:
+                frame.rollback()
+                st._raise_rc(rc, hid)
+
     @classmethod
     def _alloc_from_mapping(cls, field_values: Mapping):
         st = _state or ensure()
@@ -6745,6 +7101,24 @@ class BamlRef:
                 s, h, realized_ty=actual, desc_ty=desc, type_args=targs, rtid=rtid
             ),
         )
+
+
+class BamlInterface(BamlRef, metaclass=_BamlInterfaceMeta):
+    """Base class for generated Bridge3 BAML interfaces.
+
+    Supports `isinstance(x, Named)`, `isinstance(x, Container[int])`,
+    `ListRef[Named]`, `Box[Named]`, `obj.upcast(Named)`, and dynamic proxy
+    field/method access when an unlisted class arrives in an interface position."""
+
+    __baml_interface_fqn__: str = ""
+    __slots__ = ()
+
+    def __class_getitem__(cls, item):
+        args = item if isinstance(item, tuple) else (item,)
+        return _InterfaceAlias(cls, args)
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError(f"BAML interface `{cls.__name__}` cannot be instantiated directly")
 
 
 class WeakRef(typing.Generic[_T]):

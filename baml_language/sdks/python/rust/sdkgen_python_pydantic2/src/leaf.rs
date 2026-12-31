@@ -355,51 +355,90 @@ impl LeafBody {
     pub(crate) fn root_imports_py(&self) -> RootImports {
         let mut acc = RootImportSets::default();
         let current = &self.leaf;
+        let native = self.native.is_some();
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
                     for prop in c.properties() {
-                        collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(
+                            &prop.ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                            native,
+                        );
                     }
                     for ty in c.view_interface_tys() {
-                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref(), native);
                     }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         collect_root_imports(
                             &m.return_ty,
                             current,
                             &mut acc,
                             self.names.as_deref(),
+                            native,
                         );
                     }
                     for m in c.instance_methods.iter().chain(c.view_methods()) {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         collect_root_imports(
                             &m.return_ty,
                             current,
                             &mut acc,
                             self.names.as_deref(),
+                            native,
                         );
                     }
                 }
                 EmittedSymbol::Function(f) => {
                     for ty in f.signature_tys() {
-                        collect_root_imports(ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(ty, current, &mut acc, self.names.as_deref(), native);
                     }
                 }
                 EmittedSymbol::TypeAlias(a) => {
-                    collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
+                    collect_root_imports(
+                        &a.resolves_to,
+                        current,
+                        &mut acc,
+                        self.names.as_deref(),
+                        native,
+                    );
                 }
                 EmittedSymbol::Enum(_) => {}
             }
@@ -424,15 +463,28 @@ impl LeafBody {
     pub(crate) fn field_edge_rel_imports_py(&self) -> Vec<RelImport> {
         let mut acc = RootImportSets::default();
         let current = &self.leaf;
+        let native = self.native.is_some();
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
                     for prop in c.properties() {
-                        collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(
+                            &prop.ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                            native,
+                        );
                     }
                 }
                 EmittedSymbol::TypeAlias(a) => {
-                    collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
+                    collect_root_imports(
+                        &a.resolves_to,
+                        current,
+                        &mut acc,
+                        self.names.as_deref(),
+                        native,
+                    );
                 }
                 EmittedSymbol::Function(_) | EmittedSymbol::Enum(_) => {}
             }
@@ -453,51 +505,90 @@ impl LeafBody {
     /// imports must be anchored at the parent rather than the child leaf.
     fn all_rel_imports_from(&self, current: &LeafPath) -> Vec<RelImport> {
         let mut acc = RootImportSets::default();
+        let native = self.native.is_some();
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
                     for prop in c.properties() {
-                        collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(
+                            &prop.ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                            native,
+                        );
                     }
                     for ty in c.view_interface_tys() {
-                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref(), native);
                     }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         collect_root_imports(
                             &m.return_ty,
                             current,
                             &mut acc,
                             self.names.as_deref(),
+                            native,
                         );
                     }
                     for m in c.instance_methods.iter().chain(c.view_methods()) {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
+                            collect_root_imports(
+                                &arg.ty,
+                                current,
+                                &mut acc,
+                                self.names.as_deref(),
+                                native,
+                            );
                         }
                         collect_root_imports(
                             &m.return_ty,
                             current,
                             &mut acc,
                             self.names.as_deref(),
+                            native,
                         );
                     }
                 }
                 EmittedSymbol::Function(f) => {
                     for ty in f.signature_tys() {
-                        collect_root_imports(ty, current, &mut acc, self.names.as_deref());
+                        collect_root_imports(ty, current, &mut acc, self.names.as_deref(), native);
                     }
                 }
                 EmittedSymbol::TypeAlias(a) => {
-                    collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
+                    collect_root_imports(
+                        &a.resolves_to,
+                        current,
+                        &mut acc,
+                        self.names.as_deref(),
+                        native,
+                    );
                 }
                 EmittedSymbol::Enum(_) => {}
             }
@@ -789,6 +880,7 @@ fn collect_root_imports(
     current: &LeafPath,
     out: &mut RootImportSets,
     names: Option<&PythonNames>,
+    native: bool,
 ) {
     match ty {
         // A host's own value renders as `_BamlPyHandle`, imported on its own
@@ -797,27 +889,35 @@ fn collect_root_imports(
         Ty::Class(name, args) => {
             record_name_routing(name, current, out, names);
             for a in args {
-                collect_root_imports(a, current, out, names);
+                collect_root_imports(a, current, out, names, native);
+            }
+        }
+        Ty::Interface(name, args, _) => {
+            if native {
+                record_name_routing(name, current, out, names);
+                for a in args {
+                    collect_root_imports(a, current, out, names, native);
+                }
             }
         }
         Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::TypeAlias(name) => {
             record_name_routing(name, current, out, names);
         }
-        Ty::List(inner) => collect_root_imports(inner, current, out, names),
+        Ty::List(inner) => collect_root_imports(inner, current, out, names, native),
         Ty::Map { key, value, .. } => {
-            collect_root_imports(key, current, out, names);
-            collect_root_imports(value, current, out, names);
+            collect_root_imports(key, current, out, names, native);
+            collect_root_imports(value, current, out, names, native);
         }
         Ty::Union(items) | Ty::Tuple(items) => {
             for item in items {
-                collect_root_imports(item, current, out, names);
+                collect_root_imports(item, current, out, names, native);
             }
         }
         Ty::Function { params, ret, .. } => {
             for p in params {
-                collect_root_imports(&p.ty, current, out, names);
+                collect_root_imports(&p.ty, current, out, names, native);
             }
-            collect_root_imports(ret, current, out, names);
+            collect_root_imports(ret, current, out, names, native);
         }
         // `Ty::Media(_)` renders as `baml.media.Image` etc. — the
         // routed leaf is `baml/media`, so codegen imports the top-level
@@ -862,7 +962,6 @@ fn collect_root_imports(
         | Ty::Unknown
         | Ty::AssociatedTypeProjection { .. }
         | Ty::Never
-        | Ty::Interface(..)
         | Ty::Future(..) => {}
     }
 }
@@ -1488,10 +1587,45 @@ fn render_views_py(
             "\n\nclass {}(_baml_rt.View):\n    \"\"\"`{}` through `{}`.\"\"\"\n    __slots__ = ()\n",
             v.py_name, c.py_name, v.interface_text
         );
-        for m in build_method_line_views(&v.static_methods, &v.py_name, &[], native) {
+        let view_method_names: BTreeSet<&str> = v
+            .static_methods
+            .iter()
+            .chain(&v.instance_methods)
+            .map(|m| m.py_name.as_str())
+            .collect();
+        for f in &v.fields {
+            if view_method_names.contains(f.name.as_str()) {
+                continue;
+            }
+            let iface_qn = py_string(&f.iface_qn);
+            let wire = py_string(&f.wire_name);
+            let _ = writeln!(out, "    @property");
+            let _ = writeln!(out, "    def {}(self):", f.name);
+            let _ = writeln!(
+                out,
+                "        return self._iface_field_get({iface_qn}, {wire})"
+            );
+            let _ = writeln!(out, "    @{}.setter", f.name);
+            let _ = writeln!(out, "    def {}(self, value):", f.name);
+            let _ = writeln!(
+                out,
+                "        self._iface_field_set({iface_qn}, {wire}, value)"
+            );
+        }
+        for m in build_method_line_views(
+            &v.static_methods,
+            &v.py_name,
+            &c.wire_generic_params,
+            native,
+        ) {
             let _ = writeln!(out, "{}", m.line);
         }
-        for m in build_method_line_views(&v.instance_methods, &v.py_name, &[], native) {
+        for m in build_method_line_views(
+            &v.instance_methods,
+            &v.py_name,
+            &c.wire_generic_params,
+            native,
+        ) {
             // The view is not the receiver: the instance it holds is.
             let line = match m.line.split_once(" = ") {
                 Some((lhs, rhs)) => format!("{lhs} = _baml_rt.on_target({rhs})"),
@@ -1538,10 +1672,19 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
         } else {
             format!("_BamlView, typing.Generic{params}")
         };
+        let properties = v
+            .fields
+            .iter()
+            .map(|f| ClassPropertyView {
+                name: f.name.clone(),
+                ty_py: translate_ty(&f.ty, ctx),
+                default_expr: String::new(),
+            })
+            .collect();
         let body = ClassBodyPyi {
             py_name: v.py_name.clone(),
             bases,
-            properties: Vec::new(),
+            properties,
             static_methods: build_method_block_views(&v.static_methods, ctx),
             instance_methods: build_method_block_views(&v.instance_methods, ctx),
         }

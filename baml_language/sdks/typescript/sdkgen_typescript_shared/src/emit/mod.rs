@@ -12,7 +12,7 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{TsView, TypeScriptClass, TypeScriptClassProperty},
+        class::{TsView, TsViewField, TypeScriptClass, TypeScriptClassProperty},
         enum_::{TypeScriptEnum, TypeScriptEnumVariant},
         function::{SyncAsync, TsProjection, TsProjectionBranch, TypeScriptFunction},
         method::{MethodKind, OptionalArg, RequiredArg, TypeScriptMethodBinding},
@@ -111,7 +111,7 @@ pub(crate) fn build_emitted(
                         properties,
                         static_methods,
                         instance_methods,
-                        views: expand_views(key, exported, client_mode),
+                        views: expand_views(key, projected.unwrap_or(pool), exported, client_mode),
                     }),
                     sort_key,
                 ));
@@ -363,8 +363,40 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
 /// implementation, in the order of their export keys. Static methods of an
 /// implementation are left out of the view (an instance's view has no use
 /// for them).
+fn collect_ts_view_fields(iface_name: &Name, projected: &SymbolPool) -> Vec<TsViewField> {
+    let mut visited = HashSet::new();
+    let mut seen_fields = HashSet::new();
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(iface_name.clone());
+    while let Some(cur) = queue.pop_front() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(Symbol::Interface(iface)) = projected.get(&cur) else {
+            continue;
+        };
+        let iface_qn = baml_sdkgen_types::describe_name(&cur);
+        for f in &iface.fields {
+            let name = f.name.as_str().to_string();
+            if seen_fields.insert(name.clone()) {
+                out.push(TsViewField {
+                    name,
+                    iface_qn: iface_qn.clone(),
+                    ty: f.ty.clone(),
+                });
+            }
+        }
+        for req in &iface.requires {
+            queue.push_back(req.name.clone());
+        }
+    }
+    out
+}
+
 fn expand_views(
     key: &Name,
+    projected: &SymbolPool,
     exported: &[baml_sdkgen_types::ExportedMethod],
     client_mode: ClientMode,
 ) -> Vec<TsView> {
@@ -388,6 +420,7 @@ fn expand_views(
                 interface: first.interface.clone(),
                 interface_key: first.interface.render_dotted(false),
                 args: first.interface_arg_texts(),
+                fields: collect_ts_view_fields(&first.interface, projected),
                 instance_methods: expand_methods(
                     &functions,
                     &format!("{key}.<as {text}>"),

@@ -555,11 +555,11 @@ type Reader struct {
 	P   int
 	err error
 
-	ctx         context.Context
-	prog        *Program
-	generic     bool
-	held        []heldValue
-	handles     []*Handle
+	ctx              context.Context
+	prog             *Program
+	generic          bool
+	held             []heldValue
+	handles          []*Handle
 	discard          bool
 	wireHandles      []wireHandleSlot
 	wireHandleCursor int
@@ -1008,6 +1008,51 @@ func (r *Reader) ReadSlotRefHandleTyped(expectedKind uint8, expected *RealizedTy
 		h.SetRealizedType(actual)
 	}
 	return h, actual
+}
+
+// ReadSlotRefInterface validates a SlotRefHandle against an interface typeJSON
+// via session-cached baml_lib_handle_is_type before advancing or adopting hid.
+func (r *Reader) ReadSlotRefInterface(typeJSON []byte) (*Handle, *RealizedTy) {
+	hid, _, rtid, ok := r.PeekSlotRefHandle()
+	if !ok {
+		r.Failf("expected SlotRefHandle (10) for interface, got tag %d", r.PeekSlotTag())
+		return nil, nil
+	}
+	if hid == 0 {
+		r.Failf("a zero handle")
+		return nil, nil
+	}
+	if r.prog == nil {
+		r.Failf("interface handle decode requires a loaded program")
+		return nil, nil
+	}
+	matched, err := r.prog.HandleIsType(hid, rtid, typeJSON)
+	if err != nil {
+		r.Fail(err)
+		return nil, nil
+	}
+	if !matched {
+		actual, _ := r.ResolveHandleType(hid, rtid)
+		r.Failf("handle of type %v does not implement interface %s", actual, string(typeJSON))
+		return nil, nil
+	}
+	actual, _ := r.ResolveHandleType(hid, rtid)
+	r.P += 14
+	h := r.AdoptHandle(hid)
+	if h != nil && actual != nil {
+		h.SetRealizedType(actual)
+	}
+	return h, actual
+}
+
+// MatchHandleIsType reports whether peeked SlotRefHandle (hid, rtid) satisfies
+// typeJSON via session-cached baml_lib_handle_is_type.
+func (r *Reader) MatchHandleIsType(hid uint64, rtid uint32, typeJSON []byte) bool {
+	if r == nil || r.prog == nil || hid == 0 {
+		return false
+	}
+	ok, err := r.prog.HandleIsType(hid, rtid, typeJSON)
+	return err == nil && ok
 }
 
 // TryReadSlotRefInstance peeks a SlotRefHandle and returns (h, true) iff it is

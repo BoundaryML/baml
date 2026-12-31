@@ -452,7 +452,9 @@ impl PackArgs {
                 self.export_packages.as_deref(),
                 selected_roots.as_deref(),
             );
-            let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
+            let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
+            let manifest =
+                crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
             let roots = baml_cranelift::CompileRoots {
                 funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
                 types: plan.types.clone(),

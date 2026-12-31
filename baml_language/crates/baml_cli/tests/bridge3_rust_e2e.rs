@@ -673,3 +673,321 @@ baml_sdk = {{ path = "{}" }}
         "missing success marker:\n{stdout}"
     );
 }
+
+#[test]
+fn bridge3_rust_generics_and_interfaces_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_rust_gi"
+version = "0.1.0"
+
+[bridge.rust]
+language = "rust"
+backend = "native"
+client_mode = "sync"
+naming_convention = "language"
+destination = "gen"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("baml_src/main.baml"),
+        r#"
+interface Container<T> {
+  value: T
+
+  function get(self) -> T throws never
+}
+
+class Box<T> {
+  value: T
+  tag: string
+
+  implements Container<T> {
+    function get(self) -> T throws never {
+      self.value
+    }
+  }
+
+  function pair_with<U>(self, other: U) -> (T, U) {
+    (self.value, other)
+  }
+}
+
+class Team {
+  name: string
+}
+
+interface Named {
+  name: string
+
+  function label(self) -> string throws never
+
+  function greeting(self, prefix: string) -> string throws never {
+    prefix + ":" + self.label()
+  }
+}
+
+interface DetailedNamed requires Named {
+  function summary(self) -> string throws never
+}
+
+class Person {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+
+  implements DetailedNamed {
+    function summary(self) -> string throws never {
+      self.name + "(" + self.age.to_string() + ")"
+    }
+  }
+}
+
+class Company {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+class Holder {
+  item: Named
+  int_box: Box<int>
+}
+
+function identity<T>(x: T) -> T {
+  x
+}
+
+function make_int_box(v: int) -> Box<int> {
+  Box { value: v, tag: "int" }
+}
+
+function unbox_int(b: Box<int>) -> int {
+  b.value
+}
+
+function make_nested_box(v: int) -> Box<Box<int>> {
+  Box { value: Box { value: v, tag: "inner" }, tag: "outer" }
+}
+
+function describe_box_union(b: Box<int> | Box<string>) -> string {
+  if (b is Box<int>) {
+    "int:" + b.value.to_string()
+  } else {
+    "str:" + b.value
+  }
+}
+
+function as_named_person(p: Person) -> Named {
+  p
+}
+
+function as_named_company(c: Company) -> Named {
+  c
+}
+
+function as_detailed_person(p: Person) -> DetailedNamed {
+  p
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}
+
+function count_named(xs: Named[]) -> int {
+  xs.length()
+}
+
+function named_or_int(flag: bool, p: Person) -> Named | int {
+  if (flag) {
+    p
+  } else {
+    42
+  }
+}
+
+function as_int_container(b: Box<int>) -> Container<int> {
+  b
+}
+
+function read_int_container(c: Container<int>) -> int {
+  c.get()
+}
+"#,
+    )
+    .unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let sdk_dir = root.join("gen/baml_sdk");
+    let app_dir = root.join("app");
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+    fs::write(
+        app_dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "bridge3_rust_gi_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+baml_sdk = {{ path = "{}" }}
+"#,
+            sdk_dir.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.rs"),
+        r#"
+use baml_sdk::*;
+
+fn main() {
+    // 1. Generic classes, nested generics, generic functions, generic methods, unions of generics
+    let b_int = make_int_box(42).unwrap();
+    assert_eq!(b_int.value().unwrap(), 42);
+    assert_eq!(b_int.tag().unwrap(), "int");
+    b_int.set_value(99).unwrap();
+    assert_eq!(unbox_int(&b_int).unwrap(), 99);
+
+    let b_host: Box<i64> = Box::new(7, "host").unwrap();
+    assert_eq!(unbox_int(&b_host).unwrap(), 7);
+
+    let nested = make_nested_box(123).unwrap();
+    assert_eq!(nested.value().unwrap().value().unwrap(), 123);
+
+    let id_box = identity::<Box<i64>>(b_host.clone()).unwrap();
+    assert_eq!(id_box, b_host);
+
+    let pair = b_int.pair_with::<String>("hello".to_string()).unwrap();
+    assert_eq!(pair.get_0().unwrap(), 99);
+    assert_eq!(pair.get_1().unwrap(), "hello");
+
+    let b_str: Box<String> = Box::new("abc".to_string(), "str").unwrap();
+    assert_eq!(describe_box_union(b_int.clone()).unwrap(), "int:99");
+    assert_eq!(describe_box_union(b_str.clone()).unwrap(), "str:abc");
+
+    // 2. Non-generic interfaces: fields across different slot layouts, live mutation,
+    //    dynamic virtual dispatch (required + default), upcasting, zero-FFI downcasting.
+    let p = Person::new("Alice", 30).unwrap();
+    let c = Company::new(7, "Acme").unwrap();
+    let np: DynNamed = as_named_person(&p).unwrap();
+    let nc: DynNamed = as_named_company(&c).unwrap();
+
+    assert_eq!(np.name().unwrap(), "Alice");
+    assert_eq!(nc.name().unwrap(), "Acme");
+    np.set_name("Alicia").unwrap();
+    nc.set_name("Boundary").unwrap();
+    assert_eq!(p.name().unwrap(), "Alicia");
+    assert_eq!(c.name().unwrap(), "Boundary");
+
+    assert_eq!(np.label().unwrap(), "person:Alicia");
+    assert_eq!(nc.label().unwrap(), "company:Boundary");
+    assert_eq!(np.greeting("hi").unwrap(), "hi:person:Alicia");
+    assert_eq!(nc.greeting("yo").unwrap(), "yo:company:Boundary");
+
+    assert_eq!(read_named_label(&np).unwrap(), "person:Alicia");
+    assert_eq!(read_named_label(&nc).unwrap(), "company:Boundary");
+    assert_eq!(read_named_label(&p).unwrap(), "person:Alicia");
+    assert_eq!(read_named_label(&c).unwrap(), "company:Boundary");
+
+    // Zero-FFI downcasting via RealizedTy!
+    let p_down = np.downcast::<Person>().expect("np should downcast to Person");
+    assert_eq!(p_down, p);
+    assert!(np.downcast::<Company>().is_none());
+    let c_down = nc.downcast::<Company>().expect("nc should downcast to Company");
+    assert_eq!(c_down, c);
+    assert!(nc.downcast::<Person>().is_none());
+
+    // Superinterface `requires` upcasting: DynDetailedNamed -> DynNamed
+    let dp: DynDetailedNamed = as_detailed_person(&p).unwrap();
+    assert_eq!(dp.summary().unwrap(), "Alicia(30)");
+    let dp_as_named: DynNamed = DynNamed::from(&dp);
+    assert_eq!(dp_as_named.label().unwrap(), "person:Alicia");
+    assert_eq!(read_named_label(&dp_as_named).unwrap(), "person:Alicia");
+
+    // Containers, class fields, and unions of interfaces
+    let named_list = ListRef::<DynNamed>::new([np.clone(), nc.clone()]).unwrap();
+    assert_eq!(count_named(&named_list).unwrap(), 2);
+    assert_eq!(named_list.get(0).unwrap().label().unwrap(), "person:Alicia");
+    assert_eq!(named_list.get(1).unwrap().label().unwrap(), "company:Boundary");
+
+    let holder = Holder::new(&p, &b_int).unwrap();
+    assert_eq!(holder.item().unwrap().label().unwrap(), "person:Alicia");
+    assert_eq!(holder.int_box().unwrap().value().unwrap(), 99);
+
+    match named_or_int(true, &p).unwrap() {
+        IntOrNamed::Named(n) => assert_eq!(n.label().unwrap(), "person:Alicia"),
+        other => panic!("expected Named, got {other:?}"),
+    }
+    match named_or_int(false, &p).unwrap() {
+        IntOrNamed::Int(42) => {}
+        other => panic!("expected Int(42), got {other:?}"),
+    }
+
+    // 3. Generic interfaces: `Container<int>` backed by `Box<int>`
+    let ic: DynContainer<i64> = as_int_container(&b_int).unwrap();
+    assert_eq!(ic.value().unwrap(), 99);
+    assert_eq!(ic.get().unwrap(), 99);
+    ic.set_value(555).unwrap();
+    assert_eq!(b_int.value().unwrap(), 555);
+    assert_eq!(ic.get().unwrap(), 555);
+    assert_eq!(read_int_container(&ic).unwrap(), 555);
+    assert_eq!(read_int_container(&b_int).unwrap(), 555);
+
+    let b_down = ic.downcast::<Box<i64>>().expect("ic should downcast to Box<i64>");
+    assert_eq!(b_down, b_int);
+    assert!(ic.downcast::<Box<String>>().is_none());
+
+    println!("ALL_RUST_BRIDGE3_GI_OK");
+}
+"#,
+    )
+    .unwrap();
+
+    let cargo_target = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("target/bridge3_rust_e2e_target");
+
+    let run = Command::new("cargo")
+        .current_dir(&app_dir)
+        .args(["run", "--quiet"])
+        .env("CARGO_TARGET_DIR", &cargo_target)
+        .output()
+        .expect("run cargo run on generated Rust SDK");
+    assert!(
+        run.status.success(),
+        "generated Rust SDK GI E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("ALL_RUST_BRIDGE3_GI_OK"),
+        "missing success marker:\n{stdout}"
+    );
+}

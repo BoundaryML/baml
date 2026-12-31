@@ -1262,6 +1262,7 @@ fn interface_methods_and_hidden_bindings_avoid_collisions() {
         requires: Vec::new(),
         generic_params: Vec::new(),
         associated_types: Vec::new(),
+        fields: Vec::new(),
         methods: vec![
             InterfaceMethod {
                 function: read_fn.clone(),

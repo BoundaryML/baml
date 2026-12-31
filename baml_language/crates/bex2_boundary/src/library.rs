@@ -952,6 +952,13 @@ impl Library {
                         format!("no function with id {target}")
                     }
                 })?;
+                if f.type_params > 0 {
+                    return Err(format!(
+                        "generic function `{}` takes {} type argument(s) and must be instantiated \
+                         with baml_lib_instantiate before calling",
+                        f.qualified_name, f.type_params
+                    ));
+                }
                 if !Engine::can_wait() && f.may_wait {
                     return Err(format!(
                         "function `{}` can wait (sleep, await, spawn, I/O, or a call through a \
@@ -1577,6 +1584,7 @@ impl Library {
                 default: i.default,
             }),
             frame: None,
+            virtual_method: f.virtual_method.clone(),
         };
         // A projection still unresolved with a known base (`Bag.Item` of
         // `Fixed<string>`, when only `Fixed<int>` implements `Bag`) cannot
@@ -2093,14 +2101,116 @@ impl CallBody for CallReq {
         let r = match &self.target {
             Target::Export(func) => {
                 let f = lib.program.function(*func).ok_or("unknown function")?;
-                self.entry = Some(f.trampoline);
-                match f.fixed_type_args() {
-                    None => decode_arguments(&inputs, cx, *func, &self.args, args),
-                    Some(tys) => {
-                        let id = *func;
-                        if lib.type_roots.get(id).is_none() {
-                            let made: Vec<Value> = bex2_embed::heap::Worker::new(cx.worker())
-                                .with_root_scope(|scope| {
+                if let Some(vm) = &f.virtual_method {
+                    let crate::program::RuntimeType::Interface(iface_ptr) =
+                        lib.program.type_def(vm.iface_id).runtime
+                    else {
+                        return Err(format!(
+                            "virtual interface `{}` has no runtime object",
+                            lib.program.type_def(vm.iface_id).qualified_name
+                        ));
+                    };
+                    decode_arguments(&inputs, cx, *func, &self.args, args)?;
+                    if args.is_empty() {
+                        return Err(format!(
+                            "virtual interface method `{}` requires a receiver argument",
+                            f.qualified_name
+                        ));
+                    }
+                    let all_fixed_tys = f.fixed_type_args().unwrap_or(&[]);
+                    let iface_arity = vm.iface_arity as usize;
+                    if all_fixed_tys.len() < iface_arity {
+                        return Err(format!(
+                            "virtual interface method `{}` missing interface type arguments",
+                            f.qualified_name
+                        ));
+                    }
+                    let resolved_entry = bex2_embed::heap::Worker::new(cx.worker())
+                        .with_root_scope(|scope| {
+                            let arg_roots: Vec<_> = args.iter().map(|&v| scope.push(v)).collect();
+                            let mut fixed_roots = Vec::with_capacity(all_fixed_tys.len());
+                            for t in all_fixed_tys {
+                                let realized = lib.program.realized(t).ok_or_else(|| {
+                                    "a virtual method type argument cannot be realized".to_string()
+                                })?;
+                                let obj = scope.worker().type_of(realized);
+                                let v = bex2_embed::heap::Worker::type_value(obj);
+                                fixed_roots.push(scope.push(v));
+                            }
+                            let live_recv = scope.get(arg_roots[0]);
+                            let iface_vals: Vec<Value> = fixed_roots[..iface_arity]
+                                .iter()
+                                .map(|&r| scope.get(r))
+                                .collect();
+                            let mut frame_buf = [Value::NULL; 16];
+                            let mut vframe = bex2_abi::VirtualFrameArgs {
+                                count: 0,
+                                appended: 0,
+                                spilled: bex2_heap_types::AbiPtr::null(),
+                            };
+                            let w_raw = scope.worker().raw_mut();
+                            let entry_ptr = unsafe {
+                                bex2_runtime::ops::resolve_virtual_trampoline(
+                                    w_raw,
+                                    live_recv,
+                                    Some(iface_ptr),
+                                    if iface_vals.is_empty() {
+                                        std::ptr::null()
+                                    } else {
+                                        iface_vals.as_ptr()
+                                    },
+                                    iface_vals.len(),
+                                    vm.method_idx,
+                                    frame_buf.as_mut_ptr(),
+                                    frame_buf.len(),
+                                    &raw mut vframe,
+                                )
+                            };
+                            if w_raw.has_exception() || entry_ptr.is_null() {
+                                if w_raw.has_exception() {
+                                    let _ = w_raw.take_exception();
+                                }
+                                return Err(format!(
+                                    "virtual dispatch failed for `{}`",
+                                    f.qualified_name
+                                ));
+                            }
+                            // Re-read args from roots in case GC ran during resolution.
+                            for (dst, r) in args.iter_mut().zip(&arg_roots) {
+                                *dst = scope.get(*r);
+                            }
+                            let n_frame = vframe.count as usize;
+                            if n_frame <= frame_buf.len() {
+                                type_args.extend_from_slice(&frame_buf[..n_frame]);
+                            } else {
+                                let spilled_ptr: *const Value = *vframe.spilled;
+                                if spilled_ptr.is_null() {
+                                    return Err(format!(
+                                        "virtual dispatch spilled frame was null for `{}`",
+                                        f.qualified_name
+                                    ));
+                                }
+                                for i in 0..n_frame {
+                                    type_args.push(unsafe { *spilled_ptr.add(i) });
+                                }
+                            }
+                            for &r in &fixed_roots[iface_arity..] {
+                                type_args.push(scope.get(r));
+                            }
+                            let entry: TrampolineFn = unsafe { std::mem::transmute(entry_ptr) };
+                            Ok::<TrampolineFn, String>(entry)
+                        })?;
+                    self.entry = Some(resolved_entry);
+                    Ok(())
+                } else {
+                    self.entry = Some(f.trampoline);
+                    match f.fixed_type_args() {
+                        None => decode_arguments(&inputs, cx, *func, &self.args, args),
+                        Some(tys) => {
+                            let id = *func;
+                            if lib.type_roots.get(id).is_none() {
+                                let made: Vec<Value> = bex2_embed::heap::Worker::new(cx.worker())
+                                    .with_root_scope(|scope| {
                                     let mut vals = Vec::with_capacity(tys.len());
                                     for t in tys {
                                         let realized =
@@ -2115,13 +2225,14 @@ impl CallBody for CallReq {
                                         vals.into_iter().map(|r| scope.get(r)).collect(),
                                     )
                                 })?;
-                            lib.type_roots.insert(id, made);
+                                lib.type_roots.insert(id, made);
+                            }
+                            decode_arguments(&inputs, cx, *func, &self.args, args)?;
+                            if let Some(vals) = lib.type_roots.get(id) {
+                                type_args.extend(vals);
+                            }
+                            Ok(())
                         }
-                        decode_arguments(&inputs, cx, *func, &self.args, args)?;
-                        if let Some(vals) = lib.type_roots.get(id) {
-                            type_args.extend(vals);
-                        }
-                        Ok(())
                     }
                 }
             }

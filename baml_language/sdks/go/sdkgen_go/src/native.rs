@@ -57,8 +57,9 @@ pub(crate) fn route(
     routed: &GeneratedFunction<'_>,
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
+    bridge3_interfaces: &BTreeSet<Name>,
 ) -> Result<NativeRoute, String> {
-    skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Static), Err)
+    skip_reason(routed, pool, projection, bridge3_interfaces).map_or(Ok(NativeRoute::Static), Err)
 }
 
 /// Functions the library does not implement (`trace.current_context`).
@@ -74,6 +75,7 @@ pub(crate) fn skip_reason(
     routed: &GeneratedFunction<'_>,
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
+    bridge3_interfaces: &BTreeSet<Name>,
 ) -> Option<String> {
     let function = routed.function;
     if routed.owner_name.is_some() {
@@ -83,6 +85,7 @@ pub(crate) fn skip_reason(
                 &projection.project(&receiver.ty()),
                 pool,
                 projection,
+                bridge3_interfaces,
                 &mut visiting,
             ) {
                 return Some(format!("receiver: {reason}"));
@@ -108,6 +111,7 @@ pub(crate) fn skip_reason(
             &projection.project(&argument.ty),
             pool,
             projection,
+            bridge3_interfaces,
             &mut visiting,
         ) {
             return Some(format!("parameter `{}`: {reason}", argument.name));
@@ -118,6 +122,7 @@ pub(crate) fn skip_reason(
             &projection.project(&function.return_type),
             pool,
             projection,
+            bridge3_interfaces,
             &mut visiting,
         ) {
             return Some(format!("return type: {reason}"));
@@ -131,21 +136,22 @@ fn supported_whole(
     ty: &GoTy,
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
+    bridge3_interfaces: &BTreeSet<Name>,
     visiting: &mut BTreeSet<Name>,
 ) -> Result<(), String> {
     let GoTy::Function(key) = ty else {
-        return supported(ty, pool, projection, visiting);
+        return supported(ty, pool, projection, bridge3_interfaces, visiting);
     };
     for param in key.required_params().chain(key.optional_params()) {
-        supported(param.ty(), pool, projection, visiting)
+        supported(param.ty(), pool, projection, bridge3_interfaces, visiting)
             .map_err(|reason| format!("function type parameter: {reason}"))?;
     }
     if let Some(ret) = key.ret() {
-        supported(ret, pool, projection, visiting)
+        supported(ret, pool, projection, bridge3_interfaces, visiting)
             .map_err(|reason| format!("function type result: {reason}"))?;
     }
     if let Some(thrown) = key.throws().thrown() {
-        supported(thrown, pool, projection, visiting)
+        supported(thrown, pool, projection, bridge3_interfaces, visiting)
             .map_err(|reason| format!("function type throws: {reason}"))?;
     }
     Ok(())
@@ -156,6 +162,7 @@ pub(crate) fn supported(
     ty: &GoTy,
     pool: &SymbolPool,
     projection: &GoTypeProjection<'_>,
+    bridge3_interfaces: &BTreeSet<Name>,
     visiting: &mut BTreeSet<Name>,
 ) -> Result<(), String> {
     match ty {
@@ -168,6 +175,7 @@ pub(crate) fn supported(
                     &projection.project(&alias.resolves_to),
                     pool,
                     projection,
+                    bridge3_interfaces,
                     visiting,
                 ),
                 _ => Err(format!("`{name}` is not an alias")),
@@ -200,12 +208,21 @@ pub(crate) fn supported(
                 ))
             }
         }
-        GoTy::Function(_) => supported_whole(ty, pool, projection, visiting),
-        GoTy::Future { value } => supported(value, pool, projection, visiting),
+        GoTy::Function(_) => supported_whole(ty, pool, projection, bridge3_interfaces, visiting),
+        GoTy::Future { value } => supported(value, pool, projection, bridge3_interfaces, visiting),
         GoTy::Unsupported => Err("the type has no Go representation".to_string()),
+        GoTy::Interface(name, arguments) => {
+            if !bridge3_interfaces.contains(name) {
+                return Err(format!("interface `{name}` is not exposed in this SDK"));
+            }
+            for argument in arguments {
+                supported(argument, pool, projection, bridge3_interfaces, visiting)?;
+            }
+            Ok(())
+        }
         GoTy::Class(name, arguments) => {
             for argument in arguments {
-                supported(argument, pool, projection, visiting)?;
+                supported(argument, pool, projection, bridge3_interfaces, visiting)?;
             }
             if !visiting.insert(name.clone()) {
                 return Ok(());
@@ -221,16 +238,19 @@ pub(crate) fn supported(
                     &projection.project(&property.ty),
                     pool,
                     projection,
+                    bridge3_interfaces,
                     visiting,
                 )
                 .map_err(|reason| format!("field `{name}.{}`: {reason}", property.name))?;
             }
             Ok(())
         }
-        GoTy::List(inner) | GoTy::Optional(inner) => supported(inner, pool, projection, visiting),
+        GoTy::List(inner) | GoTy::Optional(inner) => {
+            supported(inner, pool, projection, bridge3_interfaces, visiting)
+        }
         GoTy::Map { key, value } => {
-            supported(key, pool, projection, visiting)?;
-            supported(value, pool, projection, visiting)
+            supported(key, pool, projection, bridge3_interfaces, visiting)?;
+            supported(value, pool, projection, bridge3_interfaces, visiting)
         }
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
             for group in alike_groups(key.members()) {
@@ -246,7 +266,7 @@ pub(crate) fn supported(
                 }
             }
             for member in key.members() {
-                supported(member, pool, projection, visiting)?;
+                supported(member, pool, projection, bridge3_interfaces, visiting)?;
             }
             Ok(())
         }
@@ -255,7 +275,7 @@ pub(crate) fn supported(
                 return Err("tuples of type parameters are not supported natively".to_string());
             }
             for slot in key.slots() {
-                supported(slot, pool, projection, visiting)?;
+                supported(slot, pool, projection, bridge3_interfaces, visiting)?;
             }
             Ok(())
         }
@@ -293,6 +313,18 @@ fn member_key(ty: &GoTy) -> String {
                     .collect::<Vec<_>>()
                     .join(",");
                 format!("class:{}<{args}>", describe_name(name))
+            }
+        }
+        GoTy::Interface(name, arguments) => {
+            if arguments.is_empty() {
+                format!("interface:{}", describe_name(name))
+            } else {
+                let args = arguments
+                    .iter()
+                    .map(member_key)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("interface:{}<{args}>", describe_name(name))
             }
         }
         GoTy::List(inner) => format!("list({})", member_key(inner)),
@@ -386,6 +418,10 @@ fn type_key(ty: &GoTy) -> String {
         GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) if !arguments.is_empty() => {
             let args = arguments.iter().map(type_key).collect::<Vec<_>>().join(",");
             format!("class:{}<{args}>", describe_name(name))
+        }
+        GoTy::Interface(name, arguments) if !arguments.is_empty() => {
+            let args = arguments.iter().map(type_key).collect::<Vec<_>>().join(",");
+            format!("interface:{}<{args}>", describe_name(name))
         }
         other => member_key(other),
     }
@@ -510,6 +546,11 @@ enum TypeOut {
         fields: Vec<String>,
         field_types: Vec<String>,
     },
+    Interface {
+        name: String,
+        fields: Vec<String>,
+        field_types: Vec<String>,
+    },
     Enum {
         name: String,
         variants: Vec<String>,
@@ -538,6 +579,7 @@ pub(crate) struct NativeRenderer<'a> {
     pub(crate) packages: &'a GoPackages,
     pub(crate) projection: &'a GoTypeProjection<'a>,
     pub(crate) cyclic_edges: &'a BTreeSet<(Name, Name)>,
+    pub(crate) bridge3_interfaces: &'a BTreeSet<Name>,
     pub(crate) sdk_import_path: &'a str,
     pub(crate) root_baml: BaseName,
     pub(crate) current_baml: BaseName,
@@ -604,7 +646,7 @@ impl TypeScope {
 fn needs_codec(ty: &GoTy) -> bool {
     match ty {
         GoTy::TypeVar(_) => true,
-        GoTy::Class(_, arguments) => !arguments.is_empty(),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => !arguments.is_empty(),
         GoTy::List(inner) | GoTy::Optional(inner) => needs_codec(inner),
         GoTy::Map { key, value } => needs_codec(key) || needs_codec(value),
         GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
@@ -638,7 +680,7 @@ pub(crate) fn type_vars_of(ty: &GoTy, out: &mut Vec<BaseName>) {
                 type_vars_of(slot, out);
             }
         }
-        GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) => {
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) | GoTy::Opaque(_, arguments) => {
             for argument in arguments {
                 type_vars_of(argument, out);
             }
@@ -660,6 +702,7 @@ impl<'a> NativeRenderer<'a> {
         packages: &'a GoPackages,
         projection: &'a GoTypeProjection<'a>,
         cyclic_edges: &'a BTreeSet<(Name, Name)>,
+        bridge3_interfaces: &'a BTreeSet<Name>,
         sdk_import_path: &'a str,
         root_go: &'a GoPackageName,
     ) -> Self {
@@ -669,6 +712,7 @@ impl<'a> NativeRenderer<'a> {
             packages,
             projection,
             cyclic_edges,
+            bridge3_interfaces,
             sdk_import_path,
             root_baml: BaseName::new("user"),
             current_baml: BaseName::new("user"),
@@ -961,6 +1005,25 @@ impl<'a> NativeRenderer<'a> {
                     self.reach(&field, visited, out);
                 }
             }
+            GoTy::Interface(name, args) => {
+                for arg in args {
+                    self.reach(arg, visited, out);
+                }
+                if !visited.insert(name.clone()) {
+                    return;
+                }
+                out.push(self.type_slot(name));
+                if let Some(Symbol::Interface(iface)) = self.pool.get(name) {
+                    let fields: Vec<GoTy> = iface
+                        .fields
+                        .iter()
+                        .map(|f| self.projection.project(&f.ty))
+                        .collect();
+                    for field in fields {
+                        self.reach(&field, visited, out);
+                    }
+                }
+            }
             GoTy::Enum(name) | GoTy::EnumVariant(name, _) | GoTy::Opaque(name, _) => {
                 if visited.insert(name.clone()) {
                     out.push(self.type_slot(name));
@@ -1016,6 +1079,15 @@ impl<'a> NativeRenderer<'a> {
                     .properties
                     .iter()
                     .map(|p| self.described_key(&self.projection.project(&p.ty)))
+                    .collect(),
+            },
+            Some(Symbol::Interface(iface)) => TypeOut::Interface {
+                name: describe_name(name),
+                fields: iface.fields.iter().map(|f| f.name.to_string()).collect(),
+                field_types: iface
+                    .fields
+                    .iter()
+                    .map(|f| self.described_key(&self.projection.project(&f.ty)))
                     .collect(),
             },
             Some(Symbol::Enum(enum_)) => TypeOut::Enum {
@@ -1278,7 +1350,15 @@ impl<'a> NativeRenderer<'a> {
                 _ => continue,
             };
             let mut visiting = BTreeSet::new();
-            if supported(&ty, self.pool, self.projection, &mut visiting).is_err() {
+            if supported(
+                &ty,
+                self.pool,
+                self.projection,
+                self.bridge3_interfaces,
+                &mut visiting,
+            )
+            .is_err()
+            {
                 continue;
             }
             let pkg = name.package().clone();
@@ -1842,6 +1922,12 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Media(kind) => {
                 let encoder = self.media_encoder(*kind);
                 line(format!("{encoder}(\u{1}w, {value}, {depth}+1)"))
+            }
+            GoTy::Interface(..) => {
+                let iface_go = self.go_type(ty, owner);
+                format!(
+                    "{tabs}if {value} == nil {{ \u{1}w.Failf(\"nil {iface_go}\") }} else {{ \u{1}w.WriteSlotHandle({value}.Handle()) }}\n"
+                )
             }
             GoTy::Class(name, args) => {
                 let cls_go = self.go_type(ty, owner);
@@ -2415,6 +2501,7 @@ impl<'a> NativeRenderer<'a> {
             {
                 self.decode_slot_expr(ty, owner, "\u{1}r")
             }
+            GoTy::Interface(..) => self.decode_slot_expr(ty, owner, "\u{1}r"),
             GoTy::TypedUnion(_)
             | GoTy::Optional(_)
             | GoTy::List(_)
@@ -3089,6 +3176,18 @@ impl<'a> NativeRenderer<'a> {
                         quoted(field_types)
                     );
                 }
+                TypeOut::Interface {
+                    name,
+                    fields,
+                    field_types,
+                } => {
+                    let _ = writeln!(
+                        out,
+                        "\t\t{{Name: {name:?}, Interface: true, Fields: []string{{{}}}, FieldTypes: []string{{{}}}}},",
+                        quoted(fields),
+                        quoted(field_types)
+                    );
+                }
                 TypeOut::Enum { name, variants } => {
                     let _ = writeln!(
                         out,
@@ -3605,7 +3704,8 @@ mod tests {
             "{native_functions}"
         );
         assert!(
-            native_functions.contains("bamllib.Decode[*Box[int64]](r, 0)"),
+            native_functions.contains("BAMLWrapBox[int64](h)")
+                || native_functions.contains("bamllib.Decode[*Box[int64]](r, 0)"),
             "{native_functions}"
         );
         assert!(
@@ -4379,6 +4479,7 @@ mod tests {
                 requires: vec![],
                 generic_params: vec![],
                 associated_types: vec![],
+                fields: vec![],
                 methods: vec![baml_sdkgen_types::InterfaceMethod {
                     function: method("read", vec![], ret_tuple),
                     is_instance: true,
@@ -4407,6 +4508,7 @@ mod tests {
                     requires: vec![],
                     generic_params: vec![],
                     associated_types: vec![],
+                    fields: vec![],
                     methods: vec![],
                     implementations: vec![],
                     origin: origin(),
@@ -5493,12 +5595,14 @@ func TestGoldenFixturesParity(t *testing.T) {{
             crate::names::GoNames::for_pool(&pool, &packages, &projection, &BTreeSet::new());
         let root_go = packages.get(&root_pkg).go_name().clone();
         let cyclic_edges = BTreeSet::new();
+        let bridge3_interfaces = BTreeSet::new();
         let mut renderer = NativeRenderer::new(
             &pool,
             &names,
             &packages,
             &projection,
             &cyclic_edges,
+            &bridge3_interfaces,
             opts.sdk_import_path,
             &root_go,
         );

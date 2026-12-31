@@ -1271,7 +1271,7 @@ fn exports_only_the_c_functions() {
             .iter()
             .filter(|n| n.trim_start_matches('_').starts_with("baml_lib_"))
             .count();
-        assert_eq!(ours, 52, "{text}");
+        assert_eq!(ours, 53, "{text}");
         let others: Vec<&&str> = names
             .iter()
             .filter(|n| {

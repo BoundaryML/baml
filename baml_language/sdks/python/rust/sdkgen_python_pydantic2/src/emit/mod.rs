@@ -13,7 +13,7 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{PyClass, PyClassBody, PyClassProperty, PyView},
+        class::{PyClass, PyClassBody, PyClassProperty, PyView, PyViewField},
         enum_::{PyEnum, PyEnumVariant},
         function::{PyFunction, PyOverload, SyncAsync},
         method::{MethodKind, OptionalArg, PyMethodBinding, RequiredArg},
@@ -55,6 +55,7 @@ fn sync_async(client_mode: ClientMode) -> SyncAsync {
 /// Each concrete callable symbol gets one binding in `client_mode`.
 pub(crate) fn build_emitted(
     pool: &SymbolPool,
+    projected: &SymbolPool,
     names: &PythonNames,
     client_mode: ClientMode,
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
@@ -134,7 +135,7 @@ pub(crate) fn build_emitted(
                         )
                     })
                     .collect();
-                let views = expand_views(key, names, client_mode);
+                let views = expand_views(key, projected, names, client_mode);
                 out.push((
                     leaf,
                     EmittedSymbol::Class(PyClass {
@@ -334,10 +335,51 @@ fn collect_raises_names(
     out
 }
 
+fn collect_view_fields(
+    iface_name: &Name,
+    pool: &SymbolPool,
+    names: &PythonNames,
+) -> Vec<PyViewField> {
+    let mut visited = std::collections::HashSet::new();
+    let mut seen_fields = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut stack = vec![iface_name.clone()];
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(Symbol::Interface(iface)) = pool.get(&cur) else {
+            continue;
+        };
+        let iface_qn = baml_sdkgen_types::describe_name(&cur);
+        for f in &iface.fields {
+            let wire_name = f.name.as_str().to_string();
+            if seen_fields.insert(wire_name.clone()) {
+                let py_name = names.field(&cur, &wire_name).into_owned();
+                out.push(PyViewField {
+                    name: py_name,
+                    wire_name,
+                    iface_qn: iface_qn.clone(),
+                    ty: f.ty.clone(),
+                });
+            }
+        }
+        for req in &iface.requires {
+            stack.push(req.name.clone());
+        }
+    }
+    out
+}
+
 /// The class `key` through each interface it implements (native back end
 /// only: `names` carries the implementations then), one view per
 /// implementation, in the order of their export keys.
-fn expand_views(key: &Name, names: &PythonNames, client_mode: ClientMode) -> Vec<PyView> {
+fn expand_views(
+    key: &Name,
+    pool: &SymbolPool,
+    names: &PythonNames,
+    client_mode: ClientMode,
+) -> Vec<PyView> {
     let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
     for method in names.interface_methods(key) {
         let text = method.interface_text();
@@ -357,12 +399,14 @@ fn expand_views(key: &Name, names: &PythonNames, client_mode: ClientMode) -> Vec
                     .map(|m| m.function.projections_unknown())
                     .collect()
             };
+            let fields = collect_view_fields(&first.interface, pool, names);
             PyView {
                 py_name: names.view_name(key, &text),
                 interface: first.interface.clone(),
                 interface_key: first.interface.render_dotted(false),
                 args: first.interface_arg_texts(),
                 interface_text: text,
+                fields,
                 static_methods: expand_methods(
                     &functions(&statics),
                     &root,

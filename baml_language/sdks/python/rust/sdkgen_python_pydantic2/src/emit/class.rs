@@ -32,12 +32,20 @@ impl PyClass {
     }
 }
 
+pub(crate) struct PyViewField {
+    pub(crate) name: String,
+    pub(crate) wire_name: String,
+    pub(crate) iface_qn: String,
+    pub(crate) ty: Ty,
+}
+
 pub(crate) struct PyView {
     pub(crate) py_name: String,
     pub(crate) interface: Name,
     pub(crate) interface_key: String,
     pub(crate) args: Vec<String>,
     pub(crate) interface_text: String,
+    pub(crate) fields: Vec<PyViewField>,
     pub(crate) static_methods: Vec<PyMethodBinding>,
     pub(crate) instance_methods: Vec<PyMethodBinding>,
 }

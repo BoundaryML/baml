@@ -51,14 +51,21 @@ impl NativeRenderer<'_> {
         name: &Name,
         renderable: &BTreeSet<Name>,
     ) -> bool {
-        if !renderable.contains(name) {
-            return false;
-        }
+        renderable.contains(name) && self.bridge3_generic_class_has_handle_ty(name)
+    }
+
+    pub(crate) fn bridge3_generic_class_has_handle_ty(&self, name: &Name) -> bool {
         matches!(
             self.pool.get(name),
             Some(Symbol::Class(class))
                 if class.crossing == ClassCrossing::Fields && !class.generic_params.is_empty()
         )
+    }
+
+    /// Whether `name` is a Bridge3 interface handle (`*Named` or `*Container[T]`).
+    pub(crate) fn bridge3_interface_has_handle_ty(&self, name: &Name) -> bool {
+        self.bridge3_interfaces.contains(name)
+            && matches!(self.pool.get(name), Some(Symbol::Interface(_)))
     }
 
     /// Whether `ty` is supported on the Bridge3 direct single-type handle surface.
@@ -78,7 +85,16 @@ impl NativeRenderer<'_> {
             | GoTy::Json
             | GoTy::ReflectedType
             | GoTy::RecursiveAlias(_) => true,
-            GoTy::Class(name, args) => args.is_empty() && self.bridge3_class_has_handle_ty(name),
+            GoTy::Class(name, args) => {
+                (args.is_empty() && self.bridge3_class_has_handle_ty(name))
+                    || (!args.is_empty()
+                        && self.bridge3_generic_class_has_handle_ty(name)
+                        && args.iter().all(|a| self.bridge3_ty_supported(a)))
+            }
+            GoTy::Interface(name, args) => {
+                self.bridge3_interface_has_handle_ty(name)
+                    && args.iter().all(|a| self.bridge3_ty_supported(a))
+            }
             GoTy::Opaque(_, args) => args.is_empty(),
             GoTy::List(inner) | GoTy::Optional(inner) => self.bridge3_ty_supported(inner),
             GoTy::Map { key, value } => {
@@ -152,6 +168,7 @@ impl NativeRenderer<'_> {
                 | GoTy::Future { .. }
                 | GoTy::Function(_)
                 | GoTy::Class(..)
+                | GoTy::Interface(..)
                 | GoTy::TypedUnion(_)
                 | GoTy::DynamicUnion { .. }
                 | GoTy::Json
@@ -176,6 +193,22 @@ impl NativeRenderer<'_> {
             .project(
                 &BamlFqn::symbol(name),
                 GoNameKind::Class,
+                GoVisibility::Exported,
+            )
+            .identifier(&self.current_go)
+            .to_string()
+    }
+
+    fn qual_interface(&mut self, name: &Name) -> String {
+        let target = self.packages.get(name.package());
+        if target.go_name() != &self.current_go {
+            self.imports
+                .add_package(target.go_name(), &target.import_path(self.sdk_import_path));
+        }
+        self.names
+            .project(
+                &BamlFqn::symbol(name),
+                GoNameKind::InterfaceToken,
                 GoVisibility::Exported,
             )
             .identifier(&self.current_go)
@@ -232,8 +265,29 @@ impl NativeRenderer<'_> {
                     .add_generator(GeneratorIdent::BigPackage, "math/big");
                 "*big.Int".to_string()
             }
-            GoTy::Class(name, args) if args.is_empty() => {
-                format!("*{}", self.qual_class(name))
+            GoTy::Class(name, args) => {
+                let base = self.qual_class(name);
+                if args.is_empty() {
+                    format!("*{base}")
+                } else {
+                    let arg_tys: Vec<String> = args
+                        .iter()
+                        .map(|a| self.bridge3_go_type(a, owner, true))
+                        .collect();
+                    format!("*{base}[{}]", arg_tys.join(", "))
+                }
+            }
+            GoTy::Interface(name, args) => {
+                let base = self.qual_interface(name);
+                if args.is_empty() {
+                    format!("*{base}")
+                } else {
+                    let arg_tys: Vec<String> = args
+                        .iter()
+                        .map(|a| self.bridge3_go_type(a, owner, true))
+                        .collect();
+                    format!("*{base}[{}]", arg_tys.join(", "))
+                }
             }
             GoTy::List(inner) => {
                 self.lib_import();
@@ -364,11 +418,23 @@ impl NativeRenderer<'_> {
                 .collect();
             generic_class_names.sort();
 
+            let mut interface_names: Vec<Name> = self
+                .bridge3_interfaces
+                .iter()
+                .filter(|name| name.package() == pkg && self.bridge3_interface_has_handle_ty(name))
+                .cloned()
+                .collect();
+            interface_names.sort();
+
             let union_keys: Vec<GoUnionKey> = self
                 .projection
                 .typed_unions_in(pkg)
                 .filter(|key| {
-                    crate::supported_go_type(&GoTy::TypedUnion((*key).clone()), renderable)
+                    crate::supported_go_type(
+                        &GoTy::TypedUnion((*key).clone()),
+                        renderable,
+                        self.bridge3_interfaces,
+                    )
                 })
                 .cloned()
                 .collect();
@@ -389,7 +455,7 @@ impl NativeRenderer<'_> {
                     let (body, defined) = self.alias_body(name);
                     if !defined
                         || matches!(&body, GoTy::RecursiveAlias(t) if t == name)
-                        || !crate::supported_go_type(&body, renderable)
+                        || !crate::supported_go_type(&body, renderable, self.bridge3_interfaces)
                     {
                         return None;
                     }
@@ -400,6 +466,7 @@ impl NativeRenderer<'_> {
 
             if class_names.is_empty()
                 && generic_class_names.is_empty()
+                && interface_names.is_empty()
                 && union_keys.is_empty()
                 && rec_aliases.is_empty()
                 && pkg != &self.root_baml
@@ -417,6 +484,9 @@ impl NativeRenderer<'_> {
             }
             for name in &generic_class_names {
                 self.render_bridge3_generic_class(name);
+            }
+            for name in &interface_names {
+                self.render_bridge3_interface(name);
             }
             for key in &union_keys {
                 self.render_bridge3_union(pkg, key);
@@ -639,6 +709,9 @@ impl NativeRenderer<'_> {
             );
         }
 
+        // Zero-FFI To<Interface>() upcasts for implemented Bridge3 interfaces.
+        self.render_class_interface_upcasts(&mut out, name, &go_name, &[], &fields);
+
         self.helpers.push_str(&out);
     }
 
@@ -790,7 +863,14 @@ impl NativeRenderer<'_> {
         let field_count = fields.len();
         let all_fields_supported = fields.iter().all(|(_, _, fty, _)| {
             let mut visiting = BTreeSet::new();
-            supported(fty, self.pool, self.projection, &mut visiting).is_ok()
+            supported(
+                fty,
+                self.pool,
+                self.projection,
+                self.bridge3_interfaces,
+                &mut visiting,
+            )
+            .is_ok()
         });
         if all_fields_supported {
             let ctor_name = self
@@ -858,7 +938,15 @@ impl NativeRenderer<'_> {
         }
         for (idx, (_, go_field, fty, _)) in fields.iter().enumerate() {
             let mut visiting = BTreeSet::new();
-            if supported(fty, self.pool, self.projection, &mut visiting).is_err() {
+            if supported(
+                fty,
+                self.pool,
+                self.projection,
+                self.bridge3_interfaces,
+                &mut visiting,
+            )
+            .is_err()
+            {
                 continue;
             }
             let getter = if collides_with_ref_method(go_field) {
@@ -897,6 +985,724 @@ impl NativeRenderer<'_> {
                  }}\n"
             );
         }
+        // Zero-FFI To<Interface>() upcasts for implemented Bridge3 interfaces.
+        self.render_class_interface_upcasts(&mut out, name, &inst_ty, &params, &fields);
+
+        self.restore_type_scope(prev_scope);
+        self.helpers.push_str(&out);
+    }
+
+    fn render_class_interface_upcasts(
+        &mut self,
+        out: &mut String,
+        class_name: &Name,
+        receiver_ty: &str,
+        class_params: &[BaseName],
+        fields: &[(String, String, GoTy, bool)],
+    ) {
+        let owner = class_name.package().clone();
+        let mut taken: BTreeSet<String> = fields
+            .iter()
+            .flat_map(|(_, go_field, _, _)| {
+                let getter = if collides_with_ref_method(go_field) {
+                    format!("{go_field}Field")
+                } else {
+                    go_field.clone()
+                };
+                vec![getter, format!("Set{go_field}")]
+            })
+            .collect();
+        let imps: Vec<(Name, BaseName, Vec<Ty>, Vec<Ty>)> =
+            crate::projections::class_implementations(self.pool)
+                .into_iter()
+                .filter(|imp| {
+                    imp.class_name == class_name
+                        && self.bridge3_interface_has_handle_ty(imp.interface_name)
+                })
+                .filter_map(|imp| {
+                    let Ty::Class(_, for_args) = &imp.implementation.for_ty else {
+                        return None;
+                    };
+                    Some((
+                        imp.interface_name.clone(),
+                        imp.as_member.clone(),
+                        for_args.to_vec(),
+                        imp.implementation.interface_args.clone(),
+                    ))
+                })
+                .collect();
+
+        for (iface_name, as_member, for_args, iface_args) in imps {
+            if iface_name.package() != class_name.package()
+                && crate::interface_pkg_depends_on(
+                    self.pool,
+                    iface_name.package(),
+                    class_name.package(),
+                )
+            {
+                continue;
+            }
+            let mut rename: std::collections::HashMap<BaseName, BaseName> =
+                std::collections::HashMap::new();
+            if !class_params.is_empty() {
+                if for_args.len() != class_params.len() {
+                    continue;
+                }
+                let mut ok = true;
+                for (arg, class_param) in for_args.iter().zip(class_params.iter()) {
+                    if let Ty::TypeVar(var) = arg {
+                        rename.insert(var.name().clone(), class_param.clone());
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+            }
+            let projected_args: Vec<GoTy> = iface_args
+                .iter()
+                .map(|a| {
+                    let renamed = rename_ty_vars_simple(a, &rename);
+                    self.projection.project(&renamed)
+                })
+                .collect();
+            let args_ok = projected_args.iter().all(|a| {
+                let mut visiting = BTreeSet::new();
+                supported(
+                    a,
+                    self.pool,
+                    self.projection,
+                    self.bridge3_interfaces,
+                    &mut visiting,
+                )
+                .is_ok()
+            });
+            if !args_ok {
+                continue;
+            }
+            let suffix = as_member
+                .as_str()
+                .strip_prefix("as_")
+                .unwrap_or(as_member.as_str());
+            let mut method_name = format!("To{}", crate::native::upper_camel(suffix));
+            while collides_with_ref_method(&method_name) || !taken.insert(method_name.clone()) {
+                method_name.push('_');
+            }
+            let iface_go = self.qual_interface(&iface_name);
+            let pkg_prefix = self.qual_pkg_prefix(iface_name.package());
+            let iface_unq = iface_go.rsplit('.').next().unwrap_or(&iface_go).to_string();
+            let (ret_ty, wrap_call) = if projected_args.is_empty() {
+                (
+                    format!("*{iface_go}"),
+                    format!("{pkg_prefix}BAMLWrap{iface_unq}(r.Handle())"),
+                )
+            } else {
+                let arg_gos: Vec<String> = projected_args
+                    .iter()
+                    .map(|a| self.go_type(a, &owner))
+                    .collect();
+                let arg_list = arg_gos.join(", ");
+                (
+                    format!("*{iface_go}[{arg_list}]"),
+                    format!("{pkg_prefix}BAMLWrap{iface_unq}[{arg_list}](r.Handle())"),
+                )
+            };
+            let _ = writeln!(
+                out,
+                "// {method_name} upcasts this live handle to the BAML interface {ret_ty} (zero FFI).\n\
+                 func (r *{receiver_ty}) {method_name}() {ret_ty} {{\n\
+                 \tif r == nil {{\n\
+                 \t\treturn nil\n\
+                 \t}}\n\
+                 \treturn {wrap_call}\n\
+                 }}\n"
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_bridge3_interface(&mut self, name: &Name) {
+        self.imports
+            .add_generator(GeneratorIdent::ContextPackage, "context");
+        let Some(Symbol::Interface(iface)) = self.pool.get(name) else {
+            return;
+        };
+        let params = iface.generic_params.clone();
+        let self_param = iface.self_param.clone();
+        let fields_src = iface.fields.clone();
+        let methods_src = iface.methods.clone();
+        let requires_src = iface.requires.clone();
+        let owner = name.package().clone();
+        let slot = self.type_slot(name);
+        let go_name = self.qual_interface(name);
+        let iface_fqn = BamlFqn::symbol(name);
+        let is_generic = !params.is_empty();
+
+        let vars: Vec<String> = params
+            .iter()
+            .map(|p| {
+                self.names
+                    .project(
+                        &iface_fqn.member(p),
+                        GoNameKind::ClassTypeParameter,
+                        GoVisibility::Exported,
+                    )
+                    .identifier(&self.current_go)
+                    .to_string()
+            })
+            .collect();
+        let decl_params = if is_generic {
+            format!(
+                "[{}]",
+                vars.iter()
+                    .map(|v| format!("{v} any"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            String::new()
+        };
+        let use_params = if is_generic {
+            format!("[{}]", vars.join(", "))
+        } else {
+            String::new()
+        };
+        let inst_ty = format!("{go_name}{use_params}");
+        let mut type_args = String::new();
+        let mut rt_type_args = String::new();
+        for var in &vars {
+            let _ = write!(type_args, ", {LIB}.TypeArgOf[{var}]");
+            let _ = write!(rt_type_args, ", {LIB}.RealizedTyOf[{var}]");
+        }
+
+        let mut out = String::new();
+
+        let _ = writeln!(
+            out,
+            "func BAMLWrap{go_name}{decl_params}(h *{LIB}.Handle) *{inst_ty} {{\n\
+             \tif h == nil {{\n\
+             \t\treturn nil\n\
+             \t}}\n\
+             \treturn {LIB}.InternWrapper(h, func(h *{LIB}.Handle) *{inst_ty} {{\n\
+             \t\treturn &{inst_ty}{{obj: {LIB}.NewObjectHandle({NATIVE}.Program, h)}}\n\
+             \t}})\n\
+             }}\n\n\
+             func BAMLDecode{go_name}{decl_params}(r *{LIB}.Reader) *{inst_ty} {{\n\
+             \ttypeJSON, err := {LIB}.InterfaceTypeJSON(r.Program(), {slot}{type_args})\n\
+             \tif err != nil {{\n\
+             \t\tr.Fail(err)\n\
+             \t\treturn nil\n\
+             \t}}\n\
+             \th, _ := r.ReadSlotRefInterface(typeJSON)\n\
+             \tif r.Err() != nil || h == nil {{\n\
+             \t\treturn nil\n\
+             \t}}\n\
+             \treturn BAMLWrap{go_name}{use_params}(h)\n\
+             }}\n"
+        );
+        if !is_generic {
+            let _ = writeln!(
+                out,
+                "func (r *{go_name}) BAMLEncode{go_name}Slot(w *{LIB}.Writer) {{\n\
+                 \tif r == nil {{\n\
+                 \t\tw.Failf(\"nil *{go_name}\")\n\
+                 \t\treturn\n\
+                 \t}}\n\
+                 \tw.WriteSlotHandle(r.Handle())\n\
+                 }}\n"
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "func (r *{inst_ty}) RealizedType() (*{LIB}.RealizedTy, error) {{\n\
+             \tif r == nil {{\n\
+             \t\treturn nil, &baml_go.HandleError{{Op: \"handle_type\", Code: 5, Sentinel: baml_go.ErrStaleHandle}}\n\
+             \t}}\n\
+             \treturn r.obj.RealizedType()\n\
+             }}\n\n\
+             func (r *{inst_ty}) Program() *{LIB}.Program {{\n\
+             \tif r == nil {{\n\
+             \t\treturn nil\n\
+             \t}}\n\
+             \treturn r.obj.Program()\n\
+             }}\n\n\
+             func (r *{inst_ty}) Handle() *{LIB}.Handle {{\n\
+             \tif r == nil {{\n\
+             \t\treturn nil\n\
+             \t}}\n\
+             \treturn r.obj.Handle()\n\
+             }}\n\n\
+             func (r *{inst_ty}) Repr(ctx context.Context) (string, error) {{\n\
+             \tif r == nil {{\n\
+             \t\treturn \"\", &baml_go.HandleError{{Op: \"repr\", Code: 5, Sentinel: baml_go.ErrStaleHandle}}\n\
+             \t}}\n\
+             \treturn r.obj.Repr(ctx)\n\
+             }}\n\n\
+             func (r *{inst_ty}) Release() {{\n\
+             \tif r != nil {{\n\
+             \t\tr.obj.Release()\n\
+             \t}}\n\
+             }}\n\n\
+             func (r *{inst_ty}) Close() error {{\n\
+             \tr.Release()\n\
+             \treturn nil\n\
+             }}\n\n\
+             func (r *{inst_ty}) Downgrade(ctx context.Context) (*{LIB}.WeakRef[*{inst_ty}], error) {{\n\
+             \tif r == nil || r.Handle() == nil || r.Program() == nil {{\n\
+             \t\treturn nil, &baml_go.HandleError{{Op: \"handle_downgrade\", Code: 5, Sentinel: baml_go.ErrStaleHandle}}\n\
+             \t}}\n\
+             \twh, err := r.Program().Library().Downgrade(ctx, r.Handle())\n\
+             \tif err != nil {{\n\
+             \t\treturn nil, err\n\
+             \t}}\n\
+             \treturn {LIB}.NewWeakRef(wh, BAMLWrap{go_name}{use_params}), nil\n\
+             }}\n\n\
+             func (r *{inst_ty}) Equal(other *{inst_ty}) bool {{\n\
+             \tif r == nil || other == nil {{\n\
+             \t\treturn r == other\n\
+             \t}}\n\
+             \treturn r.obj.Equal(&other.obj)\n\
+             }}\n\n\
+             func (*{inst_ty}) BAMLTypeID() uint32 {{ return {NATIVE}.Program.TypeID({slot}) }}\n\n\
+             // BAMLCodec makes *{inst_ty} usable with NewListRef, NewMapRef, NewTuple2Ref, Downcast, and generic calls.\n\
+             func (*{inst_ty}) BAMLCodec() (*{LIB}.Codec[*{inst_ty}], error) {{\n\
+             \ttyp := func(p *{LIB}.Program) (any, error) {{ return {LIB}.InterfaceType(p, {slot}{type_args}) }}\n\
+             \trtFn := func(p *{LIB}.Program) (*{LIB}.RealizedTy, error) {{ return {LIB}.InterfaceRealizedTyFromCodecs(p, {slot}{rt_type_args}) }}\n\
+             \treturn &{LIB}.Codec[*{inst_ty}]{{\n\
+             \t\tType: typ,\n\
+             \t\tRealizedTy: rtFn,\n\
+             \t\tIsInterface: true,\n\
+             \t\tMatchesHandleID: func(p *{LIB}.Program, hid uint64, rtid uint32, _ *{LIB}.RealizedTy) bool {{\n\
+             \t\t\ttypeJSON, err := {LIB}.InterfaceTypeJSON(p, {slot}{type_args})\n\
+             \t\t\tif err != nil {{\n\
+             \t\t\t\treturn false\n\
+             \t\t\t}}\n\
+             \t\t\tok, err := p.HandleIsType(hid, rtid, typeJSON)\n\
+             \t\t\treturn err == nil && ok\n\
+             \t\t}},\n\
+             \t\tFromHandle: func(_ *{LIB}.Reader, h *{LIB}.Handle, _ *{LIB}.RealizedTy) (*{inst_ty}, error) {{\n\
+             \t\t\treturn BAMLWrap{go_name}{use_params}(h), nil\n\
+             \t\t}},\n\
+             \t\tEncode: func(w *{LIB}.Writer, v *{inst_ty}, _ int) {{\n\
+             \t\t\tif v == nil {{\n\
+             \t\t\t\tw.WriteSlotNull()\n\
+             \t\t\t\treturn\n\
+             \t\t\t}}\n\
+             \t\t\tw.WriteSlotHandle(v.Handle())\n\
+             \t\t}},\n\
+             \t\tDecode: func(r *{LIB}.Reader, _ int) *{inst_ty} {{\n\
+             \t\t\tif r.PeekSlotTag() == int({LIB}.SlotNull) {{\n\
+             \t\t\t\tr.U8()\n\
+             \t\t\t\treturn nil\n\
+             \t\t\t}}\n\
+             \t\t\treturn BAMLDecode{go_name}{use_params}(r)\n\
+             \t\t}},\n\
+             \t}}, nil\n\
+             }}\n"
+        );
+
+        let prev_scope = self.set_class_type_scope(name);
+        let mut taken_methods = BTreeSet::new();
+
+        for (idx, field) in fields_src.iter().enumerate() {
+            let fty = self.projection.project(&field.ty);
+            let mut fvars = Vec::new();
+            crate::native::type_vars_of(&fty, &mut fvars);
+            if !fvars.iter().all(|v| params.contains(v)) {
+                continue;
+            }
+            let mut visiting = BTreeSet::new();
+            if supported(
+                &fty,
+                self.pool,
+                self.projection,
+                self.bridge3_interfaces,
+                &mut visiting,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let go_field = self
+                .names
+                .project(
+                    &iface_fqn.member(&field.name),
+                    GoNameKind::Field,
+                    GoVisibility::Exported,
+                )
+                .identifier(&self.current_go)
+                .to_string();
+            let getter = if collides_with_ref_method(&go_field) {
+                format!("{go_field}Field")
+            } else {
+                go_field.clone()
+            };
+            let setter = format!("Set{go_field}");
+            taken_methods.insert(getter.clone());
+            taken_methods.insert(setter.clone());
+
+            let (ret_go, in_go, dec, enc) = if !is_generic && self.bridge3_ty_supported(&fty) {
+                let rty = self.bridge3_go_type(&fty, &owner, true);
+                let ity = self.bridge3_go_type(&fty, &owner, false);
+                let d = self.decode_slot_expr(&fty, &owner, "rd");
+                let e = self.encode_bridge3_slot(&fty, &owner, "val", "w", 2, false);
+                (rty, ity, d, e)
+            } else {
+                let ity = self.go_type(&fty, &owner);
+                let rty = match &fty {
+                    GoTy::Function(key) => self.returned_callback_go_type(key, &owner),
+                    GoTy::Optional(inner) => match inner.as_ref() {
+                        GoTy::Function(key) => {
+                            format!("*{}", self.returned_callback_go_type(key, &owner))
+                        }
+                        _ => ity.clone(),
+                    },
+                    _ => ity.clone(),
+                };
+                let d = self
+                    .decode_value_slot_expr_inner(&fty, &owner, "0", true)
+                    .replace("\u{1}r", "rd");
+                let e = self
+                    .encode_slot_stmt(&fty, &owner, "val", "0", 2)
+                    .replace("\u{1}w", "w");
+                (rty, ity, d, e)
+            };
+            render_go_doc_comment(&mut out, &getter, field.docstring.as_deref());
+            let _ = writeln!(
+                out,
+                "func (r *{inst_ty}) {getter}(ctx context.Context) ({ret_go}, error) {{\n\
+                 \treturn {LIB}.ReadClassField(ctx, r.Program(), r.Handle(), {slot}, {idx}, func(rd *{LIB}.Reader) {ret_go} {{\n\
+                 \t\treturn {dec}\n\
+                 \t}})\n\
+                 }}\n\n\
+                 func (r *{inst_ty}) {setter}(ctx context.Context, val {in_go}) error {{\n\
+                 \treturn {LIB}.WriteClassField(ctx, r.Program(), r.Handle(), {slot}, {idx}, func(w *{LIB}.Writer) {{\n\
+                 {enc}\t}})\n\
+                 }}\n"
+            );
+        }
+
+        let self_iface_ty = GoTy::Interface(
+            name.clone(),
+            params
+                .iter()
+                .cloned()
+                .map(GoTy::TypeVar)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        for method in &methods_src {
+            if !method.is_instance || !method.function.generic_params.is_empty() {
+                continue;
+            }
+            if method_mentions_self_param(&method.function, &self_param) {
+                continue;
+            }
+            let func = &method.function;
+            let mut m_ok = true;
+            let mut m_arg_tys = Vec::new();
+            for arg in &func.arguments {
+                let pty = self.projection.project(&arg.ty);
+                let mut tvars = Vec::new();
+                crate::native::type_vars_of(&pty, &mut tvars);
+                let mut visiting = BTreeSet::new();
+                if !tvars.iter().all(|v| params.contains(v))
+                    || supported(
+                        &pty,
+                        self.pool,
+                        self.projection,
+                        self.bridge3_interfaces,
+                        &mut visiting,
+                    )
+                    .is_err()
+                {
+                    m_ok = false;
+                    break;
+                }
+                m_arg_tys.push(pty);
+            }
+            if !m_ok {
+                continue;
+            }
+            let only_error = function_returns_only_error(&func.return_type);
+            let ret_pty = if only_error {
+                None
+            } else {
+                let pty = self.projection.project(&func.return_type);
+                let mut tvars = Vec::new();
+                crate::native::type_vars_of(&pty, &mut tvars);
+                let mut visiting = BTreeSet::new();
+                if !tvars.iter().all(|v| params.contains(v))
+                    || supported(
+                        &pty,
+                        self.pool,
+                        self.projection,
+                        self.bridge3_interfaces,
+                        &mut visiting,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+                Some(pty)
+            };
+
+            let fn_idx = self.funcs.len();
+            let virtual_desc_name = format!("<dyn {}>.{}", describe_name(name), func.name);
+            let mut reached = Vec::new();
+            let mut visited = BTreeSet::new();
+            self.reach(&self_iface_ty, &mut visited, &mut reached);
+            let mut m_params_keys = vec![self.described_key(&self_iface_ty)];
+            for pty in &m_arg_tys {
+                self.reach(pty, &mut visited, &mut reached);
+                m_params_keys.push(self.described_key(pty));
+            }
+            let ret_key = if matches!(func.return_type, Ty::Never) {
+                "never".to_string()
+            } else if func.return_type.is_unit() {
+                "null".to_string()
+            } else if let Some(pty) = &ret_pty {
+                self.reach(pty, &mut visited, &mut reached);
+                self.described_key(pty)
+            } else {
+                "null".to_string()
+            };
+            reached.sort_unstable();
+            self.funcs.push(FuncOut {
+                interface: None,
+                owner: None,
+                name: virtual_desc_name.clone(),
+                params: m_params_keys,
+                returns: ret_key,
+                types: reached,
+                param_names: std::iter::once("self".to_string())
+                    .chain(func.arguments.iter().map(|a| a.name.to_string()))
+                    .collect(),
+                defaulted: std::iter::once(false)
+                    .chain(func.arguments.iter().map(|a| a.default.is_some()))
+                    .collect(),
+            });
+
+            let method_fqn = iface_fqn.member(&func.name);
+            let mut m_go_name = self
+                .names
+                .project(&method_fqn, GoNameKind::Method, GoVisibility::Exported)
+                .identifier(&self.current_go)
+                .to_string();
+            if collides_with_ref_method(&m_go_name) || taken_methods.contains(&m_go_name) {
+                m_go_name = format!("{m_go_name}Method");
+                while collides_with_ref_method(&m_go_name) || taken_methods.contains(&m_go_name) {
+                    m_go_name.push('_');
+                }
+            }
+            taken_methods.insert(m_go_name.clone());
+
+            let mut sig_params = vec!["ctx_ context.Context".to_string()];
+            let mut arg_names = Vec::new();
+            for (arg, pty) in func.arguments.iter().zip(&m_arg_tys) {
+                let pname = self
+                    .names
+                    .try_project(
+                        &method_fqn.member(&arg.name),
+                        GoNameKind::Parameter,
+                        GoVisibility::Exported,
+                    )
+                    .map_or_else(
+                        || format!("arg_{}", arg.name),
+                        |n| n.identifier(&self.current_go).to_string(),
+                    );
+                let p_go = if !is_generic && self.bridge3_ty_supported(pty) {
+                    self.bridge3_go_type(pty, &owner, false)
+                } else {
+                    self.go_type(pty, &owner)
+                };
+                sig_params.push(format!("{pname} {p_go}"));
+                arg_names.push(pname);
+            }
+            sig_params.push("options_ ...baml_go.CallOption".to_string());
+
+            let ret_go_ty = ret_pty.as_ref().map(|pty| {
+                if !is_generic && self.bridge3_ty_supported(pty) {
+                    self.bridge3_go_type(pty, &owner, true)
+                } else {
+                    match pty {
+                        GoTy::Function(key) => self.returned_callback_go_type(key, &owner),
+                        _ => self.go_type(pty, &owner),
+                    }
+                }
+            });
+            let returns_sig = match &ret_go_ty {
+                None => "error".to_string(),
+                Some(ty) => format!("({ty}, error)"),
+            };
+            let fail = |err: &str| {
+                if ret_go_ty.is_some() {
+                    format!("return zero_, {err}")
+                } else {
+                    format!("return {err}")
+                }
+            };
+
+            let mut m_out = String::new();
+            render_go_doc_comment(&mut m_out, &m_go_name, func.docstring.as_deref());
+            let _ = writeln!(
+                m_out,
+                "func (receiver_ *{inst_ty}) {m_go_name}({}) {returns_sig} {{",
+                sig_params.join(", ")
+            );
+            if let Some(ty) = &ret_go_ty {
+                let _ = writeln!(m_out, "\tvar zero_ {ty}");
+            }
+            let _ = writeln!(
+                m_out,
+                "\tif receiver_ == nil {{\n\t\t{}\n\t}}",
+                fail(
+                    "&baml_go.HandleError{Op: \"virtual_call\", Code: 5, Sentinel: baml_go.ErrStaleHandle}"
+                )
+            );
+            if is_generic {
+                let mut targs = Vec::new();
+                for (p, v) in params.iter().zip(&vars) {
+                    let baml = p.as_str();
+                    targs.push(format!("{LIB}.TypeArgFor[{v}]({baml:?})"));
+                }
+                let _ = writeln!(
+                    m_out,
+                    "\t_, timeout_, cancel_, typeArgs_, err_ := baml_go.NativeGenericCallOptions({virtual_desc_name:?}, options_)\n\
+                     \tif err_ != nil {{\n\t\t{}\n\t}}\n\
+                     \tinst_, err_ := {LIB}.InstanceOf[func({})]({NATIVE}.Program, {fn_idx}, typeArgs_, {})\n\
+                     \tif err_ != nil {{\n\t\t{}\n\t}}\n\
+                     \tcall_, err_ := {NATIVE}.Program.BeginInstance(ctx_, inst_, timeout_, cancel_...)\n\
+                     \tif err_ != nil {{\n\t\t{}\n\t}}",
+                    fail("err_"),
+                    vars.join(", "),
+                    targs.join(", "),
+                    fail("err_"),
+                    fail("err_")
+                );
+            } else {
+                let _ = writeln!(
+                    m_out,
+                    "\t_, timeout_, cancel_, err_ := baml_go.NativeCallOptions({virtual_desc_name:?}, options_)\n\
+                     \tif err_ != nil {{\n\t\t{}\n\t}}\n\
+                     \tcall_, err_ := {NATIVE}.Program.Begin(ctx_, {fn_idx}, timeout_, cancel_...)\n\
+                     \tif err_ != nil {{\n\t\t{}\n\t}}",
+                    fail("err_"),
+                    fail("err_")
+                );
+            }
+            let total_args = 1 + func.arguments.len();
+            let _ = writeln!(
+                m_out,
+                "\tw_ := call_.Writer()\n\tw_.U32({total_args})\n\tw_.Arg(\"self\")\n\tw_.WriteSlotHandle(receiver_.Handle())"
+            );
+            for ((arg, pty), pname) in func.arguments.iter().zip(&m_arg_tys).zip(&arg_names) {
+                let _ = writeln!(m_out, "\tw_.Arg({:?})", arg.name.as_str());
+                if !is_generic && self.bridge3_ty_supported(pty) {
+                    m_out.push_str(&self.encode_bridge3_slot(pty, &owner, pname, "w_", 1, false));
+                } else {
+                    m_out.push_str(
+                        &self
+                            .encode_slot_stmt(pty, &owner, pname, "0", 1)
+                            .replace("\u{1}w", "w_"),
+                    );
+                }
+            }
+            let _ = writeln!(
+                m_out,
+                "\tr_, err_ := call_.Run()\n\tif err_ != nil {{\n\t\t{}\n\t}}",
+                fail("err_")
+            );
+            if func.return_type.is_unit() {
+                m_out.push_str("\tr_.ReadSlotNull()\n\treturn call_.End()\n}\n\n");
+            } else if matches!(func.return_type, Ty::Never) {
+                let _ = writeln!(
+                    m_out,
+                    "\tif err_ := call_.End(); err_ != nil {{\n\t\treturn err_\n\t}}\n\treturn baml_go.UnexpectedNeverReturn({virtual_desc_name:?})\n}}\n"
+                );
+            } else if let Some(pty) = &ret_pty {
+                let dec_expr = if !is_generic && self.bridge3_ty_supported(pty) {
+                    self.decode_slot_expr(pty, &owner, "r_")
+                } else {
+                    self.decode_value_slot_expr(pty, &owner, "0")
+                        .replace("\u{1}r", "r_")
+                };
+                let _ = writeln!(
+                    m_out,
+                    "\tres_ := {dec_expr}\n\tif err_ := call_.End(); err_ != nil {{\n\t\t{}\n\t}}\n\treturn res_, nil\n}}\n",
+                    fail("err_")
+                );
+            }
+            out.push_str(&m_out);
+        }
+
+        for req in &requires_src {
+            if !self.bridge3_interface_has_handle_ty(&req.name) {
+                continue;
+            }
+            if req.name.package() != name.package()
+                && crate::interface_pkg_depends_on(self.pool, req.name.package(), name.package())
+            {
+                continue;
+            }
+            let req_args: Vec<GoTy> = req
+                .args
+                .iter()
+                .map(|a| self.projection.project(a))
+                .collect();
+            let args_ok = req_args.iter().all(|a| {
+                let mut tvars = Vec::new();
+                crate::native::type_vars_of(a, &mut tvars);
+                let mut visiting = BTreeSet::new();
+                tvars.iter().all(|v| params.contains(v))
+                    && supported(
+                        a,
+                        self.pool,
+                        self.projection,
+                        self.bridge3_interfaces,
+                        &mut visiting,
+                    )
+                    .is_ok()
+            });
+            if !args_ok {
+                continue;
+            }
+            let mut mname = format!("To{}", crate::native::upper_camel(req.name.name().as_str()));
+            while collides_with_ref_method(&mname) || !taken_methods.insert(mname.clone()) {
+                mname.push('_');
+            }
+            let super_go = self.qual_interface(&req.name);
+            let pkg_prefix = self.qual_pkg_prefix(req.name.package());
+            let super_unq = super_go.rsplit('.').next().unwrap_or(&super_go).to_string();
+            let (ret_ty, wrap_call) = if req_args.is_empty() {
+                (
+                    format!("*{super_go}"),
+                    format!("{pkg_prefix}BAMLWrap{super_unq}(r.Handle())"),
+                )
+            } else {
+                let arg_gos: Vec<String> =
+                    req_args.iter().map(|a| self.go_type(a, &owner)).collect();
+                let arg_list = arg_gos.join(", ");
+                (
+                    format!("*{super_go}[{arg_list}]"),
+                    format!("{pkg_prefix}BAMLWrap{super_unq}[{arg_list}](r.Handle())"),
+                )
+            };
+            let _ = writeln!(
+                out,
+                "// {mname} upcasts this live handle to required superinterface {ret_ty} (zero FFI).\n\
+                 func (r *{inst_ty}) {mname}() {ret_ty} {{\n\
+                 \tif r == nil {{\n\
+                 \t\treturn nil\n\
+                 \t}}\n\
+                 \treturn {wrap_call}\n\
+                 }}\n"
+            );
+        }
+
         self.restore_type_scope(prev_scope);
         self.helpers.push_str(&out);
     }
@@ -940,6 +1746,13 @@ impl NativeRenderer<'_> {
                         && name.package() == owner
                         && self.bridge3_class_has_handle_ty(name)
             );
+            let is_local_interface = matches!(
+                member,
+                GoTy::Interface(name, args)
+                    if args.is_empty()
+                        && name.package() == owner
+                        && self.bridge3_interface_has_handle_ty(name)
+            );
             let member_go = self.bridge3_go_type(member, owner, true);
 
             if is_local_class {
@@ -952,6 +1765,17 @@ impl NativeRenderer<'_> {
                     "func (*{cls_go}) {seal}() {{}}\n\
                      func (r *{cls_go}) {encode_method}(w *{LIB}.Writer) {{ r.BAMLEncode{cls_go}Slot(w) }}\n\
                      func {ctor}(v *{cls_go}) {union_go} {{ return v }}\n"
+                );
+            } else if is_local_interface {
+                let GoTy::Interface(name, _) = member else {
+                    unreachable!()
+                };
+                let iface_go = self.qual_interface(name);
+                let _ = writeln!(
+                    out,
+                    "func (*{iface_go}) {seal}() {{}}\n\
+                     func (r *{iface_go}) {encode_method}(w *{LIB}.Writer) {{ r.BAMLEncode{iface_go}Slot(w) }}\n\
+                     func {ctor}(v *{iface_go}) {union_go} {{ return v }}\n"
                 );
             } else {
                 let enc_arm = if matches!(member, GoTy::Literal(_)) {
@@ -995,7 +1819,9 @@ impl NativeRenderer<'_> {
                     | GoTy::Media(_)
                     | GoTy::ReflectedType
                     | GoTy::RecursiveAlias(_) => true,
-                    GoTy::Class(_, args) => args.iter().all(arm_codec_typable),
+                    GoTy::Class(_, args) | GoTy::Interface(_, args) => {
+                        args.iter().all(arm_codec_typable)
+                    }
                     GoTy::List(inner) | GoTy::Optional(inner) | GoTy::Future { value: inner } => {
                         arm_codec_typable(inner)
                     }
@@ -1015,7 +1841,7 @@ impl NativeRenderer<'_> {
         }
 
         // Emit single-switch deterministic BAMLDecode<Union>Slot + handle wrapper helper.
-        let (decode_fn, has_handle_arms, handle_match_expr) =
+        let (decode_fn, has_handle_arms, handle_match_expr, handle_match_id_expr) =
             self.render_bridge3_union_decoder(owner, &union_go, &unq_union, &arm_infos);
         out.push_str(&decode_fn);
 
@@ -1038,10 +1864,20 @@ impl NativeRenderer<'_> {
         });
 
         let handle_codec_fields = if has_handle_arms {
+            let matches_id_field = if let Some(id_expr) = handle_match_id_expr {
+                format!(
+                    "\t\tMatchesHandleID: func(p *{LIB}.Program, hid uint64, rtid uint32, actual *{LIB}.RealizedTy) bool {{\n\
+                     \t\t\treturn {id_expr}\n\
+                     \t\t}},\n"
+                )
+            } else {
+                String::new()
+            };
             format!(
                 "\t\tMatchesHandle: func(p *{LIB}.Program, actual *{LIB}.RealizedTy) bool {{\n\
                  \t\t\treturn {handle_match_expr}\n\
                  \t\t}},\n\
+                 {matches_id_field}\
                  \t\tFromHandle: func(r *{LIB}.Reader, h *{LIB}.Handle, actual *{LIB}.RealizedTy) ({union_go}, error) {{\n\
                  \t\t\treturn BAMLWrap{unq_union}Handle(r, h, actual)\n\
                  \t\t}},\n"
@@ -1338,6 +2174,16 @@ impl NativeRenderer<'_> {
         emit_if_free(
             "WeakRef",
             &format!("type WeakRef[T any] = {LIB}.WeakRef[T]"),
+        );
+        emit_if_free(
+            "Downcast",
+            &format!(
+                "// Downcast attempts to downcast/cast any live handle to target handle type T\n\
+                 // (e.g. Downcast[*Dog](named), Downcast[*Box[int64]](container), Downcast[*Labeled](named)).\n\
+                 func Downcast[T any](src {LIB}.RefHandle) (T, bool) {{\n\
+                 \treturn {LIB}.Downcast[T](src)\n\
+                 }}"
+            ),
         );
         emit_if_free(
             "ThrownError",
@@ -1736,6 +2582,19 @@ impl NativeRenderer<'_> {
                     "{tabs}if {val} == nil {{ {w}.Failf(\"nil *{cls_go}\") }} else {{ {w}.WriteSlotHandle({val}.Handle()) }}\n"
                 )
             }
+            GoTy::Interface(name, args) => {
+                let iface_go = self.qual_interface(name);
+                if args.is_empty() {
+                    let unq = iface_go.rsplit('.').next().unwrap_or(&iface_go);
+                    format!(
+                        "{tabs}if {val} == nil {{ {w}.Failf(\"nil *{iface_go}\") }} else {{ {val}.BAMLEncode{unq}Slot({w}) }}\n"
+                    )
+                } else {
+                    format!(
+                        "{tabs}if {val} == nil {{ {w}.Failf(\"nil *{iface_go}\") }} else {{ {w}.WriteSlotHandle({val}.Handle()) }}\n"
+                    )
+                }
+            }
             GoTy::Opaque(..) => {
                 let owner_fn = self.opaque_owner_fn();
                 format!("{tabs}{w}.WriteSlotHandle({owner_fn}({val}.BAMLInput()))\n")
@@ -1903,6 +2762,41 @@ impl NativeRenderer<'_> {
                     .to_string();
                 format!("{pkg_prefix}BAMLDecode{cls_unq}({r})")
             }
+            GoTy::Class(name, args) => {
+                let pkg_prefix = self.qual_pkg_prefix(name.package());
+                let cls_go = self.qual_class(name);
+                let cls_unq = cls_go.rsplit('.').next().unwrap_or_default().to_string();
+                let arg_tys: Vec<String> = args
+                    .iter()
+                    .map(|a| self.bridge3_go_type(a, owner, true))
+                    .collect();
+                let arg_list = arg_tys.join(", ");
+                let expected = self.realized_ty_expr(ty, owner, &format!("{NATIVE}.Program"));
+                format!(
+                    "func() *{cls_go}[{arg_list}] {{ h, _ := {r}.ReadSlotRefHandleTyped({LIB}.HandleKindInstance, {expected}); if {r}.Err() != nil || h == nil {{ return nil }}; return {pkg_prefix}BAMLWrap{cls_unq}[{arg_list}](h) }}()"
+                )
+            }
+            GoTy::Interface(name, args) => {
+                let pkg_prefix = self.qual_pkg_prefix(name.package());
+                let iface_unq = self
+                    .qual_interface(name)
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                if args.is_empty() {
+                    format!("{pkg_prefix}BAMLDecode{iface_unq}({r})")
+                } else {
+                    let arg_tys: Vec<String> = args
+                        .iter()
+                        .map(|a| self.bridge3_go_type(a, owner, true))
+                        .collect();
+                    format!(
+                        "{pkg_prefix}BAMLDecode{iface_unq}[{}]({r})",
+                        arg_tys.join(", ")
+                    )
+                }
+            }
             GoTy::List(inner) => {
                 let ops = self.build_list_ops_expr(inner, owner);
                 let wrap = if self.bridge3_optional_nillable(inner).is_some() {
@@ -2001,6 +2895,21 @@ impl NativeRenderer<'_> {
                         .collect();
                     format!(
                         "{LIB}.RTClass({prog}.NominalHead({slot}), {})",
+                        arg_exprs.join(", ")
+                    )
+                }
+            }
+            GoTy::Interface(name, args) => {
+                let slot = self.type_slot(name);
+                if args.is_empty() {
+                    format!("{LIB}.RTInterface({prog}.NominalHead({slot}), nil, nil)")
+                } else {
+                    let arg_exprs: Vec<String> = args
+                        .iter()
+                        .map(|a| self.realized_ty_expr(a, owner, prog))
+                        .collect();
+                    format!(
+                        "{LIB}.RTInterface({prog}.NominalHead({slot}), []*{LIB}.RealizedTy{{{}}}, nil)",
                         arg_exprs.join(", ")
                     )
                 }
@@ -2151,6 +3060,27 @@ impl NativeRenderer<'_> {
                     .collect();
                 format!("{pkg_prefix}BAMLWrap{cls_unq}[{}]({h})", arg_tys.join(", "))
             }
+            GoTy::Interface(name, args) => {
+                let pkg_prefix = self.qual_pkg_prefix(name.package());
+                let iface_unq = self
+                    .qual_interface(name)
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                if args.is_empty() {
+                    format!("{pkg_prefix}BAMLWrap{iface_unq}({h})")
+                } else {
+                    let arg_tys: Vec<String> = args
+                        .iter()
+                        .map(|a| self.bridge3_go_type(a, owner, true))
+                        .collect();
+                    format!(
+                        "{pkg_prefix}BAMLWrap{iface_unq}[{}]({h})",
+                        arg_tys.join(", ")
+                    )
+                }
+            }
             GoTy::List(inner) => {
                 let ops = self.build_list_ops_expr(inner, owner);
                 let wrap = if self.bridge3_optional_nillable(inner).is_some() {
@@ -2214,7 +3144,7 @@ impl NativeRenderer<'_> {
         union_go: &str,
         unq_union: &str,
         arm_infos: &[(GoTy, String, String)],
-    ) -> (String, bool, String) {
+    ) -> (String, bool, String, Option<String>) {
         type EnumArmGroup = (Vec<(BaseName, String)>, Option<String>);
 
         let mut null_arm: Option<String> = None;
@@ -2235,6 +3165,7 @@ impl NativeRenderer<'_> {
         let mut local_class_arms: Vec<Name> = Vec::new();
         let mut xpkg_class_arms: Vec<(Name, String)> = Vec::new();
         let mut other_handle_arms: Vec<(GoTy, String)> = Vec::new();
+        let mut interface_arms: Vec<(Name, Box<[GoTy]>, Option<String>)> = Vec::new();
         let mut rec_alias_arms: Vec<(Name, String)> = Vec::new();
         let mut json_arm: Option<String> = None;
         let mut dyn_union_arms: Vec<(GoTy, String)> = Vec::new();
@@ -2276,6 +3207,13 @@ impl NativeRenderer<'_> {
                         local_class_arms.push(name.clone());
                     } else {
                         xpkg_class_arms.push((name.clone(), wrapper.clone()));
+                    }
+                }
+                GoTy::Interface(name, args) if self.bridge3_interface_has_handle_ty(name) => {
+                    if args.is_empty() && name.package() == owner {
+                        interface_arms.push((name.clone(), args.clone(), None));
+                    } else {
+                        interface_arms.push((name.clone(), args.clone(), Some(wrapper.clone())));
                     }
                 }
                 GoTy::Class(..)
@@ -2487,14 +3425,17 @@ impl NativeRenderer<'_> {
 
         // SlotRefHandle
         let has_non_generic_classes = !local_class_arms.is_empty() || !xpkg_class_arms.is_empty();
+        let has_interface_arms = !interface_arms.is_empty();
         let needs_resolved_actual = !other_handle_arms.is_empty()
             || !rec_alias_arms.is_empty()
             || json_arm.is_some()
             || !dyn_union_arms.is_empty();
-        let has_handle_arms = has_non_generic_classes || needs_resolved_actual;
+        let has_handle_arms =
+            has_non_generic_classes || has_interface_arms || needs_resolved_actual;
 
         let mut wrap_handle_checks = String::new();
         let mut match_handle_clauses: Vec<String> = Vec::new();
+        let mut match_handle_id_clauses: Vec<String> = Vec::new();
 
         if has_handle_arms {
             let uses_hk =
@@ -2598,23 +3539,69 @@ impl NativeRenderer<'_> {
                         "\tif actual.InhabitsJson() {{\n\t\thk := uint8({LIB}.HandleKindMap)\n\t\tif actual.Kind == {LIB}.RealizedTyList {{\n\t\t\thk = {LIB}.HandleKindList\n\t\t}}\n\t\treturn {w}{{Value: r.ReadHandleAsJSON(h, hk, 0)}}, nil\n\t}}"
                     );
                 }
+            }
 
-                if let Some((_, w)) = dyn_union_arms.first() {
+            if has_interface_arms {
+                for (iname, iargs, wrapper_opt) in &interface_arms {
+                    let islot = self.type_slot(iname);
+                    let mut targ_exprs = String::new();
+                    for a in iargs {
+                        let a_go = self.bridge3_go_type(a, owner, true);
+                        let _ = write!(targ_exprs, ", {LIB}.TypeArgOf[{a_go}]");
+                    }
+                    let iface_ty = GoTy::Interface(iname.clone(), iargs.clone());
+                    let wrap_expr = self.wrap_adopted_handle_expr(&iface_ty, owner, "r", "h");
+                    let ret_val = match wrapper_opt {
+                        Some(w) => format!("{w}{{Value: {wrap_expr}}}"),
+                        None => wrap_expr,
+                    };
                     let _ = writeln!(
                         cases,
-                        "\t\tr.P += 14\n\t\th := r.AdoptHandle(hid)\n\t\tif r.Err() != nil || h == nil {{\n\t\t\treturn nil\n\t\t}}\n\t\treturn {w}{{Value: r.WrapDynamicHandle(h, hk, rtid, actual)}}"
+                        "\t\tif tj, err := {LIB}.InterfaceTypeJSON({NATIVE}.Program, {islot}{targ_exprs}); err == nil && r.MatchHandleIsType(hid, rtid, tj) {{\n\
+                         \t\t\tr.P += 14\n\
+                         \t\t\th := r.AdoptHandle(hid)\n\
+                         \t\t\tif r.Err() != nil || h == nil {{\n\
+                         \t\t\t\treturn nil\n\
+                         \t\t\t}}\n\
+                         \t\t\treturn {ret_val}\n\
+                         \t\t}}"
                     );
-                    match_handle_clauses.push("true".to_string());
+                    match_handle_id_clauses.push(format!(
+                        "func() bool {{ tj, err := {LIB}.InterfaceTypeJSON(p, {islot}{targ_exprs}); if err != nil {{ return false }}; ok, err := p.HandleIsType(hid, rtid, tj); return err == nil && ok }}()"
+                    ));
                     let _ = writeln!(
                         wrap_handle_checks,
-                        "\treturn {w}{{Value: r.WrapDynamicHandle(h, 0xFF, ^uint32(0), actual)}}, nil"
-                    );
-                } else {
-                    let _ = writeln!(
-                        cases,
-                        "\t\tr.Failf(\"handle of type %s did not match any arm of {union_go}\", actual)\n\t\treturn nil"
+                        "\tif h != nil {{\n\
+                         \t\tif tj, err := {LIB}.InterfaceTypeJSON({NATIVE}.Program, {islot}{targ_exprs}); err == nil {{\n\
+                         \t\t\tif ok, err := {NATIVE}.Program.HandleIsType(h.ID(), ^uint32(0), tj); err == nil && ok {{\n\
+                         \t\t\t\treturn {ret_val}, nil\n\
+                         \t\t\t}}\n\
+                         \t\t}}\n\
+                         \t}}"
                     );
                 }
+            }
+
+            if let Some((_, w)) = dyn_union_arms.first() {
+                let _ = writeln!(
+                    cases,
+                    "\t\tr.P += 14\n\t\th := r.AdoptHandle(hid)\n\t\tif r.Err() != nil || h == nil {{\n\t\t\treturn nil\n\t\t}}\n\t\treturn {w}{{Value: r.WrapDynamicHandle(h, hk, rtid, actual)}}"
+                );
+                match_handle_clauses.push("true".to_string());
+                let _ = writeln!(
+                    wrap_handle_checks,
+                    "\treturn {w}{{Value: r.WrapDynamicHandle(h, 0xFF, ^uint32(0), actual)}}, nil"
+                );
+            } else if needs_resolved_actual {
+                let _ = writeln!(
+                    cases,
+                    "\t\tr.Failf(\"handle of type %s did not match any arm of {union_go}\", actual)\n\t\treturn nil"
+                );
+            } else {
+                let _ = writeln!(
+                    cases,
+                    "\t\tr.Failf(\"handle did not match any arm of {union_go}\")\n\t\treturn nil"
+                );
             }
         }
 
@@ -2662,7 +3649,15 @@ impl NativeRenderer<'_> {
             match_handle_clauses.join(" || ")
         };
 
-        (fn_out, emit_wrap_handle, match_expr)
+        let match_id_expr = if has_interface_arms {
+            let mut all_clauses = match_handle_clauses;
+            all_clauses.extend(match_handle_id_clauses);
+            Some(all_clauses.join(" || "))
+        } else {
+            None
+        };
+
+        (fn_out, emit_wrap_handle, match_expr, match_id_expr)
     }
 
     pub(crate) fn build_list_ops_expr(&mut self, inner: &GoTy, owner: &BaseName) -> String {
@@ -2972,4 +3967,39 @@ impl NativeRenderer<'_> {
         self.helpers.push_str(&body);
         name
     }
+}
+
+fn rename_ty_vars_simple(ty: &Ty, rename: &std::collections::HashMap<BaseName, BaseName>) -> Ty {
+    if rename.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        Ty::TypeVar(param) => match rename.get(param.name()) {
+            Some(new_name) => Ty::TypeVar(baml_type::ParamTy::new(param.index(), new_name.clone())),
+            None => ty.clone(),
+        },
+        _ => ty.map_children(&mut |child| rename_ty_vars_simple(child, rename)),
+    }
+}
+
+fn method_mentions_self_param(
+    function: &baml_sdkgen_types::Function,
+    self_param: &BaseName,
+) -> bool {
+    fn mentions(ty: &Ty, param: &BaseName) -> bool {
+        match ty {
+            Ty::TypeVar(var) => var.name() == param,
+            Ty::AssociatedTypeProjection { .. } => true,
+            _ => {
+                let mut found = false;
+                ty.visit_children(&mut |child| found = found || mentions(child, param));
+                found
+            }
+        }
+    }
+    function
+        .arguments
+        .iter()
+        .any(|arg| mentions(&arg.ty, self_param))
+        || mentions(&function.return_type, self_param)
 }

@@ -1218,3 +1218,477 @@ destination = "gen"
         String::from_utf8_lossy(&cgo.stderr)
     );
 }
+
+const GENERICS_INTERFACES_BAML: &str = r#"
+interface Named {
+  name: string
+  function label(self) -> string throws never
+}
+
+interface Labeled requires Named {
+  tag: string
+  function full_label(self) -> string throws never
+}
+
+interface Container<T> {
+  function peek(self) -> T throws never
+}
+
+class Box<T> {
+  value: T
+
+  function get(self) -> T {
+    self.value
+  }
+
+  function set(self, v: T) -> null {
+    self.value = v;
+    null
+  }
+
+  implements Container<T> {
+    function peek(self) -> T {
+      self.value
+    }
+  }
+}
+
+class Pair<A, B> {
+  first: A
+  second: B
+}
+
+class Holder {
+  int_box: Box<int>
+  nested: Box<Box<string>>
+}
+
+class Dog {
+  name: string
+  breed: string
+
+  implements Named {
+    function label(self) -> string {
+      self.name + " (" + self.breed + ")"
+    }
+  }
+}
+
+class Cat {
+  name: string
+  tag: string
+
+  implements Named {
+    function label(self) -> string {
+      "cat:" + self.name
+    }
+  }
+
+  implements Labeled {
+    function full_label(self) -> string {
+      "[" + self.tag + "] " + self.name
+    }
+  }
+}
+
+function identity<T>(x: T) -> T {
+  x
+}
+
+function swap_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+  Pair { first: p.second, second: p.first }
+}
+
+function describe_box_union(b: Box<int> | Box<string>) -> string {
+  if (b is Box<int>) {
+    "int"
+  } else {
+    "string:" + b.value
+  }
+}
+
+function make_named(is_dog: bool) -> Named {
+  if (is_dog) {
+    Dog { name: "Rex", breed: "Corgi" }
+  } else {
+    Cat { name: "Misty", tag: "tabby" }
+  }
+}
+
+function make_labeled() -> Labeled {
+  Cat { name: "Luna", tag: "calico" }
+}
+
+function call_named_label(n: Named) -> string {
+  n.label()
+}
+
+function rename_named(n: Named, new_name: string) -> Named {
+  n.name = new_name;
+  n
+}
+
+function make_container_int(v: int) -> Container<int> {
+  Box { value: v }
+}
+
+function peek_container<T>(c: Container<T>) -> T {
+  c.peek()
+}
+
+function named_list(a: Named, b: Named) -> Named[] {
+  [a, b]
+}
+
+function named_or_int(flag: bool) -> Named | int {
+  if (flag) {
+    Dog { name: "Bolt", breed: "Husky" }
+  } else {
+    42
+  }
+}
+
+function echo_named_or_int(v: Named | int) -> Named | int {
+  v
+}
+
+function dog_or_named(is_dog: bool) -> Dog | Named {
+  if (is_dog) {
+    Dog { name: "Rex", breed: "Pug" }
+  } else {
+    Cat { name: "Mimi", tag: "siamese" }
+  }
+}
+"#;
+
+const GO_GENERICS_INTERFACES_TEST: &str = r#"package bridge3_gi_test
+
+import (
+	"context"
+	"testing"
+
+	sdk "baml.local/bridge3_gi/baml_sdk"
+)
+
+func TestGenericsAndInterfaces(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Generic classes: Box<T>, Pair<A, B>, nested Box<Box<string>>, non-generic Holder with generic fields
+	bi, err := sdk.NewBox[int64](ctx, 7)
+	if err != nil {
+		t.Fatalf("NewBox[int64]: %v", err)
+	}
+	v, err := bi.Get(ctx)
+	if err != nil || v != 7 {
+		t.Fatalf("bi.Get = %d, %v", v, err)
+	}
+	if err := bi.Set(ctx, 99); err != nil {
+		t.Fatalf("bi.Set: %v", err)
+	}
+	v2, err := bi.Value(ctx)
+	if err != nil || v2 != 99 {
+		t.Fatalf("bi.Value = %d, %v", v2, err)
+	}
+
+	bs, err := sdk.NewBox[string](ctx, "hello")
+	if err != nil {
+		t.Fatalf("NewBox[string]: %v", err)
+	}
+	nested, err := sdk.NewBox[*sdk.Box[string]](ctx, bs)
+	if err != nil {
+		t.Fatalf("NewBox[*Box[string]]: %v", err)
+	}
+	holder, err := sdk.NewHolder(ctx, bi, nested)
+	if err != nil {
+		t.Fatalf("NewHolder: %v", err)
+	}
+	gotInnerBox, err := holder.Nested(ctx)
+	if err != nil {
+		t.Fatalf("holder.Nested: %v", err)
+	}
+	gotInner, err := gotInnerBox.Value(ctx)
+	if err != nil {
+		t.Fatalf("gotInnerBox.Value: %v", err)
+	}
+	gotStr, err := gotInner.Value(ctx)
+	if err != nil || gotStr != "hello" {
+		t.Fatalf("nested string = %q, %v", gotStr, err)
+	}
+
+	// 2. Generic functions: Identity<T>, SwapPair<A, B>
+	idBox, err := sdk.Identity[*sdk.Box[int64]](ctx, bi)
+	if err != nil || !idBox.Equal(bi) {
+		t.Fatalf("Identity[*Box[int64]] = %v, %v", idBox, err)
+	}
+	pair, err := sdk.NewPair[int64, string](ctx, 10, "ten")
+	if err != nil {
+		t.Fatalf("NewPair: %v", err)
+	}
+	swapped, err := sdk.SwapPair[int64, string](ctx, pair)
+	if err != nil {
+		t.Fatalf("SwapPair: %v", err)
+	}
+	sf, err := swapped.First(ctx)
+	ss, err := swapped.Second(ctx)
+	if err != nil || sf != "ten" || ss != 10 {
+		t.Fatalf("swapped = (%q, %d), err=%v", sf, ss, err)
+	}
+
+	// 3. Unions & containers of generic classes
+	descI, err := sdk.DescribeBoxUnion(ctx, sdk.NewIntBoxOrStringBoxFromIntBox(bi))
+	if err != nil || descI != "int" {
+		t.Fatalf("DescribeBoxUnion(int) = %q, %v", descI, err)
+	}
+	descS, err := sdk.DescribeBoxUnion(ctx, sdk.NewIntBoxOrStringBoxFromStringBox(bs))
+	if err != nil || descS != "string:hello" {
+		t.Fatalf("DescribeBoxUnion(string) = %q, %v", descS, err)
+	}
+	boxList, err := sdk.NewListRef[*sdk.Box[int64]](ctx, bi)
+	if err != nil {
+		t.Fatalf("NewListRef[*Box[int64]]: %v", err)
+	}
+	b0, err := boxList.Get(ctx, 0)
+	if err != nil || !b0.Equal(bi) {
+		t.Fatalf("boxList[0] = %v, %v", b0, err)
+	}
+
+	// 4. Non-generic interfaces: dynamic dispatch, fields, upcasting, downcasting
+	namedDog, err := sdk.MakeNamed(ctx, true)
+	if err != nil {
+		t.Fatalf("MakeNamed(true): %v", err)
+	}
+	lbl, err := namedDog.Label(ctx)
+	if err != nil || lbl != "Rex (Corgi)" {
+		t.Fatalf("namedDog.Label = %q, %v", lbl, err)
+	}
+	nm, err := namedDog.Name(ctx)
+	if err != nil || nm != "Rex" {
+		t.Fatalf("namedDog.Name = %q, %v", nm, err)
+	}
+	if err := namedDog.SetName(ctx, "Max"); err != nil {
+		t.Fatalf("namedDog.SetName: %v", err)
+	}
+	lbl2, err := sdk.CallNamedLabel(ctx, namedDog)
+	if err != nil || lbl2 != "Max (Corgi)" {
+		t.Fatalf("CallNamedLabel = %q, %v", lbl2, err)
+	}
+
+	// Downcast Named -> *Dog (succeeds) and *Cat (fails)
+	dog, ok := sdk.Downcast[*sdk.Dog](namedDog)
+	if !ok || dog == nil {
+		t.Fatalf("Downcast[*Dog](namedDog) failed")
+	}
+	breed, err := dog.Breed(ctx)
+	if err != nil || breed != "Corgi" {
+		t.Fatalf("dog.Breed = %q, %v", breed, err)
+	}
+	if _, ok := sdk.Downcast[*sdk.Cat](namedDog); ok {
+		t.Fatalf("expected Downcast[*Cat](namedDog) to fail")
+	}
+	// Upcast Dog -> Named (zero FFI) preserves identity
+	upNamed := dog.ToNamed()
+	if !upNamed.Equal(namedDog) {
+		t.Fatalf("dog.ToNamed() did not preserve handle identity")
+	}
+
+	// 5. Superinterface `requires` (Labeled requires Named)
+	labeled, err := sdk.MakeLabeled(ctx)
+	if err != nil {
+		t.Fatalf("MakeLabeled: %v", err)
+	}
+	fl, err := labeled.FullLabel(ctx)
+	if err != nil || fl != "[calico] Luna" {
+		t.Fatalf("labeled.FullLabel = %q, %v", fl, err)
+	}
+	tag, err := labeled.Tag(ctx)
+	if err != nil || tag != "calico" {
+		t.Fatalf("labeled.Tag = %q, %v", tag, err)
+	}
+	superNamed := labeled.ToNamed()
+	sl, err := superNamed.Label(ctx)
+	if err != nil || sl != "cat:Luna" {
+		t.Fatalf("superNamed.Label = %q, %v", sl, err)
+	}
+	// Interface-to-interface downcast Named -> Labeled
+	downLabeled, ok := sdk.Downcast[*sdk.Labeled](superNamed)
+	if !ok || downLabeled == nil || !downLabeled.Equal(labeled) {
+		t.Fatalf("Downcast[*Labeled](superNamed) failed")
+	}
+	if _, ok := sdk.Downcast[*sdk.Labeled](namedDog); ok {
+		t.Fatalf("expected Downcast[*Labeled](namedDog) to fail")
+	}
+
+	// 6. Generic interface Container<T>
+	cInt, err := sdk.MakeContainerInt(ctx, 123)
+	if err != nil {
+		t.Fatalf("MakeContainerInt: %v", err)
+	}
+	peeked, err := cInt.Peek(ctx)
+	if err != nil || peeked != 123 {
+		t.Fatalf("cInt.Peek = %d, %v", peeked, err)
+	}
+	peeked2, err := sdk.PeekContainer[int64](ctx, bi.ToContainer())
+	if err != nil || peeked2 != 99 {
+		t.Fatalf("PeekContainer(bi.ToContainer()) = %d, %v", peeked2, err)
+	}
+	downBox, ok := sdk.Downcast[*sdk.Box[int64]](cInt)
+	if !ok || downBox == nil {
+		t.Fatalf("Downcast[*Box[int64]](cInt) failed")
+	}
+	if _, ok := sdk.Downcast[*sdk.Box[string]](cInt); ok {
+		t.Fatalf("expected Downcast[*Box[string]](cInt) to fail")
+	}
+
+	// 7. Containers and unions of interfaces
+	nlist, err := sdk.NamedList(ctx, namedDog, superNamed)
+	if err != nil {
+		t.Fatalf("NamedList: %v", err)
+	}
+	n0, err := nlist.Get(ctx, 0)
+	if err != nil || !n0.Equal(namedDog) {
+		t.Fatalf("nlist[0] mismatch: %v, %v", n0, err)
+	}
+	n1, err := nlist.Get(ctx, 1)
+	if err != nil || !n1.Equal(superNamed) {
+		t.Fatalf("nlist[1] mismatch: %v, %v", n1, err)
+	}
+
+	uNamed, err := sdk.NamedOrInt(ctx, true)
+	if err != nil {
+		t.Fatalf("NamedOrInt(true): %v", err)
+	}
+	if gotN, ok := uNamed.(*sdk.Named); !ok {
+		t.Fatalf("expected *sdk.Named, got %T", uNamed)
+	} else {
+		gl, err := gotN.Label(ctx)
+		if err != nil || gl != "Bolt (Husky)" {
+			t.Fatalf("uNamed.Label = %q, %v", gl, err)
+		}
+		echoed, err := sdk.EchoNamedOrInt(ctx, gotN)
+		if err != nil {
+			t.Fatalf("EchoNamedOrInt: %v", err)
+		}
+		if en, ok := echoed.(*sdk.Named); !ok || !en.Equal(gotN) {
+			t.Fatalf("EchoNamedOrInt mismatch: %T", echoed)
+		}
+	}
+	uInt, err := sdk.NamedOrInt(ctx, false)
+	if err != nil {
+		t.Fatalf("NamedOrInt(false): %v", err)
+	}
+	if gi, ok := uInt.(sdk.IntOrNamedInt); !ok || gi.Value != 42 {
+		t.Fatalf("expected IntOrNamedInt(42), got %T (%v)", uInt, uInt)
+	}
+
+	// Concrete Dog arm must win over Named interface arm in Dog | Named!
+	dnDog, err := sdk.DogOrNamed(ctx, true)
+	if err != nil {
+		t.Fatalf("DogOrNamed(true): %v", err)
+	}
+	if _, ok := dnDog.(*sdk.Dog); !ok {
+		t.Fatalf("expected concrete *sdk.Dog arm in Dog | Named, got %T", dnDog)
+	}
+	dnCat, err := sdk.DogOrNamed(ctx, false)
+	if err != nil {
+		t.Fatalf("DogOrNamed(false): %v", err)
+	}
+	if nCat, ok := dnCat.(*sdk.Named); !ok {
+		t.Fatalf("expected *sdk.Named arm for Cat in Dog | Named, got %T", dnCat)
+	} else if _, ok := sdk.Downcast[*sdk.Cat](nCat); !ok {
+		t.Fatalf("expected *sdk.Named arm to downcast to *sdk.Cat")
+	}
+}
+"#;
+
+#[test]
+fn bridge3_go_generics_and_interfaces_e2e() {
+    let Some(go) = find_go_binary() else {
+        eprintln!("skipped: set BAML_NATIVE_E2E_GO or put `go` on PATH");
+        return;
+    };
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_gi_test"
+version = "0.1.0"
+
+[bridge.go]
+language = "go"
+backend = "native"
+naming_convention = "language"
+sdk_import_path = "baml.local/bridge3_gi/baml_sdk"
+destination = "gen"
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("baml_src/main.baml"), GENERICS_INTERFACES_BAML).unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mod_dir = root.join("gen");
+    fs::write(
+        mod_dir.join("go.mod"),
+        "module baml.local/bridge3_gi\n\ngo 1.25.0\n\nrequire github.com/ebitengine/purego v0.11.3\n",
+    )
+    .unwrap();
+    let sdk = fs::canonicalize(GO_SDK).expect("sdks/go/baml_go");
+    let sum = fs::read_to_string(sdk.join("bamllib/go.sum")).unwrap();
+    fs::write(mod_dir.join("go.sum"), sum).unwrap();
+    fs::write(
+        mod_dir.join("bridge3_gi_test.go"),
+        GO_GENERICS_INTERFACES_TEST,
+    )
+    .unwrap();
+
+    let vet = Command::new(&go)
+        .current_dir(&mod_dir)
+        .args(["vet", "./..."])
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("run go vet");
+    assert!(
+        vet.status.success(),
+        "go vet ./... failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&vet.stdout),
+        String::from_utf8_lossy(&vet.stderr)
+    );
+
+    let race = Command::new(&go)
+        .current_dir(&mod_dir)
+        .args(["test", "-race", "-count=1", "-v", "."])
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("run go test -race");
+    assert!(
+        race.status.success(),
+        "go test -race (purego) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&race.stdout),
+        String::from_utf8_lossy(&race.stderr)
+    );
+
+    let cgo = Command::new(&go)
+        .current_dir(&mod_dir)
+        .args(["test", "-tags", "bamllib_cgo", "-count=1", "-v", "."])
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("run go test -tags bamllib_cgo");
+    assert!(
+        cgo.status.success(),
+        "go test (cgo) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&cgo.stdout),
+        String::from_utf8_lossy(&cgo.stderr)
+    );
+}

@@ -508,6 +508,19 @@ func (a *puregoAPI) handleType(handle uint64, b *opBuf) int32 {
 	return a.callOut5(b3HandleType, handle, b)
 }
 
+func (a *puregoAPI) handleIsType(handle uint64, b *opBuf) int32 {
+	if a.b3[b3HandleIsType] == 0 {
+		return rcErrInvalidOperation
+	}
+	b.argv[0] = uintptr(handle)
+	b.argv[1] = ptr(b.inA)
+	b.argv[2] = uintptr(len(b.inA))
+	b.argv[3] = uintptr(unsafe.Pointer(&b.outU8))
+	r, _, _ := purego.SyscallN(a.b3[b3HandleIsType], b.argv[:4]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
 func (a *puregoAPI) realizedType(realizedTypeID uint32, b *opBuf) int32 {
 	if a.b3[b3RealizedType] == 0 {
 		return rcErrInvalidOperation

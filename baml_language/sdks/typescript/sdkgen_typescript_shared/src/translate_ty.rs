@@ -358,11 +358,26 @@ fn translate_native_ty_inner(
         Ty::Bool => TranslatedType::bare("boolean"),
         Ty::Null => TranslatedType::bare("null"),
         Ty::Uint8Array => TranslatedType::bare("Uint8Array"),
-        Ty::Unknown
-        | Ty::AssociatedTypeProjection { .. }
-        | Ty::Interface(..)
-        | Ty::Resource
-        | Ty::PromptAst => TranslatedType::bare("unknown"),
+        Ty::Interface(name, args, _) => {
+            let mut result = render_name_ref(name, ctx);
+            if !args.is_empty() {
+                let mut arg_imports = BTreeSet::new();
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        let t = translate_native_ty_inner(a, ctx, true, visiting);
+                        arg_imports.extend(t.imports);
+                        t.expr
+                    })
+                    .collect();
+                result.expr = format!("{}<{}>", result.expr, arg_strs.join(", "));
+                result.imports.extend(arg_imports);
+            }
+            result
+        }
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } | Ty::Resource | Ty::PromptAst => {
+            TranslatedType::bare("unknown")
+        }
         Ty::Never => TranslatedType::bare("never"),
         Ty::Type => TranslatedType::bare("BamlType"),
 

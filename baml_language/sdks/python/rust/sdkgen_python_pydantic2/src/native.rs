@@ -84,6 +84,14 @@ fn collect_fn_specs(
                 collect_fn_specs(plan, x, out, seen_unions);
             }
         }
+        NTy::Interface(_, args, assoc) => {
+            for x in args {
+                collect_fn_specs(plan, x, out, seen_unions);
+            }
+            for (_, x) in assoc {
+                collect_fn_specs(plan, x, out, seen_unions);
+            }
+        }
         NTy::Union(i) if seen_unions.insert(*i) => {
             for m in &plan.unions[*i].members {
                 collect_fn_specs(plan, m, out, seen_unions);
@@ -206,6 +214,7 @@ const EXTRA_ERRORS: &[&str] = &[
 pub(crate) const BRIDGE3_ROOT_EXPORTS: &[&str] = &[
     "abi_info",
     "BamlRef",
+    "BamlInterface",
     "ListRef",
     "MapRef",
     "TupleRef",
@@ -420,7 +429,8 @@ pub(crate) fn leaf_imports(depth: usize) -> String {
 pub(crate) fn render_codecs(
     ctx: &NativeCtx,
     bodies: &BTreeMap<LeafPath, LeafBody>,
-    _names: &PythonNames,
+    names: &PythonNames,
+    interface_tokens: &std::collections::BTreeSet<Name>,
 ) -> String {
     let plan = &ctx.plan;
     let mut classes: HashMap<&Name, (&LeafPath, &crate::emit::class::PyClass)> = HashMap::new();
@@ -505,6 +515,19 @@ pub(crate) fn render_codecs(
             e.py_name.clone(),
             name.to_string(),
         ));
+    }
+    for name in interface_tokens {
+        let leaf = names.route(name);
+        let py_name = names.symbol(name).into_owned();
+        let dname = describe_name(name);
+        if !all.iter().any(|(existing, ..)| existing == &dname) {
+            all.push((
+                dname,
+                module_path_expression(&leaf),
+                py_name,
+                name.to_string(),
+            ));
+        }
     }
     for (d, attr) in [
         ("baml.media.Image", "BamlImage"),
@@ -1102,6 +1125,7 @@ mod tests {
                     associated_types: vec![],
                     self_param: BaseName::new("Self"),
                     requires: vec![],
+                    fields: vec![],
                     methods: vec![],
                     implementations: vec![Implementation {
                         for_ty: cls_ty.clone(),

@@ -500,7 +500,11 @@ fn native_body(
 
 /// Renders `_baml_codecs.ts` (Format v7 metadata + `functionSpec` call tables,
 /// with zero generated composite wire codecs).
-pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBody>) -> String {
+pub(crate) fn render_codecs(
+    ctx: &NativeCtx,
+    bodies: &BTreeMap<LeafPath, LeafBody>,
+    interface_tokens: &std::collections::BTreeSet<Name>,
+) -> String {
     let plan = &ctx.plan;
     let mut classes: HashMap<&Name, (&LeafPath, &TypeScriptClass)> = HashMap::new();
     let mut enums: HashMap<&Name, (&LeafPath, &TypeScriptEnum)> = HashMap::new();
@@ -517,11 +521,16 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             }
         }
     }
-    let mut modules: BTreeMap<&LeafPath, String> = BTreeMap::new();
-    let mut leaves: Vec<&LeafPath> = classes
+    let iface_leaves: Vec<(Name, LeafPath)> = interface_tokens
+        .iter()
+        .map(|n| (n.clone(), crate::routing::route(n)))
+        .collect();
+    let mut modules: BTreeMap<LeafPath, String> = BTreeMap::new();
+    let mut leaves: Vec<LeafPath> = classes
         .values()
-        .map(|(l, _)| *l)
-        .chain(enums.values().map(|(l, _)| *l))
+        .map(|(l, _)| (*l).clone())
+        .chain(enums.values().map(|(l, _)| (*l).clone()))
+        .chain(iface_leaves.iter().map(|(_, l)| l.clone()))
         .collect();
     leaves.sort();
     leaves.dedup();
@@ -598,6 +607,16 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             format!("{}[{}]", module_of(leaf), ts_string(&e.name)),
             name.to_string(),
         ));
+    }
+    for (name, leaf) in &iface_leaves {
+        let dname = describe_name(name);
+        if !names.iter().any(|(existing, ..)| existing == &dname) {
+            names.push((
+                dname,
+                format!("{}[{}]", module_of(leaf), ts_string(name.name().as_str())),
+                name.to_string(),
+            ));
+        }
     }
     for (d, ctor) in [
         ("baml.media.Image", "BamlImage"),
@@ -720,6 +739,14 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             }
             NTy::Tuple(xs) | NTy::Class(_, xs) => {
                 for x in xs {
+                    collect_ts_fn_layouts(plan, x, out, seen_unions);
+                }
+            }
+            NTy::Interface(_, args, assoc) => {
+                for x in args {
+                    collect_ts_fn_layouts(plan, x, out, seen_unions);
+                }
+                for (_, x) in assoc {
                     collect_ts_fn_layouts(plan, x, out, seen_unions);
                 }
             }
@@ -1643,6 +1670,7 @@ mod tests {
                 }],
                 self_param: BaseName::new("Self"),
                 requires: vec![],
+                fields: vec![],
                 methods: vec![],
                 implementations: vec![
                     Implementation {

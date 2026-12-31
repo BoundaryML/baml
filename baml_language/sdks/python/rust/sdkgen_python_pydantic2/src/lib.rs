@@ -40,30 +40,227 @@ use crate::{
     routing::LeafPath,
 };
 
+type InterfaceMembers<'a> = (
+    Vec<(String, &'a baml_sdkgen_types::ClassProperty)>,
+    Vec<(
+        &'a baml_sdkgen_types::Interface,
+        &'a baml_sdkgen_types::InterfaceMethod,
+    )>,
+);
+
+fn collect_interface_members<'a>(iface_name: &Name, pool: &'a SymbolPool) -> InterfaceMembers<'a> {
+    let mut visited = std::collections::HashSet::new();
+    let mut seen_fields = std::collections::HashSet::new();
+    let mut seen_methods = std::collections::HashSet::new();
+    let mut fields = Vec::new();
+    let mut methods = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(iface_name.clone());
+    while let Some(cur) = queue.pop_front() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(baml_sdkgen_types::Symbol::Interface(iface)) = pool.get(&cur) else {
+            continue;
+        };
+        let iface_qn = baml_sdkgen_types::describe_name(&cur);
+        for f in &iface.fields {
+            if seen_fields.insert(f.name.as_str().to_string()) {
+                fields.push((iface_qn.clone(), f));
+            }
+        }
+        for m in &iface.methods {
+            if m.is_instance && seen_methods.insert(m.function.name.as_str().to_string()) {
+                methods.push((iface, m));
+            }
+        }
+        for req in &iface.requires {
+            queue.push_back(req.name.clone());
+        }
+    }
+    (fields, methods)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_interface_tokens(
     tokens: impl Iterator<Item = Name>,
     stub: bool,
     names: &PythonNames,
     module: &str,
-) -> String {
+    leaf_path: &LeafPath,
+    pool: &SymbolPool,
+    native: bool,
+    client_mode: ClientMode,
+) -> (String, String) {
+    let tokens: Vec<Name> = tokens.collect();
+    if tokens.is_empty() {
+        return (String::new(), String::new());
+    }
     let mut out = String::new();
     let mut public_names = Vec::new();
+    if native && !stub && !module.contains("import _baml_native as _baml_rt") {
+        let dots = ".".repeat(leaf_path.segments.len() + 1);
+        let _ = writeln!(out, "\nfrom {dots} import _baml_native as _baml_rt");
+    }
+    if native && stub && !module.contains("import typing") {
+        out.push_str("\nimport typing\n");
+    }
+    let mode_str = match client_mode {
+        ClientMode::Sync => "sync",
+        ClientMode::Async => "async",
+    };
     for name in tokens {
         let bare = names.symbol(&name);
         let fqn = name.render_dotted(false);
+        let desc_qn = baml_sdkgen_types::describe_name(&name);
         public_names.push(bare.to_string());
+        if !native {
+            if stub {
+                let _ = writeln!(
+                    out,
+                    "\nclass {bare}:\n    __baml_interface_fqn__: str\n\n    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn: ...\n\n    @classmethod\n    def __class_getitem__(cls, args: typing.Any) -> typing.Any: ...\n"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "\nclass {bare}:\n    \"\"\"Erased runtime token for BAML interface `{fqn}`.\"\"\"\n    __baml_interface_fqn__ = {fqn:?}\n\n    def __new__(cls, *args, **kwargs):\n        raise TypeError(\"BAML interface tokens cannot be instantiated\")\n\n    @classmethod\n    def __class_getitem__(cls, args):\n        import types\n        return types.GenericAlias(cls, args)\n"
+                );
+            }
+            continue;
+        }
+        let (fields, methods) = collect_interface_members(&name, pool);
         if stub {
-            let _ = writeln!(
-                out,
-                "\nclass {bare}:\n    __baml_interface_fqn__: str\n\n    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn: ...\n\n    @classmethod\n    def __class_getitem__(cls, args: typing.Any) -> typing.Any: ...\n"
-            );
+            let generic_params: Vec<String> = match pool.get(&name) {
+                Some(baml_sdkgen_types::Symbol::Interface(iface)) => iface
+                    .generic_params
+                    .iter()
+                    .map(|p| format!("_{bare}_{}", p.as_str()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let mut tv_map = BTreeMap::new();
+            if let Some(baml_sdkgen_types::Symbol::Interface(iface)) = pool.get(&name) {
+                for (orig, tv) in iface.generic_params.iter().zip(&generic_params) {
+                    let _ = writeln!(out, "\n{tv} = typing.TypeVar({tv:?})");
+                    tv_map.insert(orig.as_str().to_string(), tv.clone());
+                }
+            }
+            let bases = if generic_params.is_empty() {
+                "typing.Protocol".to_string()
+            } else {
+                format!("typing.Protocol[{}]", generic_params.join(", "))
+            };
+            let ctx = crate::translate_ty::TranslateCtx {
+                current_leaf: leaf_path.clone(),
+                self_ref: None,
+                defer_name_refs: false,
+                callback_protocols: None,
+                returned_protocols: None,
+                type_stream_accessors: false,
+                include_stream_done: false,
+                names: Some(std::rc::Rc::new(names.clone())),
+                type_var_names: tv_map,
+                native: true,
+            };
+            let _ = writeln!(out, "\nclass {bare}({bases}):");
+            let _ = writeln!(out, "    __baml_interface_fqn__: str");
+            for (_, f) in &fields {
+                let py_field = names.field(&name, f.name.as_str());
+                let ty_py = crate::translate_ty::translate_ty(&f.ty, &ctx);
+                let _ = writeln!(out, "    {py_field}: {ty_py}");
+            }
+            for (_, m) in &methods {
+                let py_meth = m.function.name.as_str();
+                let mut params = vec!["self".to_string()];
+                for arg in &m.function.arguments {
+                    let ty_py = crate::translate_ty::translate_ty(&arg.ty, &ctx);
+                    if arg.default.is_some() {
+                        params.push(format!("{}: {} = ...", arg.name.as_str(), ty_py));
+                    } else {
+                        params.push(format!("{}: {}", arg.name.as_str(), ty_py));
+                    }
+                }
+                let ret_py = crate::translate_ty::translate_ty(&m.function.return_type, &ctx);
+                let prefix = match client_mode {
+                    ClientMode::Sync => "def",
+                    ClientMode::Async => "async def",
+                };
+                let _ = writeln!(
+                    out,
+                    "    {prefix} {py_meth}({}) -> {ret_py}: ...",
+                    params.join(", ")
+                );
+            }
         } else {
-            let _ = writeln!(
-                out,
-                "\nclass {bare}:\n    \"\"\"Erased runtime token for BAML interface `{fqn}`.\"\"\"\n    __baml_interface_fqn__ = {fqn:?}\n\n    def __new__(cls, *args, **kwargs):\n        raise TypeError(\"BAML interface tokens cannot be instantiated\")\n\n    @classmethod\n    def __class_getitem__(cls, args):\n        import types\n        return types.GenericAlias(cls, args)\n"
-            );
+            let _ = writeln!(out, "\nclass {bare}(_baml_rt.BamlInterface):");
+            let _ = writeln!(out, "    \"\"\"Bridge3 handle interface `{fqn}`.\"\"\"");
+            let _ = writeln!(out, "    __baml_interface_fqn__ = {fqn:?}");
+            let _ = writeln!(out, "    _baml_qn = {desc_qn:?}");
+            let _ = writeln!(out, "    __slots__ = ()");
+            let method_names: BTreeSet<&str> = methods
+                .iter()
+                .map(|(_, m)| m.function.name.as_str())
+                .collect();
+            for (def_iface_qn, f) in &fields {
+                let wire = f.name.as_str();
+                let py_field = names.field(&name, wire);
+                if method_names.contains(py_field.as_ref()) {
+                    continue;
+                }
+                let _ = writeln!(out, "    @property");
+                let _ = writeln!(out, "    def {py_field}(self):");
+                let _ = writeln!(
+                    out,
+                    "        return self._iface_field_get({def_iface_qn:?}, {wire:?})"
+                );
+                let _ = writeln!(out, "    @{py_field}.setter");
+                let _ = writeln!(out, "    def {py_field}(self, value):");
+                let _ = writeln!(
+                    out,
+                    "        self._iface_field_set({def_iface_qn:?}, {wire:?}, value)"
+                );
+            }
+            for (def_iface, m) in &methods {
+                let wire_meth = m.function.name.as_str();
+                let def_qn = baml_sdkgen_types::describe_name(&def_iface.name);
+                let dname = format!("<dyn {def_qn}>.{wire_meth}");
+                let mut required = vec!["self".to_string()];
+                let mut optional = Vec::new();
+                for arg in &m.function.arguments {
+                    if arg.default.is_some() {
+                        optional.push(arg.name.as_str().to_string());
+                    } else {
+                        required.push(arg.name.as_str().to_string());
+                    }
+                }
+                let iface_tparams: Vec<String> = def_iface
+                    .generic_params
+                    .iter()
+                    .map(|p| p.as_str().to_string())
+                    .collect();
+                let req_py = required
+                    .iter()
+                    .map(|s| py_string(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let opt_py = optional
+                    .iter()
+                    .map(|s| py_string(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let tp_py = iface_tparams
+                    .iter()
+                    .map(|s| py_string(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    out,
+                    "    {wire_meth} = _baml_rt.virtual_method({dname:?}, {mode_str:?}, [{req_py}], [{opt_py}], [{tp_py}], {wire_meth:?})"
+                );
+            }
         }
     }
+    let mut all_out = String::new();
     if !public_names.is_empty() {
         let names = public_names
             .iter()
@@ -75,9 +272,9 @@ fn render_interface_tokens(
         } else {
             "="
         };
-        let _ = writeln!(out, "\n__all__ {assign} [{names}]\n");
+        let _ = writeln!(all_out, "\n__all__ {assign} [{names}]\n");
     }
-    out
+    (out, all_out)
 }
 
 const PYTHON_BANNER: &str = "\
@@ -250,6 +447,24 @@ fn to_source_code_internal(
     }
     let mut interface_tokens = public_interface_tokens(pool);
     interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
+    if runtime_payload.is_native() {
+        for (name, sym) in projected {
+            if name.is_local() && matches!(sym, baml_sdkgen_types::Symbol::Interface(_)) {
+                interface_tokens.insert(name.clone());
+            }
+        }
+        let mut queue: std::collections::VecDeque<Name> =
+            interface_tokens.iter().cloned().collect();
+        while let Some(cur) = queue.pop_front() {
+            if let Some(baml_sdkgen_types::Symbol::Interface(iface)) = projected.get(&cur) {
+                for req in &iface.requires {
+                    if interface_tokens.insert(req.name.clone()) {
+                        queue.push_back(req.name.clone());
+                    }
+                }
+            }
+        }
+    }
     for name in &interface_tokens {
         leaves.insert(names.route(name));
     }
@@ -282,7 +497,7 @@ fn to_source_code_internal(
         }
     }
 
-    let triples = build_emitted(pool, &names, client_mode);
+    let triples = build_emitted(pool, projected, &names, client_mode);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
     let native = runtime_payload
         .is_native()
@@ -324,6 +539,24 @@ fn to_source_code_internal(
         } else {
             render_package_init(&kids)
         };
+        let leaf_ifaces: Vec<Name> = interface_tokens
+            .iter()
+            .filter(|name| names.route(name) == leaf_path)
+            .cloned()
+            .collect();
+        if native.is_some() && !leaf_ifaces.is_empty() {
+            let (iface_defs, _) = render_interface_tokens(
+                leaf_ifaces.iter().cloned(),
+                false,
+                &names,
+                &content,
+                &leaf_path,
+                projected,
+                true,
+                client_mode,
+            );
+            content.push_str(&iface_defs);
+        }
         content.push_str(&render_leaf_body(body, &callable_child_names));
         if dir == &["vendor".to_string(), "trace".to_string()] {
             let exec_ctx =
@@ -345,15 +578,34 @@ fn to_source_code_internal(
                 }
             }
         }
-        content.push_str(&render_interface_tokens(
-            interface_tokens
-                .iter()
-                .filter(|name| names.route(name) == leaf_path)
-                .cloned(),
-            false,
-            &names,
-            &content,
-        ));
+        if native.is_some() {
+            if !leaf_ifaces.is_empty() {
+                let public_names = leaf_ifaces
+                    .iter()
+                    .map(|name| format!("{:?}", names.symbol(name).as_ref()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let assign = if content.contains("\n__all__ = ") {
+                    "+="
+                } else {
+                    "="
+                };
+                let _ = writeln!(content, "\n__all__ {assign} [{public_names}]\n");
+            }
+        } else {
+            let (iface_defs, iface_all) = render_interface_tokens(
+                leaf_ifaces.iter().cloned(),
+                false,
+                &names,
+                &content,
+                &leaf_path,
+                projected,
+                false,
+                client_mode,
+            );
+            content.push_str(&iface_defs);
+            content.push_str(&iface_all);
+        }
         if dir.is_empty() {
             content.push_str(
                 "\n# BEP-066 host reflection surface.\nfrom . import reflect as reflect\n",
@@ -379,15 +631,18 @@ fn to_source_code_internal(
                 "\nfrom {instr} import TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\n_HostP = typing_extensions.ParamSpec(\"_HostP\")\n_HostR = typing.TypeVar(\"_HostR\")\n\n@typing.overload\ndef instrument(function_or_options: typing.Callable[_HostP, _HostR], *, name: typing.Optional[str] = ...) -> typing.Callable[_HostP, _HostR]: ...\n@typing.overload\ndef instrument(function_or_options: typing.Optional[Options] = ..., *, name: typing.Optional[str] = ...) -> typing.Callable[[typing.Callable[_HostP, _HostR]], typing.Callable[_HostP, _HostR]]: ...\n"
             );
         }
-        pyi_content.push_str(&render_interface_tokens(
-            interface_tokens
-                .iter()
-                .filter(|name| names.route(name) == leaf_path)
-                .cloned(),
+        let (pyi_iface_defs, pyi_iface_all) = render_interface_tokens(
+            leaf_ifaces.iter().cloned(),
             true,
             &names,
             &pyi_content,
-        ));
+            &leaf_path,
+            projected,
+            native.is_some(),
+            client_mode,
+        );
+        pyi_content.push_str(&pyi_iface_defs);
+        pyi_content.push_str(&pyi_iface_all);
         if dir.is_empty() {
             pyi_content.push_str("\nfrom . import reflect as reflect\n");
         }
@@ -444,7 +699,7 @@ fn to_source_code_internal(
         );
         out.insert(
             PathBuf::from("_baml_codecs.py"),
-            native::render_codecs(ctx, &bodies, &names),
+            native::render_codecs(ctx, &bodies, &names, &interface_tokens),
         );
         native::extend_public_surface(&mut out);
     } else {

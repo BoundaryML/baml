@@ -56,6 +56,7 @@ pub(crate) enum ShapeTy {
 pub(crate) enum TypeShape {
     Class(Vec<(String, ShapeTy)>),
     Enum(Vec<String>),
+    Interface(Vec<(String, ShapeTy)>),
     Opaque,
 }
 
@@ -287,6 +288,21 @@ pub(crate) fn parse_type(shape: &str) -> Option<TypeShape> {
         }
         return p.done().then_some(TypeShape::Enum(variants));
     }
+    if p.eat("interface{") {
+        let mut fields = Vec::new();
+        if !p.eat("}") {
+            loop {
+                let name = p.word().to_string();
+                p.expect(":")?;
+                fields.push((name, p.ty()?));
+                if p.eat("}") {
+                    break;
+                }
+                p.expect(",")?;
+            }
+        }
+        return p.done().then_some(TypeShape::Interface(fields));
+    }
     p.expect("{")?;
     let mut fields = Vec::new();
     if !p.eat("}") {
@@ -320,7 +336,7 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
         | (L::Bytes, S::Bytes)
         | (L::BigInt, S::BigInt)
         | (L::HostValue, S::HostValue)
-        | (L::Dynamic | L::RecursiveAlias(_) | L::Interface(_), S::Unknown) => true,
+        | (L::Dynamic | L::RecursiveAlias(_) | L::Interface(..), S::Unknown) => true,
         (L::Other(kind), S::Never) => kind == "never",
         (
             L::Function {
@@ -346,7 +362,10 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
         (L::Class(id) | L::Enum(id) | L::EnumVariant(id, _), S::Named(name)) => linked
             .described(*id)
             .is_some_and(|def| def.qualified == *name),
-        (L::Generic(id, args), S::Generic(name, sdk_args)) => {
+        (L::Interface(id, args, _), S::Named(name)) if args.is_empty() => linked
+            .described(*id)
+            .is_some_and(|def| def.qualified == *name),
+        (L::Generic(id, args) | L::Interface(id, args, _), S::Generic(name, sdk_args)) => {
             linked
                 .described(*id)
                 .is_some_and(|def| def.qualified == *name)
@@ -379,6 +398,15 @@ pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
         DescribedTy::Generic(id, args) => {
             out.push(*id);
             for t in args {
+                mentions(t, out);
+            }
+        }
+        DescribedTy::Interface(id, args, assoc) => {
+            out.push(*id);
+            for t in args {
+                mentions(t, out);
+            }
+            for (_, t) in assoc {
                 mentions(t, out);
             }
         }

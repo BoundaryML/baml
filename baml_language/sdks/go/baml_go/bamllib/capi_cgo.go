@@ -476,6 +476,16 @@ func (a *cgoAPI) handleType(handle uint64, b *opBuf) int32 {
 	return a.callOut5(b3HandleType, handle, b)
 }
 
+func (a *cgoAPI) handleIsType(handle uint64, b *opBuf) int32 {
+	if a.b3[b3HandleIsType] == nil {
+		return rcErrInvalidOperation
+	}
+	var m C.uint8_t
+	rc := int32(C.bl_map_has(a.b3[b3HandleIsType], C.uint64_t(handle), bytesPtr(b.inA), C.size_t(len(b.inA)), &m))
+	b.outU8 = uint8(m)
+	return rc
+}
+
 func (a *cgoAPI) realizedType(realizedTypeID uint32, b *opBuf) int32 {
 	if a.b3[b3RealizedType] == nil {
 		return rcErrInvalidOperation

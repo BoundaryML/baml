@@ -35,6 +35,12 @@ class Registry {
 
 class Box<T> {
   value: T
+
+  implements Container<T> {
+    function get(self) -> T throws never {
+      self.value
+    }
+  }
 }
 
 class Document {
@@ -213,4 +219,80 @@ function make_unencodable_list() -> unknown[] {
 
 function make_unencodable_map() -> map<string, unknown> {
   { "keep": 42, "bad": reflect.Type.of<baml.csv.ReaderOptions>() }
+}
+
+interface Named {
+  name: string
+
+  function label(self) -> string throws never
+
+  function greeting(self, prefix: string) -> string throws never {
+    prefix + ":" + self.label()
+  }
+}
+
+interface Container<T> {
+  value: T
+
+  function get(self) -> T throws never
+}
+
+interface Showable {
+  function show(self) -> string throws never
+}
+
+implement Showable for int {
+  function show(self) -> string throws never {
+    "int:" + self.to_string()
+  }
+}
+
+class NamedPerson {
+  name: string
+  age: int
+
+  implements Named {
+    function label(self) -> string throws never {
+      "person:" + self.name
+    }
+  }
+}
+
+class NamedCompany {
+  id: int
+  name: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "company:" + self.name
+    }
+  }
+}
+
+function as_named_person(p: NamedPerson) -> Named {
+  p
+}
+
+function as_named_company(c: NamedCompany) -> Named {
+  c
+}
+
+function read_named_label(n: Named) -> string {
+  n.label()
+}
+
+function as_int_container(b: Box<int>) -> Container<int> {
+  b
+}
+
+function read_int_container(c: Container<int>) -> int {
+  c.get()
+}
+
+function show_it(s: Showable) -> string {
+  s.show()
+}
+
+function identity<T>(x: T) -> T {
+  x
 }

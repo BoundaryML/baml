@@ -116,6 +116,50 @@ fn collect_interface_tys(ty: &Ty, out: &mut BTreeSet<Name>) {
     }
 }
 
+fn local_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
+    fn collect_function(function: &Function, out: &mut BTreeSet<Name>) {
+        for argument in &function.arguments {
+            collect_interface_tys(&argument.ty, out);
+        }
+        collect_interface_tys(&function.return_type, out);
+        if let Some(throws) = &function.throws {
+            collect_interface_tys(throws, out);
+        }
+        for (_, watcher) in &function.watchers {
+            collect_interface_tys(watcher, out);
+        }
+    }
+
+    let mut out = BTreeSet::new();
+    for (name, symbol) in pool {
+        if !name.is_local() {
+            continue;
+        }
+        match symbol {
+            Symbol::Function(function) => collect_function(function, &mut out),
+            Symbol::Class(class) => {
+                for property in &class.properties {
+                    collect_interface_tys(&property.ty, &mut out);
+                }
+                for method in class.static_methods.iter().chain(&class.instance_methods) {
+                    collect_function(method, &mut out);
+                }
+            }
+            Symbol::TypeAlias(alias) => collect_interface_tys(&alias.resolves_to, &mut out),
+            Symbol::Interface(iface) => {
+                for field in &iface.fields {
+                    collect_interface_tys(&field.ty, &mut out);
+                }
+                for method in &iface.methods {
+                    collect_function(&method.function, &mut out);
+                }
+            }
+            Symbol::Enum(_) => {}
+        }
+    }
+    out
+}
+
 fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
     fn collect_function(function: &Function, out: &mut BTreeSet<Name>) {
         for argument in &function.arguments {
@@ -195,6 +239,8 @@ fn render_source_code(
     // the others `unknown`, and the interface tables for the views.
     let view = projections::go_view(pool);
     let interface_tokens = public_interface_tokens(&view);
+    let local_iface_refs = local_interface_tokens(&view);
+    let bridge3_ifaces = projections::bridge3_interfaces(&view, &local_iface_refs);
     let pool = &view;
     assert!(
         matches!(options.naming_convention, NamingConvention::Language),
@@ -205,12 +251,18 @@ fn render_source_code(
         GoPackages::for_pool_with_interfaces(pool, &interface_tokens, options.package_name);
     let projection = GoTypeProjection::new(pool, options.max_typed_union_arity);
     let names = GoNames::for_pool(pool, &packages, &projection, &interface_tokens);
-    let renderable_classes = renderable_class_names(pool, &projection);
-    let renderable_aliases = renderable_alias_names(pool, &renderable_classes, &projection);
+    let renderable_classes = renderable_class_names(pool, &projection, &bridge3_ifaces);
+    let renderable_aliases =
+        renderable_alias_names(pool, &renderable_classes, &bridge3_ifaces, &projection);
     let wireable_classes = wireable_class_names(pool, &renderable_classes, &projection);
     let cyclic_edges = cyclic_class_edges(pool, &renderable_classes);
-    let mut warnings =
-        declaration_skip_warnings(pool, &renderable_classes, &renderable_aliases, &projection);
+    let mut warnings = declaration_skip_warnings(
+        pool,
+        &renderable_classes,
+        &renderable_aliases,
+        &bridge3_ifaces,
+        &projection,
+    );
     let mut files = HashMap::new();
     let root_go_package = packages.get(&BaseName::new("user")).go_name().clone();
     let mut native_renderer = native::NativeRenderer::new(
@@ -219,6 +271,7 @@ fn render_source_code(
         &packages,
         &projection,
         &cyclic_edges,
+        &bridge3_ifaces,
         options.sdk_import_path,
         &root_go_package,
     );
@@ -230,6 +283,7 @@ fn render_source_code(
             package,
             &renderable_classes,
             &wireable_classes,
+            &bridge3_ifaces,
             &projection,
             &mut warnings,
         );
@@ -238,7 +292,7 @@ fn render_source_code(
         let mut unavailable = HashMap::new();
         native_renderer.enter_package(package.baml_name());
         for routed in functions {
-            match native::route(&routed, pool, &projection) {
+            match native::route(&routed, pool, &projection, &bridge3_ifaces) {
                 Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
                 Ok(native::NativeRoute::Static) => native_renderer.render_function(&routed),
             }
@@ -254,7 +308,7 @@ fn render_source_code(
                 );
                 continue;
             }
-            match native::route(&routed, pool, &projection) {
+            match native::route(&routed, pool, &projection, &bridge3_ifaces) {
                 Err(reason) => {
                     unavailable.insert(
                         routed.go_name.identifier(package.go_name()).to_string(),
@@ -286,6 +340,7 @@ fn render_source_code(
                         sdk_import_path: options.sdk_import_path,
                         projection: &projection,
                         renderable: &renderable_classes,
+                        bridge3_interfaces: &bridge3_ifaces,
                         unavailable: &unavailable,
                     },
                 ),
@@ -293,7 +348,7 @@ fn render_source_code(
         }
         let package_interface_tokens = interface_tokens
             .iter()
-            .filter(|name| name.package() == package.baml_name())
+            .filter(|name| name.package() == package.baml_name() && !bridge3_ifaces.contains(*name))
             .cloned()
             .collect::<Vec<_>>();
         if !package_interface_tokens.is_empty() {
@@ -472,6 +527,7 @@ fn generated_functions<'a>(
     package: &GoPackage,
     renderable_classes: &BTreeSet<Name>,
     wireable_classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
     warnings: &mut Vec<SkipWarning>,
 ) -> Vec<GeneratedFunction<'a>> {
@@ -479,7 +535,7 @@ fn generated_functions<'a>(
         .iter()
         .filter_map(|(name, symbol)| match symbol {
             Symbol::Function(function) if name.package() == package.baml_name() => {
-                supported_function(function, wireable_classes, projection)
+                supported_function(function, wireable_classes, bridge3_interfaces, projection)
                     .map_err(|reason| warnings.push(SkipWarning::new(name, reason)))
                     .ok()
                     .map(|()| (name, function))
@@ -585,7 +641,7 @@ fn generated_functions<'a>(
                 let supported = if class.crossing == ClassCrossing::Opaque
                     || wireable_classes.contains(owner_name)
                 {
-                    supported_function(method, wireable_classes, projection)
+                    supported_function(method, wireable_classes, bridge3_interfaces, projection)
                 } else if renderable_classes.contains(owner_name) {
                     Err(format!(
                         "receiver class `{owner_name}` reaches a cycle of required class fields, so its values cannot cross the Go boundary"
@@ -674,7 +730,7 @@ fn generated_functions<'a>(
             .static_methods
             .iter()
             .filter(|method| {
-                supported_function(method, wireable_classes, projection)
+                supported_function(method, wireable_classes, bridge3_interfaces, projection)
                     .map_err(|reason| {
                         warnings.push(SkipWarning::member(owner_name, &method.name, reason));
                     })
@@ -1051,6 +1107,7 @@ fn declaration_skip_warnings(
     pool: &SymbolPool,
     renderable_classes: &BTreeSet<Name>,
     renderable_aliases: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
 ) -> Vec<SkipWarning> {
     pool.iter()
@@ -1060,7 +1117,12 @@ fn declaration_skip_warnings(
                     .properties
                     .iter()
                     .find(|property| {
-                        !supported_declared_type(&property.ty, renderable_classes, projection)
+                        !supported_declared_type(
+                            &property.ty,
+                            renderable_classes,
+                            bridge3_interfaces,
+                            projection,
+                        )
                     })
                     .map(|property| {
                         format!(
@@ -1083,7 +1145,11 @@ fn declaration_skip_warnings(
         .collect()
 }
 
-fn renderable_class_names(pool: &SymbolPool, projection: &GoTypeProjection<'_>) -> BTreeSet<Name> {
+fn renderable_class_names(
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+    bridge3_interfaces: &BTreeSet<Name>,
+) -> BTreeSet<Name> {
     let mut candidates = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
@@ -1118,8 +1184,17 @@ fn renderable_class_names(pool: &SymbolPool, projection: &GoTypeProjection<'_>) 
                     unreachable!()
                 };
                 class.properties.iter().all(|property| {
-                    supported_declared_type(&property.ty, &candidates, projection)
-                        || function_field_supported(&property.ty, &candidates, projection)
+                    supported_declared_type(
+                        &property.ty,
+                        &candidates,
+                        bridge3_interfaces,
+                        projection,
+                    ) || function_field_supported(
+                        &property.ty,
+                        &candidates,
+                        bridge3_interfaces,
+                        projection,
+                    )
                 })
             })
             .cloned()
@@ -1188,6 +1263,7 @@ fn required_tuple_slot_classes<'a>(ty: &'a GoTy, out: &mut Vec<&'a Name>) {
 fn renderable_alias_names(
     pool: &SymbolPool,
     classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
 ) -> BTreeSet<Name> {
     pool.iter()
@@ -1203,7 +1279,12 @@ fn renderable_alias_names(
             );
             (!is_baml_json_name(name)
                 && !only_itself
-                && supported_declared_type(&alias.resolves_to, classes, projection))
+                && supported_declared_type(
+                    &alias.resolves_to,
+                    classes,
+                    bridge3_interfaces,
+                    projection,
+                ))
             .then(|| name.clone())
         })
         .collect()
@@ -1221,6 +1302,7 @@ fn is_baml_json_name(name: &Name) -> bool {
 fn function_field_supported(
     ty: &Ty,
     classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
 ) -> bool {
     let projected = projection.project(ty);
@@ -1239,51 +1321,66 @@ fn function_field_supported(
         return false;
     }
     key.component_tys()
-        .all(|component| supported_go_type(component, classes))
+        .all(|component| supported_go_type(component, classes, bridge3_interfaces))
 }
 
 fn supported_declared_type(
     ty: &Ty,
     classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
 ) -> bool {
-    supported_go_type(&projection.project(ty), classes)
+    supported_go_type(&projection.project(ty), classes, bridge3_interfaces)
 }
 
-fn supported_go_type(ty: &GoTy, classes: &BTreeSet<Name>) -> bool {
+pub(crate) fn supported_go_type(
+    ty: &GoTy,
+    classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
+) -> bool {
     match ty {
         GoTy::Unsupported => false,
         GoTy::Class(name, arguments) => {
             classes.contains(name)
-                && arguments
-                    .iter()
-                    .all(|argument| generic_class_argument_reifiable(argument, classes))
+                && arguments.iter().all(|argument| {
+                    generic_class_argument_reifiable(argument, classes, bridge3_interfaces)
+                })
         }
-        GoTy::Opaque(_, arguments) => arguments
-            .iter()
-            .all(|argument| generic_class_argument_reifiable(argument, classes)),
-        GoTy::List(inner) | GoTy::Optional(inner) => supported_go_type(inner, classes),
+        GoTy::Interface(name, arguments) => {
+            bridge3_interfaces.contains(name)
+                && arguments.iter().all(|argument| {
+                    generic_class_argument_reifiable(argument, classes, bridge3_interfaces)
+                })
+        }
+        GoTy::Opaque(_, arguments) => arguments.iter().all(|argument| {
+            generic_class_argument_reifiable(argument, classes, bridge3_interfaces)
+        }),
+        GoTy::List(inner) | GoTy::Optional(inner) => {
+            supported_go_type(inner, classes, bridge3_interfaces)
+        }
         GoTy::Map { key, value } => {
             matches!(
                 key.as_ref(),
                 GoTy::String | GoTy::Literal(GoLiteral::String(_))
-            ) && supported_go_type(value, classes)
+            ) && supported_go_type(value, classes, bridge3_interfaces)
         }
         GoTy::TypedUnion(key) => key
             .members()
             .iter()
-            .all(|member| supported_go_type(member, classes)),
+            .all(|member| supported_go_type(member, classes, bridge3_interfaces)),
         GoTy::DynamicUnion { key, .. } => key.members().iter().all(|member| {
-            supported_go_type(member, classes)
+            supported_go_type(member, classes, bridge3_interfaces)
                 && !projected_contains_type_var_dynamic_union(member)
-                && type_var_candidate_reifiable(member, classes)
+                && type_var_candidate_reifiable(member, classes, bridge3_interfaces)
         }),
         GoTy::Tuple(key) => key
             .slots()
             .iter()
-            .all(|slot| supported_go_type(slot, classes)),
-        GoTy::FunctionSpec { output } => supported_go_type(output, classes),
-        GoTy::Stream { value } | GoTy::Future { value } => supported_go_type(value, classes),
+            .all(|slot| supported_go_type(slot, classes, bridge3_interfaces)),
+        GoTy::FunctionSpec { output } => supported_go_type(output, classes, bridge3_interfaces),
+        GoTy::Stream { value } | GoTy::Future { value } => {
+            supported_go_type(value, classes, bridge3_interfaces)
+        }
         // Function values need direction-specific generated adapters. Classes,
         // aliases, and ordinary output positions use this bidirectional check
         // and therefore continue to omit them.
@@ -1292,7 +1389,11 @@ fn supported_go_type(ty: &GoTy, classes: &BTreeSet<Name>) -> bool {
     }
 }
 
-fn type_var_candidate_reifiable(ty: &GoTy, classes: &BTreeSet<Name>) -> bool {
+fn type_var_candidate_reifiable(
+    ty: &GoTy,
+    classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
+) -> bool {
     if !projected_contains_type_var(ty) {
         return true;
     }
@@ -1300,23 +1401,30 @@ fn type_var_candidate_reifiable(ty: &GoTy, classes: &BTreeSet<Name>) -> bool {
         GoTy::TypeVar(_) => true,
         GoTy::Class(name, arguments) => {
             classes.contains(name)
-                && arguments
-                    .iter()
-                    .all(|argument| type_var_candidate_reifiable(argument, classes))
+                && arguments.iter().all(|argument| {
+                    type_var_candidate_reifiable(argument, classes, bridge3_interfaces)
+                })
+        }
+        GoTy::Interface(name, arguments) => {
+            bridge3_interfaces.contains(name)
+                && arguments.iter().all(|argument| {
+                    type_var_candidate_reifiable(argument, classes, bridge3_interfaces)
+                })
         }
         GoTy::Opaque(_, arguments) => arguments
             .iter()
-            .all(|argument| type_var_candidate_reifiable(argument, classes)),
+            .all(|argument| type_var_candidate_reifiable(argument, classes, bridge3_interfaces)),
         GoTy::List(inner) | GoTy::Optional(inner) | GoTy::Future { value: inner } => {
-            type_var_candidate_reifiable(inner, classes)
+            type_var_candidate_reifiable(inner, classes, bridge3_interfaces)
         }
         GoTy::Map { key, value } => {
-            matches!(key.as_ref(), GoTy::String) && type_var_candidate_reifiable(value, classes)
+            matches!(key.as_ref(), GoTy::String)
+                && type_var_candidate_reifiable(value, classes, bridge3_interfaces)
         }
         GoTy::TypedUnion(key) => key
             .members()
             .iter()
-            .all(|member| type_var_candidate_reifiable(member, classes)),
+            .all(|member| type_var_candidate_reifiable(member, classes, bridge3_interfaces)),
         GoTy::Literal(_)
         | GoTy::EnumVariant(_, _)
         | GoTy::Json
@@ -1328,7 +1436,11 @@ fn type_var_candidate_reifiable(ty: &GoTy, classes: &BTreeSet<Name>) -> bool {
     }
 }
 
-fn generic_class_argument_reifiable(ty: &GoTy, classes: &BTreeSet<Name>) -> bool {
+fn generic_class_argument_reifiable(
+    ty: &GoTy,
+    classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
+) -> bool {
     match ty {
         // Both shapes intentionally render as Go `any`, which erases the
         // descriptor a parameterized class must place on the wire.
@@ -1338,25 +1450,32 @@ fn generic_class_argument_reifiable(ty: &GoTy, classes: &BTreeSet<Name>) -> bool
         GoTy::Unsupported | GoTy::Function(_) => false,
         GoTy::Class(name, arguments) => {
             classes.contains(name)
-                && arguments
-                    .iter()
-                    .all(|argument| generic_class_argument_reifiable(argument, classes))
+                && arguments.iter().all(|argument| {
+                    generic_class_argument_reifiable(argument, classes, bridge3_interfaces)
+                })
         }
-        GoTy::Opaque(_, arguments) => arguments
-            .iter()
-            .all(|argument| generic_class_argument_reifiable(argument, classes)),
+        GoTy::Interface(name, arguments) => {
+            bridge3_interfaces.contains(name)
+                && arguments.iter().all(|argument| {
+                    generic_class_argument_reifiable(argument, classes, bridge3_interfaces)
+                })
+        }
+        GoTy::Opaque(_, arguments) => arguments.iter().all(|argument| {
+            generic_class_argument_reifiable(argument, classes, bridge3_interfaces)
+        }),
         GoTy::List(inner) | GoTy::Optional(inner) | GoTy::Future { value: inner } => {
-            generic_class_argument_reifiable(inner, classes)
+            generic_class_argument_reifiable(inner, classes, bridge3_interfaces)
         }
         GoTy::Map { key, value } => {
-            matches!(key.as_ref(), GoTy::String) && generic_class_argument_reifiable(value, classes)
+            matches!(key.as_ref(), GoTy::String)
+                && generic_class_argument_reifiable(value, classes, bridge3_interfaces)
         }
         // Direct narrowed arms remain exact through the generated wrapper,
         // while parameterized class arms must still be independently
         // reifiable when their payload is encoded.
         GoTy::TypedUnion(key) => key.members().iter().all(|member| {
             matches!(member, GoTy::Literal(_) | GoTy::EnumVariant(_, _))
-                || generic_class_argument_reifiable(member, classes)
+                || generic_class_argument_reifiable(member, classes, bridge3_interfaces)
         }),
         GoTy::Tuple(key) => key.is_named(),
         _ => true,
@@ -1520,11 +1639,17 @@ fn reaches_class(
 fn supported_function(
     function: &Function,
     wireable_classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
 ) -> Result<(), String> {
     for argument in &function.arguments {
-        supported_signature_type(&argument.ty, wireable_classes, projection)
-            .map_err(|reason| format!("parameter `{}`: {reason}", argument.name))?;
+        supported_signature_type(
+            &argument.ty,
+            wireable_classes,
+            bridge3_interfaces,
+            projection,
+        )
+        .map_err(|reason| format!("parameter `{}`: {reason}", argument.name))?;
     }
     let return_type = &function.return_type;
     if function_returns_only_error(return_type) {
@@ -1538,14 +1663,20 @@ fn supported_function(
             user_facing(return_type)
         ));
     }
-    supported_signature_type(return_type, wireable_classes, projection)
-        .map_err(|reason| format!("return type: {reason}"))
+    supported_signature_type(
+        return_type,
+        wireable_classes,
+        bridge3_interfaces,
+        projection,
+    )
+    .map_err(|reason| format!("return type: {reason}"))
 }
 
 /// Whether a parameter or return of type `ty` can cross the Go boundary.
 fn supported_signature_type(
     ty: &Ty,
     wireable_classes: &BTreeSet<Name>,
+    bridge3_interfaces: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
 ) -> Result<(), String> {
     let projected = projection.project(ty);
@@ -1554,8 +1685,8 @@ fn supported_signature_type(
         // level of callback.
         GoTy::Function(key) => key
             .component_tys()
-            .all(|component| supported_go_type(component, wireable_classes)),
-        projected => supported_go_type(projected, wireable_classes),
+            .all(|component| supported_go_type(component, wireable_classes, bridge3_interfaces)),
+        projected => supported_go_type(projected, wireable_classes, bridge3_interfaces),
     };
     if !supported {
         return Err(format!("unsupported type `{}`", user_facing(ty)));
@@ -1625,6 +1756,7 @@ fn add_function_surface_imports(
         GoTy::Enum(name)
         | GoTy::EnumVariant(name, _)
         | GoTy::Class(name, _)
+        | GoTy::Interface(name, _)
         | GoTy::Opaque(name, _) => {
             let target = context.packages.get(name.package());
             if target.go_name() != context.current_package {
@@ -1633,7 +1765,10 @@ fn add_function_surface_imports(
                     &target.import_path(context.sdk_import_path),
                 );
             }
-            if let GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) = ty {
+            if let GoTy::Class(_, arguments)
+            | GoTy::Interface(_, arguments)
+            | GoTy::Opaque(_, arguments) = ty
+            {
                 for argument in arguments {
                     add_function_surface_imports(argument, surface_owner_package, context, imports);
                 }
@@ -1728,7 +1863,9 @@ fn add_projected_type_imports(
                 );
             }
         }
-        GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) => {
+        GoTy::Class(name, arguments)
+        | GoTy::Interface(name, arguments)
+        | GoTy::Opaque(name, arguments) => {
             let target = context.packages.get(name.package());
             if target.go_name() != context.current_package {
                 imports.add_package(
@@ -1972,6 +2109,34 @@ fn render_projected_go_type(
                 .project(
                     &BamlFqn::symbol(name),
                     GoNameKind::Class,
+                    GoVisibility::Exported,
+                )
+                .identifier(current_package)
+                .to_string();
+            if arguments.is_empty() {
+                format!("*{base}")
+            } else {
+                format!(
+                    "*{base}[{}]",
+                    arguments
+                        .iter()
+                        .map(|argument| render_projected_go_type(
+                            argument,
+                            current_baml_package,
+                            current_package,
+                            names,
+                            type_vars,
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+        GoTy::Interface(name, arguments) => {
+            let base = names
+                .project(
+                    &BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
                     GoVisibility::Exported,
                 )
                 .identifier(current_package)
@@ -2254,6 +2419,7 @@ fn projected_has_pointer_representation(ty: &GoTy) -> bool {
         GoTy::Bigint
             | GoTy::Optional(_)
             | GoTy::Class(..)
+            | GoTy::Interface(..)
             | GoTy::List(_)
             | GoTy::Map { .. }
             | GoTy::Tuple(_)
@@ -2273,7 +2439,7 @@ fn collect_projected_type_vars(ty: &GoTy, out: &mut Vec<BaseName>) {
                 out.push(name.clone());
             }
         }
-        GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) => {
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) | GoTy::Opaque(_, arguments) => {
             for argument in arguments {
                 collect_projected_type_vars(argument, out);
             }
@@ -2324,7 +2490,7 @@ fn collect_projected_type_vars(ty: &GoTy, out: &mut Vec<BaseName>) {
 fn projected_contains_type_var(ty: &GoTy) -> bool {
     match ty {
         GoTy::TypeVar(_) => true,
-        GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) => {
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) | GoTy::Opaque(_, arguments) => {
             arguments.iter().any(projected_contains_type_var)
         }
         GoTy::List(inner) | GoTy::Optional(inner) | GoTy::Future { value: inner } => {
@@ -2359,9 +2525,11 @@ fn projected_contains_named_type_var(ty: &GoTy, parameter: &BaseName) -> bool {
     match ty {
         GoTy::RecursiveAlias(_) => false,
         GoTy::TypeVar(name) => name == parameter,
-        GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) => arguments
-            .iter()
-            .any(|argument| projected_contains_named_type_var(argument, parameter)),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) | GoTy::Opaque(_, arguments) => {
+            arguments
+                .iter()
+                .any(|argument| projected_contains_named_type_var(argument, parameter))
+        }
         GoTy::FunctionSpec { output } => projected_contains_named_type_var(output, parameter),
         GoTy::Stream { value } => projected_contains_named_type_var(value, parameter),
         GoTy::List(inner) | GoTy::Optional(inner) | GoTy::Future { value: inner } => {
@@ -2404,9 +2572,11 @@ fn projected_contains_named_type_var(ty: &GoTy, parameter: &BaseName) -> bool {
 fn projected_contains_type_var_dynamic_union(ty: &GoTy) -> bool {
     match ty {
         GoTy::DynamicUnion { .. } => projected_contains_type_var(ty),
-        GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) => arguments
-            .iter()
-            .any(projected_contains_type_var_dynamic_union),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) | GoTy::Opaque(_, arguments) => {
+            arguments
+                .iter()
+                .any(projected_contains_type_var_dynamic_union)
+        }
         GoTy::List(inner) | GoTy::Optional(inner) | GoTy::Future { value: inner } => {
             projected_contains_type_var_dynamic_union(inner)
         }
@@ -2432,6 +2602,8 @@ struct TypeRenderContext<'a> {
     projection: &'a GoTypeProjection<'a>,
     /// The classes Go renders (a view method over another is left out).
     renderable: &'a BTreeSet<Name>,
+    /// The interfaces that get a Bridge3 live handle struct (`*Named`, `*Container[T]`).
+    bridge3_interfaces: &'a BTreeSet<Name>,
     /// Native helpers of implementation methods the library cannot run,
     /// by Go name, with the reason.
     unavailable: &'a HashMap<String, String>,
@@ -2906,6 +3078,47 @@ fn render_interface_views(
             continue;
         }
         let interface_fqn = BamlFqn::symbol(name);
+        if context.bridge3_interfaces.contains(name) {
+            type_renderer.imports.add_bamllib();
+            let handle_ident = context
+                .names
+                .project(
+                    &interface_fqn,
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                )
+                .identifier(context.current_package)
+                .to_string();
+            let gen_params = interface
+                .generic_params
+                .iter()
+                .map(|param| {
+                    format!(
+                        "{} any",
+                        context
+                            .names
+                            .project(
+                                &interface_fqn.member(param),
+                                GoNameKind::ClassTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                            .identifier(context.current_package)
+                    )
+                })
+                .collect::<Vec<_>>();
+            let gen_decl = if gen_params.is_empty() {
+                String::new()
+            } else {
+                format!("[{}]", gen_params.join(", "))
+            };
+            let _ = writeln!(
+                body,
+                "// {handle_ident} is a live Bridge3 handle to any BAML object implementing `{}`.\n\
+                 type {handle_ident}{gen_decl} struct {{\n\tobj {}.ObjectHandle\n}}\n",
+                describe_name_of(name),
+                native::LIB
+            );
+        }
         let view = view_ident(name, context.names, context.current_package);
         let params = projections::view_params(interface)
             .iter()
@@ -2988,7 +3201,11 @@ fn render_interface_views(
 /// Returns `true` when `from_pkg` already references `to_pkg` in Go (for example
 /// via an interface implementation on a class in `from_pkg` targeting an
 /// interface in `to_pkg`, or because `to_pkg` is the root `baml` stdlib package).
-fn interface_pkg_depends_on(pool: &SymbolPool, from_pkg: &BaseName, to_pkg: &BaseName) -> bool {
+pub(crate) fn interface_pkg_depends_on(
+    pool: &SymbolPool,
+    from_pkg: &BaseName,
+    to_pkg: &BaseName,
+) -> bool {
     if from_pkg == to_pkg {
         return false;
     }
@@ -3016,7 +3233,9 @@ fn method_signature(
     scope: &[BaseName],
     context: &TypeRenderContext<'_>,
 ) -> Option<MethodSignature> {
-    let supported = |ty: &GoTy| supported_go_type(ty, context.renderable) && in_scope(ty, scope);
+    let supported = |ty: &GoTy| {
+        supported_go_type(ty, context.renderable, context.bridge3_interfaces) && in_scope(ty, scope)
+    };
     let mut params = Vec::new();
     for argument in &function.arguments {
         let ident = context
@@ -3150,6 +3369,7 @@ fn substitute_view(ty: &GoTy, map: &HashMap<BaseName, GoTy>) -> Option<GoTy> {
             value: Box::new(substitute_view(value, map)?),
         },
         GoTy::Class(name, arguments) => GoTy::Class(name.clone(), all(arguments)?),
+        GoTy::Interface(name, arguments) => GoTy::Interface(name.clone(), all(arguments)?),
         GoTy::Opaque(name, arguments) => GoTy::Opaque(name.clone(), all(arguments)?),
         GoTy::DynamicUnion { .. } => ty.clone(),
         _ => return None,
@@ -3316,7 +3536,7 @@ fn render_implementation(
             .project(&rename_type_vars(argument, &renamed));
         // A binding Go has no type for (`type Error = never`) is `any`
         // there; a view method over it cannot pass its values on.
-        if !supported_go_type(&go, context.renderable)
+        if !supported_go_type(&go, context.renderable, context.bridge3_interfaces)
             || !in_scope(&go, &class.class.generic_params)
         {
             go = GoTy::Json;

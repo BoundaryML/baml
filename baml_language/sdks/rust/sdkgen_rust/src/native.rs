@@ -36,10 +36,11 @@ pub(crate) struct Tables {
     /// Fields of every class crossing by its fields, and the variants of
     /// every enum, for shapes.
     class_fields: HashMap<Name, Vec<ClassProperty>>,
+    interface_fields: HashMap<Name, Vec<ClassProperty>>,
     enum_variants: HashMap<Name, Vec<String>>,
     /// Classes that cross as a handle (`ClassCrossing::Opaque`).
     opaque: std::collections::HashSet<Name>,
-    /// The type parameters of every generic class, in order.
+    /// The type parameters of every generic class or interface, in order.
     class_params: HashMap<Name, Vec<String>>,
     /// Every name declared as a type parameter (of a function, a method or
     /// a class). A union generic over any other name is generic over a
@@ -61,7 +62,9 @@ impl Tables {
                         ClassCrossing::Fields | ClassCrossing::Opaque
                     )
                 }
-                Some(baml_sdkgen_types::Symbol::Enum(_)) => true,
+                Some(
+                    baml_sdkgen_types::Symbol::Enum(_) | baml_sdkgen_types::Symbol::Interface(_),
+                ) => true,
                 _ => false,
             })
             .collect();
@@ -79,6 +82,12 @@ impl Tables {
                     add(&class.generic_params);
                     for m in class.static_methods.iter().chain(&class.instance_methods) {
                         add(&m.generic_params);
+                    }
+                }
+                baml_sdkgen_types::Symbol::Interface(iface) => {
+                    add(&iface.generic_params);
+                    for m in &iface.methods {
+                        add(&m.function.generic_params);
                     }
                 }
                 _ => {}
@@ -116,6 +125,21 @@ impl Tables {
                         enum_.variants.iter().map(|v| v.name.to_string()).collect(),
                     );
                 }
+                baml_sdkgen_types::Symbol::Interface(iface) => {
+                    if !iface.generic_params.is_empty() {
+                        tables.class_params.insert(
+                            name.clone(),
+                            iface
+                                .generic_params
+                                .iter()
+                                .map(|p| p.as_str().to_string())
+                                .collect(),
+                        );
+                    }
+                    tables
+                        .interface_fields
+                        .insert(name.clone(), iface.fields.clone());
+                }
                 _ => {}
             }
         }
@@ -147,7 +171,7 @@ impl Tables {
         self.enum_variants.get(name).map_or(&[], Vec::as_slice)
     }
 
-    fn add_function(&self, name: String, shape: String, local: bool) -> usize {
+    pub(crate) fn add_function(&self, name: String, shape: String, local: bool) -> usize {
         let mut functions = self.functions.borrow_mut();
         if let Some(pos) = functions
             .iter()
@@ -338,7 +362,20 @@ fn check_in(
             }
             Ok(())
         }
-        Ty::Interface(..) => Err(unsupported("interfaces")),
+        Ty::Interface(name, args, assoc) => {
+            if !analysis.is_emitted(name) {
+                return Err(unsupported(format!(
+                    "skipped or unknown interface `{name}`"
+                )));
+            }
+            for a in args {
+                check_in(a, analysis, seen)?;
+            }
+            for (_, a) in assoc {
+                check_in(a, analysis, seen)?;
+            }
+            Ok(())
+        }
         Ty::TypeVar(_) => Ok(()),
         Ty::Type | Ty::Resource | Ty::PromptAst | Ty::Never => {
             Err(unsupported(format!("`{ty}` needs a handle")))
@@ -397,6 +434,16 @@ fn type_shape_in(name: &Name, analysis: &Analysis) -> String {
         out.push_str("!opaque");
     } else if let Some(fields) = analysis.native.class_fields.get(name) {
         out.push('{');
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{}:", field.name);
+            write_shape(&mut out, &field.ty, analysis);
+        }
+        out.push('}');
+    } else if let Some(fields) = analysis.native.interface_fields.get(name) {
+        out.push_str("interface{");
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -543,6 +590,19 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
                 }
             }
         }
+        Ty::Interface(name, args, _) => {
+            let _ = write!(out, "@{}", library_name(name));
+            if !args.is_empty() {
+                out.push('<');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_shape(out, a, analysis);
+                }
+                out.push('>');
+            }
+        }
         Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::Class(name, _) => {
             let _ = write!(out, "@{}", library_name(name));
         }
@@ -684,6 +744,11 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
             let args = args.iter().map(|a| type_json(a, analysis));
             quote! { crate::baml_bridge::named_type("class", #qualified, ::std::vec![#(#args),*]) }
         }
+        Ty::Interface(name, args, _) => {
+            let qualified = library_name(name);
+            let args = args.iter().map(|a| type_json(a, analysis));
+            quote! { crate::baml_bridge::named_type("interface", #qualified, ::std::vec![#(#args),*]) }
+        }
         Ty::Enum(name) | Ty::EnumVariant(name, _) => {
             let qualified = library_name(name);
             quote! { crate::baml_bridge::named_type("enum", #qualified, ::std::vec![]) }
@@ -783,6 +848,22 @@ pub(crate) fn realized_ty_expr(ty: &Ty, linked: &TokenStream, analysis: &Analysi
             let args = args.iter().map(|a| realized_ty_expr(a, linked, analysis));
             quote! {
                 crate::baml_bridge::RealizedTy::Class(#head, ::std::boxed::Box::new([#(#args),*]))
+            }
+        }
+        Ty::Interface(name, args, _) => {
+            let head = if let Some(&idx) = analysis.native.type_index.get(name) {
+                quote! { #linked.wire_head(#idx) }
+            } else {
+                let qn = library_name(name);
+                quote! { #linked.wire_head_by_name(#qn) }
+            };
+            let args = args.iter().map(|a| realized_ty_expr(a, linked, analysis));
+            quote! {
+                crate::baml_bridge::RealizedTy::Interface(
+                    #head,
+                    ::std::boxed::Box::new([#(#args),*]),
+                    ::std::boxed::Box::new([]),
+                )
             }
         }
         Ty::Enum(name) => {
@@ -1039,6 +1120,7 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 },
             }
         }
+        Ty::Interface(..) => quote! { crate::baml_bridge::codec::Encode::encode(#place, __w); },
         other => panic!("native back end: no encoder for `{other}` (checked before emitting)"),
     }
 }
@@ -1150,6 +1232,7 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         Ty::TypeVar(_)
         | Ty::AssociatedTypeProjection { .. }
         | Ty::Class(..)
+        | Ty::Interface(..)
         | Ty::Enum(_)
         | Ty::List(_)
         | Ty::Map { .. }
@@ -1702,10 +1785,11 @@ fn arm_handle_tier(kind: &UnionArmKind, analysis: &Analysis) -> Option<u8> {
             | Ty::Future(..)
             | Ty::Function { .. }
             | Ty::Union(_) => Some(0),
-            Ty::TypeAlias(n) if translate_ty::is_canonical_json(n) => Some(2),
+            Ty::Interface(..) => Some(1),
+            Ty::TypeAlias(n) if translate_ty::is_canonical_json(n) => Some(3),
             Ty::TypeAlias(n) if analysis.is_recursive_alias(n) => Some(0),
-            Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => Some(1),
-            Ty::Unknown => Some(3),
+            Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => Some(2),
+            Ty::Unknown => Some(4),
             _ => None,
         },
     }
@@ -1980,8 +2064,10 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
                 )
             });
             handle_adopt_arms.push(quote! {
-                if <#arm_rty as crate::baml_bridge::codec::BamlType>::matches_handle_ty(
+                if <#arm_rty as crate::baml_bridge::codec::BamlType>::matches_handle_id(
                     __r.linked(),
+                    __hid,
+                    ::std::option::Option::Some(__rtid),
                     &__actual,
                 ) {
                     let __raw = __r.adopt_handle(__id_pos, __hid)?;
@@ -1997,8 +2083,10 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
                 }
             });
             handle_resolved_arms.push(quote! {
-                if <#arm_rty as crate::baml_bridge::codec::BamlType>::matches_handle_ty(
+                if <#arm_rty as crate::baml_bridge::codec::BamlType>::matches_handle_id(
                     &__linked,
+                    __handle.id(),
+                    ::std::option::Option::Some(__rtid),
                     &__actual,
                 ) {
                     return <#arm_rty as crate::baml_bridge::codec::FromDynamic>::from_resolved_handle(
@@ -3001,6 +3089,10 @@ fn ty_contains_type_var(ty: &Ty) -> bool {
         Ty::Map { key, value, .. } => ty_contains_type_var(key) || ty_contains_type_var(value),
         Ty::Union(items) | Ty::Tuple(items) => items.iter().any(ty_contains_type_var),
         Ty::Class(_, args) => args.iter().any(ty_contains_type_var),
+        Ty::Interface(_, args, assoc) => {
+            args.iter().any(ty_contains_type_var)
+                || assoc.iter().any(|(_, t)| ty_contains_type_var(t))
+        }
         Ty::Function {
             params,
             ret,
