@@ -4067,7 +4067,10 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
                 name: "DefaultHasher".to_owned(),
                 type_tag: 502,
                 is_rust: true,
-                methods: vec![("new".to_owned(), 2), ("_finish".to_owned(), 3)],
+                methods: vec![
+                    ("$hasher.new".to_owned(), 2),
+                    ("$hasher._finish".to_owned(), 3),
+                ],
                 ..Default::default()
             },
         ],

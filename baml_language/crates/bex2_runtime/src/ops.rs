@@ -23,7 +23,7 @@ use bex2_heap_types::{
     AbiPtr, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
-    MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
+    MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
     RealizedFunctionObject, Ref, RustInstanceObject, SharedStr, SmallStringObject, StringObject,
     StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
     atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
@@ -8795,34 +8795,20 @@ pub(crate) unsafe fn is_default_hasher(w: &OSWorker, val: Value) -> bool {
 }
 
 #[inline]
-unsafe fn lookup_default_hasher_bep092_fn(
-    w: &OSWorker,
-    internal_name: &str,
-    fallback_name: &str,
-) -> Option<*const u8> {
+unsafe fn lookup_default_hasher_bep092_fn(w: &OSWorker, name: &str) -> Option<*const u8> {
     let cls = w
         .runtime()
         .well_known_class(WellKnownClass::DefaultHasher)?;
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    let mut fallback = None;
-    for MapEntry {
-        key: mname,
-        value: func,
-    } in methods
-    {
-        if &**mname == internal_name {
-            return Some(unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() });
-        }
-        if &**mname == fallback_name {
-            fallback = Some(unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() });
-        }
-    }
-    fallback
+    methods
+        .iter()
+        .find(|m| &*m.key == name)
+        .map(|m| unsafe { m.value.as_ref().entry.as_ptr().as_ptr().cast_const() })
 }
 
 pub(crate) unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
-    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher.new", "new") }) else {
+    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher.new") }) else {
         return Value::NULL;
     };
     let new_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -8837,8 +8823,7 @@ pub(crate) unsafe fn write_default_hasher_via_class(
     hasher: Value,
     bytes_val: Value,
 ) {
-    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher._write", "_write") })
-    else {
+    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher._write") }) else {
         return;
     };
     let write_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -8849,9 +8834,7 @@ pub(crate) unsafe fn write_default_hasher_via_class(
 }
 
 pub(crate) unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Value {
-    let Some(fn_ptr) =
-        (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher._finish", "_finish") })
-    else {
+    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher._finish") }) else {
         return Value::int(0);
     };
     let finish_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
