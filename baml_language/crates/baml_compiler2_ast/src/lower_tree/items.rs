@@ -29,8 +29,8 @@ use crate::{
     ast::{
         self, AssociatedTypeBindingDef, AssociatedTypeDef, BuiltinKind, ExprId, FieldDef,
         FunctionBodyDef, FunctionDefaults, FunctionMetadata, FunctionOrigin, GenericParam,
-        ImplOrigin, ImplementsForDef, Item, LetDef, LetOrigin, MethodSigDef, Pattern, TagAttr,
-        TagExprs, TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
+        ImplOrigin, ImplementsForDef, Item, LetDef, LetOrigin, Pattern, TagAttr, TagExprs,
+        TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
     },
     lower_cst::{
         TestRegistration, check_missing_type, synthesize_init_test_function,
@@ -614,7 +614,8 @@ impl<'t> Items<'t> {
         })
     }
 
-    fn method_sig(&mut self, id: Id<MethodSig>) -> Option<MethodSigDef> {
+    /// A required interface method: a function with no body.
+    fn method_sig(&mut self, id: Id<MethodSig>) -> Option<ast::FunctionDef> {
         let v = self.v;
         let sig = *v.node(id);
         // The signature ends before the `;` it owns.
@@ -633,7 +634,7 @@ impl<'t> Items<'t> {
         let parameter_context = format!("method signature `{}`", name.as_str());
         // A signature has no defaults: what it reads is reported, not kept.
         let mut no_env = Vec::new();
-        let params = match sig.params {
+        let mut params = match sig.params {
             Ok(params) => {
                 body::lower_params(
                     v,
@@ -648,6 +649,9 @@ impl<'t> Items<'t> {
             }
             Err(_) => Vec::new(),
         };
+        for param in &mut params {
+            param.default = None;
+        }
         let return_type = self.return_type(sig.ret, &name);
         let throws = sig
             .throws
@@ -668,14 +672,25 @@ impl<'t> Items<'t> {
                 );
                 expr.with_span(te_span)
             });
-        Some(MethodSigDef {
+        Some(ast::FunctionDef {
             name,
             generic_params,
             params,
+            defaults: FunctionDefaults::empty(),
             return_type,
             throws,
+            body: None,
+            attributes: Vec::new(),
+            tag_exprs: TagExprs::empty(),
+            metadata: FunctionMetadata::user_facing(FunctionOrigin::UserDefined),
             docstring: self.docstring(sig.docs),
             is_inline: sig.inline_kw.is_some(),
+            is_tagged_template_tag: false,
+            trust_me_bro: None,
+            directives: ast::RustDirectives::NONE,
+            rust_crate: None,
+            rust_crate_span: None,
+            trace_hook: None,
             span,
             name_span,
         })
@@ -874,9 +889,9 @@ impl<'t> Items<'t> {
             .collect();
 
         let mut fields = Vec::new();
+        let mut methods = Vec::new();
         let mut required_methods = Vec::new();
         let mut associated_types = Vec::new();
-        let mut default_methods = Vec::new();
         let mut tag_ctx = LoweringContext::new();
         let attributes = self.attributes(iface.docs, &mut tag_ctx);
         for &member in v.tree.list(iface.members) {
@@ -893,11 +908,13 @@ impl<'t> Items<'t> {
                 }
                 AnyInterfaceMember::Method(id) => {
                     self.reject_bodiless_member(id, "an interface");
-                    default_methods.extend(self.method(id));
+                    methods.extend(self.method(id));
                 }
                 AnyInterfaceMember::Bogus(_) => {}
             }
         }
+
+        methods.extend(required_methods);
 
         Some(ast::InterfaceDef {
             name: iface_name,
@@ -905,8 +922,7 @@ impl<'t> Items<'t> {
             requires,
             fields,
             associated_types,
-            required_methods,
-            default_methods,
+            methods,
             in_class_only: self.has_directive(iface.docs, DirectiveKind::InClassOnly),
             attributes,
             docstring: self.docstring(iface.docs),
