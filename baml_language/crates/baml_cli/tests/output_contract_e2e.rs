@@ -305,12 +305,7 @@ fn a_reader_that_stops_early_is_not_an_error() {
             .unwrap();
         // Far less than the report, which also overflows the pipe's buffer.
         let mut start = [0; 16];
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_exact(&mut start)
-            .unwrap();
+        child.stdout.take().unwrap().read_exact(&mut start).unwrap();
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(0), "{format}: {output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{format}");

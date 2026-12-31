@@ -294,9 +294,9 @@ fn request(command: &str, config: &Config) -> Value {
 /// Tells one user's projects apart without saying where they are.
 fn project_id(salt: &str) -> String {
     let cwd = std::env::current_dir();
-    let root = cwd
-        .as_deref()
-        .map_or(OsStr::new("unknown"), |cwd| repository_root(cwd).as_os_str());
+    let root = cwd.as_deref().map_or(OsStr::new("unknown"), |cwd| {
+        repository_root(cwd).as_os_str()
+    });
     let mut hasher = Sha256::new();
     hasher.update(salt.as_bytes());
     hasher.update(root.as_encoded_bytes());
