@@ -4714,14 +4714,12 @@ unsafe fn try_fill_direct_impl_frame_args(
 ///   receiver's type (its class and the type objects in its type-argument
 ///   slots, which `value_concrete_ty` reads), the interface's type arguments,
 ///   the method index and the frame capacity, and the program's impl rules.
-///   The rules do not change: a package arena's static rules are fixed, and
-///   nothing in the native runtime installs a dynamic rule (the table is
-///   created empty and never written).
-/// - An address names one object while the entry lives. Classes with a static
-///   type tag, interfaces and functions live in package arenas; type objects
-///   are interned until the heap drops, static, or sentinels. The worker keeps
-///   the heap alive. Instances of dynamically created classes are not cached.
-///   An array's or map's element types are fixed when it is made.
+///   Those change only when a package loads, and `drop_stale_caches` empties the
+///   cache then.
+/// - An address names one object while the entry lives. Classes, interfaces and
+///   functions live in package arenas; type objects are interned until the heap
+///   drops, static, or sentinels. The worker keeps the heap alive. An array's or
+///   map's element types are fixed when it is made.
 /// - The cached frame is what a fresh resolution writes: type objects taken
 ///   from the receiver's slots or the interface arguments (the same addresses
 ///   as in the key), sentinels, or interned results, and interning gives one
@@ -4761,19 +4759,7 @@ pub unsafe fn resolve_virtual_trampoline(
         },
         _ => None,
     };
-    let vc_epoch =
-        crate::reflect::program_of(w).map_or(0, |p| p.dynamic_packages().virtual_cache_epoch());
-    if vc_epoch != 0 {
-        std::thread_local! {
-            static LAST_VC_EPOCH: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
-        }
-        let w_addr = std::ptr::from_ref(w) as usize;
-        let seen = LAST_VC_EPOCH.get();
-        if seen != (w_addr, vc_epoch) {
-            w.ext.virtual_cache.clear();
-            LAST_VC_EPOCH.set((w_addr, vc_epoch));
-        }
-    }
+    drop_stale_caches(w);
     if let Some(len) = key_len
         && let Some(VirtualCacheEntry { entry, frame }) = w.ext.virtual_cache.get(&key[..len])
     {
@@ -4879,6 +4865,20 @@ unsafe fn resolve_virtual_miss(
     entry
 }
 
+/// Empties the caches that read impl rules when a package loaded since they were
+/// filled, on any worker. The registry bumps its epoch after it extends a rule
+/// table, so an entry read from the old rules is dropped here.
+#[inline]
+fn drop_stale_caches(w: &mut OSWorker) {
+    let epoch =
+        crate::reflect::program_of(w).map_or(0, |p| p.dynamic_packages().virtual_cache_epoch());
+    if w.ext.cache_epoch != epoch {
+        w.ext.cache_epoch = epoch;
+        w.ext.virtual_cache.clear();
+        w.ext.type_template_cache.clear();
+    }
+}
+
 /// The most words a [`resolve_virtual_trampoline`] cache key holds: the
 /// program, interface, method and capacity, then the receiver and interface
 /// type arguments.
@@ -4887,7 +4887,7 @@ const VIRTUAL_CACHE_KEY_WORDS: usize = 16;
 const VIRTUAL_CACHE_LIMIT: usize = 4096;
 
 /// Writes the cache key of a virtual call into `key` and returns its length,
-/// when the receiver's type is a primitive, a class with a static type tag,
+/// when the receiver's type is a primitive, a class,
 /// an array or a map, and every type argument it carries and every interface
 /// type argument is a type object. The receiver part is [`PRIMITIVE_RECEIVER`]
 /// and the primitive's sentinel type, or the class's address followed by the
@@ -4926,11 +4926,6 @@ unsafe fn virtual_cache_key(
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let inst_ref = unsafe { inst.as_ref() };
             let class = *inst_ref.class();
-            if unsafe { class.as_ref() }.type_tag().raw()
-                >= baml_type::typetag::DYNAMIC_BASE.cast_unsigned()
-            {
-                return None;
-            }
             push(class.addr().as_ptr() as usize)?;
             let slots = unsafe { instance_slots_ptr(raw) };
             for i in 0..usize::from(*inst_ref.type_args()) {
@@ -9620,6 +9615,7 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
             arg.map(|ptr| key[2 + i] = ptr.addr().as_ptr() as usize)
                 .is_some()
         });
+    drop_stale_caches(w);
     // `key` has room for the arguments only when the result is cacheable.
     let key = cacheable.then(|| &key[..2 + ntypeargs]);
     if let Some(key) = key

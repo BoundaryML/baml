@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
-use std::{any::Any, convert::Infallible, ffi::c_void, ptr};
+use std::{any::Any, convert::Infallible, ffi::c_void, ptr, sync::Arc};
 
 use baml_type::TyTemplate;
 use bex2_abi::{
@@ -203,6 +203,7 @@ fn setup_host() -> TestHost {
             type_tag: 203,
             method_names: vec!["describe".to_owned()],
             default_fn_indices: vec![None],
+            default_impl_fn_indices: Some(vec![Some(0)]),
             impl_rules: vec![StaticImplRuleDesc {
                 owner_pkg_idx: 4,
                 for_ty_idx: 1,
@@ -1423,5 +1424,78 @@ fn repeated_loads_extend_the_rule_table_of_a_host_interface_in_place() {
         tables.len() <= 9,
         "{LOADS} loads made {} rule tables",
         tables.len()
+    );
+}
+
+fn resolve_first_method(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: ThinPtr<InterfaceObject>,
+) -> *const c_void {
+    let mut frame = [Value::NULL; 16];
+    let mut out_frame = bex2_abi::VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
+    };
+    unsafe {
+        bex2_runtime::ops::resolve_virtual_trampoline(
+            w,
+            receiver,
+            Some(iface),
+            ptr::null(),
+            0,
+            0,
+            frame.as_mut_ptr(),
+            frame.len(),
+            &raw mut out_frame,
+        )
+    }
+}
+
+/// A worker that takes a freed worker's address must not take its cache state:
+/// the first program's package load does not count for the second program's.
+#[test]
+fn a_package_load_invalidates_a_worker_that_reuses_a_freed_workers_address() {
+    let load = |host: &mut TestHost| {
+        let modules = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+        unsafe { graft_scion(&mut host.worker, &build_dyn_a_scion(), &modules, false) }.unwrap();
+    };
+    let mut first = setup_host();
+    load(&mut first);
+    let target = new_instance(&mut first.worker, first.host_target_class);
+    let describe = first.host_describe_iface;
+    resolve_first_method(&mut first.worker, target, describe);
+
+    // The second program's worker is made right after the first's is freed, so
+    // it normally takes its address.
+    let mut second = setup_host();
+    let runtime = Arc::clone(second.worker.runtime());
+    drop(std::mem::replace(
+        &mut second.worker,
+        OSWorker::new(Arc::clone(&runtime)),
+    ));
+    drop(first.worker);
+    second.worker = OSWorker::new(runtime);
+    let describe = second.host_describe_iface;
+    let target = new_instance(&mut second.worker, second.host_target_class);
+    let answer = dummy_host_fn as *const c_void;
+    assert_eq!(
+        resolve_first_method(&mut second.worker, target, describe),
+        answer
+    );
+
+    // No legal package changes an answer the host already has, so make the
+    // remembered one wrong: only a cleared cache gives the right one again.
+    let cache = &mut second.worker.ext.virtual_cache;
+    assert_eq!(cache.len(), 1);
+    for remembered in cache.values_mut() {
+        remembered.entry = dummy_method_fn as *const c_void as usize;
+    }
+    load(&mut second);
+    let target = new_instance(&mut second.worker, second.host_target_class);
+    assert_eq!(
+        resolve_first_method(&mut second.worker, target, describe),
+        answer
     );
 }

@@ -624,6 +624,9 @@ pub struct WorkerRuntimeHeader {
     /// one lives, unmoved and unchanged, until the heap drops, and the heap outlives this
     /// worker, so an address names one object for as long as the entry lives.
     pub virtual_cache: FxHashMap<Box<[usize]>, VirtualCacheEntry>,
+    /// The package registry's epoch the caches above were filled under. Both read impl
+    /// rules, so a package that loads makes them stale.
+    pub cache_epoch: u64,
 }
 
 pub struct VirtualCacheEntry {
@@ -844,6 +847,7 @@ impl OSWorker {
             direct_task_id: 0,
             type_template_cache: FxHashMap::default(),
             virtual_cache: FxHashMap::default(),
+            cache_epoch: 0,
         };
         (heap, safepoint, ext)
     }
