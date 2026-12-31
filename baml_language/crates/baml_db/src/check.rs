@@ -637,23 +637,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     //
     {
         use baml_compiler2_hir::body::BodyOwnerId;
-        let mut owners: Vec<BodyOwnerId> = Vec::new();
-        for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
-            owners.push(owner);
-            if let BodyOwnerId::Function(function) = owner {
-                owners.push(BodyOwnerId::ParameterDefaults(function));
-            }
-        }
-        for &class in baml_compiler2_hir::item_data::file_classes(db, file) {
-            owners.push(BodyOwnerId::ClassTags(class));
-        }
-        for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
-            owners.push(BodyOwnerId::EnumTags(enm));
-        }
-        for &function in baml_compiler2_hir::item_data::file_tagged_functions(db, file) {
-            owners.push(BodyOwnerId::FunctionTags(function));
-        }
-        for owner in owners {
+        for owner in baml_compiler2_hir::body::file_inferred_owners(db, file) {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
