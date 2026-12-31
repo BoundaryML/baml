@@ -1354,8 +1354,28 @@ impl BexScheduler {
             self.run_native_future_step(slot, worker, nf_ptr);
         }
         if !self.runtime.heap.user_drops.is_empty() {
-            worker.in_native(|| self.runtime.heap.user_drops.run());
+            self.run_in_native(Some(slot), worker, || self.runtime.heap.user_drops.run());
         }
+    }
+
+    /// Runs `f`, which may run code of the user for any length of time, outside of a task.
+    /// On worker `slot` that counts as a run: the monitor stays awake and watches the I/O
+    /// and the timers that this worker does not get to.
+    fn run_in_native<R>(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let ws = slot.map(|slot| &self.workers[slot]);
+        if let Some(ws) = ws {
+            self.begin_run(ws);
+        }
+        let result = worker.in_native(f);
+        if let Some(ws) = ws {
+            Self::end_run(ws);
+        }
+        result
     }
 
     /// Executes one turn of a [`BexTask`] pinned to an `OsThread` (`spawn with thread { ... }`).
@@ -1457,12 +1477,10 @@ impl BexScheduler {
         worker: &mut OSWorker,
         nf_ptr: *mut NativeFutureTask,
     ) {
-        self.begin_run(&self.workers[slot]);
-        let re_enqueue = worker.in_native(|| {
+        let re_enqueue = self.run_in_native(Some(slot), worker, || {
             // SAFETY: `nf_ptr` was popped from a scheduler queue, transferring its queue ref.
             unsafe { NativeFutureTask::poll_on_scheduler_stack(nf_ptr) }
         });
-        Self::end_run(&self.workers[slot]);
         if let Some(item) = re_enqueue {
             // It woke itself: let everything queued here run first.
             self.enqueue_run_item_last(slot, item);
@@ -2748,7 +2766,7 @@ impl BexScheduler {
         t.park_arg = 0;
 
         force_major_gc(worker);
-        worker.in_native(|| self.runtime.heap.user_drops.finish());
+        self.run_in_native(slot, worker, || self.runtime.heap.user_drops.finish());
 
         // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.
