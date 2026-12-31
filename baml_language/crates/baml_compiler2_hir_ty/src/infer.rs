@@ -470,69 +470,12 @@ fn infer_callable_cycle_initial<'db>(
     InferenceResult::default()
 }
 
-type LetOwnerKey = (baml_base::SourceFile, u32);
-
-thread_local! {
-    static IN_FLIGHT_LET_OWNERS: RefCell<std::collections::HashSet<LetOwnerKey>> =
-        RefCell::new(std::collections::HashSet::new());
-}
-
-fn let_owner_key(
-    db: &dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
-) -> LetOwnerKey {
-    (let_binding.file(db), let_binding.id(db).as_u32())
-}
-
-fn let_owner_is_in_flight(
-    db: &dyn baml_compiler2_hir::Db,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
-) -> bool {
-    let key = let_owner_key(db, let_binding);
-    IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow().contains(&key))
-}
-
-struct InFlightLetOwner {
-    key: LetOwnerKey,
-    inserted: bool,
-}
-
-impl InFlightLetOwner {
-    fn enter(
-        db: &dyn baml_compiler2_hir::Db,
-        let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
-    ) -> Self {
-        let key = let_owner_key(db, let_binding);
-        let inserted = IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow_mut().insert(key));
-        Self { key, inserted }
-    }
-}
-
-impl Drop for InFlightLetOwner {
-    fn drop(&mut self) {
-        if self.inserted {
-            IN_FLIGHT_LET_OWNERS.with(|owners| {
-                owners.borrow_mut().remove(&self.key);
-            });
-        }
-    }
-}
-
 fn infer_let_body_cycle_initial<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    _db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
-    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
+    _let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> InferenceResult<'db> {
-    let mut result = InferenceResult::default();
-    if let Some(body) = baml_compiler2_hir::body::let_body(db, let_binding)
-        && let Some(root) = body.root_expr
-    {
-        result.type_of_expr.insert(root, baml_type::Ty::error());
-        result
-            .diagnostics
-            .push(TirDiagnostic::error(root, TirTypeError::CannotInferType));
-    }
-    result
+    InferenceResult::default()
 }
 
 fn infer_callable_settle<'db>(
@@ -561,15 +504,14 @@ fn infer_function_body<'db>(
     infer_body_impl(db, BodyOwnerId::Function(function))
 }
 
-/// A top-level `let`'s inference. Mutually recursive lets are an error, so
-/// the cycle seed is error-typed; the in-flight set normally stops the
-/// recursion before Salsa has to recover.
+/// A top-level `let`'s inference. A read of a global whose type depends on
+/// itself has no type ([`crate::globals::global_value_type`]), so a cycle
+/// settles whatever it starts from.
 #[salsa::tracked(returns(ref), cycle_initial = infer_let_body_cycle_initial)]
 fn infer_let_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> InferenceResult<'db> {
-    let _in_flight = InFlightLetOwner::enter(db, let_binding);
     infer_body_impl(db, BodyOwnerId::Let(let_binding))
 }
 

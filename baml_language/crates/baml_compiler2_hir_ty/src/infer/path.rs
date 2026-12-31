@@ -1166,44 +1166,17 @@ impl<'db> InferenceContext<'db> {
         })
     }
 
-    /// The type a read of global `binding` has: its annotation when it has
-    /// one — read without inferring the initializer, which is what lets an
-    /// annotated global appear in its own initializer's call graph — else
-    /// the initializer's type, widened like any binding site.
-    ///
-    /// `None` (after diagnosing) when an unannotated global's type depends
-    /// on itself.
-    pub(super) fn global_value_ty(
-        &mut self,
-        binding: crate::extern_loc::GlobalRef<'db>,
-    ) -> Option<Ty> {
-        let binding = match binding {
-            DeclRef::Source(binding) => binding,
-            DeclRef::External(binding) => {
-                return Some(Ty::from_plain(
-                    &crate::extern_loc::extern_let_row(self.db, binding).ty,
-                ));
+    /// The type a read of global `binding` has; `None` for one that has none
+    /// ([`crate::globals::global_value_type`]).
+    pub(super) fn global_value_ty(&self, binding: crate::extern_loc::GlobalRef<'db>) -> Option<Ty> {
+        match binding {
+            DeclRef::Source(binding) => {
+                crate::globals::global_value_type(self.db, binding).map(|ty| Ty::from_plain(&ty))
             }
-        };
-        if let Some(declared) = crate::lower::let_declared_type(self.db, binding) {
-            return Some(Ty::from_plain(declared));
+            DeclRef::External(binding) => Some(Ty::from_plain(
+                &crate::extern_loc::extern_let_row(self.db, binding).ty,
+            )),
         }
-        if self.owner == BodyOwnerId::Let(binding) || let_owner_is_in_flight(self.db, binding) {
-            // A source global's type can only depend on itself through
-            // references its initializer (or a function it reaches) makes,
-            // and each of those is an initialization edge: the cycle is
-            // reported once, deterministically, as E0181 by
-            // `crate::globals`. Reporting it here too would be order-
-            // dependent and would advise an annotation that cannot help.
-            return None;
-        }
-        // The initializer's own type is the EXPRESSION type, so a fresh
-        // literal arrives unwidened - `let n = 5` would bind `5` and
-        // `n.to_string()` would be E0007 on a type with no members. A
-        // top-level let is a binding site like any other, so
-        // `global_value_type` widens it (an annotation is how a global opts
-        // out), and the package interface exports the same type.
-        crate::globals::global_value_type(self.db, binding).map(|ty| Ty::from_plain(&ty))
     }
 
     /// The type of the tagged-template body parameter a path starts at, if its

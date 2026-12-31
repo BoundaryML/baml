@@ -280,3 +280,11 @@ testset "globals read by methods that syntax calls" {
         assert.equal(CALLED, 107)
     }
 }
+
+// `a` has no type wherever it is read, so the cycle is the only error.
+test "a global that needs itself is reported once, whoever reads it" {
+    let globals = "const a = [f];\nfunction f() -> int { let n: string = a.length(); 1 }\n";
+    let reader = "function aa_reader() -> int { a.length() }\n";
+    assert.equal(root.compiler.CompileDiagnostics({ "main.baml": globals }).length(), 1);
+    assert.equal(root.compiler.CompileDiagnostics({ "main.baml": globals + reader }).length(), 1)
+}

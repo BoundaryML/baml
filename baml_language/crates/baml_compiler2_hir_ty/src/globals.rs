@@ -62,13 +62,17 @@ use crate::{
 /// The type every reader of global `binding` sees: its annotation when it has
 /// one, else its initializer's type widened as at any binding site (`let n =
 /// 5` is an `int`, not the literal `5`). `None` when the initializer is
-/// missing or was not typed.
+/// missing or was not typed, and when its type depends on itself: only what
+/// the initializer refers to can lead back to it, so [`let_init_cycle_diagnostics`]
+/// reports that. Every global on such a cycle has none, whichever is asked
+/// for first.
 ///
 /// The one definition of a global's type: the checker's reads within the
 /// package and the package interface's export both take it from here.
-pub fn global_value_type(
-    db: &dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'_>,
+#[salsa::tracked(returns(clone), cycle_result = global_type_needs_itself)]
+pub fn global_value_type<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
 ) -> Option<baml_type::Ty> {
     if let Some(declared) = crate::lower::let_declared_type(db, binding) {
         return Some(declared.clone());
@@ -77,6 +81,14 @@ pub fn global_value_type(
     let inference = infer_body(db, BodyOwnerId::Let(binding));
     let root_ty = inference.type_of_expr.get(&body.root_expr?)?;
     Some(root_ty.clone().widen_fresh())
+}
+
+fn global_type_needs_itself<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _binding: LetLoc<'db>,
+) -> Option<baml_type::Ty> {
+    None
 }
 
 /// One same-package declaration a body refers to that can matter to
