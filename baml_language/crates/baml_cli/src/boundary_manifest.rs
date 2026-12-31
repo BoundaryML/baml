@@ -30,7 +30,7 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
-use baml_native_plan::reach::runs_natively;
+use baml_native_plan::{CompileRoots, reach::runs_natively};
 use serde_json::{Value as Json, json};
 
 const EXPORT_PACKAGES_ENV: &str = "BAML_BOUNDARY_EXPORT_PACKAGES";
@@ -772,6 +772,14 @@ pub(crate) fn plan_exports_for_targets(
 }
 
 impl ExportPlan {
+    pub(crate) fn roots(&self) -> CompileRoots {
+        CompileRoots {
+            funcs: self.funcs.iter().map(|(fid, _)| *fid).collect(),
+            types: self.types.clone(),
+            globals: Vec::new(),
+        }
+    }
+
     /// Fails if the function `fid`, which the user asked for as `name`, is not
     /// exported.
     pub(crate) fn require(&self, fid: FuncId, name: &str) -> anyhow::Result<()> {

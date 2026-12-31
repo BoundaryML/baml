@@ -13,14 +13,15 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::mir::{RealizedTy, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
-use baml_db::{ProjectDatabase, SourceRoot};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use base64::Engine as _;
 use flate2::{Compression, write::GzEncoder};
 
 use crate::{
-    native_build::NativeBuildProfile, native_link::WASM_TARGET_TRIPLE,
-    pack_command::NativeBuildFlags, reporter::Reporter,
+    native_build::{Artifact, Built, NativeBuildProfile, Program},
+    native_link::WASM_TARGET_TRIPLE,
+    pack_command::NativeBuildFlags,
+    reporter::Reporter,
 };
 
 /// Embedded pure browser/bundler ESM host loader (`crates/bex2_wasm/js/loader.mjs`).
@@ -315,115 +316,68 @@ pub(crate) struct WasmPackOutcome {
     pub(crate) size_bytes: u64,
 }
 
-/// Outcome of raw `.wasm`-only emission (`baml build --target wasm32-unknown-unknown`).
-pub(crate) struct RawWasmPackOutcome {
-    pub(crate) wasm_path: PathBuf,
-    pub(crate) size_bytes: u64,
+/// Links `program` to a staging file in `parent`, the folder of the output, which
+/// this makes if it is missing.
+pub(crate) fn stage_wasm(
+    program: &Program<'_>,
+    parent: &Path,
+    profile: NativeBuildProfile,
+    wasm_opt: bool,
+    native_flags: &NativeBuildFlags,
+    reporter: &Reporter,
+) -> Result<(tempfile::TempPath, Built)> {
+    validate_wasm_export_signatures(&program.linked, &program.roots)?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    let (file, staged) = create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
+    drop(file);
+    let config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
+    let built = program.build(&Artifact::Wasm { wasm_opt }, &staged, &config)?;
+    Ok((staged, built))
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 /// Builds and emits only a standalone `.wasm` binary (no JS loader, no `.d.mts`,
 /// no recipe scaffolding), for `baml build --target wasm32-unknown-unknown`.
-#[allow(clippy::too_many_arguments)]
+/// Returns its size.
 pub(crate) fn pack_raw_wasm(
-    db: &ProjectDatabase,
-    root: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack_mode: Option<&NativePackMode>,
+    program: &Program<'_>,
     output_path: &Path,
-    run_wasm_opt: bool,
+    wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
-) -> Result<RawWasmPackOutcome> {
-    validate_wasm_export_signatures(linked, roots)?;
-    let wasm_pack_mode = pack_mode
-        .map(|pm| convert_pack_mode(roots, pm))
-        .transpose()?;
-
-    let parent = output_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create directory {}", parent.display()))?;
-
-    let (staged_wasm_file, staged_wasm_path) =
-        create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
-    drop(staged_wasm_file);
-
-    let config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
-    crate::native_build::build_wasm_linked_module(
-        db,
-        root,
-        linked,
-        roots,
-        wasm_pack_mode.as_ref(),
-        &staged_wasm_path,
-        &config,
-        run_wasm_opt,
-    )?;
-
-    let size_bytes = fs::metadata(&staged_wasm_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
-    publish_staged_files(parent, vec![(output_path.to_path_buf(), staged_wasm_path)])?;
-
-    Ok(RawWasmPackOutcome {
-        wasm_path: output_path.to_path_buf(),
-        size_bytes,
-    })
+) -> Result<u64> {
+    let parent = parent_dir(output_path);
+    let release = NativeBuildProfile::Release;
+    let (staged, built) = stage_wasm(program, parent, release, wasm_opt, native_flags, reporter)?;
+    publish_staged_files(parent, vec![(output_path.to_path_buf(), staged)])?;
+    Ok(built.size_bytes)
 }
 
 /// Builds and emits packed WebAssembly artifacts:
 /// - Default (`embed == false`): `<stem>.wasm`, `<stem>.mjs` (pure ESM + Node CLI footer), `<stem>.d.mts`
 /// - Embedded (`embed == true`): single self-contained `<stem>.mjs` (gzipped wasm decoded via `DecompressionStream("gzip")` + Node `Buffer.from`) and `<stem>.d.mts`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_wasm_artifacts(
-    db: &ProjectDatabase,
-    root: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack_mode: Option<&NativePackMode>,
+    program: &Program<'_>,
     output_base: &Path,
     prog_name: &str,
     embed: bool,
-    run_wasm_opt: bool,
+    wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<WasmPackOutcome> {
-    validate_wasm_export_signatures(linked, roots)?;
-    let wasm_pack_mode = pack_mode
-        .map(|pm| convert_pack_mode(roots, pm))
-        .transpose()?;
-
     let (mjs_path, dts_path, wasm_path) = derive_wasm_output_paths(output_base);
-
-    let parent = mjs_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create directory {}", parent.display()))?;
-
-    // Always stage the linked wasm into a umask-respecting temp file in `parent`
-    // first so we never overwrite an existing package before all companions are staged.
-    let (staged_wasm_file, staged_wasm_path) =
-        create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
-    drop(staged_wasm_file);
-
-    let config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
-    let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
-        db,
-        root,
-        linked,
-        roots,
-        wasm_pack_mode.as_ref(),
-        &staged_wasm_path,
-        &config,
-        run_wasm_opt,
-    )?;
+    let parent = parent_dir(&mjs_path);
+    let release = NativeBuildProfile::Release;
+    // Every companion is staged before the first one replaces an existing file.
+    let (staged_wasm_path, built) =
+        stage_wasm(program, parent, release, wasm_opt, native_flags, reporter)?;
+    let supports_runtime_compile = built.reaches_runtime_compile;
 
     let compiler_sidecar = if supports_runtime_compile && !embed {
         let compiler_src = crate::native_link::resolve_wasm_compiler()?;
@@ -471,21 +425,12 @@ pub(crate) fn pack_wasm_artifacts(
         )
     };
 
-    let dts_source = generate_dts(linked, roots);
+    let dts_source = generate_dts(&program.linked, &program.roots);
     let staged_mjs = stage_temp_file(parent, mjs_source.as_bytes(), true)?;
     let staged_dts = stage_temp_file(parent, dts_source.as_bytes(), false)?;
 
-    // Measure this invocation's staged files BEFORE releasing them to publication
-    // so an overlapping writer cannot affect the size reported by this build.
-    let mjs_len = fs::metadata(&staged_mjs).map(|m| m.len()).unwrap_or(0);
-    let wasm_len = if embed {
-        0
-    } else {
-        fs::metadata(&staged_wasm_path)
-            .map(|m| m.len())
-            .unwrap_or(0)
-    };
-    let size_bytes = mjs_len + wasm_len;
+    let wasm_len = if embed { 0 } else { built.size_bytes };
+    let size_bytes = mjs_source.len() as u64 + wasm_len;
 
     let mut to_publish = Vec::with_capacity(4);
     if !embed {
@@ -1486,21 +1431,14 @@ pub(crate) struct TempWasmRunOptions {
     pub(crate) guest_argv: Option<Vec<String>>,
     /// Emit JSON (`outcome.json`) instead of display text (`outcome.display`).
     pub(crate) output_format_json: bool,
-    /// Optional MIR/codegen optimization level override (defaults to `CLI_OPT_LEVEL`).
-    pub(crate) opt_level: Option<baml_bcu::mir::OptLevel>,
 }
 
 /// Compiles a temporary wasm module (`Dev` profile) plus Node runner scripts
 /// for `baml run --wasm`, `baml run --recipe node-wasm`, and `baml test --recipe node-wasm`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_wasm_runner(
     prefix: &str,
     prog_name: &str,
-    db: &ProjectDatabase,
-    package: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack_mode: &NativePackMode,
+    program: &Program<'_>,
     native_flags: &NativeBuildFlags,
     run_opts: &TempWasmRunOptions,
     reporter: &Reporter,
@@ -1509,24 +1447,12 @@ pub(crate) fn compile_temp_wasm_runner(
         .prefix(prefix)
         .tempdir()
         .context("failed to create temporary directory for wasm build")?;
+    let config = native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
     let wasm_path = temp_dir.path().join("program.wasm");
-    let wasm_pack_mode = convert_pack_mode(roots, pack_mode)?;
-    let mut config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
-    if let Some(opt_level) = run_opts.opt_level {
-        config.opt_level = opt_level;
-    }
-
-    let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
-        db,
-        package,
-        linked,
-        roots,
-        Some(&wasm_pack_mode),
-        &wasm_path,
-        &config,
-        false,
-    )?;
+    let artifact = Artifact::Wasm { wasm_opt: false };
+    let supports_runtime_compile = program
+        .build(&artifact, &wasm_path, &config)?
+        .reaches_runtime_compile;
 
     fs::write(temp_dir.path().join("loader.mjs"), LOADER_MJS)?;
     fs::write(temp_dir.path().join("run-node.mjs"), RUN_NODE_MJS)?;
