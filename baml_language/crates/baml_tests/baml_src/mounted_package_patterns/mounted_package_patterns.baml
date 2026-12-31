@@ -56,8 +56,8 @@ test "a class of another package can be taken apart" {
         run_with_shapes(`
             function name(value: shapes.Point | string) -> string {
                 match (value) {
-                    shapes.Point { x: 0, y } => "axis " + y.to_string(),
-                    shapes.Point { x, y: own up } => (x + up).to_string(),
+                    own shapes.Point { x: 0, y } => "axis " + y.to_string(),
+                    own shapes.Point { x, y: up } => (x + up).to_string(),
                     own text: string => text,
                 }
             }
@@ -84,8 +84,8 @@ test "a generic class of another package can be taken apart" {
                 own value: shapes.Pair<int, int> | shapes.Pair<string, int> =
                     shapes.Pair<string, int> { first: "a", second: 2 };
                 own found = match (value) {
-                    shapes.Pair<int, int> { first } => "int " + first.to_string(),
-                    shapes.Pair<string, int> { first } => "string " + first,
+                    own shapes.Pair<int, int> { first } => "int " + first.to_string(),
+                    own shapes.Pair<string, int> { first } => "string " + first,
                 };
                 (first + 1).to_string() + second + " " + found
             }
@@ -103,7 +103,7 @@ test "an interface of another package can be taken apart" {
             }
             function call(value: shapes.Named | int) -> string {
                 match (value) {
-                    shapes.Named { name } => name,
+                    own shapes.Named { name } => name,
                     own n: int => n.to_string(),
                 }
             }
@@ -156,7 +156,7 @@ test "a class of the standard library can be taken apart" {
                     list.at(5);
                     own error: unknown = baml.panics.IndexOutOfBounds { index: 5, length: 1 };
                     match (error) {
-                        baml.panics.IndexOutOfBounds { index, length } =>
+                        own baml.panics.IndexOutOfBounds { index, length } =>
                             index.to_string() + " of " + length.to_string(),
                         _ => "other",
                     }
@@ -183,7 +183,7 @@ test "patterns on classes of another package are checked" {
             1
         }
         function color(value: shapes.Color) -> int {
-            match (value) { shapes.Color { x } => 1, _ => 2 }
+            match (value) { own shapes.Color { x } => 1, _ => 2 }
         }
         function main() -> string { "" }
     `);

@@ -1,11 +1,3 @@
-function prompt(body: string) -> string {
-    `
-        function G() -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
-          prompt\`${body}\`
-        }\n
-    `
-}
-
 test "failed compile exposes structured diagnostic fidelity" {
     own diagnostics = root.compiler.CompileDiagnostics(
         {
@@ -46,17 +38,17 @@ test "failed compile exposes structured diagnostic fidelity" {
 
 test "successful public compile exposes warnings" {
     own diagnostics = root.compiler.CompileSuccessDiagnostics(
-        { "warning.baml": prompt("x${}y") },
+        { "warning.baml": "class quote { a: int }" },
     );
     own matches = diagnostics.filter((diagnostic) -> bool {
-        diagnostic.message.includes("empty interpolation")
+        diagnostic.message.includes("type named `quote`")
     });
     assert.equal(matches.length(), 1);
 
     own warning = matches[0];
     assert.equal(warning.severity, "warning");
     assert.not_null(warning.phase);
-    assert.is_true(warning.headline.includes("empty interpolation"));
+    assert.is_true(warning.headline.includes("type named `quote`"));
     assert.is_true(warning.message_highlights.length() > 0);
     assert.equal(warning.annotations.length(), 1);
     assert.is_true(warning.annotations[0].is_primary);

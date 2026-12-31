@@ -1194,7 +1194,7 @@ test "interface_destructure_substitutes_associated_field_type" {
 
                 function read(source: Source<Item = int>) -> int {
                     return match (source) {
-                        Source { value } => value
+                        own Source { value } => value
                     }
                 }
             `,

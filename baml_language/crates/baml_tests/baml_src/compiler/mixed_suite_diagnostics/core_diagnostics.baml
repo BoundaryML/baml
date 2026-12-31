@@ -152,14 +152,15 @@ test "computed generic argument diagnostic names the type binding" {
 }
 
 test "top-level runtime type binding is rejected" {
-    root.compiler.AssertHasMessage(
+    assert_code_and_messages(
         {
             "main.baml": `
                 type T = string.type();
                 function main() -> string { "unreachable" }
             `,
         },
-        "`own type` binds a type for the rest of a block, so it is only allowed inside a body",
+        "E0002",
+        ["unresolved type: string.type"],
     )
 }
 

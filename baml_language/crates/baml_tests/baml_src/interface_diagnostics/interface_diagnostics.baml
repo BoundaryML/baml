@@ -4832,8 +4832,8 @@ test "union_fuzz_f14_exhaustiveness_witness_names_interface_members" {
                     class Car { model: string  implements Vehicle { function drive(self) -> string { return "Vroom" } } }
                     function describe(x: Animal | Vehicle) -> string {
                       match (x) {
-                        Dog { name } => "dog " + name
-                        Car { model } => "car " + model
+                        own Dog { name } => "dog " + name
+                        own Car { model } => "car " + model
                       }
                     }
                     function main() -> string {

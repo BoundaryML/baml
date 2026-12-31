@@ -62,7 +62,7 @@ function mismatched_global_message() -> string {
 function compiled_package_globals() -> int {
     own package = reflect.Package.compile(
         {
-            "main.baml": "global BASE = 40;\nconst Local = openai.ResponsesClient.new(model = \"m\", api_key = \"k\", base_url = \"http://localhost:1\");",
+            "main.baml": "global BASE = 40;\nglobal Local = openai.ResponsesClient.new(model = \"m\", api_key = \"k\", base_url = \"http://localhost:1\");",
         },
     );
     own globals = package.globals();

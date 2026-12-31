@@ -10,7 +10,7 @@ test "rest_binding_list_ascription_is_valid" {
         {
             "test.baml": `
                 function f() -> int {
-                    own [..own rest: int[]] = [1, 2]
+                    own [..rest: int[]] = [1, 2]
                     return rest[0]
                 }
             `,

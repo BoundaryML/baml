@@ -1961,7 +1961,7 @@ mod tests {
 
         let source = r#"
             function arith(a: int, b: int) -> int throws never {
-                let c = (a + b) * 2 - 1;
+                own c = (a + b) * 2 - 1;
                 c
             }
 
@@ -1982,8 +1982,8 @@ mod tests {
             }
 
             function loop_sum(n: int) -> int throws never {
-                let i = 0;
-                let acc = 0;
+                own i = 0;
+                own acc = 0;
                 while (i < n) {
                     acc = acc + i;
                     i = i + 1;

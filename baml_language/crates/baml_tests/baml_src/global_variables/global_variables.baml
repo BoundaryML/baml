@@ -154,7 +154,7 @@ function root_qualified_global() -> int {
 function compiled_package_globals() -> int {
     own package = reflect.Package.compile(
         {
-            "main.baml": "global BASE = 40;\nconst DERIVED = BASE + 2;\nfunction get() -> int { DERIVED }",
+            "main.baml": "global BASE = 40;\nglobal DERIVED = BASE + 2;\nfunction get() -> int { DERIVED }",
         },
     );
     own get = package.get_function<() -> int>("get") ?? throw "missing get";
@@ -162,7 +162,7 @@ function compiled_package_globals() -> int {
 }
 
 function compiled_package_initializer_throw_reaches_the_caller() -> string {
-    own source = "function boom() -> int throws string { throw \"init failed\" }\nconst X = boom();";
+    own source = "function boom() -> int throws string { throw \"init failed\" }\nglobal X = boom();";
     own outcome = reflect.Package.compile({ "main.baml": source }) catch (e) {
         string => {
             return e;

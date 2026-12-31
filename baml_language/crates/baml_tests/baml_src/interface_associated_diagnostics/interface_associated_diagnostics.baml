@@ -1325,7 +1325,7 @@ test "interface_destructure_head_associated_binding_controls_field_type" {
 
                 function read(source: Source<Item = int> | Source<Item = string>) -> int {
                     return match (source) {
-                        Source<Item = string> { value } => value,
+                        own Source<Item = string> { value } => value,
                         _ => 0,
                     }
                 }

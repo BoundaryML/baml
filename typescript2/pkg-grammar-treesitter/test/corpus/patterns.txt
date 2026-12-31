@@ -151,12 +151,12 @@ match: bindings, chains, destructures
 function classify(input: PatternInput) -> string {
   match (input) {
     own text: string => text,
-    PatternRecord { id, label } => label,
+    own PatternRecord { id, label } => label,
     PatternRecord { id: own record_id, label: string } => record_id,
     own PatternRecord { id: record_id, label: _: string } => record_id,
     own x: own y: own z: own Destructure { field } => field,
     own PatternEnvelope { record: PatternRecord { label: name }, tags } => name,
-    name.space.PatternEnvelope { record } => "namespaced destructure",
+    own name.space.PatternEnvelope { record } => "namespaced destructure",
     own value => "bound fallback",
     own _ => "wildcard binding",
   }
@@ -189,12 +189,13 @@ function classify(input: PatternInput) -> string {
                       (identifier)))))
               (identifier))
             (match_arm
-              (destructure_pattern
-                (identifier)
-                (field_pattern
-                  (property_identifier))
-                (field_pattern
-                  (property_identifier)))
+              (own_pattern
+                (destructure_pattern
+                  (identifier)
+                  (field_pattern
+                    (property_identifier))
+                  (field_pattern
+                    (property_identifier))))
               (identifier))
             (match_arm
               (destructure_pattern
@@ -257,12 +258,13 @@ function classify(input: PatternInput) -> string {
                     (property_identifier))))
               (identifier))
             (match_arm
-              (destructure_pattern
-                (identifier)
-                (identifier)
-                (identifier)
-                (field_pattern
-                  (property_identifier)))
+              (own_pattern
+                (destructure_pattern
+                  (identifier)
+                  (identifier)
+                  (identifier)
+                  (field_pattern
+                    (property_identifier))))
               (string))
             (match_arm
               (own_pattern
