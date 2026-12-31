@@ -5,6 +5,8 @@ import sys
 from base import *
 # name: (program, accepted by the doc's rules, {expected facts}, options)
 #   out: number of outcomes   dead: is a deadlock possible   bad: kinds that must show (any one of them), '' = none
+#   logs: what the main task wrote, in order   ends: the error the program ends with
+RELOCK = 'function relock(q: Mutex<int>) -> void { defer { q.lock() += 1; } }\n'
 T = {
 'two looks': ('scope { spawn { print(xs); }; spawn { print(xs); }; print(xs); }', 1, dict(out=1, dead=0)),
 'one change': ('scope { spawn |mut xs| { xs.push(1); }; } print(xs);', 1, dict(out=1, dead=0)),
@@ -89,6 +91,19 @@ T = {
 'background, waits for ever': ('own c: Channel<int[]> = Channel.new(); global_spawn |own c| { print(await c.receive()); };', 1, dict(dead=1)),
 'spawn, no scope': ('spawn { print(xs); };', 0, dict()),
 'closure that scopes': ('borrow mut go = () -> |mut xs| { scope { spawn |mut xs| { xs.push(1); }; } }; go(); go(); drop go; print(xs);', 1, dict(out=1)),
+'cleanup fails at the end': ('own q = Mutex.new(0); borrow g = q.lock(); defer { q.lock() += 1; }', 1, dict(ends="'locked twice'")),
+'cleanup fails in a function': (RELOCK + 'own q = Mutex.new(0); borrow g = q.lock(); { relock(q); } catch { print(xs); }', 1, dict(logs='caught locked twice|[1,2]')),
+'cleanup fails in a closure': ('own q = Mutex.new(0); borrow g = q.lock(); borrow f = () -> { defer { q.lock() += 1; } }; { f(); } catch { print(xs); }', 1, dict(logs='caught locked twice|[1,2]')),
+'cleanup fails in one order': (RELOCK + 'own q = Mutex.new(0); scope { spawn { q.lock() += 1; }; own z = q.lock() + 0; if (z > 0) { borrow g = q.lock(); { relock(q); } catch { print(xs); } } else { relock(q); print(xs); } }', 1, dict(out=2, dead=0)),
+'list of borrows to a closure': ('borrow f = (x: int[][]) -> { print(x); }; f([xs]); xs.push(1);', 1, dict(logs='[[1,2]]')),
+'list of borrows, closure throws': ('borrow f = (x: int[][]) -> { throw "e"; }; { f([xs]); } catch { xs.push(1); }', 1, dict(logs="caught 'e'")),
+'list of borrows, next argument throws': ('borrow f = (x: int[][], y: int[]) -> { print(x, y); }; { f([xs], risky([1, 2])); } catch { xs.push(1); }', 1, dict(logs="caught 'risky'")),
+'loan to a closure': ('borrow f = (x: int[]) -> { log("body"); print(x); }; f(lent(xs));', 1, dict(logs="'body'|[1,2]|'over'")),
+'loan to print': ('print(lent(xs));', 1, dict(logs="[1,2]|'over'")),
+'loaned lock to a closure': ('own q = Mutex.new(Base { a: [1], b: [], n: 0 }); borrow f = (x: int[]) -> { print(x); }; scope { spawn { f(part(q)); }; spawn { borrow mut c = part(q); c.push(1); }; }', 1, dict(out=2, dead=0)),
+'part of a lock to a function': ('own q = Mutex.new(Base { a: [1], b: [], n: 0 }); scope { spawn { pushes(mut q.lock().a, 7); }; spawn { q.lock().a.push(2); }; } print(q.lock());', 1, dict(out=2, dead=0)),
+'cloned list, cloned handle': ('own q = Mutex.new(0); own h = q.clone(); own ys = xs.clone(); scope { spawn |mut xs| { xs.push(3); h.lock() += 1; }; ys.push(4); print(ys); } print(xs, q.lock());', 1, dict(logs='[1,2,4]|[1,2,3] 1')),
+'argument changed by a later one': ('function grow(mut a: int[]) -> int { a.push(3); a.length() }\nborrow f = (x: int[], y: int) -> { print(x, y); }; f(xs, grow(mut xs)); print(xs, grow(mut xs));', 1, dict(logs='[1,2,3] 3|[1,2,3,3] 4')),
 }
 def main():
     fail = 0
@@ -99,11 +114,13 @@ def main():
         rs.append(explore(p, VALS, full=False, soft=True, cache=False, limit=60000, **opt)) if rs[1].paths < 3000 else None
         for r in rs:
             kinds = {k for k, _ in r.bads}
-            if r.stops and not (r.bads or r.outcomes): why.append('stopped: ' + r.why)
+            if r.stops and (ok or not (r.bads or r.outcomes)): why.append('stopped: ' + r.why)          # an accepted program must run to its end in every schedule
             if r.cut: why.append('cut')
             if ok == 1 and kinds: why.append(f'BAD {r.bads}')
             if want.get('bad') and not kinds & set(want['bad'].split()): why.append(f'wanted {want["bad"]}, saw {kinds}')
             if 'out' in want and ok and len(r.outcomes) != want['out']: why.append(f'{len(r.outcomes)} outcomes')
+            if 'logs' in want and {'|'.join(dict(o[1]).get('m', ())) for o in r.outcomes} != {want['logs']}: why.append(f'logs {[o[1] for o in r.outcomes]}')
+            if 'ends' in want and {dict(o[0])['failed'] for o in r.outcomes} != {want['ends']}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
             if 'dead' in want and bool(r.deadlocks) != bool(want['dead']): why.append(f'deadlocks {list(r.deadlocks)}')
         if any(set(r.outcomes) != set(rs[0].outcomes) or set(r.deadlocks) != set(rs[0].deadlocks) for r in rs[1:]) and not rs[0].bads: why.append('modes disagree')
         fail += bool(why); print('FAIL' if why else 'ok  ', name.ljust(24), f'{rs[0].states:5} states {rs[0].paths:9} schedules | fast {rs[1].states:4}', *why[:2])

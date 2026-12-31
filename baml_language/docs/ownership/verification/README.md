@@ -7,15 +7,15 @@ The rules in `../ownership.md` hold up in a model of the language. There is no c
 | Check | Result |
 | --- | --- |
 | Every snippet in the doc, through a checker written from the rules | 161 snippets. All 98 error lines are rejected, and nothing else is. |
-| Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
+| Every program of up to 4 statements, built from 77 kinds of statement | 2,338,952 tried and 535,140 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
-| Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
-| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
+| Random larger programs | 7,607 accepted, about 81,000 statements. None went wrong when run. |
+| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 24,868 accepted, and none went wrong. 24,805 were tried in every order. The other 63 have too many orders, so they were cut off after a fixed number of states. The 3,331 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. Repeated with the rule that `mut` needs the exact type, with the same result. `x.drop()` was added later: with it, every program of up to 2 statements was tried (14,112, of which 2,469 accepted), and none went wrong. |
-| Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 225,028 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
-| `binding_lifetime`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
-| 483 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every program of up to 3 statements, from 110 kinds built around classes with a `drop`, with `x.drop()` among them | 1,835,130 tried and 155,174 accepted. None went wrong when run. |
+| Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 215,169 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
+| `binding_lifetime`, asked after 215,169 accepted programs | It always said what the checker then allowed. |
+| 617 programs with a known answer, in `t.py`, `tdefer.py`, `tnew.py`, `tflow.py`, `treflect.py`, `torder.py` and `schedules/tests.py` | All accepted or rejected as expected, with cleanup in the right order. |
 | Every snippet rewritten in Rust | All 161 compile once the error lines are taken out or fixed. Rust rejects 85 of the 98 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
@@ -35,6 +35,9 @@ Each proof covers its own small language:
 - No proof covers lists built from borrows. That rule rests on the programs above.
 - No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
 - Patterns inside patterns weren't tried.
+- The model doesn't work out the type of an empty list from what is put in it later. So it can accept calling a one-time function twice, if it came out of a list written as `own a = [];`. A real compiler knows the type.
+- The checker is stricter than the rules in one place: it rejects a `throw` written directly in a `defer`.
+- `interp.py` doesn't run channels or loops over an iterator. The checker does check them, and `schedules/` runs channels.
 - Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. Calls on an `AnyFunction` were tried with positions and with maps, but not with names, defaults or coercion. The rest of reflection is written down but not tried.
 - Leaving early was never combined with every order of tasks, or with errors.
 - Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
@@ -53,7 +56,7 @@ Each proof covers its own small language:
 | `model/` | The order in which an object and its fields run their `drop` | `python3 torder.py` |
 | `model/` | Every small program, then each rule switched off | `python3 evidence.py small 4`, `python3 evidence.py knock` |
 | `model/` | Random programs on four cores | `BASE=900 ./run4.sh 75` |
-| `schedules/` | `sched.py` runs a program under every order its tasks could take, with and without a cancel | `python3 tests.py`, `python3 run.py small 3 0/6`, `python3 run.py random 811 60`, `python3 run.py knock` |
+| `schedules/` | `sched.py` runs a program under every order its tasks could take, up to a fixed number of states, with and without a cancel | `python3 tests.py`, `python3 run.py small 3 0/6`, `python3 run.py random 811 60`, `python3 run.py knock` |
 | `rust/` | The snippets rewritten in Rust | `python3 run.py` |
 | `lean/` | Five separate proofs, Lean 4.24.0, no dependencies | `lean Ownership.lean`, and the same for the others |
 

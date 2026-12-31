@@ -53,4 +53,4 @@ if __name__ == '__main__':
         good = bool(e) != bool(want) and not (want and b) and (not order or ' '.join(out) == order[0])
         fail += not good
         print('ok  ' if good else 'FAIL', k.ljust(28), e[:1] or '', b or '', ' '.join(out) if not good else '')
-    sys.exit(bool(fail))
+    print(f'{len(T)} programs, {fail} wrong'); sys.exit(bool(fail))

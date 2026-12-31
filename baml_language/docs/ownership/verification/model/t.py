@@ -1,5 +1,6 @@
 import sys
 from fuzz import *
+fail=0
 T={'laundered look':('''class P2 { mut l: int[] mut r: int[] }
 function both(mut xs: int[]) -> P2 lends mut { mut xs } { borrow p = P2 { l: xs, r: xs }; lend p }''',1),
 'lock piece':('own q = Mutex.new(Foo{items:[],name:"a"}); borrow mut c = q.lock().get(0);',1),
@@ -15,4 +16,6 @@ function both(mut xs: int[]) -> P2 lends mut { mut xs } { borrow p = P2 { l: xs,
 'own in clause':('function f(own p: Foo) -> Car[] lends { p.items } { lend p.items }',1)}
 for k,(s,w) in T.items():
     e=Checker(s,PP).check(GT); b=bad(s)
-    print('ok  ' if bool(e)==bool(w) and (w or not b) else 'FAIL',k,e[:1],b)
+    good=bool(e)==bool(w) and (w or not b); fail+=not good
+    print('ok  ' if good else 'FAIL',k,e[:1],b)
+print(f'{len(T)} programs, {fail} wrong'); sys.exit(bool(fail))

@@ -624,7 +624,7 @@ print(cart);                      // error: `cart` was taken apart
 
 A class with a `drop` can't be taken apart, because its `drop` needs all of it. Borrow its parts instead ([section 3.15](#315-a-class-with-a-drop)).
 
-**You want to take a view apart.** Each piece is a borrow of that part of the view.
+**You want to take a view apart.** Each piece is a borrow of that part of the view. The view needs a name first, as in [section 4.3](#43-lending-something-you-made). In a `match` or an `if` it doesn't, because those hold on to it until they end.
 
 ```baml
 borrow mut z = Zip { first: prices, second: sale, curr: 0 };
@@ -2364,7 +2364,7 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 
 The compiler can't deliver these promises alone. This list is what the parts above assume. Today's runtime misses several of them, and we're free to change it.
 
-1. **A scope waits** for all its tasks, also after an error or a cancel. Values go away only after that.
+1. **A scope waits** for all its tasks, also after an error or a cancel. What they borrowed goes away only after that. The scope's own names end before the wait, which is why a task can't borrow them.
 2. **Every captured value gets its own storage.** A new `own prices` never reuses the storage of an old one that a task took.
 3. **`await` uses up the future.**
 4. **Waiting pauses the task, never its worker.** Otherwise a program that runs fine on many workers can freeze on one.
