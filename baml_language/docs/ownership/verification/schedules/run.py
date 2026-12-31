@@ -3,6 +3,8 @@
    run.py crosscheck SEED SECONDS         FULL against FAST against no state caching, on accepted and broken programs
    run.py workers SEED SECONDS            1, 2, 3 workers against unlimited
    run.py knock [name ...]                each concurrency rule off, and each runtime duty broken
+Exploring one program stops at a fixed number of states. `explored in full` counts the programs that stayed below it both
+with and without a cancel, `not explored in full` the rest.
 Every line of output is JSON or a program; seeds make it repeatable (a time limit only decides where it stops)."""
 import json, random, sys, time
 from collections import Counter
@@ -17,11 +19,12 @@ def judge(src, C, full=False, fails=None, limit=4000, START=START):
     """explore one accepted program with and without a cancel; count, and collect what went wrong"""
     p = prog(START + src); plain = not any(w in src for w in SYNC); C['accepted'] += 1
     if 'spawn' not in src and 'throw' not in src and 'risky' not in src and 'defer' not in src: C['no tasks, skipped'] += 1; return
-    C['explored'] += 1; bad = {}
+    C['with tasks'] += 1; bad = {}; whole = True
     for kill in (0, 1):
         r = explore(p, VALS, kill=kill, full=full, soft=True, limit=limit)
         C['states'] += r.states; C['schedules'] += r.paths; C['stops'] += r.stops
-        if r.cut: C['too big' + ' with a cancel' * kill] += 1
+        whole &= not (r.cut or r.stops)
+        if r.cut: C['cut off with a cancel' if kill else 'cut off without a cancel'] += 1
         bad.update({k: v for k, v in r.bads.items()})
         if kill:
             for x in r.hits: C[f'programs with a defer pending when a cancel or failure reached: {x}'] += 1
@@ -30,6 +33,7 @@ def judge(src, C, full=False, fails=None, limit=4000, START=START):
             if plain:
                 C['plain (claim: one outcome)'] += 1
                 if len(r.outcomes) != 1 or r.deadlocks: C['CLAIM BROKEN'] += 1; fails.append(('claim', src, str(list(r.outcomes)[:2]) + str(list(r.deadlocks))))
+    C['explored in full' if whole else 'not explored in full'] += 1
     if bad:
         (kind, line), (msg, path, trace) = next(iter(bad.items()))
         fixed = errs(START + src, ())
