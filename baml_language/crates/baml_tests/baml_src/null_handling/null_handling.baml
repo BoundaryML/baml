@@ -265,3 +265,16 @@ test "a null index skips the store for an alias a map and a field" {
   assert.equal(null_index_interface_field([NullIndexItem { n: 1 }], null), 1);
   assert.equal(null_index_interface_field([NullIndexItem { n: 1 }], 0), 10)
 }
+
+test "a literal null index reads null and stores nothing" {
+  let xs: int[]? = [1, 2];
+  let m: map<string, int>? = { "a": 1 };
+  let empty: int[]? = [];
+  xs?.[null] = 9;
+  m?.[null] = 9;
+  assert.equal(xs, [1, 2]);
+  assert.equal(m, { "a": 1 });
+  assert.equal(xs?.[null], null);
+  assert.equal(m?.[null], null);
+  assert.equal(empty?.[null], null)
+}

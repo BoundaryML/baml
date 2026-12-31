@@ -75,12 +75,31 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
     ) -> fmt::Result {
         let name = self.names.callee(callee);
         self.pad(indent)?;
-        let body = match &func.kind {
+        match &func.kind {
             MirFunctionKind::Builtin { kind, .. } => {
-                return writeln!(self.f, "fn {name} = builtin({})", builtin_kind_name(*kind));
+                writeln!(self.f, "fn {name} = builtin({})", builtin_kind_name(*kind))?;
             }
-            MirFunctionKind::Bytecode(body) => body,
-        };
+            MirFunctionKind::Bytecode(body) => self.bytecode_function(&name, func, body, indent)?,
+        }
+
+        for (idx, lambda) in func.lambdas.iter().enumerate() {
+            let lambda_callee = callee.child(idx, lambda);
+            writeln!(self.f)?;
+            self.pad(indent)?;
+            writeln!(self.f, "// lambda[{idx}]")?;
+            self.function(&lambda_callee, lambda, indent)?;
+        }
+        Ok(())
+    }
+
+    /// The header and body of a function that has one, after its padding.
+    fn bytecode_function(
+        &mut self,
+        name: &str,
+        func: &MirFunction,
+        body: &MirFunctionBody,
+        indent: usize,
+    ) -> fmt::Result {
         write!(self.f, "fn {name}(")?;
         for i in 1..=func.arity {
             if i > 1 {
@@ -105,16 +124,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         writeln!(self.f, " {{")?;
         self.body(body, &func.inline_scopes, func.arity, indent + INDENT)?;
         self.pad(indent)?;
-        writeln!(self.f, "}}")?;
-
-        for (idx, lambda) in func.lambdas.iter().enumerate() {
-            let lambda_callee = callee.child(idx, lambda);
-            writeln!(self.f)?;
-            self.pad(indent)?;
-            writeln!(self.f, "// lambda[{idx}]")?;
-            self.function(&lambda_callee, lambda, indent)?;
-        }
-        Ok(())
+        writeln!(self.f, "}}")
     }
 
     /// A body's locals and blocks at `indent`.

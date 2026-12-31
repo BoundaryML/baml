@@ -6265,11 +6265,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> Lowered<(Place, RuntimeTy)> {
         use crate::inference_provider::MemberResolution;
         let resolution = self.tir_path_member_resolution(expr_id, seg_idx - 1);
-        // An interface's field may share its name with another one of the class
-        // it is read off (`default.f`), so the class is asked only for its own.
+        // An interface's member may share its name with a field of the class it
+        // is read off (`default.f`), so the class is asked only for its own.
         if !matches!(
             resolution,
-            Some(MemberResolution::InterfaceVirtualField { .. })
+            Some(MemberResolution::InterfaceVirtualField { .. } | MemberResolution::Method { .. })
         ) && let Some(slot) = self.path_class_slot(expr_id, seg_idx, seg, &base_ty)?
         {
             let read_ty = self.path_segment_ty(expr_id, seg_idx);
@@ -7390,7 +7390,8 @@ impl LoweringContext<'_, '_> {
         let index_ty = self.expr_ty(index)?;
         let index_op = self.lower_index_operand(index)?;
         let index_local = self.operand_to_local(index_op, index_ty.clone());
-        if index_ty != index_ty.strip_null() {
+        // `strip_null` leaves `null` itself as it is.
+        if index_ty == RuntimeTy::Null || index_ty != index_ty.strip_null() {
             let bb_real = self.builder.create_block();
             self.emit_null_test(index_local, bb_null, bb_real);
             self.builder.set_current_block(bb_real);

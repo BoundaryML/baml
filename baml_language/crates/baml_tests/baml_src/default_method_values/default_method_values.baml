@@ -185,3 +185,24 @@ test "default in a nested lambda delegates and reads interface fields" {
     assert.equal(l.label(), "default n, default n, n");
     assert.equal(l.place(), "4 4 1 n")
 }
+
+// `default.m` is the interface's method on the way to a further member too,
+// though the class has a field of that name.
+interface DmvShown {
+    function shown(self) -> string throws never { "default" }
+    function same(self) -> bool throws never
+}
+
+class DmvShadowed {
+    shown: string
+    implements DmvShown {
+        function same(self) -> bool throws never {
+            let f = default.shown;
+            default.shown.to_string() == f.to_string() && f() == "default"
+        }
+    }
+}
+
+test "a member of a default method is not one of the field it shares its name with" {
+    assert.is_true(DmvShadowed { shown: "field" }.same())
+}
