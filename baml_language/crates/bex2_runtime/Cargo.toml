@@ -42,6 +42,8 @@ libc = { workspace = true }
 
 [dev-dependencies]
 borsh = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true, features = [ "visit" ] }
 
 [package.metadata.ci]
 wasm_support = true

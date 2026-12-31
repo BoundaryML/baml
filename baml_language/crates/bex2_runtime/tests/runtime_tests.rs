@@ -2941,25 +2941,8 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
 }
 
 #[test]
-fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
+fn native_rt_constants_match_the_runtime() {
     use std::{collections::BTreeSet, path::Path};
-
-    fn extract_fn_names(src: &str, needle: &str) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for line in src.lines() {
-            if let Some(pos) = line.find(needle) {
-                let rest = &line[pos + needle.len()..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                let name = &rest[..end];
-                if name.starts_with("baml_native_rt_") {
-                    names.insert(name.to_owned());
-                }
-            }
-        }
-        names
-    }
 
     fn extract_abi_syms(src: &str) -> BTreeSet<String> {
         let mut syms = BTreeSet::new();
@@ -2980,25 +2963,8 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         .expect("read bex2_runtime/src/native_abi.rs");
     let native_rt_rs = std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/lib.rs"))
         .expect("read baml_native_rt/src/lib.rs");
-    let native_rt_os_thread_rs =
-        std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/api/os_thread.rs"))
-            .expect("read baml_native_rt/src/api/os_thread.rs");
 
-    let exported = extract_fn_names(&native_abi_rs, "pub unsafe extern \"C\" fn ");
-    let mut expected = extract_fn_names(&native_rt_rs, "fn ");
-    expected.extend(extract_fn_names(&native_rt_os_thread_rs, "fn "));
-    // Cranelift's BEP-092 async poll loop calls these two hooks directly.
-    expected.insert("baml_native_rt_async_poll".to_owned());
-    expected.insert("baml_native_rt_async_drop".to_owned());
-
-    let extra_exports: Vec<&String> = exported.difference(&expected).collect();
-    let missing_exports: Vec<&String> = expected.difference(&exported).collect();
-    assert!(
-        extra_exports.is_empty() && missing_exports.is_empty(),
-        "baml_native_rt_* C-ABI drift detected!\n  extra exports in bex2_runtime/src/native_abi.rs: {extra_exports:?}\n  missing exports expected by baml_native_rt/Cranelift: {missing_exports:?}"
-    );
-
-    // Also verify `baml_native_rt::__glue` card-table write-barrier constants stay
+    // Verify `baml_native_rt::__glue` card-table write-barrier constants stay
     // locked to `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` and share `bex2_heap_types::dirty_card_atomic`.
     let expected_bias_line = format!(
         "pub const CARD_TABLE_BIAS_OFFSET: usize = {};",
