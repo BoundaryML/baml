@@ -4484,6 +4484,7 @@ function close_twice() -> string {
     await first;
     (end - start).to_milliseconds().to_string()
 }
+function write_share() -> string { baml.fs.write_atomic("//server/share/f", b"x"); "ok" }
 function cancel_atomic() -> int {
     let write = spawn { baml.fs.write_atomic("/dir/f", b"x") };
     baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
@@ -4523,6 +4524,7 @@ function chatter() -> null {
         "ask_name",
         "close_twice",
         "cancel_atomic",
+        "write_share",
         "ask_after_cancel",
         "chatter",
     ] {
@@ -4542,6 +4544,7 @@ function chatter() -> null {
     let app = |args: &[&str]| {
         let mut command = Command::new("node");
         command
+            .env_remove("BAML_CLI_OUTPUT_FORMAT")
             .arg(&mjs)
             .args(args)
             .stdin(Stdio::piped())
@@ -4593,10 +4596,20 @@ function chatter() -> null {
     // A cancelled read does not swallow the next line.
     let mut child = app(&["ask_after_cancel"]).spawn().expect("run ask");
     let mut stdin = child.stdin.take().expect("stdin");
-    let mut line = [0; 10];
-    let stdout = child.stdout.as_mut().expect("stdout");
-    stdout.read_exact(&mut line).expect("read stdout");
-    assert_eq!(&line, b"cancelled\n");
+    let mut stdout = child.stdout.take().expect("stdout");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = [0; 10];
+        let read = stdout.read_exact(&mut line).map(|()| line);
+        drop(sender.send((read, stdout)));
+    });
+    let Ok((line, stdout)) = receiver.recv_timeout(Duration::from_secs(60)) else {
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        panic!("the program did not say that it cancelled the read");
+    };
+    child.stdout = Some(stdout);
+    assert_eq!(&line.expect("read stdout"), b"cancelled\n");
     stdin.write_all(b"one\n").expect("write stdin");
     assert_eq!(finish(child).trim_end(), "one");
     drop(stdin);
@@ -4693,6 +4706,24 @@ assert.ok(Number(await slow.call("close_twice", {{}})) >= 150);
 // A cancelled write leaves no temporary file.
 assert.equal(await slow.call("cancel_atomic", {{}}), 0);
 slow.close();
+
+// On a Windows host, `//` starts a network path. Elsewhere it is `/`.
+for (const [cwd, target] of [["C:\\w", "//server/share/f"], ["/w", "/server/share/f"]]) {{
+  const renamed = [];
+  const host = await mod.instantiate({{ fs: {{
+    exec: async (kind, request, signal) => {{
+      if (kind === 11) return new TextEncoder().encode(cwd);
+      if (kind === 7) renamed.push(new TextDecoder().decode(request));
+      return memory.exec(kind, request, signal);
+    }},
+    closeHandle: (handle) => memory.closeHandle(handle),
+  }} }});
+  assert.equal(await host.call("write_share", {{}}), "ok");
+  host.close();
+  assert.equal(renamed.length, 1);
+  // The second path of the request, after its length.
+  assert.equal(renamed[0].slice(-target.length - 1), "\0" + target);
+}}
 
 // A provider that fails, or gives the wrong type, fails that call alone.
 const failing = await mod.instantiate({{

@@ -262,10 +262,11 @@ fn has_windows_root(path: &str) -> bool {
     path.starts_with("\\\\") || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
-/// `a\b` and `C:x` are ordinary names on a POSIX host, so what they mean
-/// depends on the host's own working directory.
+/// `a\b` and `C:x` are ordinary names on a POSIX host, and `//a` is `/a`, so
+/// what they mean depends on the host's own working directory.
 pub(crate) async fn is_windows(hint: &str) -> Result<bool> {
-    Ok((hint.contains('\\') || has_windows_root(hint)) && has_windows_root(&cwd().await?))
+    let depends = hint.contains('\\') || hint.starts_with("//") || has_windows_root(hint);
+    Ok(depends && has_windows_root(&cwd().await?))
 }
 
 pub(crate) async fn clean(path: &str) -> Result<PathBuf> {
