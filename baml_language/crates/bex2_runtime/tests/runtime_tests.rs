@@ -5747,16 +5747,19 @@ fn future_object_ty_populated_for_all_spawn_paths() {
     let clo_int_bool = unsafe {
         w.alloc_closure_from_values(entry, Some(raw_int_bool), CalleeLayout::EMPTY, &[], &[])
     };
+    let r_clo = w.push_root(clo_int_bool);
     let explicit_ty_ptr = w.alloc_type(
         None,
         RealizedTy::Future(Box::new(RealizedTy::String), Box::new(RealizedTy::Float)),
     );
     let explicit_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, explicit_ty_ptr.cast::<Object>()) };
-    let fut1 = unsafe { sched.spawn_closure_direct(&mut w, clo_int_bool, explicit_ty_val) };
+    let clo1 = w.get_root(r_clo);
+    let fut1 = unsafe { sched.spawn_closure_direct(&mut w, clo1, explicit_ty_val) };
     assert_fut_ty(&w, fut1, RealizedTy::String, RealizedTy::Float);
 
     // 2. Untyped spawn_closure_direct(..., Value::NULL) synthesizes from Closure signature
-    let fut2 = unsafe { sched.spawn_closure_direct(&mut w, clo_int_bool, Value::NULL) };
+    let clo2 = w.get_root(r_clo);
+    let fut2 = unsafe { sched.spawn_closure_direct(&mut w, clo2, Value::NULL) };
     assert_fut_ty(&w, fut2, RealizedTy::Int, RealizedTy::Bool);
 
     // 3. Untyped spawn_closure_direct(..., Value::NULL) with generic Closure capturing T = String
@@ -5797,7 +5800,6 @@ fn future_object_ty_populated_for_all_spawn_paths() {
     // 5. Plan-bearing spawn with Plan<Int, String> type args
     let empty_arr = w.alloc_array_val(0, w.sentinels().unknown_type);
     let r_empty = w.push_root(empty_arr);
-    let r_clo = w.push_root(clo_int_bool);
     let typed_plan = unsafe {
         let e = w.get_root(r_empty);
         let c = w.get_root(r_clo);

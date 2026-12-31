@@ -4481,10 +4481,19 @@ impl<'db> LoweringContext<'_, 'db> {
         let sig_template = |this: &Self, tir_ty: &Tir2Ty| {
             tir2_to_template(tir_ty, &this.runtime(), &sig_frame_params)
         };
-        let sig_param_names: Vec<String> = body_params
-            .iter()
-            .map(|(name, _)| name.to_string())
-            .collect();
+        let sig_param_names: Vec<String> = match &closure_ty {
+            RuntimeTy::Function { params, .. } => params
+                .iter()
+                .map(|param| {
+                    param
+                        .name
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                })
+                .collect(),
+            _ => vec![String::new(); body_params.len()],
+        };
         let sig_param_types: Vec<_> = body_params
             .iter()
             .map(|(_, ty)| sig_template(self, ty.as_ty()))

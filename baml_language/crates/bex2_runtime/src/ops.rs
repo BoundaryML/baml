@@ -3437,6 +3437,12 @@ pub(crate) unsafe fn map_set_fast(
 
 /// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked sync path).
 pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
+    if val.is_omitted() {
+        w.throw_panic(RtPanic::UserPanic(
+            "TypeError: cannot store omitted sentinel in map",
+        ));
+        return;
+    }
     let _ = run_sync_map_op(
         w,
         crate::resumable::MapOpKind::SetReturningPrev,
