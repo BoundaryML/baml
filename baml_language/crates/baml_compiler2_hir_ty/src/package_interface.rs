@@ -1423,8 +1423,7 @@ fn map_function_origin(
 
 /// Assemble an [`ExportedFunction`] from `function_signature` (the one
 /// signature road; `Self`, projections, and bounds resolve exactly as the
-/// type provider sees them) plus the effective-throws oracle
-/// (`callable_throws`). The one place the two facts are paired.
+/// type provider sees them).
 fn exported_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -1445,16 +1444,6 @@ fn exported_function<'db>(
             ..param.clone()
         })
         .collect();
-    let is_required_iface_method =
-        baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc);
-    let callable_throws = if is_required_iface_method {
-        // Total: an interface contract is written or REJECTED to the
-        // error sentinel (already diagnosed as E0170) - never inferred,
-        // so no body run and no Unknown stand-in.
-        reduce(&sig.throws)
-    } else {
-        reduce(&crate::callable::callable_throws(db, func_loc).0)
-    };
     let inline = (func_data.is_inline
         && crate::inline_analysis::inline_target_violation(db, func_loc).is_none())
     .then(|| baml_bcu::ExportedInline {
@@ -1469,7 +1458,8 @@ fn exported_function<'db>(
         docstring: func_data.docstring.clone(),
         params,
         return_type: reduce(&own.return_type),
-        callable_throws,
+        // The written clause, or what the body throws where it is open.
+        callable_throws: reduce(&sig.throws),
         generic_param_bounds: plain_bounds(&own.generic_params, &all_bounds),
         generic_params: own.generic_params.clone(),
         builtin_kind: own.builtin_kind,
