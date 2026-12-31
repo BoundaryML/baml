@@ -227,28 +227,6 @@ unsafe fn raw_value_layout(val: Value) -> Option<ObjectLayout> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_bytes_get(
-    worker: *mut OSWorker,
-    bytes_slot: usize,
-    idx: usize,
-    out: *mut u8,
-) -> u8 {
-    let w = unsafe { &*worker };
-    let val = w.get_root(bytes_slot);
-    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
-        return 0;
-    }
-    let obj = unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() };
-    let slice = obj.as_atomic_slice();
-    let Some(cell) = slice.get(idx) else {
-        return 0;
-    };
-    let byte = cell.load(Ordering::Acquire);
-    unsafe { write_out(out, byte) };
-    1
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_bytes_set(
     worker: *mut OSWorker,
     bytes_slot: usize,
@@ -780,40 +758,6 @@ pub unsafe extern "C" fn baml_native_rt_map_get_str(
     };
     unsafe { *out = val };
     1
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_map_get(
-    worker: *mut OSWorker,
-    map_slot: usize,
-    key: *const Value,
-    out: *mut Value,
-) -> u8 {
-    let w = unsafe { &mut *worker };
-    let map = w.get_root(map_slot);
-    if unsafe { raw_value_layout(map) } != Some(ObjectLayout::Map) {
-        return 0;
-    }
-    let k = if key.is_null() {
-        Value::NULL
-    } else {
-        unsafe { *key }
-    };
-    let mark = w.root_mark();
-    let r_key = w.push_root(k);
-    let Ok(hash) = (unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return 0;
-    };
-    let found = unsafe { crate::ops::map_lookup_seqlock_fast(w, map_slot, r_key, hash) };
-    w.pop_roots_to(mark);
-    match found {
-        Ok(Some(v)) => {
-            unsafe { write_out(out, v) };
-            1
-        }
-        _ => 0,
-    }
 }
 
 #[unsafe(no_mangle)]

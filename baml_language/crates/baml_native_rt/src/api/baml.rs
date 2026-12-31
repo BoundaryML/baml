@@ -493,3 +493,83 @@ impl<'s> Type<'s> {
         Some((key, value))
     }
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::ptr;
+
+    use bex2_abi::OSWorker;
+    use bex2_heap::StackMaps;
+
+    use super::*;
+    use crate::BamlStr;
+
+    fn with_baml(test: impl FnOnce(&mut Baml<'_>)) {
+        let mut worker = OSWorker::new_standalone(0, StackMaps::empty(), ptr::null());
+        let ctx = ptr::from_mut(&mut *worker).cast::<BamlCtx>();
+        let _guard = unsafe { __glue::RootMarkGuard::enter(ctx) };
+        // SAFETY: `worker` outlives the call, and its roots are released after it.
+        test(&mut unsafe {
+            Baml::new(Roots {
+                ctx,
+                op: ptr::null_mut(),
+            })
+        });
+    }
+
+    #[test]
+    fn bytes_change_in_place_without_changing_kept_copies() {
+        with_baml(|baml| {
+            let buf = baml.alloc_bytes_zeroed(4);
+            assert_eq!(&*baml.get(&buf).keep(), &[0, 0, 0, 0]);
+            assert!(baml.get_mut(&buf).set(1, 0xAB));
+            assert!(!baml.get_mut(&buf).set(4, 0xFF));
+            let kept = baml.get(&buf).keep();
+            assert_eq!(&*kept, &[0, 0xAB, 0, 0]);
+            // `kept` shares the storage, so this has to copy it first.
+            assert!(baml.get_mut(&buf).write_at(2, &[0xCD, 0xEF]));
+            assert!(!baml.get_mut(&buf).write_at(3, &[1, 2]));
+            assert_eq!(&*kept, &[0, 0xAB, 0, 0]);
+            assert_eq!(&*baml.get(&buf).keep(), &[0, 0xAB, 0xCD, 0xEF]);
+        });
+    }
+
+    #[test]
+    fn lists_change_in_place() {
+        with_baml(|baml| {
+            let list = baml.alloc_owned::<Array<i64>>(Vec::<i64>::new());
+            let mut open = baml.get_mut(&list);
+            open.push(10);
+            open.push(20);
+            assert!(open.set(1, 30));
+            assert!(!open.set(99, 40));
+            assert!(open.insert(0, 5));
+            assert!(!open.insert(99, 6));
+            assert_eq!(open.read().iter().collect::<Vec<_>>(), [5, 10, 30]);
+            assert_eq!(open.pop(), Some(30));
+            assert_eq!(open.remove(0), Some(5));
+            assert_eq!(open.remove(9), None);
+            open.clear();
+            assert_eq!(open.pop(), None);
+            assert!(baml.get(&list).is_empty());
+        });
+    }
+
+    #[test]
+    fn maps_change_in_place() {
+        with_baml(|baml| {
+            let map = baml.alloc_owned::<Map<Str, i64>>(Vec::<(BamlStr, i64)>::new());
+            let mut open = baml.get_mut(&map);
+            open.insert("k".into(), 7);
+            assert_eq!(open.read().get("k"), Some(7));
+            open.insert("k".into(), 8);
+            assert_eq!(open.read().len(), 1);
+            assert_eq!(open.remove("k".into()), Some(8));
+            assert_eq!(open.remove("k".into()), None);
+            assert_eq!(open.read().get("k"), None);
+            open.insert("k".into(), 7);
+            open.clear();
+            assert_eq!(baml.get(&map).len(), 0);
+        });
+    }
+}

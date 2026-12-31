@@ -773,129 +773,6 @@ impl<M: ?Sized> std::fmt::Debug for Root<'_, M> {
     }
 }
 
-impl<'s, M: ?Sized> Root<'s, Array<M>> {
-    /// Sets the element at `idx` in place. Returns `false` if `idx` is out of bounds
-    /// (non-panicking).
-    #[inline]
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn set(&self, gc: &mut Gc<'s>, idx: usize, elem: Root<'s, M>) -> bool {
-        let mut raw = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, elem.slot, &raw mut raw);
-            ffi::baml_native_rt_array_set(gc.ctx, self.slot, idx, &raw const raw) != 0
-        }
-    }
-
-    /// Appends a rooted element to this array in place.
-    #[inline]
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn push(&self, gc: &mut Gc<'s>, elem: Root<'s, M>) {
-        let mut raw = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, elem.slot, &raw mut raw);
-            ffi::baml_native_rt_array_push(gc.ctx, self.slot, &raw const raw);
-        }
-    }
-
-    /// Allocates an owned Rust value onto the BAML heap and appends it to this array in place.
-    #[inline]
-    pub fn push_owned<T: ToBaml<Marker = M>>(&self, gc: &mut Gc<'s>, val: T) {
-        let elem = val.to_baml(gc);
-        self.push(gc, elem);
-    }
-
-    /// Pops and returns the last element as a rooted handle, or `None` if empty.
-    #[inline]
-    pub fn pop(&self, gc: &mut Gc<'s>) -> Option<Root<'s, M>> {
-        let mut out = __glue::RawVal::NULL;
-        let ok = unsafe { ffi::baml_native_rt_array_pop(gc.ctx, self.slot, &raw mut out) != 0 };
-        ok.then(|| gc.push_raw(out))
-    }
-
-    /// Removes all elements from this array in place.
-    #[inline]
-    pub fn clear(&self, gc: &mut Gc<'s>) {
-        unsafe { ffi::baml_native_rt_array_clear(gc.ctx, self.slot) };
-    }
-}
-
-impl<'s, K: ?Sized, V: ?Sized> Root<'s, Map<K, V>> {
-    /// Looks up `key` in this map, returning a rooted handle to the value if present.
-    #[inline]
-    pub fn get(&self, gc: &mut Gc<'s>, key: &Root<'s, K>) -> Option<Root<'s, V>> {
-        let mut k_raw = __glue::RawVal::NULL;
-        let mut out = __glue::RawVal::NULL;
-        let ok = unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
-            ffi::baml_native_rt_map_get(gc.ctx, self.slot, &raw const k_raw, &raw mut out) != 0
-        };
-        ok.then(|| gc.push_raw(out))
-    }
-
-    /// Inserts or updates `(key, val)` in this map in place.
-    #[inline]
-    pub fn set(&self, gc: &mut Gc<'s>, key: &Root<'s, K>, val: &Root<'s, V>) {
-        let mut k_raw = __glue::RawVal::NULL;
-        let mut v_raw = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
-            ffi::baml_native_rt_get_root(gc.ctx, val.slot, &raw mut v_raw);
-            ffi::baml_native_rt_map_set(gc.ctx, self.slot, &raw const k_raw, &raw const v_raw);
-        }
-    }
-
-    /// Removes `key` from this map, returning the removed value if present.
-    #[inline]
-    pub fn remove(&self, gc: &mut Gc<'s>, key: &Root<'s, K>) -> Option<Root<'s, V>> {
-        let mut k_raw = __glue::RawVal::NULL;
-        let mut out = __glue::RawVal::NULL;
-        let ok = unsafe {
-            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
-            ffi::baml_native_rt_map_remove(gc.ctx, self.slot, &raw const k_raw, &raw mut out) != 0
-        };
-        ok.then(|| gc.push_raw(out))
-    }
-
-    /// Removes all entries from this map in place.
-    #[inline]
-    pub fn clear(&self, gc: &mut Gc<'s>) {
-        unsafe { ffi::baml_native_rt_map_clear(gc.ctx, self.slot) };
-    }
-}
-
-impl<'s> Root<'s, Bytes> {
-    /// Reads the byte at `idx`, returning `None` if `idx` is out of bounds (non-panicking).
-    #[inline]
-    pub fn get(&self, gc: &Gc<'s>, idx: usize) -> Option<u8> {
-        let mut out = 0u8;
-        let ok =
-            unsafe { ffi::baml_native_rt_bytes_get(gc.ctx, self.slot, idx, &raw mut out) != 0 };
-        ok.then_some(out)
-    }
-
-    /// Sets the byte at `idx` in place (copy-on-write safe if a [`BamlBytes`] is held).
-    /// Returns `false` if `idx` is out of bounds (non-panicking).
-    #[inline]
-    pub fn set(&self, gc: &mut Gc<'s>, idx: usize, byte: u8) -> bool {
-        unsafe { ffi::baml_native_rt_bytes_set(gc.ctx, self.slot, idx, byte) != 0 }
-    }
-
-    /// Writes `bytes` starting at `offset` (copy-on-write safe if a [`BamlBytes`] is held).
-    /// Returns `false` if `offset + bytes.len()` exceeds the buffer length (non-panicking).
-    #[inline]
-    pub fn write_at(&self, gc: &mut Gc<'s>, offset: usize, bytes: &[u8]) -> bool {
-        unsafe {
-            ffi::baml_native_rt_bytes_write_at(
-                gc.ctx,
-                self.slot,
-                offset,
-                bytes.as_ptr(),
-                bytes.len(),
-            ) != 0
-        }
-    }
-}
-
 /// Non-escaping borrowed view of a BAML heap value (`Copy`, `!Send`, `!Sync`),
 /// tied to `&'a Gc`.
 pub struct Ref<'a, M: ?Sized> {
@@ -2117,12 +1994,6 @@ mod ffi {
             len: usize,
             out: *mut RawVal,
         ) -> u8;
-        pub(crate) fn baml_native_rt_bytes_get(
-            ctx: *mut BamlCtx,
-            bytes_slot: usize,
-            idx: usize,
-            out: *mut u8,
-        ) -> u8;
         pub(crate) fn baml_native_rt_bytes_set(
             ctx: *mut BamlCtx,
             bytes_slot: usize,
@@ -2229,12 +2100,6 @@ mod ffi {
             map: *const RawVal,
             key: *const u8,
             key_len: usize,
-            out: *mut RawVal,
-        ) -> u8;
-        pub(crate) fn baml_native_rt_map_get(
-            ctx: *mut BamlCtx,
-            map_slot: usize,
-            key: *const RawVal,
             out: *mut RawVal,
         ) -> u8;
         pub(crate) fn baml_native_rt_map_remove(
@@ -5439,7 +5304,7 @@ mod tests {
         let mut worker = OSWorker::new_standalone(0, StackMaps::empty(), ptr::null());
         let ctx = ptr::from_mut(&mut *worker).cast::<BamlCtx>();
 
-        // 1. Ergonomic Gc helpers + COW-safe Bytes mutation
+        // 1. Ergonomic Gc helpers
         let mut gc = unsafe { __glue::enter_gc(ctx) };
         let i_root = gc.int(42);
         let f_root = gc.float(3.5);
@@ -5448,44 +5313,8 @@ mod tests {
         assert_eq!(gc.to_owned::<f64>(&f_root).to_bits(), 3.5_f64.to_bits());
         assert!(gc.to_owned::<bool>(&b_root));
 
-        let buf = gc.alloc_bytes_zeroed(4);
-        assert_eq!(buf.get(&gc, 0), Some(0));
-        assert_eq!(buf.get(&gc, 4), None);
-        assert!(buf.set(&mut gc, 1, 0xAB));
-        assert!(!buf.set(&mut gc, 4, 0xFF));
-        let lease_before = gc.bytes(&buf);
-        assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
-        // Mutating while `lease_before` is alive must COW rather than corrupt `lease_before`!
-        assert!(buf.write_at(&mut gc, 2, &[0xCD, 0xEF]));
-        assert!(!buf.write_at(&mut gc, 3, &[1, 2]));
-        assert_eq!(&*lease_before, &[0, 0xAB, 0, 0]);
-        assert_eq!(&*gc.bytes(&buf), &[0, 0xAB, 0xCD, 0xEF]);
-
-        // 2. In-place Array & Map mutations
         let arr = gc.array_builder::<i64>(2).finish();
-        arr.push_owned(&mut gc, 10_i64);
-        arr.push_owned(&mut gc, 20_i64);
-        let thirty = gc.int(30);
-        assert!(arr.set(&mut gc, 1, thirty));
-        let forty = gc.int(40);
-        assert!(!arr.set(&mut gc, 99, forty));
-        let popped = arr.pop(&mut gc).expect("non-empty pop");
-        assert_eq!(gc.to_owned::<i64>(&popped), 30);
-        arr.clear(&mut gc);
-        assert!(arr.pop(&mut gc).is_none());
-
         let map = gc.map_builder::<Str, i64>(4).finish();
-        let k = gc.alloc_str("k");
-        let v = gc.int(7);
-        map.set(&mut gc, &k, &v);
-        let got = map.get(&mut gc, &k).expect("key present");
-        assert_eq!(gc.to_owned::<i64>(&got), 7);
-        let removed = map.remove(&mut gc, &k).expect("removed");
-        assert_eq!(gc.to_owned::<i64>(&removed), 7);
-        assert!(map.get(&mut gc, &k).is_none());
-        map.set(&mut gc, &k, &v);
-        map.clear(&mut gc);
-        assert_eq!(gc.map_len(&map), 0);
 
         // 3. GC-rooted Type<'s> reflection surviving forced minor GC
         let list_ty_val = unsafe {
