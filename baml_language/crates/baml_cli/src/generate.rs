@@ -579,17 +579,16 @@ impl BridgeBuildArgs {
         }
         if language_bridges.is_empty() {
             crate::reporter::print_error("no `[bridge.<name>]` sections found in baml.toml");
-            #[allow(clippy::print_stderr)]
-            {
-                eprintln!();
-                eprintln!("add a bridge section to `baml.toml`, for example:");
-                eprintln!();
-                eprintln!("  [bridge.my_client]");
-                eprintln!("  language = \"python/pydantic\"");
-                eprintln!("  destination = \"../python\"");
-                eprintln!("  naming_convention = \"preserve-case\"");
-                eprintln!("  client_mode = \"async\"");
-            }
+            eprintln!(
+                r#"
+add a bridge section to `baml.toml`, for example:
+
+  [bridge.my_client]
+  language = "python/pydantic"
+  destination = "../python"
+  naming_convention = "preserve-case"
+  client_mode = "async""#
+            );
             return Ok(ExitCode::Failure);
         }
 
@@ -601,11 +600,6 @@ impl BridgeBuildArgs {
             in_use,
             reporter,
         )?;
-
-        if total_files == 0 {
-            crate::reporter::print_error("no files generated (no supported bridges found)");
-            return Ok(ExitCode::Failure);
-        }
 
         reporter.finish("Finished", format!("generated {total_files} file(s)"));
         Ok(ExitCode::Success)
