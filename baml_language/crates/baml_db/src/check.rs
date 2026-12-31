@@ -46,8 +46,9 @@ use baml_compiler2_hir::{
     file_semantic_index,
     scope::{FileScopeId, ScopeKind},
 };
-use baml_compiler2_hir_ty::diagnostics::{
-    DiagnosticSeverity, RenderedTirDiagnostic, ScopedTypeEscapeKind, TirTypeError,
+use baml_compiler2_hir_ty::{
+    diagnostics::{DiagnosticSeverity, RenderedTirDiagnostic, ScopedTypeEscapeKind, TirTypeError},
+    infer::scoped_type_relaxation,
 };
 use baml_type::Ty;
 use text_size::TextRange;
@@ -1273,24 +1274,19 @@ fn new_tir_diagnostic(
             .with_phase(DiagnosticPhase::Type);
     }
     if let TirTypeError::ScopedTypeEscapesBlock { name, value, kind } = error {
-        let value = value.render_with(vp);
+        let spelled = value.render_with(vp);
         let label = match kind {
             ScopedTypeEscapeKind::Value => format!(
-                "this has type `{value}`; a value leaves the block only through a type that does not mention `{name}`, such as `unknown`"
+                "this has type `{spelled}`; a value leaves the block only through a type that does not mention `{name}`, such as `unknown`"
             ),
             // The remedy names the clause to write, not the rule that
             // derives it: the author is being asked to type something.
-            ScopedTypeEscapeKind::Thrown { relaxation } => match relaxation {
-                Some(relaxation) => format!(
-                    "this throws `{value}`, which would be published past the block; catch it inside the block, or declare `throws {}`",
-                    relaxation.render_with(vp)
-                ),
-                None => format!(
-                    "this throws `{value}`, which would be published past the block; catch it inside the block, or declare a `throws` clause that does not mention `{name}`"
-                ),
-            },
+            ScopedTypeEscapeKind::Thrown => format!(
+                "this throws `{spelled}`, which would be published past the block; catch it inside the block, or declare `throws {}`",
+                scoped_type_relaxation(value).render_with(vp)
+            ),
             ScopedTypeEscapeKind::Inferred => format!(
-                "the type inferred here would be `{value}`; give the binding it flows into a type that does not mention `{name}`, such as `unknown`"
+                "the type inferred here would be `{spelled}`; give the binding it flows into a type that does not mention `{name}`, such as `unknown`"
             ),
         };
         return runtime_type::scoped_type_escapes_block(name.as_str())

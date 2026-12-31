@@ -1201,17 +1201,6 @@ impl<'db> InferenceContext<'db> {
                 kind,
             } => {
                 let value = self.plain_finalized(&value);
-                // The thrown type is final here, so this is where the remedy
-                // the label names can be computed rather than described.
-                let kind = match kind {
-                    ScopedTypeEscapeKind::Thrown { .. } => ScopedTypeEscapeKind::Thrown {
-                        relaxation: Some(nearest_scoped_relaxation(
-                            &value,
-                            RelaxationVariance::Covariant,
-                        )),
-                    },
-                    other => other,
-                };
                 TirDiagnostic::error(
                     at,
                     TirTypeError::ScopedTypeEscapesBlock { name, value, kind },

@@ -1736,9 +1736,6 @@ impl RelaxationVariance {
 /// return and throws (`() -> T throws T` → `() -> unknown throws unknown`);
 /// any other constructor with a mention inside collapses whole (`T[]` →
 /// `unknown`).
-///
-/// This is what a clause outside the block may say about a value typed by
-/// the binding; it is never applied for the author - they write it.
 fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -> baml_type::Ty {
     use baml_type::Ty as Plain;
     if !mentions_scoped_param(ty) {
@@ -1778,6 +1775,13 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         },
         _ => variance.bound(),
     }
+}
+
+/// The closest type a `throws` clause outside the block of a `let type T = …`
+/// may name for a thrown `ty` that mentions `T`. It is never applied for the
+/// author - they write it.
+pub fn scoped_type_relaxation(ty: &baml_type::Ty) -> baml_type::Ty {
+    nearest_scoped_relaxation(ty, RelaxationVariance::Covariant)
 }
 
 /// The first block-scoped parameter (`let type T = …`) `ty` mentions, in walk

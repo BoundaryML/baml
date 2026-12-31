@@ -27,15 +27,9 @@ pub enum ScopedTypeEscapeKind {
     /// mention `T`, such as `unknown`.
     Value,
     /// A thrown type an inferred `throws` clause or an enclosing `catch`
-    /// would publish: catch it inside the block, or name its relaxation in
-    /// a declared clause.
-    Thrown {
-        /// The closest type free of the binding that a declared clause may
-        /// name for the thrown type - what the remedy should actually say.
-        /// Computed when the diagnostic is materialized, where the thrown
-        /// type is final; `None` on a report that has not reached there.
-        relaxation: Option<Ty>,
-    },
+    /// would publish: catch it inside the block, or name its relaxation
+    /// ([`crate::infer::scoped_type_relaxation`]) in a declared clause.
+    Thrown,
     /// A type still being inferred would become the escaping type: an outer
     /// binding's element type, or a block value whose inference variable
     /// the block leaves undecided. The remedy is an annotation on the
