@@ -161,7 +161,6 @@ export async function GET(
   const format = (searchParams.get("format") ?? "json").toLowerCase();
 
   try {
-    // Use getByNumber which fetches everything including pages and versions
     const bepData = await convex.query(api.beps.getByNumber, { number: bepNumber });
 
     if (!bepData) {
@@ -171,7 +170,6 @@ export async function GET(
       );
     }
 
-    // Get the current version (first in the desc-sorted list)
     const versions = bepData.versions as BepVersion[];
     const currentVersion = versions.length > 0 ? versions[0] : null;
 

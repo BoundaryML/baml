@@ -6,19 +6,13 @@ import { userRole } from "./schema";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 
-// Helper to check if a role has admin-level permissions (bdfl or legacy admin)
 function hasAdminPermissions(role: string): boolean {
   return role === "bdfl" || role === "admin";
 }
 
-// Helper to check if a role has team-level permissions (team, bdfl, or legacy equivalents)
 function hasTeamPermissions(role: string): boolean {
   return role === "bdfl" || role === "team" || role === "admin" || role === "shepherd";
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
 
 // The one public view of users, for picking people: no emails, Slack IDs or GitHub IDs.
 export const list = query({
@@ -29,12 +23,10 @@ export const list = query({
   },
 });
 
-/** What the signed-in user and the user management page see: everything but the API token. */
 function withoutToken(user: Doc<"users">) {
   return { ...user, apiToken: undefined };
 }
 
-/** The user linked to a GitHub account, whom the app's server verified from its signed cookie. */
 export const byGitHubId = query({
   args: { secret: v.string(), githubId: v.string() },
   handler: async (ctx, args) => {
@@ -47,13 +39,11 @@ export const byGitHubId = query({
   },
 });
 
-// List all users - requires BDFL or Team role
 export const listForManagement = query({
   args: { secret: v.string(), requesterId: v.id("users") },
   handler: async (ctx, args) => {
     requireServerSecret(args.secret);
     const requester = await ctx.db.get(args.requesterId);
-    // Only BDFL and Team members (or legacy equivalents) can view user management
     if (!requester || !hasTeamPermissions(requester.role)) {
       throw new ConvexError({
         kind: "forbidden",
@@ -64,7 +54,6 @@ export const listForManagement = query({
   },
 });
 
-// Internal query for use in actions
 export const getById = internalQuery({
   args: { id: v.id("users") },
   handler: async (ctx, args) => {
@@ -72,15 +61,10 @@ export const getById = internalQuery({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
-
 type GitHubProfile = {
   githubId: string;
   name: string;
   avatarUrl?: string;
-  // A verified @boundaryml.com email, from the GitHub callback.
   boundaryEmail?: string;
 };
 
@@ -132,7 +116,6 @@ async function upsertGitHubUser(ctx: MutationCtx, profile: GitHubProfile) {
   return userId;
 }
 
-/** Records a GitHub sign-in, with what GitHub verified: the account and its email. Server only. */
 export const recordGitHubSignIn = mutation({
   args: {
     secret: v.string(),
@@ -155,7 +138,6 @@ export const recordGitHubSignIn = mutation({
   },
 });
 
-// Update user role - requires BDFL or Team role
 export const updateRoleWithPermissions = mutation({
   args: {
     secret: v.string(),
@@ -170,12 +152,10 @@ export const updateRoleWithPermissions = mutation({
       throw new Error("Requester not found");
     }
 
-    // Only BDFL and Team members (or legacy equivalents) can update roles
     if (!hasTeamPermissions(requester.role)) {
       throw new Error("Unauthorized: Only BDFL and Team members can update roles");
     }
 
-    // Only BDFL (or legacy admin) can assign BDFL role
     if (args.role === "bdfl" && !hasAdminPermissions(requester.role)) {
       throw new Error("Unauthorized: Only BDFL can assign the BDFL role");
     }
@@ -185,7 +165,6 @@ export const updateRoleWithPermissions = mutation({
       throw new Error("Target user not found");
     }
 
-    // Cannot change the role of a BDFL (or legacy admin) unless you are also BDFL/admin
     if (hasAdminPermissions(targetUser.role) && !hasAdminPermissions(requester.role)) {
       throw new Error("Unauthorized: Only BDFL can change another BDFL's role");
     }
@@ -194,7 +173,6 @@ export const updateRoleWithPermissions = mutation({
   },
 });
 
-// Internal mutation to link Slack user ID
 export const linkSlackUserId = internalMutation({
   args: {
     userId: v.id("users"),
@@ -229,11 +207,6 @@ async function userByToken(ctx: QueryCtx, token: string) {
   return row ? await ctx.db.get(row.userId) : null;
 }
 
-/**
- * The API token of the user signed in with GitHub account `githubId`, made on first use; with
- * `regenerate`, a new one that replaces it. Only the /api/token route calls this, after checking
- * the viewer is a BoundaryML organization member.
- */
 export const apiTokenFor = mutation({
   args: { secret: v.string(), githubId: v.string(), regenerate: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
@@ -259,13 +232,11 @@ export const apiTokenFor = mutation({
   },
 });
 
-// Get user by API token (for authentication) - internal version
 export const getByApiToken = internalQuery({
   args: { token: v.string() },
   handler: async (ctx, args) => userByToken(ctx, args.token),
 });
 
-// Authenticate via API token - returns user info if valid
 export const authenticateWithToken = query({
   args: { token: v.string() },
   handler: async (ctx, args) => {

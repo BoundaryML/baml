@@ -184,7 +184,6 @@ export function parseBamlSource(
   };
 }
 
-/** Remove the enclosing scope's indentation without flattening nested blocks. */
 function dedentRegion(lines: string[]): string {
   const nonempty = lines.filter((line) => line.trim().length > 0);
   if (nonempty.length === 0) return '';

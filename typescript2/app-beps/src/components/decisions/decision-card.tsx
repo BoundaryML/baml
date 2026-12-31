@@ -217,7 +217,6 @@ export function DecisionCard({ decision, currentVersionNumber, onNavigateToComme
             </p>
           )}
 
-          {/* Source Comments */}
           {decision.sourceComments && decision.sourceComments.length > 0 && (
             <div className="mt-3 pt-3 border-t border-dashed border-green-300 dark:border-green-800">
               <div className="flex items-center gap-1 text-xs text-muted-foreground mb-2">

@@ -35,12 +35,10 @@ async function token(regenerate: boolean) {
   return json(result.value);
 }
 
-/** The current token, made on first use. */
 export async function GET() {
   return token(false);
 }
 
-/** A new token, which replaces the current one. */
 export async function POST() {
   return token(true);
 }

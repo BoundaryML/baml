@@ -1,4 +1,3 @@
-// The signed-in collaborator's user record, for the BEP routes. Server only.
 import { NextResponse } from "next/server";
 import { api } from "../../convex/_generated/api";
 import { bcsCall, type BcsFailure, type BcsResult } from "./bcs-convex";
@@ -9,7 +8,6 @@ const SIGN_IN: BcsFailure = {
   message: "Sign in with GitHub as a BoundaryML member or invited collaborator.",
 };
 
-/** The Convex user of the collaborator making this request. */
 export async function currentBepUser() {
   const account = await currentCollaborator();
   if (!account) return { ok: false as const, failure: SIGN_IN };
