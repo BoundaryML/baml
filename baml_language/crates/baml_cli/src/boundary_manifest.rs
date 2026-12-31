@@ -548,8 +548,9 @@ pub(crate) fn plan_exports_for_targets(
                 (Some(ie), Some(class_q)) => format!("{class_q}.{}", ie.method),
                 _ => qualified.clone(),
             };
+            let named = is_root || requested(fid);
             let left_out = |plan: &mut ExportPlan, why: &'static str| {
-                if is_root {
+                if named {
                     plan.not_exported.push((qualified.clone(), why.to_string()));
                 } else {
                     *plan.others_left_out.entry(why).or_default() += 1;
@@ -580,7 +581,7 @@ pub(crate) fn plan_exports_for_targets(
             // `rust function` the native runtime does not implement would
             // panic when called: left out, naming the builtin.
             if let Some(&builtin) = unimplemented.get(&fid) {
-                plan.leave_out_unimplemented(linked, is_root, &qualified, builtin);
+                plan.leave_out_unimplemented(linked, named, &qualified, builtin);
                 continue;
             }
             // The root package's methods after its free functions, the
@@ -674,11 +675,11 @@ impl ExportPlan {
     fn leave_out_unimplemented(
         &mut self,
         linked: &LinkedMirProgram,
-        is_root: bool,
+        named: bool,
         name: &str,
         builtin: FuncId,
     ) {
-        if !is_root {
+        if !named {
             *self.others_left_out.entry(WHY_UNIMPLEMENTED).or_default() += 1;
             return;
         }

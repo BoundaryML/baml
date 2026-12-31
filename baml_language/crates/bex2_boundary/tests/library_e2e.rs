@@ -925,8 +925,7 @@ fn init_with_non_utf8_argv() {
 fn functions_that_log_are_exported_and_run() {
     let h = Host::load(&pack("lib_log", "library_log.baml"), true);
     assert_eq!(h.sync("logged", &int_arg(41)), (RETURNED, i64b(42)));
-    let (status, _) = h.sync("called_any", &int_arg(41));
-    assert_eq!(status, RETURNED);
+    assert_eq!(h.sync("called_any", &int_arg(41)), (RETURNED, vec![1]));
 }
 
 /// A function asked for by name that cannot be exported fails the build, and
@@ -943,6 +942,47 @@ fn a_requested_function_that_cannot_be_exported_is_an_error() {
         "{text}"
     );
     assert!(!path.exists());
+}
+
+/// The reason is given for a function of a dependency too.
+#[test]
+fn a_requested_dependency_function_that_cannot_be_exported_gives_the_reason() {
+    let dir = tmpdirs::run_dir(
+        &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("library_e2e"),
+        "",
+    )
+    .join("lib_dependency_refused");
+    for (file, text) in [
+        (
+            "app/baml.toml",
+            "[package]\nname = \"app\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        ),
+        (
+            "app/baml_src/main.baml",
+            "function main() -> bool {\n    dep.made()\n}\n",
+        ),
+        ("dep/baml.toml", "[package]\nname = \"dep\"\n"),
+        (
+            "dep/baml_src/main.baml",
+            "function made() -> bool {\n    let _ = reflect.Class.builder(\"Made\");\n    true\n}\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let out = Command::new(env_path("BAML_CLI", workspace_target().join("baml-cli")))
+        .args(["build", "--shared", "-f", "dep.made"])
+        .args(["--export-packages", "all", "-o", "app.so"])
+        .current_dir(dir.join("app"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("cannot export `dep.made`") && text.contains("reflect.Class.builder"),
+        "{text}"
+    );
 }
 
 #[test]

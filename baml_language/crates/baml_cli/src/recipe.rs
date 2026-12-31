@@ -1094,7 +1094,14 @@ fn coerce_cli_value(raw: &str, ty: &TyTemplate) -> Result<serde_json::Value> {
         TyTemplate::String
         | TyTemplate::Enum(_)
         | TyTemplate::Literal(baml_db::Literal::String(_), _) => {
-            Ok(serde_json::Value::String(raw.to_string()))
+            // Other runs read the value of a nullable type as JSON.
+            let quoted = match ty {
+                TyTemplate::Union(_) => serde_json::from_str(raw).ok(),
+                _ => None,
+            };
+            Ok(serde_json::Value::String(
+                quoted.unwrap_or_else(|| raw.to_string()),
+            ))
         }
         TyTemplate::Int => {
             let n: i64 = raw
@@ -1160,6 +1167,10 @@ mod tests {
         assert_eq!(
             parse(&["--user-name", "null", "--json-args", r#"{"count": 1}"#]).unwrap(),
             serde_json::json!({ "user_name": null, "count": 1 })
+        );
+        assert_eq!(
+            parse(&["--user_name", r#""Ada""#]).unwrap(),
+            serde_json::json!({ "user_name": "Ada" })
         );
         for (args, message) in [
             (&["--nme", "x"][..], "unknown argument `--nme`"),

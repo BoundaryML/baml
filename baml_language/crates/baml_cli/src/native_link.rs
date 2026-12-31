@@ -757,20 +757,33 @@ fn install_target_lib_files(
 
     let destination = lib_root.join(target_triple);
     // Another build may have installed them while this one waited for the lock.
-    if files
+    let missing: Vec<&PathBuf> = files
         .iter()
-        .all(|(relative, _)| destination.join(relative).is_file())
-    {
+        .map(|(relative, _)| relative)
+        .filter(|relative| !destination.join(relative).is_file())
+        .collect();
+    if missing.len() == files.len() {
+        if destination.exists() {
+            fs::remove_dir_all(&destination)
+                .with_context(|| format!("failed to replace {}", destination.display()))?;
+        }
+        fs::rename(staging.path(), &destination)
+            .with_context(|| format!("failed to install libraries at {}", destination.display()))?;
+        // The directory is no longer where `TempDir` would delete it.
+        let _ = staging.keep();
         return Ok(destination);
     }
-    if destination.exists() {
-        fs::remove_dir_all(&destination)
-            .with_context(|| format!("failed to replace {}", destination.display()))?;
+    // Only adds files: another build may be linking with the ones that are there,
+    // and the user may have put a sysroot beside them.
+    for relative in missing {
+        let path = destination.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        fs::rename(staging.path().join(relative), &path)
+            .with_context(|| format!("failed to install {}", path.display()))?;
     }
-    fs::rename(staging.path(), &destination)
-        .with_context(|| format!("failed to install libraries at {}", destination.display()))?;
-    // The directory is no longer where `TempDir` would delete it.
-    let _ = staging.keep();
     Ok(destination)
 }
 
@@ -3174,16 +3187,23 @@ mod tests {
         );
         assert!(!dest.join("stale.tmp").exists());
 
-        // An installation that lacks one library of the release is completed.
+        // An installation that lacks one library of the release is completed, and
+        // keeps what else is there.
+        fs::write(dest.join("sysroot/libm.so"), b"mine").unwrap();
         install_target_lib_files(
             tmp.path(),
             target,
             &[
-                (PathBuf::from("libbex2_runtime.a"), b"runtime-v1".to_vec()),
+                (PathBuf::from("libbex2_runtime.a"), b"runtime-v2".to_vec()),
                 (PathBuf::from("libbex2_boundary.a"), b"boundary".to_vec()),
             ],
         )
         .unwrap();
+        assert_eq!(fs::read(dest.join("sysroot/libm.so")).unwrap(), b"mine");
+        assert_eq!(
+            fs::read(dest.join("libbex2_runtime.a")).unwrap(),
+            b"runtime-v1"
+        );
         assert_eq!(
             fs::read(dest.join("libbex2_boundary.a")).unwrap(),
             b"boundary"
