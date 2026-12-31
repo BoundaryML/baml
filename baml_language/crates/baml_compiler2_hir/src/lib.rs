@@ -37,8 +37,6 @@ use crate::{
     semantic_index::FileSemanticIndex,
 };
 
-// ── Db trait ─────────────────────────────────────────────────────────────────
-
 /// Database trait for `compiler2_hir` queries — the base of the compiler2
 /// `Db` trait chain.
 ///
@@ -47,10 +45,6 @@ use crate::{
 /// `file_semantic_index` for HIR queries.
 #[salsa::db]
 pub trait Db: salsa::Database {
-    /// The ordered set of source roots in this database.
-    ///
-    /// See [`baml_base::SourceRootTable`] for the order invariant
-    /// (`Stdlib` < `Dependency` < `Workspace` < `Dynamic`).
     fn source_roots(&self) -> baml_base::SourceRootTable;
 
     /// The stdlib packages' resolved typed interfaces from a previous compile,
@@ -83,16 +77,10 @@ pub trait Db: salsa::Database {
         None
     }
 
-    /// Where the language packages are installed (see
-    /// [`package::lang_roots`]). Defaults to `None`: a database with no
-    /// stdlib knows no language package, and every identity test against
-    /// one is `false`.
     fn lang_roots_input(&self) -> Option<inputs::LangRootsInput> {
         None
     }
 }
-
-// ── compiler2_all_files ───────────────────────────────────────────────────────
 
 /// Returns all files visible to compiler2 queries, in source-root table order.
 ///
@@ -118,8 +106,6 @@ pub fn compiler2_all_files(db: &dyn Db) -> Vec<baml_base::SourceFile> {
         .flat_map(|root| root.files(db).iter().copied())
         .collect()
 }
-
-// ── file_ast ──────────────────────────────────────────────────────────────────
 
 /// The syntax-tree → AST lowering output for one file: top-level items plus
 /// the lowering diagnostics.
@@ -199,9 +185,6 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
     FileAst { items, diagnostics }
 }
 
-/// The files of package `root` that declare top-level tests, ordered by
-/// root-relative path: the order the package's `$tests` lists them in, and so
-/// the order their tests are discovered in.
 #[salsa::tracked(returns(ref))]
 fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
     let mut files: Vec<SourceFile> = root
@@ -226,8 +209,6 @@ pub fn quote_text_hash(db: &dyn Db, file: SourceFile) -> Option<String> {
     baml_compiler2_ast::lower_tree::has_quotes(&tree)
         .then(|| baml_base::expansion::text_hash(tree.text()))
 }
-
-// ── file_semantic_index ───────────────────────────────────────────────────────
 
 /// The scope tree, items and bindings of one file. Re-runs on every edit of
 /// it (`no_eq`).

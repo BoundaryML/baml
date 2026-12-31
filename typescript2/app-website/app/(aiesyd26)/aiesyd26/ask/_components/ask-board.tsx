@@ -20,7 +20,6 @@ const POLL_MS = 5000;
 const VOTED_KEY = 'aiesyd26:voted';
 const ADMIN_KEY = 'aiesyd26:admin';
 
-// Storage can throw (private windows, blocked site data); the board works without it.
 function load(storage: () => Storage, key: string): string | null {
   try {
     return storage().getItem(key);
@@ -45,7 +44,6 @@ async function send(
   return { ...body, status: res.status };
 }
 
-/** The question form, the ranked list, and, with `?admin`, the moderator controls. */
 export default function AskBoard() {
   const wantsAdmin = useSearchParams().has('admin');
   const [questions, setQuestions] = useState<Question[] | undefined>();
@@ -93,7 +91,6 @@ export default function AskBoard() {
   const isAdmin = wantsAdmin && password !== undefined;
   const auth = { Authorization: `Bearer ${password}` };
 
-  /** Applies a write's response, or shows its error and signs out on a 401. */
   function apply(res: Awaited<ReturnType<typeof send>>) {
     if (res.questions) {
       show({ questions: res.questions, rev: res.rev ?? 0 });
@@ -306,7 +303,6 @@ function AdminSignIn({ onSubmit }: { onSubmit: (password: string) => void }) {
   );
 }
 
-/** The moderator's header: the QR code to put on screen, the count, and sign out. */
 function AdminPanel({
   count,
   onSignOut,

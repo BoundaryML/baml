@@ -45,8 +45,6 @@ pub use types::{
     PackageIdx, PackageKind,
 };
 
-/// Link a closed set of compiled [`baml_bcu::BcuModule`] packages into a
-/// global-ID-addressed [`LinkedMirProgram`].
 pub fn link(
     inputs: &[MirPackageInput<'_>],
     root_package: PackageIdx,

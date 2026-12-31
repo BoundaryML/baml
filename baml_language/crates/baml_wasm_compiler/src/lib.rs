@@ -40,7 +40,6 @@ pub fn compile_scion(request: &CompilerRequest) -> ScionCompileResponse {
     })
 }
 
-/// Allocates `len` bytes inside `compiler.wasm`'s linear memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_compiler_alloc(len: usize) -> *mut u8 {
     if len == 0 {

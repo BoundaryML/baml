@@ -1,15 +1,9 @@
-//! Parsing JSON-like LLM output into a structured representation.
-//!
-//! VM-free copy of `bex_sap::jsonish` so `std_sap` stays lightweight and
-//! Wasm-compatible.
-
 mod parser;
 mod value;
 
 pub use parser::{ParseOptions, parse};
 pub use value::{CompletionState, Fixes, Value};
 
-/// Error type for jsonish parsing failures.
 #[derive(Debug)]
 pub enum JsonishError {
     DepthLimitReached,

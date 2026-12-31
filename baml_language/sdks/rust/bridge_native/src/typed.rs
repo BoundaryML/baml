@@ -107,7 +107,6 @@ impl BamlType for BigInt {
     }
 }
 
-/// `null`.
 impl Encode for () {
     fn encode(&self, _w: &mut Writer<'_>) {}
 }
@@ -124,7 +123,6 @@ impl BamlType for () {
     }
 }
 
-/// `unknown`: self-describing in the typed form too.
 impl Encode for Value {
     fn encode(&self, w: &mut Writer<'_>) {
         encode_dynamic(self, w);
@@ -211,7 +209,6 @@ impl<T: Decode> Decode for Option<T> {
             return Ok(None);
         }
         if T::NULLABLE {
-            // The presence byte is `T`'s own.
             r.seek(start);
         }
         T::decode(r).map(Some)
@@ -317,8 +314,6 @@ tuples!(
     T24 24, T25 25, T26 26, T27 27, T28 28, T29 29, T30 30, T31 31,
 );
 
-/// A union type from its members' types (the library flattens nested unions
-/// and optionals itself).
 #[doc(hidden)]
 pub fn union_type(members: Vec<Json>) -> Json {
     let mut out = serde_json::Map::new();
@@ -327,8 +322,6 @@ pub fn union_type(members: Vec<Json>) -> Json {
     Json::Object(out)
 }
 
-/// A class or enum of the program, by qualified name, with its type
-/// arguments when it is generic.
 #[doc(hidden)]
 pub fn named_type(kind: &str, qualified: &str, args: Vec<Json>) -> Json {
     let mut out = serde_json::Map::new();
@@ -340,7 +333,6 @@ pub fn named_type(kind: &str, qualified: &str, args: Vec<Json>) -> Json {
     Json::Object(out)
 }
 
-/// A literal type.
 #[doc(hidden)]
 pub fn literal_type(value: Json) -> Json {
     let mut out = serde_json::Map::new();
@@ -465,28 +457,22 @@ impl UnionLayout {
         })
     }
 
-    /// The union writes a presence byte.
     pub fn nullable(&self) -> bool {
         self.nullable
     }
 
-    /// One member is left: no member number on the wire.
     pub fn single(&self) -> bool {
         self.members == 1
     }
 
-    /// Arm `arm`'s member number.
     pub fn number(&self, arm: usize) -> u32 {
         self.arms.get(arm).map_or(0, |a| a.0)
     }
 
-    /// Arm `arm` was instantiated as an optional: it writes and reads its
-    /// own presence byte, which is the union's.
     pub fn optional(&self, arm: usize) -> bool {
         self.arms.get(arm).is_some_and(|a| a.1)
     }
 
-    /// The arm a value with member number `number` goes to.
     pub fn arm(&self, union: &'static str, number: u32) -> Result<usize, DecodeError> {
         self.by_number
             .get(number as usize)
@@ -498,7 +484,6 @@ impl UnionLayout {
             })
     }
 
-    /// The arm a null goes to (an optional arm's own null).
     pub fn null_arm(&self) -> usize {
         self.null_arm.unwrap_or_default()
     }
@@ -567,8 +552,6 @@ fn canonical_member_order(members: &[Json]) -> Vec<usize> {
     order
 }
 
-/// The wire number of the member at `index` of a generic union whose
-/// members' types are `members` (in the order its codecs list them).
 #[doc(hidden)]
 pub fn union_member_number(members: &[Json], index: u32) -> u32 {
     let order = canonical_member_order(members);
@@ -579,8 +562,6 @@ pub fn union_member_number(members: &[Json], index: u32) -> u32 {
         .unwrap_or(index)
 }
 
-/// The index in `members` of the member a generic union's wire number
-/// `number` names.
 #[doc(hidden)]
 pub fn union_member_index(members: &[Json], number: u32) -> u32 {
     canonical_member_order(members)
@@ -736,8 +717,6 @@ mod union_order_tests {
     const CASES: &str =
         include_str!("../../../../crates/bex2_boundary/tests/fixtures/union_order.json");
 
-    /// The library's own cases, each written in reverse, come back in its
-    /// order.
     #[test]
     fn the_libraries_cases_come_back_in_its_order() {
         let cases: Json = serde_json::from_str(CASES).unwrap();

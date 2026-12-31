@@ -1,7 +1,3 @@
-// Array helpers with lambdas, the ordinary way to process a list: `map`,
-// `filter`, `reduce`, `find`, `for_each` and `sort_by` over 4,000 ints and
-// 4,000 small class instances, 5 rounds per job. Every lambda captures a
-// local of the round.
 class Item {
   id: int
   weight: int

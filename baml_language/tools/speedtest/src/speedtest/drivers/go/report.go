@@ -33,8 +33,6 @@ func text(value any) string {
 // sink keeps every job's result alive so the compiler cannot drop the call.
 var sink any
 
-// measure verifies with one call, runs `warmup - 1` more untimed, then times
-// `jobs` calls with the monotonic clock and prints one JSON report line.
 func measure[T any](job func() T) {
 	jobs, _ := strconv.Atoi(os.Args[1])
 	warmup, _ := strconv.Atoi(os.Args[2])

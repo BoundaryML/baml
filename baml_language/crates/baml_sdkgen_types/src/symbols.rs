@@ -6,10 +6,6 @@ pub enum Symbol {
     Class(Class),
     Enum(Enum),
     TypeAlias(TypeAlias),
-    /// A BAML interface with its associated types and the implementations
-    /// the program's packages declare. No generator has to emit it: it is
-    /// the table a generator reads to type an associated-type projection
-    /// (`T.Item`).
     Interface(Interface),
 }
 
@@ -21,143 +17,78 @@ pub enum Symbol {
 /// deterministic row ordinals as the secondary sort key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
-    /// Path of the defining `.baml` file relative to `baml_src/` (or `""` for
-    /// `.bmeta`-backed pools).
     pub source_file_path: String,
-    /// Byte offset of the symbol's definition start within that file (or a
-    /// deterministic row ordinal for `.bmeta`-backed pools). Used as the
-    /// secondary sort key when ordering symbols inside an emitter leaf.
     pub span_start: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: baml_base::Name,
-    /// `TypeVar`s declared on this function. Empty for non-generic functions.
-    /// Mirrors AST `FunctionDef.generic_params`. Inner `Ty::TypeVar`
-    /// references in `arguments` / `return_type` resolve against this list.
     pub generic_params: Vec<baml_base::Name>,
     pub docstring: Option<String>,
     pub arguments: Vec<FunctionArgument>,
     pub return_type: super::Ty,
 
-    /// The function's inferred throws contract as a resolved `Ty`, or `None`
-    /// when the function throws nothing (`callable_throws` → `Never`). A
-    /// declared `throws` clause, when present, wins over inference; otherwise
-    /// this is the inferred escaping-throws set. A `throws A | B` resolves to
-    /// `Ty::Union([A, B])`. Generators derive the unqualified leaf names from
-    /// this for the `Raises:` docstring block (32d).
     pub throws: Option<super::Ty>,
 
-    // TODO: add other APIs here that impact code-gen
     pub watchers: Vec<(baml_base::Name, super::Ty)>,
 
-    /// Source-origin info: the defining `.baml` file and byte span start.
-    /// Used by the emitter to order symbols deterministically within a leaf.
     pub origin: Origin,
 }
 
-/// A direct `requires` target on an interface (`interface Child<T> requires Parent<T>`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InterfaceRequirement {
     pub name: super::Name,
     pub args: Vec<super::Ty>,
 }
 
-/// A BAML interface: the table behind an associated-type projection
-/// (`T.Item` with `T extends Source`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Interface {
     pub name: super::Name,
-    /// The interface's own generic parameters (`Converter<T>`), in
-    /// declaration order. `Self` is not among them.
     pub generic_params: Vec<baml_base::Name>,
-    /// Its associated types, in declaration order.
     pub associated_types: Vec<AssociatedType>,
-    /// The name its methods' signatures give the implementing type
-    /// (`Self`).
     pub self_param: baml_base::Name,
-    /// Direct interfaces that this interface `requires`, with their generic arguments.
     pub requires: Vec<InterfaceRequirement>,
-    /// Its methods, required and default, in declaration order; their
-    /// signatures over `self_param` and `generic_params`.
     pub methods: Vec<InterfaceMethod>,
-    /// Every implementation of it in the program, in package order, then
-    /// in each package's order.
     pub implementations: Vec<Implementation>,
     pub origin: Origin,
 }
 
-/// An interface's associated type (`type Item;`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssociatedType {
     pub name: baml_base::Name,
-    /// The interface its value must implement, when it is bounded.
     pub bound: Option<super::InterfaceBound>,
     pub default: Option<super::Ty>,
 }
 
-/// One implementation of an interface: the implementor's pattern and what
-/// it binds each associated type to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Implementation {
-    /// The implementing type. For a generic implementation
-    /// (`impl<T> Source for Box<T>`) it holds `Ty::TypeVar`s of
-    /// `generic_params`.
     pub for_ty: super::Ty,
-    /// The implementation's own generic parameters, in declaration order.
     pub generic_params: Vec<baml_base::Name>,
-    /// The interface's generic arguments it implements (`Converter<int>`).
     pub interface_args: Vec<super::Ty>,
-    /// Each associated type's binding (`type Item = string`), by name. Over
-    /// `generic_params` for a generic implementation.
     pub associated_types: Vec<(baml_base::Name, super::Ty)>,
-    /// The implementation's methods: those it writes, then the interface's
-    /// defaults it does not write, instantiated for it. How a host reaches
-    /// each one is [`ImplementationMethod::access`].
     pub methods: Vec<ImplementationMethod>,
 }
 
-/// One method of an interface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InterfaceMethod {
-    /// The signature; for an instance method `self` is not among the
-    /// arguments, as for a class's instance methods.
     pub function: Function,
     pub is_instance: bool,
-    /// The interface gives a body (a default method).
     pub default: bool,
 }
 
-/// One method of an implementation, as a host may call it on the class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImplementationMethod {
-    /// The signature, over the implementation's own type parameters; for an
-    /// instance method `self` is not among the arguments.
     pub function: Function,
     pub is_instance: bool,
-    /// The body is the interface's default (the implementation does not
-    /// write the method).
     pub default: bool,
-    /// Whether `obj.method()` reaches it in BAML, so the host offers it as a
-    /// plain method of the class; otherwise only through the interface's
-    /// view (BAML's `obj.upcast<Interface>().method()`).
     pub access: MethodAccess,
 }
 
-/// How a host reaches an implementation's method, by BAML's own rule for
-/// `obj.method()` on a class ([`resolve_method_access`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MethodAccess {
-    /// A plain method of the class: one interface gives the name and the
-    /// class has no own method of it.
     Plain,
-    /// Only through the interface's view: the class's own method takes the
-    /// plain name.
     ViewOwnMethod,
-    /// Only through the interface's view: two or more of the class's
-    /// implementations give the name (BAML rejects `obj.method()`, E0121),
-    /// whether or not the class has its own method of that name.
     ViewAmbiguous,
 }
 
@@ -186,28 +117,12 @@ pub enum DefaultLiteral {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub name: super::Name,
-    /// `TypeVar`s declared on this class. Empty for non-generic classes.
-    /// Mirrors AST `ClassDef.generic_params`. Inner `Ty::TypeVar`
-    /// references in `properties` / methods resolve against this list.
     pub generic_params: Vec<baml_base::Name>,
     pub docstring: Option<String>,
     pub properties: Vec<ClassProperty>,
-    /// How an instance crosses the host boundary: a host builds and reads a
-    /// `Fields` class as plain data; any other is the engine's own, held by
-    /// reference (a capability) or carried as its own wire value (media, a
-    /// prompt), and never built by a host.
     pub crossing: baml_type::ClassCrossing,
-    /// `@baml.json.OmitNulls`: optional fields holding `null` are not written. A
-    /// `json` field keeps its `null`.
     pub json_omit_nulls: bool,
-    /// Static methods on this class. Source-declaration order is
-    /// preserved by the pool builder; the emitter sorts at fan-out
-    /// time. Static vs. instance is encoded structurally — kind is
-    /// implied by which vec the method lives in.
     pub static_methods: Vec<Function>,
-    /// Instance methods on this class. The receiver (`self`) is **not**
-    /// in `Function::arguments` — it's a Python convention prepended at
-    /// render time.
     pub instance_methods: Vec<Function>,
     pub origin: Origin,
 }
@@ -217,12 +132,8 @@ pub struct ClassProperty {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
     pub ty: super::Ty,
-    /// `@json.rename`: the field's JSON key.
     pub json_rename: Option<String>,
-    /// `@json.flatten`: the field holds every key no other field took.
     pub json_flatten: bool,
-    /// `@json.fallback`: the field holds the whole object, and its class is
-    /// the union member no other member's literals match.
     pub json_fallback: bool,
 }
 
@@ -239,7 +150,6 @@ pub struct EnumVariant {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
     pub value: String,
-    /// `@json.rename`: the variant's JSON string.
     pub json_rename: Option<String>,
 }
 
@@ -247,7 +157,6 @@ pub struct EnumVariant {
 pub struct TypeAlias {
     pub name: super::Name,
     pub resolves_to: super::Ty,
-    /// Whether this type alias is recursive (i.e., references itself).
     pub recursive: bool,
     pub origin: Origin,
 }
@@ -323,7 +232,6 @@ pub fn resolve_method_access(pool: &mut SymbolPool) {
         })
         .collect();
 
-    // Per interface: `(self_param, generic_params, direct requires)`.
     let iface_defs: HashMap<
         super::Name,
         (
@@ -346,8 +254,6 @@ pub fn resolve_method_access(pool: &mut SymbolPool) {
         })
         .collect();
 
-    // Compute the transitive set of required `(interface, args)` keys for one
-    // concrete implementation `(iface_name, for_ty, iface_args)`.
     let transitive_required = |iface_name: &super::Name,
                                for_ty: &super::Ty,
                                iface_args: &[super::Ty]|
@@ -379,8 +285,6 @@ pub fn resolve_method_access(pool: &mut SymbolPool) {
         out
     };
 
-    // Per class: per method name, map from `giver_key` to the set of
-    // transitively required instantiation keys of that giver.
     let mut givers: HashMap<super::Name, HashMap<String, HashMap<String, HashSet<String>>>> =
         HashMap::new();
     for symbol in pool.values() {
@@ -470,11 +374,6 @@ pub fn resolve_method_access(pool: &mut SymbolPool) {
     }
 }
 
-/// The pool as a generator that types no associated-type projection reads
-/// it: without the interface tables, and with each projection `unknown`
-/// ([`super::Ty::projections_unknown`]), as the pool was before it carried
-/// them. Such a generator calls it once at its entry, so neither adds a
-/// module, a name, a file or a type.
 #[must_use]
 pub fn without_projections(pool: &SymbolPool) -> SymbolPool {
     pool.iter()
@@ -518,8 +417,6 @@ impl Symbol {
 }
 
 impl Function {
-    /// This signature with each projection `unknown`, as
-    /// [`without_projections`] gives it.
     #[must_use]
     pub fn projections_unknown(&self) -> Function {
         Function {
@@ -641,8 +538,6 @@ mod tests {
 
         resolve_method_access(&mut pool);
 
-        // `Parent<int>` is shadowed by `Child`, leaving `Child` and `Parent<string>`
-        // competing — so all three implementations must be `ViewAmbiguous` (not `Plain`).
         let Symbol::Interface(child) = &pool[&child_name] else {
             panic!("missing Child");
         };

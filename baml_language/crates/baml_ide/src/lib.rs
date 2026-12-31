@@ -48,8 +48,6 @@ pub mod tokens;
 pub mod usages;
 
 pub use annotations::{AnnotationKind, InlineAnnotation, file_annotations};
-// Re-exported so protocol/CLI consumers convert kinds without depending on
-// the compiler crates directly.
 pub use baml_compiler2_hir::contributions::DefinitionKind;
 pub use baml_compiler2_metrics as metrics;
 pub use completion::{
@@ -72,7 +70,6 @@ pub use rename::{RenameError, prepare_rename, rename};
 pub use resolve::{Location, SymbolTarget, symbol_at, target_definition};
 pub use search::{SearchHit, SymbolInfo, search_ranked, search_symbols};
 pub use symbols::Internals;
-// Editor primitive: cursor-position token lookup.
 pub use syntax::find_token_at_offset;
 pub use tokens::{
     ModifierSet, SemanticToken, SemanticTokenType, TOKEN_MODIFIERS, TOKEN_TYPES,

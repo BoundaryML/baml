@@ -45,7 +45,6 @@ import (
 	"unsafe"
 )
 
-// CallPath names the implementation that calls C, for tests and benchmarks.
 const CallPath = "cgo"
 
 // cgoAPI calls the dlopen'ed functions through the C shims above. The
@@ -53,8 +52,8 @@ const CallPath = "cgo"
 // chosen the same way and the program does not link against it.
 type cgoAPI struct {
 	sym       [symCount]unsafe.Pointer
-	inst      unsafe.Pointer // baml_lib_instantiate, nil in a library without it
-	sysopComp unsafe.Pointer // baml_lib_sysop_complete, nil in a library without it
+	inst      unsafe.Pointer
+	sysopComp unsafe.Pointer
 }
 
 func openAPI(path string) (capi, error) {

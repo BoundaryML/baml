@@ -35,14 +35,12 @@ pub struct Handle(Arc<HandleInner>);
 
 struct HandleInner {
     id: u64,
-    /// The load of the library the id belongs to ([`Linked::load_id`]).
     load: usize,
     release: Option<ReleaseFn>,
 }
 
 impl Drop for HandleInner {
     fn drop(&mut self) {
-        // Counted here, where the last clone goes, exactly once.
         live_handles(-1);
         if let Some(release) = self.release {
             // SAFETY: plain call; an unknown or released handle, or a
@@ -60,7 +58,6 @@ impl Handle {
         Self(Arc::new(HandleInner { id, load, release }))
     }
 
-    /// The library's number for it.
     pub fn id(&self) -> u64 {
         self.0.id
     }
@@ -72,7 +69,6 @@ fn live_handles(delta: i64) {
     LIVE_HANDLES.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How many handles this process holds (every clone of one counts once).
 #[doc(hidden)]
 pub(crate) fn live_handle_count() -> i64 {
     LIVE_HANDLES.load(std::sync::atomic::Ordering::Relaxed)
@@ -103,12 +99,9 @@ impl std::fmt::Debug for Handle {
 #[derive(Debug, Clone, Default)]
 pub struct CallOptions {
     timeout_ms: Option<u32>,
-    /// `baml.spawn.CancelToken` handles: the call is cancelled when any of
-    /// them fires (sent in the call's options block).
     cancel: Vec<Handle>,
 }
 
-/// A value that is a `baml.spawn.CancelToken` (the generated type).
 #[doc(hidden)]
 pub trait CancelHandle {
     fn cancel_handle(&self) -> &Handle;
@@ -125,7 +118,6 @@ impl CallOptions {
         self
     }
 
-    /// Cancels the call when `token` fires (one more token each time).
     #[must_use]
     pub fn cancel(mut self, token: &impl CancelHandle) -> Self {
         self.cancel.push(token.cancel_handle().clone());
@@ -195,10 +187,7 @@ pub struct BamlFunction<Args, Ret, Throws> {
 
 #[derive(Clone)]
 enum Target {
-    /// A function value the library issued.
     Value { handle: Handle, linked: Arc<Linked> },
-    /// The host's own closure: registered as a host function each time it
-    /// is sent (kind 1 and its id).
     Host(Arc<HostCall>),
 }
 
@@ -278,16 +267,11 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
         })
     }
 
-    /// A function value in a result: its handle (typed form, library →
-    /// host).
     #[doc(hidden)]
     pub fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::from_handle(r)
     }
 
-    /// Sends it, wherever its function type is declared: a function value
-    /// from BAML as kind 0 and its handle; a host closure registered as a
-    /// host function, kind 1 and its id.
     #[doc(hidden)]
     pub fn encode(&self, w: &mut Writer<'_>) {
         match &self.target {
@@ -310,7 +294,6 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
         }
     }
 
-    /// Its handle; `None` for a host closure.
     pub fn handle(&self) -> Option<&Handle> {
         match &self.target {
             Target::Value { handle, .. } => Some(handle),
@@ -328,7 +311,6 @@ impl<Args, Ret, Throws> EncodeDynamic for BamlFunction<Args, Ret, Throws> {
             Target::Value { handle, .. } => {
                 w.u8(super::tag::HANDLE);
                 w.handle(handle);
-                // Function handle kind byte (`0` = function, per `bex2_boundary/README.md`).
                 w.u8(0);
             }
             Target::Host(_) => w.refuse(
@@ -346,7 +328,6 @@ impl<Args, Ret, Throws> FromDynamic for BamlFunction<Args, Ret, Throws> {
             return Ok(None);
         }
         let func = Self::from_handle(r)?;
-        // Function handle kind byte (`0` = function).
         if r.u8()? != 0 {
             return Ok(None);
         }
@@ -375,7 +356,6 @@ where
         self.call_with_options(args, CallOptions::default()).await
     }
 
-    /// [`call`](Self::call) with per-call options.
     pub async fn call_with_options(
         &self,
         args: Args,
@@ -398,12 +378,10 @@ where
         .await
     }
 
-    /// Calls it, blocking until it returns.
     pub fn call_sync(&self, args: Args) -> Result<Ret, Error<Throws>> {
         self.call_sync_with_options(args, CallOptions::default())
     }
 
-    /// [`call_sync`](Self::call_sync) with per-call options.
     #[allow(clippy::needless_pass_by_value)]
     pub fn call_sync_with_options(
         &self,

@@ -17,7 +17,6 @@ use crate::bindings::{
 pub struct Natives;
 
 pub mod sys {
-    /// Has no values; a process cannot be started on wasm.
     #[derive(Debug)]
     pub(crate) enum Never {}
 

@@ -1,7 +1,5 @@
 use crate::Value;
 
-/// Visitor passed to Stop-The-World GC root tracing hooks (scheduler suspended
-/// tasks, runtime globals, and traced [`crate::RustInstanceObject`] payloads).
 pub trait RootVisitor {
     /// Visits an untagged heap-pointer word (`*mut usize`).
     ///

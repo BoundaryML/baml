@@ -16,7 +16,6 @@ use super::{
 };
 use crate::ident::rust_ident;
 
-/// `types` and `user` are the generated crate and the package's own one.
 pub(super) fn connectors(
     syntax: &Syntax<'_>,
     traits: &Traits,
@@ -189,8 +188,6 @@ impl Args<'_> {
         quote!(#(#values),*)
     }
 
-    /// Lines that take every argument before the function runs, and the
-    /// arguments for the call.
     fn held(&self) -> (TokenStream, TokenStream) {
         let (this, rest) = self.places();
         let name = |index: &usize| format_ident!("arg{index}");
@@ -209,7 +206,6 @@ impl Args<'_> {
     }
 }
 
-/// A function on numbers and bools, which BAML calls like any C function.
 fn bare_scalar(
     symbol: &proc_macro2::Ident,
     doc: &str,

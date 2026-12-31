@@ -64,7 +64,6 @@ interface TmGrammar {
   repository: Record<string, TmRule>;
 }
 
-// One `- match: ...` entry in a sublime-syntax context.
 interface MatchEntry {
   kind: 'match';
   regex: string;
@@ -144,8 +143,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     }
   }
 
-  // Contexts are emitted in insertion order: main, then each repository entry
-  // (in JSON order) followed immediately by any --body contexts it spawns.
   const contexts = new Map<string, ContextEntry[]>();
 
   const resolveInclude = (include: string, where: string): string => {
@@ -239,7 +236,7 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     for (const num of numbers) {
       const scope = resolveCapture(captures[String(num)], `${where}[${num}]`);
       if (scope === undefined) {
-        continue; // capture-patterns with no representative scope: leave unscoped
+        continue;
       }
       if (num === 0) {
         wholeMatch = scope;
@@ -250,8 +247,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     return { groups: groups.size > 0 ? groups : undefined, wholeMatch };
   };
 
-  // Body contexts are named `<repoKey>--body` (with a numeric suffix if one
-  // repository entry ever spawns several) so push targets stay greppable.
   const bodyCounters = new Map<string, number>();
   const nextBodyName = (ownerKey: string): string => {
     const count = (bodyCounters.get(ownerKey) ?? 0) + 1;
@@ -389,8 +384,6 @@ function singleQuote(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// Scope names are plain dotted-lowercase words (possibly space-separated
-// stacks); emit them unquoted when safe so the file stays readable.
 function scopeScalar(scope: string, where: string): string {
   if (!/^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*$/.test(scope)) {
     fail(
@@ -459,8 +452,6 @@ function renderYaml(
   lines.push('');
   return lines.join('\n');
 }
-
-// -- CLI ----------------------------------------------------------------------
 
 const isMain =
   process.argv[1] !== undefined &&

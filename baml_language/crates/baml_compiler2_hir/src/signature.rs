@@ -10,7 +10,6 @@ pub struct FunctionParameterDefaults {
     /// One default-expression reference per parameter, parallel to
     /// [`FunctionData::params`](crate::item_data::FunctionData::params).
     pub params: Vec<Option<DefaultExprId>>,
-    /// The definition-local default expression arena and source map.
     pub defaults: FunctionDefaults,
 }
 

@@ -7,7 +7,6 @@
 *.wasm
 log.html
 
-# tree-sitter CLI scratch output
 /target/
 Cargo.lock
 node_modules/

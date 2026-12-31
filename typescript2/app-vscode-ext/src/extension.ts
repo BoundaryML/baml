@@ -28,7 +28,6 @@ import {
 // arbitrary project.
 
 let client: LanguageClient | undefined;
-/** The restart in flight, so a second request queues instead of racing. */
 let restarting: Promise<void> | undefined;
 let stdlibDocuments: StdlibDocuments;
 let stdlibConnection: vscode.Disposable | undefined;
@@ -42,7 +41,6 @@ let statusBarItem: vscode.StatusBarItem | undefined;
 // `[toolchain]` pin in a `baml.toml` or the `baml.workspace.toml` at or above
 // its working directory, else the machine default) and execs it.
 
-/** The folder in a package that holds its BAML files. */
 const BAML_SRC_DIR = 'baml_src';
 
 type WrapperSource = 'BAML_CLI_PATH' | 'baml.cliPath' | 'PATH';
@@ -52,8 +50,6 @@ interface Wrapper {
   source: WrapperSource;
 }
 
-/** Where the wrapper comes from, in precedence order. Resolved at every
- * server start, so a changed setting takes effect on restart. */
 function resolveWrapper(): Wrapper {
   const fromEnv = process.env.BAML_CLI_PATH;
   if (fromEnv) {
@@ -178,8 +174,6 @@ function createClient(): LanguageClient {
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher('**/*.baml'),
-        // Manifests, source folders and ignore files decide what is read. Their
-        // changes reach the server as didChangeWatchedFiles; it rediscovers.
         vscode.workspace.createFileSystemWatcher(
           `**/{baml.toml,baml.workspace.toml,.gitignore,.ignore,${BAML_SRC_DIR}}`,
         ),
@@ -315,8 +309,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
   client = createClient();
 
-  // ── Commands ────────────────────────────────────────────────────────
-
   context.subscriptions.push(
     vscode.commands.registerCommand('baml.openLogs', () => {
       client?.outputChannel.show();
@@ -332,8 +324,6 @@ export async function activate(context: vscode.ExtensionContext) {
     }),
   );
 
-  // A changed wrapper setting restarts the server on the new path; an
-  // environment override (`BAML_CLI_PATH`) makes the setting moot.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (!event.affectsConfiguration('baml.cliPath')) {
@@ -365,8 +355,6 @@ export async function activate(context: vscode.ExtensionContext) {
     }),
   );
 
-  // Activation fires on `onLanguage:baml`, so a BAML document exists (or
-  // is about to): start immediately.
   await startClient();
 }
 

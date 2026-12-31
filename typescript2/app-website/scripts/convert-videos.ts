@@ -24,7 +24,6 @@ import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { $ } from 'zx';
 
-// Types
 interface Args {
   verbose: boolean;
   dir?: string;
@@ -57,7 +56,6 @@ type ConversionTaskResult =
       error: string;
     };
 
-// CLI Configuration
 const argv = yargs(hideBin(process.argv))
   .option('verbose', {
     alias: 'v',
@@ -73,7 +71,6 @@ const argv = yargs(hideBin(process.argv))
   .help()
   .parse() as Args;
 
-// Logging utility
 const log = {
   error: (message: string) => {
     clackLog.error(message);
@@ -99,10 +96,8 @@ const log = {
   },
 };
 
-// Make zx silent by default, but enable if verbose
 $.verbose = argv.verbose;
 
-// Helper Functions
 function handleCancel() {
   outro(pc.red('Operation cancelled'));
   process.exit(0);
@@ -113,13 +108,11 @@ async function findLatestMediaDirectory(): Promise<string | undefined> {
   if (!existsSync(blogDir)) return undefined;
 
   const dirs = (await glob('*', { cwd: blogDir })).filter((p) => {
-    // Only include directories that start with a date format YYYY-MM-DD
     return /^\d{4}-\d{2}-\d{2}/.test(p) && existsSync(path.join(blogDir, p));
   });
 
   if (!dirs.length) return undefined;
 
-  // Sort directories by date prefix (YYYY-MM-DD-*) in descending order
   const sortedDirs = dirs.sort().reverse();
   const latestDir = sortedDirs[0];
   return latestDir ? path.join(blogDir, latestDir) : undefined;
@@ -134,7 +127,6 @@ async function findVideoFiles(directory?: string): Promise<string[]> {
 
     const options = [];
 
-    // Add latest blog post first if it exists
     if (latestMediaDir) {
       options.push({
         label: `Latest blog post (${latestMediaDir})`,
@@ -142,13 +134,11 @@ async function findVideoFiles(directory?: string): Promise<string[]> {
       });
     }
 
-    // Add current directory second
     options.push({
       label: `Current directory (${currentDir})`,
       value: currentDir,
     });
 
-    // Add custom directory last
     options.push({ label: 'Custom directory', value: 'custom' });
 
     const dirChoice = await select({
@@ -324,11 +314,6 @@ async function convertVideo(
   };
 }
 
-/**
- * Take the tagged string and remove indentation and word-wrapping.
- *
- * @package util
- */
 function unwrap(
   strings: TemplateStringsArray,
   ...expressions: unknown[]
@@ -399,7 +384,6 @@ async function handleExistingFiles(
 
   if (isCancel(filesToOverride)) handleCancel();
 
-  // Create a set of files to keep (non-existing + selected to override)
   const filesToOverrideSet = new Set(filesToOverride as string[]);
   return filesToConvert
     .sort((a, b) => path.basename(a).localeCompare(path.basename(b)))
@@ -425,7 +409,6 @@ async function processBatch(
     const batch = sortedFiles.slice(i, i + batchSize);
     const s = spinner();
 
-    // Get batch file names
     const batchFileNames = batch.map((file) => path.basename(file));
     const totalFiles = sortedFiles.length;
 
@@ -454,10 +437,8 @@ async function processBatch(
         }),
       );
 
-      // Stop spinner and show results
       s.stop(`Completed batch ${pc.dim(`[${batchFileNames.join(', ')}]`)}`);
 
-      // Display results in sorted order
       results
         .sort((a, b) => {
           const aName = a.success
@@ -520,35 +501,29 @@ Press Ctrl+C to cancel.`,
 
   log.info('Starting video conversion...');
 
-  // Get ffmpeg options
   const ffmpegOptions = await getFfmpegOptions();
 
-  // Find video files
   const videoFiles = await findVideoFiles(argv.dir);
   if (videoFiles.length === 0) {
     outro(pc.yellow('No MP4 files found'));
     process.exit(0);
   }
 
-  // Let user select which files to convert
   let filesToConvert = await selectFilesToConvert(videoFiles);
   if (filesToConvert.length === 0) {
     outro(pc.yellow('No files selected'));
     process.exit(0);
   }
 
-  // Handle existing files
   filesToConvert = await handleExistingFiles(filesToConvert);
   if (filesToConvert.length === 0) {
     outro(pc.yellow('No files to convert after skipping existing files'));
     process.exit(0);
   }
 
-  // Get optimal batch size based on CPU cores
   const cpuCount = os.cpus().length;
   const defaultBatchSize = Math.min(cpuCount, filesToConvert.length);
 
-  // Ask for batch size
   const batchSizeInput = await text({
     initialValue: String(defaultBatchSize),
     message: `How many files to process in parallel? ${pc.dim(`(${cpuCount} CPUs available, using more may slow down your system)`)}`,
@@ -569,7 +544,6 @@ Press Ctrl+C to cancel.`,
   if (isCancel(batchSizeInput)) handleCancel();
   const batchSize = Number.parseInt(String(batchSizeInput));
 
-  // Process files in batches
   await processBatch(filesToConvert, ffmpegOptions, batchSize);
 
   outro(pc.green('✨ Conversion complete!'));

@@ -65,14 +65,12 @@ pub struct ProjectMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionMetrics {
-    /// `Owner.method` for methods, the bare name for top-level functions.
     pub name: Name,
     pub file: SourceFile,
     /// Where it is in [`SourceFile::written_text`]. For a function that a macro
     /// added, that is the `#[...]`.
     pub span: TextRange,
     pub lines: u32,
-    /// Declared parameters.
     pub params: u32,
     pub cyclomatic: u32,
     pub cognitive: u32,
@@ -86,11 +84,8 @@ pub struct FunctionMetrics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMetrics {
     pub file: SourceFile,
-    /// Code lines outside test blocks.
     pub lines: u32,
-    /// `test` blocks.
     pub tests: u32,
-    /// Code lines inside `test` and `testset` blocks.
     pub test_lines: u32,
 }
 
@@ -103,8 +98,6 @@ pub fn project_metrics(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) ->
     measure(db, files).0
 }
 
-/// [`project_metrics`], plus each measured function's callees, index-aligned
-/// with `ProjectMetrics::functions`.
 pub(crate) fn measure<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     files: &[SourceFile],
@@ -180,8 +173,6 @@ pub(crate) fn measure<'db>(
 
 type Analysis<'db> = (structure::Structure, BigUint, calls::Callees<'db>);
 
-/// The body-derived metrics of one function, or `None` when it has no body to
-/// measure.
 fn analyze<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,

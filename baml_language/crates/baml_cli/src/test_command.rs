@@ -197,9 +197,7 @@ pub struct TestArgs {
 /// When `--fail-fast` stops starting tests.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum FailFast {
-    // Start nothing new after the first failure.
     Immediate,
-    // Run every test.
     Off,
 }
 
@@ -235,8 +233,6 @@ impl TestOptLevel {
 
 #[derive(Clone, Debug)]
 struct TestInvocation {
-    /// The package the tests are in, to name it in messages; `None` outside a
-    /// workspace.
     package: Option<String>,
     recipe: Option<crate::recipe::Recipe>,
     native_flags: crate::pack_command::NativeBuildFlags,
@@ -335,23 +331,18 @@ fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result
     Ok(())
 }
 
-/// The selected tests and, unless `--list`, how they went.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestReport {
     pub tests: Vec<TestResult>,
-    /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<TestSummary>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TestResult {
-    /// The package the test is in; absent outside a workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
-    /// The canonical ID, valid as an `--include` or `--exclude` selector.
     pub id: String,
-    /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TestStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -362,34 +353,27 @@ pub(crate) struct TestResult {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TestStatus {
     Pass,
-    /// Failed, but its testset runner still passed the suite.
     Tolerated,
     Fail,
-    /// Never started: `--fail-fast` stopped the run, or a `FailFast` runner
-    /// abandoned its testset.
     Skipped,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestSummary {
-    /// The aggregate verdict of the testset runners.
     pub outcome: String,
     pub passed: usize,
     pub failed: usize,
     pub tolerated: usize,
-    /// Selected tests that never started; not counted in `total`.
     pub skipped: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skipped_unknown: bool,
     pub total: usize,
     pub messages: Vec<String>,
-    /// Whether the run counts as failed, also when no test did.
     #[serde(skip)]
     command_failed: bool,
 }
 
 impl TestSummary {
-    /// For a package whose tests could not be started.
     fn could_not_run(package: &str) -> Self {
         Self {
             outcome: "fail".to_owned(),
@@ -403,7 +387,6 @@ impl TestSummary {
         self.total == 0 && self.skipped == 0 && !self.skipped_unknown
     }
 
-    /// Count `other`, the summary of another package, in this one.
     fn merge(&mut self, other: Self) {
         self.passed += other.passed;
         self.failed += other.failed;
@@ -420,7 +403,6 @@ impl TestSummary {
 }
 
 impl TestReport {
-    /// Add the results of another package.
     fn merge(&mut self, other: Self) {
         self.tests.extend(other.tests);
         match (&mut self.summary, other.summary) {
@@ -471,7 +453,6 @@ impl Report for TestReport {
         Ok(())
     }
 
-    /// One object per test, then a terminal `{"summary": ...}` frame.
     fn jsonl(&self) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = self
             .tests
@@ -504,7 +485,6 @@ impl TestArgs {
         let packages = scope.many(&self.packages)?;
         let several = packages.len() > 1;
 
-        // Every package's profile is read before any test runs.
         let profile_exists = self.profile.as_ref().is_none_or(|name| {
             packages
                 .iter()
@@ -520,7 +500,6 @@ impl TestArgs {
         let mut runs = Vec::new();
         for package in packages {
             let mut args = self.clone();
-            // A package without the profile uses its own default.
             if several
                 && let Some(name) = &args.profile
                 && !package.manifest.test.profiles.contains_key(name)
@@ -535,9 +514,6 @@ impl TestArgs {
             crate::output::init(invocation.output)?;
         }
 
-        // Fast path for multi-package native host test runs: share a single
-        // Salsa database and compile all packages into ONE unified native test
-        // binary.
         let unified_native = several
             && runs.iter().all(|(_, inv)| inv.recipe.is_none())
             && runs.windows(2).all(|w| {
@@ -555,12 +531,10 @@ impl TestArgs {
             );
         }
 
-        // 1. Run each package's tests.
         let mut status = ExitCode::Success;
         let mut listed = false;
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
-        // The packages loaded so far, and whether any has compile errors.
         let mut loaded = Vec::new();
         let mut refused = false;
         let mut runs = runs.into_iter();
@@ -581,8 +555,6 @@ impl TestArgs {
                 let ran =
                     self.execute_package(session, invocation, &reporter, &mut part, &mut errors);
                 match errors {
-                    // Packages share dependencies, so the errors of all are
-                    // printed at the end, each once.
                     Some(_) if several => refused = true,
                     Some(errors) => eprintln!("{errors}"),
                     None => {}
@@ -592,7 +564,6 @@ impl TestArgs {
             let ran = match ran {
                 Ok(Some(ran)) => ran,
                 Ok(None) => continue,
-                // The other packages still have results to give.
                 Err(error) if several => {
                     crate::reporter::print_anyhow_error(&error);
                     ExitCode::Failure
@@ -615,7 +586,6 @@ impl TestArgs {
             }
             report.merge(part);
             if immediate && ran != ExitCode::Success {
-                // How many tests the packages after this one have is unknown.
                 if let Some(summary) = &mut report.summary
                     && runs.next().is_some()
                 {
@@ -636,7 +606,6 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        // 2. The compile errors, and one closing line for all of them.
         if refused {
             let (db, _) = build_db_from_packages(&loaded)?;
             let mut errors = baml_db::collect_diagnostics(&db);
@@ -667,8 +636,6 @@ impl TestArgs {
         Ok(status)
     }
 
-    /// Run or list one package's tests. A failure that leaves no summary has
-    /// been printed, or is in `errors` if the package doesn't compile.
     fn execute_package(
         &self,
         session: ProjectSession,
@@ -679,12 +646,7 @@ impl TestArgs {
     ) -> Result<ExitCode> {
         let db = &session.db;
         let package = session.package;
-        // ── 2. Diagnostics ─────────────────────────────────────────────
-        // Keep `baml test` quiet during the compile phase. `baml check`
-        // and `baml generate` own the compile/count progress lines.
         let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-        // A refused world renders its errors as run/pack do; `test`
-        // reports the failure through its exit code.
         let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
             Ok(world) => world,
             Err(refused) => {
@@ -791,9 +753,6 @@ impl TestArgs {
             opt: self
                 .opt
                 .or_else(|| profile_args.as_ref().and_then(|p| p.test.opt)),
-            // Boolean flags compose naturally. Future value-taking scalar test
-            // options should use clap value-source tracking so an explicit CLI
-            // value overrides the profile value.
             list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
             fail_fast,
             profile_include: profile_args
@@ -851,8 +810,6 @@ impl TestArgs {
         if tokens.is_empty() {
             return Ok(None);
         }
-        // Parse with the real top-level command grammar so options shown by
-        // `baml test --help` are validated the same way in a profile.
         let command = crate::commands::RuntimeCli::command();
         let matches = command
             .try_get_matches_from(
@@ -893,7 +850,6 @@ impl TestArgs {
             if invocation.recipe.is_some() {
                 crate::project_session::CLI_OPT_LEVEL
             } else {
-                // Default native tests to O0 for the fastest edit -> test loop.
                 baml_bcu::mir::OptLevel::Zero
             },
             TestOptLevel::to_mir_opt_level,
@@ -923,7 +879,6 @@ impl TestArgs {
             .db
             .add_test_driver(session.package, &driver_path, &driver_source)?;
 
-        // 3. Re-check with synthetic driver and lower to linked MIR.
         reporter.spin("Checking", "BAML sources");
         let linked = {
             let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
@@ -947,7 +902,6 @@ impl TestArgs {
         let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
             .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
 
-        // 4. Build native test runner executable into a tempdir (Dev profile).
         let program = Program::with_entry(
             &session.db,
             session.package,
@@ -955,7 +909,6 @@ impl TestArgs {
             driver_target.entry(),
             opt_level,
         );
-        // 4-5. Build and run child test runner (native binary or recipe runtime).
         let (mut child, _temp_guard, exe_display) = match invocation.recipe {
             Some(crate::recipe::Recipe::NodeWasm) => {
                 let runner = crate::wasm_build::compile_temp_wasm_runner(
@@ -1090,13 +1043,6 @@ impl TestArgs {
         Ok(finalize_test_report(summary, command_failed, report))
     }
 
-    /// Unified single-binary host-native test execution for multi-package
-    /// workspace runs (`baml test --native --workspace` / `-p a -p b`).
-    ///
-    /// Opens all selected packages in ONE [`baml_db::ProjectDatabase`] and
-    /// compiles all eligible packages into ONE native test binary (falling back
-    /// to isolated per-package drivers only for packages that directly inspect
-    /// `reflect.Package.root()`/`current()` or `testing.registry()`).
     #[allow(clippy::too_many_lines)]
     fn execute_native_workspace(
         &self,
@@ -1170,7 +1116,6 @@ impl TestArgs {
             .map(|(_, inv)| inv.native_flags.clone())
             .unwrap_or_default();
 
-        // 1. Resolve every selected package once.
         let mut slots = Vec::with_capacity(runs.len());
         let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
         for (selected, invocation) in runs {
@@ -1204,7 +1149,6 @@ impl TestArgs {
             }
         }
 
-        // 2. Build ONE shared Salsa database and collect diagnostics ONCE.
         let mut shared_db = if resolved_projects.is_empty() {
             None
         } else {
@@ -1241,7 +1185,6 @@ impl TestArgs {
             }
         }
 
-        // 3. Classify each selected package as batched vs isolated.
         let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
         let mut batched: Vec<BatchedPkg> = Vec::new();
         let mut stopped_early = false;
@@ -1439,7 +1382,6 @@ impl TestArgs {
                         }
                     }
 
-                    // Try ONE unified binary for this contiguous batch of >= 2 packages.
                     type BatchedOutcome = Option<(ExitCode, TestReport)>;
                     let mut unified_outputs: Option<Vec<BatchedOutcome>> = None;
                     if run.len() >= 2
@@ -1593,8 +1535,6 @@ impl TestArgs {
                             })?;
                             drop(exe);
                             if !child_status.success() {
-                                // Do not re-run started side-effecting tests;
-                                // record the runner crash across the batch.
                                 let reason = format!(
                                     "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
                                 );
@@ -1990,7 +1930,6 @@ impl TestArgs {
 const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
 const WORKSPACE_NATIVE_TEST_DRIVER_FN: &str = "__baml_workspace_test_driver__";
 
-/// Per-run collision-free delimiter framing for the native test driver.
 #[derive(Debug, Clone)]
 struct NativeTestFraming {
     begin_tag: String,
@@ -2055,9 +1994,6 @@ impl NativeTestFraming {
         }
     }
 
-    /// Streams multiple ordered framed payloads from a single unified native
-    /// test binary, ignoring unrelated stdout noise before, between, or after
-    /// framed payloads and handling both single-line and multi-line layouts.
     fn read_multi_payloads_from<R: std::io::BufRead>(
         framings: &[Self],
         reader: &mut R,
@@ -2177,9 +2113,6 @@ fn package_needs_isolated_native_runner(resolved: &ResolvedProject) -> bool {
         .any(|(_, text)| source_mentions_reflection_api(text))
 }
 
-/// Token-based check for `Package.root`, `Package.current`, or
-/// `testing.registry` that ignores whitespace, comments, and string literals
-/// (e.g. `reflect.Package . root()` or `let url = "https://x"; Package.root()`).
 fn source_mentions_reflection_api(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -2191,7 +2124,6 @@ fn source_mentions_reflection_api(text: &str) -> bool {
             i += 1;
             continue;
         }
-        // Skip `//` line comments.
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
@@ -2199,7 +2131,6 @@ fn source_mentions_reflection_api(text: &str) -> bool {
             }
             continue;
         }
-        // Skip `/* ... */` block comments.
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
@@ -2208,8 +2139,6 @@ fn source_mentions_reflection_api(text: &str) -> bool {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        // Skip double-quoted string literals `"..."` (so `//` inside URLs does
-        // not swallow the rest of the line and strings do not false-positive).
         if b == b'"' {
             i += 1;
             while i < bytes.len() {
@@ -2226,7 +2155,6 @@ fn source_mentions_reflection_api(text: &str) -> bool {
             prev = None;
             continue;
         }
-        // Skip raw string literals `#"..."#` (one or more `#` followed by `"`).
         if b == b'#' {
             let mut hashes = 0usize;
             while i + hashes < bytes.len() && bytes[i + hashes] == b'#' {
@@ -2546,18 +2474,12 @@ fn parse_native_flat_report_payload(
     })
 }
 
-/// Record the selected `--list` IDs.
 fn list_tests(tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
     report.tests = tests;
     ExitCode::Success
 }
 
 fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
-    // Cap concurrently RUNNING test bodies, by default at twice the core
-    // count. The runner admits a leaf only when a slot is free, so a
-    // five-thousand-test corpus holds ~2N live VM threads instead of five
-    // thousand, which keeps per-thread GC costs bounded and keeps wall-clock
-    // timing assertions meaningful under full-corpus load.
     max_concurrency.map_or_else(
         || {
             i64::try_from(
@@ -2576,18 +2498,15 @@ fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration)
     })
 }
 
-/// Keep one package's summary in its report.
 fn finalize_test_report(
     mut summary: TestSummary,
     command_failed: bool,
     report: &mut TestReport,
 ) -> ExitCode {
-    // No flat report was read: nothing ran, or the run itself failed.
     if summary.outcome.is_empty() {
         summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
     }
     summary.command_failed = command_failed;
-    // Tests that were selected but all skipped still report as skipped.
     let nothing_selected = summary.nothing_selected();
     report.summary = Some(summary);
     if command_failed && !nothing_selected {
@@ -2597,7 +2516,6 @@ fn finalize_test_report(
     }
 }
 
-/// The closing line of a run.
 fn print_summary(summary: &TestSummary, reporter: &Reporter) {
     let &TestSummary {
         passed,
@@ -2635,8 +2553,6 @@ fn print_summary(summary: &TestSummary, reporter: &Reporter) {
         line
     };
     if command_failed {
-        // `reporter.finish` styles success — print as an error so the
-        // bold-red `Error:` carries the visual weight of "tests failed".
         crate::reporter::print_error(format_args!("test failures: {line}"));
     } else {
         reporter.finish("Finished", line);
@@ -2664,8 +2580,6 @@ fn consume_flat_report(
     summary.total += flat.total;
     summary.outcome = flat.outcome;
 
-    // Durations come from the parallel `*_ms` arrays; a missing or negative
-    // entry (fallback-correlated identities, expansion sentinels) has none.
     let mut record = |names: Vec<String>, ms: &[i64], status| {
         report
             .tests
@@ -2685,11 +2599,6 @@ fn consume_flat_report(
     record(flat.failed_names, &flat.failed_ms, TestStatus::Fail);
     record(flat.skipped_names, &[], TestStatus::Skipped);
 
-    // An empty selection aggregates to a vacuous `pass` over zero tests; the
-    // caller's "no tests selected" guard speaks for it. A zero-test report
-    // with a non-pass outcome is still a real failure.
-    // A tolerated failure keeps its message in the report; only a failed
-    // aggregate also prints them.
     let aggregate_passed = summary.outcome == "pass";
     if !aggregate_passed {
         for message in &flat.messages {
@@ -2707,15 +2616,6 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
         plural.to_string()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Flat report parsing
-//
-// `FlatTestReport` (baml_std/testing/types.baml) is intentionally shallow:
-// primitive fields only, already aggregated (including the tolerated-failure
-// split), so the driver reads it directly instead of walking a nested,
-// union-wrapped `TestReport | TestSetReport` tree.
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FlatReport {
@@ -2965,12 +2865,10 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(flat.failed_ms, vec![12]);
         assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
 
-        // Streaming reader extracts the exact same framed payload while discarding unrelated lines.
         let mut cursor = std::io::Cursor::new(stdout.as_bytes());
         let streamed = framing.read_payload_from(&mut cursor).unwrap().unwrap();
         assert_eq!(streamed, payload);
 
-        // Missing framing reports a crash/failure (never an empty green report).
         assert!(framing.extract_payload("panicked before report").is_none());
         let mut bad_cursor = std::io::Cursor::new(b"panicked before report\n".as_slice());
         assert!(
@@ -3055,7 +2953,6 @@ args = ["--color", "never", "--log", "warn"]
         assert!(source_mentions_reflection_api(
             "let r = testing . registry();"
         ));
-        // `//` inside a quoted or raw string literal must not swallow the rest of the line.
         assert!(source_mentions_reflection_api(
             "let url = \"https://example.test\"; let p = reflect.Package.root();"
         ));

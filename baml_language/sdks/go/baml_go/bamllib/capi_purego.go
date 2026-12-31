@@ -9,7 +9,6 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// CallPath names the implementation that calls C, for tests and benchmarks.
 const CallPath = "purego"
 
 // puregoAPI calls the library's C functions with purego.SyscallN. Each call
@@ -20,8 +19,8 @@ const CallPath = "purego"
 // until the call returns.
 type puregoAPI struct {
 	sym       [symCount]uintptr
-	inst      uintptr // baml_lib_instantiate, 0 in a library without it
-	sysopComp uintptr // baml_lib_sysop_complete, 0 in a library without it
+	inst      uintptr
+	sysopComp uintptr
 }
 
 func openAPI(path string) (capi, error) {

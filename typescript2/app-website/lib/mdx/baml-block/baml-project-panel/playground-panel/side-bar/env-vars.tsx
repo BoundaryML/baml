@@ -55,9 +55,9 @@ const renderedEnvVarsAtom = atom((get) => {
 
   vars.sort((a, b) => {
     if (a.required !== b.required) {
-      return b.required ? 1 : -1; // Required vars first
+      return b.required ? 1 : -1;
     }
-    return a.key.localeCompare(b.key); // Then alphabetically within each group
+    return a.key.localeCompare(b.key);
   });
   return vars;
 });

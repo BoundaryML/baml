@@ -1,6 +1,5 @@
 //! Builds a BAML program: an executable, a shared library, or a WebAssembly
 //! module, for every command that makes one.
-//!
 //! [`Program::build`] compiles the `LinkedMirProgram` with `baml_cranelift` or
 //! `baml_wasm` and links it with the prebuilt runtime and standard library. If
 //! the program can reach a Rust function of a package, [`rust`] compiles that
@@ -28,16 +27,12 @@ use crate::{
     wasm_build::convert_pack_mode,
 };
 
-/// How much to optimize the user's Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeBuildProfile {
-    /// For `baml run` and `baml test`, where a fast build matters more.
     Dev,
-    /// For `baml build`.
     Release,
 }
 
-/// How to build a program.
 pub(crate) struct NativeBuildConfig<'a> {
     pub target_triple: &'a str,
     pub profile: NativeBuildProfile,
@@ -81,8 +76,6 @@ pub(crate) fn optimize_for_roots(
     baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), Some(&active));
 }
 
-/// Checks that every item of the root package can be compiled to machine
-/// code. Does not touch the disk.
 pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     let roots = CompileRoots::root_package(linked);
     let target = TargetTriple(native_link::host_target_triple());
@@ -354,17 +347,12 @@ fn manifest_object(manifest: &str, triple: &str) -> Result<Vec<u8>> {
     .map_err(|error| anyhow!("manifest object emission failed: {error}"))
 }
 
-/// The packages whose Rust functions the program can reach, with their crates
-/// written to disk.
 #[derive(Default)]
 struct ReachableRust {
-    /// The packages whose Rust functions the program can reach.
     packages: Vec<RustPackage>,
-    /// Also those that only the Rust of the others uses.
     all: Vec<RustPackage>,
 }
 
-/// The Rust that the program needs, with its crates written to disk.
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
@@ -376,7 +364,6 @@ fn reachable_rust(
     if needed.is_empty() {
         return Ok(ReachableRust::default());
     }
-    // The linked program has the packages in this order.
     let in_program: Vec<SourceRoot> = world_roots(db, root)
         .iter()
         .copied()
@@ -396,7 +383,6 @@ fn reachable_rust(
             }
         }
     }
-    // Their Rust can use the Rust of a package that BAML does not call.
     let all = rust::sync_all(db, &sources, home)?;
     Ok(ReachableRust { packages, all })
 }

@@ -1,5 +1,3 @@
-// Claude Code CLI internals: how one turn's prompt reaches the process.
-
 /// (internal) One CLI run's whole input as the single stream-json user
 /// message the CLI reads on stdin (`--input-format stream-json`), newline
 /// terminated. Every prompt takes this path, text-only or not: argv cannot
@@ -15,8 +13,6 @@ function stdin_message(parts: ai.internal.HarnessPart[]) -> string {
     `${baml.json.stringify(message)}\n`
 }
 
-/// (internal) The turn's input as Messages API content blocks: consecutive
-/// text joins into one text block, and each media part lowers in place.
 function content_blocks(parts: ai.internal.HarnessPart[]) -> json[] {
     let blocks: json[] = [];
     let pending = "";
@@ -64,7 +60,6 @@ function _media_block(media: ai.MediaPart) -> json {
         return { "type": block_type, "source": { "type": "url", "url": url } };
     }
     let media_type = if (block_type == "image") {
-        // the check is case-insensitive; send the lowercase form the API documents
         let lower = resolved.mime_type.to_lower_case();
         if (!_supported_image_mime(lower)) {
             throw _reject(

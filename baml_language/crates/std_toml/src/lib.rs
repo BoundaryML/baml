@@ -64,10 +64,6 @@ impl crate::bindings::toml::Table::Rust for Natives {
     }
 }
 
-// ============================================================================
-// Parsing (`toml::Value` -> BAML `Value`)
-// ============================================================================
-
 fn convert_toml_value<'s>(gc: &mut Gc<'s>, value: ::toml::Value) -> Result<Root<'s, Any>, String> {
     match value {
         ::toml::Value::String(s) => Ok(gc.alloc_str(&s).into_any()),
@@ -129,7 +125,6 @@ fn convert_toml_datetime<'s>(
     });
 
     match (days, time_ns, datetime.offset) {
-        // Offset Date-Time -> ZonedDateTime (fixed offset).
         (Some(days), Some(time_ns), Some(offset)) => {
             let offset_ns = match offset {
                 ::toml::value::Offset::Z => 0,
@@ -145,7 +140,6 @@ fn convert_toml_datetime<'s>(
                 })
                 .into_any())
         }
-        // Local Date-Time -> PlainDateTime.
         (Some(days), Some(time_ns), None) => {
             let civil = i128::from(days) * NANOS_PER_DAY + i128::from(time_ns);
             Ok(gc
@@ -154,9 +148,7 @@ fn convert_toml_datetime<'s>(
                 })
                 .into_any())
         }
-        // Local Date -> PlainDate.
         (Some(days), None, None) => Ok(gc.alloc_owned(PlainDate::Owned { _days: days }).into_any()),
-        // Local Time -> PlainTime.
         (None, Some(time_ns), None) => Ok(gc
             .alloc_owned(PlainTime::Owned {
                 _nanoseconds: time_ns,
@@ -165,10 +157,6 @@ fn convert_toml_datetime<'s>(
         _ => Err(format!("invalid TOML datetime: {datetime}")),
     }
 }
-
-// ============================================================================
-// Date/Time Conversion & Formatting Helpers
-// ============================================================================
 
 fn date_from_components(year: i64, month: i64, day: i64) -> Result<Date, String> {
     let y = i32::try_from(year).map_err(|_| format!("year {year} is out of range"))?;
@@ -275,10 +263,6 @@ fn format_zoned_offset(epoch_ns: &BigInt, offset_ns: i64) -> Result<String, Stri
     }
     Ok(out)
 }
-
-// ============================================================================
-// Format-Preserving Serialization (`Table` -> `toml_edit::DocumentMut`)
-// ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TomlClassKind {

@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Installs the Rust toolchain, the musl C toolchain and every mise tool in mise.toml.
 set -euo pipefail
-# The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
 # Build at the job's path, not at /workspace/baml. Cargo keeps absolute paths in its
@@ -23,16 +21,12 @@ retry() {
 	return 1
 }
 
-# Downloads <url> and puts it at <dest> only if its SHA-256 is <sha256>. Change the version and
-# the digest together; the digest is in the release's asset list.
 fetch_verified() {
 	local url=$1 sha256=$2 dest=$3
 	retry curl -fsSL --retry 3 -o "${dest}" "${url}"
 	echo "${sha256}  ${dest}" | sha256sum -c --quiet -
 }
 
-# The toolchain that rust-toolchain.toml pins, also as the default for cargo calls from the
-# repository root.
 rustup show
 toolchain=$(rustup show active-toolchain)
 rustup default "${toolchain%% *}"

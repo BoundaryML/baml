@@ -21,7 +21,6 @@ use crate::bindings::{
 };
 
 pub mod net {
-    /// Has no values; a socket cannot be created on wasm.
     #[derive(Debug)]
     pub(crate) enum Never {}
 

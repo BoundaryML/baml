@@ -29,7 +29,6 @@ def results_dir(args):
 
 
 def _git_info_for_path(path):
-    """Return git info for the repo containing the given file path."""
     if not path or not os.path.exists(path):
         return {"commit": None, "branch": None, "message": None, "in_repo": False}
 
@@ -57,7 +56,6 @@ def _git_info_for_path(path):
 
 
 def _jj_info_for_path(path):
-    """Return jj info for the repo containing the given file path."""
     if not path or not os.path.exists(path):
         return {"commit": None, "branch": None, "message": None, "in_repo": False}
 
@@ -140,7 +138,6 @@ def _vcs_info_for_path(path):
 
 
 def _cli_info(cli_path):
-    """Get version, build time, and VCS info for a baml-cli binary."""
     if not cli_path or not os.path.isfile(cli_path):
         return {"path": None, "version": None, "built_at": None, "git": None, "vcs": None}
     version = None
@@ -166,7 +163,6 @@ def _cli_info(cli_path):
 
 
 def _branch_slug(cli_info):
-    """Get the current VCS ref name for baseline storage."""
     vcs = cli_info.get("vcs") or cli_info.get("git") or {}
     if not vcs or not vcs.get("in_repo"):
         return "NO_BRANCH"
@@ -182,7 +178,6 @@ def generate_run_id():
 
 
 def build_run_data(args, results, runners_used, *, baml_cli=None):
-    """Build the complete meta.json — metadata + workload timings."""
     baml_cli = baml_cli or args.baml or ""
 
     workloads = []
@@ -210,14 +205,12 @@ def build_run_data(args, results, runners_used, *, baml_cli=None):
 
 
 def _write_run(path, data):
-    """Write meta.json + profiles to a directory."""
     path.mkdir(parents=True, exist_ok=True)
     with open(path / "meta.json", "w") as f:
         json.dump(data, f, indent=2)
 
 
 def save_run(rdir, data, profile_files=None):
-    """Save a run to runs/<id>/. Returns the path."""
     run_id = data["id"]
     run_path = rdir / "runs" / run_id
     _write_run(run_path, data)
@@ -232,11 +225,6 @@ def save_run(rdir, data, profile_files=None):
 
 
 def save_baseline(rdir, run_path, data, tag=None):
-    """Create baseline symlinks under baselines/<branch>/ pointing to the run.
-
-    Always rotates latest -> last, symlinks current run as latest.
-    If tag is provided, also creates baselines/<branch>/<tag> -> run.
-    """
     cli_info = data.get("cli", {})
     branch = _branch_slug(cli_info)
     bl_dir = rdir / "baselines" / branch
@@ -245,23 +233,18 @@ def save_baseline(rdir, run_path, data, tag=None):
     # Use relative symlink target so it works if ~/.speedtest moves
     run_rel = os.path.relpath(run_path, bl_dir)
 
-    # Rotate: latest -> last
     latest_path = bl_dir / "latest"
     last_path = bl_dir / "last"
     if latest_path.exists() or latest_path.is_symlink():
-        # Capture where latest points before removing
         if last_path.exists() or last_path.is_symlink():
             last_path.unlink()
         if latest_path.is_symlink():
-            # Re-point last to where latest was pointing
             old_target = os.readlink(latest_path)
             last_path.symlink_to(old_target)
         latest_path.unlink()
 
-    # Symlink latest -> run
     latest_path.symlink_to(run_rel)
 
-    # Symlink tag -> run
     if tag:
         tag_path = bl_dir / tag
         if tag_path.exists() or tag_path.is_symlink():
@@ -283,20 +266,17 @@ def resolve_ref(rdir, ref):
       3. runs/<ref>              (exact run ID)
     Returns the loaded meta.json dict, or None.
     """
-    # 1. Branch name -> latest
     p = rdir / "baselines" / ref / "latest" / "meta.json"
     if p.exists():
         with open(p) as f:
             return json.load(f)
 
-    # 1b. Explicit branch/tag path
     if "/" in ref:
         p = rdir / "baselines" / ref / "meta.json"
         if p.exists():
             with open(p) as f:
                 return json.load(f)
 
-    # 2. Tag name -> search all branches
     bl_dir = rdir / "baselines"
     if bl_dir.exists():
         for branch_dir in sorted(bl_dir.iterdir()):
@@ -307,7 +287,6 @@ def resolve_ref(rdir, ref):
                 with open(p) as f:
                     return json.load(f)
 
-    # 3. Exact run ID
     p = rdir / "runs" / ref / "meta.json"
     if p.exists():
         with open(p) as f:
@@ -317,10 +296,8 @@ def resolve_ref(rdir, ref):
 
 
 def list_all(rdir):
-    """Return list of (display_path, type, data) for all baselines + runs."""
     entries = []
 
-    # Baselines: baselines/<branch>/<tag>/
     bl_dir = rdir / "baselines"
     if bl_dir.exists():
         for branch_dir in sorted(bl_dir.iterdir()):
@@ -334,7 +311,6 @@ def list_all(rdir):
                     display = f"{branch_dir.name}/{tag_dir.name}"
                     entries.append((display, "baseline", data))
 
-    # Runs
     runs_dir = rdir / "runs"
     if runs_dir.exists():
         for d in sorted(runs_dir.iterdir(), reverse=True):
@@ -348,7 +324,6 @@ def list_all(rdir):
 
 
 def cmd_baselines(args):
-    """List all saved baselines and runs."""
     rdir = results_dir(args)
     entries = list_all(rdir)
     if not entries:

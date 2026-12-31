@@ -14,7 +14,6 @@ use clap::Args;
 
 use crate::ExitCode;
 
-/// The name of each artifact within `--out`.
 const BMETA: &str = "package.bmeta";
 const BCU: &str = "package.bcu";
 
@@ -31,8 +30,6 @@ pub(crate) struct CompileUnitArgs {
 }
 
 impl CompileUnitArgs {
-    /// Prints the compile's diagnostics on stderr, and nothing else: the
-    /// caller that encoded the input has its key ([`UnitInput::key`]).
     pub(crate) fn run(&self) -> Result<ExitCode> {
         let bytes = std::fs::read(&self.input)
             .with_context(|| format!("cannot read {}", self.input.display()))?;
@@ -68,7 +65,6 @@ impl CompileUnitArgs {
     }
 }
 
-/// One diagnostic on one line: where, how severe, which, and what.
 fn line(diagnostic: &UnitDiagnostic) -> String {
     let severity = diagnostic.severity;
     let place = match (&diagnostic.file, diagnostic.start, diagnostic.end) {

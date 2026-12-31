@@ -1,4 +1,3 @@
-//! Shared cache-line separation and checked storage budgets.
 // Rust requires a literal in repr(align); this wrapper is the single definition.
 #[repr(align(128))]
 pub struct Padded<T>(pub T);

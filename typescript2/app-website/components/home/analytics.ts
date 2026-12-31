@@ -6,7 +6,6 @@
 
 export const SECTION_ATTR = 'data-ph-capture-attribute-section';
 
-/** PostHog autocapture property naming the region a click came from. */
 export function section(name: string) {
   return { [SECTION_ATTR]: name };
 }

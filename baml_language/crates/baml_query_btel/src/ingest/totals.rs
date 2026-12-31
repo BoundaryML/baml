@@ -13,8 +13,6 @@ use crate::{
     usage::{self, ModelUsage},
 };
 
-/// Where a pending amount resumes: at a node not yet ingested, or above a
-/// thread whose parent is not yet known.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Waiting {
     AtNode,
@@ -42,12 +40,9 @@ struct Node {
     table: &'static str,
     parent: Option<[u8; 8]>,
     total: Vec<ModelUsage>,
-    /// A thread placeholder: its parent is not known yet.
     undefined_thread: bool,
 }
 
-/// Add `charged` (node id, its newly stored usage) to the totals, and resume
-/// what earlier transactions left pending.
 pub(super) fn apply(
     tx: &Transaction<'_>,
     rec: i64,
@@ -105,8 +100,6 @@ pub(super) fn apply(
     Ok(())
 }
 
-/// Add `amount` to `node` and each ancestor up to the first one not yet
-/// ingested, or not yet linked to its parent, where the rest waits.
 fn walk(
     tx: &Transaction<'_>,
     rec: i64,

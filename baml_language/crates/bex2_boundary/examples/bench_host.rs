@@ -83,7 +83,6 @@ mod imp {
         w
     }
 
-    /// Decodes a `Person` result the way generated code would (into owned strings).
     fn decode_person(b: &[u8]) -> (String, i64, Vec<String>, String, i64, Option<String>) {
         let mut pos = 0usize;
         let rd_u32 = |pos: &mut usize| {
@@ -164,7 +163,6 @@ mod imp {
             };
             let person = person_args();
             let (echo, bday, nap, apply) = (id("echo_int"), id("birthday"), id("nap"), id("apply"));
-            // `apply(host function 1, 7)`.
             let apply_args = {
                 let mut v = vec![1u8, 1u8];
                 v.extend_from_slice(&1u64.to_le_bytes());
@@ -242,7 +240,6 @@ mod imp {
                         &raw mut res,
                     );
                     while rc == 6 {
-                        // One argument, an int: answer it doubled.
                         let x = i64::from_le_bytes(out[5..13].try_into().unwrap());
                         let mut answer = vec![2u8];
                         answer.extend_from_slice(&(x * 2).to_le_bytes());

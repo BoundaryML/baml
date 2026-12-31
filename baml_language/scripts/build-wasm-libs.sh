@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Builds the prebuilt wasm32-unknown-unknown static archives used by Option A
-# linking (`baml pack/run/test --wasm`):
-#   - `libbex2_wasm_runtime.a` (from `bex2_wasm`)
-#   - `libstd_*.a` (all 22 stdlib crates)
-#
-# Usage:
-#   ./scripts/build-wasm-libs.sh [--profile <dev|wasm-runtime>] [--out-dir <dir>]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

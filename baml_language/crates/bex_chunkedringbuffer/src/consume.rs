@@ -1,4 +1,3 @@
-//! Initialized-slot ownership for in-place record consumption.
 #![allow(unsafe_code)]
 
 /// Visit each live slot, then destroy it in place. A callback may take ownership

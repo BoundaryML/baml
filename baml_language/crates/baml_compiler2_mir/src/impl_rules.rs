@@ -1,6 +1,3 @@
-//! An `implements` block's rule: what the block provides, lowered directly into
-//! `baml_bcu::mir::ImplRule` (`TypeDefId` / `FuncId` / `TyTemplate`).
-
 use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::{
     file_package::file_package,
@@ -58,8 +55,6 @@ struct SpelledBound {
     assoc: Vec<(Name, baml_type::TyTemplate<PathName>)>,
 }
 
-/// Canonical sort key for a `DeclName`-headed bound conjunction, located from
-/// `body_root`.
 #[doc(hidden)]
 pub fn bound_sort_key_decl(
     db: &dyn crate::Db,

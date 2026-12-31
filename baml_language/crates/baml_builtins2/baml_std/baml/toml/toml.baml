@@ -34,7 +34,6 @@ type Item = Table
 /// ```
 class Table {
     items: map<string, Item>,
-    /// (internal) Original document text, retained by parse for serialization.
     _source: string?,
     /// (internal) Source keys for edited entries; null marks a newly inserted key.
     _renamed: map<string, string?>?,
@@ -128,7 +127,6 @@ class Table {
         }
     }
 
-    /// (internal) Fallible TOML encoder used by ToString.
     //rust:allow_object_writes
     rust "std_toml" function _to_string_impl(self) -> string throws root.errors.InvalidArgument
 
@@ -138,9 +136,6 @@ class Table {
         /// Lossy in the same direction `Item` is rich: the `baml.time.*` arms
         /// render as strings, since JSON has no datetime type.
         function to_json(self) -> root.json.json throws root.json.SerializationError {
-            // Render the items map structurally; `baml.json.from` recurses each
-            // `Item` value, honoring the `baml.ToJson` overrides on the nested
-            // `baml.time.*` types (and nested `Table`s).
             root.json.from(self.items)
         }
     }
@@ -194,7 +189,7 @@ function table_from_json(j: root.json.json) -> Table throws root.json.DecodeErro
                 items[key] = match (entry_value) {
                     null => {
                         continue;
-                    }, // skip null values
+                    },
                     let item => item_from_json(item),
                 };
             }

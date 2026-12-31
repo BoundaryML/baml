@@ -19,19 +19,12 @@ use crate::{
     translate_ty::{self, TyCtx},
 };
 
-/// Emit the `pub type` item for an alias the analysis marked emitted.
-///
-/// A translation failure here means the analysis and the translator
-/// disagree on the supported subset — a generator bug; the caller
-/// escalates rather than skipping.
 pub(crate) fn emit(
     name: &Name,
     alias: &TypeAlias,
     ctx: &TyCtx<'_>,
 ) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(ctx.analysis.names.type_name(name));
-    // The recursive stdlib `json` alias has no Rust `type` of its own
-    // expansion; its item names the bridge's JSON value instead.
     if translate_ty::is_canonical_json(name) {
         return Ok(quote! {
             /// An untyped JSON value: BAML's `json`, as `serde_json::Value`
@@ -56,7 +49,6 @@ pub(crate) fn emit(
     })
 }
 
-/// The struct of a recursive alias whose body is not a union.
 fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(ctx.analysis.names.type_name(name));
     let body = translate_ty::translate(&alias.resolves_to, ctx).map_err(|u| {

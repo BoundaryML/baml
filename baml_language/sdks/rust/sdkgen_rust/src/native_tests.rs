@@ -1,6 +1,3 @@
-//! Unit tests of the native back end (`Backend::Native`): pools built by
-//! hand, assertions on the generated text, in the style of `lib.rs`'s tests.
-
 use std::path::PathBuf;
 
 use baml_sdkgen_types::{
@@ -204,7 +201,6 @@ fn native_manifest_has_no_external_baml_runtime_dependency() {
 fn class_codec_is_straight_line_in_field_order() {
     let (pool, _) = person_pool();
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
-    // The struct itself is the bridge back end's.
     assert!(lib.contains("pubstructPerson{pubname:::std::string::String,pubage:::core::primitive::i64,pubnick:::std::option::Option<::std::string::String>,pubtags:::std::vec::Vec<::std::string::String>,}"), "{lib}");
     assert!(
         lib.contains(&flat(
@@ -230,7 +226,6 @@ fn class_codec_is_straight_line_in_field_order() {
         "Self { name: __r.string()?, age: __r.i64()?,
                 nick: if __r.bool()? { ::std::option::Option::Some(__r.string()?) } else { ::std::option::Option::None },"
     )), "{lib}");
-    // Self-describing: tag 10, the library's id of type number 0.
     assert!(lib.contains(&flat(
         "__w.u8(crate::baml_bridge::tag::INSTANCE); let __id = __w.type_id(0usize); __w.u32(__id);"
     )));
@@ -333,8 +328,6 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
         Symbol::Function(function(&f, vec![("x", union.clone())], union)),
     );
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
-    // Host to library, typed or self-describing, the member is named:
-    // tag 16, its index, its typed value.
     assert!(
         lib.contains(&flat(
             "__w.u8(crate::baml_bridge::tag::MEMBER);
@@ -404,8 +397,6 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
         "{}",
         reason("extract")
     );
-    // A function of another package is generated: callable when the library
-    // exports it, "not available natively" otherwise.
     assert!(
         generated
             .warnings
@@ -416,8 +407,6 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
     assert!(!text(&generated, "src/baml/time/mod.rs").contains("now_ms_sync"));
     let lib = text(&generated, "src/lib.rs");
     assert!(!lib.contains("fn extract"));
-    // A generic function is generated: instantiated with its Rust type
-    // arguments, then its derived function called.
     assert!(generated.warnings.iter().all(|w| !w.fqn.ends_with("ident")));
     assert!(lib.contains("pub async fn ident"));
     assert!(!lib.contains("ident_sync"));
@@ -460,7 +449,6 @@ fn handle_classes_and_methods_are_generated() {
         generated.warnings
     );
     let lib = flat(text(&generated, "src/lib.rs"));
-    // The opaque class owns a handle; its method sends it as `self`.
     assert!(
         lib.contains(&flat("pub struct Socket(crate::baml_bridge::Handle);")),
         "{lib}"
@@ -483,9 +471,6 @@ fn handle_classes_and_methods_are_generated() {
 
 #[test]
 fn generated_locals_never_shadow_a_parameter() {
-    // The generator's names in the closures carry the `__` prefix, so a
-    // parameter named `w` or `r` is used under its own name; one that starts
-    // with `__` is bound under that name with `_` appended.
     let f = name("user", &[], "f");
     let mut pool = SymbolPool::new();
     pool.insert(
@@ -572,7 +557,6 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
         native.contains(&flat(r#"shape: "(a:@Node,b:@Node)->@Node","#)),
         "{native}"
     );
-    // The class's own shape carries the literal's value.
     assert!(
         native.contains(&flat(
             r#"crate::baml_bridge::TypeDecl { name: "Node", shape: "{kind:lit:\"leaf\",next:@Node?}","#
@@ -583,9 +567,6 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 
 #[test]
 fn a_class_holding_a_handle_class_has_no_serde() {
-    // `Secret` is opaque (a `rust class`): a handle natively (no serde
-    // impls), so `Envelope { secret: Secret }` cannot derive serde;
-    // `Plain { n: int }` still does.
     let secret = name("user", &[], "Secret");
     let envelope = name("user", &[], "Envelope");
     let plain = name("user", &[], "Plain");
@@ -630,8 +611,6 @@ fn a_class_holding_a_handle_class_has_no_serde() {
 
 #[test]
 fn a_skipped_alias_is_named_as_skipped_not_recursive() {
-    // `type G = Missing`: the alias is skipped (it references a type the
-    // pool lacks); a function taking it says that, not "recursive alias".
     let g = name("user", &[], "G");
     let f = name("user", &[], "takes_g");
     let mut pool = SymbolPool::new();
@@ -661,7 +640,6 @@ fn a_skipped_alias_is_named_as_skipped_not_recursive() {
 
 #[test]
 fn a_union_behind_an_alias_is_flattened_like_the_library() {
-    // `type AB = A | B; f(x: AB | C)`: the library lists the members A, B, C.
     let (a, b, c) = (
         name("user", &[], "A"),
         name("user", &[], "B"),
@@ -699,7 +677,6 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
             .map(|__w| (&__w.fqn, &__w.reason))
             .collect::<Vec<_>>()
     );
-    // The alias is spliced: one enum of the three members.
     let lib = flat(text(&generated, "src/lib.rs"));
     for (i, member) in ["A", "B", "C"].iter().enumerate() {
         assert!(
@@ -741,8 +718,6 @@ fn a_union_of_two_lists_names_its_member() {
         lib.contains(&flat("__w.u8(crate::baml_bridge::tag::MEMBER);")),
         "{lib}"
     );
-    // Members are numbered in the canonical order (rule 9): `int[]` before
-    // `string[]`, however the union is written.
     assert!(
         lib.contains(&flat("Self::IntList(__value) => 0u32,")),
         "{lib}"
@@ -760,9 +735,6 @@ fn alias(n: &Name, ty: Ty) -> Symbol {
 
 #[test]
 fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
-    // `type OIS = (int | string)?; class OptU { v: OIS | bool }`: the library
-    // describes the field as an optional union; the Rust enum's `OIS`
-    // variant holds an `Option`, whose `None` is the null.
     let ois = name("user", &[], "OIS");
     let opt_u = name("user", &[], "OptU");
     let f = name("user", &[], "f");
@@ -787,8 +759,6 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
         generated.warnings
     );
     let lib = flat(text(&generated, "src/lib.rs"));
-    // `null` inside the alias is the whole union's: the field is an optional
-    // of the flat union of the rest.
     assert!(
         lib.contains("pubv:::std::option::Option<crate::BoolOrIntOrString>"),
         "{lib}"
@@ -798,7 +768,6 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
 
 #[test]
 fn primitive_types_are_named_by_full_path() {
-    // A class named `u32` or `str` must not change what generated code means.
     let u32_class = name("user", &[], "u32");
     let f = name("user", &[], "f");
     let mut pool = SymbolPool::new();
@@ -844,7 +813,6 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains(&flat("__w.invalid(\"5n\");")), "{lib}");
     assert!(lib.contains(&flat("__w.bigint(x);")), "{lib}");
-    // The result's value is checked too.
     assert!(
         lib.contains(&flat("let __value = __r.bigint()?; if __value != <crate::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
         "{lib}"
@@ -853,9 +821,6 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
 
 #[test]
 fn a_class_with_a_private_field_crosses_by_its_fields() {
-    // `baml.time.Duration { _nanoseconds: bigint }`: only a `rust class` is a
-    // handle; a class with an underscore field crosses by its fields, as the
-    // library describes it.
     let duration = name("baml", &["time"], "Duration");
     let f = name("user", &[], "wait");
     let mut pool = SymbolPool::new();
@@ -912,8 +877,6 @@ fn native_root_renames_are_reported() {
 
 #[test]
 fn a_member_repeated_through_an_alias_is_listed_once() {
-    // `type A1 = int | bool; f(x: A1 | bool) -> A1 | bool`: the library
-    // lists `int | bool`, and `bool` belongs to `A1`.
     let a1 = name("user", &[], "A1");
     let f = name("user", &[], "f");
     let mut pool = SymbolPool::new();
@@ -938,14 +901,10 @@ fn a_member_repeated_through_an_alias_is_listed_once() {
         "{native}"
     );
     let lib = flat(text(&generated, "src/lib.rs"));
-    // The alias is spliced and the repeated `bool` dropped: `bool | int`.
     assert!(lib.contains("pubenumBoolOrInt{"), "{lib}");
     assert!(!lib.contains("Self::A1("), "{lib}");
 }
 
-/// A callback parameter's two generics are named after it, as its effect
-/// parameter is (`cb` → `CbFn`, `CbFnMarker`, `CbError`), apart from a
-/// declared generic of the same name.
 #[test]
 fn callback_generics_are_named_after_their_parameter() {
     let effect = Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
@@ -1003,10 +962,6 @@ fn recursive_alias(n: &Name, ty: Ty) -> Symbol {
     })
 }
 
-/// `alias_cases.baml` (review/union-names): one enum per distinct union,
-/// named by its members; aliases stay `pub type`s; a spliced alias converts
-/// into the wider union; the previous name stays, deprecated. Both back
-/// ends share the type code.
 #[test]
 fn unions_are_flat_and_named_by_their_members() {
     let another = name("user", &[], "AnotherAlias");
@@ -1081,8 +1036,6 @@ fn unions_are_flat_and_named_by_their_members() {
     }
 }
 
-/// `edge_cases.baml`: literal members of every kind, a recursive alias of
-/// a union (its enum breaks the cycle) and one of a list (a struct).
 #[test]
 fn literal_unions_and_recursive_aliases_are_represented() {
     let flag = name("user", &[], "Flag");
@@ -1152,8 +1105,6 @@ fn literal_unions_and_recursive_aliases_are_represented() {
             );
         }
         if backend == Backend::Native {
-            // The library describes an alias's references to itself as
-            // `unknown`; they cross self-describing.
             let native = flat(text(&generated, "src/_native.rs"));
             for expected in [
                 r#"shape:"(x:<int|unknown[]>)-><int|unknown[]>""#,
@@ -1164,7 +1115,6 @@ fn literal_unions_and_recursive_aliases_are_represented() {
                     "missing `{expected}` in {native}"
                 );
             }
-            // A self-reference is written without the member form.
             assert!(
                 lib.contains(
                     "for__itemin__value.iter(){crate::IntOrRecListList::__encode_plain(__item,__w);"
@@ -1173,12 +1123,10 @@ fn literal_unions_and_recursive_aliases_are_represented() {
                 ),
                 "{lib}"
             );
-            // Comment [16]: recursive newtype implements `BamlType`.
             assert!(
                 lib.contains("implcrate::baml_bridge::codec::BamlTypeforNested{"),
                 "{lib}"
             );
-            // Comment [17]: recursive encoders guard depth with `__w.enter()` / `__w.leave()`.
             assert!(
                 lib.contains("pubfn__encode_plain(&self,__w:&mutcrate::baml_bridge::Writer<'_>){if!__w.enter(){return;}"),
                 "{lib}"
@@ -1210,18 +1158,15 @@ fn function_field_nested_unions_and_constructor_keyword_params_compile_cleanly()
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
     let lib = flat(text(&generated, "src/lib.rs"));
     let native = flat(text(&generated, "src/_native.rs"));
-    // Comment [12]: nested `int | string` inside function field synthesized `IntOrString`.
     assert!(lib.contains("pubenumIntOrString{"), "{lib}");
     assert!(
         lib.contains("pubcb:crate::baml_bridge::BamlFunction<(crate::IntOrString,),"),
         "{lib}"
     );
-    // Comment [3]: throws type in function shape is delimited with `^{...}`.
     assert!(
         native.contains(r#"shape:"{cb:fn(<int|string>)->int^{string[]}}""#),
         "{native}"
     );
-    // Comment [13]: `Crate` and `crate_` constructor params do not collide after normalization.
     let lib_no_trailing = lib.replace(",)", ")");
     assert!(
         lib_no_trailing
@@ -1249,7 +1194,6 @@ fn interface_methods_and_hidden_bindings_avoid_collisions() {
     let Symbol::Class(mut dog_class) = class(&dog, vec![("name", Ty::String)]) else {
         unreachable!();
     };
-    // Authored method whose name would collide with `__animal_speak`.
     dog_class.instance_methods.push(function(
         &name("user", &[], "__animal_speak"),
         vec![],
@@ -1317,7 +1261,6 @@ fn interface_methods_and_hidden_bindings_avoid_collisions() {
     let lib = flat(text(&generated, "src/lib.rs")).replace(",)", ")");
     let native = flat(text(&generated, "src/_native.rs"));
 
-    // Comment [14]: `crate` and `crate_` parameter names are allocated distinctly.
     assert!(
         lib.contains("fnread(&self,crate__:::core::primitive::i64,crate_:::core::primitive::i64)"),
         "{lib}"

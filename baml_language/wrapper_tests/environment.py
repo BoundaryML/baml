@@ -1,4 +1,3 @@
-"""Keep wrapper test processes independent of ambient cloud telemetry settings."""
 
 
 def test_environment(inherited):

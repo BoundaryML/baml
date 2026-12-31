@@ -31,8 +31,6 @@ impl<'a> Sink<'a> {
         }
     }
 
-    // ----- nodes ----------------------------------------------------------------
-
     pub(crate) fn alloc<T: NodeMarker>(&mut self, node: T, span: TokenRange) -> Id<T>
     where
         Arenas: HasArena<T>,
@@ -47,7 +45,6 @@ impl<'a> Sink<'a> {
         self.builder.alloc_list(items)
     }
 
-    /// A list that must not be empty: `first`, then `rest`.
     pub(crate) fn alloc_list1<T: PoolItem>(&mut self, first: T, rest: Vec<T>) -> List1<T>
     where
         Arenas: HasPool<T>,
@@ -76,12 +73,10 @@ impl<'a> Sink<'a> {
         self.builder.arenas().span(id)
     }
 
-    /// The tree built so far, for a pass that reads back what was parsed.
     pub(crate) fn arenas(&self) -> &Arenas {
         self.builder.arenas()
     }
 
-    /// The node behind a typed id.
     pub(crate) fn get<T: NodeMarker>(&self, id: Id<T>) -> &T
     where
         Arenas: HasArena<T>,
@@ -89,7 +84,6 @@ impl<'a> Sink<'a> {
         self.builder.arenas().get(id)
     }
 
-    /// The token span of a typed id.
     pub(crate) fn node_span<T: NodeMarker>(&self, id: Id<T>) -> TokenRange
     where
         Arenas: HasArena<T>,
@@ -97,7 +91,6 @@ impl<'a> Sink<'a> {
         self.builder.arenas().node_span(id)
     }
 
-    /// The items of a list.
     pub(crate) fn list<T: PoolItem>(&self, list: List<T>) -> &[T]
     where
         Arenas: HasPool<T>,
@@ -105,19 +98,15 @@ impl<'a> Sink<'a> {
         self.builder.arenas().list(list)
     }
 
-    // ----- diagnostics ------------------------------------------------------------
-
     pub(crate) fn report(&mut self, error: ParseError) {
         self.builder.report(error);
     }
 
-    /// A required position the text did not fill, with its report.
     pub(crate) fn missing(&mut self, error: ParseError) -> Missing {
         let at = error.range().start();
         self.builder.missing(at, error)
     }
 
-    /// Tokens that fit no node, with their report.
     pub(crate) fn bogus(&mut self, tokens: TokenRange, error: ParseError) -> Id<Bogus> {
         self.builder.bogus(tokens, error)
     }

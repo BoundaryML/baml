@@ -29,7 +29,6 @@ function CodeBlock({
 }: CodeBlockProps) {
   const [activeTab, setActiveTab] = useState(0);
 
-  // Support backward compatibility - if filename is provided, use single file mode
   const isMultiFile = snippets && snippets.length > 0;
   const hasHeader = filename || isMultiFile;
 
@@ -45,7 +44,6 @@ function CodeBlock({
       {hasHeader && (
         <div className="flex items-center border-b border-border bg-accent text-sm text-foreground">
           {isMultiFile ? (
-            // Multiple files - show tabs
             <div className="flex items-center w-full">
               {snippets.map((snippet, index) => (
                 <button
@@ -66,7 +64,6 @@ function CodeBlock({
               ))}
             </div>
           ) : (
-            // Single file - show filename only
             <div className="flex items-center p-2">
               <FileIcon className="mr-2 size-4" />
               {filename}
@@ -75,10 +72,8 @@ function CodeBlock({
         </div>
       )}
       {isMultiFile ? (
-        // Render the active snippet's code
         <div className="w-full">{snippets[activeTab].code}</div>
       ) : (
-        // Render children for backward compatibility
         children
       )}
     </div>

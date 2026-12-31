@@ -11,23 +11,14 @@ use text_size::TextRange;
 
 use crate::contributions::DefinitionKind;
 
-/// A definition site within a scope, with its kind tag and source range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberSite {
     pub range: TextRange,
     pub kind: DefinitionKind,
 }
 
-/// Per-file diagnostic produced during HIR2 semantic indexing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hir2Diagnostic {
-    /// A name is defined more than once within the same scope.
-    ///
-    /// The `sites` vector contains all definition sites in source order;
-    /// the first entry is the "winner" (kept for downstream resolution).
-    ///
-    /// `scope` is the parent scope name (e.g. `Some("Foo")` for members
-    /// inside `class Foo`). `None` for file-level scopes.
     DuplicateDefinition {
         name: Name,
         scope: Option<Name>,
@@ -39,8 +30,10 @@ pub enum Hir2Diagnostic {
         position: AttributePosition,
         span: TextRange,
     },
-    /// Builtin-only syntax used outside builtin stdlib files.
-    BuiltinOnlySyntax { feature: String, span: TextRange },
+    BuiltinOnlySyntax {
+        feature: String,
+        span: TextRange,
+    },
     /// Any other error at one place.
     DiagnosticMessage {
         diagnostic_id: DiagnosticId,
@@ -49,21 +42,18 @@ pub enum Hir2Diagnostic {
         /// What the underlined source is called.
         label: String,
     },
-    /// A pattern introduces the same name more than once (e.g.
-    /// `Foo { a, a }`, `let Foo { x }: let x = ...`). Each binding inside a
-    /// single pattern must use a unique name — otherwise it would shadow
-    /// itself within the same scope.
-    ///
-    /// `sites` lists every binding site for `name` in source order. The
-    /// first site is treated as the original; the rest are reported as
-    /// duplicates.
-    DuplicatePatternBinding { name: Name, sites: Vec<TextRange> },
-    /// A class destructure names the same field more than once.
-    DuplicatePatternField { name: Name, sites: Vec<TextRange> },
-    /// A class literal names the same field more than once (e.g.
-    /// `Pair { a: null, a: 1 }`). `sites` lists every field-name span for
-    /// `name` in source order; the first is the original.
-    DuplicateObjectField { name: Name, sites: Vec<TextRange> },
+    DuplicatePatternBinding {
+        name: Name,
+        sites: Vec<TextRange>,
+    },
+    DuplicatePatternField {
+        name: Name,
+        sites: Vec<TextRange>,
+    },
+    DuplicateObjectField {
+        name: Name,
+        sites: Vec<TextRange>,
+    },
 }
 
 impl Hir2Diagnostic {

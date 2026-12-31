@@ -43,17 +43,13 @@ pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
 /// version may not link with it.
 pub(crate) const RUST_VERSION: &str = "1.100.1";
 
-/// Where baml keeps what it writes about the Rust of the project at a home.
-/// The only place that knows these folders.
 #[derive(Debug, Clone)]
 pub(crate) struct RustDirs {
     home: PathBuf,
 }
 
 impl RustDirs {
-    /// From the home, as Cargo files there write it.
     const GENERATED: &str = ".baml/rust/generated";
-    /// From the home.
     const OUTSIDE: &str = ".baml/rust/outside";
 
     pub(crate) fn of(home: &Path) -> Self {
@@ -62,49 +58,38 @@ impl RustDirs {
         }
     }
 
-    /// Everything that baml writes into the project.
     pub(crate) fn baml(&self) -> PathBuf {
         self.home.join(".baml")
     }
 
-    /// Everything that baml writes about Rust.
     pub(crate) fn rust(&self) -> PathBuf {
         self.baml().join("rust")
     }
 
-    /// The crates generated for the packages, `baml_auth` and `connectors_auth`.
     pub(crate) fn generated(&self) -> PathBuf {
         self.home.join(Self::GENERATED)
     }
 
-    /// The path to the generated crate `name`, as a `Cargo.toml` in the home
-    /// writes it.
     pub(crate) fn generated_from_home(name: &str) -> String {
         format!("{}/{name}", Self::GENERATED)
     }
 
-    /// The packages that are not a part of the project.
     pub(crate) fn outside(&self) -> PathBuf {
         self.home.join(Self::OUTSIDE)
     }
 
-    /// Whether `text`, with `/` between folders, names the folder `name` in
-    /// [`Self::outside`].
     pub(crate) fn names_outside(text: &str, name: &str) -> bool {
         text.contains(&format!("{}/{name}/", Self::OUTSIDE))
     }
 
-    /// The libraries of the outside packages, for the `Cargo.lock`.
     pub(crate) fn versions(&self) -> PathBuf {
         self.rust().join("versions")
     }
 
-    /// What is compiled for the program `id`.
     pub(crate) fn program(&self, id: &str) -> PathBuf {
         self.rust().join("program").join(id)
     }
 
-    /// What Cargo compiled, for every command of baml.
     pub(crate) fn target(&self) -> PathBuf {
         self.rust().join("target")
     }
@@ -113,7 +98,6 @@ const CARGO_TOML: &str = "Cargo.toml";
 const CARGO_LOCK: &str = "Cargo.lock";
 const LIB_RS: &str = "lib.rs";
 
-/// How every `Cargo.toml` that baml keeps up to date starts, after the `# `.
 const DO_NOT_EDIT: &str = "Written by baml. Your changes would be lost.";
 
 /// How to treat the Rust code of a project.
@@ -133,7 +117,6 @@ pub struct RustOptions {
 }
 
 impl RustOptions {
-    /// What is turned on here or in `other`.
     pub(crate) fn or(self, other: Self) -> Self {
         Self {
             strict: self.strict || other.strict,
@@ -142,8 +125,6 @@ impl RustOptions {
         }
     }
 
-    /// Rejects these flags on a command that does nothing with Rust code unless
-    /// it has the flag `needed`.
     pub(crate) fn require(self, needed: &str, has_needed: bool) -> Result<()> {
         let given = [
             ("--strict", self.strict),
@@ -179,14 +160,10 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// [`write`] for a file of the project at `home`. If a link leads there, the
-/// link stays.
 fn write_inside(home: &Path, path: &Path, text: &str) -> Result<()> {
     write(&resolve_inside(home, path)?, text)
 }
 
-/// Where `path` really is. An error if that is not in the project at `home`,
-/// because baml never changes anything outside it.
 fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
     let target = canonicalize_lossy(path);
     let inside = target.strip_prefix(canonicalize_lossy(home));

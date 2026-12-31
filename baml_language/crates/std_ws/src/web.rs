@@ -1,8 +1,3 @@
-//! `baml.ws` on the host's `WebSocket` (`baml_native_rt::host::ws_*`).
-//!
-//! Exported on wasm; compiled into native test builds (`web_tests.rs`).
-//! Shares URL, userinfo, header, and close-code validation with `os.rs`.
-
 #![allow(clippy::unused_async_trait_impl)]
 
 use std::{
@@ -18,11 +13,9 @@ use baml_native_rt::host::{self, HostOp, Message, Status, WsSocket};
 pub(crate) use crate::{base64_encode as base64, percent_decode, sendable_close_code};
 pub(crate) use crate::{check_close_args, validate_ws_headers, validate_ws_url};
 
-/// This backend's implementation of the `baml.ws` natives.
 pub struct Natives;
 
 pub mod ws {
-    /// An open (or closed) WebSocket. Dropping it releases the host socket.
     pub struct WebSocket {
         pub(crate) inner: super::Socket,
     }
@@ -57,8 +50,6 @@ fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
-/// Validates the URL and headers using the shared helpers and encodes the
-/// `ws_open` request: `{"url", "headers": [[name, value], ...], "timeout_ms"}`.
 #[cfg(test)]
 pub(crate) fn encode_open_request(
     url_str: &str,

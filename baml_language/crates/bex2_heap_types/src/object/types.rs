@@ -4,7 +4,6 @@ use baml_type::RealizedTy;
 
 use crate::{ObjectHeader, ObjectLayout, TypeHead};
 
-/// Byte offset of [`TypeObject::canonical_id`] (`Option<NonZeroU64>`).
 pub const TYPE_OBJECT_CANONICAL_ID_OFFSET: usize = std::mem::offset_of!(TypeObject, canonical_id);
 
 /// Canonical `TypeObject::canonical_id` values for pairwise-disjoint primitive
