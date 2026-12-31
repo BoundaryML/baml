@@ -24,11 +24,10 @@ use baml_compiler2_hir::{
     contributions::Definition,
     file_package::file_package,
     item_data::{
-        AssociatedTypeData, ElaboratedFunctionData, ElaboratedParamData, GenericParamData,
-        MethodOwner, class_data, class_source_map, elaborated_function_data,
-        elaborated_function_source_map, enum_data, function_data, function_source_map,
-        impl_block_data, impl_enclosing_class, interface_data, interface_source_map, let_data,
-        let_source_map, method_owner, type_alias_data, type_alias_source_map,
+        AssociatedTypeData, GenericParamData, MethodOwner, class_data, class_source_map, enum_data,
+        function_data, function_source_map, impl_block_data, impl_enclosing_class, interface_data,
+        interface_source_map, let_data, let_source_map, method_owner, type_alias_data,
+        type_alias_source_map,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     package::{PathHead, is_served_from_interface, lang_roots},
@@ -840,9 +839,9 @@ impl Lowering<'_, '_> {
                     None if position == TypePosition::ExtractionContract => {
                         Box::new(LoweringTy::Unknown)
                     }
-                    // Elaboration rewrites every legal omitted throws into a
-                    // synthetic effect param; a survivor here is the ILLEGAL
-                    // position - it recovers as `never` (E0151).
+                    // A callback parameter's omitted throws is filled in with
+                    // an effect param; one that is still omitted is in an
+                    // ILLEGAL position - it recovers as `never` (E0151).
                     None => {
                         self.report(TirTypeError::FunctionTypeMissingThrows);
                         Box::new(LoweringTy::never())
@@ -1814,8 +1813,8 @@ pub fn function_generic_frame<'db>(
     function: FunctionLoc<'db>,
 ) -> Vec<ParamTy> {
     let mut frame = owner_frame(db, function);
-    let data = elaborated_function_data(db, function);
-    ParamTy::extend_frame(&mut frame, &data.user_generic_params);
+    let data = function_data(db, function);
+    extend_frame(&mut frame, &data.generic_params);
     ParamTy::extend_frame(&mut frame, &data.synthetic_effect_params);
     frame
 }
@@ -2091,7 +2090,7 @@ pub fn impl_self_ty<'db>(
 
 // -- Signatures ---------------------------------------------------------------
 
-/// A function's elaborated signature, lowered.
+/// A function's signature, lowered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionSignature {
     pub generic_params: Vec<ParamTy>,
@@ -2153,7 +2152,7 @@ pub fn declared_throws<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> DeclaredThrows {
-    let data = elaborated_function_data(db, function);
+    let data = function_data(db, function);
     let Some(throws) = data.throws else {
         return DeclaredThrows::Omitted;
     };
@@ -2218,7 +2217,7 @@ pub fn declared_throws_aliases<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> ThrowsAliases {
-    let data = elaborated_function_data(db, function);
+    let data = function_data(db, function);
     data.throws.map_or_else(ThrowsAliases::default, |throws| {
         signature_lower_ctx(db, function).throws_aliases(&data.type_refs, throws, &[])
     })
@@ -2287,7 +2286,7 @@ fn lower_function_signature<'db>(
     function: FunctionLoc<'db>,
     body_throws: impl FnOnce() -> baml_type::Ty,
 ) -> FunctionSignature {
-    let data = elaborated_function_data(db, function);
+    let data = function_data(db, function);
     let scope = function_scope(db, function);
     let ctx = signature_lower_ctx(db, function);
     // An interface method's signature is a dispatch contract, so NO part of
@@ -2311,10 +2310,12 @@ fn lower_function_signature<'db>(
         .iter()
         .map(|param| SignatureParam {
             name: param.name.clone(),
-            ty: is_unannotated_self(data, param)
-                .then(receiver_ty)
-                .flatten()
-                .unwrap_or_else(|| lower(param.type_ref)),
+            ty: match param.callable_type_ref() {
+                Some(type_ref) => Some(lower(type_ref)),
+                None if param.name.as_str() == "self" => receiver_ty(),
+                None => None,
+            }
+            .unwrap_or_else(baml_type::Ty::error),
             has_default: param.has_default,
         })
         .collect();
@@ -2336,13 +2337,6 @@ fn lower_function_signature<'db>(
         ret,
         throws,
     }
-}
-
-/// Whether `param` is the unannotated-`self` slot, which elaboration leaves
-/// `Missing`: not a written reference.
-fn is_unannotated_self(data: &ElaboratedFunctionData, param: &ElaboratedParamData) -> bool {
-    param.name.as_str() == "self"
-        && matches!(data.type_refs[param.type_ref].kind, TypeRefKind::Missing)
 }
 
 /// Whether a declared throws clause is an open contract: it names `unknown`
@@ -2711,29 +2705,21 @@ pub fn signature_lowering_diagnostics<'db>(
     function: FunctionLoc<'db>,
 ) -> SpannedErrors {
     let ctx = signature_lower_ctx(db, function);
-    let written = function_data(db, function);
-    let written_map = function_source_map(db, function);
-    // Params/ret/throws lower from the ELABORATED store: their ids index
-    // the elaborated source map, not the written one (the two stores number
-    // independently).
-    let data = elaborated_function_data(db, function);
+    let data = function_data(db, function);
+    let source_map = function_source_map(db, function);
     let mut out = Vec::new();
     let mut check = DeclCheck {
         ctx: &ctx,
         store: &data.type_refs,
-        spans: &elaborated_function_source_map(db, function).type_refs,
+        spans: &source_map.type_refs,
         out: &mut out,
     };
-    for (index, param) in data.params.iter().enumerate() {
-        if !is_unannotated_self(data, param) {
-            check.annotation(param.type_ref);
-        } else if method_owner(db, function).is_none() {
+    for (param, &span) in data.params.iter().zip(&source_map.param_spans) {
+        if let Some(type_ref) = param.callable_type_ref() {
+            check.annotation(type_ref);
+        } else if param.name.as_str() == "self" && method_owner(db, function).is_none() {
             // Only a method has a receiver type for the slot to take.
-            // Elaboration keeps the written parameters one for one.
-            check.out.push((
-                written_map.param_spans[index],
-                TirTypeError::SelfParamOutsideMethod,
-            ));
+            check.out.push((span, TirTypeError::SelfParamOutsideMethod));
         }
     }
     if let Some(ret) = data.return_type {
@@ -2748,18 +2734,11 @@ pub fn signature_lowering_diagnostics<'db>(
             );
         }
     }
-    // Bounds lower from the WRITTEN store.
-    DeclCheck {
-        ctx: &ctx,
-        store: &written.type_refs,
-        spans: &written_map.type_refs,
-        out: &mut out,
-    }
-    .generic_bounds(&written.generic_params);
+    check.generic_bounds(&data.generic_params);
     out.extend(
-        method_generic_shadowing(db, function, &written.generic_params)
+        method_generic_shadowing(db, function, &data.generic_params)
             .into_iter()
-            .map(|error| (written_map.name_span, error)),
+            .map(|error| (source_map.name_span, error)),
     );
     out
 }
@@ -2776,7 +2755,7 @@ fn panics_in_bodyless_throws<'db>(
     bounds: &ParamBounds,
     throws: &LoweringTy,
 ) -> Option<Vec<String>> {
-    let body_is_judged = matches!(function_body(db, function).as_ref(), FunctionBody::Expr(_))
+    let body_is_judged = matches!(function_body(db, function), FunctionBody::Expr(_))
         && !matches!(method_owner(db, function), Some(MethodOwner::Interface(_)))
         && function_data(db, function).trust_me_bro.is_none();
     if body_is_judged {
@@ -3002,18 +2981,18 @@ fn open_contract_throws<'db>(
     if !signature_is_interface_contract(db, method) {
         return Vec::new();
     }
-    let data = elaborated_function_data(db, method);
+    let data = function_data(db, method);
+    let source_map = function_source_map(db, method);
     let Some(throws) = data.throws else {
-        return vec![function_source_map(db, method).name_span];
+        return vec![source_map.name_span];
     };
     let (_, diagnostics) = signature_lower_ctx(db, method)
         .lowering(&[], HolePolicy::Forbidden)
         .lower_reporting(&data.type_refs, throws, TypePosition::Existential);
-    let spans = &elaborated_function_source_map(db, method).type_refs;
     diagnostics
         .iter()
         .filter(|diag| matches!(diag.error, TirTypeError::CannotInferType))
-        .map(|diag| spans.span(diag.type_ref))
+        .map(|diag| source_map.type_refs.span(diag.type_ref))
         .collect()
 }
 

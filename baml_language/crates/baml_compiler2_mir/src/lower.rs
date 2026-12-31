@@ -1416,7 +1416,7 @@ pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bo
         return false;
     };
     matches!(
-        baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
+        baml_compiler2_hir::body::function_body(db, func_loc),
         FunctionBody::Builtin(baml_compiler2_ast::BuiltinKind::Io)
     )
 }
@@ -1580,7 +1580,7 @@ use baml_compiler2_ast::{
     TypeExprKind as AstTypeExprKind, UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
-    body::{FunctionBody, LetBody, let_body, let_body_source_map},
+    body::{FunctionBody, let_body, let_body_source_map},
     file_semantic_index,
     loc::{FunctionLoc, LetLoc},
     package::{is_precompiled_stdlib, lang_roots, package_items},
@@ -3604,10 +3604,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 );
             }
             if scope_id == root_scope {
-                for (name, param_idx) in &scope.params {
+                for (param_idx, name) in scope.params.iter().enumerate() {
                     assert!(
                         self.binding_locals
-                            .contains_key(&BindingId::parameter(scope_id, *param_idx)),
+                            .contains_key(&BindingId::parameter(scope_id, param_idx)),
                         "lowering {} gave no local to parameter `{name}`",
                         self.interner
                             .inline_callee_short_name(self.builder.callee()),
@@ -7512,9 +7512,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             ResolvedName::Item(def) => {
                 self.lower_item_ref(expr_id, def, dest)?;
             }
-            ResolvedName::Builtin(def) => {
-                self.lower_item_ref(expr_id, def, dest)?;
-            }
             ResolvedName::Local { .. } | ResolvedName::Unknown => {
                 // A name the checker typed that is no item and no local is a
                 // package path intermediate (`baml` in `baml.HttpMethod.Get`).
@@ -9816,7 +9813,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.scope_func_name.as_ref(),
             );
             match resolved {
-                ResolvedName::Builtin(Definition::Function(fl)) => Some(fl),
                 ResolvedName::Item(Definition::Function(fl)) => Some(fl),
                 _ => None,
             }
@@ -9869,7 +9865,7 @@ impl<'db> LoweringContext<'_, 'db> {
             AstExpr::MemberAccess { .. } => self.member_callee_func_loc(callee),
             _ => None,
         }?;
-        match baml_compiler2_hir::body::function_body(self.db, func_loc).as_ref() {
+        match baml_compiler2_hir::body::function_body(self.db, func_loc) {
             FunctionBody::Builtin(kind) => Some(*kind),
             _ => None,
         }
@@ -10469,7 +10465,7 @@ impl<'db> LoweringContext<'_, 'db> {
         match item {
             DeclRef::Source(func_loc) => {
                 let body = baml_compiler2_hir::body::function_body(self.db, func_loc);
-                matches!(body.as_ref(), FunctionBody::Builtin(BuiltinKind::Spawn))
+                matches!(body, FunctionBody::Builtin(BuiltinKind::Spawn))
                     .then_some(CallSiteBuiltinThunk::Spawn)
             }
             DeclRef::External(ext_fn) => {
@@ -10834,8 +10830,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 &segments[0],
                 self.scope_func_name.as_ref(),
             ) {
-                ResolvedName::Item(Definition::Function(func))
-                | ResolvedName::Builtin(Definition::Function(func)) => {
+                ResolvedName::Item(Definition::Function(func)) => {
                     return Some(DeclRef::Source(func));
                 }
                 _ => {}
@@ -16687,7 +16682,7 @@ fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
 /// without an initializer; `None` when the checker recorded no type, an
 /// internal error.
 pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> Option<RuntimeTy> {
-    if matches!(let_body(db, binding).as_ref(), LetBody::Missing) {
+    if let_body(db, binding).is_none() {
         return Some(RuntimeTy::Null);
     }
     let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
@@ -16850,8 +16845,9 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     tag: &baml_compiler2_hir_ty::tags::ResolvedTag<'db>,
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
-    let owner_body = baml_compiler2_hir::body::body(db, tag.owner);
-    let expr_body = owner_body.expr_body().cloned().unwrap_or_default();
+    let expr_body = baml_compiler2_hir::body::body(db, tag.owner)
+        .cloned()
+        .unwrap_or_default();
     let source_map = baml_compiler2_hir::body::body_source_map(db, tag.owner);
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
     let mut ctx = LoweringContext::new_for_tag_owner(
@@ -16934,12 +16930,11 @@ fn lower_let_body_impl<'db>(
     let_loc: LetLoc<'db>,
     opt: crate::OptLevel,
 ) -> Result<(MirFunctionBody, Vec<MirFunction>), MirInternalError> {
-    let body = let_body(db, let_loc);
     let source_map = let_body_source_map(db, let_loc);
 
-    let expr_body = match body.as_ref() {
-        LetBody::Expr(expr_body) => expr_body.clone(),
-        LetBody::Missing => {
+    let expr_body = match let_body(db, let_loc) {
+        Some(expr_body) => expr_body.clone(),
+        None => {
             // No initializer: `_0 = const null`, declared `null`.
             let mut block = BasicBlock::new(BlockId(0));
             block.statements.push(Statement {
@@ -17033,7 +17028,7 @@ pub(crate) fn lower_function_direct<'db>(
         .params
         .len();
 
-    match body.as_ref() {
+    match body {
         FunctionBody::Expr(expr_body) => {
             let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc)?;
             let mut ctx = LoweringContext::new(

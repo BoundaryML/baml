@@ -39,7 +39,6 @@
 use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
-    contributions::Definition,
     item_data,
     loc::DeclRef,
     scope::FileScopeId,
@@ -122,8 +121,8 @@ fn find_item_usages(
     def: DefinitionRef<'_>,
 ) -> Vec<Location> {
     let name = match def {
-        DeclRef::Source(def) => match definition_name(db, def) {
-            Some(name) => name,
+        DeclRef::Source(def) => match def.contribution(db) {
+            Some((name, _)) => name.clone(),
             None => return Vec::new(),
         },
         DeclRef::External(def) => def.name(db),
@@ -163,18 +162,6 @@ fn find_item_usages(
     results
 }
 
-/// The declared name of a top-level definition, from its file's symbol
-/// contributions (covers every `Definition` variant uniformly).
-fn definition_name(db: &dyn baml_compiler2_hir::Db, def: Definition<'_>) -> Option<Name> {
-    let contributions = baml_compiler2_hir::file_symbol_contributions(db, def.file(db));
-    contributions
-        .types
-        .iter()
-        .chain(contributions.values.iter())
-        .find(|(_, contrib)| contrib.definition == def)
-        .map(|(name, _)| name.clone())
-}
-
 // ── locals ───────────────────────────────────────────────────────────────────
 
 /// References to a local binding within its owning function (including
@@ -188,23 +175,21 @@ fn find_local_usages(
     let file = owner.file(db);
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
-    let body = baml_compiler2_hir::body::body(db, owner);
-    let Some(expr_body) = body.expr_body() else {
+    let Some(expr_body) = baml_compiler2_hir::body::body(db, owner) else {
         return Vec::new();
     };
     let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {
         return Vec::new();
     };
 
-    let name = binding_name(index, target_binding, db, owner);
-    let Some(name) = name else {
+    let Some(name) = index.binding_name(target_binding) else {
         return Vec::new();
     };
 
     let mut collector = LocalUsageCollector {
         file,
         index,
-        name,
+        name: name.clone(),
         target_binding,
         results: Vec::new(),
     };
@@ -232,39 +217,6 @@ fn find_local_usages(
     }
 
     collector.results
-}
-
-/// The name a binding was declared under.
-fn binding_name(
-    index: &FileSemanticIndex<'_>,
-    binding: BindingId,
-    db: &dyn baml_compiler2_hir::Db,
-    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
-) -> Option<Name> {
-    use baml_compiler2_hir::semantic_index::BindingKind;
-    let scope_bindings = &index.scope_bindings[binding.scope.index() as usize];
-    match binding.kind {
-        BindingKind::Local(idx) => scope_bindings
-            .bindings
-            .get(idx as usize)
-            .map(|b| b.name.clone()),
-        BindingKind::Parameter(idx) => scope_bindings
-            .params
-            .iter()
-            .find(|(_, param_idx)| *param_idx == idx)
-            .map(|(name, _)| name.clone())
-            .or_else(|| {
-                // Lambda parameter scopes record params positionally; fall
-                // back to the function signature for the outer function.
-                let baml_compiler2_hir::body::BodyOwnerId::Function(func) = owner else {
-                    return None;
-                };
-                item_data::function_data(db, func)
-                    .params
-                    .get(idx)
-                    .map(|p| p.name.clone())
-            }),
-    }
 }
 
 struct LocalUsageCollector<'index, 'db> {
@@ -385,8 +337,7 @@ fn find_member_usages(
             ) else {
                 continue;
             };
-            let body = baml_compiler2_hir::body::body(db, owner);
-            let Some(expr_body) = body.expr_body() else {
+            let Some(expr_body) = baml_compiler2_hir::body::body(db, owner) else {
                 continue;
             };
             let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {

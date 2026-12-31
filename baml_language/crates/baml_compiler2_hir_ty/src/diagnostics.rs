@@ -2895,18 +2895,9 @@ fn resolve_related_location<'db>(
             function.file(db).file_id(db),
             baml_compiler2_hir::item_data::function_source_map(db, *function).name_span,
         )),
-        RelatedLocation::Item(def) => {
-            let file = def.file(db);
-            let contributions = baml_compiler2_hir::file_symbol_contributions(db, file);
-            contributions
-                .types
-                .iter()
-                .chain(contributions.values.iter())
-                .find_map(|(_, contribution)| {
-                    (contribution.definition == *def)
-                        .then_some((file.file_id(db), contribution.name_span))
-                })
-        }
+        RelatedLocation::Item(def) => def
+            .contribution(db)
+            .map(|(_, contribution)| (def.file(db).file_id(db), contribution.name_span)),
     }
 }
 

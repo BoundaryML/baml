@@ -112,9 +112,7 @@ pub(crate) fn build_impl_rule<'db>(
     });
     let for_ty_pattern_decl =
         tir2_to_template(&header.for_ty_pattern.to_plain(), &resolved, &impl_params);
-    let (declared_generics, _) =
-        baml_compiler2_hir::item_data::impl_declared_generics(db, impl_loc);
-    let declared_bound_count: usize = declared_generics.iter().map(|g| g.bounds.len()).sum();
+    let declared_bound_count: usize = block.generics.iter().map(|g| g.bounds.len()).sum();
     let lowered_bound_count: usize = header
         .generic_params
         .iter()

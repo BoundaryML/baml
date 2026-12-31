@@ -526,8 +526,7 @@ fn infer_let_body_cycle_initial<'db>(
     use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
 
     let mut result = InferenceResult::default();
-    let body = baml_compiler2_hir::body::let_body(db, let_binding);
-    if let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref()
+    if let Some(body) = baml_compiler2_hir::body::let_body(db, let_binding)
         && let Some(root) = body.root_expr
     {
         result.type_of_expr.insert(root, baml_type::Ty::error());
@@ -814,8 +813,7 @@ fn infer_body_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> InferenceResult<'db> {
-    let body = baml_compiler2_hir::body::body(db, owner);
-    let expr_body = body.expr_body();
+    let expr_body = baml_compiler2_hir::body::body(db, owner);
     let mut lower = lower_ctx_for_file(db, owner.file(db));
     let mut param_tys = Vec::new();
     // A function's body and its parameter defaults share one environment.

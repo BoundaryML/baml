@@ -107,31 +107,14 @@ pub fn find_token_at_offset(
 
 /// Map a top-level [`Definition`] to its source file and name span.
 ///
-/// Looks up the `Contribution` for the definition in the target file's
-/// `file_symbol_contributions`; the contribution carries the byte range of
-/// the name token — exactly what go-to-definition needs.
-///
 /// Returns `None` if the definition is not found in the target file's
 /// contributions (which should not happen for well-formed code).
 pub(crate) fn definition_span<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     def: Definition<'db>,
 ) -> Option<(SourceFile, TextRange)> {
-    let def_file = def.file(db);
-    let contributions = baml_compiler2_hir::file_symbol_contributions(db, def_file);
-
-    let name_span = contributions
-        .types
-        .iter()
-        .find_map(|(_, contrib)| (contrib.definition == def).then_some(contrib.name_span))
-        .or_else(|| {
-            contributions
-                .values
-                .iter()
-                .find_map(|(_, contrib)| (contrib.definition == def).then_some(contrib.name_span))
-        })?;
-
-    Some((def_file, name_span))
+    let (_, contribution) = def.contribution(db)?;
+    Some((def.file(db), contribution.name_span))
 }
 
 /// The dotted name chain ending at `token`: for the `fetch` in

@@ -59,7 +59,7 @@ pub fn inline_target_violation<'db>(
         }
         Some(MethodOwner::Class(_)) | None => {}
     }
-    match function_body(db, function).as_ref() {
+    match function_body(db, function) {
         FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Io) => {
             return Some("`inline` is not allowed on `rust function` declarations");
         }
@@ -230,8 +230,7 @@ pub fn package_inline_analysis<'db>(
             BodyOwnerId::Function(function),
             BodyOwnerId::ParameterDefaults(function),
         ] {
-            let owner_body = body(db, owner);
-            let Some(expr_body) = owner_body.expr_body() else {
+            let Some(expr_body) = body(db, owner) else {
                 continue;
             };
             // The arena holds the bodies of nested lambdas too. The file of a
@@ -376,8 +375,7 @@ pub fn file_inline_diagnostics(
         .copied()
         .map(BodyOwnerId::FunctionTags);
     for owner in (functions.chain(lets).chain(classes).chain(enums)).chain(tagged) {
-        let owner_body = body(db, owner);
-        let Some(expr_body) = owner_body.expr_body() else {
+        let Some(expr_body) = body(db, owner) else {
             continue;
         };
         for reference in function_references(db, infer_body(db, owner), expr_body, false) {

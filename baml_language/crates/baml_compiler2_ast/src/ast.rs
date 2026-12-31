@@ -2031,31 +2031,15 @@ pub struct InterfaceDef {
     pub fields: Vec<FieldDef>,
     /// Associated type declarations on the interface (BEP-057).
     pub associated_types: Vec<AssociatedTypeDef>,
-    /// Required methods (no body). Implementing classes must provide a body.
-    pub required_methods: Vec<MethodSigDef>,
-    /// Default methods (with body). Implementing classes inherit unless they override.
-    pub default_methods: Vec<FunctionDef>,
+    /// The default methods, which implementing classes inherit unless they
+    /// override, then the required ones, whose `body` is `None`: implementing
+    /// classes must provide it.
+    pub methods: Vec<FunctionDef>,
     /// True when this interface is preceded by `//baml:in_class_only`,
     /// forbidding out-of-body `implement` blocks.
     pub in_class_only: bool,
     pub attributes: Vec<TagAttr>,
     pub docstring: Option<std::string::String>,
-    pub span: TextRange,
-    pub name_span: TextRange,
-}
-
-/// Method signature declared in an interface body without a body — i.e., a
-/// required method. Mirrors [`FunctionDef`] minus the body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MethodSigDef {
-    pub name: Name,
-    pub generic_params: Vec<GenericParam>,
-    pub params: Vec<Param>,
-    pub return_type: Option<TypeExpr>,
-    pub throws: Option<TypeExpr>,
-    pub docstring: Option<std::string::String>,
-    /// True when written as `inline function` (rejected on interface signatures).
-    pub is_inline: bool,
     pub span: TextRange,
     pub name_span: TextRange,
 }

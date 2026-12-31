@@ -51,9 +51,8 @@
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use baml_compiler2_ast::AstSourceMap;
+use baml_compiler2_ast::{AstSourceMap, ExprBody};
 use baml_compiler2_hir::{
-    body::OwnerBody,
     scope::{FileScopeId, ScopeKind},
     semantic_index::FileSemanticIndex,
 };
@@ -223,10 +222,6 @@ pub(crate) fn collect_hir_ty_error_channel(
     let mut operators: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     let mut non_exhaustive = Vec::new();
     for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
-        let body = baml_compiler2_hir::body::body(db, owner);
-        if body.expr_body().is_none() {
-            continue;
-        }
         let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {
             continue;
         };
@@ -650,7 +645,7 @@ pub(crate) struct TypedNode {
 /// Per-body-owner hir_ty inference state paired with the maps needed to
 /// resolve arena ids to source ranges.
 struct OwnerInference<'db> {
-    body: OwnerBody<'db>,
+    body: &'db ExprBody,
     source_map: &'db AstSourceMap,
     result: InferenceResult<'db>,
 }
@@ -675,10 +670,9 @@ pub(crate) fn collect_hir_ty_nodes(
         let Some(scope_id) = baml_compiler2_hir::body::body_scope(db, owner) else {
             continue;
         };
-        let body = baml_compiler2_hir::body::body(db, owner);
-        if body.expr_body().is_none() {
+        let Some(body) = baml_compiler2_hir::body::body(db, owner) else {
             continue;
-        }
+        };
         let Some(source_map) = baml_compiler2_hir::body::body_source_map(db, owner) else {
             continue;
         };
@@ -726,10 +720,7 @@ pub(crate) fn collect_hir_ty_nodes(
                 ty: ty.render_with(&vp),
             });
         }
-        let Some(body) = owner.body.expr_body() else {
-            continue;
-        };
-        for (pat_id, _) in body.patterns.iter() {
+        for (pat_id, _) in owner.body.patterns.iter() {
             if owner.source_map.synthetic_patterns.contains(&pat_id) {
                 continue;
             }

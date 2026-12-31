@@ -741,10 +741,7 @@ interface Mapper {
 "#;
         let items = parse_and_lower(source);
         let interface = item!(items, Interface, "Mapper");
-        let method = interface
-            .required_methods
-            .first()
-            .expect("expected required method");
+        let method = interface.methods.first().expect("expected required method");
 
         assert_eq!(
             rendered_generic_params(&method.generic_params),
@@ -945,10 +942,7 @@ interface Response {
 "#;
         let items = parse_and_lower(source);
         let interface = item!(items, Interface);
-        let method = interface
-            .required_methods
-            .first()
-            .expect("expected required method");
+        let method = interface.methods.first().expect("expected required method");
 
         let throws = method.throws.as_ref().expect("expected throws contract");
         assert_eq!(

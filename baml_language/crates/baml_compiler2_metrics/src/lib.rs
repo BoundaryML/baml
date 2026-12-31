@@ -186,7 +186,7 @@ fn analyze<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> Option<Analysis<'db>> {
-    let FunctionBody::Expr(body) = &*function_body(db, function) else {
+    let FunctionBody::Expr(body) = function_body(db, function) else {
         return None;
     };
     let root = body.root_expr?;
