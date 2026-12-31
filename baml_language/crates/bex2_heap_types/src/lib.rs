@@ -46,7 +46,7 @@ pub use value::*;
 #[macro_export]
 macro_rules! native_abi_symbol {
     () => {
-        "baml_abi_f5756ecd0a924bdb"
+        "baml_abi_0fdf412b0f418d7f"
     };
 }
 

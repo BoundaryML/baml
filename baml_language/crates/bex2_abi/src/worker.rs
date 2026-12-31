@@ -700,7 +700,9 @@ pub struct WorkerRuntimeHeader {
     pub resume_value: Value,
     pub top_fp: AbiUsize,
     pub fuel: i32,
-    pub _pad1: u32,
+    /// Non-zero if an aligned 16-byte move of a slot is atomic on this CPU, for compiled
+    /// x86-64 code to test (`OSWorker` offset +268).
+    pub atomic_moves: u32,
     /// Lowest address of the running task's linear-memory stack (`OSWorker` offset +272).
     /// `stack_limit` may lie above it: see `baml_rt_stack_suspend`. Unused on native targets.
     pub stack_floor: AbiUsize,
@@ -841,6 +843,10 @@ pub const OS_WORKER_FUEL_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHead
 pub const OS_WORKER_STACK_FLOOR_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, stack_floor);
 
+/// Offset of the `u32` that is non-zero if aligned 16-byte moves are atomic.
+pub const OS_WORKER_ATOMIC_MOVES_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, atomic_moves);
+
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
 const _: () = assert!(align_of::<OSWorker>() == align_of::<Mutator<WorkerRuntimeHeader>>());
@@ -950,7 +956,7 @@ impl OSWorker {
             resume_value: Value::NULL,
             top_fp: AbiUsize::ZERO,
             fuel: 0,
-            _pad1: 0,
+            atomic_moves: u32::from(bex2_heap_types::detect_slot_moves()),
             stack_floor: AbiUsize::ZERO,
             call_args: Vec::new(),
             direct_task_id: 0,

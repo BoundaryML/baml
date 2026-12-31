@@ -38,6 +38,7 @@ use crate::{
     reach::{self, CompiledFuncId, HookKind, ReachableSet},
     rodata::{self, FuncStackMaps, instance_value_header},
     scion_module::ScionModule,
+    slot_moves,
     symbols::{CompiledSymbols, RuntimeCallSpec},
     trampoline::{self, CleanupHeader, HookSelfKind, TrampolineKind},
 };
@@ -481,6 +482,9 @@ fn compile_job(
 
     ctx.clear();
     ctx.func = ir_func;
+    if matches!(sched.job, CompileJob::MirFunc(_)) && slot_moves::needs_branches(isa) {
+        slot_moves::branch_on_atomic_moves(&mut ctx.func);
+    }
     ctx.set_disasm(options.emit_disassembly);
     let mut ctrl_plane = ControlPlane::default();
     let _ = ctx
