@@ -81,8 +81,6 @@ pub const fn unpack_state_gen(packed: u64) -> (u32, u32) {
 
 pub const PARK_OP_NONE: u32 = 0;
 pub const PARK_OP_COMPLETE: u32 = 1;
-pub const PARK_OP_SPAWN_PLAN: u32 = 2;
-pub const PARK_OP_SPAWN_SIMPLE: u32 = 3;
 pub const PARK_OP_AWAIT_SLOW: u32 = 4;
 pub const PARK_OP_AWAIT_ANY: u32 = 5;
 pub const PARK_OP_SLEEP: u32 = 6;

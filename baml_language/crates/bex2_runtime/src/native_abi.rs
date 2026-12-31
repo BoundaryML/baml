@@ -26,8 +26,8 @@ use bex2_heap_types::{
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
-    future_mark_observed, future_status, get_or_init_io_poller, io_poller_state,
-    register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
+    future_mark_observed, future_status, get_or_init_io_poller, register_native_async_ops,
+    register_net_wait_ops,
 };
 
 use crate::static_materialize::{
@@ -1508,26 +1508,6 @@ pub unsafe extern "C" fn baml_native_rt_task_is_cancelled(worker: *mut OSWorker)
 // ============================================================================
 // Process-Wide Singleton IoPollerOps & NetWaitOps Hooks (Shared Across Staticlibs)
 // ============================================================================
-
-/// Registers the process-wide [`IoPollerOps`] vtable and singleton `state` pointer.
-/// Returns `1` if newly registered, `0` if already registered.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_register_io_poller(
-    ops: *const IoPollerOps,
-    state: *mut c_void,
-) -> u8 {
-    // SAFETY: Caller guarantees `ops` is `'static` and `state` is valid for process lifetime.
-    u8::from(unsafe { register_io_poller_raw(ops, state) })
-}
-
-/// Returns the process-wide singleton `IoPollerOps` state pointer (null if unregistered).
-///
-/// Shared across all linked `libstd_*.a` staticlibs so `std_net`, `std_http`,
-/// `std_ws`, and `std_process` all share ONE `BexNetPoller` instance.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_io_poller_state() -> *mut c_void {
-    io_poller_state()
-}
 
 /// Atomically returns the existing singleton `IoPollerOps` state or initializes it
 /// once via `init_fn` while registering `ops`.

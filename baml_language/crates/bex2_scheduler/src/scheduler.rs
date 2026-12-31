@@ -357,23 +357,6 @@ pub fn current_scheduler() -> Option<*const BexScheduler> {
     CURRENT_WORKER_SLOT.with(|c| c.get().map(|(sched, _)| sched))
 }
 
-/// Wakes a parked (or parking) [`BexTask`] when executing on an active `OSWorker` thread.
-/// Cross-scheduler and off-worker wakes route directly through each waiter's owned
-/// [`SchedulerWakeGate`] rather than a process-global singleton.
-///
-/// # Safety
-/// `task` must be a non-moving slab pointer from the calling `OSWorker`'s [`BexScheduler`].
-pub unsafe fn wake_bex_task_global(task: *mut BexTask, expected_gen: u32) {
-    if task.is_null() {
-        return;
-    }
-    if let Some(sched_ptr) = current_scheduler() {
-        // SAFETY: `CURRENT_WORKER_SLOT` guarantees `sched_ptr` is alive on this thread.
-        let sched = unsafe { &*sched_ptr };
-        sched.wake_task(task, expected_gen);
-    }
-}
-
 unsafe extern "C" fn c_wake_gate_wake(gate: *const c_void, task: *mut c_void, expected_gen: u32) {
     if gate.is_null() || task.is_null() {
         return;
@@ -389,33 +372,6 @@ unsafe extern "C" fn c_wake_gate_drop(gate: *const c_void) {
         // SAFETY: Consumes one `Arc<SchedulerWakeGate>` reference created by `Arc::into_raw`.
         unsafe { drop(Arc::from_raw(gate.cast::<SchedulerWakeGate>())) };
     }
-}
-
-/// Registers the process-wide [`IoPollerOps`] from a raw static pointer (for `extern "C"` hooks).
-///
-/// # Safety
-/// `ops` must remain valid for the lifetime of the process (`'static`).
-pub unsafe fn register_io_poller_raw(ops: *const IoPollerOps, state: *mut c_void) -> bool {
-    if ops.is_null() {
-        return false;
-    }
-    let _g = GLOBAL_IO_POLLER_INIT_LOCK.lock().unwrap();
-    if !GLOBAL_IO_POLLER_OPS.load(Ordering::Acquire).is_null() {
-        return false;
-    }
-    GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::SeqCst);
-    if let Some(sched) = current_scheduler() {
-        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
-        unsafe { (*sched).on_io_poller_registered() };
-    }
-    true
-}
-
-/// Returns the process-wide singleton `IoPollerOps` state pointer (null if unregistered).
-#[inline]
-pub fn io_poller_state() -> *mut c_void {
-    GLOBAL_IO_POLLER_STATE.load(Ordering::Acquire)
 }
 
 /// Atomically gets or initializes the process-wide singleton `IoPollerOps` state so
